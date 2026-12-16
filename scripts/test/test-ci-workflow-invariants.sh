@@ -969,9 +969,15 @@ COVERAGE_SH="$ROOT/scripts/coverage.sh"
 RUST_ACTION_PIN="4360b52568e2003a75bf9bc1d59f33a8e3fc893c"
 
 coverage_toolchain_ok() {
-    local file="$1"
-    [ "$(grep -Fxc "        uses: dtolnay/rust-toolchain@$RUST_ACTION_PIN # stable" "$file" || true)" -eq 1 ] \
-        && [ "$(grep -Fxc '          toolchain: "1.99.1"' "$file" || true)" -eq 1 ]
+    local file="$1" total_actions pinned_actions total_toolchains pinned_toolchains
+    total_actions="$(grep -Ec 'uses:[[:space:]]*dtolnay/rust-toolchain@' "$file" || true)"
+    pinned_actions="$(grep -Fxc "        uses: dtolnay/rust-toolchain@$RUST_ACTION_PIN # stable" "$file" || true)"
+    total_toolchains="$(grep -Ec '^[[:space:]]*toolchain:[[:space:]]*' "$file" || true)"
+    pinned_toolchains="$(grep -Fxc '          toolchain: "1.99.1"' "$file" || true)"
+    [ "$total_actions" -ge 1 ] \
+        && [ "$pinned_actions" -eq "$total_actions" ] \
+        && [ "$total_toolchains" -ge 1 ] \
+        && [ "$pinned_toolchains" -eq "$total_toolchains" ]
 }
 
 if coverage_toolchain_ok "$COVERAGE_YML"; then
@@ -1046,7 +1052,7 @@ coverage_sequence_ok() {
 if coverage_sequence_ok "$COVERAGE_YML" && coverage_sequence_ok "$COVERAGE_SH"; then
     yml_commands="$(coverage_commands "$COVERAGE_YML")"
     sh_commands="$(coverage_commands "$COVERAGE_SH")"
-    yml_ordinary="$(printf '%s\n' "$yml_commands" | grep -- '--lib --tests')"
+    yml_ordinary="$(printf '%s\n' "$yml_commands" | grep -- '--lib --tests' | sed -E 's/ --partition [^ ]+//')"
     sh_ordinary="$(printf '%s\n' "$sh_commands" | grep -- '--lib --tests')"
     yml_named="$(printf '%s\n' "$yml_commands" | grep -- '-- schema_init_postgres_embedding_dim_conversion')"
     sh_named="$(printf '%s\n' "$sh_commands" | grep -- '-- schema_init_postgres_embedding_dim_conversion')"
@@ -1139,14 +1145,16 @@ else
 fi
 
 # The two required context names the coverage workflow owns stay byte-equal, and
-# only the per-module job carries a job-level `if:` (so a skip reads `skipped`).
+# both coverage execution jobs (`coverage-shard` and `per-module-thresholds`)
+# carry the `cargo_skip` job-level `if:` while `classify` keeps none (so a skip
+# reads `skipped`).
 if [ "$(grep -Fxc '    name: Coverage classify (docs-only short-circuit)' "$COVERAGE_YML" || true)" -eq 1 ] \
     && [ "$(grep -Fxc '    name: Per-Module Coverage Thresholds' "$COVERAGE_YML" || true)" -eq 1 ] \
-    && [ "$(grep -Fxc "    if: needs.classify.outputs.cargo_skip != 'true'" "$COVERAGE_YML" || true)" -eq 1 ]; then
+    && [ "$(grep -Fxc "    if: needs.classify.outputs.cargo_skip != 'true'" "$COVERAGE_YML" || true)" -eq 2 ]; then
     ok "I: coverage required context names unchanged; the job-level gate reads cargo_skip (#9263)"
 else
     bad "I: coverage required context names or the job-level gate drifted (#9263)" \
-        "expect one classify name, one Per-Module name and one cargo_skip job-level if"
+        "expect one classify name, one Per-Module name and two cargo_skip job-level ifs (shard + merge)"
 fi
 
 # ===========================================================================

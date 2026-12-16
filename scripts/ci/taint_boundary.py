@@ -214,6 +214,7 @@ TAINT_ALLOW: tuple[AllowRow, ...] = (
     AllowRow("ci.yml", "check", R2_STEP_LABEL, (CLASS_PERSISTENT_STATE,), 9455),
     AllowRow("cert-postgres-age.yml", "cert-postgres-age", R2_STEP_LABEL, (CLASS_PERSISTENT_STATE,), 9455),
     AllowRow("postgres-ignored.yml", "postgres-ignored", R2_STEP_LABEL, (CLASS_PERSISTENT_STATE,), 9455),
+    AllowRow("coverage.yml", "coverage-shard", R2_STEP_LABEL, (CLASS_PERSISTENT_STATE,), 9455),
     AllowRow("coverage.yml", "per-module-thresholds", R2_STEP_LABEL, (CLASS_PERSISTENT_STATE,), 9455),
     AllowRow("rust-cache-warm.yml", "coverage", R2_STEP_LABEL, (CLASS_PERSISTENT_STATE,), 9455),
     AllowRow("coverage.yml", "per-module-thresholds", "Post coverage to PR (sticky) (#1993)",
@@ -268,7 +269,7 @@ TAINT_ALLOW: tuple[AllowRow, ...] = (
     AllowRow(_RELEASE, 'docker', 'Attest build provenance (Docker image)', (CLASS_SECRET, CLASS_WRITE_TOKEN), 9570),
     AllowRow(_RELEASE, 'docker', 'Log in to GitHub Container Registry', (CLASS_SECRET,), 9570),
 )
-TAINT_ALLOW_PIN = 40
+TAINT_ALLOW_PIN = 41
 # The open fix issues a violation row may name (the fixed set of that kind); a row naming any
 # other value is a finding.
 FIX_ISSUES = frozenset({9454, 9455, 9456, 9471, 9553, 9570})
@@ -313,7 +314,10 @@ NOT_ANALYSED_MARKER = "rest-not-analysed"
 # cert-postgres-age.yml's 3 psql steps, tracked under #9455) and #8174 (Decide the Check tiers
 # output step in ci.yml/classify, tracked under #9553); unclassifiable ceiling lowered 33 -> 31
 # as the two #9535 $PSQL rows in cert-postgres-age.yml were eliminated by direct literal calls.
-PIN_CEILINGS = {KIND_UNCLASSIFIABLE: 31, KIND_VIOLATION: 40, KIND_NOT_ANALYSED: 3}
+# decision: violation pin and ceiling 40 -> 41 for #10749 Phase 2.4 (2-shard self-hosted
+# `coverage.yml/coverage-shard` R2 row under #9455; `per-module-thresholds` keeps its existing
+# self-hosted + pull-requests:write posture so no privileged `actions/download-artifact` is added).
+PIN_CEILINGS = {KIND_UNCLASSIFIABLE: 31, KIND_VIOLATION: 41, KIND_NOT_ANALYSED: 3}
 # Characters no workflow, job, step or operand of a row may hold: a row names one place.
 ROW_GLOB_CHARS = frozenset("*?[]{}")
 # A braced parameter reference of one plain name, the only brace an operand may hold: the shell

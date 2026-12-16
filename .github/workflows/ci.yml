@@ -2099,6 +2099,20 @@ jobs:
           fi
           python3 -I scripts/ci/tier_credential.py github-env --url-file "$url_file" --database "$CI_FED_DB"
           echo "::notice::[enterprise-fed] created ephemeral db $CI_FED_DB on the native tier ($RUNNER_NAME) and pointed AI_MEMORY_TEST_POSTGRES_URL at it"
+          # #10749 Phase 2.3 — bootstrap native PgTestPool: 1 extension+AGE
+          # template DB (`ai_memory_tpl_<run_id>`) + N pre-cloned slot DBs
+          # (`N=10` Linux / `N=6` macOS). Exports ONLY non-secret
+          # `AI_MEMORY_PG_POOL_*` vars to $GITHUB_ENV; credentials stay in libpq env.
+          pg_pool_slots=10
+          if [ "${CI_NODE:-}" = "macos-fed" ]; then
+            pg_pool_slots=6
+          fi
+          pg_pool_run_id="$(python3 -I -c 'import sys; sys.stdout.buffer.write(sys.argv[1].encode("utf-8", "surrogateescape")[:24])' "${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_${leg_sanitized}")"
+          if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup --run-id "$pg_pool_run_id" --slots "$pg_pool_slots" --url-file "$url_file" --env-file "$GITHUB_ENV"; then
+            echo "enterprise-fed leg on $RUNNER_NAME failed to bootstrap PgTestPool ($pg_pool_slots slots)"
+            echo "::error::enterprise-fed leg failed to bootstrap PgTestPool"
+            exit 1
+          fi
           # #6383 / #6386 / #9592 — per-binary Postgres isolation is STEP-SCOPED
           # (3-agent vote (71472661), decision A): AI_MEMORY_TEST_PG_ISOLATE is 1
           # in exactly one step's env, "Serial shard isolated binaries (linux-fed
@@ -2820,6 +2834,27 @@ jobs:
             fi
             return "$rc"
           }
+          # #10749 Phase 2.3 — prebuild outside the #2657 watchdog window, then
+          # run poolable PG binaries under the nextest ci-pg-pool profile.
+          run_pg_pool_tests() {
+            local profile="$1" rc=0
+            shift
+            cargo test --locked --no-run "$@" || return "$?"
+            if [ "$profile" = "ci-pg-pool-macos" ]; then
+              if [ -n "$TIMEOUT_BIN" ]; then
+                "$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" cargo nextest run --locked --profile ci-pg-pool-macos --no-fail-fast "$@" || rc=$?
+              else
+                cargo nextest run --locked --profile ci-pg-pool-macos --no-fail-fast "$@" || rc=$?
+              fi
+            else
+              if [ -n "$TIMEOUT_BIN" ]; then
+                "$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" cargo nextest run --locked --profile ci-pg-pool --no-fail-fast "$@" || rc=$?
+              else
+                cargo nextest run --locked --profile ci-pg-pool --no-fail-fast "$@" || rc=$?
+              fi
+            fi
+            return "$rc"
+          }
           # run_shard <name> <shard-dir> <threads> <lib-mode: pg|skip> <with-doc: 0|1>
           run_shard() {
             local name="$1" sd="$2" threads="$3" libmode="$4" with_doc="$5"
@@ -2882,7 +2917,48 @@ jobs:
                 echo "::error::[#6344 shard] ${name}: ${SHARD_BUDGET}s shard budget exhausted before the binaries run"
                 return 124
               fi
-              WATCHDOG_SECS="$remaining" run_tests "[${name}] test binaries" $FEAT "${itargs[@]}" -- --test-threads="$threads" || rc=$?
+              if [ "$name" = "serial" ] && [ -n "${AI_MEMORY_PG_POOL_PREFIX:-}" ] && [ "${CI_PG_POOL_OFF:-}" != "1" ]; then
+                # #10749 Phase 2.3 — split serial-shard PG binaries into poolable (nextest
+                # pg-pool N=6 macOS / N=10 Linux) + cluster-global residual (--test-threads=1).
+                # Fail closed if the residual allowlist is missing or unreadable (#3887 F6).
+                if [ ! -r scripts/ci/pg_isolate_serial_residual.txt ]; then
+                  echo "::error::missing or unreadable scripts/ci/pg_isolate_serial_residual.txt"
+                  return 1
+                fi
+                local -a pool_itargs=() res_itargs=()
+                local idx=0 next_idx=0 pool_count=0 bin_flag bin_name
+                while [ "$idx" -lt "${#itargs[@]}" ]; do
+                  bin_flag="${itargs[$idx]}"
+                  next_idx=$((idx + 1))
+                  bin_name="${itargs[$next_idx]}"
+                  idx=$((idx + 2))
+                  if [ "$bin_flag" = "--test" ] && ! grep -Fxc "$bin_name" scripts/ci/pg_isolate_serial_residual.txt >/dev/null 2>&1; then
+                    pool_itargs+=("$bin_flag" "$bin_name")
+                    pool_count=$((pool_count + 1))
+                  else
+                    res_itargs+=("$bin_flag" "$bin_name")
+                  fi
+                done
+                if [ "$pool_count" -gt 0 ]; then
+                  local pool_profile="ci-pg-pool"
+                  if [ "${CI_NODE:-}" = "macos-fed" ]; then
+                    pool_profile="ci-pg-pool-macos"
+                  fi
+                  echo "[#10749 PgTestPool] running ${pool_count} poolable PG binaries across ${AI_MEMORY_PG_POOL_SLOTS:-6} slots (node=${CI_NODE:-unknown}, profile=${pool_profile})"
+                  WATCHDOG_SECS="$remaining" run_pg_pool_tests "$pool_profile" $FEAT "${pool_itargs[@]}" || rc=$?
+                fi
+                if [ "${#res_itargs[@]}" -gt 0 ]; then
+                  remaining=$(shard_left "$t0")
+                  if [ "$remaining" -lt 60 ]; then
+                    echo "[#6344 shard] ${name}: ${SHARD_BUDGET}s shard budget exhausted before the residual binaries run"
+                    echo "::error::[#6344 shard] shard budget exhausted before the residual binaries run"
+                    return 124
+                  fi
+                  AI_MEMORY_PG_POOL_PREFIX="" WATCHDOG_SECS="$remaining" run_tests "[${name}] residual binaries" $FEAT "${res_itargs[@]}" -- --test-threads="$threads" || rc=$?
+                fi
+              else
+                WATCHDOG_SECS="$remaining" run_tests "[${name}] test binaries" $FEAT "${itargs[@]}" -- --test-threads="$threads" || rc=$?
+              fi
             fi
             if [ "$with_doc" = "1" ]; then
               remaining=$(shard_left "$t0")
@@ -3462,6 +3538,9 @@ jobs:
           # the environment ($GITHUB_ENV), never argv.
           iso_rc=0
           python3 -I scripts/ci/pg_isolate_serial_step.py cleanup || iso_rc=$?
+          if [ -n "${AI_MEMORY_PG_POOL_RUN_ID:-}" ] && [ -f "$HOME/.ai-memory-ci-fed-url" ]; then
+            python3 -I scripts/ci/pg_pool_bootstrap.py teardown --force --url-file "$HOME/.ai-memory-ci-fed-url" || iso_rc=$?
+          fi
           if [ -z "${CI_FED_DB:-}" ]; then
             echo "::notice::no ephemeral db to drop (CI_FED_DB unset — sqlite leg or configure never ran)"
             exit "$iso_rc"

@@ -112,6 +112,7 @@ JOBS: dict[str, dict[str, str]] = {
     },
     "coverage.yml": {
         "classify": "Coverage classify (docs-only short-circuit)",
+        "coverage-shard": "Coverage shard (${{ matrix.shard }}/2)",
         "per-module-thresholds": "Per-Module Coverage Thresholds",
     },
     "batman-mode-acceptance.yml": {
@@ -238,11 +239,22 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "coverage.yml": {
         "classify": ("run: # LOAD-BEARING (#2496): on `pull_request` this base is the PR",),
+        "coverage-shard": ("Purge runner TMPDIR leftovers (#7748)",
+                           "Private HF home (#9509)",
+                           "Stage HF model cache (#9509)",
+                           "PostgreSQL package repair + preflight (#9235)",
+                           "Bootstrap PgTestPool (N=6 slots, issue 10749)",
+                           "Run sharded llvm-cov nextest sweep (#10749)",
+                           "Red cause summary (#9709)",
+                           "Cleanup shard PG container and target (#10749)",
+                           "Purge runner TMPDIR leftovers (#7748) (post-job)"),
         "per-module-thresholds": ("Purge runner TMPDIR leftovers (#7748)",
                                   "Private HF home (#9509)",
                                   "Stage HF model cache (#9509)",
                                   "PostgreSQL package repair + preflight (#9235)",
-                                  "Generate coverage JSON", "Red cause summary (#9709)",
+                                  "Generate coverage JSON",
+                                  "Record the coverage sweep end (#9263)",
+                                  "Red cause summary (#9709)",
                                   "Purge runner TMPDIR leftovers (#7748) (post-job)"),
     },
     "batman-mode-acceptance.yml": {
@@ -345,6 +357,8 @@ MIRRORED_STEPS: dict[tuple[str, str], tuple[str, ...]] = {
 
 # HuggingFace model cache of coverage.yml: restore on every event, save on push only.
 HF_CACHE_SITES = {
+    ("coverage.yml", "coverage-shard"): ("Restore HuggingFace models (#9509)",
+                                         "Save HuggingFace models (#9509)"),
     ("coverage.yml", "per-module-thresholds"): ("Restore HuggingFace models (#9509)",
                                                 "Save HuggingFace models (#9509)"),
     (WARM, "coverage"): ("Restore HuggingFace models (#9509)",
@@ -1549,6 +1563,10 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
         "doctests link the library the prebuild built; rustdoc's doctest binaries are not in target/"),
     ("ci.yml", "check", 'cargo test --locked --no-run --message-format=json-render-diagnostics $FEAT "$@"'): (
         None, "run_sharded: enterprise-fed tier only, never the hosted sqlite leg"),
+    ("ci.yml", "check", 'cargo nextest run --locked --profile ci-pg-pool-macos --no-fail-fast "$@"'): (
+        None, "run_pg_pool_tests: enterprise-fed PgTestPool macOS leg only, never the hosted sqlite leg"),
+    ("ci.yml", "check", 'cargo nextest run --locked --profile ci-pg-pool --no-fail-fast "$@"'): (
+        None, "run_pg_pool_tests: enterprise-fed PgTestPool Linux leg only, never the hosted sqlite leg"),
     ("coverage.yml", "per-module-thresholds",
      ("cargo llvm-cov --locked --no-clean --features sal,sal-postgres --lib --workspace --json --output-path "
      "coverage/current.json -- schema_init_postgres_embedding_dim_conversion --ignored "
@@ -3788,7 +3806,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Upload coverage JSON",
         ),
         job_allowed={
-            "name": (ANY, ANY), "needs": ("classify", None),
+            "name": (ANY, ANY), "needs": ("[classify, coverage-shard]", None),
             "if": ("needs.classify.outputs.cargo_skip != 'true'", None),
             "permissions": ("contents: read\npull-requests: write", None),
         },

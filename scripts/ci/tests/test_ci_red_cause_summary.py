@@ -100,6 +100,11 @@ WIRING = {
              LOG_DIR_ARG, None),
         ),
     },
+    ("coverage.yml", "coverage-shard"): {
+        "reads": (LOG_DIR_ARG,),
+        "steps": (("Run sharded llvm-cov nextest sweep (#10749)", red_log("coverage-shard.started"),
+                   "touch " + red_log("coverage-shard.started") + BEST_EFFORT, LOG_DIR_ARG, None),),
+    },
     ("coverage.yml", "per-module-thresholds"): {
         "reads": (LOG_DIR_ARG,),
         # Section E pins the llvm-cov command lines, so the step leaves a start marker (not a .log, so it is never
@@ -143,6 +148,7 @@ EXPECTED_JOBS = {
         ),
     },
     "coverage.yml": {
+        "coverage-shard": (("Run sharded llvm-cov nextest sweep (#10749)",), expected_command("coverage.yml", "coverage-shard")),
         "per-module-thresholds": (("Generate coverage JSON",), expected_command("coverage.yml", "per-module-thresholds")),
     },
 }
