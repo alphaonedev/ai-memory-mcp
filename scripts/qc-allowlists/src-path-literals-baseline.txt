@@ -142,7 +142,7 @@
 2 tests/ack_after_durable_9864.rs
 2 tests/admin_action_forensic_audit.rs
 3 tests/age_cte_equivalence.rs
-3 tests/age_cypher_param_binding_2511.rs
+2 tests/age_cypher_param_binding_2511.rs
 2 tests/agent_attestation_integrity.rs
 9 tests/agent_id_env_lock_gate_3517.rs
 2 tests/agent_id_refusal_9616/plain_router_9661.rs
@@ -196,7 +196,7 @@
 5 tests/cli_subcommand_count_invariant.rs
 1 tests/cli_sync_coverage.rs
 8 tests/cli_write_event_dispatch_3403.rs
-35 tests/cli_write_verb_pg_refuse_ceiling_2572.rs
+33 tests/cli_write_verb_pg_refuse_ceiling_2572.rs
 97 tests/codeql_cleartext_msgs_6581_6587.rs
 1 tests/common/census_assert_cmd_10314.rs
 1 tests/common/census_env_name_10299.rs
@@ -266,7 +266,6 @@
 36 tests/enforce_identity_funnel_structural_9341.rs
 1 tests/entrypoint_does_not_override_agent_id_1231.rs
 19 tests/env_lock_singleton_gate_3523.rs
-3 tests/epoch_contract_conformance.rs
 2 tests/erasure_fanout_g30.rs
 1 tests/export_import_false_success_2490.rs
 2 tests/export_scope_desilence_1944.rs
@@ -276,7 +275,7 @@
 1 tests/fed_require_server_verify_2448.rs
 2 tests/federation_1566_embed_ship.rs
 1 tests/federation_1936_checkpoint_fed.rs
-23 tests/federation_by_id_unchecked_ceiling_4447.rs
+21 tests/federation_by_id_unchecked_ceiling_4447.rs
 1 tests/federation_catchup_api_key.rs
 1 tests/federation_erasure_replication_2446.rs
 1 tests/federation_identity_e2e.rs
@@ -294,7 +293,6 @@
 1 tests/federation_sync_since_watermark_2441.rs
 3 tests/federation_wire_notes_3204.rs
 1 tests/federation_write_ns_scope_2447.rs
-3 tests/fit_docs_b_false_claims_4000_4009.rs
 1 tests/fixtures/tls/regenerate.sh
 1 tests/forensic_transcript_redaction_1845.rs
 2 tests/form_1_synthesis.rs
@@ -404,7 +402,7 @@
 1 tests/namespace_standard_unknown_enum_rejected.rs
 2 tests/no_config_writes_nothing_7192.rs
 19 tests/no_insecure_tls_guard_8179.rs
-76 tests/no_truncating_write_ratchet_10257.rs
+72 tests/no_truncating_write_ratchet_10257.rs
 5 tests/non_version_bumping_sites_1036.rs
 1 tests/offload/registration.rs
 4 tests/ollama_client_current_thread_tokio_no_panic.rs
@@ -556,9 +554,7 @@
 12 tests/wake_hub_identity_wording_7791.rs
 5 tests/wake_hub_ops_3471.rs
 13 tests/wake_hub_readonly_modes_9562.rs
-6 tests/wake_hub_verifier_wording_7786.rs
 1 tests/wake_sink_3469.rs
-4 tests/wake_sink_scope_wording_7790.rs
 1 tests/watch_line_file_3587.rs
 1 tests/webhook_coverage.rs
 3 tests/webhook_http_parity.rs

@@ -28,7 +28,8 @@
       "scripts/ci/tests/test_docs_crypto_erase_census_walk_8346.py",
       "scripts/ci/tests/test_mcp_protocol_revision_walk_6157.py",
       "scripts/ci/tests/test_check_no_cn_ai_vendor.py",
-      "scripts/ci/tests/test_debt_doc_anchors_8599.py"
+      "scripts/ci/tests/test_debt_doc_anchors_8599.py",
+      "scripts/ci/tests/test_migrated_doc_gates_10749.py"
     ],
     "ci_tree_globs": [".github/**", "scripts/ci/**"],
     "ci_tree_exempt_globs": ["scripts/ci/tests/**"],
@@ -58,16 +59,9 @@
       "**/README.md",
       "docs/ADMIN_GUIDE.md", "docs/API_REFERENCE.md", "docs/CLI_REFERENCE.md", "docs/SECURITY.md",
       "docs/USER_GUIDE.md", "docs/forensic-export.md",
-      "docs/reference/ARCHITECTURE_REFERENCE.md",
       "docs/benchmarks/longmemeval-reflection.md",
-      "docs/compliance/**", "docs/contracts/**", "docs/deploy/**",
-      "docs/governance/**", "docs/integrations/**", "docs/spec/PORTABILITY-V2.md",
-      "docs/rationale/academic-context.md",
-      "docs/reviews/branch-hygiene-3x7-2026-09-18.*",
-      "docs/reviews/issue-audit-3x7-r2-2026-09-18.md",
-      "docs/reviews/opus5-1x3-baml-paw-20260919-evidence/assessor-*.md",
-      "docs/v0.7.0/mtp-bench-2026-05-17.md", "docs/v070-changelog.html",
-      "docs/whats-new-v08.html",
+      "docs/compliance/**", "docs/deploy/**",
+      "docs/integrations/**", "docs/spec/PORTABILITY-V2.md",
       "docs/v1.0.0/format-decisions/SIGNABLE-WRITE-V2-AND-VERIFIER-SPEC-DRAFT.md",
       "scripts/ci/tests/test_codeql_6163.py",
       "conformance/**",
@@ -98,8 +92,7 @@
       "docs/ci/PG-ISOLATION.md",
       "scripts/ci/tests/test_pg_isolated_binary_hygiene_6983.py",
       "scripts/ci/tests/test_pg_workflows_fed_label_8174.py",
-      "scripts/ci/tests/test_pgbouncer_smoke_compose_4734.py",
-      "docs/security/audit-trail-coverage.md"
+      "scripts/ci/tests/test_pgbouncer_smoke_compose_4734.py"
     ]
   },
   "job_map": {
