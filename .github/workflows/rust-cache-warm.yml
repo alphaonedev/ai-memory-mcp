@@ -367,9 +367,11 @@ jobs:
       - name: Install cargo-llvm-cov
         if: steps.rust-cache.outputs.cache-hit != 'true'
         env:
-          # f2 self-hosted runners harden ~/.cargo/bin as chattr +i immutable;
-          # a non-existent CARGO_HOME routes taiki-e/install-action to
-          # ~/.install-action/bin and adds it to GITHUB_PATH cleanly.
+          # f2 self-hosted runners harden ~/.cargo/bin as chattr +i immutable,
+          # and concurrent coverage shards share runner $HOME; isolating both
+          # HOME and CARGO_HOME routes taiki-e/install-action to a per-job
+          # $RUNNER_TEMP/install-action-home/.install-action/{tmp,bin}.
+          HOME: ${{ runner.temp }}/install-action-home
           CARGO_HOME: ${{ runner.temp }}/cargo-llvm-cov-home
         uses: taiki-e/install-action@6001e75680da9482e125349961b715573ec77af8 # cargo-llvm-cov
         with:

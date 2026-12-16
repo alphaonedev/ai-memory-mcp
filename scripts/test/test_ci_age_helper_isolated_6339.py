@@ -70,6 +70,8 @@ URL_LINES = frozenset((
     'if ! python3 -I scripts/ci/tier_credential.py run --url-file "$url_file" -- psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE \\"$CI_FED_DB\\";"; then',
     'if ! python3 -I scripts/ci/tier_credential.py run --url-file "$url_file" --database "$CI_FED_DB" -- psql -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS age; CREATE EXTENSION IF NOT EXISTS vector;"; then',
     'python3 -I scripts/ci/tier_credential.py github-env --url-file "$url_file" --database "$CI_FED_DB"',
+    # #10749 Phase 2.3: pg_pool_bootstrap reads the URL file directly; never passes password on argv or shell vars.
+    'if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup --run-id "$pg_pool_run_id" --slots "$pg_pool_slots" --url-file "$url_file" --env-file "$GITHUB_ENV"; then',
     # #9592: the wrapper setup moved out of this step into scripts/ci/pg_isolate_serial_step.py, which passes the
     # URL through the child environment only (gate check_pg_isolate_invariants.py, G1 and the source rows).
 ))
