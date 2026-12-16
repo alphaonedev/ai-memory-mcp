@@ -1344,7 +1344,7 @@ class RustScannerWalks(unittest.TestCase):
         self.assertNotIn(read_set.DIR_MARK + "docs", cands)
 
     def test_3627_walk_hits_are_covered_by_the_mirror_guard(self):
-        rust = "tests/issue_3627_retired_llm_alias.rs"
+        rust = "tests/it_sqlite_core/issue_3627_retired_llm_alias.rs"
         self.assertIn(rust, self.guarded)
         unguarded = read_set.referenced_paths(REPO, self.tracked)
         for path in ("docs/ADMIN_GUIDE.md", "scripts/ci/tests/test_impact_cargo_skip_8328.py"):
@@ -1387,7 +1387,7 @@ class RustScannerWalks(unittest.TestCase):
         self.assertFalse(cargo_skip.is_skippable(section, guard))
 
     def test_mirror_roots_cover_every_rust_root_for_skippable_notes(self):
-        rust = (REPO / "tests" / "issue_3627_retired_llm_alias.rs").read_text()
+        rust = (REPO / "tests" / "it_sqlite_core" / "issue_3627_retired_llm_alias.rs").read_text()
         match = re.search(r"const SCANNED_ROOTS:[^=]*=\s*(.*?);\n", rust, re.S)
         rust_roots = re.findall(r'"([^"]+)"', match.group(1))
         mirrored = self.section["walk_guards"][0]["roots"]

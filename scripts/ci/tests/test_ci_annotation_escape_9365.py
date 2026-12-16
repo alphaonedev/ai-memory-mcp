@@ -1611,6 +1611,7 @@ SIBLING_LOADER_EXIT_CODES = {
     # 0 ok, 2 fail closed or argparse usage. Not BASE: its by-name partition_test_binaries import loaded first, so six
     # kinds gave rc 2 "partition_test_binaries: refused: shared module workflow_annotation.py next to the script cannot
     # be loaded (<cause>)" (another script's line); a missing attribute gave rc 0, no output, the split files WRITTEN
+    "scripts/ci/consolidate_tests_codemod.py": 3,
     "scripts/ci/pg_isolate_split.py": 3,
     "scripts/ci/prune_corrupt_profraw.py": 3,
     # 0 ok, 2 usage. BASE; a missing attribute gave rc 1
@@ -1772,7 +1773,7 @@ class SiblingLoadFailsClosed(unittest.TestCase):
         """The 4 scripts on the #9399 loader: every kind, every flag set, the same exit code, one refusal line."""
         if os.geteuid() == 0:
             self.skipTest("root reads a mode-0 file")
-        self.assertEqual(len(SIBLING_LOADER_EXIT_CODES), 4)
+        self.assertEqual(len(SIBLING_LOADER_EXIT_CODES), 5)
         self.assertEqual(set(SIBLING_LOADER_REASONS), set(SIBLING_LOAD_BREAKS))
         for rel in SIBLING_LOADER_EXIT_CODES:
             for kind in SIBLING_LOAD_BREAKS:
@@ -2480,7 +2481,7 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line", "mask_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 49  # 46 on release/v1.0.0 + hf_home_private (#9509) + failure_injection (#7029) + prune_corrupt_profraw
+STREAM_SCRIPT_COUNT = 50  # 46 on release/v1.0.0 + hf_home_private (#9509) + failure_injection (#7029) + prune_corrupt_profraw + consolidate_tests_codemod (#10749)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).

@@ -4478,7 +4478,11 @@ def scan_tree(root, diagnostics=None):
     root = pathlib.Path(root)
     common = CommonModel(root)
     found = set()
-    for path in sorted((root / TESTS_REL).glob("*.rs")):
+    tests_root = root / TESTS_REL
+    candidates = sorted(tests_root.glob("*.rs")) + sorted(
+        p for p in tests_root.glob("it_*/*.rs") if p.name != "main.rs"
+    )
+    for path in candidates:
         rel = path.relative_to(root).as_posix()
         found.update("%s::%s" % (rel, name) for name in scan_file(path, common))
     if diagnostics is not None:

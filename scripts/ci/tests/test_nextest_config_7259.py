@@ -78,13 +78,13 @@ class TimingTestIsolation(unittest.TestCase):
 
     def test_the_timing_binary_reserves_every_thread_in_the_ci_profile(self):
         match = re.search(
-            r"\[\[profile\.ci\.overrides\]\]\nfilter\s*=\s*'binary\(handlers_concurrent_http_no_block\)'\n"
+            r"\[\[profile\.ci\.overrides\]\]\nfilter\s*=\s*'binary\(it_timing_exclusive\)'\n"
             r"threads-required\s*=\s*'num-cpus'",
             CONFIG)
         self.assertIsNotNone(match, 'threads-required = num-cpus override missing')
 
     def test_the_wall_clock_bound_is_not_raised(self):
-        src = (REPO / 'tests' / 'handlers_concurrent_http_no_block.rs').read_text(encoding='utf-8')
+        src = (REPO / 'tests' / 'it_timing_exclusive' / 'handlers_concurrent_http_no_block.rs').read_text(encoding='utf-8')
         self.assertIn('const MIN_WALL_CLOCK_BUDGET: Duration = Duration::from_millis(200);', src)
 
 
@@ -96,10 +96,10 @@ class ColdBuildPerProcess(unittest.TestCase):
 
     # test file -> the one stable target-dir name its cold build must use
     BUILDERS = {
-        'e2_post_ship_dry_run.rs': '"ai-memory-post-ship-converge-target"',
-        'e1_orchestration_dry_run.rs': '"ai-memory-t0-orchestrate-target"',
-        'g11_auto_link_detector.rs': '"ai-memory-auto-link-detector-target"',
-        'transcript_extractor.rs': '"ai-memory-transcript-extractor-target"',
+        'it_sqlite_misc/e2_post_ship_dry_run.rs': '"ai-memory-post-ship-converge-target"',
+        'it_sqlite_misc/e1_orchestration_dry_run.rs': '"ai-memory-t0-orchestrate-target"',
+        'it_sqlite_kg_engine/g11_auto_link_detector.rs': '"ai-memory-auto-link-detector-target"',
+        'it_sqlite_kg_engine/transcript_extractor.rs': '"ai-memory-transcript-extractor-target"',
     }
 
     def test_build_target_dirs_are_not_keyed_by_process_id(self):

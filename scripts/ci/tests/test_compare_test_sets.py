@@ -884,6 +884,34 @@ class Cli(unittest.TestCase):
         half_b.unlink()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_consolidation_map_projects_baseline_to_consolidated_binary(self):
+        import json
+        cmap = self.dir / 'consolidation_map.json'
+        cmap.write_text(json.dumps({
+            'schema_version': 1,
+            'files': {
+                'recall_basic': {'new_bin': 'it_sqlite_core', 'mod_prefix': 'recall_basic'},
+            },
+        }))
+        consolidated_nextest = NEXTEST_LOG.replace(
+            'ai-memory::recall_basic recall_one', 'ai-memory::it_sqlite_core recall_basic::recall_one'
+        ).replace(
+            'ai-memory::recall_basic recall_two', 'ai-memory::it_sqlite_core recall_basic::recall_two'
+        )
+        cand = self.dir / 'consolidated.log'
+        cand.write_text(consolidated_nextest)
+        done = self.run_cli('--cargo-log', str(self.cargo), '--nextest-log', str(cand),
+                            '--consolidation-map', str(cmap))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('IDENTICAL', done.stdout)
+
+    def test_consolidation_map_bad_schema_fails_closed(self):
+        bad = self.dir / 'bad_map.json'
+        bad.write_text('{"schema_version": 99, "files": {}}')
+        done = self.run_cli('--cargo-log', str(self.cargo), '--nextest-log', str(self.nextest),
+                            '--consolidation-map', str(bad))
+        self.assertEqual(done.returncode, 2)
+
 
 class NoShell(unittest.TestCase):
     def test_script_is_python_without_shell_true(self):

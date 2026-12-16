@@ -2218,7 +2218,7 @@ NEXTEST_PINNED_OVERRIDES = (
     ),
     (
         "[[profile.ci.overrides]]\n"
-        "filter = 'binary(handlers_concurrent_http_no_block)'\n"
+        "filter = 'binary(it_timing_exclusive)'\n"
         "threads-required = 'num-cpus'"
     ),
 )
@@ -4973,8 +4973,8 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
         self.refused(r"rust-toolchain\.toml has the key `toolchain\.channel` twice",
                      {TOOLCHAIN_FILE: '[toolchain]\nchannel = "1.99.1"\nchannel = "1.99.1"\n'})
         # array tables legitimately repeat their keys: the live manifest (several `[[test]]` / `[[bench]]`) still parses
-        names = [path for path, value in toml_entries(manifest, MANIFEST) if value is None and path[:1] == ("test",)]
-        self.assertGreater(len(names), 1, "the live manifest should hold several [[test]] tables")
+        names = [path for path, value in toml_entries(manifest, MANIFEST) if value is None and path[:1] in (("test",), ("bench",))]
+        self.assertGreater(len(names), 1, "the live manifest should hold several [[test]] / [[bench]] tables")
         census = Census(self.text)
         self.assertEqual(self.census_signature(census), self.census_signature(self.census))
 

@@ -38,7 +38,7 @@ sys.path.insert(0, str(REPO / "scripts" / "ci"))
 
 from impact import cargo_skip  # noqa: E402
 
-RUST_GUARD = REPO / "tests" / "key_dir_bind_guard_9730.rs"
+RUST_GUARD = REPO / "tests" / "it_pg_residual" / "key_dir_bind_guard_9730.rs"
 GIT_TIMEOUT_S = 120
 GUARD = "#9730 guard: "
 

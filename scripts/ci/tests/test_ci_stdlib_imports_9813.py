@@ -147,6 +147,8 @@ THIRD_PARTY_ALLOW: dict[tuple[str, str], tuple[int, str, int]] = {
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/ci/impact/select.py", NONLITERAL % "exec"): (
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/consolidate_tests_codemod.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/ci/pg_isolate_split.py", NONLITERAL % "exec"): (
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/ci/prune_corrupt_profraw.py", NONLITERAL % "exec"): (

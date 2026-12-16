@@ -55,6 +55,7 @@ total-inconsistent file is a failure, never a pass (fail closed). Standard
 library only, Python 3.9+.
 """
 import argparse
+import json
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -471,6 +472,57 @@ def parse_junit(text: str) -> Outcomes:
     return out
 
 
+def load_consolidation_map(path: str) -> Dict[str, Tuple[str, str]]:
+    """Load ``old_bin -> (new_bin, mod_prefix)`` from ``tests_consolidation_map.json`` (fail closed)."""
+    try:
+        raw = Path(path).read_text(encoding='utf-8')
+    except OSError as exc:
+        raise ParseError('consolidation map: cannot read %s: %s' % (path, exc))
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise ParseError('consolidation map: invalid JSON in %s: %s' % (path, exc))
+    if not isinstance(data, dict) or data.get('schema_version') != 1:
+        raise ParseError('consolidation map: expected object with schema_version=1 in %s' % path)
+    files = data.get('files')
+    if not isinstance(files, dict) or not files:
+        raise ParseError('consolidation map: expected non-empty "files" map in %s' % path)
+    mapping: Dict[str, Tuple[str, str]] = {}
+    seen_targets: Dict[Tuple[str, str], str] = {}
+    for old_bin, entry in files.items():
+        if not isinstance(old_bin, str) or not old_bin or not isinstance(entry, dict):
+            raise ParseError('consolidation map: malformed entry for %r' % (old_bin,))
+        new_bin = entry.get('new_bin')
+        mod_prefix = entry.get('mod_prefix')
+        if not isinstance(new_bin, str) or not new_bin or not isinstance(mod_prefix, str):
+            raise ParseError('consolidation map: missing new_bin/mod_prefix for %r' % (old_bin,))
+        norm_old = _norm(old_bin)
+        target = (_norm(new_bin), mod_prefix)
+        if mod_prefix and target in seen_targets:
+            raise ParseError(
+                'consolidation map: duplicate target %r for %r and %r'
+                % (target, seen_targets[target], norm_old)
+            )
+        if mod_prefix:
+            seen_targets[target] = norm_old
+        mapping[norm_old] = target
+    return mapping
+
+
+def remap_outcomes(outcomes: Outcomes, mapping: Dict[str, Tuple[str, str]]) -> Outcomes:
+    """Project pre-consolidation ``(old_bin, test)`` keys to ``(new_bin, mod_prefix::test)``."""
+    out: Outcomes = {}
+    for (binary, name), outcome in outcomes.items():
+        mapped = mapping.get(binary)
+        if mapped is not None:
+            new_bin, mod_prefix = mapped
+            new_name = ('%s::%s' % (mod_prefix, name)) if mod_prefix else name
+            _merge(out, (new_bin, new_name), outcome)
+        else:
+            _merge(out, (binary, name), outcome)
+    return out
+
+
 def compare(baseline: Outcomes, candidate: Outcomes) -> Report:
     """Set and outcome difference; an empty side is refused."""
     if not baseline or not candidate:
@@ -542,6 +594,9 @@ def build_parser() -> argparse.ArgumentParser:
                         'matched at the end of the line, and a marker with no such predecessor exits 2, as does a marker on the '
                         'same line as a status word and text after the marker), SETUP script lines are not tests')
     parser.add_argument('--nextest-junit', nargs='+', default=[], metavar='FILE', help='candidate: nextest JUnit XML')
+    parser.add_argument('--consolidation-map', default=None, metavar='FILE',
+                        help='optional tests_consolidation_map.json remapping baseline (old_bin, test) to '
+                             '(new_bin, mod_prefix::test) for #10749 Phase 2.2 parity checks')
     parser.add_argument('--max-list', type=int, default=DEFAULT_MAX_LIST, help='rows printed per difference list')
     return parser
 
@@ -563,6 +618,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         for text in _read(args.nextest_junit):
             for key, outcome in parse_junit(text).items():
                 _merge(candidate, key, outcome)
+        if args.consolidation_map:
+            baseline = remap_outcomes(baseline, load_consolidation_map(args.consolidation_map))
         report = compare(baseline, candidate)
     except ParseError as exc:
         wa.err('compare_test_sets: %s' % exc)
