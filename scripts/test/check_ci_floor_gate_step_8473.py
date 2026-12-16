@@ -147,9 +147,12 @@ def check(text):
         problems.append("job %s runs the gate before the 3.12 setup-python step" % JOB_ID)
     if any(v.startswith("3.9") for _, v in setups):
         problems.append("job %s has a python 3.9 leg; 3.9 is end of life" % JOB_ID)
-    suite_word = "unittest discover -s scripts/ci/tests"
+    suite_word = "unittest discover -s scripts/ci/tests -p '*_dependency_floors_8473.py'"
+    if re.search(r"unittest\s+discover\s+-s\s+scripts/ci/tests(?:\s+-p\s+['\"]?test_\*\.py['\"]?|\s*$)", body, re.M):
+        problems.append("job %s duplicates the full scripts/ci/tests suite (belongs in build-script-vetting, #10749)"
+                        % JOB_ID)
     if body.find(suite_word) < 0:
-        problems.append("job %s does not run the scripts/ci/tests suite" % JOB_ID)
+        problems.append("job %s does not run the OSV scripts/ci/tests unit suite" % JOB_ID)
     for want in PY_LEGS:
         starts = [pos for pos, v in setups if v == want]
         if not starts:
@@ -157,7 +160,7 @@ def check(text):
             continue
         end = min([pos for pos, _ in setups if pos > starts[0]] + [len(body)])
         if body.find(suite_word, starts[0], end) < 0:
-            problems.append("job %s does not run the suite after the %s setup-python step" % (JOB_ID, want))
+            problems.append("job %s does not run the OSV unit suite after the %s setup-python step" % (JOB_ID, want))
         if want == "3.x":
             seg = body[body.rfind("\n      - ", 0, starts[0]):max(body.find(suite_word, starts[0]), 0)]
             if seg.count("if: ${{ !cancelled() }}") < 2:

@@ -87,6 +87,8 @@ SITES = (
      (("workflow_annotation.py", "workflow_annotation"), ("shared_cargo_target.py", "shared_cargo_target")), ()),
     ("ci/sccache_env.py", "sccache_env", EXIT_REFUSED_SCCACHE,
      (("workflow_annotation.py", "workflow_annotation"), ("shared_cargo_target.py", "shared_cargo_target")), ()),
+    ("ci/setup_mold.py", "setup_mold", EXIT_REFUSED_SCCACHE,
+     (("workflow_annotation.py", "workflow_annotation"),), ("-I",)),
     ("bench/mesh_probe.py", "mesh_probe", 3,
      (("benchlib.py", "benchlib"), ("ops_producer.py", "ops_producer")), ()),
     ("bench/ops_producer.py", "ops_producer", 3, (("benchlib.py", "benchlib"),), ()),

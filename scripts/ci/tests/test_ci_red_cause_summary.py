@@ -81,7 +81,7 @@ WIRING = {
              "cargo clippy --locked --features sal -- -D warnings -D clippy::all -D clippy::pedantic 2>&1 | tee "
              + red_log("sal-clippy.log"), LOG_DIR_ARG, None),
             ("Build release (sal feature)", red_log("sal-build.log"),
-             "cargo build --locked --release --features sal 2>&1 | tee " + red_log("sal-build.log"), LOG_DIR_ARG, None),
+             "cargo build --locked --profile ci-release --features sal 2>&1 | tee " + red_log("sal-build.log"), LOG_DIR_ARG, None),
             ("Run lib tests (sal feature)", red_log("sal-lib.log"),
              "cargo nextest run --locked --profile ci --no-fail-fast --features sal --lib 2>&1 | tee " + red_log("sal-lib.log"), LOG_DIR_ARG, None),
         ),
@@ -1094,8 +1094,8 @@ PLANTED_EDITS = (
      "          set +e\n          cargo nextest run --locked --profile ci --no-fail-fast --features sal --lib"),
     # #9759 r1 L7: the best-effort capture and cargo's own status, one planted edit per line of the shape.
     ("L7 sal build mkdir is not best effort", ("ci.yml", "sal-feature"),
-     '          mkdir -p "${RUNNER_TEMP}/red-cause" || true\n          set +e\n          cargo build --locked --release',
-     '          mkdir -p "${RUNNER_TEMP}/red-cause"\n          set +e\n          cargo build --locked --release'),
+     '          mkdir -p "${RUNNER_TEMP}/red-cause" || true\n          set +e\n          cargo build --locked --profile ci-release',
+     '          mkdir -p "${RUNNER_TEMP}/red-cause"\n          set +e\n          cargo build --locked --profile ci-release'),
     ("L7 vectorlite clippy keeps errexit", ("ci.yml", "vectorlite-feature"),
      "          set +e\n          cargo clippy --locked --all-targets --features vectorlite",
      "          cargo clippy --locked --all-targets --features vectorlite"),

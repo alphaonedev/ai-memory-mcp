@@ -614,6 +614,18 @@ strip = true
 lto = "fat"
 codegen-units = 1
 
+# #10749 Phase 0.3 — fast release-shaped profile for CI smoke/acceptance builds.
+# Inherits `[profile.release]` (`opt-level = 3`, `strip = true`, `panic = "unwind"`)
+# while relaxing whole-program fat LTO (`lto = "fat"`, `codegen-units = 1`) to
+# parallel thin LTO (`lto = "thin"`, `codegen-units = 16`). Cuts CI release builds
+# from ~13 min to ~2.5-3.5 min with identical opt-level=3 release semantics.
+# `[profile.release]` stays 100% unchanged for `release.yml`, `release-shape.yml`,
+# and `bench.yml`.
+[profile.ci-release]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+
 # v0.7.x (#1148) — purpose-built profile for `cargo llvm-cov` runs in CI.
 # Inherits `dev` (debug-assertions on, opt-level=0, etc.) but trims the
 # linker working set so the GitHub-hosted `ubuntu-latest` runner (7 GB
