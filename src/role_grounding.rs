@@ -267,6 +267,7 @@ fn is_claim_key(key: &str) -> bool {
 
 /// Read-only counterpart of [`strip_claims`]: returns `true` when `value`
 /// contains any claim key up to [`STRIP_MAX_DEPTH`] below the top-level object.
+#[cfg(any(test, feature = "sal-postgres"))]
 fn has_claims(value: &Value, depth: usize) -> bool {
     match value {
         Value::Object(obj) => obj
@@ -282,6 +283,7 @@ fn has_claims(value: &Value, depth: usize) -> bool {
 /// Read-only predicate matching [`strip_content_principal`]: returns `true`
 /// if and only if [`strip_content_principal`] would remove at least one key
 /// from `metadata`. Single source of truth for zero-clone ingress fast paths.
+#[cfg(any(test, feature = "sal-postgres"))]
 #[must_use]
 pub(crate) fn has_content_principal_claim(metadata: &Value) -> bool {
     has_claims(metadata, 0)

@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 749;
+const STATICS_TABLE_ROWS: usize = 753;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -6538,6 +6538,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/config/shape/detector.rs", "BOOT_ASSESSMENT"),
     ("src/corroboration/config.rs", "BOOT_CONFIG"),
     ("src/embeddings.rs", "ACTIVE_EMBEDDING_SPACE"),
+    ("src/embeddings.rs", "CACHE_TEST_LOCK"),
     ("src/embeddings.rs", "QUERY_EMBED_CACHE"),
     ("src/embeddings/test_hold_hook.rs", "HOLDS"),
     ("src/erasure/archive_sync.rs", "CURSORS"),
@@ -6628,6 +6629,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/store/delete_link_owner_9466_tests.rs", "READ_FAULTS"),
     ("src/store/postgres.rs", "PG_BOOTSTRAP_TEST_LOCK"),
     ("src/store/sqlite.rs", "OWNER_GATE_TEST_HOOK"),
+    (
+        "src/store/sqlite/reclassify_txn_5084_tests.rs",
+        "RECLASSIFY_HOOK_5084",
+    ),
     ("src/store_url/env_guard.rs", "LOCK"),
     ("src/subscriptions.rs", "DISPATCH_IDLE"),
     ("src/subscriptions.rs", "DISPATCH_SEMAPHORE"),
@@ -7003,7 +7008,7 @@ fn lock_rows_are_the_hand_written_set_10251() {
         .map(|r| (r.path.as_str(), r.name.as_str()))
         .collect();
     let want: BTreeSet<(&str, &str)> = LOCK_ROWS.iter().copied().collect();
-    assert_eq!(want.len(), 372, "LOCK_ROWS holds a duplicate");
+    assert_eq!(want.len(), 374, "LOCK_ROWS holds a duplicate");
     let extra: Vec<_> = got.difference(&want).collect();
     let lost: Vec<_> = want.difference(&got).collect();
     assert_eq!((extra, lost), (Vec::new(), Vec::new()));
