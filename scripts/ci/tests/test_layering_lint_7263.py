@@ -1719,6 +1719,220 @@ class TestRound5LocalLookaheadRegressions(SyntheticRepoMixin, unittest.TestCase)
         self.assertIn("models->mcp", pairs)
 
 
+class TestRound6HrtbGenericAndMacroPatRegressions(SyntheticRepoMixin, unittest.TestCase):
+    """Regression tests for Round-6 findings: HRTB `for<'a>`/`for<>`, generic parameter
+    `#[cfg(test)]` lists (`const N`, `T`, `'a`, bounds, defaults), and match-arm macro patterns."""
+
+    def test_hrtb_for_binder_types_in_tuple_structs_variants_and_fn_aliases(self) -> None:
+        cases = [
+            (
+                "NEW_P7_hrtb_for_tuple_struct",
+                "pub struct S(#[cfg(test)] for<'a> fn(&'a u32), pub crate::mcp::Tool);\n",
+            ),
+            (
+                "NEW_P8_hrtb_for_enum_variant",
+                "pub enum E { V(#[cfg(test)] for<'a> fn(&'a u32), crate::mcp::Tool) }\n",
+            ),
+            (
+                "NEW_P9_hrtb_for_unsafe_fn",
+                "pub struct S(#[cfg(test)] for<'a> unsafe fn(&'a u32), pub crate::mcp::Tool);\n",
+            ),
+            (
+                "NEW_P10_hrtb_for_extern_fn",
+                'pub struct S(#[cfg(test)] for<\'a> extern "C" fn(&\'a u32), pub crate::mcp::Tool);\n',
+            ),
+            (
+                "NEW_P26_fn_ptr_param_hrtb",
+                "pub type F = fn(#[cfg(test)] for<'a> fn(&'a u32), crate::mcp::Tool);\n",
+            ),
+            (
+                "G9_for_empty_binder_tuple_struct",
+                "pub struct S(#[cfg(test)] for<> fn(u32), pub crate::mcp::Tool);\n",
+            ),
+            (
+                "G10_for_lifetime_in_fn_type_alias",
+                "pub type F = fn(#[cfg(test)] for<> fn(u32), crate::mcp::Tool);\n",
+            ),
+            (
+                "pub_hrtb_tuple_struct",
+                "pub struct S(#[cfg(test)] pub for<'a> fn(&'a u32), pub crate::mcp::Tool);\n",
+            ),
+        ]
+        for label, models_rs in cases:
+            with self.subTest(case=label):
+                repo = self.make_repo({"models.rs": models_rs, "mcp.rs": ""}, baseline_edges={})
+                proc = self.run_cli(repo, "--check", "--json")
+                self.assertEqual(
+                    proc.returncode,
+                    LINT.EXIT_VIOLATION,
+                    f"case {label} failed: {proc.stdout}\n{proc.stderr}",
+                )
+                pairs = {
+                    v.get("pair")
+                    for v in json.loads(proc.stdout)["violations"]
+                    if v["kind"] == "new_upward_edge"
+                }
+                self.assertIn("models->mcp", pairs, f"case {label} missed models->mcp")
+
+    def test_cfg_test_generic_params_across_all_item_kinds(self) -> None:
+        cases = [
+            (
+                "G12_type_param_swallows_next_fn",
+                "pub struct S<#[cfg(test)] T> { pub x: u32 }\n"
+                "pub fn leak() { let _ = crate::mcp::Tool; }\n",
+            ),
+            (
+                "NEW_P1_const_generic_struct_braced",
+                "pub struct S<#[cfg(test)] const N: usize> { pub b: crate::mcp::Tool }\n",
+            ),
+            (
+                "NEW_P2_const_generic_struct_tuple",
+                "pub struct S<#[cfg(test)] const N: usize, T = crate::mcp::Tool>(pub T);\n",
+            ),
+            (
+                "NEW_P3_const_generic_fn",
+                "pub fn f<#[cfg(test)] const N: usize>(_x: crate::mcp::Tool) {}\n",
+            ),
+            (
+                "NEW_P4_const_generic_enum",
+                "pub enum E<#[cfg(test)] const N: usize> { A(crate::mcp::Tool) }\n",
+            ),
+            (
+                "NEW_P5_const_generic_trait",
+                "pub trait Tr<#[cfg(test)] const N: usize> { fn g() -> crate::mcp::Tool; }\n",
+            ),
+            (
+                "NEW_P6_const_generic_default",
+                "pub struct S<#[cfg(test)] const N: usize = 1> { pub b: crate::mcp::Tool }\n",
+            ),
+            (
+                "NEW_P28_const_generic_impl",
+                "pub struct S<const N: usize>;\n"
+                "impl<#[cfg(test)] const M: usize> S<1> { pub fn g() { let _ = crate::mcp::Tool; } }\n",
+            ),
+            (
+                "NEW_P29_const_generic_type_alias",
+                "pub type A<#[cfg(test)] const N: usize> = crate::mcp::Tool;\n",
+            ),
+            (
+                "NEW_P30_const_generic_swallows_next_fn",
+                "pub struct S<#[cfg(test)] const N: usize> { pub x: u32 }\n"
+                "pub fn leak() { let _ = crate::mcp::Tool; }\n",
+            ),
+            (
+                "G1_type_param_no_comma_struct",
+                "pub struct S<#[cfg(test)] T> { pub b: crate::mcp::Tool }\n",
+            ),
+            (
+                "G2_lifetime_param_no_comma_struct",
+                "pub struct S<#[cfg(test)] 'a> { pub b: crate::mcp::Tool }\n",
+            ),
+            (
+                "G3_type_param_default_no_comma",
+                "pub struct S<#[cfg(test)] T = u32> { pub b: crate::mcp::Tool }\n",
+            ),
+            (
+                "G4_type_param_bound_no_comma",
+                "pub struct S<#[cfg(test)] T: Copy> { pub b: crate::mcp::Tool }\n",
+            ),
+            (
+                "G5_type_param_last_of_two",
+                "pub struct S<A, #[cfg(test)] T> { pub a: A, pub b: crate::mcp::Tool }\n",
+            ),
+            (
+                "G6_fn_type_param_no_comma",
+                "pub fn f<#[cfg(test)] T>() { let _ = crate::mcp::Tool; }\n",
+            ),
+            (
+                "G7_fn_lifetime_param_no_comma",
+                "pub fn f<#[cfg(test)] 'a>() { let _ = crate::mcp::Tool; }\n",
+            ),
+            (
+                "G8_enum_type_param_no_comma",
+                "pub enum E<#[cfg(test)] T> { A(crate::mcp::Tool) }\n",
+            ),
+            (
+                "G11_const_param_last_of_two",
+                "pub struct S<A, #[cfg(test)] const N: usize> { pub a: A, pub b: crate::mcp::Tool }\n",
+            ),
+            (
+                "nested_angle_bound_and_default_with_arrow",
+                "pub struct S<A: Fn() -> u32, #[cfg(test)] T: Into<u32> = Option<Vec<u32>>> {\n"
+                "    pub a: A,\n"
+                "    pub b: crate::mcp::Tool,\n"
+                "}\n",
+            ),
+            (
+                "const_generic_braced_default_with_gt",
+                "pub struct S<#[cfg(test)] const N: usize = { if 2 > 1 { 1 } else { 0 } }> {\n"
+                "    pub b: crate::mcp::Tool,\n"
+                "}\n",
+            ),
+            (
+                "raw_ident_struct_with_generic_param",
+                "pub struct r#type<#[cfg(test)] T> { pub b: crate::mcp::Tool }\n",
+            ),
+            (
+                "hrtb_cfg_test_lifetime_param",
+                "pub type F = for<#[cfg(test)] 'a> fn(crate::mcp::Tool);\n",
+            ),
+            (
+                "two_consecutive_cfg_test_generic_params",
+                "pub struct S<#[cfg(test)] A, #[cfg(test)] const N: usize = { 1 }> {\n"
+                "    pub b: crate::mcp::Tool,\n"
+                "}\n",
+            ),
+        ]
+        for label, models_rs in cases:
+            with self.subTest(case=label):
+                repo = self.make_repo({"models.rs": models_rs, "mcp.rs": ""}, baseline_edges={})
+                proc = self.run_cli(repo, "--check", "--json")
+                self.assertEqual(
+                    proc.returncode,
+                    LINT.EXIT_VIOLATION,
+                    f"case {label} failed: {proc.stdout}\n{proc.stderr}",
+                )
+                pairs = {
+                    v.get("pair")
+                    for v in json.loads(proc.stdout)["violations"]
+                    if v["kind"] == "new_upward_edge"
+                }
+                self.assertIn("models->mcp", pairs, f"case {label} missed models->mcp")
+
+    def test_non_generic_gt_and_match_arm_macro_patterns_do_not_false_positive(self) -> None:
+        models_rs = (
+            "macro_rules! z { () => { 0 }; }\n"
+            "pub fn f(x: u32, y: u32, a: u32, b: u32) -> u32 {\n"
+            "    let _ = (x < y, #[cfg(test)] (a > b && crate::mcp::FLAG));\n"
+            "    let _ = match x {\n"
+            "        0 => 1,\n"
+            "        #[cfg(test)] a if a > 0 => crate::mcp::CONST,\n"
+            "        #[cfg(test)] z!() => crate::mcp::CONST,\n"
+            "        #[cfg(test)] z!() | 2 => crate::mcp::CONST,\n"
+            "        #[cfg(test)] z!() if x > 3 => { crate::mcp::CONST }\n"
+            "        #[cfg(test)] z! { 0 } => crate::mcp::CONST,\n"
+            "        _ => 0,\n"
+            "    };\n"
+            "    0\n"
+            "}\n"
+        )
+        repo = self.make_repo({"models.rs": models_rs, "mcp.rs": ""}, baseline_edges={})
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_OK, f"false positive: {proc.stdout}")
+
+    def test_alternating_comma_cfg_test_args_stay_linear(self) -> None:
+        args = ", ".join("x, #[cfg(test)] y" for _ in range(2000))
+        models_rs = f"pub fn f(x: u32, y: u32) {{ let _ = ({args}); }}\n"
+        t0 = time.monotonic()
+        prod, whole_test, _, _, _ = LINT.strip_cfg_test_prod_code(
+            models_rs, Path("src/models.rs")
+        )
+        elapsed = time.monotonic() - t0
+        self.assertFalse(whole_test)
+        self.assertNotIn("y,", prod)
+        self.assertLess(elapsed, 0.5, f"generic backward scan not linear: {elapsed:.3f}s")
+
+
 class TestWorkflowWiring(unittest.TestCase):
     """Verify `.github/workflows/c8-precheck.yml` wires the layering lint gate."""
 

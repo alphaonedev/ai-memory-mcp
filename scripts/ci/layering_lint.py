@@ -16,10 +16,10 @@ Properties:
     preserving lifetimes.
   - Lexer-based `#[path = ...]` and `#[cfg_attr(..., path = ...)]` parsing
     supporting both quoted and raw strings (`r"..."`, `r#"..."#`).
-  - Container-kind delimiter tracking (`struct_body`, `enum_body`, `union_body`,
-    `match_body`, `paren`, `bracket`, `block_or_mod`) for sound `#[cfg(test)]`
-    skipping across all Rust 2024 constructs (items, macros, labeled blocks,
-    contextual keywords, fields, variants, params, match arms, array elements).
+  - Local-lookahead `#[cfg(<test-only>)]` target classification with a fail-closed
+    `comma_or_expr` default plus backward-memoized O(n) generic-parameter list
+    detection (covering items, macros, labeled blocks, contextual keywords,
+    HRTBs, generic params, fields, variants, params, match arms, array elements).
   - Header-scoped `#![cfg(test)]` with monotonic O(n) guard.
   - Prefix-carrying iterative `use`-tree walker for `crate::` and `super::`
     (including `:crate::`, `r#ident`, nested `{{...}}`, `use super::{super::...}`).
@@ -99,13 +99,14 @@ ATTR_BRACKET_STOP_RE = re.compile(
     r'/[/*]|"|\'|(?:\b(?:br|cr|r)[#"])|(?:\b[bc]["\'])|\[|\]'
 )
 ITEM_SKIP_STOP_RE = re.compile(
-    r'/[/*]|"|\'|(?:\b(?:br|cr|r)[#"])|(?:\b[bc]["\'])|=>|[{}\(\)\[\];,]'
+    r'/[/*]|"|\'|(?:\b(?:br|cr|r)[#"])|(?:\b[bc]["\'])|=>|->|<=|>=|[{}\(\)\[\];,<>]'
 )
 REF_SCAN_STOP_RE = re.compile(r"\bcrate\b|\bsuper\b|\bmod\b|[{}]")
 REF_SCAN_CRATE_SUPER_RE = re.compile(r"\bcrate\b|\bsuper\b")
 
 TEST_ONLY_FEATURES = frozenset({"test-support", "test-with-models"})
 COMMA_OR_EXPR_FOLLOWERS = frozenset({",", ":", "=>", "|", "}", ")", "]"})
+GENERIC_OWNER_KEYWORDS = frozenset({"struct", "enum", "union", "trait", "type", "fn"})
 ITEM_DISALLOWED_TYPE_NAMES = frozenset(
     {
         "as",
@@ -1373,11 +1374,151 @@ def _classify_cfg_target(text: str, start: int) -> str:
             nk, nv, _, _, _ = _next_rust_tok(text, cur_e)
             if nk == "punct" and nv == "{":
                 return "block"
-        if cur_v in ("loop", "while", "for", "match"):
+        if cur_v == "for":
+            nk, nv, _, ns, ne = _next_rust_tok(text, cur_e)
+            if nk == "punct" and nv == "<":
+                mk, mv, _, _, _ = _next_rust_tok(text, ne)
+                if mk == "lifetime" or (mk == "punct" and mv in (">", "#")):
+                    return "comma_or_expr"
+                after_angle = _skip_balanced_delim(text, ns, "<", ">")
+                ak, av, _, _, _ = _next_rust_tok(text, after_angle)
+                return "block" if (ak == "punct" and av == "::") else "comma_or_expr"
+            return "block"
+        if cur_v in ("loop", "while", "match"):
             return "block"
 
     # Rule C: fail-closed default for everything else (fields, variants, bindings, arms, elements).
     return "comma_or_expr"
+
+
+def _in_generic_param_list(
+    out: list[str],
+    memo: tuple[int, bool] | None,
+) -> tuple[bool, tuple[int, bool] | None]:
+    """Detect whether the current position at the end of `out` is inside a Rust generic
+    parameter list (`< ... >`) using strictly O(n)-amortized memoized backward scanning.
+
+    Returns `(is_in_generic_param_list, updated_memo)`.
+    """
+    end_idx = len(out)
+
+    def step_left(ci: int, pos: int) -> tuple[int, int]:
+        pos -= 1
+        while ci >= 0 and pos < 0:
+            ci -= 1
+            if ci >= 0:
+                pos = len(out[ci]) - 1
+        return ci, pos
+
+    def peek_left_char(ci: int, pos: int) -> str:
+        nci, npos = step_left(ci, pos)
+        if nci < 0:
+            return ""
+        return out[nci][npos]
+
+    def read_word_left(ci: int, pos: int) -> tuple[str | None, bool, int, int]:
+        while ci >= 0 and out[ci][pos].isspace():
+            ci, pos = step_left(ci, pos)
+        if ci < 0 or not _is_ident_char(out[ci][pos]):
+            return None, False, ci, pos
+        chars: list[str] = []
+        while ci >= 0 and _is_ident_char(out[ci][pos]) and len(chars) < 256:
+            chars.append(out[ci][pos])
+            ci, pos = step_left(ci, pos)
+        word = "".join(reversed(chars))
+        is_raw = False
+        if ci >= 0 and out[ci][pos] == "#":
+            r_ci, r_pos = step_left(ci, pos)
+            if r_ci >= 0 and out[r_ci][r_pos] == "r":
+                before_r = peek_left_char(r_ci, r_pos)
+                if not before_r or not _is_ident_char(before_r):
+                    is_raw = True
+                    ci, pos = step_left(r_ci, r_pos)
+        return word, is_raw, ci, pos
+
+    # Find last non-whitespace char in `out` (fast O(1) exit for `{`, `}`, `;`, `=`, etc.).
+    # Preserve `memo` untouched on fast exit since we did not scan to an enclosing opener.
+    ci, pos = step_left(end_idx, 0)
+    while ci >= 0 and out[ci][pos].isspace():
+        ci, pos = step_left(ci, pos)
+    if ci < 0 or out[ci][pos] not in ("<", ","):
+        return False, memo
+
+    memo_idx = memo[0] if memo is not None else -1
+    memo_val = memo[1] if memo is not None else False
+
+    paren_d = 0
+    bracket_d = 0
+    brace_d = 0
+    angle_d = 0
+
+    while ci >= 0:
+        if (
+            ci < memo_idx
+            and paren_d == 0
+            and bracket_d == 0
+            and brace_d == 0
+            and angle_d == 0
+        ):
+            return memo_val, (end_idx, memo_val)
+
+        ch = out[ci][pos]
+        if ch == ")":
+            paren_d += 1
+        elif ch == "(":
+            if paren_d > 0:
+                paren_d -= 1
+            else:
+                return False, (end_idx, False)
+        elif ch == "]":
+            bracket_d += 1
+        elif ch == "[":
+            if bracket_d > 0:
+                bracket_d -= 1
+            else:
+                return False, (end_idx, False)
+        elif ch == "}":
+            brace_d += 1
+        elif ch == "{":
+            if brace_d > 0:
+                brace_d -= 1
+            else:
+                return False, (end_idx, False)
+        elif paren_d == 0 and bracket_d == 0 and brace_d == 0:
+            if ch == ";":
+                return False, (end_idx, False)
+            if ch == ">":
+                left = peek_left_char(ci, pos)
+                if left == "-":
+                    # `->` return arrow, not closing angle bracket
+                    ci, pos = step_left(ci, pos)
+                elif left == "=":
+                    if angle_d == 0:
+                        return False, (end_idx, False)
+                    ci, pos = step_left(ci, pos)
+                else:
+                    angle_d += 1
+            elif ch == "<":
+                if angle_d > 0:
+                    angle_d -= 1
+                else:
+                    nci, npos = step_left(ci, pos)
+                    w1, raw1, nci, npos = read_word_left(nci, npos)
+                    if w1 is None:
+                        return False, (end_idx, False)
+                    if not raw1 and w1 in ("impl", "for"):
+                        return True, (end_idx, True)
+                    w2, raw2, _, _ = read_word_left(nci, npos)
+                    if w2 is not None and not raw2 and w2 in GENERIC_OWNER_KEYWORDS:
+                        return True, (end_idx, True)
+                    return False, (end_idx, False)
+            elif ch == "=" and peek_left_char(ci, pos) == "<":
+                # `<=` comparison operator inside expression, not opening angle bracket
+                ci, pos = step_left(ci, pos)
+
+        ci, pos = step_left(ci, pos)
+
+    return False, (end_idx, False)
 
 
 def _skip_rust_item(
@@ -1385,7 +1526,7 @@ def _skip_rust_item(
     item_start: int,
     forced_kind: str | None = None,
 ) -> tuple[str, int]:
-    """Skip one Rust item/field/variant/param/arm starting at `item_start` in O(n) time.
+    """Skip one Rust item/field/variant/param/arm/generic-param starting at `item_start` in O(n) time.
 
     Returns `(comment_stripped_item_prefix, end_pos)`.
     """
@@ -1397,16 +1538,23 @@ def _skip_rust_item(
         if delim is not None:
             close_ch = {"{": "}", "(": ")", "[": "]"}[delim]
             end_pos = _skip_balanced_delim(text, delim_pos, delim, close_ch)
-            if delim in ("(", "["):
-                pk, pv, _, _, pe = _next_rust_tok(text, end_pos)
-                if pk == "punct" and pv in (";", ","):
+            pk, pv, praw, _, pe = _next_rust_tok(text, end_pos)
+            if forced_kind is None and (
+                (pk == "punct" and pv in ("=>", "|"))
+                or (pk == "ident" and not praw and pv == "if")
+            ):
+                item_kind = "comma_or_expr"
+            else:
+                if delim in ("(", "[") and pk == "punct" and pv in (";", ","):
                     return "", pe
-            return "", end_pos
-        item_kind = "comma_or_expr"
+                return "", end_pos
+        else:
+            item_kind = "comma_or_expr"
 
     brace_depth = 0
     paren_depth = 0
     bracket_depth = 0
+    angle_depth = 0
     seen_brace = False
     k = item_start
     header_parts: list[str] = []
@@ -1460,6 +1608,25 @@ def _skip_rust_item(
             continue
 
         at_zero = brace_depth == 0 and paren_depth == 0 and bracket_depth == 0
+
+        if tok in ("->", "<=", ">="):
+            k = m.end()
+            continue
+
+        if tok == "<":
+            if at_zero and item_kind == "generic_param":
+                angle_depth += 1
+            k = m.end()
+            continue
+
+        if tok == ">":
+            if at_zero and item_kind == "generic_param":
+                if angle_depth > 0:
+                    angle_depth -= 1
+                else:
+                    return "".join(header_parts), ms
+            k = m.end()
+            continue
 
         if tok == "=>":
             if at_zero and item_kind == "comma_or_expr":
@@ -1538,7 +1705,10 @@ def _skip_rust_item(
             continue
 
         if tok == ",":
-            if at_zero and item_kind == "comma_or_expr":
+            if at_zero and (
+                item_kind == "comma_or_expr"
+                or (item_kind == "generic_param" and angle_depth == 0)
+            ):
                 return "".join(header_parts), m.end()
             k = m.end()
             continue
@@ -1657,6 +1827,7 @@ def strip_cfg_test_prod_code(
     mod_state = 0
     pending_mod_name = ""
     seen_non_header_token = False
+    generic_param_memo: tuple[int, bool] | None = None
 
     def sync_mod_and_depth() -> None:
         nonlocal out_synced_idx, brace_depth, pending_inline_mod_paths
@@ -1856,7 +2027,14 @@ def strip_cfg_test_prod_code(
                 extracted_test_paths.extend(t_paths)
 
             if stack_is_test:
-                item_header, item_end = _skip_rust_item(raw_text, k)
+                in_generic, generic_param_memo = _in_generic_param_list(
+                    out, generic_param_memo
+                )
+                item_header, item_end = _skip_rust_item(
+                    raw_text,
+                    k,
+                    forced_kind="generic_param" if in_generic else None,
+                )
                 m_mod = EXT_MOD_RE.match(item_header.strip())
                 if m_mod:
                     sync_mod_and_depth()
