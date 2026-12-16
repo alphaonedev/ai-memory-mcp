@@ -586,7 +586,7 @@ class TestLinearTimePerformance(SyntheticRepoMixin, unittest.TestCase):
         self.assertGreaterEqual(big_src.count("\n"), PERF_LINE_COUNT)
 
         t0 = time.monotonic()
-        prod_code, is_test, _, _, _ = LINT.strip_cfg_test_prod_code(big_src, Path("src/models.rs"))
+        prod_code, is_test, _, _, _ = LINT.strip_cfg_test_prod_code(big_src, Path("src", "models.rs"))
         refs = LINT.extract_crate_refs(prod_code, frozenset({"models", "mcp", "handlers"}), {})
         elapsed = time.monotonic() - t0
 
@@ -611,7 +611,7 @@ class TestLinearTimePerformance(SyntheticRepoMixin, unittest.TestCase):
             + "use crate::mcp::caught;\n"
         )
         t0 = time.monotonic()
-        prod_code, _, _, _, _ = LINT.strip_cfg_test_prod_code(adversarial, Path("src/models.rs"))
+        prod_code, _, _, _, _ = LINT.strip_cfg_test_prod_code(adversarial, Path("src", "models.rs"))
         refs = LINT.extract_crate_refs(prod_code, frozenset({"models", "mcp"}), {})
         elapsed = time.monotonic() - t0
 
@@ -662,7 +662,7 @@ class TestRound1AdversarialRegressions(SyntheticRepoMixin, unittest.TestCase):
 
     def test_unclosed_inner_attr_dos_stays_linear(self) -> None:
         t0 = time.monotonic()
-        LINT.strip_cfg_test_prod_code("#![" * 4000, Path("src/models.rs"))
+        LINT.strip_cfg_test_prod_code("#![" * 4000, Path("src", "models.rs"))
         elapsed = time.monotonic() - t0
         self.assertLess(elapsed, 0.5, f"4000x unclosed #![ took {elapsed:.4f}s")
 
@@ -891,7 +891,7 @@ class TestRound1AdversarialRegressions(SyntheticRepoMixin, unittest.TestCase):
         ]
         self.assertEqual(unproven, ["smug"])
 
-        # Stale [test_only] entry with no files under src/
+        # Stale [test_only] entry with no files under source root
         toml_stale = MINIMAL_TOML.replace("modules = []", 'modules = ["ghost_tests"]')
         repo_stale = self.make_repo({"models.rs": ""}, baseline_edges={}, toml_text=toml_stale)
         proc_stale = self.run_cli(repo_stale, "--check", "--json")
@@ -919,7 +919,7 @@ class TestRound1AdversarialRegressions(SyntheticRepoMixin, unittest.TestCase):
         self.assertEqual(json.loads(proc.stdout)["current_total"], 0)
 
     def test_in_repo_symlink_dir_and_dot_rs_file_fail_closed(self) -> None:
-        # In-repo symlinked directory under src/
+        # In-repo symlinked directory under source root
         repo_sym = self.make_repo({"models/mod.rs": "pub mod sub;\n", "mcp.rs": ""}, baseline_edges={})
         hidden_dir = repo_sym / "hidden_code"
         hidden_dir.mkdir()
@@ -929,7 +929,7 @@ class TestRound1AdversarialRegressions(SyntheticRepoMixin, unittest.TestCase):
         self.assertEqual(proc_sym.returncode, LINT.EXIT_ERROR)
         self.assertIn("symlink", proc_sym.stderr.lower())
 
-        # Dot-prefixed .rs file under src/
+        # Dot-prefixed .rs file under source root
         repo_dot = self.make_repo(
             {
                 "models.rs": '#[path = ".hidden.rs"]\nmod hidden;\n',
@@ -1925,7 +1925,7 @@ class TestRound6HrtbGenericAndMacroPatRegressions(SyntheticRepoMixin, unittest.T
         models_rs = f"pub fn f(x: u32, y: u32) {{ let _ = ({args}); }}\n"
         t0 = time.monotonic()
         prod, whole_test, _, _, _ = LINT.strip_cfg_test_prod_code(
-            models_rs, Path("src/models.rs")
+            models_rs, Path("src", "models.rs")
         )
         elapsed = time.monotonic() - t0
         self.assertFalse(whole_test)
@@ -2079,7 +2079,7 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
         models_rs = f"pub fn f(y: u32) {{ let _ = ({args}); }}\n"
         t0 = time.monotonic()
         prod, whole_test, _, _, _ = LINT.strip_cfg_test_prod_code(
-            models_rs, Path("src/models.rs")
+            models_rs, Path("src", "models.rs")
         )
         elapsed = time.monotonic() - t0
         self.assertFalse(whole_test)
@@ -2098,7 +2098,7 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
         )
         t0 = time.monotonic()
         _, whole_test, _, _, _ = LINT.strip_cfg_test_prod_code(
-            zero_body, Path("src/models.rs")
+            zero_body, Path("src", "models.rs")
         )
         elapsed = time.monotonic() - t0
         self.assertFalse(whole_test)
@@ -2149,7 +2149,7 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
         for label, src in nested_cases:
             with self.subTest(case=label):
                 t0 = time.monotonic()
-                _, wt, _, _, _ = LINT.strip_cfg_test_prod_code(src, Path("src/models.rs"))
+                _, wt, _, _, _ = LINT.strip_cfg_test_prod_code(src, Path("src", "models.rs"))
                 dt = time.monotonic() - t0
                 self.assertFalse(wt)
                 self.assertLess(dt, 0.5, f"{label} took {dt:.3f}s (>= 0.5s)")
@@ -2181,7 +2181,7 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
                 "pub fn f(x: u32, y: u32) { take(dummy as for<#[cfg(test)] 'a> fn(u32), #[cfg(test)] if x < y { 1 } else { 2 }, #[cfg(test)] if x > y { crate::mcp::CONST } else { 0 }); }\n",
             ]
             for s in parity_inputs:
-                LINT.strip_cfg_test_prod_code(s, Path("src/models.rs"))
+                LINT.strip_cfg_test_prod_code(s, Path("src", "models.rs"))
         finally:
             LINT._in_generic_param_list = orig_fn
         self.assertEqual(mismatches, [], f"jump/memo parity mismatches: {mismatches}")
@@ -2236,7 +2236,7 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
         for label, src in dos_cases:
             with self.subTest(case=label):
                 t0 = time.monotonic()
-                _, wt, _, _, _ = LINT.strip_cfg_test_prod_code(src, Path("src/models.rs"))
+                _, wt, _, _, _ = LINT.strip_cfg_test_prod_code(src, Path("src", "models.rs"))
                 dt = time.monotonic() - t0
                 self.assertFalse(wt)
                 self.assertLess(dt, 0.5, f"{label} took {dt:.3f}s (>= 0.5s)")
@@ -2266,7 +2266,7 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
                 "))) , #[cfg(test)] 1, ), #[cfg(test)] 2\n",
                 "pub struct S<A = ([0, #[cfg(test)] 1)], #[cfg(test)] B, C = { ( [ ) ] 0 }, #[cfg(test)] const N: usize> { pub x: u32 }\n",
             ):
-                LINT.strip_cfg_test_prod_code(s, Path("src/models.rs"))
+                LINT.strip_cfg_test_prod_code(s, Path("src", "models.rs"))
         finally:
             LINT._in_generic_param_list = orig_fn
         self.assertEqual(mismatches, [], f"dead-closer parity mismatches: {mismatches}")
@@ -2333,7 +2333,7 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
         for label, src in dos_cases:
             with self.subTest(case=label):
                 t0 = time.monotonic()
-                _, wt, _, _, _ = LINT.strip_cfg_test_prod_code(src, Path("src/models.rs"))
+                _, wt, _, _, _ = LINT.strip_cfg_test_prod_code(src, Path("src", "models.rs"))
                 dt = time.monotonic() - t0
                 self.assertFalse(wt)
                 self.assertLess(dt, 0.5, f"{label} took {dt:.3f}s (>= 0.5s)")
@@ -2363,7 +2363,7 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
                 "pub struct S<#[cfg(test)] A, #[cfg(test)] B, #[cfg(test)] const N: usize> { pub x: u32 }\n",
                 "pub fn f() {}\n#[cfg(test)] fn a() {}\n#[cfg(test)] fn b() {}\n",
             ):
-                LINT.strip_cfg_test_prod_code(s, Path("src/models.rs"))
+                LINT.strip_cfg_test_prod_code(s, Path("src", "models.rs"))
         finally:
             LINT._in_generic_param_list = orig_fn
         self.assertEqual(mismatches, [], f"r10 jump/memo parity mismatches: {mismatches}")

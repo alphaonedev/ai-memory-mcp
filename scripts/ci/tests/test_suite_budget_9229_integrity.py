@@ -76,7 +76,7 @@ LABEL_SHARD = {
     4: "full suite shard 4/4: doc tests",
 }
 LABEL_FALLBACK = "full suite (cargo test)"
-IMPACT = "recall_observability"
+IMPACT = "it_sqlite_core"
 FORGED_SECONDS_FILE = "suite-9229-seconds.txt"  # the RUNNER_TEMP path the base step summed (S1)
 
 # Hostile corpus (class C), named constants.

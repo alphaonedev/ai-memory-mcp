@@ -25,9 +25,9 @@ Properties:
     (including `:crate::`, `r#ident`, nested `{{...}}`, `use super::{super::...}`).
   - Inline-`mod` directory-stack walk for production reachability BFS plus a
     hard same-top-level-module boundary on `#[cfg(test)]` exclusions.
-- Fail-closed on unmapped top-level `src/` modules, dot-prefixed `.rs` files,
-  unproven/stale `[test_only]` entries, any symlink under `src/`, ancestor or
-  target symlinks on `--update-baseline`, empty `src/` trees, duplicate-key /
+- Fail-closed on unmapped top-level source modules, dot-prefixed `.rs` files,
+  unproven/stale `[test_only]` entries, any symlink under the source tree, ancestor or
+  target symlinks on `--update-baseline`, empty source trees, duplicate-key /
   unknown-key / non-upward baseline JSON, or non-zero `target_upward_edges`.
 """
 
@@ -48,6 +48,45 @@ from typing import Any
 EXIT_OK = 0
 EXIT_VIOLATION = 1
 EXIT_ERROR = 2
+
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "layering_lint"
+WA_RELATIVE_PATH = "workflow_annotation.py"
+WA_REQUIRED = ("err", "out")
+WA_EXIT_LOAD_REFUSED = 3
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=layering_lint refused::layering_lint: refused: shared module"
+          " workflow_annotation.py next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
 
 CONFIG_VERSION = 1
 BASELINE_VERSION = 1
@@ -2626,7 +2665,7 @@ def _ensure_within_repo(path: Path, repo_root: Path) -> Path:
     try:
         resolved = path.resolve(strict=True)
     except OSError as exc:
-        raise LayeringConfigError(f"unresolvable or broken path under src/: {path}: {exc}") from exc
+        raise LayeringConfigError(f"unresolvable or broken path under {SRC_DIR_NAME}: {path}: {exc}") from exc
     if not resolved.is_relative_to(repo_root):
         raise LayeringConfigError(
             f"symlink escape detected: {path} resolves outside repo root {repo_root} -> {resolved}"
@@ -2637,16 +2676,16 @@ def _ensure_within_repo(path: Path, repo_root: Path) -> Path:
 def _reject_symlink(path: Path) -> None:
     """Fail closed if `path` is a symlink (regardless of target)."""
     if path.is_symlink():
-        raise LayeringConfigError(f"symlink under src/ is forbidden: {path}")
+        raise LayeringConfigError(f"symlink under {SRC_DIR_NAME} is forbidden: {path}")
 
 
 def _walk_src_rs_files(src_dir: Path, repo_root: Path) -> tuple[list[Path], list[str]]:
-    """Collect all `.rs` files under `src/` and all top-level module stems safely.
+    """Collect all `.rs` files under the source tree and all top-level module stems safely.
 
     Fail-closed on:
-    - Any symlink (file or directory) anywhere under `src/` (in-repo or escaping).
+    - Any symlink (file or directory) anywhere under the source tree (in-repo or escaping).
     - Any dot-prefixed `.rs` file or directory containing `.rs` files.
-    - Empty `src/` tree.
+    - Empty source tree.
     """
     _reject_symlink(src_dir)
     _ensure_within_repo(src_dir, repo_root)
@@ -2693,7 +2732,7 @@ def _walk_src_rs_files(src_dir: Path, repo_root: Path) -> tuple[list[Path], list
 
 
 def _compute_file_mod_depth(rel: Path, config: LayeringConfig) -> int:
-    """Compute Rust module nesting depth of `rel` (relative to `src/`) relative to crate root."""
+    """Compute Rust module nesting depth of `rel` (relative to source root) relative to crate root."""
     if len(rel.parts) == 1:
         stem = rel.stem
         if stem in ("lib", "main"):
@@ -2780,7 +2819,7 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
         prod_mod_edges[resolved_f] = edges
 
         # Hard structural same-top-level-module boundary for #[cfg(test)] exclusions:
-        # even src/lib.rs / src/main.rs may NEVER exclude a file inside another
+        # even crate root lib.rs / main.rs may NEVER exclude a file inside another
         # mapped production module (only outside-src paths, same top-level module,
         # or explicitly declared [test_only] modules).
         decl_stem = _top_stem_of_src_path(resolved_f, resolved_src_dir)
@@ -2832,7 +2871,7 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
             excluded_files.add(rf)
 
     # Fail closed if any non-excluded production file mounts #[path] or #[cfg_attr(..., path)]
-    # targeting outside src/.
+    # targeting outside the source root.
     for fpath in rs_files:
         rf = fpath.resolve(strict=True)
         if rf in excluded_files:
@@ -2844,7 +2883,7 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
                 rc = _ensure_within_repo(pcand, resolved_root)
                 if not rc.is_relative_to(resolved_src_dir):
                     raise LayeringConfigError(
-                        f"production #[path] in {fpath} points outside src/: {pcand} -> {rc}"
+                        f"production #[path] in {fpath} points outside {SRC_DIR_NAME}: {pcand} -> {rc}"
                     )
 
     mapped_top_stems = (
@@ -2941,7 +2980,7 @@ def evaluate_ratchet(
                 "kind": "unmapped_module",
                 "module": mod_name,
                 "message": (
-                    f"top-level src/ module '{mod_name}' is not mapped in layering.toml "
+                    f"top-level {SRC_DIR_NAME} module '{mod_name}' is not mapped in layering.toml "
                     "(every top-level module must be assigned to L0..L5)"
                 ),
             }
@@ -2954,7 +2993,7 @@ def evaluate_ratchet(
                 "module": mod_name,
                 "message": (
                     f"[test_only] module '{mod_name}' is stale or not proven "
-                    "#[cfg(test)]-gated across all its .rs files in src/"
+                    f"#[cfg(test)]-gated across all its .rs files in {SRC_DIR_NAME}"
                 ),
             }
         )
@@ -3125,12 +3164,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--check",
         action="store_true",
         default=True,
-        help="Check current src/ against baseline (default mode).",
+        help="Check current source tree against baseline (default mode).",
     )
     mode.add_argument(
         "--update-baseline",
         action="store_true",
-        help="Write/ratchet scripts/ci/layering-baseline.json from current src/.",
+        help="Write/ratchet scripts/ci/layering-baseline.json from current source tree.",
     )
     parser.add_argument(
         "--json",
@@ -3141,7 +3180,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--repo-root",
         type=Path,
         default=Path(__file__).resolve().parents[2],
-        help="Repository root containing src/ (defaults to repo containing this script).",
+        help="Repository root containing crate source (defaults to repo containing this script).",
     )
     parser.add_argument(
         "--config",
@@ -3173,9 +3212,9 @@ def main(argv: list[str] | None = None) -> int:
         scan = scan_repository(repo_root, config)
     except LayeringConfigError as exc:
         if args.json:
-            print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
+            wa.out(json.dumps({"status": "error", "error": str(exc)}, indent=2))
         else:
-            print(f"layering-lint: ERROR: {exc}", file=sys.stderr)
+            wa.err(f"layering-lint: ERROR: {exc}")
         return EXIT_ERROR
 
     if args.update_baseline:
@@ -3184,32 +3223,31 @@ def main(argv: list[str] | None = None) -> int:
                 f"unproven test_only module: {m}" for m in scan.unproven_test_only
             ]
             if args.json:
-                print(
+                wa.out(
                     json.dumps(
                         {"status": "violation", "errors": msgs},
                         indent=2,
                     )
                 )
             else:
-                print(
-                    "layering-lint: FAIL: cannot update baseline with unmapped/unproven modules:",
-                    file=sys.stderr,
+                wa.err(
+                    "layering-lint: FAIL: cannot update baseline with unmapped/unproven modules:"
                 )
                 for msg in msgs:
-                    print(f"  - {msg}", file=sys.stderr)
+                    wa.err(f"  - {msg}")
             return EXIT_VIOLATION
 
         try:
             write_baseline(baseline_path, scan, config, repo_root=repo_root)
         except LayeringConfigError as exc:
             if args.json:
-                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
+                wa.out(json.dumps({"status": "error", "error": str(exc)}, indent=2))
             else:
-                print(f"layering-lint: ERROR: {exc}", file=sys.stderr)
+                wa.err(f"layering-lint: ERROR: {exc}")
             return EXIT_ERROR
 
         if args.json:
-            print(
+            wa.out(
                 json.dumps(
                     {
                         "status": "updated",
@@ -3222,7 +3260,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
         else:
-            print(
+            wa.out(
                 f"layering-lint: UPDATED {baseline_path} "
                 f"(current_total={scan.upward_refs}, upward_pairs={len(scan.upward_edges)}, "
                 f"target_upward_edges={config.target_upward_edges})"
@@ -3233,9 +3271,9 @@ def main(argv: list[str] | None = None) -> int:
         baseline = load_baseline(baseline_path, config)
     except LayeringConfigError as exc:
         if args.json:
-            print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
+            wa.out(json.dumps({"status": "error", "error": str(exc)}, indent=2))
         else:
-            print(f"layering-lint: ERROR: {exc}", file=sys.stderr)
+            wa.err(f"layering-lint: ERROR: {exc}")
         return EXIT_ERROR
 
     violations = evaluate_ratchet(scan, baseline, config)
@@ -3268,10 +3306,10 @@ def main(argv: list[str] | None = None) -> int:
             "removed_pairs": removed_pairs,
             "violations": violations,
         }
-        print(json.dumps(report, indent=2))
+        wa.out(json.dumps(report, indent=2))
     else:
         status_word = "OK" if not violations else "FAIL"
-        print(
+        wa.out(
             f"layering-lint: {status_word} "
             f"(baseline_total={baseline.total_upward_refs}, "
             f"current_total={scan.upward_refs}, "
@@ -3280,15 +3318,15 @@ def main(argv: list[str] | None = None) -> int:
             f"target_upward_edges={baseline.target_upward_edges})"
         )
         if not violations and shrunk_refs > 0:
-            print(
+            wa.out(
                 f"layering-lint: ratchet progress: -{shrunk_refs} upward ref(s) "
                 f"({shrunk_pairs} shrunk pair(s), {removed_pairs} eliminated pair(s)); "
                 "run --update-baseline to lock in the lower ceiling."
             )
         for v in violations:
-            print(f"  VIOLATION: {v['message']}", file=sys.stderr)
+            wa.err(f"  VIOLATION: {v['message']}")
             for sample in v.get("samples", []):
-                print(f"    at {sample}", file=sys.stderr)
+                wa.err(f"    at {sample}")
 
     return EXIT_OK if not violations else EXIT_VIOLATION
 

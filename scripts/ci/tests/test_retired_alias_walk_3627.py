@@ -15,7 +15,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 RULES = REPO / "scripts" / "ci" / "impact" / "rules.json"
-RUST_TEST = "tests/issue_3627_retired_llm_alias.rs"
+RUST_TEST = "tests/it_sqlite_core/issue_3627_retired_llm_alias.rs"
 SKIPPED_DIRS = (".git", "target", "node_modules")
 SUPPORTED_ALIAS = "gem" + "ini"
 PRESENCE_FLOOR = 10

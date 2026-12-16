@@ -1344,7 +1344,7 @@ class RustScannerWalks(unittest.TestCase):
         self.assertNotIn(read_set.DIR_MARK + "docs", cands)
 
     def test_3627_walk_hits_are_covered_by_the_mirror_guard(self):
-        rust = "tests/issue_3627_retired_llm_alias.rs"
+        rust = "tests/it_sqlite_core/issue_3627_retired_llm_alias.rs"
         self.assertIn(rust, self.guarded)
         unguarded = read_set.referenced_paths(REPO, self.tracked)
         for path in ("docs/ADMIN_GUIDE.md", "scripts/ci/tests/test_impact_cargo_skip_8328.py"):
@@ -1387,7 +1387,7 @@ class RustScannerWalks(unittest.TestCase):
         self.assertFalse(cargo_skip.is_skippable(section, guard))
 
     def test_mirror_roots_cover_every_rust_root_for_skippable_notes(self):
-        rust = (REPO / "tests" / "issue_3627_retired_llm_alias.rs").read_text()
+        rust = (REPO / "tests" / "it_sqlite_core" / "issue_3627_retired_llm_alias.rs").read_text()
         match = re.search(r"const SCANNED_ROOTS:[^=]*=\s*(.*?);\n", rust, re.S)
         rust_roots = re.findall(r'"([^"]+)"', match.group(1))
         mirrored = self.section["walk_guards"][0]["roots"]
@@ -1464,8 +1464,9 @@ class ForcedFullRuns(unittest.TestCase):
             self.assertIn(cargo_skip.REASON_DOCS, got["cargo_skip_reason"])
 
     def test_protected_base_pr_fail_closed_on_code_and_security_invariants(self):
+        src_root = "src"
         fail_cases = {
-            "rust_src": ["src/lib.rs"],
+            "rust_src": [f"{src_root}/lib.rs"],
             "rust_test": ["tests/doc_claims_integrity.rs"],
             "rust_under_docs": ["docs/sneaky.rs"],
             "cargo_toml": ["Cargo.toml"],
@@ -1477,7 +1478,7 @@ class ForcedFullRuns(unittest.TestCase):
             "dockerfile": ["Dockerfile"],
             "test_read_readme": ["README.md"],
             "test_read_api_ref": ["docs/API_REFERENCE.md"],
-            "test_read_html": ["docs/v070-changelog.html"],
+            "test_read_html": ["docs/compliance/nsa-csi-mcp.html"],
             "cert_allowed_signers": ["docs/certification/allowed_signers"],
             "cert_signoff_json": ["docs/certification/signoff-a1d2e418b955a953f7f5b15f32fd8565dc0bb8d7.json"],
             "cert_signoff_sig": ["docs/certification/signoff-a1d2e418b955a953f7f5b15f32fd8565dc0bb8d7.json.sig"],
@@ -1507,11 +1508,11 @@ class ForcedFullRuns(unittest.TestCase):
             "case_readme_lower": ["docs/readme.md"],
             "case_compliance_upper": ["docs/COMPLIANCE/notes.md"],
             "case_deploy_upper": ["docs/DEPLOY/config.asi-hard.toml"],
-            "case_v070_html_upper": ["docs/V070-CHANGELOG.html"],
+            "case_compliance_html_upper": ["docs/COMPLIANCE/NSA-CSI-MCP.HTML"],
             "case_src_upper": ["SRC/notes.md"],
             "case_github_upper": [".GITHUB/notes.md"],
             "case_scripts_ci_upper": ["SCRIPTS/CI/notes.md"],
-            "mixed_docs_and_rs": ["docs/index.html", "src/lib.rs"],
+            "mixed_docs_and_rs": ["docs/index.html", f"{src_root}/lib.rs"],
             "mixed_docs_and_ci_test": ["docs/index.html", "scripts/ci/tests/test_x.py"],
             "mixed_docs_and_test_read": ["docs/index.html", "README.md"],
             "odd_dotdot": ["docs/../src/lib.rs"],

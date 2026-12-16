@@ -555,6 +555,69 @@ def parse_consolidation_map(text: str, source: str = '<consolidation-map>') -> C
         raise ParseError('consolidation map %s: malformed JSON: %s' % (source, exc))
     if not isinstance(data, dict):
         raise ParseError('consolidation map %s: root must be a JSON object' % source)
+    if 'schema_version' in data and 'version' not in data:
+        # Phase 2.2 codemod map schema (tests_consolidation_map.json): strict bijection.
+        sv = data.get('schema_version')
+        if type(sv) is not int or sv != CONSOLIDATION_MAP_VERSION:
+            raise ParseError('consolidation map %s: unsupported schema_version %r (expected %d)'
+                             % (source, sv, CONSOLIDATION_MAP_VERSION))
+        files = data.get('files')
+        if not isinstance(files, dict) or not files:
+            raise ParseError('consolidation map %s: expected non-empty "files" map' % source)
+        parsed: ConsolidationMap = {}
+        raw_by_norm: Dict[str, str] = {}
+        targets: Dict[ConsolidationTarget, str] = {}
+        bin_prefix_modes: Dict[str, bool] = {}
+        for old_bin, entry in files.items():
+            if not isinstance(old_bin, str) or not old_bin or not _BIN_NAME_RE.fullmatch(old_bin):
+                raise ParseError('consolidation map %s: invalid old_bin %r' % (source, old_bin))
+            old_key = _norm(old_bin)
+            if old_key == LIB_KEY:
+                raise ParseError('consolidation map %s: old_bin %r is reserved (%s)' % (source, old_bin, LIB_KEY))
+            if old_key in raw_by_norm:
+                raise ParseError('consolidation map %s: duplicate old_bin after normalization: %r and %r'
+                                 % (source, raw_by_norm[old_key], old_bin))
+            raw_by_norm[old_key] = old_bin
+            if not isinstance(entry, dict):
+                raise ParseError('consolidation map %s: malformed entry for %r' % (source, old_bin))
+            new_bin = entry.get('new_bin')
+            mod_prefix = entry.get('mod_prefix')
+            if not isinstance(new_bin, str) or not new_bin or not _BIN_NAME_RE.fullmatch(new_bin):
+                raise ParseError('consolidation map %s: entry for %r has invalid new_bin %r'
+                                 % (source, old_bin, new_bin))
+            new_key = _norm(new_bin)
+            if new_key == LIB_KEY:
+                raise ParseError('consolidation map %s: entry for %r targets reserved binary %r'
+                                 % (source, old_bin, LIB_KEY))
+            if not isinstance(mod_prefix, str):
+                raise ParseError('consolidation map %s: entry for %r missing mod_prefix' % (source, old_bin))
+            if mod_prefix == '':
+                if new_key != old_key:
+                    raise ParseError(
+                        'consolidation map %s: empty mod_prefix is allowed only for standalone identity (%r -> %r)'
+                        % (source, old_key, new_key)
+                    )
+            else:
+                if not _SINGLE_MOD_IDENT_RE.fullmatch(mod_prefix):
+                    raise ParseError(
+                        'consolidation map %s: invalid mod_prefix %r for %r (must be a single Rust identifier)'
+                        % (source, mod_prefix, old_key)
+                    )
+            has_prefix = bool(mod_prefix)
+            prev_mode = bin_prefix_modes.get(new_key)
+            if prev_mode is not None and prev_mode != has_prefix:
+                raise ParseError(
+                    'consolidation map %s: binary %r mixes empty and non-empty mod_prefix entries'
+                    % (source, new_key)
+                )
+            bin_prefix_modes[new_key] = has_prefix
+            target = (new_key, mod_prefix)
+            if target in targets:
+                raise ParseError('consolidation map %s: duplicate target (%s, %s) claimed by both %r and %r'
+                                 % (source, new_key, mod_prefix, targets[target], old_bin))
+            targets[target] = old_bin
+            parsed[old_key] = target
+        return parsed
     unknown_top = sorted(set(data) - _CONSOLIDATION_TOP_KEYS)
     if unknown_top:
         raise ParseError('consolidation map %s: unexpected top-level key(s): %s' % (source, ', '.join(unknown_top)))
@@ -628,7 +691,8 @@ def apply_consolidation_map(baseline: Outcomes, mapping: ConsolidationMap,
         binary, test_name = key
         if binary in mapping:
             new_bin, mod_prefix = mapping[binary]
-            target_key = (new_bin, '%s::%s' % (mod_prefix, test_name))
+            new_name = ('%s::%s' % (mod_prefix, test_name)) if mod_prefix else test_name
+            target_key = (new_bin, new_name)
             matched_bins.add(binary)
             remapped_tests += 1
         else:
@@ -638,6 +702,9 @@ def apply_consolidation_map(baseline: Outcomes, mapping: ConsolidationMap,
                              % (origin[target_key], key, target_key))
         origin[target_key] = key
         remapped[target_key] = outcome
+    if len(remapped) != len(baseline):
+        raise ParseError('consolidation map: cardinality loss during remap (%d -> %d)'
+                         % (len(baseline), len(remapped)))
     unused_bins = sorted(set(mapping) - matched_bins)
     if strict and unused_bins:
         preview = ', '.join(unused_bins[:10])
@@ -645,6 +712,14 @@ def apply_consolidation_map(baseline: Outcomes, mapping: ConsolidationMap,
         raise ParseError('consolidation map has %d unused entr%s not present in baseline: %s%s'
                          % (len(unused_bins), 'y' if len(unused_bins) == 1 else 'ies', preview, suffix))
     return RemapResult(remapped, remapped_tests, sorted(matched_bins), unused_bins)
+
+
+_SINGLE_MOD_IDENT_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+
+
+def remap_outcomes(outcomes: Outcomes, mapping: ConsolidationMap) -> Outcomes:
+    """Project pre-consolidation ``(old_bin, test)`` keys to ``(new_bin, mod_prefix::test)`` (strict 1:1 injection)."""
+    return apply_consolidation_map(outcomes, mapping, strict=False).outcomes
 
 
 def compare(baseline: Outcomes, candidate: Outcomes) -> Report:

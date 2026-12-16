@@ -93,10 +93,10 @@ WIRING = {
              "cargo clippy --locked --all-targets --features vectorlite -- -D warnings -D clippy::all -D clippy::pedantic 2>&1 | tee "
              + red_log("vectorlite-clippy.log"), LOG_DIR_ARG, None),
             ("Run vectorlite no-native-lib seam tests (#1860)", red_log("vectorlite-1860.log"),
-             "cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test vectorlite_1860 2>&1 | tee " + red_log("vectorlite-1860.log"),
+             "cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test it_sqlite_core vectorlite_1860:: 2>&1 | tee " + red_log("vectorlite-1860.log"),
              LOG_DIR_ARG, None),
             ("Run config-precedence under vectorlite (#2256 feature-gated pin)", red_log("config-precedence.log"),
-             "cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test config_precedence 2>&1 | tee " + red_log("config-precedence.log"),
+             "cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test it_sqlite_http_cli config_precedence:: 2>&1 | tee " + red_log("config-precedence.log"),
              LOG_DIR_ARG, None),
         ),
     },
@@ -999,8 +999,8 @@ class WorkflowInvariant(unittest.TestCase):
     def test_the_test_steps_keep_their_cargo_command_lines(self):
         pinned = {
             ("ci.yml", "sal-feature"): ("cargo nextest run --locked --profile ci --no-fail-fast --features sal --lib 2>&1 | tee ",),
-            ("ci.yml", "vectorlite-feature"): ("cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test vectorlite_1860 2>&1 | tee ",
-                                               "cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test config_precedence 2>&1 | tee "),
+            ("ci.yml", "vectorlite-feature"): ("cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test it_sqlite_core vectorlite_1860:: 2>&1 | tee ",
+                                               "cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test it_sqlite_http_cli config_precedence:: 2>&1 | tee "),
         }
         for (workflow, job), prefixes in pinned.items():
             commands = [line for item in self.workflows[workflow][job] for line in item["run"]]

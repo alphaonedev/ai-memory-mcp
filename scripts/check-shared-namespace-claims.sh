@@ -104,7 +104,11 @@ def schema_claims(ref, mb):
     return out
 TUPLE = re.compile(r'\("(src/[^"]+\.rs)", *([0-9_]+)\)')
 def ceiling_table(ref):
-    s = show(ref, 'tests/qual_10_module_size_ceiling.rs') or ''
+    s = (
+        show(ref, 'tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs')
+        or show(ref, 'tests/qual_10_module_size_ceiling.rs')
+        or ''
+    )
     s = re.sub(r'/\*.*?\*/', '', s, flags=re.S); s = '\n'.join(l for l in s.splitlines() if not l.lstrip().startswith('//'))
     return {p: int(v.replace('_','')) for p, v in TUPLE.findall(s)}
 def ceiling_claims(ref, mb):
@@ -307,11 +311,11 @@ SH
   esac
   CPASS=$(_grp $((_N + 94 + 16))); CRED=$(_grp $((_N + 94 - 55)))   # P+16 PASSES, P-55 WOULD RED
   # a fixture value equal to the base's own ceiling would be a no-op commit: nudge it one line
-  _BC=$(git show "$B:tests/qual_10_module_size_ceiling.rs" | grep -oE '"src/storage/migrations.rs", *[0-9_]+' | grep -oE '[0-9_]+$')
+  _BC=$(git show "$B:tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs" | grep -oE '"src/storage/migrations.rs", *[0-9_]+' | grep -oE '[0-9_]+$')
   [ "$CRED" = "$_BC" ] && CRED=$(_grp $((_N + 94 - 56))); [ "$CPASS" = "$_BC" ] && CPASS=$(_grp $((_N + 94 + 17)))
   # the C4 negative control rewrites the llm.rs entry to $CRED: when the base's own llm.rs ceiling equals CRED or
   # CPASS that commit is a no-op and the control is vacuous, so abort by name instead of passing silently
-  _LC=$(git show "$B:tests/qual_10_module_size_ceiling.rs" | grep -oE '"src/llm.rs", *[0-9_]+' | grep -oE '[0-9_]+$')
+  _LC=$(git show "$B:tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs" | grep -oE '"src/llm.rs", *[0-9_]+' | grep -oE '[0-9_]+$')
   if [ -z "$_LC" ] || [ "$_LC" = "$CRED" ] || [ "$_LC" = "$CPASS" ]; then
     echo "self-test ABORT: llm.rs base ceiling '$_LC' is empty or equals CRED ($CRED) or CPASS ($CPASS): the C4 control would be a no-op" >&2; exit 1
   fi
@@ -325,14 +329,14 @@ SH
   out=$(run_check "$B" "$A1" "$A3"); rc=$?
   if [ $rc -ne 0 ]; then echo "self-test FAIL (1b): different versions flagged: $out"; ok=0; fi
   # (2) ceiling: identical pair on one file + a third different value -> FAIL naming the pair and both verdicts
-  C1=$(printf 'sed_i "s/(\\"src\\/storage\\/migrations.rs\\", *[0-9_]*)/(\\"src\\/storage\\/migrations.rs\\", %s)/" tests/qual_10_module_size_ceiling.rs; for i in $(seq 69); do echo "// pad $i" >> src/storage/migrations.rs; done\n' "$CRED" | mk c1 "$B"); need c1 "$C1"
-  C2=$(printf 'sed_i "s/(\\"src\\/storage\\/migrations.rs\\", *[0-9_]*)/(\\"src\\/storage\\/migrations.rs\\", %s)/" tests/qual_10_module_size_ceiling.rs\n' "$CRED" | mk c2 "$B"); need c2 "$C2"
-  C3=$(printf 'sed_i "s/(\\"src\\/storage\\/migrations.rs\\", *[0-9_]*)/(\\"src\\/storage\\/migrations.rs\\", %s)/" tests/qual_10_module_size_ceiling.rs; for i in $(seq 25); do echo "// pad $i" >> src/storage/migrations.rs; done\n' "$CPASS" | mk c3 "$B"); need c3 "$C3"
+  C1=$(printf 'sed_i "s/(\\"src\\/storage\\/migrations.rs\\", *[0-9_]*)/(\\"src\\/storage\\/migrations.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs; for i in $(seq 69); do echo "// pad $i" >> src/storage/migrations.rs; done\n' "$CRED" | mk c1 "$B"); need c1 "$C1"
+  C2=$(printf 'sed_i "s/(\\"src\\/storage\\/migrations.rs\\", *[0-9_]*)/(\\"src\\/storage\\/migrations.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs\n' "$CRED" | mk c2 "$B"); need c2 "$C2"
+  C3=$(printf 'sed_i "s/(\\"src\\/storage\\/migrations.rs\\", *[0-9_]*)/(\\"src\\/storage\\/migrations.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs; for i in $(seq 25); do echo "// pad $i" >> src/storage/migrations.rs; done\n' "$CPASS" | mk c3 "$B"); need c3 "$C3"
   out=$(run_check "$B" "$C1" "$C2" "$C3"); rc=$?
   # tied per fixture (#8301 security I3): the identical pair must be c1 + c2 at CRED, c3 must be the one at CPASS
   if [ $rc -ne 1 ] || ! printf '%s' "$out" | grep -qF "IDENTICAL PAIR $C1 + $C2 both write $CRED" || ! printf '%s' "$out" | grep -qF "$C3=$CPASS" || ! printf '%s' "$out" | grep -qF "$CPASS PASSES" || ! printf '%s' "$out" | grep -qF "$CRED WOULD RED"; then echo "self-test FAIL (2): ceiling triple not reported with verdicts: $out"; ok=0; fi
   # (2b) negative control: two branches bumping DIFFERENT ceiling entries -> pass
-  C4=$(printf 'sed_i "s/(\\"src\\/llm.rs\\", *[0-9_]*)/(\\"src\\/llm.rs\\", %s)/" tests/qual_10_module_size_ceiling.rs\n' "$CRED" | mk c4 "$B"); need c4 "$C4"
+  C4=$(printf 'sed_i "s/(\\"src\\/llm.rs\\", *[0-9_]*)/(\\"src\\/llm.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs\n' "$CRED" | mk c4 "$B"); need c4 "$C4"
   out=$(run_check "$B" "$C2" "$C4"); rc=$?
   if [ $rc -ne 0 ]; then echo "self-test FAIL (2b): unrelated ceiling entries flagged: $out"; ok=0; fi
   # (3) duplicate branches per issue with identical src+tests surface -> FAIL; needs NAMED refs

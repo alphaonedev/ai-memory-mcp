@@ -82,7 +82,7 @@ test-group = 'pg-lib-serial'
 # CPU. `threads-required = 'num-cpus'` makes nextest run it with every thread
 # reserved, so nothing else runs beside it. The bound itself is unchanged.
 [[profile.ci.overrides]]
-filter = 'binary(handlers_concurrent_http_no_block)'
+filter = 'binary(it_timing_exclusive)'
 threads-required = 'num-cpus'
 
 # #10749 Phase 2.3 — native PgTestPool CI profiles (Linux N=10, macOS N=6).

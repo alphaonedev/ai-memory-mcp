@@ -84,7 +84,7 @@ except (Exception, SystemExit) as exc:  # any failed load: one fixed line built 
 EXIT_OK = 0  # no changed path is inventoried
 EXIT_MATCH = 1  # a changed path is inventoried; run the owning test
 EXIT_DEFECT = 2  # gate defect: fail closed
-INCLUDE_RE = re.compile(r'include_(?:str|bytes)!\(\s*"fixtures/([^"]+)"\s*\)')
+INCLUDE_RE = re.compile(r'include_(?:str|bytes)!\(\s*"(?:\.\./)?fixtures/([^"]+)"\s*\)')
 FIXTURES_DIR = "tests/fixtures"  # include_str!("fixtures/<key>") is relative to tests/
 GLOB_CHARS = "*?["
 
@@ -167,9 +167,15 @@ def find_files(root, pattern):
 def load_inventory(root, manifests_glob, tests_glob):
     """Return {path: [(manifest, test stem)]}; raise ValueError on defects."""
     owners = {}
+    tests_root = root / "tests"
     for test in find_files(root, tests_glob):
+        stem = (
+            test.parent.name
+            if test.parent.parent == tests_root and (test.parent / "main.rs").is_file()
+            else test.stem
+        )
         for name in INCLUDE_RE.findall(test.read_text(encoding="utf-8", errors="replace")):
-            owners.setdefault(name, []).append(test.stem)
+            owners.setdefault(name, []).append(stem)
     fixtures = root / FIXTURES_DIR
     inventory = {}
     read_keys = set()
@@ -218,7 +224,7 @@ def run(argv):
     ap.add_argument("--root", default=".")
     ap.add_argument("--diff-file", help="file with one changed path per line (default: stdin)")
     ap.add_argument("--manifests-glob", default="tests/fixtures/**/*.json")
-    ap.add_argument("--tests-glob", default="tests/qual_*.rs")
+    ap.add_argument("--tests-glob", default="tests/**/qual_*.rs")
     args = ap.parse_args(argv)
     root = Path(args.root)
     if not root.is_dir():
