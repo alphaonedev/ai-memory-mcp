@@ -1427,13 +1427,19 @@ class ForcedFullRuns(unittest.TestCase):
                 self.assertIn(label, got["cargo_skip_reason"])
         self.assertNotEqual(cargo_skip.REASON_EVENT, cargo_skip.REASON_MERGE_GROUP)
 
-    def test_non_pr_event_on_protected_base_forces_false(self):
-        for event in ("workflow_dispatch", "schedule", "pull_request_target", ""):
-            for base in ("main", "develop", "release/v1.0.2"):
+    def test_non_pr_event_forces_false_even_with_empty_base_ref(self):
+        """#10749 R2 F3: non-PR events fail closed even when base_ref is empty."""
+        for event in ("workflow_dispatch", "schedule", "pull_request_target", "release"):
+            for base in ("", "main", "develop", "release/v1.0.2", "chain/promo6-ssh-r2"):
                 got = cargo_skip.classify(self.section, self.safe_docs_pr, event, base)
                 self.assertEqual((got["docs_only"], got["cargo_skip"]), ("false", "false"),
-                                 "%s %s" % (event, base))
-                self.assertIn(cargo_skip.REASON_BASE, got["cargo_skip_reason"])
+                                 "%s %r: %s" % (event, base, got))
+                self.assertIn(cargo_skip.REASON_NON_PR_EVENT, got["cargo_skip_reason"])
+        for base in ("main", "develop", "release/v1.0.2"):
+            got = cargo_skip.classify(self.section, self.safe_docs_pr, "", base)
+            self.assertEqual((got["docs_only"], got["cargo_skip"]), ("false", "false"),
+                             "empty-event %s: %s" % (base, got))
+            self.assertIn(cargo_skip.REASON_BASE, got["cargo_skip_reason"])
 
     def test_protected_base_ref_forces_false(self):
         for base in ("release/v1.0.0", "release/v2", "main", "develop"):
@@ -1442,8 +1448,17 @@ class ForcedFullRuns(unittest.TestCase):
             self.assertIn(cargo_skip.REASON_BASE, got["cargo_skip_reason"])
 
     def test_pure_docs_pr_targeting_protected_base_short_circuits(self):
+        static_assets = self.safe_docs_pr + [
+            "docs/architecture.svg",
+            "docs/assets/site-theme.css",
+            "docs/ai-memory-logo.jpg",
+            "docs/sub/diagram.png",
+            "docs/sub/hero.webp",
+            "docs/favicon.ico",
+            "docs/assets/font.woff2",
+        ]
         for base in ("main", "develop", "release/v1.0.2"):
-            got = cargo_skip.classify(self.section, self.safe_docs_pr, "pull_request", base)
+            got = cargo_skip.classify(self.section, static_assets, "pull_request", base)
             self.assertEqual((got["docs_only"], got["cargo_skip"]), ("true", "true"),
                              "%s: %s" % (base, got))
             self.assertIn(cargo_skip.REASON_DOCS, got["cargo_skip_reason"])
@@ -1463,6 +1478,39 @@ class ForcedFullRuns(unittest.TestCase):
             "test_read_readme": ["README.md"],
             "test_read_api_ref": ["docs/API_REFERENCE.md"],
             "test_read_html": ["docs/v070-changelog.html"],
+            "cert_allowed_signers": ["docs/certification/allowed_signers"],
+            "cert_signoff_json": ["docs/certification/signoff-a1d2e418b955a953f7f5b15f32fd8565dc0bb8d7.json"],
+            "cert_signoff_sig": ["docs/certification/signoff-a1d2e418b955a953f7f5b15f32fd8565dc0bb8d7.json.sig"],
+            "cert_md": ["docs/certification/notes.md"],
+            "cert_case_folded": ["docs/CERTIFICATION/notes.md"],
+            "mixed_docs_and_cert": ["docs/index.html", "docs/certification/allowed_signers"],
+            "ops_service": ["docs/ops/ai-memory-watch.service"],
+            "ops_plist": ["docs/ops/co.alphaone.ai-memory-watch.plist"],
+            "ops_md": ["docs/ops/notes.md"],
+            "docs_py": ["docs/evil.py"],
+            "docs_probe_py": ["docs/reviews/capture-pending-probe.py"],
+            "docs_yml": ["docs/_config.yml"],
+            "docs_makefile": ["docs/Makefile"],
+            "docs_c": ["docs/evil.c"],
+            "docs_js": ["docs/evil.js"],
+            "docs_toml": ["docs/evil.toml"],
+            "docs_sql": ["docs/evil.sql"],
+            "docs_json": ["docs/evil.json"],
+            "case_rs": ["docs/evil.RS"],
+            "case_sh": ["docs/evil.SH"],
+            "case_cargo_toml": ["docs/CARGO.TOML"],
+            "case_dockerfile": ["docs/DOCKERFILE"],
+            "case_api_ref_upper_ext": ["docs/API_REFERENCE.MD"],
+            "case_api_ref_lower": ["docs/api_reference.md"],
+            "case_admin_guide_lower": ["docs/admin_guide.md"],
+            "case_readme_upper": ["docs/README.MD"],
+            "case_readme_lower": ["docs/readme.md"],
+            "case_compliance_upper": ["docs/COMPLIANCE/notes.md"],
+            "case_deploy_upper": ["docs/DEPLOY/config.asi-hard.toml"],
+            "case_v070_html_upper": ["docs/V070-CHANGELOG.html"],
+            "case_src_upper": ["SRC/notes.md"],
+            "case_github_upper": [".GITHUB/notes.md"],
+            "case_scripts_ci_upper": ["SCRIPTS/CI/notes.md"],
             "mixed_docs_and_rs": ["docs/index.html", "src/lib.rs"],
             "mixed_docs_and_ci_test": ["docs/index.html", "scripts/ci/tests/test_x.py"],
             "mixed_docs_and_test_read": ["docs/index.html", "README.md"],
@@ -1515,6 +1563,12 @@ class ForcedFullRuns(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("cargo_skip=false", out)
         self.assertIn("docs_only=false", out)
+        for non_pr in ("workflow_dispatch", "schedule", "pull_request_target"):
+            rc, out, _ = run_cli(rules, ["--event-name", non_pr, "--base-ref", ""],
+                                 "docs/index.html\n")
+            self.assertEqual(rc, 0)
+            self.assertIn("cargo_skip=false", out, non_pr)
+            self.assertIn("docs_only=false", out, non_pr)
         rc, out, _ = run_cli(rules, ["--event-name", "pull_request", "--base-ref", "main"],
                              "docs/index.html\ndocs/sitemap.xml\ndocs/llms.txt\n")
         self.assertEqual(rc, 0)

@@ -67,6 +67,7 @@ or tracked-gitlink-full-ci instead, because the index scan finds it
 before the HEAD-tree listing runs.
 """
 import argparse
+import functools
 import os
 import re
 import subprocess
@@ -188,6 +189,7 @@ REASON_TESTS = "no-rust-observable-paths"
 REASON_RUST = "rust-observable-path"
 REASON_EVENT = "push-event-full-ci"
 REASON_MERGE_GROUP = "merge-group-full-ci"
+REASON_NON_PR_EVENT = "non-pr-event-full-ci"
 REASON_BASE = "protected-base-full-ci"
 REASON_TRUNCATED = "truncated-list-fail-closed"
 REASON_OVER_CAP = "path-count-over-cap-fail-closed"
@@ -242,6 +244,22 @@ def matches_any(globs: Iterable[str], path: str) -> bool:
     return any(common.match_glob(glob, path) for glob in globs)
 
 
+@functools.lru_cache(maxsize=common.GLOB_CACHE_SIZE)
+def _ci_regex(glob: str):
+    """Return the compiled case-folded regex for `glob` (#10749)."""
+    return common.glob_to_regex(glob.casefold())
+
+
+def matches_any_ci(globs: Iterable[str], path: str) -> bool:
+    """Return True when `path` matches any glob case-insensitively (#10749).
+
+    Defeats case-folded bypasses of deny/read-set/CI-tree globs on
+    case-insensitive filesystems such as macOS APFS runners.
+    """
+    folded = path.casefold()
+    return any(_ci_regex(glob).match(folded) is not None for glob in globs)
+
+
 def guard_paths(section: dict) -> List[str]:
     """Return the walk-guard test paths: the files that stand in for a skipped Rust test."""
     return [guard["guard"] for guard in section["walk_guards"]]
@@ -250,13 +268,16 @@ def guard_paths(section: dict) -> List[str]:
 def blocked(section: dict, path: str) -> bool:
     """Return True when `path` can never be skipped (never-skip, test-read or a walk guard).
 
+    Matched case-insensitively (#10749) so case-folded names cannot evade
+    denylists or read-set globs on case-insensitive filesystems (macOS APFS).
     A walk guard is derived here as well as listed in never_skip_globs: the
     file that replaces a skipped Rust test must never be skippable itself
     (REVIEW-8328-code-r2 F3).
     """
-    return (matches_any(section["never_skip_globs"], path)
-            or matches_any(section["test_read_globs"], path)
-            or path in guard_paths(section))
+    folded = path.casefold()
+    return (matches_any_ci(section["never_skip_globs"], path)
+            or matches_any_ci(section["test_read_globs"], path)
+            or any(folded == guard.casefold() for guard in guard_paths(section)))
 
 
 def is_doc(section: dict, path: str) -> bool:
@@ -401,14 +422,19 @@ def full_ci_reason(section: dict, event_name: str, base_ref: str) -> Optional[st
     """Return the reason a run must be full whatever the diff, else None.
 
     Every push and merge_group event runs the whole pipeline unconditionally
-    (3-agent vote 6def5ab6 point 7; code review r1 F2, #8328). Protected bases
-    (release branches, main, develop) also force full CI on non-pull_request
-    events; on pull_request they only allow the verified docs-only
-    short-circuit (never scripts/ci/tests/**) after every symlink, gitlink,
-    odd-path and read-set guard passes (#10749).
+    (3-agent vote 6def5ab6 point 7; code review r1 F2, #8328). Any other
+    non-empty event besides pull_request (workflow_dispatch, schedule,
+    pull_request_target, etc.) also fails closed unconditionally even when
+    base_ref is empty (#10749). Protected bases (release branches, main,
+    develop) also force full CI when event_name is empty; on pull_request
+    they only allow the verified docs-only short-circuit (never
+    scripts/ci/tests/**) after every symlink, gitlink, odd-path and read-set
+    guard passes (#10749).
     """
     if event_name in section["full_ci_events"]:
         return REASON_MERGE_GROUP if event_name == "merge_group" else REASON_EVENT
+    if event_name and event_name != common.EVENT_PULL_REQUEST:
+        return REASON_NON_PR_EVENT
     if is_protected_base(section, base_ref) and event_name != common.EVENT_PULL_REQUEST:
         return REASON_BASE
     return None
@@ -473,7 +499,7 @@ def classify(section: dict, paths: List[str], event_name: str = "",
         if linked:
             return verdict(FALSE, FALSE, "%s %s %s" % (REASON_SYMLINK, linked, version))
     for path in paths:
-        if (matches_any(section["ci_tree_globs"], path)
+        if (matches_any_ci(section["ci_tree_globs"], path)
                 and not matches_any(section["ci_tree_exempt_globs"], path)):
             return verdict(FALSE, FALSE, "%s %s %s" % (REASON_CI_TREE, path, version))
     docs_only = all(is_doc(section, p) for p in paths)

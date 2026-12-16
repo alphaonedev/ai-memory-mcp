@@ -168,8 +168,13 @@ EXPECTED = {
 }
 HOUSEKEEPING_PREFIXES = (ALWAYS, FAILURE)
 
-# The allowlist coverage uses, by hand (invariant 7: never wider).
-EXPECTED_DOCS_GLOBS = ["docs/**", "**/*.md"]
+# The allowlist coverage uses, by hand (invariant 7: never wider; #10749 narrowed from docs/**).
+EXPECTED_DOCS_GLOBS = [
+    "docs/**/*.md", "docs/**/*.html", "docs/**/*.txt", "docs/**/*.xml",
+    "docs/**/*.svg", "docs/**/*.css", "docs/**/*.png", "docs/**/*.jpg",
+    "docs/**/*.webp", "docs/**/*.ico", "docs/**/*.woff2",
+    "**/*.md",
+]
 EXPECTED_EXIT = {
     "EXIT_FULL_RUN": 0,
     "EXIT_USAGE": 2,
@@ -585,6 +590,9 @@ class Allowlist(unittest.TestCase):
         need_gate(self)
         section = GATE.load_section(RULES_PATH)
         self.assertEqual(section["docs_globs"], EXPECTED_DOCS_GLOBS)
+        self.assertNotIn("docs/**", section["docs_globs"])
+        self.assertNotIn("docs/**", section["skip_globs"])
+        self.assertLessEqual(set(section["docs_globs"]), set(section["skip_globs"]))
         self.assertIs(GATE.DOCS_SECTION, GATE.cargo_skip.SECTION)
 
     def test_exit_codes_are_named_and_distinct_9683(self):
@@ -696,8 +704,15 @@ class Table(unittest.TestCase):
             code, _ = self.judge(raw, "pull_request", base_ref)
             self.assertEqual(code, GATE.EXIT_DOCS_ONLY, "pull_request %s" % base_ref)
         for non_doc in (b"M\0scripts/ci/tests/test_x.py\0", b"M\0src/lib.rs\0",
-                        b"M\0Cargo.toml\0", b"M\0README.md\0", b"M\0.github/workflows/ci.yml\0"):
+                        b"M\0Cargo.toml\0", b"M\0README.md\0", b"M\0.github/workflows/ci.yml\0",
+                        b"M\0docs/certification/allowed_signers\0",
+                        b"M\0docs/certification/signoff-a1d2e418b955a953f7f5b15f32fd8565dc0bb8d7.json\0",
+                        b"M\0docs/certification/signoff-a1d2e418b955a953f7f5b15f32fd8565dc0bb8d7.json.sig\0",
+                        b"M\0docs/ops/ai-memory-watch.service\0",
+                        b"M\0docs/evil.py\0", b"M\0docs/api_reference.md\0"):
             code, _ = self.judge(non_doc, "pull_request", "main")
+            self.assertEqual(code, GATE.EXIT_FULL_RUN, repr(non_doc))
+            code, _ = self.judge(non_doc, "pull_request", "release/v1.0.2")
             self.assertEqual(code, GATE.EXIT_FULL_RUN, repr(non_doc))
 
     def test_more_paths_than_the_bound_is_unreadable_9683(self):

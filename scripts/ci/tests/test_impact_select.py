@@ -6,6 +6,7 @@ ordering, the GitHub output format and the event/base-ref force-all arms.
 """
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -408,6 +409,10 @@ class BuildIndex(ImpactCase):
 
     def test_cli_offline_empty_cargo_home_without_resolve_degradation(self):
         """#10749: live offline build_index on repo with empty CARGO_HOME succeeds cleanly."""
+        if shutil.which("cargo") is None:
+            if os.environ.get("CI") == "true":
+                self.fail("cargo not on PATH in CI")
+            self.skipTest("cargo not on PATH")
         empty_home = self.tmp / "empty-cargo-home"
         empty_home.mkdir()
         db_live = self.tmp / "offline-live.db"
