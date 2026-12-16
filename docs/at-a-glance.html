@@ -838,6 +838,8 @@ footer.site-foot a { color: var(--text-muted); }
           <a href="evidence.html">Frozen Claims</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md">Enterprise-federation cert</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
+          <a href="benchmarks.html">Benchmarks Suite (v1.0.1)</a>
+          <a href="performance-tuning.html">Performance Tuning Guide</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -915,7 +917,7 @@ footer.site-foot a { color: var(--text-muted); }
   </div>
 
   <div class="pillars-icons" aria-hidden="true" style="margin-top:2.5rem;">
-    <span class="pillar-icon"><span class="dot p1"></span> 92.59% test coverage (v0.7.0)</span>
+    <span class="pillar-icon"><span class="dot p1"></span> 92.44% global coverage (v1.0.1 · 179/179 modules)</span>
     <span class="pillar-icon"><span class="dot p2"></span> 15,951 / 0 final-baseline regression</span>
     <span class="pillar-icon"><span class="dot p3"></span> Apache-2.0 licensed</span>
   </div>
@@ -931,7 +933,7 @@ footer.site-foot a { color: var(--text-muted); }
     <div class="stat-item"><span class="stat-num">99 / 101</span><span class="stat-label">CLI commands (default / sal)</span></div>
     <div class="stat-item"><span class="stat-num">5</span><span class="stat-label">Platforms (macOS·Linux·Windows·iOS·Android)</span></div>
     <div class="stat-item"><span class="stat-num">15+</span><span class="stat-label">LLM vendors (Ollama + cloud)</span></div>
-    <div class="stat-item"><span class="stat-num">v109</span><span class="stat-label">Schema version (v1.0.0)</span></div>
+    <div class="stat-item"><span class="stat-num">v109</span><span class="stat-label">Schema version (v1.0.1)</span></div>
     <div class="stat-item"><span class="stat-num">9/10</span><span class="stat-label"><a href="compliance/nsa-csi-mcp.html">NSA CSI MCP concerns</a> structurally addressed (concern (a) is posture-conditional &mdash; H1)</span></div>
   </div>
 </div>
@@ -1592,9 +1594,9 @@ footer.site-foot a { color: var(--text-muted); }
 <section id="roadmap">
   <div class="container">
     <span class="eyebrow">Roadmap</span>
-    <h2>v1.0.0 is the current release.</h2>
+    <h2>v1.0.1 is the current release.</h2>
     <p class="lede">
-      Public release sequence. v1.0.0 is what ships today. Remaining federation-maturity items (blind-replica ciphertext relay, mDNS, MVCC) are still ahead &mdash; federation replicates plaintext today (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1968">#1968</a>). No version skipping. No quiet feature drift. <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/ROADMAP.md" style="color:var(--pillar-1)">Public ROADMAP.md →</a>
+      Public release sequence. v1.0.1 is what ships today (zero-migration drop-in Patch 1 over v1.0.0 GA, schema v109). Remaining federation-maturity items (blind-replica ciphertext relay, mDNS, MVCC) are still ahead &mdash; federation replicates plaintext today (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1968">#1968</a>). No version skipping. No quiet feature drift. <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/ROADMAP.md" style="color:var(--pillar-1)">Public ROADMAP.md →</a>
     </p>
 
     <div class="roadmap">
@@ -1677,12 +1679,12 @@ footer.site-foot a { color: var(--text-muted); }
       <div class="roadmap-row shipped">
         <div class="roadmap-marker">
           <div class="roadmap-dot"></div>
-          <div class="version">v1.0</div>
+          <div class="version">v1.0.1</div>
         </div>
         <div class="roadmap-content">
-          <div class="rmt-theme">Phase 1 100% PASS &middot; 5/5 GA Standards &middot; AI NHI Certified YES &middot; Boid #10646 100% Complete &middot; <span style="color:var(--good)">CURRENT &middot; &sect;7 STATUS=LIVE</span></div>
-          <div class="rmt-eta">v1.0.0 GA &middot; Phase 1 Certified 2026-12-08 (<code>9f6e509929e2</code>) &middot; &sect;7 Re-Certified 2026-12-08 (<code>246fec10efa9</code>)</div>
-          <div class="rmt-desc"><strong>Phase 1 (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681"><code>#10681</code></a> + <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10684"><code>#10684</code></a>) &amp; Phase 2/3 3-Continent DigitalOcean Cloud V&amp;V (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687"><code>#10687</code></a> CLOSED) all passed 100%</strong> across Linux x86_64 &harr; macOS arm64 and a 15-droplet / 9-peer / 3-continent cloud cluster (<code>nyc1</code>/<code>ams3</code>/<code>sgp1</code>): <strong>106/106</strong> MCP tools + <strong>68/68</strong> cloud full-spectrum, <strong>25/25</strong> posture on all nodes, <strong>7,855/7,855</strong> Atlas corpus, <strong>1,000-NHI Hive</strong>, 9/9 zero-touch CA rotation, 10m+3m soak (0 daemon errors), <strong>5/5 GA Standards PASS</strong>, and formal <strong>AI NHI Existence-Bet Certification (CERTIFIED YES)</strong> (<a href="testing/">Full Test Results &amp; Peer-Review Kit &rarr;</a>). Paired with trust-boundary certification (<strong>&sect;7 <code>STATUS=LIVE</code> as of <code>2026-12-08</code></strong>, PR <code>#10698</code>, bound to <code>246fec10efa9</code>, <code>docs/compliance/evidence/cert-246fec10e/</code>: <strong>25/25</strong> posture PASS, <strong>196/196</strong> + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal proofs PROVEN, live PG 19.0 bootstrap PASS) plus <strong>Boid Poisoning Epic <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646"><code>#10646</code></a> 100% COMPLETED &amp; CLOSED (all 4 waves / 17/17 controls)</strong> and post-Boid <code>SWARM-BENCH</code> (<strong>18/18 PASS</strong> at <code>645b67a63</code>). <code>v1.0.0</code> GA tagging stays operator-gated pending fresh <code>#9941</code> Commit B sign-off. Federation still replicates plaintext today (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1968">#1968</a>). Canonical cert: <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md">ENTERPRISE-FEDERATION-CERTIFICATION.md</a>.</div>
+          <div class="rmt-theme">v1.0.0 GA &amp; v1.0.1 Patch 1 Shipped &middot; 5/5 GA Standards &middot; AI NHI Certified YES &middot; Boid #10646 100% Complete &middot; <span style="color:var(--good)">CURRENT &middot; &sect;7 STATUS=LIVE</span></div>
+          <div class="rmt-eta">v1.0.1 Published 2026-12-16 (<code>913f27ecc</code>) &middot; v1.0.0 GA Phase 1 Certified 2026-12-08 (<code>9f6e509929e2</code>) &middot; &sect;7 Re-Certified 2026-12-08 (<code>246fec10efa9</code>)</div>
+          <div class="rmt-desc"><strong><code>v1.0.1</code> (Patch 1, <code>913f27ecc</code>)</strong> ships as a zero-migration schema <code>v109</code> drop-in over <code>v1.0.0</code> GA across Homebrew, crates.io, GHCR <code>:1.0.1</code>, COPR <code>1.0.1-1</code>, npm, PyPI, and GitHub Releases (23 assets + CycloneDX SBOM), adding optional <code>min_score</code> relevance cutoffs (<code>#10741</code>), <strong>92.44%</strong> global coverage (<strong>179/179</strong> modules PASS), and bare-metal tuned PG 19.0 10K recall at <code>17.27 ms</code> Linux / <code>3.84 ms</code> macOS (<code>100% R@5</code>; <a href="benchmarks.html">Benchmarks</a> &middot; <a href="performance-tuning.html">Tuning</a>). <strong>Phase 1 (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10681"><code>#10681</code></a> + <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10684"><code>#10684</code></a>) &amp; Phase 2/3 3-Continent DigitalOcean Cloud V&amp;V (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687"><code>#10687</code></a> CLOSED) all passed 100%</strong> across Linux x86_64 &harr; macOS arm64 and a 15-droplet / 9-peer / 3-continent cloud cluster (<code>nyc1</code>/<code>ams3</code>/<code>sgp1</code>): <strong>106/106</strong> MCP tools + <strong>68/68</strong> cloud full-spectrum, <strong>25/25</strong> posture on all nodes, <strong>7,855/7,855</strong> Atlas corpus, <strong>1,000-NHI Hive</strong>, 9/9 zero-touch CA rotation, 10m+3m soak (0 daemon errors), <strong>5/5 GA Standards PASS</strong>, and formal <strong>AI NHI Existence-Bet Certification (CERTIFIED YES)</strong> (<a href="testing/">Full Test Results &amp; Peer-Review Kit &rarr;</a>). Paired with trust-boundary certification (<strong>&sect;7 <code>STATUS=LIVE</code> as of <code>2026-12-08</code></strong>, PR <code>#10698</code>, bound to <code>246fec10efa9</code>, <code>docs/compliance/evidence/cert-246fec10e/</code>: <strong>25/25</strong> posture PASS, <strong>196/196</strong> + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal proofs PROVEN, live PG 19.0 bootstrap PASS) plus <strong>Boid Poisoning Epic <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646"><code>#10646</code></a> 100% COMPLETED &amp; CLOSED (all 4 waves / 17/17 controls)</strong> and post-Boid <code>SWARM-BENCH</code> (<strong>18/18 PASS</strong> at <code>645b67a63</code>). Federation still replicates plaintext today (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1968">#1968</a>). Canonical cert: <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md">ENTERPRISE-FEDERATION-CERTIFICATION.md</a>.</div>
         </div>
       </div>
 
@@ -1946,7 +1948,7 @@ footer.site-foot a { color: var(--text-muted); }
         <p style="color:var(--text-muted); margin-bottom:.75rem">
           AI mandates are real. Cloud bans are real. Foreign-vendor concerns are real. <strong>An OSS Rust binary that runs entirely on your hardware, requires zero outbound traffic, and ships with auditable source code is the only AI-memory primitive that works for federal, state, local, and municipal deployments.</strong>
         </p>
-        <p style="color:var(--text-muted); font-size:.9rem">v0.7's attested-identity work <em>targets</em> FIPS-grade key handling &mdash; it is not a FIPS validation. Today's v1.0.0 already runs air-gapped. No FedRAMP / IL5 authorization is held; do not represent one. See <a href="evidence.html">evidence.html</a>.</p>
+        <p style="color:var(--text-muted); font-size:.9rem">v0.7's attested-identity work <em>targets</em> FIPS-grade key handling &mdash; it is not a FIPS validation. Today's v1.0.1 already runs air-gapped. No FedRAMP / IL5 authorization is held; do not represent one. See <a href="evidence.html">evidence.html</a>.</p>
       </div>
     </div>
   </div>
@@ -1973,8 +1975,8 @@ footer.site-foot a { color: var(--text-muted); }
 
       <a href="whats-new-v10.html" style="text-decoration:none">
         <div class="card p1" style="height:100%;display:flex;flex-direction:column;border:2px solid rgba(176,125,16,0.45)">
-          <div class="card-eyebrow" style="color:var(--pillar-1)">▸ FLAGSHIP · v1.0.0 GA RELEASE</div>
-          <div class="card-title">What's New in v1.0.0 GA</div>
+          <div class="card-eyebrow" style="color:var(--pillar-1)">▸ CURRENT RELEASE · v1.0.1 (PATCH 1) &amp; v1.0.0 GA</div>
+          <div class="card-title">What's New in v1.0.1 (Patch 1) &amp; v1.0.0 GA</div>
           <p class="card-body">Flagship General Availability release: Gate 1&prime; fail-closed defaults (zero-plaintext TLS, single caller-authority chokepoint, fail-closed <code>config.toml</code>, quarantine-at-the-door), schema <strong>v78 &rarr; v109</strong>, Enterprise Federation on <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong> (<strong>97/111</strong> route registrations / <strong>84/97</strong> unique paths PG-supported; 13 fail-closed 501), Google A2A 1.0, content-free UDS wake plane, <code>memory_swarm_rewind</code>, <strong>106</strong> full / <strong>7</strong> core MCP tools, <strong>99/101</strong> CLI subcommands, <strong>32</strong> <code>asi-hard</code> knobs, and <strong>25</strong> EF doctor checks.</p>
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-1)">whats-new-v10.html →</div>
         </div>
@@ -2150,6 +2152,24 @@ footer.site-foot a { color: var(--text-muted); }
         </div>
       </a>
 
+      <a href="benchmarks.html" style="text-decoration:none">
+        <div class="card p1" style="height:100%;display:flex;flex-direction:column">
+          <div class="card-eyebrow" style="color:var(--pillar-1)">▸ BARE-METAL SUITE · v1.0.1</div>
+          <div class="card-title">Benchmarks Suite</div>
+          <p class="card-body">Quiet-metal Linux x86_64 &amp; macOS arm64 results: SQLite 1K <code>5.46/2.56 ms</code>, tuned PG 19.0 10K <code>17.27/3.84 ms</code> at 100% R@5, LongMemEval-S <code>96.4% R@5</code> (482/500), Batman native signer, and DolphinBench.</p>
+          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-1)">benchmarks.html →</div>
+        </div>
+      </a>
+
+      <a href="performance-tuning.html" style="text-decoration:none">
+        <div class="card p2" style="height:100%;display:flex;flex-direction:column">
+          <div class="card-eyebrow" style="color:var(--pillar-2)">▸ PRODUCTION TUNING · v1.0.1</div>
+          <div class="card-title">Performance Tuning Guide</div>
+          <p class="card-body">PostgreSQL 19.0 GIN pending-list tuning, SQLite WAL/FTS5/HNSW sizing, Batman native Rust <code>attest_sign</code>, optional <code>min_score</code> cutoffs (<code>#10741</code>), and 14-backend retrieval tuning.</p>
+          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-2)">performance-tuning.html →</div>
+        </div>
+      </a>
+
       <a href="credits.html" style="text-decoration:none">
         <div class="card p3" style="height:100%;display:flex;flex-direction:column">
           <div class="card-eyebrow" style="color:var(--pillar-3)">▸ THANKS</div>
@@ -2270,7 +2290,7 @@ footer.site-foot a { color: var(--text-muted); }
 <section class="cta-section">
   <div class="container">
     <h2>Run it locally in <span style="color:var(--pillar-1)">60 seconds</span>.</h2>
-    <p>No signup. No telemetry. No SaaS. <code>brew install ai-memory</code> or <code>cargo install ai-memory</code> — your laptop, your data, your AI.</p>
+    <p>No signup. No telemetry. No SaaS. <code>brew install alphaonedev/tap/ai-memory</code> or <code>cargo install ai-memory</code> — your laptop, your data, your AI.</p>
     <div class="cta-row">
       <a class="cta primary" href="./#install" style="display:inline-block;padding:.9rem 1.6rem;background:var(--text);color:var(--bg);font-weight:700;border-radius:8px;border:1px solid var(--text);text-decoration:none">Install Guide</a>
       <a class="cta" href="https://github.com/alphaonedev/ai-memory-mcp" style="display:inline-block;padding:.9rem 1.6rem;border:1px solid var(--border-hl);color:var(--text);font-weight:600;border-radius:8px;text-decoration:none">View Source on GitHub →</a>
@@ -2281,7 +2301,7 @@ footer.site-foot a { color: var(--text-muted); }
 
 <footer class="site-foot">
   <div>
-    ai-memory &middot; Apache 2.0 &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp">github.com/alphaonedev/ai-memory-mcp</a> &middot; ai-memory-mcp <strong style="color:var(--text)">v1.0.0</strong> &middot; &copy; 2026 <a href="https://alphaonedev.com">AlphaOne LLC</a>
+    ai-memory &middot; Apache 2.0 &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp">github.com/alphaonedev/ai-memory-mcp</a> &middot; ai-memory-mcp <strong style="color:var(--text)">v1.0.1</strong> &middot; &copy; 2026 <a href="https://alphaonedev.com">AlphaOne LLC</a>
   </div>
   <div style="margin-top:.5rem; font-size:.75rem;">
     All measurements on Apple M4 / 32 GB / NVMe SSD · numbers from <code>cargo llvm-cov --features sal --no-fail-fast --json</code>

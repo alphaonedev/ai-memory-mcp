@@ -200,6 +200,8 @@ footer a{color:var(--text-muted)}
         <div class="menu-pane">
           <a href="evidence.html">Frozen Claims</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
+          <a href="benchmarks.html">Benchmarks Suite (v1.0.1)</a>
+          <a href="performance-tuning.html">Performance Tuning Guide</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -264,6 +266,8 @@ footer a{color:var(--text-muted)}
         <div class="mnav-group">Evidence</div>
         <a href="evidence.html">Frozen Claims</a>
         <a href="evidence/">Evidence Hub (campaigns)</a>
+        <a href="benchmarks.html">Benchmarks Suite (v1.0.1)</a>
+        <a href="performance-tuning.html">Performance Tuning Guide</a>
         <a href="performance.html">Performance budgets</a>
         <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         <div class="mnav-group">More</div>
@@ -283,7 +287,7 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow">Stats</span>
     <h2>The release pipeline by the numbers.</h2>
-    <p class="lede">v0.6.3-rc1 ran the full pipeline at 19:32 UTC on 2026-04-26. Every step succeeded.</p>
+    <p class="lede"><code>v1.0.1</code> (signed tag <code>913f27ecc</code>, 2026-12-16) shipped 23 GitHub Release assets + CycloneDX SBOM across Homebrew, crates.io (<code>1.0.1</code>), GHCR (<code>:1.0.1</code>), Fedora/EPEL COPR (<code>1.0.1-1</code>, 6/6 chroots), npm (<code>@alphaone/ai-memory</code>), and PyPI (<code>ai-memory-mcp</code>). Historical pipeline baseline: <code>v0.6.3-rc1</code> ran the full pipeline on 2026-04-26.</p>
 
     <div class="stats">
       <div class="stat"><div class="n">5</div><div class="l">Platform binaries</div></div>
@@ -301,7 +305,7 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow">The Pipeline</span>
     <h2>Tag a release. Watch the matrix go.</h2>
-    <p class="lede">Pushing a tag matching <code>v*</code> runs the full CI check matrix in <code>.github/workflows/ci.yml</code>. Publishing is a separate, operator-gated step at v1.0.0 GA: <code>.github/workflows/release.yml</code> runs via <code>workflow_dispatch</code> against the already-pushed annotated tag, preflight-verifies it, and builds + publishes only from that verified SHA — so a release that fails checks never publishes.</p>
+    <p class="lede">Pushing a tag matching <code>v*</code> runs the full CI check matrix in <code>.github/workflows/ci.yml</code>. Publishing is a separate, operator-gated step at v1.0.0 GA / v1.0.1: <code>.github/workflows/release.yml</code> runs via <code>workflow_dispatch</code> against the already-pushed annotated tag, preflight-verifies it, and builds + publishes only from that verified SHA — so a release that fails checks never publishes.</p>
 
     <div class="pipeline">
       <svg viewBox="0 0 1200 480" xmlns="http://www.w3.org/2000/svg">
@@ -364,7 +368,7 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow">Platform Targets</span>
     <h2>6 binaries. Every mainstream OS + arch.</h2>
-    <p class="lede">Each tag produces <strong>six precompiled binaries at v1.0.0</strong>: 4 desktop (Linux x64/arm64, macOS x64/arm64) plus 2 mobile (iOS xcframework + Android jniLibs tarball — added via #1068). ARM64 first-class on Linux + macOS. No 32-bit, no big-endian, no exotic targets — by design.</p>
+    <p class="lede">Each tag produces <strong>six precompiled binaries at v1.0.1</strong>: 4 desktop (Linux x64/arm64, macOS x64/arm64) plus 2 mobile (iOS xcframework + Android jniLibs tarball — added via #1068). ARM64 first-class on Linux + macOS. No 32-bit, no big-endian, no exotic targets — by design.</p>
 
     <div class="platform-grid">
       <div class="platform">
@@ -421,8 +425,7 @@ footer a{color:var(--text-muted)}
       <div class="channel brew">
         <div class="cname">🍺 Homebrew</div>
         <div class="csub">macOS · Linux · auto-updates via tap</div>
-<pre>brew tap alphaonedev/tap
-brew install ai-memory</pre>
+<pre>brew install alphaonedev/tap/ai-memory</pre>
       </div>
       <div class="channel apt">
         <div class="cname">📦 APT (Debian/Ubuntu)</div>
@@ -431,23 +434,29 @@ brew install ai-memory</pre>
 sudo apt install ./ai-memory_<i>VERSION</i>_amd64.deb</pre>
       </div>
       <div class="channel copr">
-        <div class="cname">🎩 Fedora COPR</div>
-        <div class="csub">amd64 · arm64 · signed .rpm</div>
+        <div class="cname">🎩 Fedora / EPEL COPR</div>
+        <div class="csub">6/6 chroots · 1.0.1-1 · signed .rpm</div>
 <pre>sudo dnf copr enable alpha-one-ai/ai-memory
 sudo dnf install ai-memory</pre>
       </div>
       <div class="channel docker">
         <div class="cname">🐳 Docker (GHCR)</div>
-        <div class="csub">multi-arch · alpine + distroless variants</div>
-<pre>docker pull ghcr.io/alphaonedev/ai-memory:latest
-docker run -p 9077:9077 ghcr.io/alphaonedev/ai-memory</pre>
+        <div class="csub">multi-arch · full sal-postgres + Batman</div>
+<pre>docker pull ghcr.io/alphaonedev/ai-memory:1.0.1
+docker run -p 9077:9077 ghcr.io/alphaonedev/ai-memory:1.0.1</pre>
       </div>
       <div class="channel crates">
         <div class="cname">🦀 crates.io</div>
-        <div class="csub">build from source · cargo install</div>
+        <div class="csub">1.0.1 · build from source · cargo install</div>
 <pre>cargo install ai-memory --locked
 # or with sqlcipher feature:
 cargo install ai-memory --features sqlcipher</pre>
+      </div>
+      <div class="channel">
+        <div class="cname">📦 npm &amp; PyPI</div>
+        <div class="csub">@alphaone/ai-memory (npm) · ai-memory-mcp (PyPI)</div>
+<pre>npm install @alphaone/ai-memory
+pip install ai-memory-mcp</pre>
       </div>
       <div class="channel">
         <div class="cname">📱 iOS xcframework</div>
@@ -490,7 +499,7 @@ cargo install ai-memory --features sqlcipher</pre>
         <li><code>cargo llvm-cov --features sal --no-fail-fast --html</code></li>
         <li>JSON artifact uploaded for trend analysis</li>
         <li>HTML report uploaded for inspection</li>
-        <li>v0.6.3 measurement: <strong>93.08% line coverage</strong> (gate ≥92%) — see <a href="evidence.html">canonical evidence</a></li>
+        <li>v1.0.1 measurement: <strong>92.44% global line coverage</strong> (<strong>179/179</strong> per-module floors PASS, ratchet &ge;90%; historical v0.6.3 baseline: 93.08%) — see <a href="evidence.html">canonical evidence</a></li>
       </ul>
     </div>
 
@@ -560,7 +569,7 @@ cargo install ai-memory --features sqlcipher</pre>
 
 <footer>
   <div class="container">
-    <p>ai-memory-mcp · Apache 2.0 · v1.0.0 · <a href="./">main</a> · <a href="at-a-glance.html">At a Glance</a> · <a href="feature-matrix.html">Feature Matrix</a> · <a href="data-flow.html">Data Flow</a> · <a href="integrations.html">Integrations</a> · <a href="for-everyone.html">For Everyone</a></p>
+    <p>ai-memory-mcp · Apache 2.0 · v1.0.1 · <a href="./">main</a> · <a href="at-a-glance.html">At a Glance</a> · <a href="benchmarks.html">Benchmarks</a> · <a href="performance-tuning.html">Performance Tuning</a> · <a href="feature-matrix.html">Feature Matrix</a> · <a href="data-flow.html">Data Flow</a> · <a href="integrations.html">Integrations</a> · <a href="for-everyone.html">For Everyone</a></p>
   </div>
 </footer>
 

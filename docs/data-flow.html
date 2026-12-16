@@ -178,6 +178,8 @@ footer a{color:var(--text-muted)}
         <div class="menu-pane">
           <a href="evidence.html">Frozen Claims</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
+          <a href="benchmarks.html">Benchmarks Suite (v1.0.1)</a>
+          <a href="performance-tuning.html">Performance Tuning Guide</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -242,6 +244,8 @@ footer a{color:var(--text-muted)}
         <div class="mnav-group">Evidence</div>
         <a href="evidence.html">Frozen Claims</a>
         <a href="evidence/">Evidence Hub (campaigns)</a>
+        <a href="benchmarks.html">Benchmarks Suite (v1.0.1)</a>
+        <a href="performance-tuning.html">Performance Tuning Guide</a>
         <a href="performance.html">Performance budgets</a>
         <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         <div class="mnav-group">More</div>
@@ -333,7 +337,7 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow p1">Read Path · memory_recall</span>
     <h2>Hybrid recall: FTS5 + HNSW + reranker, fused.</h2>
-    <p class="lede">memory_recall combines three retrieval modalities and reconciles them into one ranked result set. Each modality has different strengths; the fusion model produces something none of them could alone. p95 hot-path: 18ms. At v1.0.0 recall is <strong>pure</strong> (#1869/#1953): it writes zero rows to <code>memories</code> — the access signal (access-count, TTL floor-extend, promotion, priority) is appended to the append-only <code>recall_observations</code> ledger and applied later by an async fold job, so the "access ledger" box below is a durable append, not an in-line mutation.</p>
+    <p class="lede">memory_recall combines three retrieval modalities and reconciles them into one ranked result set. Each modality has different strengths; the fusion model produces something none of them could alone. p95 hot-path: 18ms (v1.0.1 quiet-metal SQLite 1K: <code>5.46 ms</code> Linux / <code>2.56 ms</code> macOS; PG 19.0 10K tuned: <code>17.27 ms</code> Linux / <code>3.84 ms</code> macOS). At v1.0.0+ recall is <strong>pure</strong> (#1869/#1953): it writes zero rows to <code>memories</code> — the access signal (access-count, TTL floor-extend, promotion, priority) is appended to the append-only <code>recall_observations</code> ledger and applied later by an async fold job, so the "access ledger" box below is a durable append, not an in-line mutation. In <strong>v1.0.1</strong> (<code>#10741</code>), callers can also pass an optional finite <code>&ge; 0.0</code> <code>min_score</code> relevance floor (MCP/HTTP/CLI) to trim low-signal tail rows after ranking and session recency boost.</p>
 
     <svg class="flow-svg" viewBox="0 0 1180 380" xmlns="http://www.w3.org/2000/svg">
       <rect class="group-bg" x="10" y="10" width="170" height="340"/>
@@ -511,7 +515,7 @@ footer a{color:var(--text-muted)}
 
 <footer>
   <div class="container">
-    <p>ai-memory-mcp · Apache 2.0 · v1.0.0 · <a href="./">main</a> · <a href="at-a-glance.html">At a Glance</a> · <a href="feature-matrix.html">Feature Matrix</a> · <a href="integrations.html">Integrations</a></p>
+    <p>ai-memory-mcp · Apache 2.0 · v1.0.1 · <a href="./">main</a> · <a href="at-a-glance.html">At a Glance</a> · <a href="benchmarks.html">Benchmarks</a> · <a href="performance-tuning.html">Performance Tuning</a> · <a href="feature-matrix.html">Feature Matrix</a> · <a href="integrations.html">Integrations</a></p>
   </div>
 </footer>
 

@@ -461,7 +461,7 @@ checks for HTTP reachability will mask a corrupted FTS5 index.
 {
   "status": "ok",
   "service": "ai-memory",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "embedder_ready": true,
   "federation_enabled": false,
   "checks": {
@@ -965,7 +965,17 @@ the memory text.
 
 Query / body fields: `context` (required), `namespace`, `limit`
 (default 10, max 50), `tags`, `since`, `until`, `as_agent`,
-`budget_tokens`, `format` (`json` default | `toon` | `toon_compact` —
+`budget_tokens`, `min_score` (v1.0.1 `#10741`, optional `f64`, default
+omitted / `None` — inclusive relevance floor keeping only candidates
+with final `score >= min_score` after reranking and `#518` session
+recency boost, before `recall_observations` logging and response
+rendering, on both SQLite and PostgreSQL 19.0; fail-closed validation
+requires a finite number `>= 0.0` and rejects `NaN`, `±Inf`, negative
+values, and `-0.0` with **400**
+`{"error": "invalid min_score: min_score must be a finite number >= 0.0"}`;
+finite values `> 1.0` are valid and yield an empty set or boosted
+matches; omitting `min_score` preserves 100% backwards-compatible
+`v1.0.0` behavior), `format` (`json` default | `toon` | `toon_compact` —
 v0.7.0 #1579 B4; the TOON variants return `text/plain` rendered by the
 same encoder the MCP tools use, `toon_compact` ≈ 79% smaller than the
 JSON envelope; an unrecognised value is a 400).
@@ -982,7 +992,7 @@ JSON envelope; an unrecognised value is a 400).
 ```bash
 curl -X POST https://127.0.0.1:9077/api/v1/recall \
   -H "Content-Type: application/json" \
-  -d '{"context":"quarterly planning","limit":10}'
+  -d '{"context":"quarterly planning","limit":10,"min_score":0.5}'
 ```
 
 **v0.8.0 §2.5 read-time attested-provenance decoration** ([#1709](https://github.com/alphaonedev/ai-memory-mcp/issues/1709)). Under verbose provenance (the MCP default; HTTP opts in), each recall row carries read-time-composed fields in addition to `score` — all decoration-only (the stored `confidence` ranking contribution is unchanged):
@@ -1928,6 +1938,7 @@ authoritative for HTTP.
 | `memory_store` | `created_at` | ✓ | ✓ | #626 Layer-3 — RFC 3339; **required when `signature` is present** (the signed timestamp, adopted verbatim; ±300 s freshness window). #3422 — must be the canonical storage-stable rendering (UTC, `+00:00`, microsecond-truncated). |
 | `memory_recall` | `format` | ✓ | ✓ | Both transports (#1579 B4). `GET`/`POST /api/v1/recall` negotiate `json` (HTTP default) \| `toon` \| `toon_compact` before doing any work; an unrecognised value is a 400. MCP defaults to `toon_compact`. |
 | `memory_recall` | `context_tokens` | ✓ | ✓ | Both transports. The `POST` body takes a JSON array; the `GET` query string takes the comma-separated form `context_tokens=alpha,beta` (#1622). |
+| `memory_recall` | `min_score` | ✓ | ✓ | Both transports (v1.0.1 `#10741`; CLI `--min-score`). Optional finite `f64 >= 0.0` (default `None`; rejects `NaN`, `±Inf`, negative values, and `-0.0` with HTTP 400 / MCP error). Keeps candidates with final `score >= min_score` (inclusive) after reranking and `#518` session boost across SQLite and PostgreSQL 19.0. |
 | `memory_search` | `format` | ✓ | ✓ | Both transports (#1579 B4). `GET /api/v1/search` negotiates the same three values with the same 400-on-unknown rule. |
 | `memory_list` | `format` | ✗ | ✓ | **MCP-only.** `ListQuery` (`src/models/memory.rs`) carries no `format` field, so `GET /api/v1/memories` always answers JSON. |
 

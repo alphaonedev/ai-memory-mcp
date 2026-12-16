@@ -258,6 +258,8 @@ footer a{color:var(--text-muted)}
         <div class="menu-pane">
           <a href="evidence.html">Frozen Claims</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
+          <a href="benchmarks.html">Benchmarks Suite (v1.0.1)</a>
+          <a href="performance-tuning.html">Performance Tuning Guide</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -270,7 +272,6 @@ footer a{color:var(--text-muted)}
       <div class="mnav-pane">
         <a href="./">Home</a>
         <a href="at-a-glance.html">Atlas</a>
-        <a href="whats-new-v10.html">What's new</a>
         <a href="whats-new-v10.html">What's new</a>
         <div class="mnav-group">Audiences</div>
         <a href="for-everyone.html">For Everyone</a>
@@ -323,6 +324,8 @@ footer a{color:var(--text-muted)}
         <div class="mnav-group">Evidence</div>
         <a href="evidence.html">Frozen Claims</a>
         <a href="evidence/">Evidence Hub (campaigns)</a>
+        <a href="benchmarks.html">Benchmarks Suite (v1.0.1)</a>
+        <a href="performance-tuning.html">Performance Tuning Guide</a>
         <a href="performance.html">Performance budgets</a>
         <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         <div class="mnav-group">More</div>
@@ -414,8 +417,8 @@ footer a{color:var(--text-muted)}
       <div class="tool-card cat-read">
         <span class="tcat read">▸ READ</span>
         <div class="tname">memory_recall</div>
-        <div class="tdesc">Hybrid recall: FTS5 + HNSW vector + cross-encoder rerank. The agent reasoning hot-path.</div>
-        <div class="tparams">context, namespace?, limit?, tags?, since?, until?, tier?, as_agent?, budget_tokens?, context_tokens?[]</div>
+        <div class="tdesc">Hybrid recall: FTS5 + HNSW vector + cross-encoder rerank. Supports optional finite &ge; 0.0 <code>min_score</code> relevance cutoff (v1.0.1, #10741).</div>
+        <div class="tparams">context, namespace?, limit?, tags?, since?, until?, tier?, as_agent?, budget_tokens?, min_score?, context_tokens?[]</div>
       </div>
       <div class="tool-card cat-read">
         <span class="tcat read">▸ READ</span>
@@ -679,8 +682,8 @@ footer a{color:var(--text-muted)}
 
           <tr><td colspan="3" style="background:var(--bg-raised);font-size:.75rem;letter-spacing:.1em;color:var(--text-muted);text-transform:uppercase;text-align:center;padding:.5rem">— Search & recall —</td></tr>
           <tr><td><span class="method GET">GET</span></td><td>/api/v1/search</td><td>FTS5 keyword search.</td></tr>
-          <tr><td><span class="method GET">GET</span></td><td>/api/v1/recall</td><td>Hybrid recall (GET form for cacheability).</td></tr>
-          <tr><td><span class="method POST">POST</span></td><td>/api/v1/recall</td><td>Hybrid recall (POST form for large payloads).</td></tr>
+          <tr><td><span class="method GET">GET</span></td><td>/api/v1/recall</td><td>Hybrid recall (GET form for cacheability; optional <code>min_score</code> cutoff #10741).</td></tr>
+          <tr><td><span class="method POST">POST</span></td><td>/api/v1/recall</td><td>Hybrid recall (POST form for large payloads; optional <code>min_score</code> cutoff #10741).</td></tr>
           <tr><td><span class="method POST">POST</span></td><td>/api/v1/forget</td><td>Bulk delete by query.</td></tr>
           <tr><td><span class="method POST">POST</span></td><td>/api/v1/consolidate</td><td>Merge N memories into 1.</td></tr>
           <tr><td><span class="method GET">GET</span></td><td>/api/v1/contradictions</td><td>List detected contradiction pairs.</td></tr>
@@ -758,7 +761,7 @@ footer a{color:var(--text-muted)}
 
     <div class="cli-grid">
       <!-- Read commands -->
-      <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-r">recall</span> "<em>context</em>" <span style="color:var(--text-dim)">[--namespace ns --limit N --tier ...]</span><div class="desc">Hybrid recall from a namespace.</div></div>
+      <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-r">recall</span> "<em>context</em>" <span style="color:var(--text-dim)">[--namespace ns --limit N --tier ... --min-score F]</span><div class="desc">Hybrid recall from a namespace (optional <code>--min-score</code> cutoff, #10741).</div></div>
       <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-r">search</span> "<em>query</em>" <span style="color:var(--text-dim)">[--namespace ns --tier ...]</span><div class="desc">FTS5 keyword search.</div></div>
       <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-r">get</span> <em>id-or-prefix</em><div class="desc">Fetch one memory.</div></div>
       <div class="cli-cmd"><span class="prefix">$ ai-memory </span><span class="verb-r">list</span> <span style="color:var(--text-dim)">[--namespace ns --tier ... --limit N --offset M]</span><div class="desc">Paginated listing.</div></div>
@@ -868,7 +871,7 @@ footer a{color:var(--text-muted)}
 
 <footer>
   <div class="container">
-    <p style="color:var(--text-dim)">ai-memory-mcp · Apache 2.0 · v1.0.0 · <a href="./" style="color:var(--text-muted)">main</a> · <a href="at-a-glance.html" style="color:var(--text-muted)">At a Glance</a> · <a href="data-flow.html" style="color:var(--text-muted)">Data Flow</a> · <a href="integrations.html" style="color:var(--text-muted)">Integrations</a></p>
+    <p style="color:var(--text-dim)">ai-memory-mcp · Apache 2.0 · v1.0.1 · <a href="./" style="color:var(--text-muted)">main</a> · <a href="at-a-glance.html" style="color:var(--text-muted)">At a Glance</a> · <a href="benchmarks.html" style="color:var(--text-muted)">Benchmarks</a> · <a href="performance-tuning.html" style="color:var(--text-muted)">Performance Tuning</a> · <a href="data-flow.html" style="color:var(--text-muted)">Data Flow</a> · <a href="integrations.html" style="color:var(--text-muted)">Integrations</a></p>
   </div>
   <p class="age-provenance" style="font-size:0.85em;opacity:0.8;margin-top:0.5rem;"><strong>Certified data-tier provenance:</strong> Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).</p>
 </footer>
