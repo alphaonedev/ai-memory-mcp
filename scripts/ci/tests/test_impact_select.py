@@ -5,11 +5,13 @@ three-crate fixture, unclassified => ALL, additive-only advice, history
 ordering, the GitHub output format and the event/base-ref force-all arms.
 """
 import json
+import os
 import sqlite3
 import subprocess
 import sys
 import textwrap
 import unittest
+from unittest import mock
 
 from pathlib import Path
 
@@ -389,6 +391,43 @@ class BuildIndex(ImpactCase):
             capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue(db2.exists())
+
+    def test_load_metadata_uses_no_deps_offline_only(self):
+        """#10749: load_metadata must query workspace packages with --no-deps --offline only."""
+        from impact import build_index
+        calls = []
+
+        def fake_run(repo, extra, timeout_s):
+            calls.append(list(extra))
+            return fx.make_metadata(repo)
+
+        with mock.patch.object(build_index, "run_cargo_metadata", side_effect=fake_run):
+            got = build_index.load_metadata(self.repo, None)
+        self.assertEqual(calls, [["--no-deps", "--offline"]])
+        self.assertEqual([p["name"] for p in got["packages"]], list(fx.CREATE_CRATES))
+
+    def test_cli_offline_empty_cargo_home_without_resolve_degradation(self):
+        """#10749: live offline build_index on repo with empty CARGO_HOME succeeds cleanly."""
+        empty_home = self.tmp / "empty-cargo-home"
+        empty_home.mkdir()
+        db_live = self.tmp / "offline-live.db"
+        env = dict(os.environ, CARGO_HOME=str(empty_home))
+        res = subprocess.run(
+            [sys.executable, "-I", str(BUILD_SCRIPT), "--repo", str(fx.REPO_ROOT),
+             "--db", str(db_live)],
+            capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("resolve section skipped", res.stderr)
+        self.assertNotIn("no matching package", res.stderr)
+        self.assertTrue(db_live.exists())
+        con = sqlite3.connect(str(db_live))
+        try:
+            crate_count = con.execute("select count(*) from crates").fetchone()[0]
+            target_count = con.execute("select count(*) from test_targets").fetchone()[0]
+        finally:
+            con.close()
+        self.assertGreaterEqual(crate_count, 1)
+        self.assertGreater(target_count, 0)
 
 
 class RulesFile(unittest.TestCase):

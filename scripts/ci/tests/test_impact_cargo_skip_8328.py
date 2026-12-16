@@ -1400,20 +1400,40 @@ class RustScannerWalks(unittest.TestCase):
 
 
 class ForcedFullRuns(unittest.TestCase):
-    """Code F2: push events and protected bases never skip."""
+    """Code F2 / #10749: push/merge_group always force full CI; protected bases allow
+    only verified docs-only PRs and still force full CI for scripts/ci/tests and any
+    non-doc or non-pull_request event.
+    """
 
     @classmethod
     def setUpClass(cls):
         cls.section = cargo_skip.load_section()
         cls.tests_only = ["scripts/ci/tests/test_x.py"]
+        cls.safe_docs_pr = [
+            "docs/index.html",
+            "docs/sitemap.xml",
+            "docs/llms.txt",
+            "docs/llms-full.txt",
+            "docs/no-rust-reader.md",
+        ]
 
     def test_push_event_forces_false(self):
         labels = {"push": cargo_skip.REASON_EVENT, "merge_group": cargo_skip.REASON_MERGE_GROUP}
         for event, label in labels.items():
-            got = cargo_skip.classify(self.section, ["docs/ADMIN_GUIDE.md"], event, "")
-            self.assertEqual((got["docs_only"], got["cargo_skip"]), ("false", "false"), event)
-            self.assertIn(label, got["cargo_skip_reason"])
+            for base in ("", "main", "release/v1.0.2"):
+                got = cargo_skip.classify(self.section, self.safe_docs_pr, event, base)
+                self.assertEqual((got["docs_only"], got["cargo_skip"]), ("false", "false"),
+                                 "%s %s" % (event, base))
+                self.assertIn(label, got["cargo_skip_reason"])
         self.assertNotEqual(cargo_skip.REASON_EVENT, cargo_skip.REASON_MERGE_GROUP)
+
+    def test_non_pr_event_on_protected_base_forces_false(self):
+        for event in ("workflow_dispatch", "schedule", "pull_request_target", ""):
+            for base in ("main", "develop", "release/v1.0.2"):
+                got = cargo_skip.classify(self.section, self.safe_docs_pr, event, base)
+                self.assertEqual((got["docs_only"], got["cargo_skip"]), ("false", "false"),
+                                 "%s %s" % (event, base))
+                self.assertIn(cargo_skip.REASON_BASE, got["cargo_skip_reason"])
 
     def test_protected_base_ref_forces_false(self):
         for base in ("release/v1.0.0", "release/v2", "main", "develop"):
@@ -1421,16 +1441,85 @@ class ForcedFullRuns(unittest.TestCase):
             self.assertEqual(got["cargo_skip"], "false", base)
             self.assertIn(cargo_skip.REASON_BASE, got["cargo_skip_reason"])
 
+    def test_pure_docs_pr_targeting_protected_base_short_circuits(self):
+        for base in ("main", "develop", "release/v1.0.2"):
+            got = cargo_skip.classify(self.section, self.safe_docs_pr, "pull_request", base)
+            self.assertEqual((got["docs_only"], got["cargo_skip"]), ("true", "true"),
+                             "%s: %s" % (base, got))
+            self.assertIn(cargo_skip.REASON_DOCS, got["cargo_skip_reason"])
+
+    def test_protected_base_pr_fail_closed_on_code_and_security_invariants(self):
+        fail_cases = {
+            "rust_src": ["src/lib.rs"],
+            "rust_test": ["tests/doc_claims_integrity.rs"],
+            "rust_under_docs": ["docs/sneaky.rs"],
+            "cargo_toml": ["Cargo.toml"],
+            "cargo_lock": ["Cargo.lock"],
+            "scripts_ci_tests": ["scripts/ci/tests/test_x.py"],
+            "scripts_top": ["scripts/tool.py"],
+            "github_workflow": [".github/workflows/ci.yml"],
+            "migrations": ["migrations/0001_init.sql"],
+            "dockerfile": ["Dockerfile"],
+            "test_read_readme": ["README.md"],
+            "test_read_api_ref": ["docs/API_REFERENCE.md"],
+            "test_read_html": ["docs/v070-changelog.html"],
+            "mixed_docs_and_rs": ["docs/index.html", "src/lib.rs"],
+            "mixed_docs_and_ci_test": ["docs/index.html", "scripts/ci/tests/test_x.py"],
+            "mixed_docs_and_test_read": ["docs/index.html", "README.md"],
+            "odd_dotdot": ["docs/../src/lib.rs"],
+            "odd_backslash": ["docs\\index.html"],
+            "odd_control": ["docs/a\nb.md"],
+            "empty_diff": [],
+        }
+        for base in ("main", "release/v1.0.2"):
+            for label, paths in fail_cases.items():
+                with self.subTest(base=base, case=label):
+                    got = cargo_skip.classify(self.section, paths, "pull_request", base)
+                    self.assertEqual((got["docs_only"], got["cargo_skip"]), ("false", "false"),
+                                     "%s/%s: %s" % (base, label, got))
+            got_trunc = cargo_skip.classify(
+                self.section, self.safe_docs_pr, "pull_request", base, truncated=True)
+            self.assertEqual((got_trunc["docs_only"], got_trunc["cargo_skip"]), ("false", "false"))
+            self.assertIn(cargo_skip.REASON_TRUNCATED, got_trunc["cargo_skip_reason"])
+
+    def test_protected_base_docs_pr_still_fails_closed_on_tracked_symlink(self):
+        repo = scratch_dir()
+        try:
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=str(repo), env=env,
+                           capture_output=True, check=True, timeout=TIMEOUT_S)
+            (repo / "docs").mkdir()
+            (repo / "docs" / "index.html").write_text("<html></html>\n")
+            os.symlink("index.html", str(repo / "docs" / "alias.html"))
+            subprocess.run(["git", "add", "-A"], cwd=str(repo), env=env,
+                           capture_output=True, check=True, timeout=TIMEOUT_S)
+            subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "sym"],
+                           cwd=str(repo), env=env, capture_output=True, check=True, timeout=TIMEOUT_S)
+            got = cargo_skip.classify(
+                self.section, ["docs/index.html"], "pull_request", "main", repo=repo)
+            self.assertEqual((got["docs_only"], got["cargo_skip"]), ("false", "false"), got)
+            self.assertIn(cargo_skip.REASON_TRACKED_SYMLINK, got["cargo_skip_reason"])
+        finally:
+            shutil.rmtree(str(repo), ignore_errors=True)
+
     def test_chain_base_keeps_the_skip(self):
         got = cargo_skip.classify(self.section, self.tests_only, "pull_request", "chain/promo6-ssh-r2")
         self.assertEqual(got["cargo_skip"], "true")
 
     def test_cli_event_and_base_flags(self):
         rules = RULES.read_text()
-        rc, out, _ = run_cli(rules, ["--event-name", "push"], "docs/ADMIN_GUIDE.md\n")
+        rc, out, _ = run_cli(rules, ["--event-name", "push", "--base-ref", "main"],
+                             "docs/index.html\n")
         self.assertEqual(rc, 0)
         self.assertIn("cargo_skip=false", out)
         self.assertIn("docs_only=false", out)
+        rc, out, _ = run_cli(rules, ["--event-name", "pull_request", "--base-ref", "main"],
+                             "docs/index.html\ndocs/sitemap.xml\ndocs/llms.txt\n")
+        self.assertEqual(rc, 0)
+        self.assertIn("cargo_skip=true", out)
+        self.assertIn("docs_only=true", out)
         rc, out, _ = run_cli(rules, ["--event-name", "pull_request", "--base-ref", "release/v1.0.0"],
                              "scripts/ci/tests/test_x.py\n")
         self.assertEqual(rc, 0)

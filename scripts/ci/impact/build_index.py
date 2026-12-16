@@ -129,7 +129,6 @@ LITERAL_RE = re.compile(r'^"([^"\\]*)"$')
 MANIFEST_CONCAT_RE = re.compile(
     r'^concat!\(\s*env!\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"([^"\\]*)"\s*,?\s*\)$')
 CARGO_TIMEOUT_S = 300
-RESOLVE_TIMEOUT_S = 60
 MAX_JUNIT_BYTES = 64 * 1024 * 1024
 CODEGRAPH_DB_NAME = "codegraph.db"
 CODEGRAPH_NODE_COLUMNS = {"id", "kind", "name", "file_path"}
@@ -183,17 +182,15 @@ def resolve_edges(metadata: dict, members: Set[str]) -> Set[Tuple[str, str]]:
 
 
 def load_metadata(repo: Path, metadata_file: Optional[Path]) -> dict:
-    """Return cargo metadata: from a file, else from cargo (no-deps + resolve)."""
+    """Return cargo metadata: from a file, else from `cargo metadata --no-deps --offline` (#10749).
+
+    Workspace-internal dependency edges are already present in each package's
+    `dependencies` entries under `--no-deps`, so querying with `--no-deps --offline`
+    works reliably on runners without a populated crates.io registry cache.
+    """
     if metadata_file is not None:
         return json.loads(Path(metadata_file).read_text())
-    metadata = run_cargo_metadata(repo, ["--no-deps"], CARGO_TIMEOUT_S)
-    try:
-        full = run_cargo_metadata(repo, ["--offline"], RESOLVE_TIMEOUT_S)
-        metadata["resolve"] = full.get("resolve")
-        metadata["packages_resolved"] = full.get("packages", [])
-    except (RuntimeError, subprocess.TimeoutExpired, ValueError) as exc:
-        common.log("impact: resolve section skipped (%s)" % str(exc)[:160])
-    return metadata
+    return run_cargo_metadata(repo, ["--no-deps", "--offline"], CARGO_TIMEOUT_S)
 
 
 def write_crates(con: sqlite3.Connection, metadata: dict, repo: Path) -> None:

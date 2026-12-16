@@ -686,12 +686,19 @@ class Table(unittest.TestCase):
         self.assertEqual(code, GATE.EXIT_FULL_RUN)
         self.assertIn("empty", reason)
 
-    def test_push_merge_group_and_protected_bases_are_full_runs_9683(self):
+    def test_push_merge_group_are_full_and_protected_base_docs_pr_skips_9683(self):
         raw = DOCS_ONLY_ROWS["one doc"]
-        for event, base_ref in (("push", ""), ("merge_group", ""), ("pull_request", "main"),
-                                ("pull_request", "develop"), ("pull_request", "release/v1.0.0")):
+        for event, base_ref in (("push", ""), ("push", "main"), ("merge_group", ""),
+                                ("merge_group", "main"), ("workflow_dispatch", "main")):
             code, _ = self.judge(raw, event, base_ref)
             self.assertEqual(code, GATE.EXIT_FULL_RUN, "%s %s" % (event, base_ref))
+        for base_ref in ("main", "develop", "release/v1.0.2"):
+            code, _ = self.judge(raw, "pull_request", base_ref)
+            self.assertEqual(code, GATE.EXIT_DOCS_ONLY, "pull_request %s" % base_ref)
+        for non_doc in (b"M\0scripts/ci/tests/test_x.py\0", b"M\0src/lib.rs\0",
+                        b"M\0Cargo.toml\0", b"M\0README.md\0", b"M\0.github/workflows/ci.yml\0"):
+            code, _ = self.judge(non_doc, "pull_request", "main")
+            self.assertEqual(code, GATE.EXIT_FULL_RUN, repr(non_doc))
 
     def test_more_paths_than_the_bound_is_unreadable_9683(self):
         raw = b"".join(b"M\0docs/p%d.md\0" % i for i in range(GATE.MAX_PATHS + 1))
@@ -986,8 +993,13 @@ class StepMode(GateRepo):
             line, _ = self.run_step(event=event)
             self.assertEqual(line, "docs_only=false", event)
 
-    def test_protected_base_is_full_9683(self):
+    def test_protected_base_docs_only_pr_short_circuits_9683(self):
         self.commit("docs/b.md", "b\n")
+        line, _ = self.run_step(base_ref="main")
+        self.assertEqual(line, "docs_only=true")
+
+    def test_protected_base_non_doc_pr_is_full_9683(self):
+        self.commit("scripts/ci/tests/test_x.py", "# test\n")
         line, _ = self.run_step(base_ref="main")
         self.assertEqual(line, "docs_only=false")
 

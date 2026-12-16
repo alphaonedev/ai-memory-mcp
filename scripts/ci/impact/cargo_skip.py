@@ -390,18 +390,26 @@ def clean_text(text: str) -> str:
     return PRINTABLE_ASCII.sub("?", text.strip())[:STDERR_HEAD_CHARS]
 
 
+def is_protected_base(section: dict, base_ref: str) -> bool:
+    """Return True when `base_ref` names a protected base branch."""
+    return bool(base_ref and (
+        base_ref in section["full_ci_base_names"]
+        or any(base_ref.startswith(p) for p in section["full_ci_base_prefixes"])))
+
+
 def full_ci_reason(section: dict, event_name: str, base_ref: str) -> Optional[str]:
     """Return the reason a run must be full whatever the diff, else None.
 
-    Every push event and every pull request into a protected base (release
-    branches, main, develop) runs the whole pipeline (3-agent vote 6def5ab6
-    point 7; code review r1 F2, #8328).
+    Every push and merge_group event runs the whole pipeline unconditionally
+    (3-agent vote 6def5ab6 point 7; code review r1 F2, #8328). Protected bases
+    (release branches, main, develop) also force full CI on non-pull_request
+    events; on pull_request they only allow the verified docs-only
+    short-circuit (never scripts/ci/tests/**) after every symlink, gitlink,
+    odd-path and read-set guard passes (#10749).
     """
     if event_name in section["full_ci_events"]:
         return REASON_MERGE_GROUP if event_name == "merge_group" else REASON_EVENT
-    if base_ref and (base_ref in section["full_ci_base_names"]
-                     or any(base_ref.startswith(p)
-                            for p in section["full_ci_base_prefixes"])):
+    if is_protected_base(section, base_ref) and event_name != common.EVENT_PULL_REQUEST:
         return REASON_BASE
     return None
 
@@ -473,6 +481,8 @@ def classify(section: dict, paths: List[str], event_name: str = "",
     if docs_only:
         return verdict(TRUE, TRUE, "%s %s" % (REASON_DOCS, version))
     if skip:
+        if is_protected_base(section, base_ref):
+            return verdict(FALSE, FALSE, "%s %s" % (REASON_BASE, version))
         return verdict(FALSE, TRUE, "%s %s" % (REASON_TESTS, version))
     first = next(p for p in paths if not is_skippable(section, p))
     return verdict(FALSE, FALSE, "%s %s %s" % (REASON_RUST, first, version))
@@ -537,7 +547,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--event-name", default="",
                         help="github.event_name; a push always runs the full pipeline")
     parser.add_argument("--base-ref", default="",
-                        help="github.base_ref; release/*, main and develop run in full")
+                        help="github.base_ref; release/*, main and develop run in full "
+                             "unless a pull_request changes only verified docs (#10749)")
     parser.add_argument("--judge-answer", metavar="FILE", default=None,
                         help="judge the three-line answer FILE byte-wise with answer_shape "
                              "(exit 0 accept and print it, 1 reject and print one reason "
