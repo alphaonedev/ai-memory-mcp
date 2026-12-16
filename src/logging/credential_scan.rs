@@ -1,7 +1,7 @@
 //! Credential-option scanning with a persistent URL cursor (#8205 round 7).
 
 use super::scan_charge;
-use super::scan_constants as sc;
+use super::scan_constants::{self as sc, EXACT_CREDENTIAL_KEYS};
 use super::url_scan;
 
 /// ASCII punctuation ignored inside credential keys.
@@ -156,7 +156,7 @@ fn credential_key(prefix: &str) -> bool {
         .flat_map(char::to_lowercase)
         .collect();
     scan_charge::charge_key_match(key.len(), normalized.len());
-    sc::EXACT_CREDENTIAL_KEYS.contains(&normalized.as_str())
+    EXACT_CREDENTIAL_KEYS.contains(&normalized.as_str())
         || sc::CREDENTIAL_OPTION_KEYS
             .iter()
             .any(|name| normalized.contains(name))

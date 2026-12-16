@@ -1404,7 +1404,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "3f004bacd0587d17b1fe8483cce309d2",
         "5af8f8b42e07660129c1e0f1130104fa",
     ]),
-    ("src/wake_hub/delegation_verifier.rs", &[
+    ("src/wake_hub/allowlist_cache.rs", &[
         "eef71cc1de5e80e265e3c3265d927c6f",
         "eef71cc1de5e80e265e3c3265d927c6f",
         "705a28be98461bff822ab9101b77e233",

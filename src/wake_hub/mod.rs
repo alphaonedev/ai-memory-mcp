@@ -79,7 +79,7 @@ use metrics::{HubCensus, HubMetrics, MetricsSnapshot};
 use pending::PendingStore;
 use routing::Router;
 
-pub mod allowlist_cache;
+pub(crate) mod allowlist_cache;
 /// v1.0.0 #3504 — the live hub's store-free allowlist resolver: the
 /// permission-checked, inode/mtime-keyed reuse of the parsed snapshot that
 /// [`delegation_verifier::AllowlistCache`] represents, plus the snapshot-age

@@ -41,7 +41,7 @@ pub(crate) mod cluster;
 /// can drive the backend-agnostic compaction pass directly; internal items
 /// stay `pub(crate)`.
 pub mod compaction;
-pub(crate) mod config;
+mod config;
 pub(crate) mod persist;
 pub(crate) mod pipeline;
 /// v1.0.0 #3345 — curator self-report retention: the per-cycle daily rollup
