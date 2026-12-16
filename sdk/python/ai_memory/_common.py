@@ -15,8 +15,6 @@ an ``await`` lives here. In particular:
 from __future__ import annotations
 
 import json
-import os
-import ssl
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -24,28 +22,38 @@ import httpx
 from pydantic import BaseModel
 
 from ai_memory._tls import build_owned_context
-from ai_memory._version import __version__ as _SDK_VERSION
+from ai_memory._types import (
+    DEFAULT_BASE_URL,
+    DEFAULT_EXPORT_PAGE_ROWS,
+    DEFAULT_MEMORY_KIND,
+    DEFAULT_TIMEOUT,
+    EXPORT_LIMIT_OUT_OF_RANGE,
+    SDK_VERSION,
+    VerifyArg,
+)
 from ai_memory.errors import TransportError, raise_for_status
 from ai_memory.models import CreateMemory
 
+__all__ = [
+    "DEFAULT_BASE_URL",
+    "DEFAULT_EXPORT_PAGE_ROWS",
+    "DEFAULT_MEMORY_KIND",
+    "DEFAULT_TIMEOUT",
+    "EXPORT_LIMIT_OUT_OF_RANGE",
+    "SDK_VERSION",
+    "VerifyArg",
+    "build_create_body",
+    "build_httpx_kwargs",
+    "encode_path_segment",
+    "export_ceiling_from_error",
+    "handle_response",
+    "if_match_headers",
+    "prep_json",
+    "wrap_transport_error",
+]
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ai_memory.attestation import AgentSigningKey
-
-#: Every ``verify=`` form the clients accept (#6249 #6267 #6306).
-VerifyArg = bool | str | os.PathLike[str] | ssl.SSLContext | None
-
-# v1.0.0 #3782 — ``https`` even on loopback. Since #3705/#3709 every daemon
-# listener serves TLS and ``tls_bind_guard`` refuses to bind a plaintext one,
-# so an ``http://`` default could never reach a daemon. A zero-config daemon
-# serves a certificate from the local CA it writes to
-# ``<key_dir>/tls/local-ca.pem`` on first boot; pass that path as ``verify=``.
-DEFAULT_BASE_URL = "https://localhost:9077"
-DEFAULT_TIMEOUT = 30.0
-# v1.0.0 #3288 — rows per export page when the caller names no limit; the
-# daemon's default page ceiling (``AI_MEMORY_MAX_PAGE_SIZE``).
-DEFAULT_EXPORT_PAGE_ROWS = 1000
-# The daemon's typed refusal of an export ``limit`` above its page ceiling.
-EXPORT_LIMIT_OUT_OF_RANGE = "EXPORT_LIMIT_OUT_OF_RANGE"
 
 
 def export_ceiling_from_error(exc: Exception) -> int | None:
@@ -56,17 +64,6 @@ def export_ceiling_from_error(exc: Exception) -> int | None:
         return None
     ceiling = payload.get("max")
     return ceiling if isinstance(ceiling, int) and ceiling > 0 else None
-
-#: The daemon's own default `memory_kind` when the field is absent. Kept here
-#: because a SIGNED write must sign the kind the server will actually store —
-#: leaving `kind` unset while signing a different value silently 403s.
-DEFAULT_MEMORY_KIND = "observation"
-
-#: SDK version. Re-exported from :mod:`ai_memory._version`, the ONE literal
-#: that `pyproject.toml`, `__init__.__version__`, this User-Agent, and the
-#: README all derive from (#2455 — they had drifted to three different
-#: answers: 1.0.0 / 0.8.0 / 0.6.0-alpha.0).
-SDK_VERSION = _SDK_VERSION
 
 
 def encode_path_segment(value: str) -> str:

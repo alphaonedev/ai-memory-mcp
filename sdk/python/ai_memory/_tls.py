@@ -82,7 +82,7 @@ from typing import Any, Final, NamedTuple
 
 import httpx
 
-from ai_memory import _acl
+import ai_memory._acl as _acl  # noqa: PLR0402 - avoid submodule -> __init__ cycle (#10749)
 
 #: The C base of ``ssl.SSLContext``. Its descriptors read and write the real
 #: OpenSSL state, whatever a subclass's Python properties claim.
