@@ -491,11 +491,11 @@ pub(crate) fn run_with_embedder(
         // degrade-to-keyword), shared with the HTTP + MCP recall surfaces.
         match crate::embeddings::recall_query_embedding_shared(emb, &args.context) {
             Some(primary_emb) => {
-                let query_emb = match args.context_tokens.as_deref() {
+                let query_emb: std::borrow::Cow<'_, [f32]> = match args.context_tokens.as_deref() {
                     Some(tokens) if !tokens.is_empty() => {
                         let joined = tokens.join(" ");
                         match crate::embeddings::recall_query_embedding_shared(emb, &joined) {
-                            Some(ctx_emb) => std::sync::Arc::from(embeddings::Embedder::fuse(
+                            Some(ctx_emb) => std::borrow::Cow::Owned(embeddings::Embedder::fuse(
                                 &primary_emb,
                                 &ctx_emb,
                                 crate::RECALL_PRIMARY_CTX_BLEND,
@@ -505,11 +505,11 @@ pub(crate) fn run_with_embedder(
                                     out.stderr,
                                     "ai-memory: context_tokens embed unavailable, using primary only"
                                 )?;
-                                primary_emb
+                                std::borrow::Cow::Borrowed(primary_emb.as_ref())
                             }
                         }
                     }
-                    _ => primary_emb,
+                    _ => std::borrow::Cow::Borrowed(primary_emb.as_ref()),
                 };
                 let (results, outcome, telemetry) = db::recall_hybrid_with_telemetry(
                     conn,
