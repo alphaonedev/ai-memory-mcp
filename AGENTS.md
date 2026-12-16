@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Cross-agent entry point for autonomous AI agents (Antigravity, Codex CLI, Claude Code, Cursor, Gemini CLI, OpenCode, and MCP clients) installing, operating, or contributing to `ai-memory` (`v1.0.0`, schema `v109`, Apache-2.0).
+Cross-agent entry point for autonomous AI agents (Antigravity, Codex CLI, Claude Code, Cursor, Gemini CLI, OpenCode, and MCP clients) installing, operating, or contributing to `ai-memory` (`v1.0.1`, schema `v109`, Apache-2.0).
 
 ## 1. Installing & Operating `ai-memory` (For Autonomous Agents)
 
@@ -16,11 +16,11 @@ Read the machine-readable playbooks first:
 Choose your topology:
 
 - **Track 1 — Singleton MCP (SQLite, single agent/node):** Run `ai-memory mcp --tier autonomous --profile core` (`8` advertised tools: `7` core tools + `memory_capabilities` schema discovery) or `--profile full` (`106` tools) with optional Batman-Active Mode (Forms 1–7).
-- **Track 2 — Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode (clusters, swarms, hives):** Pair native PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7 (`sslmode=verify-full`, `SCRAM-SHA-256-PLUS`, `AI_MEMORY_SECURITY_PROFILE=asi-hard`, `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1`, mTLS + Ed25519 PoP attestation, Google A2A 1.0). Confirm `ai-memory doctor --posture enterprise-federation --json` exits `0` (`25/25 PASS`).
+- **Track 2 — Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode (clusters, swarms, hives):** Pair native PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7 (`sslmode=verify-full`, `SCRAM-SHA-256-PLUS`, `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`32/32` pinned knobs), `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1`, mTLS + Ed25519 PoP attestation, Google A2A 1.0). Confirm `ai-memory doctor --posture enterprise-federation --json` exits `0` (`25/25 PASS`).
 
 ### Runtime Discipline
 
-- **Progressive disclosure & compact recall:** Prefer `format="toon_compact"` (compact pipe-delimited summary table omitting full bodies, confidence, and timestamps) with an explicit `budget_tokens` cap on `memory_recall`, then call `memory_get` only for the specific IDs you need.
+- **Progressive disclosure & compact recall:** Prefer `format="toon_compact"` (compact pipe-delimited summary table omitting full bodies, confidence, and timestamps) with an explicit `budget_tokens` cap and optional `min_score` relevance floor (`#10741`: finite `f64 >= 0.0`, inclusive `score >= min_score`; rejects `NaN`, `±Inf`, negative values, and `-0.0`; omitted by default) on `memory_recall`, HTTP `GET`/`POST /api/v1/recall`, or CLI `ai-memory recall --min-score <f64>`, then call `memory_get` only for the specific IDs you need.
 - **Reflection, calibration & skill registry:** Use `memory_atomise` (local SQLite), `memory_reflect` (bounded by `max_reflection_depth`), `memory_calibrate_confidence`, and `memory_skill_promote_from_reflection` / `memory_skill_compositional_context` for versioned, SHA-256-verified skills.
 - **Fail-closed semantics:** Never bypass `401`, `403 ATTESTATION_FAILED`, `409 SEALED_EXPORT_REFUSED`, `429 SWARM_GUARD_TRIPPED`, `501` (SQLite-only HTTP routes on PG), `503 RECORD_STOPPED`, or Form 7 `decision: "refuse"`.
 

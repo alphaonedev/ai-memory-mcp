@@ -159,6 +159,7 @@ Boids item 1); `ai-memory promote` is the only way to raise a tier.
 | `--verbose-provenance` | bool | `false` | v0.7.0 (#1098, Gap-7 #890) — request the per-row provenance decoration (`citations`, `source_uri`, `source_span`, `confidence_source`, `confidence_signals`). |
 | `--format` | enum | `human` | `human` / `json` / `toon`. v1.0.0 [#3005](https://github.com/alphaonedev/ai-memory-mcp/issues/3005) — this selector now actually selects the renderer. `json` emits the same envelope the global `--json` produces; `toon` emits TOON (~79% smaller; the same encoder MCP / HTTP use). The global `--json` still takes precedence, so existing `--json` scripts are unchanged. |
 | `--session-id` | string | — | v0.7.0 (#1257) — in-session ring boost (+0.05 rerank under #518); MCP/HTTP parity flag. |
+| `--min-score` | float (`f64`) | — | v1.0.1 (`#10741`) — drop recall candidates whose final score is below this inclusive relevance floor (`score >= min_score`), applied after reranking and before `recall_observations` logging and rendering. Fail-closed: requires a finite number `>= 0.0`; rejects `NaN`, `±Inf`, negative values, and `-0.0` (exit 1). Omit (`None`) for 100% backwards-compatible `v1.0.0` behavior. |
 
 Until v1.0.0 `--format` was declared, validated and marshalled into the
 recall DTO but never read by the CLI render path: all three values produced
@@ -168,7 +169,7 @@ since v0.6.x ([#3005](https://github.com/alphaonedev/ai-memory-mcp/issues/3005))
 
 ```bash
 ai-memory recall "what deployment pattern did we agree on" \
-  --tier semantic --namespace planning --limit 5
+  --tier semantic --namespace planning --limit 5 --min-score 0.5
 ```
 
 ### `search`

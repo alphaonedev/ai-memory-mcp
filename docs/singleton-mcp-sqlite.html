@@ -1,14 +1,14 @@
 <!--
   Copyright 2026 AlphaOne LLC
   SPDX-License-Identifier: Apache-2.0
-  Singleton MCP SQLite Zero-to-Production Deployment Guide (v1.0.0 GA).
+  Singleton MCP SQLite Zero-to-Production Deployment Guide (v1.0.1 Patch 1).
 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>ai-memory &middot; Singleton MCP SQLite Deployment Guide (v1.0.0 GA)</title>
+<title>ai-memory &middot; Singleton MCP SQLite Deployment Guide (v1.0.1 Patch 1)</title>
 <meta name="description" content="Zero-to-production Singleton MCP SQLite guide for ai-memory v1.0.0 GA: install, config.toml, MCP client setup across 10 harnesses, --profile core (7) vs full (106), SQLCipher vs ChaCha20-Poly1305 encryption, Ed25519 signed writes &amp; audit witness, VACUUM INTO backup &amp; crash-safe restore, and ai-memory doctor.">
 <meta name="theme-color" content="#0c0b08">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/singleton-mcp-sqlite.html">
@@ -233,10 +233,10 @@ footer a{color:var(--ink-mid)}
   <div class="container">
     <span class="eyebrow">Deployment Guide &middot; Tier 1 (Singleton)</span>
     <h1>Singleton MCP SQLite Guide</h1>
-    <p class="tagline">Zero-to-production playbook for running <code>ai-memory</code> v1.0.0 GA as a local, offline-first MCP stdio server over SQLite + WAL + FTS5 + HNSW: install, <code>config.toml</code>, client wiring, <code>--profile core</code> vs <code>--profile full</code>, at-rest encryption, Ed25519 signed writes &amp; audit witness, automated <code>VACUUM INTO</code> backups, crash-safe restore, and <code>ai-memory doctor</code>.</p>
+    <p class="tagline">Zero-to-production playbook for running <code>ai-memory</code> v1.0.1 (Patch 1) as a local, offline-first MCP stdio server over SQLite + WAL + FTS5 + HNSW: install, <code>config.toml</code>, client wiring, <code>--profile core</code> vs <code>--profile full</code>, at-rest encryption, Ed25519 signed writes &amp; audit witness, automated <code>VACUUM INTO</code> backups, crash-safe restore, and <code>ai-memory doctor</code>.</p>
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
-      <span class="pill hi">v1.0.0 GA &middot; Schema v109</span>
+      <span class="pill hi">v1.0.1 (Patch 1) &middot; Schema v109</span>
       <span class="pill hi">Phase 1 Stage 1: 106/106 Tools + 18/18 Features PASS (#10681)</span>
       <span class="pill">Zero daemon required</span>
       <span class="pill">--profile core (7) / full (106)</span>
@@ -250,7 +250,7 @@ footer a{color:var(--ink-mid)}
 <section id="install">
   <div class="container">
     <span class="eyebrow">Step 1 &middot; Binary Installation</span>
-    <h2>Install <code>ai-memory</code> v1.0.0 GA</h2>
+    <h2>Install <code>ai-memory</code> v1.0.1 (Patch 1)</h2>
     <p class="lede">One static Rust binary (built on Rust 1.99.1). For whole-database SQLCipher encryption on SQLite, build from source with <code>--features sqlcipher</code>; standard binaries still support app-level ChaCha20-Poly1305 per-record (<code>0x03</code>) and scope (<code>0x05</code>) content envelopes.</p>
 
     <div class="cards">

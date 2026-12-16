@@ -191,6 +191,8 @@ footer a{color:var(--text-muted)}
         <div class="menu-pane">
           <a href="evidence.html">Frozen Claims</a>
           <a href="evidence/">Evidence Hub (campaigns)</a>
+          <a href="benchmarks.html">Benchmarks Suite (v1.0.1)</a>
+          <a href="performance-tuning.html">Performance Tuning Guide</a>
           <a href="performance.html">Performance budgets</a>
           <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         </div>
@@ -255,6 +257,8 @@ footer a{color:var(--text-muted)}
         <div class="mnav-group">Evidence</div>
         <a href="evidence.html">Frozen Claims</a>
         <a href="evidence/">Evidence Hub (campaigns)</a>
+        <a href="benchmarks.html">Benchmarks Suite (v1.0.1)</a>
+        <a href="performance-tuning.html">Performance Tuning Guide</a>
         <a href="performance.html">Performance budgets</a>
         <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
         <div class="mnav-group">More</div>
@@ -298,7 +302,7 @@ footer a{color:var(--text-muted)}
       </div>
       <div class="aud-fix">
         <h3>▲ The Fix</h3>
-        <p>One <code>brew install ai-memory</code>. Three lines in your MCP config. Every AI you use plugs into the same memory. <strong>Persistent across reboots, machines, AI vendors. Local-first — your data never leaves your laptop unless you explicitly federate.</strong></p>
+        <p>One <code>brew install alphaonedev/tap/ai-memory</code>. Three lines in your MCP config. Every AI you use plugs into the same memory. <strong>Persistent across reboots, machines, AI vendors. Local-first — your data never leaves your laptop unless you explicitly federate.</strong></p>
       </div>
       <div class="aud-roi">
         <h3>▼ The ROI (estimated, single user)</h3>
@@ -311,7 +315,7 @@ footer a{color:var(--text-muted)}
       </div>
       <div class="aud-deploy">
         <h3>▼ Deployment Pattern</h3>
-        <pre>brew install ai-memory
+        <pre>brew install alphaonedev/tap/ai-memory
 # Add ai-memory to Claude / Cursor / Codex MCP config
 # That's it.
 
@@ -512,8 +516,8 @@ ai-memory mcp --tier autonomous</pre>
         <p style="font-size:.9rem">Commercial-friendly license. Patent grant included. <strong>You can read every line, fork it, sell what you build on top.</strong></p>
       </div>
       <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:1.5rem;border-top:3px solid var(--p2)">
-        <h3 style="margin-bottom:.5rem">92.59% test coverage</h3>
-        <p style="font-size:.9rem">4,699 lib + integration tests (v0.7.0; ~2,800 net added since v0.6.4 — recursive learning, atomisation, persona, Form-4/5 provenance + confidence, enterprise config #1146). Zero ignored. CI matrix: macOS / Ubuntu / Windows. <strong>Every PR runs the full matrix + 9 ancillary gates incl. Postgres+AGE + per-module coverage thresholds + mobile cross-compile + linker hardening (#1148).</strong></p>
+        <h3 style="margin-bottom:.5rem">92.44% test coverage</h3>
+        <p style="font-size:.9rem">179/179 per-module coverage floors PASS (ratchet &ge;90%) at v1.0.1. CI matrix: macOS / Ubuntu / Windows. <strong>Every PR runs 43/43 fail-closed CI gates incl. PostgreSQL 19 + Apache AGE + pgvector, per-module coverage ratchets, mobile cross-compile, and supply-chain checks.</strong></p>
       </div>
       <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:1.5rem;border-top:3px solid var(--p2)">
         <h3 style="margin-bottom:.5rem">Single binary</h3>
@@ -551,7 +555,7 @@ ai-memory mcp --tier autonomous</pre>
 
 <footer>
   <div class="container">
-    <p>ai-memory-mcp · Apache 2.0 · v1.0.0 · <a href="./">main</a> · <a href="at-a-glance.html">At a Glance</a> · <a href="feature-matrix.html">Feature Matrix</a> · <a href="data-flow.html">Data Flow</a> · <a href="integrations.html">Integrations</a> · <a href="release-pipeline.html">Release Pipeline</a></p>
+    <p>ai-memory-mcp · Apache 2.0 · v1.0.1 · <a href="./">main</a> · <a href="at-a-glance.html">At a Glance</a> · <a href="benchmarks.html">Benchmarks</a> · <a href="performance-tuning.html">Performance Tuning</a> · <a href="feature-matrix.html">Feature Matrix</a> · <a href="data-flow.html">Data Flow</a> · <a href="integrations.html">Integrations</a> · <a href="release-pipeline.html">Release Pipeline</a></p>
   </div>
 </footer>
 

@@ -47,13 +47,13 @@
 1. **Singleton Local-First MCP (SQLite):** a single native binary for laptops, servers, edge/IoT, and air-gapped endpoints — local SQLite + FTS5 + HNSW + optional SQLCipher/at-rest envelope sealing (`0x02`–`0x05`, per-record crypto-erase on `0x03` and `0x05`), zero-config local HTTPS CA, and `7` default Core MCP tools (`106` at `--profile full`, `8` advertised at `--profile core` with `memory_capabilities`).
 2. **Enterprise Federation Full-Security (PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`):** certified multi-node / multi-region data tier with 3-leg TLS (`sslmode=verify-full` + P-256 `SCRAM-SHA-256-PLUS`, TLS-only daemon HTTPS, mTLS fingerprint allowlists & peer pins), Ed25519 write & transport attestation with anti-replay nonces, quarantine-at-the-door, Batman Mode active defense (Forms 1–7, `R001`–`R004`), **`32` pinned `asi-hard` knobs**, and **`25` machine-verified `ai-memory doctor --posture enterprise-federation` checks**.
 
-### Verified `v1.0.0` GA Engineering Rigor (Self-Assessed, Reproducible in CI)
+### Verified `v1.0.1` Engineering Rigor (Self-Assessed, Reproducible in CI)
 
 | Global Line Coverage | Test Suite & Codebase | Fail-Closed CI Gates | GA Trust Standards | 3-Continent Cloud V&V |
 |---|---|---|---|---|
-| **`92.47%`** (`179/179` module floors PASS; ratchet >=90%) | **`22,578`** passing tests across **`1.50M`** lines of Rust (`1.99.1`) | **`43 / 43`** required CI, security & supply-chain checks GREEN | **`5 / 5`** GA Standards PASS + **AI NHI Certified YES** (`#10684`) | **`1,000` NHIs** (`#10687`, `0` server errs) + **`17/17`** Boid (`#10646`) |
+| **`92.44%`** (`179/179` module floors PASS; ratchet >=90%) | **`22,578`** passing tests across **`1.50M`** lines of Rust (`1.99.1`) | **`43 / 43`** required CI, security & supply-chain checks GREEN | **`5 / 5`** GA Standards PASS + **AI NHI Certified YES** (`#10684`) | **`1,000` NHIs** (`#10687`, `0` server errs) + **`17/17`** Boid (`#10646`) |
 
-> **High-assurance infrastructure grade — published and signed:** Annotated SSH-signed tag [`v1.0.0`](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0) (Commit A `a1d2e418b`, `#9941` Commit B `1f189a3ca`) is live across GitHub Releases (21 signed/attested assets), `crates.io`, Homebrew (`alphaonedev/tap/ai-memory`), GHCR Docker, PyPI (`ai-memory-mcp`), and npm (`@alphaone/ai-memory`). Every metric above is self-assessed and reproducible from source in CI.
+> **High-assurance infrastructure grade — published and signed:** Annotated SSH-signed tag [`v1.0.1`](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.1) (Patch 1 on the `v1.0.0` GA schema `v109` baseline) is live across GitHub Releases (23 signed/attested assets + CycloneDX SBOM), `crates.io`, Homebrew (`alphaonedev/tap/ai-memory`), Fedora/EPEL COPR, GHCR Docker (`ghcr.io/alphaonedev/ai-memory:1.0.1`), PyPI (`ai-memory-mcp`), and npm (`@alphaone/ai-memory`). Every metric above is self-assessed and reproducible from source in CI.
 
 ---
 
@@ -71,12 +71,12 @@
 
 ### For Autonomous AI Agents (NHIs) -- Machine-Readable Setup & User Guide
 
-> **Readable by machines.** Any AI agent finding this repository or GitHub Pages can fetch [`llms.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms.txt) or the complete single-fetch playbook [`llms-full.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms-full.txt) to install, configure, verify, and operate `ai-memory v1.0.0` on its own across both topologies:
+> **Readable by machines.** Any AI agent finding this repository or GitHub Pages can fetch [`llms.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms.txt) or the complete single-fetch playbook [`llms-full.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms-full.txt) to install, configure, verify, and operate `ai-memory v1.0.1` on its own across both topologies:
 
 - **Track 1 -- Singleton MCP Configuration (single agent / laptop / workstation):** `brew install alphaonedev/tap/ai-memory` (or `cargo install ai-memory --locked`), wire `ai-memory mcp --tier autonomous --profile core|full` (`7` core tools + `memory_capabilities`, or all `106` tools), and optionally activate Batman-Active Mode Forms 1-7 (`ai-memory rules keygen && ai-memory rules sign-seed && for r in R001 R002 R003 R004; do ai-memory rules enable --id "$r" --sign; done`). Full copy-execute steps: [`docs/guides/agent-first-setup.md`](docs/guides/agent-first-setup.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/agent-first-setup.html)).
 - **Track 2 -- Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode (clusters, swarms, hives):** Build with `--features sal,sal-postgres`, provision PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7, arm `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`32/32` knobs) + `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1` (`25/25` `ai-memory doctor --posture enterprise-federation` PASS), and wire dual-surface `memory` (`106` tools) + `memory-enterprise-fed` (mTLS + Ed25519 PoP). Full copy-execute steps: [`docs/guides/agent-first-setup.md`](docs/guides/agent-first-setup.md#track-2-enterprise-federation-full-profile--full-security-asi-hard--batman-active-mode-clusters-swarms--hives).
-- **AI Agent User Documentation (Day-to-Day Operation):** Session lifecycle, progressive disclosure (`--profile core` + `memory_capabilities` schema discovery vs. `--profile full`, plus `memory_smart_load` / `memory_load_family` for memory families), `toon_compact` + `budget_tokens` discipline, `memory_offload`/`memory_deref`, Batman Form 7 pre-checks, atomic action leases/signals/A2A 1.0, Docker runtime discipline, and fail-closed status codes: [`docs/guides/ai-agent-user-guide.md`](docs/guides/ai-agent-user-guide.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/ai-agent-user-guide.html)).
-- **Docker / OCI Full-Spectrum Deployment (`ghcr.io/alphaonedev/ai-memory:1.0.0`):** Ships the full `--features sal,sal-postgres` + `sqlite-bundled` binary (all `106` MCP tools, `asi-hard`, Batman-Active Mode Forms 1-7, non-root `USER aimem`, `STOPSIGNAL SIGTERM` 90s drain, Sigstore-attested) with two explicit boundaries: (1) no PostgreSQL 19 bundled in the app image (pair with `deploy/docker-1461/Dockerfile.pg-age-vector` & `deploy/docker-1461/docker-compose.yml`), and (2) hardened posture activated via mounted `0700` keys, ECDSA P-256 certs, `0400` `AI_MEMORY_STORE_URL_FILE`, and `docs/deploy/enterprise-federation.env`. Full guide: [`docs/guides/docker-deployment.md`](docs/guides/docker-deployment.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/docker-deployment.html)).
+- **AI Agent User Documentation (Day-to-Day Operation):** Session lifecycle, progressive disclosure (`--profile core` + `memory_capabilities` schema discovery vs. `--profile full`, plus `memory_smart_load` / `memory_load_family` for memory families), `toon_compact` + `budget_tokens` + optional `min_score` (`#10741`) discipline, `memory_offload`/`memory_deref`, Batman Form 7 pre-checks, atomic action leases/signals/A2A 1.0, Docker runtime discipline, and fail-closed status codes: [`docs/guides/ai-agent-user-guide.md`](docs/guides/ai-agent-user-guide.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/ai-agent-user-guide.html)).
+- **Docker / OCI Full-Spectrum Deployment (`ghcr.io/alphaonedev/ai-memory:1.0.1`):** Ships the full `--features sal,sal-postgres` + `sqlite-bundled` binary (all `106` MCP tools, `asi-hard`, Batman-Active Mode Forms 1-7, non-root `USER aimem`, `STOPSIGNAL SIGTERM` 90s drain, Sigstore-attested) with two explicit boundaries: (1) no PostgreSQL 19 bundled in the app image (pair with `deploy/docker-1461/Dockerfile.pg-age-vector` & `deploy/docker-1461/docker-compose.yml`), and (2) hardened posture activated via mounted `0700` keys, ECDSA P-256 certs, `0400` `AI_MEMORY_STORE_URL_FILE`, and `docs/deploy/enterprise-federation.env`. Full guide: [`docs/guides/docker-deployment.md`](docs/guides/docker-deployment.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/docker-deployment.html)).
 
 ---
 
@@ -413,7 +413,7 @@ Fedora/RHEL (COPR):
 sudo dnf copr enable alpha-one-ai/ai-memory && sudo dnf install ai-memory
 ```
 
-Pre-built release binaries and the official container image (`ghcr.io/alphaonedev/ai-memory:1.0.0`, non-root `USER aimem`, `STOPSIGNAL SIGTERM`, Sigstore provenance-attested) are built with `--features sal,sal-postgres` plus `sqlite-bundled`: the PostgreSQL 19 + Apache AGE + pgvector tier (`serve`, `migrate`, `schema-init`, `doctor --posture enterprise-federation`), Full Profile (`106` MCP tools), Full Security (`asi-hard`), and Batman-Active Mode (Forms 1-7) all ship in the binary (`ai-memory features` prints compiled features). The app image does not bundle PostgreSQL 19 inside the container (pair with [`deploy/docker-1461/Dockerfile.pg-age-vector`](deploy/docker-1461/Dockerfile.pg-age-vector) and [`deploy/docker-1461/docker-compose.yml`](deploy/docker-1461/docker-compose.yml)) and activates hardened posture via mounted keys/certs + env (see [`docs/guides/docker-deployment.md`](docs/guides/docker-deployment.md) / [HTML](https://alphaonedev.github.io/ai-memory-mcp/docker-deployment.html)).
+Pre-built release binaries and the official container image (`ghcr.io/alphaonedev/ai-memory:1.0.1`, non-root `USER aimem`, `STOPSIGNAL SIGTERM`, Sigstore provenance-attested) are built with `--features sal,sal-postgres` plus `sqlite-bundled`: the PostgreSQL 19 + Apache AGE + pgvector tier (`serve`, `migrate`, `schema-init`, `doctor --posture enterprise-federation`), Full Profile (`106` MCP tools), Full Security (`asi-hard`), and Batman-Active Mode (Forms 1-7) all ship in the binary (`ai-memory features` prints compiled features). The app image does not bundle PostgreSQL 19 inside the container (pair with [`deploy/docker-1461/Dockerfile.pg-age-vector`](deploy/docker-1461/Dockerfile.pg-age-vector) and [`deploy/docker-1461/docker-compose.yml`](deploy/docker-1461/docker-compose.yml)) and activates hardened posture via mounted keys/certs + env (see [`docs/guides/docker-deployment.md`](docs/guides/docker-deployment.md) / [HTML](https://alphaonedev.github.io/ai-memory-mcp/docker-deployment.html)).
 
 **Step 1: Install Rust** (skip if using pre-built binaries)
 
@@ -882,7 +882,7 @@ with AiMemoryClient(base_url="https://127.0.0.1:9077", api_key="...") as client:
     require_profile(client, "graph")  # raises ProfileNotLoaded on miss
 ```
 
-Both SDKs are versioned with the server: `@alphaone/ai-memory` **1.0.0** (`sdk/typescript/package.json`) and `ai-memory-mcp` **1.0.0** (`sdk/python/ai_memory/_version.py`) match `ai-memory 1.0.0` (`Cargo.toml`). Pin the SDK to the server version you run. v0.6.4+ daemons enforce the profile contract; pre-v0.6.4 daemons fall back to a permissive warn-and-continue so SDK upgrades don't break old servers. Source lives in [`sdk/typescript/`](sdk/typescript/) and [`sdk/python/`](sdk/python/).
+Both SDKs are versioned with the server: `@alphaone/ai-memory` **1.0.1** (`sdk/typescript/package.json`) and `ai-memory-mcp` **1.0.1** (`sdk/python/ai_memory/_version.py`) match `ai-memory 1.0.1` (`Cargo.toml`). Pin the SDK to the server version you run. v0.6.4+ daemons enforce the profile contract; pre-v0.6.4 daemons fall back to a permissive warn-and-continue so SDK upgrades don't break old servers. Source lives in [`sdk/typescript/`](sdk/typescript/) and [`sdk/python/`](sdk/python/).
 
 ---
 
@@ -1045,7 +1045,7 @@ A budget miss exits the job non-zero and produces a red advisory report; it
 this table as a published budget *report*, not an enforcement contract.
 
 Targets are calibrated for M4 reference hardware; full table and methodology in
-[`PERFORMANCE.md`](PERFORMANCE.md). For bare-metal SQLite, PostgreSQL 19.0 + AGE + pgvector,
+[`PERFORMANCE.md`](PERFORMANCE.md). For `v1.0.1` bare-metal SQLite, PostgreSQL 19.0 + AGE + pgvector (`3.84 ms` P95 macOS / `17.27 ms` P95 Linux 10K recall at `100% R@5`),
 and Batman Mode (`asi-hard`) tuning plus 100% reproducible peer-review replay commands, see the
 [Performance Tuning Guide](docs/guides/performance-tuning.md)
 ([HTML](https://alphaonedev.github.io/ai-memory-mcp/performance-tuning.html)) and the
@@ -1220,7 +1220,7 @@ These 106 tools (full profile; canonical count via `Profile::full().expected_too
 | Tool | Description |
 |------|-------------|
 | `memory_store` | Store a new memory (deduplicates by title+namespace, reports contradictions) |
-| `memory_recall` | Recall memories relevant to a context (fuzzy OR search, ranked by 6 factors) |
+| `memory_recall` | Recall memories relevant to a context (fuzzy OR search, ranked by 6 factors; optional `min_score` finite `f64 >= 0.0` cutoff in `v1.0.1`, `#10741`) |
 | `memory_search` | Search memories by exact keyword match (AND semantics) |
 | `memory_list` | List memories with optional filters (namespace, tier, tags, date range) |
 | `memory_get` | Get a specific memory by ID with its links |
@@ -1260,8 +1260,8 @@ These 106 tools (full profile; canonical count via `Profile::full().expected_too
 | DELETE | `/api/v1/memories/{id}` | Delete a memory by ID |
 | POST | `/api/v1/memories/{id}/promote` | Promote a memory to long-term |
 | GET | `/api/v1/search` | AND keyword search |
-| GET | `/api/v1/recall` | Recall by context (GET with query params) |
-| POST | `/api/v1/recall` | Recall by context (POST with JSON body) |
+| GET | `/api/v1/recall` | Recall by context (GET with query params; supports optional `min_score`, `#10741`) |
+| POST | `/api/v1/recall` | Recall by context (POST with JSON body; supports optional `min_score`, `#10741`) |
 | POST | `/api/v1/forget` | Bulk delete by pattern/namespace/tier |
 | POST | `/api/v1/consolidate` | Consolidate memories into one |
 | POST | `/api/v1/links` | Create a link between memories |
@@ -1316,7 +1316,7 @@ Both statements are mechanically checkable and pinned against regression: `postg
 | `serve` | Start the HTTP daemon on port 9077 |
 | `store` | Store a new memory (deduplicates by title+namespace) |
 | `update` | Update an existing memory by ID |
-| `recall` | Fuzzy OR search with ranked results (supports `--tier` for hybrid recall). **Pure** — writes nothing to `memories`; the access is ledgered and applied later by the fold job. Pipeline caps results at 50 per request. |
+| `recall` | Fuzzy OR search with ranked results (supports `--tier` for hybrid recall and optional `--min-score <f64>` relevance floor in `v1.0.1`, `#10741`). **Pure** — writes nothing to `memories`; the access is ledgered and applied later by the fold job. Pipeline caps results at 50 per request. |
 | `search` | AND search for precise keyword matches. |
 | `get` | Retrieve a single memory by ID (includes links) |
 | `list` | Browse memories with filters (namespace, tier, tags, date range). Capped at 1000 items per request (`LIST_MAX_LIMIT`; HTTP list/bulk additionally honour `AI_MEMORY_MAX_PAGE_SIZE`). |
@@ -1383,6 +1383,8 @@ score = (fts_relevance * -1)
 | Confidence | 2.0x | 0.0-1.0 certainty; **provenance-aware** — an unassessed row (caller omitted confidence, or a NULL provenance) scores neutral 0.5 |
 | Tier boost | +3.0 / +1.0 / +0.0 | long / mid / short |
 | Recency decay | `1/(1 + days*0.1)` | Recent memories rank higher |
+
+**Optional `min_score` relevance cutoff (`v1.0.1`, [#10741](https://github.com/alphaonedev/ai-memory-mcp/issues/10741)):** MCP `memory_recall`, HTTP `GET`/`POST /api/v1/recall`, and CLI `ai-memory recall --min-score <f64>` accept an optional inclusive relevance floor (`score >= min_score`) applied after reranking and `#518` session recency boost across both SQLite and PostgreSQL 19.0. Validation is fail-closed: `min_score` must be a finite `f64 >= 0.0` (`NaN`, `±Inf`, negative values, and `-0.0` are rejected). Omitting `min_score` (`None`) preserves 100% backwards-compatible `v1.0.0` behavior.
 
 > **Trust posture (GA disclosure, Boids items 1+2 / #3922, 5-agent vote `4d3ea1c5`).**
 > At v1.0.0 (`645b67a631eb`), recall popularity is capped (+1.0 max),
@@ -1524,13 +1526,13 @@ ai-memory includes hardening across all input paths:
 |-------|----------|
 | [The Big 5, North Star & Moonshot](https://alphaonedev.github.io/ai-memory-mcp/north-star-moonshot.html) | Foundational release standards ([checklist.agenticmem.co](https://checklist.agenticmem.co/)), 4 North Star pillars ([test.agenticmem.co/northstar](https://test.agenticmem.co/northstar)), and `M1`–`M7` selection criteria for enterprises & autonomous AI NHIs / AGI / ASI |
 | [What's new in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html) | **Flagship v1.0.0 GA visual walk-through** — secure-default flips, schema `v109`, Enterprise Federation PG 19.0 + AGE 1.7.0 + pgvector 0.8.7, A2A 1.0, Batman Mode |
-| [Release notes v1.0.0](docs/v1.0.0/release-notes.md) | **Current PUBLISHED GA release** — "defaults stop lying" secure-default flips, crypto-core stage, `asi-hard` posture, schema `v78→v109`, `92.47%` line coverage ([`v1.0.0`](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0)) |
+| [Release notes v1.0.0](docs/v1.0.0/release-notes.md) | **v1.0.0 GA baseline release notes** — "defaults stop lying" secure-default flips, crypto-core stage, `asi-hard` posture, schema `v78→v109` ([`v1.0.0`](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0)) |
 | [Complete `config.toml` Reference](https://alphaonedev.github.io/ai-memory-mcp/configuration.html) | Every configuration section (28), field (50), default, env override, and validation rule |
 | [Singleton MCP SQLite Guide](https://alphaonedev.github.io/ai-memory-mcp/singleton-mcp-sqlite.html) | Zero-to-production local-first MCP setup, SQLCipher/sealing, `VACUUM INTO` backups, and `doctor` |
 | [Enterprise Federation PG 19 Guide](https://alphaonedev.github.io/ai-memory-mcp/enterprise-federation-pg19.html) | Full-security `PG 19.0 + AGE 1.7.0 + pgvector 0.8.7`, 3-leg TLS, mTLS/pins, and 25/25 `doctor --posture enterprise-federation` |
 | [Zero-Touch Crypto Key Lifecycle](https://alphaonedev.github.io/ai-memory-mcp/crypto-key-lifecycle.html) | Data-at-rest (`0x02`–`0x05`, escrow, recovery) & data-in-transit (3-leg TLS, mTLS, dual-allowlist rotation) |
 | [Batman Mode Security & Operations](https://alphaonedev.github.io/ai-memory-mcp/batman-mode.html) | Forms 1–7, operator-signed governance rules `R001`–`R004`, enforcement boundaries, audit chain, and recovery |
-| [Changelog](CHANGELOG.md) | Every release, newest first (`[1.0.0]` + `[Unreleased]` at the top) |
+| [Changelog](CHANGELOG.md) | Every release, newest first (`[1.0.1]` + `[1.0.0]` + `[Unreleased]` at the top) |
 | [Release notes v0.9.0](docs/v0.9.0/release-notes.md) | Prior release (`security-hardening`) — store-path agent attestation, dual MCP+HTTP hook-enforcement gate, schema v78 |
 | [Release notes v0.8.0](docs/v0.8.0/release-notes.md) | Prior release (`distributed-coordination`) — coordination substrate, typed cognition, federation hardening, enforcing governance, schema v58→v70 |
 | [Coordination tool reference](docs/coordination.md) | The v0.8.0 action / lease / signal / checkpoint / routine primitives (`memory_action_*` / `_lease_*` / `_signal_*` / `_checkpoint_*` / `_routine_*`) |

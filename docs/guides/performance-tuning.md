@@ -147,6 +147,7 @@ Enabling full `asi-hard` cryptographic write attestation (Ed25519 signed writes 
 3. **Pass `force=true` for dated updates in `semantic` mode:** Semantic deduplication guards against accidental duplicate inserts (`HTTP 409 CONFLICT`), so `PostTurn` capture hooks persisting evolving dated facts should pass `force: true` and tag entries with `[YYYY-MM-DD]` timestamps.
 4. **Secret screening on synthetic corpora:** Keep default `AI_MEMORY_SECRET_SCREEN_MODE=block` in production. For synthetic evaluation corpora containing mock auth/password threads, use `AI_MEMORY_SECRET_SCREEN_MODE=redact` (keeps screening active while masking credential patterns instead of dropping the session with `HTTP 400`).
 5. **Production hook pattern (`PostTurn` + chronological `UserPromptSubmit`):** Capture turns deterministically via `PostTurn` hooks and pre-recall read-only context via `UserPromptSubmit` sorted chronologically (oldest → newest) so the agent always resolves superseding preferences cleanly while keeping `memory_recall` available for targeted follow-ups.
+6. **Prune low-relevance tail hits with `min_score` (`v1.0.1` `#10741`):** Pass optional `min_score` on MCP `memory_recall` or HTTP `GET`/`POST /api/v1/recall` (CLI `--min-score <f64>`) to drop candidates below an inclusive finite `>= 0.0` score floor after reranking and session boost (fail-closed validation rejects `NaN`, `±Inf`, negative values, and `-0.0`; omit for the backwards-compatible `None` default) across both SQLite and PostgreSQL 19.0.
 
 ---
 
