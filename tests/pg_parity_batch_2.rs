@@ -666,13 +666,12 @@ async fn pg_list_by_namespace_prefix_saturates_a_huge_limit() {
     let ctx = CallerContext::for_agent("ai:parity-prefix");
     let ns_root = fresh_name("parity-prefix");
     let child = format!("{ns_root}/child");
-    store
-        .store(
-            &ctx,
-            &mem(&fresh_name("pfx"), &child, &fresh_name("pfx-title"), "row"),
-        )
-        .await
-        .expect("store prefixed row");
+    // #9605 — PostgresStore::list_by_namespace_prefix enforces caller visibility
+    // (parity with SqliteStore); stamp ownership so the test caller can read
+    // its own default-private row while exercising usize::MAX limit saturation.
+    let mut row = mem(&fresh_name("pfx"), &child, &fresh_name("pfx-title"), "row");
+    row.metadata = serde_json::json!({"agent_id": "ai:parity-prefix"});
+    store.store(&ctx, &row).await.expect("store prefixed row");
 
     let rows = store
         .list_by_namespace_prefix(&ctx, &ns_root, usize::MAX)
