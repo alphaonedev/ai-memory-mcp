@@ -99,7 +99,7 @@ ATTR_BRACKET_STOP_RE = re.compile(
     r'/[/*]|"|\'|(?:\b(?:br|cr|r)[#"])|(?:\b[bc]["\'])|\[|\]'
 )
 ITEM_SKIP_STOP_RE = re.compile(
-    r'/[/*]|"|\'|(?:\b(?:br|cr|r)[#"])|(?:\b[bc]["\'])|=>|->|<=|>=|[{}\(\)\[\];,<>]'
+    r'/[/*]|"|\'|(?:\b(?:br|cr|r)[#"])|(?:\b[bc]["\'])|=>|->|[{}\(\)\[\];,<>]'
 )
 REF_SCAN_STOP_RE = re.compile(r"\bcrate\b|\bsuper\b|\bmod\b|[{}]")
 REF_SCAN_CRATE_SUPER_RE = re.compile(r"\bcrate\b|\bsuper\b")
@@ -1393,12 +1393,15 @@ def _classify_cfg_target(text: str, start: int) -> str:
 
 def _in_generic_param_list(
     out: list[str],
-    memo: tuple[int, bool] | None,
-) -> tuple[bool, tuple[int, bool] | None]:
+    memo: dict[int, bool],
+) -> bool:
     """Detect whether the current position at the end of `out` is inside a Rust generic
-    parameter list (`< ... >`) using strictly O(n)-amortized memoized backward scanning.
+    parameter list (`< ... >`) using exact boundary-keyed O(n)-amortized memoization.
 
-    Returns `(is_in_generic_param_list, updated_memo)`.
+    Because `out` is append-only, any zero-depth state at chunk boundary `b` (`len(out) == b`)
+    has a unique deterministic leftward path, so exact boundary lookup in `memo` is
+    mathematically identical to an unmemoized scan while guaranteeing every chunk is visited
+    at most once across the file.
     """
     end_idx = len(out)
 
@@ -1436,57 +1439,56 @@ def _in_generic_param_list(
                     ci, pos = step_left(r_ci, r_pos)
         return word, is_raw, ci, pos
 
-    # Find last non-whitespace char in `out` (fast O(1) exit for `{`, `}`, `;`, `=`, etc.).
-    # Preserve `memo` untouched on fast exit since we did not scan to an enclosing opener.
-    ci, pos = step_left(end_idx, 0)
-    while ci >= 0 and out[ci][pos].isspace():
-        ci, pos = step_left(ci, pos)
-    if ci < 0 or out[ci][pos] not in ("<", ","):
-        return False, memo
+    # Fast O(1) exit for `{`, `}`, `;`, `=`, etc. (does not write to `memo`).
+    chk_ci, chk_pos = step_left(end_idx, 0)
+    while chk_ci >= 0 and out[chk_ci][chk_pos].isspace():
+        chk_ci, chk_pos = step_left(chk_ci, chk_pos)
+    if chk_ci < 0 or out[chk_ci][chk_pos] not in ("<", ","):
+        return False
 
-    memo_idx = memo[0] if memo is not None else -1
-    memo_val = memo[1] if memo is not None else False
+    if end_idx in memo:
+        return memo[end_idx]
+
+    visited_boundaries: list[int] = [end_idx]
+
+    def finish(result: bool) -> bool:
+        for b in visited_boundaries:
+            memo[b] = result
+        return result
 
     paren_d = 0
     bracket_d = 0
     brace_d = 0
     angle_d = 0
 
+    ci, pos = step_left(end_idx, 0)
     while ci >= 0:
-        if (
-            ci < memo_idx
-            and paren_d == 0
-            and bracket_d == 0
-            and brace_d == 0
-            and angle_d == 0
-        ):
-            return memo_val, (end_idx, memo_val)
-
         ch = out[ci][pos]
+        old_ci = ci
         if ch == ")":
             paren_d += 1
         elif ch == "(":
             if paren_d > 0:
                 paren_d -= 1
             else:
-                return False, (end_idx, False)
+                return finish(False)
         elif ch == "]":
             bracket_d += 1
         elif ch == "[":
             if bracket_d > 0:
                 bracket_d -= 1
             else:
-                return False, (end_idx, False)
+                return finish(False)
         elif ch == "}":
             brace_d += 1
         elif ch == "{":
             if brace_d > 0:
                 brace_d -= 1
             else:
-                return False, (end_idx, False)
+                return finish(False)
         elif paren_d == 0 and bracket_d == 0 and brace_d == 0:
             if ch == ";":
-                return False, (end_idx, False)
+                return finish(False)
             if ch == ">":
                 left = peek_left_char(ci, pos)
                 if left == "-":
@@ -1494,7 +1496,7 @@ def _in_generic_param_list(
                     ci, pos = step_left(ci, pos)
                 elif left == "=":
                     if angle_d == 0:
-                        return False, (end_idx, False)
+                        return finish(False)
                     ci, pos = step_left(ci, pos)
                 else:
                     angle_d += 1
@@ -1505,20 +1507,25 @@ def _in_generic_param_list(
                     nci, npos = step_left(ci, pos)
                     w1, raw1, nci, npos = read_word_left(nci, npos)
                     if w1 is None:
-                        return False, (end_idx, False)
+                        return finish(False)
                     if not raw1 and w1 in ("impl", "for"):
-                        return True, (end_idx, True)
+                        return finish(True)
                     w2, raw2, _, _ = read_word_left(nci, npos)
                     if w2 is not None and not raw2 and w2 in GENERIC_OWNER_KEYWORDS:
-                        return True, (end_idx, True)
-                    return False, (end_idx, False)
+                        return finish(True)
+                    return finish(False)
             elif ch == "=" and peek_left_char(ci, pos) == "<":
                 # `<=` comparison operator inside expression, not opening angle bracket
                 ci, pos = step_left(ci, pos)
 
         ci, pos = step_left(ci, pos)
+        if ci < old_ci and paren_d == 0 and bracket_d == 0 and brace_d == 0 and angle_d == 0:
+            for boundary in range(old_ci, max(ci, 0), -1):
+                if boundary in memo:
+                    return finish(memo[boundary])
+                visited_boundaries.append(boundary)
 
-    return False, (end_idx, False)
+    return finish(False)
 
 
 def _skip_rust_item(
@@ -1609,7 +1616,7 @@ def _skip_rust_item(
 
         at_zero = brace_depth == 0 and paren_depth == 0 and bracket_depth == 0
 
-        if tok in ("->", "<=", ">="):
+        if tok == "->":
             k = m.end()
             continue
 
@@ -1827,7 +1834,7 @@ def strip_cfg_test_prod_code(
     mod_state = 0
     pending_mod_name = ""
     seen_non_header_token = False
-    generic_param_memo: tuple[int, bool] | None = None
+    generic_param_memo: dict[int, bool] = {}
 
     def sync_mod_and_depth() -> None:
         nonlocal out_synced_idx, brace_depth, pending_inline_mod_paths
@@ -2027,9 +2034,7 @@ def strip_cfg_test_prod_code(
                 extracted_test_paths.extend(t_paths)
 
             if stack_is_test:
-                in_generic, generic_param_memo = _in_generic_param_list(
-                    out, generic_param_memo
-                )
+                in_generic = _in_generic_param_list(out, generic_param_memo)
                 item_header, item_end = _skip_rust_item(
                     raw_text,
                     k,

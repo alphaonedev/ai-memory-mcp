@@ -1933,6 +1933,160 @@ class TestRound6HrtbGenericAndMacroPatRegressions(SyntheticRepoMixin, unittest.T
         self.assertLess(elapsed, 0.5, f"generic backward scan not linear: {elapsed:.3f}s")
 
 
+class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.TestCase):
+    """Regression tests for Round-7 findings: exact boundary-keyed dict memo (no cross-delimiter
+    poisoning in either direction + O(n) interleaved runtime) and space-less generic `>=` defaults."""
+
+    def test_memo_false_to_true_and_true_to_false_across_closed_delimiters(self) -> None:
+        violation_cases = [
+            (
+                "MEMO_F2T_2_const_braced_cfg_arg_then_cfg_const",
+                "const fn sink(_a: u32) -> usize { 1 }\n"
+                "pub struct S<const A: usize = { sink(1, #[cfg(test)] 2) }, #[cfg(test)] const N: usize,> {\n"
+                "    pub b: crate::mcp::Tool,\n"
+                "}\n",
+            ),
+            (
+                "MEMO_F2T_4_fn_ptr_default_cfg_param_then_cfg_const",
+                "pub struct S<T = fn(u32, #[cfg(test)] u32), #[cfg(test)] const N: usize,> {\n"
+                "    pub x: T,\n"
+                "    pub b: crate::mcp::Tool,\n"
+                "}\n",
+            ),
+            (
+                "MEMO_F2T_7_fn_ptr_bound_in_fn_then_cfg_const",
+                "pub fn f<T: Into<fn(u32, #[cfg(test)] u32)>, #[cfg(test)] const N: usize,>(_x: T, _y: crate::mcp::Tool) {}\n",
+            ),
+            (
+                "MEMO_F2T_8_array_const_braced_cfg_then_cfg_const",
+                "pub struct S<T = [u8; { let _ = [1, #[cfg(test)] 2]; 1 }], #[cfg(test)] const N: usize,> {\n"
+                "    pub x: T,\n"
+                "    pub b: crate::mcp::Tool,\n"
+                "}\n",
+            ),
+            (
+                "MEMO_F2T_9_enum_fn_ptr_default_then_cfg_const",
+                "pub enum E<T = fn(u32, #[cfg(test)] u32), #[cfg(test)] const N: usize,> {\n"
+                "    A(T, crate::mcp::Tool),\n"
+                "}\n",
+            ),
+            (
+                "MEMO_F2T_nocomma_type_param",
+                "pub struct S<T = fn(u32, #[cfg(test)] u32), #[cfg(test)] U = u32> {\n"
+                "    pub x: T,\n"
+                "    pub b: crate::mcp::Tool,\n"
+                "}\n",
+            ),
+            (
+                "MEMO_F2T_nocomma_type_param_swallows_next_fn",
+                "pub struct S<T = fn(u32, #[cfg(test)] u32), #[cfg(test)] U = u32> { pub x: T }\n"
+                "pub fn leak() { let _ = crate::mcp::Tool; }\n",
+            ),
+            (
+                "MEMO_F2T_nocomma_const_braced_type_param",
+                "const fn sink(_a: u32) -> usize { 1 }\n"
+                "pub struct S<const A: usize = { sink(1, #[cfg(test)] 2) }, #[cfg(test)] U = u32> {\n"
+                "    pub b: crate::mcp::Tool,\n"
+                "}\n",
+            ),
+            (
+                "MEMO_T2F_4_hrtb_in_call_arg_then_cfg_if_lt_block",
+                "fn dummy(_: u32) {}\n"
+                "fn take(_a: fn(u32), _b: u32) {}\n"
+                "pub fn f(x: u32, y: u32) {\n"
+                "    take(dummy as for<#[cfg(test)] 'a> fn(u32), #[cfg(test)] if x < y { 1 } else { 2 }, crate::mcp::CONST);\n"
+                "}\n",
+            ),
+            (
+                "MEMO_T2F_call_arg_match_lt_after_hrtb",
+                "fn dummy(_: u32) {}\n"
+                "fn take(_a: fn(u32), _b: u32) {}\n"
+                "pub fn f(x: u32, y: u32) {\n"
+                "    take(dummy as for<#[cfg(test)] 'a> fn(u32), #[cfg(test)] match x < y { true => 1, false => 2 }, crate::mcp::CONST);\n"
+                "}\n",
+            ),
+        ]
+        for label, models_rs in violation_cases:
+            with self.subTest(case=label):
+                repo = self.make_repo({"models.rs": models_rs, "mcp.rs": ""}, baseline_edges={})
+                proc = self.run_cli(repo, "--check", "--json")
+                self.assertEqual(
+                    proc.returncode,
+                    LINT.EXIT_VIOLATION,
+                    f"case {label} failed: {proc.stdout}\n{proc.stderr}",
+                )
+                pairs = {
+                    v.get("pair")
+                    for v in json.loads(proc.stdout)["violations"]
+                    if v["kind"] == "new_upward_edge"
+                }
+                self.assertIn("models->mcp", pairs, f"case {label} missed models->mcp")
+
+        # True -> False negative check (no false positive on test-only `if x > y { crate::mcp::CONST }`)
+        fp_models_rs = (
+            "fn dummy(_: u32) {}\n"
+            "fn take(_a: fn(u32), _b: u32) {}\n"
+            "pub fn f(x: u32, y: u32) {\n"
+            "    take(dummy as for<#[cfg(test)] 'a> fn(u32), #[cfg(test)] if x > y { crate::mcp::CONST } else { 2 }, 0);\n"
+            "}\n"
+        )
+        repo = self.make_repo({"models.rs": fp_models_rs, "mcp.rs": ""}, baseline_edges={})
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_OK, f"MEMO_T2F_5 FP: {proc.stdout}")
+
+    def test_spaceless_generic_bound_default_ge_split(self) -> None:
+        cases = [
+            (
+                "GE_SPLIT_1_generic_bound_eq_no_space",
+                "pub struct S<#[cfg(test)] T: Into<u32>=u32> { pub b: crate::mcp::Tool }\n",
+            ),
+            (
+                "GE_SPLIT_2_generic_bound_eq_no_space_with_comma",
+                "pub struct S<#[cfg(test)] T: Into<u32>=u32, U = crate::mcp::Tool>(pub U);\n",
+            ),
+            (
+                "GE_SPLIT_3_generic_bound_eq_no_space_swallows_next_fn",
+                "pub struct S<#[cfg(test)] T: Into<u32>=u32> { pub x: u32 }\n"
+                "pub fn leak() { let _ = crate::mcp::Tool; }\n",
+            ),
+            (
+                "GE_SPLIT_4_nested_generic_bound_eq_no_space",
+                "pub struct S<#[cfg(test)] T: Into<Option<u32>>=Option<u32>> { pub b: crate::mcp::Tool }\n",
+            ),
+            (
+                "GE_SPLIT_5_fn_arrow_then_ge",
+                "pub struct S<#[cfg(test)] T: Fn() -> Option<u32>=fn() -> Option<u32>> { pub b: crate::mcp::Tool }\n",
+            ),
+        ]
+        for label, models_rs in cases:
+            with self.subTest(case=label):
+                repo = self.make_repo({"models.rs": models_rs, "mcp.rs": ""}, baseline_edges={})
+                proc = self.run_cli(repo, "--check", "--json")
+                self.assertEqual(
+                    proc.returncode,
+                    LINT.EXIT_VIOLATION,
+                    f"case {label} failed: {proc.stdout}\n{proc.stderr}",
+                )
+                pairs = {
+                    v.get("pair")
+                    for v in json.loads(proc.stdout)["violations"]
+                    if v["kind"] == "new_upward_edge"
+                }
+                self.assertIn("models->mcp", pairs, f"case {label} missed models->mcp")
+
+    def test_interleaved_inner_outer_cfg_test_args_stay_linear(self) -> None:
+        args = ", ".join("g(1, #[cfg(test)] 2), #[cfg(test)] y" for _ in range(2000))
+        models_rs = f"pub fn f(y: u32) {{ let _ = ({args}); }}\n"
+        t0 = time.monotonic()
+        prod, whole_test, _, _, _ = LINT.strip_cfg_test_prod_code(
+            models_rs, Path("src/models.rs")
+        )
+        elapsed = time.monotonic() - t0
+        self.assertFalse(whole_test)
+        self.assertNotIn("y,", prod)
+        self.assertLess(elapsed, 0.5, f"interleaved memo scan not linear: {elapsed:.3f}s")
+
+
 class TestWorkflowWiring(unittest.TestCase):
     """Verify `.github/workflows/c8-precheck.yml` wires the layering lint gate."""
 
