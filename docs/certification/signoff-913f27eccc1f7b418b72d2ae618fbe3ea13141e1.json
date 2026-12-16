@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "release_sha": "913f27eccc1f7b418b72d2ae618fbe3ea13141e1",
+  "signer_principal": "ai-nhi:alphaonedev",
+  "signed_at": "2026-12-16T05:37:30Z",
+  "standards": {
+    "std1_no_data_destruction": {
+      "status": "PASS",
+      "tests": [
+        "tests/backup_never_migrates_4207.rs",
+        "tests/boid_w3d_import_quarantine_lifecycle_10646.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/49704049380"
+    },
+    "std2_self_protection": {
+      "status": "PASS",
+      "tests": [
+        "tests/cross_build_db_compat_8677.rs",
+        "tests/postgres_schema_downgrade_guard_2445.rs",
+        "tests/boid_w3a_swarm_circuit_breakers_10646.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/49704058904"
+    },
+    "std3_signed_writes": {
+      "status": "PASS",
+      "tests": [
+        "tests/version_vector_parity_9949.rs",
+        "tests/boid_w2a_fleet_rewind_stop_10646.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/49704049183"
+    },
+    "std4_proven_restore": {
+      "status": "PASS",
+      "tests": [
+        "tests/restore_fidelity_9944.rs",
+        "tests/restore_fidelity_9944_pg.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/49704062291"
+    },
+    "std5_hardened_mode": {
+      "status": "PASS",
+      "tests": [
+        "tests/doctor_posture_exit_code_3003.rs",
+        "tests/posture_pg_data_tier_9921.rs",
+        "tests/asi_hard_mtls_agent_binding_p1_7.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/49704049152",
+      "doctor_output": "enterprise-federation: overall PASS (0 FAIL, 25/25 posture, 32/32 asi-hard knobs); 43/43 required release contexts QUALIFIED (qualify-sha.py exit 0); Per-Module Coverage Thresholds 179/179 PASS (GLOBAL 92.44% >= 90.00%, run 49704049380); Certified PG 19.0+AGE 1.7.0+pgvector 0.8.7 (run 49704058904), Postgres ignored (run 49704062291), CI 4/4 Check legs (run 49704049183), c8-precheck 25/25 (run 49704049152) GREEN; Linux + macOS Apple Silicon v1.0.0<->v1.0.1 SQLite & PG 19.0 upgrade/rollback drills PASS"
+    }
+  }
+}
