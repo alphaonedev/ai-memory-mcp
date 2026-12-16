@@ -107,6 +107,7 @@ REF_SCAN_CRATE_SUPER_RE = re.compile(r"\bcrate\b|\bsuper\b")
 TEST_ONLY_FEATURES = frozenset({"test-support", "test-with-models"})
 COMMA_OR_EXPR_FOLLOWERS = frozenset({",", ":", "=>", "|", "}", ")", "]"})
 GENERIC_OWNER_KEYWORDS = frozenset({"struct", "enum", "union", "trait", "type", "fn"})
+MATCHING_CLOSE_DELIM = {"(": ")", "[": "]", "{": "}"}
 ITEM_DISALLOWED_TYPE_NAMES = frozenset(
     {
         "as",
@@ -1394,16 +1395,23 @@ def _classify_cfg_target(text: str, start: int) -> str:
 def _in_generic_param_list(
     out: list[str],
     memo: dict[int, bool],
+    delim_jumps: dict[tuple[int, int], tuple[int, int]] | None = None,
+    angle_jumps: dict[tuple[int, int], tuple[int, int]] | None = None,
 ) -> bool:
     """Detect whether the current position at the end of `out` is inside a Rust generic
-    parameter list (`< ... >`) using exact boundary-keyed O(n)-amortized memoization.
+    parameter list (`< ... >`) in O(n)-amortized total time across the file.
 
-    Because `out` is append-only, any zero-depth state at chunk boundary `b` (`len(out) == b`)
-    has a unique deterministic leftward path, so exact boundary lookup in `memo` is
-    mathematically identical to an unmemoized scan while guaranteeing every chunk is visited
-    at most once across the file.
+    Combines exact boundary-keyed `memo` (zero-depth chunk boundaries) with lazy
+    matched-delimiter jump caches (`delim_jumps` for `()`/`[]`/`{}` and `angle_jumps`
+    for zero-bracket-depth `<>`). Because `out` is append-only, every chunk and every
+    matched nested delimiter pair is traversed at most once across the file while remaining
+    mathematically identical to an unmemoized backward scan.
     """
     end_idx = len(out)
+    if delim_jumps is None:
+        delim_jumps = {}
+    if angle_jumps is None:
+        angle_jumps = {}
 
     def step_left(ci: int, pos: int) -> tuple[int, int]:
         pos -= 1
@@ -1460,32 +1468,53 @@ def _in_generic_param_list(
     bracket_d = 0
     brace_d = 0
     angle_d = 0
+    delim_stack: list[tuple[str, tuple[int, int], tuple[int, int, int]]] = []
+    angle_stack: list[tuple[tuple[int, int], int]] = []
 
     ci, pos = step_left(end_idx, 0)
     while ci >= 0:
         ch = out[ci][pos]
         old_ci = ci
-        if ch == ")":
-            paren_d += 1
-        elif ch == "(":
-            if paren_d > 0:
-                paren_d -= 1
+        if ch in (")", "]", "}"):
+            loc = (ci, pos)
+            jump = delim_jumps.get(loc)
+            if jump is not None:
+                ci, pos = jump
+                old_ci = ci
             else:
-                return finish(False)
-        elif ch == "]":
-            bracket_d += 1
-        elif ch == "[":
-            if bracket_d > 0:
-                bracket_d -= 1
+                delim_stack.append((ch, loc, (paren_d, bracket_d, brace_d)))
+                if ch == ")":
+                    paren_d += 1
+                elif ch == "]":
+                    bracket_d += 1
+                else:
+                    brace_d += 1
+        elif ch in ("(", "[", "{"):
+            if ch == "(":
+                if paren_d > 0:
+                    paren_d -= 1
+                else:
+                    return finish(False)
+            elif ch == "[":
+                if bracket_d > 0:
+                    bracket_d -= 1
+                else:
+                    return finish(False)
             else:
-                return finish(False)
-        elif ch == "}":
-            brace_d += 1
-        elif ch == "{":
-            if brace_d > 0:
-                brace_d -= 1
+                if brace_d > 0:
+                    brace_d -= 1
+                else:
+                    return finish(False)
+            expected_close = MATCHING_CLOSE_DELIM[ch]
+            if (
+                delim_stack
+                and delim_stack[-1][0] == expected_close
+                and delim_stack[-1][2] == (paren_d, bracket_d, brace_d)
+            ):
+                _, close_loc, _ = delim_stack.pop()
+                delim_jumps[close_loc] = (ci, pos)
             else:
-                return finish(False)
+                delim_stack.clear()
         elif paren_d == 0 and bracket_d == 0 and brace_d == 0:
             if ch == ";":
                 return finish(False)
@@ -1499,10 +1528,22 @@ def _in_generic_param_list(
                         return finish(False)
                     ci, pos = step_left(ci, pos)
                 else:
-                    angle_d += 1
+                    loc = (ci, pos)
+                    jump = angle_jumps.get(loc)
+                    if jump is not None:
+                        ci, pos = jump
+                        old_ci = ci
+                    else:
+                        angle_stack.append((loc, angle_d))
+                        angle_d += 1
             elif ch == "<":
                 if angle_d > 0:
                     angle_d -= 1
+                    if angle_stack and angle_stack[-1][1] == angle_d:
+                        close_loc, _ = angle_stack.pop()
+                        angle_jumps[close_loc] = (ci, pos)
+                    else:
+                        angle_stack.clear()
                 else:
                     nci, npos = step_left(ci, pos)
                     w1, raw1, nci, npos = read_word_left(nci, npos)
@@ -1835,6 +1876,8 @@ def strip_cfg_test_prod_code(
     pending_mod_name = ""
     seen_non_header_token = False
     generic_param_memo: dict[int, bool] = {}
+    generic_delim_jumps: dict[tuple[int, int], tuple[int, int]] = {}
+    generic_angle_jumps: dict[tuple[int, int], tuple[int, int]] = {}
 
     def sync_mod_and_depth() -> None:
         nonlocal out_synced_idx, brace_depth, pending_inline_mod_paths
@@ -2034,7 +2077,12 @@ def strip_cfg_test_prod_code(
                 extracted_test_paths.extend(t_paths)
 
             if stack_is_test:
-                in_generic = _in_generic_param_list(out, generic_param_memo)
+                in_generic = _in_generic_param_list(
+                    out,
+                    generic_param_memo,
+                    generic_delim_jumps,
+                    generic_angle_jumps,
+                )
                 item_header, item_end = _skip_rust_item(
                     raw_text,
                     k,

@@ -2086,6 +2086,105 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
         self.assertNotIn("y,", prod)
         self.assertLess(elapsed, 0.5, f"interleaved memo scan not linear: {elapsed:.3f}s")
 
+    def test_nested_closed_delimiters_50kb_and_zero_body_stay_linear_with_jump_parity(self) -> None:
+        # Zero-body nested tuples depth=2000
+        d_zero = 2000
+        zero_body = (
+            "pub fn f() { let _ = "
+            + "(" * d_zero
+            + "0, #[cfg(test)] 1"
+            + "), #[cfg(test)] 1" * (d_zero - 1)
+            + "); }\n"
+        )
+        t0 = time.monotonic()
+        _, whole_test, _, _, _ = LINT.strip_cfg_test_prod_code(
+            zero_body, Path("src/models.rs")
+        )
+        elapsed = time.monotonic() - t0
+        self.assertFalse(whole_test)
+        self.assertLess(elapsed, 0.5, f"zero-body depth=2000 too slow: {elapsed:.3f}s")
+
+        # 50 KB inner block wrapped by parens (800), brackets (400), braces (400), for<> (400)
+        pad = "let _x = 0;\n" * 4200
+        inner_block = "{ " + pad + " 0 }"
+        nested_cases = [
+            (
+                "parens_800",
+                "pub fn f() { let _ = "
+                + "(" * 800
+                + inner_block
+                + ", #[cfg(test)] 1"
+                + "), #[cfg(test)] 1" * 799
+                + "); }\n",
+            ),
+            (
+                "brackets_400",
+                "pub fn f() { let _ = "
+                + "[" * 400
+                + inner_block
+                + ", #[cfg(test)] 1"
+                + "], #[cfg(test)] 1" * 399
+                + "]; }\n",
+            ),
+            (
+                "braces_400",
+                "pub fn f() { "
+                + "{ " * 400
+                + inner_block
+                + ", #[cfg(test)] 1"
+                + " }, #[cfg(test)] 1" * 399
+                + " }; }\n",
+            ),
+            (
+                "for_angles_400",
+                "pub type F = "
+                + "for<" * 400
+                + "A = for<T = [u8; { "
+                + pad
+                + " 1 }]>, #[cfg(test)] 'a"
+                + ">, #[cfg(test)] 'b" * 399
+                + "> fn();\n",
+            ),
+        ]
+        for label, src in nested_cases:
+            with self.subTest(case=label):
+                t0 = time.monotonic()
+                _, wt, _, _, _ = LINT.strip_cfg_test_prod_code(src, Path("src/models.rs"))
+                dt = time.monotonic() - t0
+                self.assertFalse(wt)
+                self.assertLess(dt, 0.5, f"{label} took {dt:.3f}s (>= 0.5s)")
+
+        # Exact parity check: memoized+jumped results match unmemoized scans on complex shapes
+        orig_fn = LINT._in_generic_param_list
+        mismatches: list[tuple[bool, bool]] = []
+
+        def checked(
+            out: list[str],
+            memo: dict[int, bool],
+            dj: dict[tuple[int, int], tuple[int, int]] | None = None,
+            aj: dict[tuple[int, int], tuple[int, int]] | None = None,
+        ) -> bool:
+            got = orig_fn(out, memo, dj, aj)
+            exp = orig_fn(out, {}, {}, {})
+            if got != exp:
+                mismatches.append((got, exp))
+            return got
+
+        LINT._in_generic_param_list = checked
+        try:
+            parity_inputs = [
+                "pub struct S<T = fn(u32, #[cfg(test)] u32), #[cfg(test)] const N: usize, #[cfg(test)] U = Vec<Option<u32>>> { pub b: crate::mcp::Tool }\n",
+                "pub struct S<A = (((0, #[cfg(test)] 1), #[cfg(test)] 1)), #[cfg(test)] B = for<#[cfg(test)] 'a> fn(u32), #[cfg(test)] const N: usize> { pub b: crate::mcp::Tool }\n",
+                "pub fn f() { let _ = (([0, #[cfg(test)] 1)], #[cfg(test)] 2)); }\n",
+                "pub struct S<A = ([0, #[cfg(test)] 1)], #[cfg(test)] B> { pub b: crate::mcp::Tool }\n",
+                "pub fn f(x: u32, y: u32) { take(dummy as for<#[cfg(test)] 'a> fn(u32), #[cfg(test)] if x < y { 1 } else { 2 }, #[cfg(test)] if x > y { crate::mcp::CONST } else { 0 }); }\n",
+            ]
+            for s in parity_inputs:
+                LINT.strip_cfg_test_prod_code(s, Path("src/models.rs"))
+        finally:
+            LINT._in_generic_param_list = orig_fn
+        self.assertEqual(mismatches, [], f"jump/memo parity mismatches: {mismatches}")
+
 
 class TestWorkflowWiring(unittest.TestCase):
     """Verify `.github/workflows/c8-precheck.yml` wires the layering lint gate."""
