@@ -22,23 +22,23 @@ mod postgres_env;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
-#[path = "../common/key_dir_sandbox.rs"]
 #[allow(unused_imports)]
+#[path = "../common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
 #[cfg(feature = "sal")]
-#[path = "../common/parity_fault.rs"]
 #[allow(unused_imports)]
+#[path = "../common/parity_fault.rs"]
 mod parity_fault;
 
 #[cfg(feature = "sal")]
-#[path = "../common/parity_oracle.rs"]
 #[allow(unused_imports)]
+#[path = "../common/parity_oracle.rs"]
 mod parity_oracle;
 
 #[cfg(feature = "sal-postgres")]
-#[path = "../common/pg_sources.rs"]
 #[allow(unused_imports)]
+#[path = "../common/pg_sources.rs"]
 mod pg_sources;
 
 #[allow(

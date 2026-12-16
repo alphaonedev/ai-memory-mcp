@@ -1031,7 +1031,7 @@ fn deleting_a_row_with_its_attestations_fails_the_verifier_10040() {
 
 /// The child helper [`store_verdict`] re-runs this test binary into.
 #[cfg(feature = "sal")]
-const STORE_VERDICT_CHILD: &str = "store_verdict_child_10040";
+const STORE_VERDICT_CHILD: &str = "row_attestations_10040::store_verdict_child_10040";
 /// Environment the child reads its store copy and memory id from.
 #[cfg(feature = "sal")]
 const ENV_VERDICT_DB: &str = "ROW_ATTEST_10040_VERDICT_DB";
@@ -2463,7 +2463,7 @@ fn http_bind_pubkey_armed_store_same_key_noop_and_different_key_refused_10109() 
         .env(ENV_HTTP_BIND_10109_KEY, &old_key_file)
         .args([
             "--exact",
-            "http_bind_pubkey_armed_child_10109",
+            "row_attestations_10040::http_bind_pubkey_armed_child_10109",
             "--ignored",
             "--nocapture",
             "--test-threads=1",
@@ -3747,7 +3747,7 @@ fn bound_but_unanchored_key_refused_at_install_and_verify_reports_defect_10171()
         .env(ENV_VERDICT_ID, &id)
         .args([
             "--exact",
-            "store_verify_report_child_10171",
+            "row_attestations_10040::store_verify_report_child_10171",
             "--ignored",
             "--nocapture",
             "--test-threads=1",

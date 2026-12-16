@@ -327,7 +327,7 @@ fn round_trip_promote_export_reregister_identical_digest() {
         let output = std::process::Command::new(std::env::current_exe().expect("test exe"))
             .args([
                 "--exact",
-                "round_trip_promote_export_reregister_identical_digest",
+                "skill_promote_test::round_trip_promote_export_reregister_identical_digest",
                 "--nocapture",
             ])
             .env(KEYSTONE_CHILD_ENV_8832, "1")

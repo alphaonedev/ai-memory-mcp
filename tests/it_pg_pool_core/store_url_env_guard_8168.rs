@@ -5007,7 +5007,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "tests/it_sqlite_auth_identity/agent_projection_txn_9405_9406.rs",
         "RACE",
-        "type=188bdf73 tests/agent_projection_txn_9405_9406.rs::Outcome=600430fe tests/agent_projection_txn_9405_9406.rs::Race=490373cf",
+        "type=188bdf73 tests/it_sqlite_auth_identity::agent_projection_txn_9405_9406::Outcome=600430fe tests/it_sqlite_auth_identity::agent_projection_txn_9405_9406::Race=490373cf",
         r#"StdNotProven("Receiver")"#,
         "a thread-local RefCell of Race: std mpsc channel ends and an Outcome",
     ),

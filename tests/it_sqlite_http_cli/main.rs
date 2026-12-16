@@ -12,43 +12,43 @@ pub(crate) use common::child_stdin_report;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
-#[path = "../common/cfg_test_modules.rs"]
 #[allow(unused_imports)]
+#[path = "../common/cfg_test_modules.rs"]
 mod cfg_test_modules;
 
-#[path = "../common/key_dir_sandbox.rs"]
 #[allow(unused_imports)]
+#[path = "../common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
-#[path = "../common/operator_log_capture.rs"]
 #[allow(dead_code, unused_imports)]
+#[path = "../common/operator_log_capture.rs"]
 mod operator_log_capture;
 #[allow(unused_imports)]
 pub(crate) use operator_log_capture as operator_capture;
 
-#[path = "../common/pathpin.rs"]
 #[allow(unused_imports)]
+#[path = "../common/pathpin.rs"]
 mod pathpin;
 
-#[path = "../common/restore_harness_selftest.rs"]
 #[allow(dead_code, unused_imports)]
+#[path = "../common/restore_harness_selftest.rs"]
 mod restore_harness_selftest;
 
-#[path = "../common/restore_seed.rs"]
 #[allow(unused_imports)]
+#[path = "../common/restore_seed.rs"]
 mod restore_seed;
 
-#[path = "../common/restore_seed_selftest.rs"]
 #[allow(dead_code, unused_imports)]
+#[path = "../common/restore_seed_selftest.rs"]
 mod restore_seed_selftest;
 
-#[path = "../common/restore_snapshot.rs"]
 #[allow(unused_imports)]
+#[path = "../common/restore_snapshot.rs"]
 mod restore_snapshot;
 
 #[cfg(unix)]
-#[path = "../export_privacy_fixture/mod.rs"]
 #[allow(unused_imports)]
+#[path = "../export_privacy_fixture/mod.rs"]
 mod export_privacy_fixture;
 
 mod api_reference_http_sweep_3416;

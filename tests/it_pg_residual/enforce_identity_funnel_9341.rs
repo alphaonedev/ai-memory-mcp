@@ -1280,7 +1280,7 @@ fn b8_dedup_per_key_and_claimed_id_is_bounded_9341() {
     let child = std::process::Command::new(exe)
         .args([
             "--exact",
-            "b8_dedup_per_key_and_claimed_id_is_bounded_9341",
+            "enforce_identity_funnel_9341::b8_dedup_per_key_and_claimed_id_is_bounded_9341",
             "--test-threads=1",
         ])
         .env(B8_CAP_CHILD_ENV_9390, "1")

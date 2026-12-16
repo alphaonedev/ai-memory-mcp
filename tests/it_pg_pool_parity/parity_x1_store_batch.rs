@@ -151,7 +151,11 @@ fn x1_pg_lane_guard_precedes_connect() {
         common::lane_db::SHARED_LIVE_STORE_DATABASE,
     );
     let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
-        .args(["--exact", "x1b_postgres_store_batch_atomic", "--nocapture"])
+        .args([
+            "--exact",
+            "parity_x1_store_batch::x1b_postgres_store_batch_atomic",
+            "--nocapture",
+        ])
         .env("AI_MEMORY_TEST_POSTGRES_URL", url)
         .env_remove("AI_MEMORY_TEST_PG_ISOLATE")
         .output()

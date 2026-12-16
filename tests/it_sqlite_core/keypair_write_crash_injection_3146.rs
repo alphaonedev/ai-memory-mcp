@@ -170,7 +170,7 @@ fn failing_writer_mid_save_leaves_the_original_keypair_intact_3146() {
     let out = Command::new(exe)
         .args([
             "--exact",
-            "crash_injection_child_payload_3146",
+            "keypair_write_crash_injection_3146::crash_injection_child_payload_3146",
             "--nocapture",
             "--test-threads=1",
         ])

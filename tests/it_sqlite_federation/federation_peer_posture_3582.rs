@@ -188,7 +188,7 @@ fn capabilities_preserve_daemon_argv_evaluation_in_v2_and_v3_3582() {
             .env(CHILD, "1")
             .args([
                 "--exact",
-                "capabilities_preserve_daemon_argv_evaluation_in_v2_and_v3_3582",
+                "federation_peer_posture_3582::capabilities_preserve_daemon_argv_evaluation_in_v2_and_v3_3582",
                 "--nocapture",
             ])
             .output()

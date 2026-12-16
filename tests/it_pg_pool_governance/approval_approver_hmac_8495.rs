@@ -1741,6 +1741,22 @@ mod live_pg {
             ..ai_memory::models::Memory::default()
         };
         let mem_id = store.store(&ctx, &mem).await.expect("store memory");
+        let now = chrono::Utc::now().to_rfc3339();
+        for agent in [APPROVER_X, APPROVER_Y] {
+            store
+                .register_agent(
+                    &ctx,
+                    &ai_memory::models::AgentRegistration {
+                        agent_id: agent.to_string(),
+                        agent_type: "ai:generic".to_string(),
+                        capabilities: Vec::new(),
+                        registered_at: now.clone(),
+                        last_seen_at: now.clone(),
+                    },
+                )
+                .await
+                .ok();
+        }
         let pid = store
             .queue_pending_action(
                 &ctx,

@@ -22,49 +22,49 @@ mod postgres_env;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
-#[path = "../common/cfg_test_modules.rs"]
 #[allow(unused_imports)]
+#[path = "../common/cfg_test_modules.rs"]
 mod cfg_test_modules;
 
-#[path = "../common/key_dir_sandbox.rs"]
 #[allow(unused_imports)]
+#[path = "../common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
-#[path = "../common/mcp_stdio_child.rs"]
 #[allow(unused_imports)]
+#[path = "../common/mcp_stdio_child.rs"]
 mod mcp_stdio_child;
 
-#[path = "../common/mcp_wait.rs"]
 #[allow(unused_imports)]
+#[path = "../common/mcp_wait.rs"]
 mod mcp_wait;
 
-#[path = "../common/proptest_guard.rs"]
 #[allow(unused_imports)]
+#[path = "../common/proptest_guard.rs"]
 mod proptest_guard;
 
-#[path = "../common/recording_listener.rs"]
 #[allow(unused_imports)]
+#[path = "../common/recording_listener.rs"]
 mod recording_listener;
 
-#[path = "../common/rust_lex.rs"]
 #[allow(unused_imports)]
+#[path = "../common/rust_lex.rs"]
 mod rust_lex;
 
-#[path = "../common/signed_pull.rs"]
 #[allow(unused_imports)]
+#[path = "../common/signed_pull.rs"]
 mod signed_pull;
 
-#[path = "../common/token_scan.rs"]
 #[allow(unused_imports)]
+#[path = "../common/token_scan.rs"]
 mod token_scan;
 
 #[cfg(feature = "sal")]
-#[path = "../enforce_funnel_9341_common/route_table.rs"]
 #[allow(unused_imports)]
+#[path = "../enforce_funnel_9341_common/route_table.rs"]
 mod route_table;
 
-#[path = "../wake_hub_harness/mod.rs"]
 #[allow(unused_imports)]
+#[path = "../wake_hub_harness/mod.rs"]
 mod wake_hub_harness;
 
 #[allow(unused_imports)]

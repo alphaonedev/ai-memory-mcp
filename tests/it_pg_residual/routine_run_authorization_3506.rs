@@ -138,7 +138,12 @@ fn run_cases(test: &str) -> Option<String> {
     ] {
         let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
         command
-            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .args([
+                "--exact",
+                &format!("routine_run_authorization_3506::{test}"),
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env(CASE, case)
             .env("AI_MEMORY_NO_CONFIG", "1")
             .env_remove("AI_MEMORY_AGENT_ID");

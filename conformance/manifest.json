@@ -7,7 +7,7 @@
     "subkey_cert": "ai-memory/subkey-cert/v1"
   },
   "format_freeze_doc": "docs/v1.0.0/format-decisions/SIGNABLE-WRITE-V2-AND-VERIFIER-SPEC-DRAFT.md",
-  "generator": "tests/conformance_corpus.rs",
+  "generator": "tests/it_sqlite_ratchets/conformance_corpus.rs",
   "groups": [
     {
       "expected": {

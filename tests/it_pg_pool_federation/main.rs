@@ -15,12 +15,12 @@ pub(crate) use common::pg_barrier;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
-#[path = "../common/key_dir_sandbox.rs"]
 #[allow(unused_imports)]
+#[path = "../common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
-#[path = "../wake_hub_harness/mod.rs"]
 #[allow(unused_imports)]
+#[path = "../wake_hub_harness/mod.rs"]
 mod wake_hub_harness;
 
 #[cfg(feature = "sal-postgres")]

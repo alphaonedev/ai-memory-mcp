@@ -575,7 +575,7 @@ fn concurrent_builds_never_lose_the_uplifted_binary_7342() {
         let child = Command::new(&exe)
             .args([
                 "--exact",
-                "concurrent_child_7342",
+                "transcript_extractor::concurrent_child_7342",
                 "--test-threads=1",
                 "--nocapture",
             ])

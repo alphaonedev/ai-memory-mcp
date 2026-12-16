@@ -208,7 +208,7 @@ fn no_pin_path_is_byte_identical_clean_l4() {
 // -----------------------------------------------------------------------------
 
 const RECORDER_CHILD_MARKER: &str = "AI_MEMORY_TEST_AUDIT_L4_RECORDER_CHILD";
-const RECORDER_CHILD_TEST: &str = "recorder_unenrolled_child_l4";
+const RECORDER_CHILD_TEST: &str = "audit_signature_pin_l4::recorder_unenrolled_child_l4";
 
 #[test]
 #[expect(

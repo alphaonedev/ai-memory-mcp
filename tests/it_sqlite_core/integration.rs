@@ -141,7 +141,7 @@ fn isolated_root_is_removed_at_process_exit_7259() {
     let out = std::process::Command::new(exe)
         .args([
             "--exact",
-            "isolated_root_is_removed_at_process_exit_7259",
+            "integration::isolated_root_is_removed_at_process_exit_7259",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -14550,7 +14550,11 @@ fn fixture_processes_get_distinct_loadable_key_dirs_9719() {
     let children: Vec<std::process::Child> = (0..FIXTURE_PROCESS_COUNT_9719)
         .map(|_| {
             std::process::Command::new(&exe)
-                .args(["--exact", "fixture_probe_child_9719", "--nocapture"])
+                .args([
+                    "--exact",
+                    "integration::fixture_probe_child_9719",
+                    "--nocapture",
+                ])
                 .env(FIXTURE_PROBE_ENV_9719, "1")
                 .env(FIXTURE_PROBE_START_ENV_9719, start_ms.to_string())
                 .stdout(std::process::Stdio::piped())

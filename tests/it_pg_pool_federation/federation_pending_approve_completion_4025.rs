@@ -130,7 +130,8 @@ fn run_in_posture_child(test_name: &str) -> bool {
     let approver = uniq("ai:approver-4025");
     let exe = std::env::current_exe().expect("current_exe");
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(["--exact", test_name, "--nocapture"])
+    let exact_name = format!("federation_pending_approve_completion_4025::{test_name}");
+    cmd.args(["--exact", exact_name.as_str(), "--nocapture"])
         .env(CHILD_POSTURE_ENV, "1")
         .env(CHILD_ROOT_ENV, &root)
         .env(CHILD_APPROVER_ENV, &approver)

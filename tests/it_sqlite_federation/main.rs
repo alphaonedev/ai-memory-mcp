@@ -11,28 +11,28 @@ mod common;
 pub(crate) use common::tmp_retain;
 
 #[cfg(feature = "sal")]
-#[path = "../common/atomise_gate.rs"]
 #[allow(unused_imports)]
+#[path = "../common/atomise_gate.rs"]
 mod atomise_gate;
 
-#[path = "../common/cfg_test_modules.rs"]
 #[allow(unused_imports)]
+#[path = "../common/cfg_test_modules.rs"]
 mod cfg_test_modules;
 
-#[path = "../common/key_dir_sandbox.rs"]
 #[allow(unused_imports)]
+#[path = "../common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
-#[path = "../common/pathpin.rs"]
 #[allow(unused_imports)]
+#[path = "../common/pathpin.rs"]
 mod pathpin;
 
-#[path = "../common/signed_pull.rs"]
 #[allow(unused_imports)]
+#[path = "../common/signed_pull.rs"]
 mod signed_pull;
 
-#[path = "../common/token_scan.rs"]
 #[allow(unused_imports)]
+#[path = "../common/token_scan.rs"]
 mod token_scan;
 
 mod agent_id_spoof_901_regression;

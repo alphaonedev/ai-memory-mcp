@@ -192,7 +192,10 @@ class RenderMainAndConfigsTests(unittest.TestCase):
         rendered = cm.render_binary_main_rs("it_pg_pool_core", "pg_pool", members, bin_uses_common=True)
         self.assertEqual(rendered.count('#[path = "../common/mod.rs"]'), 1)
         self.assertIn('#[cfg(feature = "sal-postgres")]\n#[allow(unused_imports)]\npub(crate) use common::pg_barrier;', rendered)
-        self.assertIn('#[cfg(feature = "sal-postgres")]\n#[path = "../common/pg_bind_wait.rs"]', rendered)
+        self.assertIn(
+            '#[cfg(feature = "sal-postgres")]\n#[allow(dead_code, unused_imports)]\n#[path = "../common/pg_bind_wait.rs"]\nmod pg_bind_wait;',
+            rendered,
+        )
         self.assertIn('#[cfg(feature = "sal-postgres")]\nmod pg_a;', rendered)
 
     def test_remap_allowlist_text_and_update_cargo_toml(self):

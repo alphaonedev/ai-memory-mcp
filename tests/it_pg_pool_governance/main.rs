@@ -22,43 +22,43 @@ mod postgres_env;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
-#[path = "../common/cfg_test_modules.rs"]
 #[allow(unused_imports)]
+#[path = "../common/cfg_test_modules.rs"]
 mod cfg_test_modules;
 
-#[path = "../common/home_sandbox.rs"]
 #[allow(unused_imports)]
+#[path = "../common/home_sandbox.rs"]
 mod home_sandbox;
 
-#[path = "../common/key_dir_sandbox.rs"]
 #[allow(unused_imports)]
+#[path = "../common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
-#[path = "../common/legacy_cutoff_cli.rs"]
 #[allow(unused_imports)]
+#[path = "../common/legacy_cutoff_cli.rs"]
 mod legacy_cutoff_cli;
 #[allow(unused_imports)]
 pub(crate) use legacy_cutoff_cli as cli;
 
-#[path = "../common/pathpin.rs"]
 #[allow(unused_imports)]
+#[path = "../common/pathpin.rs"]
 mod pathpin;
 
 #[cfg(feature = "sal")]
-#[path = "../common/pg_bind_wait.rs"]
 #[allow(unused_imports)]
+#[path = "../common/pg_bind_wait.rs"]
 mod pg_bind_wait;
 
-#[path = "../common/pg_sources.rs"]
 #[allow(unused_imports)]
+#[path = "../common/pg_sources.rs"]
 mod pg_sources;
 
-#[path = "../common/rust_tokens.rs"]
 #[allow(dead_code, unused_imports)]
+#[path = "../common/rust_tokens.rs"]
 mod rust_tokens;
 
-#[path = "../wake_hub_harness/mod.rs"]
 #[allow(unused_imports)]
+#[path = "../wake_hub_harness/mod.rs"]
 mod wake_hub_harness;
 
 #[allow(

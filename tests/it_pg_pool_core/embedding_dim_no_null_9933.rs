@@ -136,6 +136,10 @@ async fn reset_schema(pool: &PgPool) {
     let stmts = [
         "DROP TABLE IF EXISTS archived_memories CASCADE",
         "DROP TABLE IF EXISTS memory_links CASCADE",
+        "DROP TABLE IF EXISTS a2a_task_memories CASCADE",
+        "DROP TABLE IF EXISTS a2a_tasks CASCADE",
+        "DROP TABLE IF EXISTS recall_observations CASCADE",
+        "DROP TABLE IF EXISTS confidence_shadow_observations CASCADE",
         "DROP TABLE IF EXISTS memories CASCADE",
         "DROP TABLE IF EXISTS namespace_meta CASCADE",
         "DROP TABLE IF EXISTS pending_actions CASCADE",

@@ -85,6 +85,11 @@ test-group = 'pg-lib-serial'
 filter = 'binary(it_timing_exclusive)'
 threads-required = 'num-cpus'
 
+# #10749 — isolate wall-clock budget tests from parallel CPU/PG contention.
+[[profile.ci.overrides]]
+filter = 'test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040) | test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'
+threads-required = 'num-cpus'
+
 # #10749 Phase 2.3 — native PgTestPool CI profiles (Linux N=10, macOS N=6).
 # Keeps exact `ci` cargo-test parity (retries=0, fail-fast=false, status-level=pass)
 # while executing poolable PG tests concurrently across pre-migrated slot databases
@@ -101,6 +106,10 @@ test-threads = 10
 filter = 'all()'
 test-group = 'pg-pool'
 
+[[profile.ci-pg-pool.overrides]]
+filter = 'test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'
+threads-required = 'num-test-threads'
+
 [[profile.ci-pg-pool.scripts]]
 filter = 'all()'
 run-wrapper = 'pg-pool-slot'
@@ -116,6 +125,10 @@ test-threads = 6
 [[profile.ci-pg-pool-macos.overrides]]
 filter = 'all()'
 test-group = 'pg-pool-macos'
+
+[[profile.ci-pg-pool-macos.overrides]]
+filter = 'test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'
+threads-required = 'num-test-threads'
 
 [[profile.ci-pg-pool-macos.scripts]]
 filter = 'all()'

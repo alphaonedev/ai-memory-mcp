@@ -12,20 +12,20 @@ pub(crate) use common::child_stdin_report;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
-#[path = "../common/key_dir_sandbox.rs"]
 #[allow(unused_imports)]
+#[path = "../common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
-#[path = "../common/pathpin.rs"]
 #[allow(unused_imports)]
+#[path = "../common/pathpin.rs"]
 mod pathpin;
 
-#[path = "../common/signed_pull.rs"]
 #[allow(unused_imports)]
+#[path = "../common/signed_pull.rs"]
 mod signed_pull;
 
-#[path = "../common/staged_models.rs"]
 #[allow(unused_imports)]
+#[path = "../common/staged_models.rs"]
 mod staged_models;
 
 mod ack_after_durable_9864;

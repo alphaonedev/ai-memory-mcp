@@ -716,8 +716,13 @@ const FOREIGN_WAIT_PROBE: Duration = Duration::from_millis(500);
 #[test]
 fn the_bind_waiter_has_one_shared_keyed_copy_9252() {
     const HELPER: &str = include_str!("../common/pg_bind_wait.rs");
+    const MAIN_RS: &str = include_str!("main.rs");
     const THIS_FILE: &str = include_str!("bind_chain_depth_4492.rs");
     const OTHER_FILE: &str = include_str!("ns_standard_ancestor_bind_race_4356.rs");
+    assert!(
+        MAIN_RS.contains("common/pg_bind_wait.rs"),
+        "it_pg_pool_governance/main.rs must hoist the shared waiter from common/pg_bind_wait.rs"
+    );
     for (name, source) in [
         ("bind_chain_depth_4492", THIS_FILE),
         ("ns_standard_ancestor_bind_race_4356", OTHER_FILE),
@@ -727,7 +732,7 @@ fn the_bind_waiter_has_one_shared_keyed_copy_9252() {
             "{name} must use the shared waiter, not define its own"
         );
         assert!(
-            source.contains("common/pg_bind_wait.rs"),
+            source.contains("use crate::pg_bind_wait;"),
             "{name} must take the shared waiter"
         );
     }

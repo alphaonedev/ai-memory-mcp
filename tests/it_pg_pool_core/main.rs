@@ -16,41 +16,41 @@ pub(crate) use common::pg_test_pool;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
-#[path = "../common/cfg_test_modules.rs"]
 #[allow(unused_imports)]
+#[path = "../common/cfg_test_modules.rs"]
 mod cfg_test_modules;
 
-#[path = "../common/key_dir_sandbox.rs"]
 #[allow(unused_imports)]
+#[path = "../common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
-#[path = "../common/operator_log_capture.rs"]
 #[allow(dead_code, unused_imports)]
+#[path = "../common/operator_log_capture.rs"]
 mod operator_log_capture;
 #[allow(unused_imports)]
 pub(crate) use operator_log_capture as operator_capture;
 
-#[path = "../common/pathpin.rs"]
 #[allow(unused_imports)]
+#[path = "../common/pathpin.rs"]
 mod pathpin;
 
 #[cfg(all(feature = "sal", unix))]
-#[path = "../common/recording_listener.rs"]
 #[allow(unused_imports)]
+#[path = "../common/recording_listener.rs"]
 mod recording_listener;
 
 #[cfg(feature = "sal-postgres")]
-#[path = "../common/restore_harness_selftest.rs"]
 #[allow(dead_code, unused_imports)]
+#[path = "../common/restore_harness_selftest.rs"]
 mod restore_harness_selftest;
 
 #[cfg(feature = "sal-postgres")]
-#[path = "../common/restore_snapshot.rs"]
 #[allow(unused_imports)]
+#[path = "../common/restore_snapshot.rs"]
 mod restore_snapshot;
 
-#[path = "../common/token_scan.rs"]
 #[allow(unused_imports)]
+#[path = "../common/token_scan.rs"]
 mod token_scan;
 
 mod archive_on_gc_config_3385;

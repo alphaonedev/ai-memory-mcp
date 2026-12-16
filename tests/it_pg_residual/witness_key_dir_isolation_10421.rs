@@ -115,7 +115,11 @@ fn sqlite_audit_path_never_writes_home_witness_log_when_env_unset_10421() {
     let (decoy_dirs, _) = plant_decoy_witness_keys(home.path());
 
     let out = Command::new(std::env::current_exe().expect("current_exe"))
-        .args(["--exact", "sqlite_audit_probe_10421", "--nocapture"])
+        .args([
+            "--exact",
+            "witness_key_dir_isolation_10421::sqlite_audit_probe_10421",
+            "--nocapture",
+        ])
         .env(PROBE_SQLITE_ENV, "1")
         .env(SCRATCH_WORK_ENV, work.path())
         .env("HOME", home.path())
@@ -179,7 +183,11 @@ fn empty_home_stays_completely_absent_when_env_unset_10421() {
     let work = scratch_dir("empty-work");
 
     let out = Command::new(std::env::current_exe().expect("current_exe"))
-        .args(["--exact", "empty_home_probe_10421", "--nocapture"])
+        .args([
+            "--exact",
+            "witness_key_dir_isolation_10421::empty_home_probe_10421",
+            "--nocapture",
+        ])
         .env(PROBE_EMPTY_ENV, "1")
         .env(SCRATCH_HOME_ENV, home.path())
         .env(SCRATCH_WORK_ENV, work.path())
@@ -270,7 +278,11 @@ fn common_fixture_and_serve_child_never_write_home_witness_log_10421() {
     let (decoy_dirs, _) = plant_decoy_witness_keys(home.path());
 
     let out = Command::new(std::env::current_exe().expect("current_exe"))
-        .args(["--exact", "common_fixture_child_probe_10421", "--nocapture"])
+        .args([
+            "--exact",
+            "witness_key_dir_isolation_10421::common_fixture_child_probe_10421",
+            "--nocapture",
+        ])
         .env(PROBE_COMMON_CHILD_ENV, "1")
         .env(SCRATCH_WORK_ENV, work.path())
         .env("HOME", home.path())
@@ -440,7 +452,11 @@ fn explicit_override_probe_10421() {
 fn explicit_witness_key_dir_override_is_still_honoured_in_tests_10421() {
     let custom = scratch_dir("explicit-override");
     let out = Command::new(std::env::current_exe().expect("current_exe"))
-        .args(["--exact", "explicit_override_probe_10421", "--nocapture"])
+        .args([
+            "--exact",
+            "witness_key_dir_isolation_10421::explicit_override_probe_10421",
+            "--nocapture",
+        ])
         .env(PROBE_OVERRIDE_ENV, "1")
         .env(PROBE_OVERRIDE_EXPECT_ENV, custom.path())
         .env(WITNESS_KEY_DIR_ENV, custom.path())
@@ -545,7 +561,11 @@ fn ambient_host_default_witness_dir_override_is_refused_10421() {
     key_dir_sandbox::mkdir_0700(&platform_default);
 
     let out = Command::new(std::env::current_exe().expect("current_exe"))
-        .args(["--exact", "ambient_host_default_probe_10421", "--nocapture"])
+        .args([
+            "--exact",
+            "witness_key_dir_isolation_10421::ambient_host_default_probe_10421",
+            "--nocapture",
+        ])
         .env(PROBE_AMBIENT_DEFAULT_ENV, "1")
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path().join(".config"))
@@ -656,7 +676,7 @@ fn serve_test_env_preserves_explicit_witness_override_10421() {
     let out = Command::new(std::env::current_exe().expect("current_exe"))
         .args([
             "--exact",
-            "serve_test_env_override_probe_10421",
+            "witness_key_dir_isolation_10421::serve_test_env_override_probe_10421",
             "--nocapture",
         ])
         .env(PROBE_SERVE_OVERRIDE_ENV, "1")
@@ -763,7 +783,7 @@ fn serve_test_env_and_install_sandbox_refuse_host_default_overrides_10421() {
         let mut cmd = Command::new(std::env::current_exe().expect("current_exe"));
         cmd.args([
             "--exact",
-            "serve_host_default_refusal_probe_10421",
+            "witness_key_dir_isolation_10421::serve_host_default_refusal_probe_10421",
             "--nocapture",
         ])
         .env(PROBE_SERVE_HOST_DEFAULT_ENV, mode)
@@ -1977,7 +1997,11 @@ mod pg_cells {
         let (decoy_dirs, _) = plant_decoy_witness_keys(home.path());
 
         let out = Command::new(std::env::current_exe().expect("current_exe"))
-            .args(["--exact", "pg_cells::pg_audit_probe_10421", "--nocapture"])
+            .args([
+                "--exact",
+                "witness_key_dir_isolation_10421::pg_cells::pg_audit_probe_10421",
+                "--nocapture",
+            ])
             .env(PROBE_PG_ENV, "1")
             .env("HOME", home.path())
             .env("XDG_CONFIG_HOME", home.path().join(".config"))

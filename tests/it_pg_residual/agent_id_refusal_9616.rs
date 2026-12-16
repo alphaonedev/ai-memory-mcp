@@ -743,7 +743,7 @@ fn run_with_unsigned_sync_since_child(test_name: &str) -> bool {
     let exe = std::env::current_exe().expect("current test binary path");
     let output = std::process::Command::new(exe)
         .arg("--exact")
-        .arg(test_name)
+        .arg(format!("agent_id_refusal_9616::{test_name}"))
         .arg("--nocapture")
         .env(ai_memory::federation::signing::REQUIRE_SIG_ENV, "0")
         .output()

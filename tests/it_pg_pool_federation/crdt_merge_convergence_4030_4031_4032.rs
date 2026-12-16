@@ -87,9 +87,10 @@ fn posture_child(
     }});
     let exe = std::env::current_exe().expect("current_exe");
     let mut cmd = std::process::Command::new(exe);
+    let exact_name = format!("crdt_merge_convergence_4030_4031_4032::{test_exact_name}");
     cmd.args([
         "--exact",
-        test_exact_name,
+        exact_name.as_str(),
         "--nocapture",
         "--test-threads=1",
     ]);

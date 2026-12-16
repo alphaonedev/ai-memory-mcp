@@ -119,7 +119,7 @@ fn ordinary_clock_extrema_7106() {
             .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
             .args([
                 "--exact",
-                "ordinary_clock_extrema_7106",
+                "failure_hook_acceptance_7103::ordinary_clock_extrema_7106",
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -179,7 +179,7 @@ fn ordinary_artifact_inactive_7103() {
         cmd.env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
             .args([
                 "--exact",
-                "ordinary_artifact_inactive_7103",
+                "failure_hook_acceptance_7103::ordinary_artifact_inactive_7103",
                 "--nocapture",
                 "--test-threads=1",
             ])

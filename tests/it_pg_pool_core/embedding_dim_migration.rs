@@ -94,6 +94,10 @@ async fn reset_schema(pool: &PgPool) {
     let stmts = [
         "DROP TABLE IF EXISTS archived_memories CASCADE",
         "DROP TABLE IF EXISTS memory_links CASCADE",
+        "DROP TABLE IF EXISTS a2a_task_memories CASCADE",
+        "DROP TABLE IF EXISTS a2a_tasks CASCADE",
+        "DROP TABLE IF EXISTS recall_observations CASCADE",
+        "DROP TABLE IF EXISTS confidence_shadow_observations CASCADE",
         "DROP TABLE IF EXISTS memories CASCADE",
         "DROP TABLE IF EXISTS namespace_meta CASCADE",
         "DROP TABLE IF EXISTS pending_actions CASCADE",
@@ -252,6 +256,7 @@ async fn auto_migrate_converts_384_schema_to_768_on_daemon_bootstrap() {
         Some(768),
         "step-3: re-opening at the matching dim must be a no-op"
     );
+    reset_schema(&inspect).await;
 }
 
 /// Direct bootstrap at 768 via the auto-migrate entry point: the
@@ -288,6 +293,7 @@ async fn auto_migrate_no_op_when_fresh_schema_already_matches() {
         Some(768),
         "fresh-bootstrap path must land vector(768) directly without a destructive migrate"
     );
+    reset_schema(&inspect).await;
 }
 
 /// HTTP-write-path regression closeout: after the auto-migrate runs,
@@ -366,6 +372,7 @@ async fn http_write_path_accepts_768_after_auto_migrate() {
         row.is_some(),
         "issue-877 row must persist through the postgres write path post-auto-migrate"
     );
+    reset_schema(&inspect).await;
 }
 
 /// Issue #1881 (v0.9.0 tag-gate minimal harden) — after the #877
@@ -494,6 +501,7 @@ async fn list_survives_embedding_dim_alter_without_cached_plan_503_1881() {
          `cached plan must not change result type` — the pool's cached plans were not \
          evicted after the embedding-dim auto-migrate"
     );
+    reset_schema(&inspect).await;
 }
 
 /// Issue #1882 — CROSS-PROCESS closeout of the #1881 cached-plan 503.
@@ -641,6 +649,7 @@ async fn default_deploy_no_boot_alter_cross_process_1882() {
          `cached plan must not change result type` 503 — a boot-time embedding-dim ALTER \
          fired on a default deploy that #1882 was meant to eliminate"
     );
+    reset_schema(&inspect).await;
 }
 
 /// Issue #1781 — refuse-destructive-by-default guard on
@@ -749,6 +758,7 @@ async fn migrate_embedding_dim_refuses_when_embeddings_exist_without_force() {
         Some((true,)),
         "forced conversion must NULL the stored embedding (re-embed required)"
     );
+    reset_schema(&inspect).await;
 }
 
 /// \#2567 (5-agent vote `4d3ea1c5`) — DEGRADE, never destroy. When the
@@ -843,6 +853,7 @@ async fn auto_migrate_preserves_embeddings_without_embedder_2567() {
         "#2567: no-embedder auto-migrate must PRESERVE the stored embedding \
          (never NULL derived state that cannot be regenerated)"
     );
+    reset_schema(&inspect).await;
 }
 
 /// \#2567 / #9933 — the CONTRAST case. With `embedder_available = true`
@@ -934,4 +945,5 @@ async fn auto_migrate_refuses_populated_with_embedder_2567_9933() {
         Some((true,)),
         "#9933: a refused boot must leave the stored embedding non-NULL"
     );
+    reset_schema(&inspect).await;
 }

@@ -84,7 +84,7 @@ fn sqlite_nonadmin_supersedes_stamps_only_the_callers_own_descendants_f1() {
         let output = std::process::Command::new(std::env::current_exe().expect("exe"))
             .args([
                 "--exact",
-                "sqlite_nonadmin_supersedes_stamps_only_the_callers_own_descendants_f1",
+                "contaminated_stamp_authz_sqlite_item3_f1::sqlite_nonadmin_supersedes_stamps_only_the_callers_own_descendants_f1",
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -124,7 +124,7 @@ fn sqlite_trust_all_operator_still_stamps_across_owners_f1() {
         let output = std::process::Command::new(std::env::current_exe().expect("exe"))
             .args([
                 "--exact",
-                "sqlite_trust_all_operator_still_stamps_across_owners_f1",
+                "contaminated_stamp_authz_sqlite_item3_f1::sqlite_trust_all_operator_still_stamps_across_owners_f1",
                 "--nocapture",
             ])
             .env(CHILD, "1")

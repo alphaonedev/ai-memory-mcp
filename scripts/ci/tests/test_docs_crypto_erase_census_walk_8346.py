@@ -2229,9 +2229,20 @@ NEXTEST_PINNED_OVERRIDES = (
         "threads-required = 'num-cpus'"
     ),
     (
+        "[[profile.ci.overrides]]\n"
+        "filter = 'test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040) | "
+        "test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'\n"
+        "threads-required = 'num-cpus'"
+    ),
+    (
         "[[profile.ci-pg-pool.overrides]]\n"
         "filter = 'all()'\n"
         "test-group = 'pg-pool'"
+    ),
+    (
+        "[[profile.ci-pg-pool.overrides]]\n"
+        "filter = 'test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'\n"
+        "threads-required = 'num-test-threads'"
     ),
     (
         "[[profile.ci-pg-pool.scripts]]\n"
@@ -2242,6 +2253,11 @@ NEXTEST_PINNED_OVERRIDES = (
         "[[profile.ci-pg-pool-macos.overrides]]\n"
         "filter = 'all()'\n"
         "test-group = 'pg-pool-macos'"
+    ),
+    (
+        "[[profile.ci-pg-pool-macos.overrides]]\n"
+        "filter = 'test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'\n"
+        "threads-required = 'num-test-threads'"
     ),
     (
         "[[profile.ci-pg-pool-macos.scripts]]\n"

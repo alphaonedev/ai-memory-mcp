@@ -16,7 +16,11 @@ fn link_target_substrate_gate_3498() {
     const CHILD: &str = "AI_MEMORY_LINK_3498_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "link_target_substrate_gate_3498", "--nocapture"])
+            .args([
+                "--exact",
+                "link_substrate_visibility_3498::link_target_substrate_gate_3498",
+                "--nocapture",
+            ])
             .env(CHILD, "1")
             .env("AI_MEMORY_AGENT_ID", "ai:me")
             .output()
@@ -111,7 +115,7 @@ fn named_kg_namespace_preserves_owner_gate_3498() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "named_kg_namespace_preserves_owner_gate_3498",
+                "link_substrate_visibility_3498::named_kg_namespace_preserves_owner_gate_3498",
                 "--nocapture",
             ])
             .env(CHILD, "1")

@@ -244,7 +244,7 @@ fn keyless_daemon_header_trust_on_and_off_refuse_identically_7707() {
         let out = std::process::Command::new(&exe)
             .args([
                 "--exact",
-                "keyless_daemon_header_trust_on_and_off_refuse_identically_7707",
+                "admin_trust_keyless_header_trust_7707::keyless_daemon_header_trust_on_and_off_refuse_identically_7707",
                 "--nocapture",
                 "--test-threads=1",
             ])

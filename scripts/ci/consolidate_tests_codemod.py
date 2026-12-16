@@ -1116,8 +1116,8 @@ def render_binary_main_rs(
         cfg_expr = _simplify_cfg_union(cfg_lists)
         if cfg_expr is not None:
             lines.append(f"#[cfg({cfg_expr})]")
-        lines.append(f'#[path = "../{h_path}"]')
         lines.append(_helper_allow_attr(tests_dir, h_path))
+        lines.append(f'#[path = "../{h_path}"]')
         lines.append(f"mod {canon_name};")
         for alias in sorted(aliases):
             if alias != canon_name:

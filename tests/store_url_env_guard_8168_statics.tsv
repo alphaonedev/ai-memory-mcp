@@ -419,6 +419,7 @@ tests/common/parity_oracle.rs	LINEAGE_FLAGS	lock: shared state behind a lock; gu
 tests/common/pg_isolate.rs	EXIT_HOOK	once: value computed once; no lock is held after init
 tests/common/pg_isolate.rs	ISOLATED	once: value computed once; no lock is held after init
 tests/common/pg_isolate.rs	PROCESS_CLONE	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (What this process minted for itself, kept so the exit hook can release the session and drop the clone (#6570).)
+tests/common/pg_test_pool.rs	PROCESS_SLOT_URL	once: value computed once; no lock is held after init
 tests/common/tls.rs	SHARED	once: value computed once; no lock is held after init (A process-wide leaf for suites whose helpers only carry a port (`curl_get(port, path)` and friends):)
 tests/common/tmp_retain.rs	HOOK	once: value computed once; no lock is held after init
 tests/common/tmp_retain.rs	REGISTRY	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment

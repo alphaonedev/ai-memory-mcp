@@ -12,35 +12,35 @@ pub(crate) use common::child_stdin_report;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
-#[path = "../a2a_standard_8444_common/mod.rs"]
 #[allow(unused_imports)]
+#[path = "../a2a_standard_8444_common/mod.rs"]
 mod a2a_standard_8444_common;
 
-#[path = "../common/cfg_test_modules.rs"]
 #[allow(unused_imports)]
+#[path = "../common/cfg_test_modules.rs"]
 mod cfg_test_modules;
 
-#[path = "../common/home_sandbox.rs"]
 #[allow(unused_imports)]
+#[path = "../common/home_sandbox.rs"]
 mod home_sandbox;
 
 #[cfg(unix)]
-#[path = "../common/mcp_child_guard.rs"]
 #[allow(unused_imports)]
+#[path = "../common/mcp_child_guard.rs"]
 mod mcp_child_guard;
 
-#[path = "../common/pathpin.rs"]
 #[allow(unused_imports)]
+#[path = "../common/pathpin.rs"]
 mod pathpin;
 
-#[path = "../support/wake_source_3578.rs"]
 #[allow(dead_code, unused_imports)]
+#[path = "../support/wake_source_3578.rs"]
 mod wake_source_3578;
 #[allow(unused_imports)]
 pub(crate) use wake_source_3578 as wake_source;
 
-#[path = "../wake_hub_harness/mod.rs"]
 #[allow(unused_imports)]
+#[path = "../wake_hub_harness/mod.rs"]
 mod wake_hub_harness;
 
 mod a2a_standard_8444;

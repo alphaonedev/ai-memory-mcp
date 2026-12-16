@@ -842,14 +842,199 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_core/ack_after_durable_9864.rs",
+        path: "tests/common/legacy_cutoff_cli.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_auth_identity/admin_trust_keyless_header_trust_7707.rs",
+        path: "tests/common/mcp_stdio_child.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/common/tls_serve.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/archive_on_gc_config_3385.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/backup_fail_closed_2444.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/credential_display_funnel_8741.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/credential_to_sink_3711.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/cross_build_db_compat_8677.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/embedding_dim_no_null_9952.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/embedding_follows_content_8907.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/export_import_false_success_2490.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/fts_integrity_false_green_9128.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/migrate_url_file_4600.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/pg_isolate_helper_6383.rs",
+        count: 2,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/pgvector_preflight_3264.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/schema_init_store_url_channels_4600.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/store_url_ambiguous_userinfo_6096.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/store_url_channels_siblings_4600.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/store_url_fail_closed_2679.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_core/url_allowlist_render_3667.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_federation/crdt_merge_convergence_4030_4031_4032.rs",
         count: 1,
         reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_federation/federation_erasure_replication_2446.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_federation/federation_pending_approve_completion_4025.rs",
+        count: 1,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_federation/federation_signal_dup_quota_4026.rs",
+        count: 1,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_federation/federation_signal_race_4370.rs",
+        count: 1,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/audit_signature_pin_l4.rs",
+        count: 1,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/deployment_shape_posture_3700_pg.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/forensic_tail_4199.rs",
+        count: 3,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); runs the system tool mkfifo, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/inbox_notify_cli_pg_refusal_3730.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/issue_1539_bind_pubkey_route.rs",
+        count: 3,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/keys_prune_3355.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/posture_control15_pg_resolution_3106.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/recipient_gate_derived_from_namespace_3730.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/secret_screen_detectors_8855.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/signed_events_fresh_store_signs_3354_pg.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/signed_events_legacy_cutoff_10074.rs",
+        count: 3,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/spawn_audit_gate_1937.rs",
+        count: 1,
+        reason: "builds an audited Command for the system tool true and never spawns it; pins the #1937 audit row (#10176 gate row)",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/transit_floor_unverifiable_4434.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_governance/verify_audit_trail_store_url_prb.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
         path: "tests/it_pg_pool_kg_engine/age_rollback_lock_leak_7130.rs",
@@ -857,8 +1042,58 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "test fixture: runs PostgreSQL CLI tool for isolated test cluster (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_auth_identity/agent_attestation_integrity.rs",
-        count: 3,
+        path: "tests/it_pg_pool_kg_engine/forensic_outage_pg_4199.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_parity/parity_x1_store_batch.rs",
+        count: 1,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_protocol/cli_schema_init.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_protocol/cli_write_verb_pg_refuse_ceiling_2572.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_protocol/doctor_over_depth_4715.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_protocol/doctor_pg_floor_4333.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_protocol/doctor_probe_egress_admission_4121.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_protocol/failure_hook_acceptance_7103.rs",
+        count: 2,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_protocol/serve_postgres_continuation2.rs",
+        count: 1,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_protocol/serve_store_url_explicit_3431.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_pool_protocol/wake_hub_readonly_modes_9562.rs",
+        count: 2,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
@@ -877,21 +1112,6 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_mcp/archive_mcp_scope_3382.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_mcp/archive_mcp_scope_3383.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_core/archive_on_gc_config_3385.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
         path: "tests/it_pg_residual/as_agent_read_visibility_3499.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
@@ -902,94 +1122,14 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_kg_engine/atom_columns_restore_10029.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_governance/audit_cli_honors_db_3429.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_governance/audit_signature_pin_l4.rs",
-        count: 1,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_ratchets/authority_boundary_3549.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
         path: "tests/it_pg_residual/auto_atomise/tmp_leak_8634.rs",
         count: 1,
         reason: "re-runs this test binary as a child process (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_http_cli/b3_precompute_doesnt_block_serve.rs",
-        count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "tests/it_pg_pool_core/backup_fail_closed_2444.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/backup_never_migrates_4207.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/backup_zeroed_stamp_4323.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_a2a_coord/bench_verified_dispatch_1961.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_auth_identity/bind_api_key_token_file_3781.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/boot_fail_closed_config_3166.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/boot_lifecycle.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_governance/boot_posture_banner_2908.rs",
-        count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/boot_primitive_contract.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/capture_turn_cli_3587.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
         path: "tests/it_pg_residual/capture_turn_identity_3393.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_auth_identity/cert_3607_posture_ladder_5036.rs",
-        count: 3,
-        reason: "test fixture: runs python3 CI checker script under test (child env isolation: #10183)",
     },
     Row {
         path: "tests/it_pg_residual/child_stdin_write_report_8734.rs",
@@ -1002,263 +1142,8 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_a2a_coord/cli_governance_check_action.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_a2a_coord/cli_install_capture_hook_3587.rs",
-        count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_a2a_coord/cli_install_pretool_hook.rs",
-        count: 4,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/cli_integration.rs",
-        count: 7,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/cli_new_subcommands_smoke.rs",
-        count: 11,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/cli_new_subcommands_smoke_batch2.rs",
-        count: 22,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_protocol/cli_schema_init.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/cli_serve_help_text.rs",
-        count: 5,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/cli_stdout_hygiene_behaviour_3436.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/cli_stopper_anchor_race_4044.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_auth_identity/cli_store_sign_unbound_3409.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_federation/cli_sync_lost_update_8912.rs",
-        count: 3,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/cli_verify_chain.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_protocol/cli_write_verb_pg_refuse_ceiling_2572.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/common/legacy_cutoff_cli.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/common/mcp_stdio_child.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/common/tls_serve.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_kg_engine/config_auto_tag_endpoint_3808_3819.rs",
-        count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/config_show_effective_3715.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_ratchets/conformance_readers.rs",
-        count: 2,
-        reason: "runs the system interpreters python3, python, node or nodejs, binaries not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "tests/it_sqlite_auth_identity/contaminated_stamp_authz_sqlite_item3_f1.rs",
-        count: 2,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_core/coverage_uplift_3885.rs",
-        count: 3,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_federation/crdt_merge_convergence_4030_4031_4032.rs",
-        count: 1,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_core/credential_display_funnel_8741.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_core/credential_to_sink_3711.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_core/cross_build_db_compat_8677.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_kg_engine/curator_once_bounded_8779.rs",
-        count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_auth_identity/daemon_signer_ratchet_10074.rs",
-        count: 1,
-        reason: "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_governance/deployment_shape_posture_3700.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_governance/deployment_shape_posture_3700_pg.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_a2a_coord/dispatch_integration.rs",
-        count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/doctor_cli.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_protocol/doctor_over_depth_4715.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_protocol/doctor_pg_floor_4333.rs",
-        count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_governance/doctor_posture_exit_code_3003.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_protocol/doctor_probe_egress_admission_4121.rs",
-        count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/doctor_shared_source_10059.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_governance/doctor_synchronous_posture_3553.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_core/e1_orchestration_dry_run.rs",
-        count: 2,
-        reason: "runs the orchestrator helper binary built from this repo by this test (child env isolation: #10183); runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "tests/it_sqlite_core/e2_post_ship_dry_run.rs",
-        count: 4,
-        reason: "runs the ai-memory-post-ship-converge helper binary built from this repo by this test (child env isolation: #10183); runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "tests/it_sqlite_federation/egress_audit_honors_db_1991.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_federation/embed_lane_egress_gap_3933.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_core/embedding_dim_no_null_9952.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_ratchets/embedding_dim_order_guard_9960.rs",
-        count: 1,
-        reason: "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_core/embedding_follows_content_8907.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_auth_identity/encryption_key_absent_3718_head.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
         path: "tests/it_pg_residual/enforce_identity_funnel_9341.rs",
         count: 1,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_core/entrypoint_toml_escape_3197.rs",
-        count: 1,
-        reason: "runs the system tool bash, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "tests/it_pg_pool_core/export_import_false_success_2490.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/export_import_roundtrip_3405.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_auth_identity/export_scope_desilence_1944.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_protocol/failure_hook_acceptance_7103.rs",
-        count: 2,
         reason: "re-runs this test binary as a child process (child env isolation: #10183)",
     },
     Row {
@@ -1267,129 +1152,14 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "re-runs this test binary as a child process (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_pg_pool_federation/federation_erasure_replication_2446.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_federation/federation_peer_posture_3582.rs",
-        count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_federation/federation_pending_approve_completion_4025.rs",
-        count: 1,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_federation/federation_signal_dup_quota_4026.rs",
-        count: 1,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_federation/federation_signal_race_4370.rs",
-        count: 1,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_core/file_sink_warn_3650.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_governance/forensic/bundle_test.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_governance/forensic_cross_process_4304.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_governance/forensic_exit_drain_4319.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_kg_engine/forensic_outage_pg_4199.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_governance/forensic_tail_4199.rs",
-        count: 3,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); runs the system tool mkfifo, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "tests/it_pg_pool_core/fts_integrity_false_green_9128.rs",
-        count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_kg_engine/g11_auto_link_detector.rs",
-        count: 2,
-        reason: "runs the auto-link-detector helper binary built from this repo by this test (child env isolation: #10183); runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
         path: "tests/it_pg_residual/governance_agent_id_forms_8760.rs",
         count: 1,
         reason: "re-runs this test binary as a child process (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_a2a_coord/governance_storage_insert_hook.rs",
-        count: 4,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/health_metrics_constant_cost_2579_2583.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_a2a_coord/hooks_config_fail_closed_9637.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_kg_engine/identity_generate_not_preempted_3743.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_a2a_coord/inbox_drain_not_touch_3730.rs",
-        count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_governance/inbox_notify_cli_pg_refusal_3730.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_federation/inference_egress_dispatch_1963.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/install_upgrade_4077_4084.rs",
-        count: 1,
-        reason: "runs the system tool python3, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "tests/it_sqlite_core/integration.rs",
-        count: 16,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); re-runs this test binary as a child process (child env isolation: #10183); runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool kill, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool openssl, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
         path: "tests/it_pg_residual/issue_1317_cli_reflect_wire_layer_preserves_caller_metadata.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_governance/issue_1539_bind_pubkey_route.rs",
-        count: 3,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
     },
     Row {
         path: "tests/it_pg_residual/issue_1590_default_namespace_write_paths.rs",
@@ -1400,51 +1170,6 @@ const SILENCE_ROWS: &[Row] = &[
         path: "tests/it_pg_residual/key_dir_bind_guard_9730.rs",
         count: 2,
         reason: "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_auth_identity/key_dir_guard_not_in_binary_3516.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_auth_identity/key_dir_isolation_3355.rs",
-        count: 4,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_core/keypair_write_crash_injection_3146.rs",
-        count: 1,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_auth_identity/keys_escrow_recovery_3717.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_governance/keys_prune_3355.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_core/lifecycle_hidden_rows_unit1_3691_3693_3626.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_kg_engine/link_restore_10388.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_kg_engine/link_substrate_visibility_3498.rs",
-        count: 2,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_core/logging_pipeline_3651.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
         path: "tests/it_pg_residual/mcp_format_refusal_3803.rs",
@@ -1467,11 +1192,6 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_a2a_coord/mcp_signal_drain_4347.rs",
-        count: 3,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); runs the system tool kill, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
         path: "tests/it_pg_residual/mcp_stdio_session_signer_9926.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
@@ -1482,117 +1202,7 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_http_cli/migrate_no_create_3435.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_core/migrate_url_file_4600.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/no_config_writes_nothing_7192.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_core/no_openssl_sys_android_1070.rs",
-        count: 1,
-        reason: "runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "tests/it_sqlite_a2a_coord/notify_idempotency_key_8487.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_a2a_coord/notify_inbox_no_overwrite_3639.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/operator_log_capture_isolation_8732.rs",
-        count: 1,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_parity/parity_x1_store_batch.rs",
-        count: 1,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_core/pg_isolate_helper_6383.rs",
-        count: 2,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_core/pgvector_preflight_3264.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_governance/posture_control15_pg_resolution_3106.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_core/power_loss_durability.rs",
-        count: 1,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_core/private_tempdir_off_home_7450.rs",
-        count: 1,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/readonly_config_write_9620.rs",
-        count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/recall_stderr_lock_deadlock_4284.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_kg_engine/recipe_contract.rs",
-        count: 3,
-        reason: "runs the system tool bash, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool python3, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool which or where, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "tests/it_pg_pool_governance/recipient_gate_derived_from_namespace_3730.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_a2a_coord/record_stop_cli_dispatch_1955.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/reembed_cli_1598.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
         path: "tests/it_pg_residual/reembed_egress_admission_4122.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/repair_text_cli_parse_9557.rs",
-        count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/restore_fidelity_9944.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_core/retired_provider_aliases.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
@@ -1607,37 +1217,97 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); re-runs this test binary as a child process (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_pg_pool_core/schema_init_store_url_channels_4600.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_governance/secret_screen_detectors_8855.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
         path: "tests/it_pg_residual/secret_screen_g29.rs",
         count: 2,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
+        path: "tests/it_pg_residual/skill_promote_test.rs",
+        count: 2,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183); runs the system tool skills-ref, which, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_pg_residual/skill_promote_visibility_3551/mod.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_residual/toon_meta_budget_3802.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_pg_residual/transit_encryption_3705.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); runs the system tool sh, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_pg_residual/witness_key_dir_isolation_10421.rs",
+        count: 15,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183); integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_a2a_coord/bench_verified_dispatch_1961.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_a2a_coord/cli_governance_check_action.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_a2a_coord/cli_install_capture_hook_3587.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_a2a_coord/cli_install_pretool_hook.rs",
+        count: 4,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_a2a_coord/dispatch_integration.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_a2a_coord/governance_storage_insert_hook.rs",
+        count: 4,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_sqlite_a2a_coord/hooks_config_fail_closed_9637.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_a2a_coord/inbox_drain_not_touch_3730.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_a2a_coord/mcp_signal_drain_4347.rs",
+        count: 3,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); runs the system tool kill, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_sqlite_a2a_coord/notify_idempotency_key_8487.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_a2a_coord/notify_inbox_no_overwrite_3639.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_a2a_coord/record_stop_cli_dispatch_1955.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
         path: "tests/it_sqlite_a2a_coord/security_profile_dispatch_1961.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_core/security_profile_prerun_2386.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_protocol/serve_postgres_continuation2.rs",
-        count: 1,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_protocol/serve_store_url_explicit_3431.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
@@ -1652,67 +1322,72 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_pg_pool_governance/signed_events_fresh_store_signs_3354_pg.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_pool_governance/signed_events_legacy_cutoff_10074.rs",
-        count: 3,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_residual/skill_promote_test.rs",
-        count: 2,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183); runs the system tool skills-ref, which, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "tests/it_pg_residual/skill_promote_visibility_3551/mod.rs",
-        count: 1,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_sqlite_kg_engine/skill_test.rs",
-        count: 1,
-        reason: "runs the system tool which, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
-        path: "tests/it_pg_pool_governance/spawn_audit_gate_1937.rs",
-        count: 1,
-        reason: "builds an audited Command for the system tool true and never spawns it; pins the #1937 audit row (#10176 gate row)",
-    },
-    Row {
-        path: "tests/it_sqlite_http_cli/spawn_gate_pins_10176.rs",
-        count: 9,
-        reason: "pins one libc entry of clippy.toml; names the function, never calls it (#10176); pins the clippy.toml entry ai_memory::spawn_audit::audited_command; names the function, never calls it (#10176); pins the clippy.toml entry ai_memory::spawn_audit::audited_tokio_command; names the function, never calls it (#10176); pins the clippy.toml entry assert_cmd::Command::cargo_bin; names the function, never calls it (#10176); pins the clippy.toml entry assert_cmd::Command::new; names the function, never calls it (#10176); pins the clippy.toml entry assert_cmd::cargo::CommandCargoExt::cargo_bin; names the function, never calls it (#10176); pins the clippy.toml entry libc::vfork; names the function, never calls it (#10176); pins the clippy.toml entry std::process::Command::new; names the function, never calls it (#10176); pins the clippy.toml entry tokio::process::Command::new; names the function, never calls it (#10176)",
-    },
-    Row {
-        path: "tests/it_sqlite_core/sqlite_write_txn_immediate_gate_5084.rs",
-        count: 1,
-        reason: "runs the system tool python3, a binary not built from this repo, so outside the #10176 isolation gate",
-    },
-    Row {
         path: "tests/it_sqlite_a2a_coord/stop_signal_8193.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_pg_pool_core/store_url_ambiguous_userinfo_6096.rs",
-        count: 2,
+        path: "tests/it_sqlite_a2a_coord/wake_hub_publish_snapshot_3971.rs",
+        count: 4,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_pg_pool_core/store_url_channels_siblings_4600.rs",
+        path: "tests/it_sqlite_auth_identity/admin_trust_keyless_header_trust_7707.rs",
+        count: 1,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_auth_identity/agent_attestation_integrity.rs",
+        count: 3,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_auth_identity/bind_api_key_token_file_3781.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_pg_pool_core/store_url_fail_closed_2679.rs",
-        count: 2,
+        path: "tests/it_sqlite_auth_identity/cert_3607_posture_ladder_5036.rs",
+        count: 3,
+        reason: "test fixture: runs python3 CI checker script under test (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_auth_identity/cli_store_sign_unbound_3409.rs",
+        count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_kg_engine/symlink_follow_8950.rs",
+        path: "tests/it_sqlite_auth_identity/contaminated_stamp_authz_sqlite_item3_f1.rs",
+        count: 2,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_auth_identity/daemon_signer_ratchet_10074.rs",
+        count: 1,
+        reason: "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_auth_identity/encryption_key_absent_3718_head.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_auth_identity/export_scope_desilence_1944.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_auth_identity/key_dir_guard_not_in_binary_3516.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_auth_identity/key_dir_isolation_3355.rs",
+        count: 4,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_auth_identity/keys_escrow_recovery_3717.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
@@ -1727,27 +1402,147 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_http_cli/tmp_leak_guard_6122.rs",
-        count: 1,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
-    },
-    Row {
-        path: "tests/it_pg_residual/toon_meta_budget_3802.rs",
+        path: "tests/it_sqlite_core/ack_after_durable_9864.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_kg_engine/transcript_extractor.rs",
-        count: 5,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183); runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool kill, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool true, a binary not built from this repo, so outside the #10176 isolation gate; runs the transcript-extractor helper binary built from this repo by this test (child env isolation: #10183)",
+        path: "tests/it_sqlite_core/coverage_uplift_3885.rs",
+        count: 3,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_pg_residual/transit_encryption_3705.rs",
+        path: "tests/it_sqlite_core/e1_orchestration_dry_run.rs",
         count: 2,
-        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); runs the system tool sh, a binary not built from this repo, so outside the #10176 isolation gate",
+        reason: "runs the orchestrator helper binary built from this repo by this test (child env isolation: #10183); runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate",
     },
     Row {
-        path: "tests/it_pg_pool_governance/transit_floor_unverifiable_4434.rs",
+        path: "tests/it_sqlite_core/e2_post_ship_dry_run.rs",
+        count: 4,
+        reason: "runs the ai-memory-post-ship-converge helper binary built from this repo by this test (child env isolation: #10183); runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_sqlite_core/entrypoint_toml_escape_3197.rs",
+        count: 1,
+        reason: "runs the system tool bash, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_sqlite_core/file_sink_warn_3650.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_core/integration.rs",
+        count: 16,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); re-runs this test binary as a child process (child env isolation: #10183); runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool kill, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool openssl, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_sqlite_core/keypair_write_crash_injection_3146.rs",
+        count: 1,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_core/lifecycle_hidden_rows_unit1_3691_3693_3626.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_core/logging_pipeline_3651.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_core/no_openssl_sys_android_1070.rs",
+        count: 1,
+        reason: "runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_sqlite_core/power_loss_durability.rs",
+        count: 1,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_core/private_tempdir_off_home_7450.rs",
+        count: 1,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_core/retired_provider_aliases.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_core/security_profile_prerun_2386.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_core/sqlite_write_txn_immediate_gate_5084.rs",
+        count: 1,
+        reason: "runs the system tool python3, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_sqlite_federation/cli_sync_lost_update_8912.rs",
+        count: 3,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_federation/egress_audit_honors_db_1991.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_federation/embed_lane_egress_gap_3933.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_federation/federation_peer_posture_3582.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_federation/inference_egress_dispatch_1963.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_governance/audit_cli_honors_db_3429.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_governance/boot_posture_banner_2908.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_governance/deployment_shape_posture_3700.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_governance/doctor_posture_exit_code_3003.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_governance/doctor_synchronous_posture_3553.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_governance/forensic/bundle_test.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_governance/forensic_cross_process_4304.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_governance/forensic_exit_drain_4319.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
@@ -1757,14 +1552,154 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_pg_pool_core/url_allowlist_render_3667.rs",
+        path: "tests/it_sqlite_http_cli/b3_precompute_doesnt_block_serve.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/backup_never_migrates_4207.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_pg_pool_governance/verify_audit_trail_store_url_prb.rs",
+        path: "tests/it_sqlite_http_cli/backup_zeroed_stamp_4323.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/boot_fail_closed_config_3166.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/boot_lifecycle.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/boot_primitive_contract.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/capture_turn_cli_3587.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/cli_integration.rs",
+        count: 7,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/cli_new_subcommands_smoke.rs",
+        count: 11,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/cli_new_subcommands_smoke_batch2.rs",
+        count: 22,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/cli_serve_help_text.rs",
+        count: 5,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/cli_stdout_hygiene_behaviour_3436.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/cli_stopper_anchor_race_4044.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/cli_verify_chain.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/config_show_effective_3715.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/doctor_cli.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/doctor_shared_source_10059.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/export_import_roundtrip_3405.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/health_metrics_constant_cost_2579_2583.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/install_upgrade_4077_4084.rs",
+        count: 1,
+        reason: "runs the system tool python3, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/migrate_no_create_3435.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/no_config_writes_nothing_7192.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/operator_log_capture_isolation_8732.rs",
+        count: 1,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/readonly_config_write_9620.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/recall_stderr_lock_deadlock_4284.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/reembed_cli_1598.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/repair_text_cli_parse_9557.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/restore_fidelity_9944.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/spawn_gate_pins_10176.rs",
+        count: 9,
+        reason: "pins one libc entry of clippy.toml; names the function, never calls it (#10176); pins the clippy.toml entry ai_memory::spawn_audit::audited_command; names the function, never calls it (#10176); pins the clippy.toml entry ai_memory::spawn_audit::audited_tokio_command; names the function, never calls it (#10176); pins the clippy.toml entry assert_cmd::Command::cargo_bin; names the function, never calls it (#10176); pins the clippy.toml entry assert_cmd::Command::new; names the function, never calls it (#10176); pins the clippy.toml entry assert_cmd::cargo::CommandCargoExt::cargo_bin; names the function, never calls it (#10176); pins the clippy.toml entry libc::vfork; names the function, never calls it (#10176); pins the clippy.toml entry std::process::Command::new; names the function, never calls it (#10176); pins the clippy.toml entry tokio::process::Command::new; names the function, never calls it (#10176)",
+    },
+    Row {
+        path: "tests/it_sqlite_http_cli/tmp_leak_guard_6122.rs",
+        count: 1,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
     },
     Row {
         path: "tests/it_sqlite_http_cli/verify_chain_genesis_exit_code_9505.rs",
@@ -1772,24 +1707,89 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_a2a_coord/wake_hub_publish_snapshot_3971.rs",
-        count: 4,
+        path: "tests/it_sqlite_kg_engine/atom_columns_restore_10029.rs",
+        count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_pg_pool_protocol/wake_hub_readonly_modes_9562.rs",
+        path: "tests/it_sqlite_kg_engine/config_auto_tag_endpoint_3808_3819.rs",
         count: 2,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_pg_residual/witness_key_dir_isolation_10421.rs",
-        count: 15,
-        reason: "re-runs this test binary as a child process (child env isolation: #10183); integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+        path: "tests/it_sqlite_kg_engine/curator_once_bounded_8779.rs",
+        count: 2,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_kg_engine/g11_auto_link_detector.rs",
+        count: 2,
+        reason: "runs the auto-link-detector helper binary built from this repo by this test (child env isolation: #10183); runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_sqlite_kg_engine/identity_generate_not_preempted_3743.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_kg_engine/link_restore_10388.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_kg_engine/link_substrate_visibility_3498.rs",
+        count: 2,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_kg_engine/recipe_contract.rs",
+        count: 3,
+        reason: "runs the system tool bash, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool python3, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool which or where, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_sqlite_kg_engine/skill_test.rs",
+        count: 1,
+        reason: "runs the system tool which, a binary not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_sqlite_kg_engine/symlink_follow_8950.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_kg_engine/transcript_extractor.rs",
+        count: 5,
+        reason: "re-runs this test binary as a child process (child env isolation: #10183); runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool kill, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool true, a binary not built from this repo, so outside the #10176 isolation gate; runs the transcript-extractor helper binary built from this repo by this test (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_mcp/archive_mcp_scope_3382.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_mcp/archive_mcp_scope_3383.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
         path: "tests/it_sqlite_mcp/write_receipts_cli_mcp_3555.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_ratchets/authority_boundary_3549.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
+        path: "tests/it_sqlite_ratchets/conformance_readers.rs",
+        count: 2,
+        reason: "runs the system interpreters python3, python, node or nodejs, binaries not built from this repo, so outside the #10176 isolation gate",
+    },
+    Row {
+        path: "tests/it_sqlite_ratchets/embedding_dim_order_guard_9960.rs",
+        count: 1,
+        reason: "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)",
     },
 ];
 

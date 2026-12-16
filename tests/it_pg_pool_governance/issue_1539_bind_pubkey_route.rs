@@ -1041,7 +1041,7 @@ fn bind_pubkey_route_existing_identity_refusal_logs_succession_without_secrets_1
     let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",
-            "bind_pubkey_route_existing_identity_refusal_log_child_10109",
+            "issue_1539_bind_pubkey_route::bind_pubkey_route_existing_identity_refusal_log_child_10109",
             "--ignored",
             "--nocapture",
             "--test-threads=1",
@@ -2213,7 +2213,7 @@ fn bind_pubkey_route_closed_history_logs_exact_recovery_reason_10109() {
     let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",
-            "bind_pubkey_route_closed_history_log_child_10109",
+            "issue_1539_bind_pubkey_route::bind_pubkey_route_closed_history_log_child_10109",
             "--ignored",
             "--nocapture",
             "--test-threads=1",
@@ -2451,7 +2451,7 @@ fn postgres_bind_pubkey_route_refusal_causes_and_audit_10229() {
     let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",
-            "postgres_bind_pubkey_route_refusal_causes_and_audit_child_10229",
+            "issue_1539_bind_pubkey_route::postgres_bind_pubkey_route_refusal_causes_and_audit_child_10229",
             "--ignored",
             "--nocapture",
             "--test-threads=1",

@@ -712,6 +712,67 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         1,
         "fixture string fed to the invariant checker",
     ),
+    // --- PgTestPool (#10749 Phase 2.3): throwaway slot database reset/drop. ---
+    (
+        "scripts/ci/pg_pool_bootstrap.py",
+        NO_SYMBOL,
+        4,
+        "PgTestPool CI bootstrap/teardown for throwaway slot databases (#10749)",
+    ),
+    (
+        "scripts/ci/pg_pool_slot_exec.py",
+        NO_SYMBOL,
+        2,
+        "PgTestPool nextest slot wrapper fast TRUNCATE reset on throwaway slot DB (#10749)",
+    ),
+    (
+        "scripts/ci/tests/test_pg_pool_bootstrap.py",
+        NO_SYMBOL,
+        4,
+        "unit test fixtures for PgTestPool bootstrap SQL (#10749)",
+    ),
+    (
+        "tests/common/pg_test_pool.rs",
+        NO_SYMBOL,
+        2,
+        "module docs describing PgTestPool throwaway slot reset and DROP DATABASE (#10749)",
+    ),
+    (
+        "tests/common/pg_test_pool.rs",
+        "CLONE_RETRY_BASE_DELAY",
+        1,
+        "doc comment on PgTestPool fast TRUNCATE reset (#10749)",
+    ),
+    (
+        "tests/common/pg_test_pool.rs",
+        "FAST_SLOT_RESET_SQL",
+        3,
+        "PgTestPool throwaway slot database TRUNCATE + AGE graph reset SQL (#10749)",
+    ),
+    (
+        "tests/common/pg_test_pool.rs",
+        "acquire_ddl_isolated",
+        1,
+        "PgTestPool DDL-isolated throwaway clone DROP DATABASE cleanup (#10749)",
+    ),
+    (
+        "tests/common/pg_test_pool.rs",
+        "drop",
+        1,
+        "PgTestPool DDL-isolated throwaway clone DROP DATABASE on Drop (#10749)",
+    ),
+    (
+        "tests/common/pg_test_pool.rs",
+        "drop_database_force_async",
+        1,
+        "PgTestPool throwaway clone DROP DATABASE WITH (FORCE) helper (#10749)",
+    ),
+    (
+        "tests/it_pg_pool_core/pg_test_pool_isolation_10749.rs",
+        "pg_pool_ddl_isolated_clones_and_drops_on_drop",
+        1,
+        "test asserting DDL-isolated throwaway clone is dropped on guard drop (#10749)",
+    ),
     // --- Tests: drops of a scratch database, schema or table the test made. ---
     (
         "src/cli/doctor.rs",

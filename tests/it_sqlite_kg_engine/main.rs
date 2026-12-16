@@ -12,39 +12,39 @@ pub(crate) use common::child_stdin_report;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
-#[path = "../common/atomise_gate.rs"]
 #[allow(unused_imports)]
+#[path = "../common/atomise_gate.rs"]
 mod atomise_gate;
 
-#[path = "../common/cfg_test_modules.rs"]
 #[allow(unused_imports)]
+#[path = "../common/cfg_test_modules.rs"]
 mod cfg_test_modules;
 
-#[path = "../common/key_dir_sandbox.rs"]
 #[allow(unused_imports)]
+#[path = "../common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
-#[path = "../common/operator_log_capture.rs"]
 #[allow(dead_code, unused_imports)]
+#[path = "../common/operator_log_capture.rs"]
 mod operator_log_capture;
 #[allow(unused_imports)]
 pub(crate) use operator_log_capture as operator_capture;
 
-#[path = "../common/pathpin.rs"]
 #[allow(unused_imports)]
+#[path = "../common/pathpin.rs"]
 mod pathpin;
 
-#[path = "../common/proptest_guard.rs"]
 #[allow(unused_imports)]
+#[path = "../common/proptest_guard.rs"]
 mod proptest_guard;
 
-#[path = "../enforce_funnel_9341_common/route_table.rs"]
 #[allow(unused_imports)]
+#[path = "../enforce_funnel_9341_common/route_table.rs"]
 mod route_table;
 
 #[cfg(unix)]
-#[path = "../export_privacy_fixture/mod.rs"]
 #[allow(unused_imports)]
+#[path = "../export_privacy_fixture/mod.rs"]
 mod export_privacy_fixture;
 
 mod accept_provenance_http;

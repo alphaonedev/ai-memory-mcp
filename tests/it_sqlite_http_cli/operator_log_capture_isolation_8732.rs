@@ -40,7 +40,8 @@ const SIBLING_EMISSIONS: usize = 200;
 /// Environment switch that makes the re-executed child run the child branch.
 const CHILD_ENV: &str = "OPERATOR_LOG_CAPTURE_8732_CHILD";
 /// Exact name of the test the child re-runs.
-const CHILD_TEST: &str = "foreign_global_subscriber_panics_with_fixed_message_8732";
+const CHILD_TEST: &str =
+    "operator_log_capture_isolation_8732::foreign_global_subscriber_panics_with_fixed_message_8732";
 
 /// Source files that must hold no thread-local subscriber install.
 const SCANNED_SOURCES: &[(&str, &str)] = &[

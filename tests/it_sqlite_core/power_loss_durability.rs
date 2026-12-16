@@ -36,7 +36,7 @@ use std::process::Command;
 
 const CHILD_MARKER_ENV: &str = "AI_MEMORY_POWER_LOSS_CHILD";
 const CHILD_DB_ENV: &str = "AI_MEMORY_POWER_LOSS_DB";
-const CHILD_TEST_NAME: &str = "power_loss_child_writes_then_aborts";
+const CHILD_TEST_NAME: &str = "power_loss_durability::power_loss_child_writes_then_aborts";
 const CHILD_NAMESPACE: &str = "power-loss";
 /// Total rows the child attempts. The abort fires after committed write
 /// `ABORT_AFTER`, so rows `0..=ABORT_AFTER` (`ABORT_AFTER` + 1 rows) are the

@@ -120,6 +120,18 @@ async fn cleanup(pool: &PgPool, other_schema: &str) {
     let _ = sqlx::query("DROP TABLE IF EXISTS archived_memories CASCADE")
         .execute(pool)
         .await;
+    let _ = sqlx::query("DROP TABLE IF EXISTS a2a_task_memories CASCADE")
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DROP TABLE IF EXISTS a2a_tasks CASCADE")
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DROP TABLE IF EXISTS recall_observations CASCADE")
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DROP TABLE IF EXISTS confidence_shadow_observations CASCADE")
+        .execute(pool)
+        .await;
     let _ = sqlx::query("DROP TABLE IF EXISTS public.memories CASCADE")
         .execute(pool)
         .await;

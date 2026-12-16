@@ -63,7 +63,11 @@ fn private_tempdir_is_off_home_when_tmpdir_is_under_home_7450() {
     let tmp = home.path().join("tmp");
     std::fs::create_dir(&tmp).unwrap();
     let output = Command::new(std::env::current_exe().expect("#7450 resolve test binary"))
-        .args(["--exact", "private_tempdir_probe", "--nocapture"])
+        .args([
+            "--exact",
+            "private_tempdir_off_home_7450::private_tempdir_probe",
+            "--nocapture",
+        ])
         .env(PROBE_ENV, "1")
         .env(TEST_KEY_GUARD_ENV, "1")
         .env("HOME", home.path())

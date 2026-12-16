@@ -16,7 +16,7 @@ use std::process::Command;
 
 /// The auto-atomise case the child runs; it opens the shared on-disk DB, so
 /// it exercises the creation path the invariant is about.
-const CHILD_CASE: &str = "core::test_auto_atomise_disabled_does_nothing";
+const CHILD_CASE: &str = "auto_atomise::core::test_auto_atomise_disabled_does_nothing";
 /// Prefix of the empty `TMPDIR` handed to the child.
 const CHILD_TMPDIR_PREFIX: &str = "auto-atomise-8634-tmpdir-";
 

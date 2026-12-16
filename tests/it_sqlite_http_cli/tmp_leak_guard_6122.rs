@@ -81,10 +81,14 @@ fn run_child_and_list(forget: bool) -> Vec<String> {
         .expect("private TMPDIR");
     let exe = std::env::current_exe().expect("current test exe");
     let mut cmd = Command::new(exe);
-    cmd.args(["--exact", "child_fixture_6122", "--test-threads=1"])
-        .env(CHILD_ENV, "1")
-        .env("TMPDIR", private.path())
-        .env("AI_MEMORY_NO_CONFIG", "1");
+    cmd.args([
+        "--exact",
+        "tmp_leak_guard_6122::child_fixture_6122",
+        "--test-threads=1",
+    ])
+    .env(CHILD_ENV, "1")
+    .env("TMPDIR", private.path())
+    .env("AI_MEMORY_NO_CONFIG", "1");
     if forget {
         cmd.env(FORGET_ENV, "1");
     }

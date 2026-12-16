@@ -228,6 +228,10 @@ async fn migrate_v36_restores_memory_kind_column_and_backfills_legacy_rows() {
         "DROP TABLE IF EXISTS memory_links CASCADE",
         "DROP TABLE IF EXISTS memory_transcript_links CASCADE",
         "DROP TABLE IF EXISTS archived_memories CASCADE",
+        "DROP TABLE IF EXISTS a2a_task_memories CASCADE",
+        "DROP TABLE IF EXISTS a2a_tasks CASCADE",
+        "DROP TABLE IF EXISTS recall_observations CASCADE",
+        "DROP TABLE IF EXISTS confidence_shadow_observations CASCADE",
         "DROP TABLE IF EXISTS public.memories CASCADE",
         "DROP TABLE IF EXISTS schema_version CASCADE",
     ] {

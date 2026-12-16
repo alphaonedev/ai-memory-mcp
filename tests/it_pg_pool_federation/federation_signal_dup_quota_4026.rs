@@ -62,7 +62,8 @@ fn run_in_posture_child(test_name: &str) -> bool {
     }
     let exe = std::env::current_exe().expect("current_exe");
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(["--exact", test_name, "--nocapture"])
+    let exact_name = format!("federation_signal_dup_quota_4026::{test_name}");
+    cmd.args(["--exact", exact_name.as_str(), "--nocapture"])
         .env(CHILD_POSTURE_ENV, "1")
         .env(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV, "0")
         .env(REQUIRE_SIG_ENV, "0")

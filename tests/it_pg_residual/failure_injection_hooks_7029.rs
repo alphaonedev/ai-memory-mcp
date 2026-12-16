@@ -53,7 +53,8 @@ fn h3_mcp_pid_is_the_real_direct_child_7029() {
 )]
 fn h4_quota_tablespace_reads_through_the_environment_7029() {
     const EXPECT_ENV: &str = "AI_MEMORY_HOOK_EXPECT_TABLESPACE";
-    const TEST_NAME: &str = "h4_quota_tablespace_reads_through_the_environment_7029";
+    const TEST_NAME: &str =
+        "failure_injection_hooks_7029::h4_quota_tablespace_reads_through_the_environment_7029";
     const TABLESPACE: &str = "fi_quota_ts";
     if let Ok(expected) = std::env::var(EXPECT_ENV) {
         assert_eq!(

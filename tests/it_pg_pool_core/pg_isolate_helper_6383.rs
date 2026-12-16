@@ -368,7 +368,7 @@ fn process_clone_is_dropped_at_exit_6570() {
     let out = std::process::Command::new(exe)
         .args([
             "--exact",
-            "child_mints_process_clone_6570",
+            "pg_isolate_helper_6383::child_mints_process_clone_6570",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -481,7 +481,7 @@ fn mint_fails_closed_and_drops_clone_on_env_lock_timeout_6889() {
     let out = std::process::Command::new(exe)
         .args([
             "--exact",
-            "child_publish_blocked_6889",
+            "pg_isolate_helper_6383::child_publish_blocked_6889",
             "--nocapture",
             "--test-threads=1",
         ])

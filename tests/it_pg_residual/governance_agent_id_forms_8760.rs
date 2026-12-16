@@ -798,7 +798,8 @@ fn is_isolated_http_child_or_spawn(test_name: &str, ignored: bool) -> bool {
     }
     let exe = std::env::current_exe().expect("resolve current test binary");
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(["--exact", test_name, "--nocapture"]);
+    let exact_name = format!("governance_agent_id_forms_8760::{test_name}");
+    cmd.args(["--exact", exact_name.as_str(), "--nocapture"]);
     if ignored {
         cmd.arg("--ignored");
     }

@@ -173,8 +173,9 @@ fn with_legacy_push_env(name: &str, test: impl std::future::Future<Output = ()>)
     const REQUIRE_SCOPE: &str =
         ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV;
     let args: Vec<String> = std::env::args().collect();
+    let exact_name = format!("serve_postgres_continuation2::{name}");
     let isolated = args.iter().any(|arg| arg == "--exact")
-        && args.iter().any(|arg| arg == name)
+        && args.iter().any(|arg| arg == &exact_name)
         && args.iter().any(|arg| arg == "--test-threads=1")
         && std::env::var(REQUIRE_SCOPE).as_deref() == Ok("0");
     if isolated {
@@ -191,7 +192,12 @@ fn with_legacy_push_env(name: &str, test: impl std::future::Future<Output = ()>)
         return;
     };
     let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", name, "--test-threads=1", "--nocapture"])
+        .args([
+            "--exact",
+            exact_name.as_str(),
+            "--test-threads=1",
+            "--nocapture",
+        ])
         .env_clear()
         .env("TMPDIR", std::env::temp_dir())
         .env("AI_MEMORY_NO_CONFIG", "1")
