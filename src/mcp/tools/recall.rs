@@ -1346,7 +1346,7 @@ pub fn handle_recall_dto(
         // is single-threaded by JSON-RPC protocol design (#965 audit), so
         // an unbounded embed stall blocks EVERY subsequent tool call on
         // this server, not just this recall.
-        match crate::embeddings::recall_query_embedding(emb, context) {
+        match crate::embeddings::recall_query_embedding_shared(emb, context) {
             Some(primary_emb) => {
                 // v0.6.0.0: fuse primary query with context-token embedding
                 // at 70/30 when caller supplied conversation tokens.
@@ -1354,12 +1354,12 @@ pub fn handle_recall_dto(
                     primary_emb
                 } else {
                     let joined = context_tokens.join(" ");
-                    match crate::embeddings::recall_query_embedding(emb, &joined) {
-                        Some(ctx_emb) => crate::embeddings::Embedder::fuse(
+                    match crate::embeddings::recall_query_embedding_shared(emb, &joined) {
+                        Some(ctx_emb) => std::sync::Arc::from(crate::embeddings::Embedder::fuse(
                             &primary_emb,
                             &ctx_emb,
                             crate::RECALL_PRIMARY_CTX_BLEND,
-                        ),
+                        )),
                         // The funnel already WARNed + counted; the primary
                         // embedding alone is a complete, correct query
                         // vector, so this stays a hybrid recall.

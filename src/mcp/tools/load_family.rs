@@ -626,7 +626,7 @@ fn best_family_via_embedder(
     // recall and routes through the same bounded funnel. `None` already
     // meant "fall back to the non-embedding family match", so the degrade
     // wiring is unchanged; only the unbounded wait is removed.
-    let intent_vec = crate::embeddings::recall_query_embedding(emb, intent)?;
+    let intent_vec = crate::embeddings::recall_query_embedding_shared(emb, intent)?;
     let mut best: Option<(Family, f32)> = None;
     for family in Family::all() {
         let descriptor = family_descriptor(*family);

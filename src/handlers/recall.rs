@@ -571,9 +571,12 @@ async fn recall_response(
         // #4089 (rust-1.98 CONCURRENCY-22) — the funnel is synchronous
         // (CPU-bound forward / blocking HTTP), so run it on the blocking
         // pool, never inline on this worker.
-        let query_emb: Option<Vec<f32>> =
-            super::embed_offload::recall_query_embedding(app.embedder.as_ref().as_ref(), context)
-                .await;
+        let query_emb: Option<std::sync::Arc<[f32]>> =
+            super::embed_offload::recall_query_embedding_shared(
+                app.embedder.as_ref().as_ref(),
+                context,
+            )
+            .await;
         let mode = if query_emb.is_some() {
             crate::models::RECALL_MODE_HYBRID
         } else {
@@ -889,8 +892,12 @@ async fn recall_response(
     // See the postgres branch above; the funnel owns the WARN + counter.
     // #4089 (rust-1.98 CONCURRENCY-22) — the funnel is synchronous, so run
     // it on the blocking pool, never inline on this worker.
-    let query_emb: Option<Vec<f32>> =
-        super::embed_offload::recall_query_embedding(app.embedder.as_ref().as_ref(), context).await;
+    let query_emb: Option<std::sync::Arc<[f32]>> =
+        super::embed_offload::recall_query_embedding_shared(
+            app.embedder.as_ref().as_ref(),
+            context,
+        )
+        .await;
 
     // FX-4 / PERF-2 (2026-05-26) — release the DB mutex across the
     // HNSW search + post-recall decoration. Pre-fix the handler held

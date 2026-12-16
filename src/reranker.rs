@@ -53,12 +53,188 @@ pub const SESSION_RECENCY_BOOST: f64 = 0.05;
 
 /// Per-session cap on the recently-accessed ring buffer. When the
 /// buffer is at the cap, the oldest entry is evicted (FIFO) before the
-/// newest entry is appended. Keeps the substrate memory cost bounded
-/// at `O(SESSIONS * 50)` ids regardless of recall traffic.
+/// newest entry is appended. Paired with [`DEFAULT_MAX_TRACKED_SESSIONS`]
+/// and [`DEFAULT_SESSION_TTL`], this bounds total tracker memory at
+/// `O(max_sessions * SESSION_RECENT_CAP)` ids regardless of recall traffic.
 pub const SESSION_RECENT_CAP: usize = 50;
 
-/// v0.7.0 (issue #518) — process-global tracker mapping `session_id`
-/// to its FIFO ring buffer of recently-accessed memory ids.
+/// Default hard cap on distinct sessions retained by [`SessionRecallTracker`].
+///
+/// At [`SESSION_RECENT_CAP`] (50) IDs per session (~2.5 KB/session), 4,096
+/// sessions caps tracker RSS at ~10 MB even under unbounded ephemeral
+/// agent-session churn.
+pub const DEFAULT_MAX_TRACKED_SESSIONS: usize = 4_096;
+
+/// Default idle TTL for tracked sessions in [`SessionRecallTracker`].
+///
+/// Sessions untouched for at least this duration expire lazily on lookup
+/// and eagerly from the LRU tail during inserts, ensuring idle ephemeral
+/// sessions do not retain memory indefinitely.
+pub const DEFAULT_SESSION_TTL: Duration = Duration::from_secs(3_600);
+
+#[inline]
+fn is_session_expired(last_touched: Instant, now: Instant, ttl: Duration) -> bool {
+    now.saturating_duration_since(last_touched) >= ttl
+}
+
+fn append_ids_to_ring(ring: &mut VecDeque<String>, ids: impl IntoIterator<Item = String>) {
+    for id in ids {
+        // De-dupe by removing any existing occurrence so the
+        // newest landing position wins.
+        ring.retain(|existing| existing != &id);
+        ring.push_back(id);
+        while ring.len() > SESSION_RECENT_CAP {
+            ring.pop_front();
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SessionSlot {
+    session_id: Arc<str>,
+    ring: VecDeque<String>,
+    last_touched: Instant,
+    /// More-recently-used neighbor (towards `head`).
+    prev: Option<usize>,
+    /// Less-recently-used neighbor (towards `tail`).
+    next: Option<usize>,
+}
+
+/// Arena-backed O(1) LRU + TTL state for [`SessionRecallTracker`].
+///
+/// `head` is the most-recently-used (MRU) slot and `tail` is the
+/// least-recently-used (LRU) slot. Because every touch moves the slot to
+/// `head` with monotonic `Instant::now()`, expired sessions accumulate
+/// contiguously at `tail` and are purged in O(1) amortized time.
+#[derive(Debug, Default)]
+struct TrackerState {
+    index: HashMap<Arc<str>, usize>,
+    slots: Vec<Option<SessionSlot>>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+}
+
+impl TrackerState {
+    fn unlink(&mut self, idx: usize) {
+        let Some(slot) = self.slots.get_mut(idx).and_then(Option::as_mut) else {
+            return;
+        };
+        let prev = slot.prev.take();
+        let next = slot.next.take();
+
+        match prev {
+            Some(p) => {
+                if let Some(prev_slot) = self.slots.get_mut(p).and_then(Option::as_mut) {
+                    prev_slot.next = next;
+                }
+            }
+            None => {
+                if self.head == Some(idx) {
+                    self.head = next;
+                }
+            }
+        }
+
+        match next {
+            Some(n) => {
+                if let Some(next_slot) = self.slots.get_mut(n).and_then(Option::as_mut) {
+                    next_slot.prev = prev;
+                }
+            }
+            None => {
+                if self.tail == Some(idx) {
+                    self.tail = prev;
+                }
+            }
+        }
+    }
+
+    fn push_front(&mut self, idx: usize) {
+        let old_head = self.head;
+        let Some(slot) = self.slots.get_mut(idx).and_then(Option::as_mut) else {
+            return;
+        };
+        slot.prev = None;
+        slot.next = old_head;
+
+        match old_head {
+            Some(h) => {
+                if let Some(head_slot) = self.slots.get_mut(h).and_then(Option::as_mut) {
+                    head_slot.prev = Some(idx);
+                }
+            }
+            None => {
+                self.tail = Some(idx);
+            }
+        }
+        self.head = Some(idx);
+    }
+
+    fn touch(&mut self, idx: usize, now: Instant) {
+        let Some(slot) = self.slots.get_mut(idx).and_then(Option::as_mut) else {
+            return;
+        };
+        slot.last_touched = now;
+        if self.head != Some(idx) {
+            self.unlink(idx);
+            self.push_front(idx);
+        }
+    }
+
+    fn remove_slot(&mut self, idx: usize) {
+        self.unlink(idx);
+        if let Some(slot) = self.slots.get_mut(idx).and_then(Option::take) {
+            self.index.remove(slot.session_id.as_ref());
+            self.free.push(idx);
+        }
+    }
+
+    fn evict_expired(&mut self, now: Instant, ttl: Duration) {
+        while let Some(tail_idx) = self.tail {
+            let expired = self
+                .slots
+                .get(tail_idx)
+                .and_then(Option::as_ref)
+                .is_some_and(|slot| is_session_expired(slot.last_touched, now, ttl));
+            if expired {
+                self.remove_slot(tail_idx);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn insert_new_slot(&mut self, session_id: Arc<str>, ring: VecDeque<String>, now: Instant) {
+        let slot = SessionSlot {
+            session_id: Arc::clone(&session_id),
+            ring,
+            last_touched: now,
+            prev: None,
+            next: None,
+        };
+        let idx = if let Some(reused) = self.free.pop() {
+            if let Some(cell) = self.slots.get_mut(reused) {
+                *cell = Some(slot);
+                reused
+            } else {
+                let new_idx = self.slots.len();
+                self.slots.push(Some(slot));
+                new_idx
+            }
+        } else {
+            let new_idx = self.slots.len();
+            self.slots.push(Some(slot));
+            new_idx
+        };
+        self.index.insert(session_id, idx);
+        self.push_front(idx);
+    }
+}
+
+/// v0.7.0 (issue #518) / v1.0.2 (#10749) — process-global bounded LRU + TTL
+/// tracker mapping `session_id` to its FIFO ring buffer of recently-accessed
+/// memory ids.
 ///
 /// The tracker is consulted by [`apply_session_recency_boost`] after
 /// the rerank stage of `handle_recall` (MCP) and `recall_response`
@@ -70,17 +246,31 @@ pub const SESSION_RECENT_CAP: usize = 50;
 ///    eviction past [`SESSION_RECENT_CAP`]) so subsequent recalls in
 ///    the same session reuse the new context.
 ///
+/// Both the number of tracked sessions (`max_sessions`, defaulting to
+/// [`DEFAULT_MAX_TRACKED_SESSIONS`]) and idle session lifetime (`ttl`,
+/// defaulting to [`DEFAULT_SESSION_TTL`]) are hard-bounded with O(1)
+/// LRU + TTL eviction so ephemeral agent sessions cannot leak daemon RSS.
+///
 /// The tracker uses a single `Mutex` because contention is dominated
 /// by the per-recall work itself (FTS + semantic + rerank), making
 /// the lock-acquire/-release cost noise; the implementation can swap
 /// to per-shard locking if a future profile shows otherwise.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SessionRecallTracker {
-    inner: Mutex<HashMap<String, VecDeque<String>>>,
+    inner: Mutex<TrackerState>,
+    max_sessions: usize,
+    ttl: Duration,
+}
+
+impl Default for SessionRecallTracker {
+    fn default() -> Self {
+        Self::with_limits(DEFAULT_MAX_TRACKED_SESSIONS, DEFAULT_SESSION_TTL)
+    }
 }
 
 impl SessionRecallTracker {
-    /// Construct an empty tracker. Test code uses this directly; the
+    /// Construct an empty tracker using [`DEFAULT_MAX_TRACKED_SESSIONS`]
+    /// and [`DEFAULT_SESSION_TTL`]. Test code uses this directly; the
     /// production code path goes through the process-global
     /// [`global_session_recall_tracker`] accessor below.
     #[must_use]
@@ -88,27 +278,74 @@ impl SessionRecallTracker {
         Self::default()
     }
 
+    /// Construct an empty tracker with explicit session capacity and idle TTL.
+    ///
+    /// Passing `max_sessions == 0` or `ttl == Duration::ZERO` disables
+    /// session retention cleanly (all lookups miss and inserts are no-ops).
+    #[must_use]
+    pub fn with_limits(max_sessions: usize, ttl: Duration) -> Self {
+        Self {
+            inner: Mutex::new(TrackerState::default()),
+            max_sessions,
+            ttl,
+        }
+    }
+
+    /// Configured hard ceiling on simultaneously tracked sessions.
+    #[must_use]
+    pub const fn max_sessions(&self) -> usize {
+        self.max_sessions
+    }
+
+    /// Configured idle TTL for tracked sessions.
+    #[must_use]
+    pub const fn ttl(&self) -> Duration {
+        self.ttl
+    }
+
     /// Return the set of recently-accessed memory ids for `session_id`,
-    /// or an empty set if the session is unknown. Used by the rerank
-    /// boost to decide which candidates to lift.
+    /// or an empty set if the session is unknown or expired. A live hit
+    /// refreshes the session's LRU recency and TTL timestamp.
     ///
     /// v0.7.0 #1091 — kept for the public API contract (test code +
     /// callers outside the hot path use it). The boost site
     /// [`apply_session_recency_boost`] now uses
     /// [`SessionRecallTracker::with_recent_ids`] to avoid the
-    /// per-recall HashSet allocation.
+    /// per-recall `HashSet` allocation.
     #[must_use]
     pub fn recent_ids(&self, session_id: &str) -> HashSet<String> {
-        let Ok(guard) = self.inner.lock() else {
+        self.recent_ids_at(session_id, Instant::now())
+    }
+
+    fn recent_ids_at(&self, session_id: &str, now: Instant) -> HashSet<String> {
+        if session_id.is_empty() || self.max_sessions == 0 || self.ttl.is_zero() {
+            return HashSet::new();
+        }
+        let Ok(mut guard) = self.inner.lock() else {
             // Poisoned mutex (a panic happened while the lock was
             // held by another thread). Surface an empty set so the
             // recall path stays infallible — the boost just doesn't
             // fire this call.
             return HashSet::new();
         };
+        let Some(&idx) = guard.index.get(session_id) else {
+            return HashSet::new();
+        };
+        let expired = guard
+            .slots
+            .get(idx)
+            .and_then(Option::as_ref)
+            .is_some_and(|slot| is_session_expired(slot.last_touched, now, self.ttl));
+        if expired {
+            guard.remove_slot(idx);
+            return HashSet::new();
+        }
+        guard.touch(idx, now);
         guard
-            .get(session_id)
-            .map(|ring| ring.iter().cloned().collect())
+            .slots
+            .get(idx)
+            .and_then(Option::as_ref)
+            .map(|slot| slot.ring.iter().cloned().collect())
             .unwrap_or_default()
     }
 
@@ -118,58 +355,128 @@ impl SessionRecallTracker {
     /// a fresh `HashSet<String>` on every recall.
     ///
     /// The callback is invoked once with a membership predicate that
-    /// owns the inner mutex guard for its lifetime. Returns the
-    /// closure's result (typically a `Vec<(Memory, f64)>` of boosted
-    /// candidates). The membership predicate is O(N) per id over the
-    /// ring (capped at [`SESSION_RECENT_CAP`] = 50); the closure is
-    /// expected to call it K times for a K-result recall, giving
-    /// O(K*N) total — same complexity as the pre-#1091 path that
-    /// also did a HashSet build (O(N) construct) + K lookups
-    /// (O(1) each = O(K)).
+    /// owns the inner mutex guard for its lifetime on a live hit (on a
+    /// miss or expired entry the lock is released before invoking `f`).
+    /// A live hit refreshes the session's LRU recency and TTL timestamp.
     pub fn with_recent_ids<R>(
         &self,
         session_id: &str,
         f: impl FnOnce(&dyn Fn(&str) -> bool) -> R,
     ) -> R {
-        let Ok(guard) = self.inner.lock() else {
+        self.with_recent_ids_at(session_id, Instant::now(), f)
+    }
+
+    fn with_recent_ids_at<R>(
+        &self,
+        session_id: &str,
+        now: Instant,
+        f: impl FnOnce(&dyn Fn(&str) -> bool) -> R,
+    ) -> R {
+        if session_id.is_empty() || self.max_sessions == 0 || self.ttl.is_zero() {
+            return f(&|_id: &str| false);
+        }
+        let Ok(mut guard) = self.inner.lock() else {
             // Poisoned mutex: every id misses the boost. Same
             // posture as the empty-set fallback above.
             return f(&|_id: &str| false);
         };
-        match guard.get(session_id) {
-            None => f(&|_id: &str| false),
-            Some(ring) => f(&|id: &str| ring.iter().any(|existing| existing == id)),
+        let Some(&idx) = guard.index.get(session_id) else {
+            drop(guard);
+            return f(&|_id: &str| false);
+        };
+        let expired = guard
+            .slots
+            .get(idx)
+            .and_then(Option::as_ref)
+            .is_some_and(|slot| is_session_expired(slot.last_touched, now, self.ttl));
+        if expired {
+            guard.remove_slot(idx);
+            drop(guard);
+            return f(&|_id: &str| false);
+        }
+        guard.touch(idx, now);
+        match guard.slots.get(idx).and_then(Option::as_ref) {
+            None => {
+                drop(guard);
+                f(&|_id: &str| false)
+            }
+            Some(slot) => f(&|id: &str| slot.ring.iter().any(|existing| existing == id)),
         }
     }
 
     /// Record the ids of memories returned by the just-completed
     /// recall into the per-session ring. FIFO eviction past
-    /// [`SESSION_RECENT_CAP`] keeps the per-session set bounded.
+    /// [`SESSION_RECENT_CAP`] keeps each per-session ring bounded, while
+    /// TTL expiration and LRU tail eviction keep the outer session map
+    /// bounded at `max_sessions`.
     ///
     /// Duplicate ids (a memory recalled twice in the same session)
     /// move to the front of the ring so the eviction rule keeps the
     /// most-recently-touched ids in the set.
     pub fn record(&self, session_id: &str, ids: impl IntoIterator<Item = String>) {
+        self.record_at(session_id, ids, Instant::now());
+    }
+
+    fn record_at(&self, session_id: &str, ids: impl IntoIterator<Item = String>, now: Instant) {
+        if session_id.is_empty() || self.max_sessions == 0 || self.ttl.is_zero() {
+            return;
+        }
+        let mut iter = ids.into_iter().peekable();
         let Ok(mut guard) = self.inner.lock() else {
             return;
         };
-        let ring = guard.entry(session_id.to_string()).or_default();
-        for id in ids {
-            // De-dupe by removing any existing occurrence so the
-            // newest landing position wins.
-            ring.retain(|existing| existing != &id);
-            ring.push_back(id);
-            while ring.len() > SESSION_RECENT_CAP {
-                ring.pop_front();
+        if let Some(&idx) = guard.index.get(session_id) {
+            let expired = guard
+                .slots
+                .get(idx)
+                .and_then(Option::as_ref)
+                .is_some_and(|slot| is_session_expired(slot.last_touched, now, self.ttl));
+            if expired {
+                guard.remove_slot(idx);
+            } else {
+                guard.touch(idx, now);
+                if let Some(slot) = guard.slots.get_mut(idx).and_then(Option::as_mut) {
+                    append_ids_to_ring(&mut slot.ring, iter);
+                }
+                return;
             }
         }
+        if iter.peek().is_none() {
+            return;
+        }
+        guard.evict_expired(now, self.ttl);
+        while guard.index.len() >= self.max_sessions {
+            let Some(victim) = guard.tail else {
+                break;
+            };
+            guard.remove_slot(victim);
+        }
+        let mut ring = VecDeque::new();
+        append_ids_to_ring(&mut ring, iter);
+        guard.insert_new_slot(Arc::from(session_id), ring, now);
     }
 
-    /// Diagnostic: number of tracked sessions. Used by tests and the
-    /// `/metrics` surface (future).
+    /// Diagnostic: number of live (non-expired) tracked sessions. Used by
+    /// tests and the `/metrics` surface (future).
     #[must_use]
     pub fn session_count(&self) -> usize {
-        self.inner.lock().map(|g| g.len()).unwrap_or(0)
+        self.session_count_at(Instant::now())
+    }
+
+    fn session_count_at(&self, now: Instant) -> usize {
+        if self.max_sessions == 0 || self.ttl.is_zero() {
+            return 0;
+        }
+        let Ok(mut guard) = self.inner.lock() else {
+            return 0;
+        };
+        guard.evict_expired(now, self.ttl);
+        guard.index.len()
+    }
+
+    #[cfg(test)]
+    fn slot_vec_len(&self) -> usize {
+        self.inner.lock().map_or(0, |g| g.slots.len())
     }
 }
 
@@ -4774,5 +5081,285 @@ mod reranker_budget_seam_2608_tests {
         // rows below 0.4 are dropped, the top row survives.
         assert_eq!(out.len(), 1, "score floor applies on the degrade path");
         assert_eq!(out[0].0.title, "top");
+    }
+}
+
+#[cfg(test)]
+mod session_recall_tracker_tests {
+    use super::{DEFAULT_MAX_TRACKED_SESSIONS, DEFAULT_SESSION_TTL, SessionRecallTracker};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn session_tracker_defaults_match_named_constants() {
+        let tracker = SessionRecallTracker::new();
+        assert_eq!(tracker.max_sessions(), DEFAULT_MAX_TRACKED_SESSIONS);
+        assert_eq!(tracker.ttl(), DEFAULT_SESSION_TTL);
+    }
+
+    #[test]
+    fn session_tracker_lru_eviction_and_touch_order() {
+        let tracker = SessionRecallTracker::with_limits(3, Duration::from_secs(60));
+        let t0 = Instant::now();
+
+        tracker.record_at("s1", ["m1".to_string()], t0);
+        tracker.record_at("s2", ["m2".to_string()], t0 + Duration::from_secs(1));
+        tracker.record_at("s3", ["m3".to_string()], t0 + Duration::from_secs(2));
+        assert_eq!(tracker.session_count_at(t0 + Duration::from_secs(2)), 3);
+
+        // Touch s1 via `with_recent_ids_at` so s2 becomes the LRU victim.
+        let hit_s1 = tracker.with_recent_ids_at("s1", t0 + Duration::from_secs(3), |is_recent| {
+            is_recent("m1")
+        });
+        assert!(hit_s1, "s1 must hit before eviction");
+
+        // Inserting s4 evicts s2 (LRU), keeping s1, s3, s4.
+        tracker.record_at("s4", ["m4".to_string()], t0 + Duration::from_secs(4));
+        assert_eq!(tracker.session_count_at(t0 + Duration::from_secs(4)), 3);
+        assert!(
+            tracker
+                .recent_ids_at("s2", t0 + Duration::from_secs(4))
+                .is_empty(),
+            "s2 (LRU) must be evicted"
+        );
+        assert!(
+            tracker
+                .recent_ids_at("s1", t0 + Duration::from_secs(5))
+                .contains("m1"),
+            "s1 was touched and must survive eviction"
+        );
+
+        // Touch s3 via `recent_ids_at`; now order is [s3, s1, s4] so s4 is LRU.
+        assert!(
+            tracker
+                .recent_ids_at("s3", t0 + Duration::from_secs(6))
+                .contains("m3")
+        );
+        // Updating an existing session via `record_at` moves it to MRU without evicting.
+        tracker.record_at("s4", ["m4b".to_string()], t0 + Duration::from_secs(7));
+        assert_eq!(tracker.session_count_at(t0 + Duration::from_secs(7)), 3);
+        // Now order is [s4, s3, s1], so inserting s5 evicts s1.
+        tracker.record_at("s5", ["m5".to_string()], t0 + Duration::from_secs(8));
+        assert_eq!(tracker.session_count_at(t0 + Duration::from_secs(8)), 3);
+        assert!(
+            tracker
+                .recent_ids_at("s1", t0 + Duration::from_secs(8))
+                .is_empty(),
+            "s1 (now LRU) must be evicted when s5 is inserted"
+        );
+        let s4_ids = tracker.recent_ids_at("s4", t0 + Duration::from_secs(8));
+        assert!(s4_ids.contains("m4") && s4_ids.contains("m4b"));
+        assert!(
+            tracker
+                .recent_ids_at("s3", t0 + Duration::from_secs(8))
+                .contains("m3")
+        );
+        assert!(
+            tracker
+                .recent_ids_at("s5", t0 + Duration::from_secs(8))
+                .contains("m5")
+        );
+        assert!(
+            tracker.slot_vec_len() <= 3,
+            "reused arena slots must never exceed cap, got {}",
+            tracker.slot_vec_len()
+        );
+    }
+
+    #[test]
+    fn session_tracker_ttl_expiration_deterministic() {
+        let ttl = Duration::from_secs(60);
+        let tracker = SessionRecallTracker::with_limits(4, ttl);
+        let t0 = Instant::now();
+
+        tracker.record_at("s1", ["old-1".to_string()], t0);
+        tracker.record_at("s2", ["old-2".to_string()], t0 + Duration::from_secs(30));
+
+        // Just before s1's TTL boundary: both are live.
+        assert_eq!(tracker.session_count_at(t0 + Duration::from_secs(59)), 2);
+
+        // At exact TTL boundary (t0 + 60s): s1 is expired, s2 is still live.
+        let s1_hit = tracker.with_recent_ids_at("s1", t0 + ttl, |is_recent| is_recent("old-1"));
+        assert!(!s1_hit, "s1 must expire at exact TTL boundary");
+        assert!(
+            tracker.recent_ids_at("s2", t0 + ttl).contains("old-2"),
+            "s2 must remain live and refresh its TTL on touch"
+        );
+        assert_eq!(tracker.session_count_at(t0 + ttl), 1);
+
+        // Because s2 was touched at t0 + 60s, it stays live at t0 + 119s and expires at t0 + 120s.
+        assert_eq!(tracker.session_count_at(t0 + Duration::from_secs(119)), 1);
+        assert_eq!(tracker.session_count_at(t0 + Duration::from_secs(120)), 0);
+        assert!(
+            tracker
+                .recent_ids_at("s2", t0 + Duration::from_secs(120))
+                .is_empty()
+        );
+
+        // Expired entries are purged before evicting live entries at capacity.
+        let cap_tracker = SessionRecallTracker::with_limits(2, ttl);
+        cap_tracker.record_at("a", ["ma".to_string()], t0);
+        cap_tracker.record_at("b", ["mb".to_string()], t0 + Duration::from_secs(10));
+        // At t0 + 65s, `a` is expired while `b` (age 55s) is live.
+        cap_tracker.record_at("c", ["mc".to_string()], t0 + Duration::from_secs(65));
+        assert_eq!(
+            cap_tracker.session_count_at(t0 + Duration::from_secs(65)),
+            2
+        );
+        assert!(
+            cap_tracker
+                .recent_ids_at("a", t0 + Duration::from_secs(65))
+                .is_empty()
+        );
+        assert!(
+            cap_tracker
+                .recent_ids_at("b", t0 + Duration::from_secs(65))
+                .contains("mb")
+        );
+        assert!(
+            cap_tracker
+                .recent_ids_at("c", t0 + Duration::from_secs(65))
+                .contains("mc")
+        );
+
+        // Re-recording into an expired session resets its stale ring.
+        cap_tracker.record_at("b", ["fresh-b".to_string()], t0 + Duration::from_secs(200));
+        let b_ids = cap_tracker.recent_ids_at("b", t0 + Duration::from_secs(200));
+        assert!(!b_ids.contains("mb"), "stale ids must not survive expiry");
+        assert!(b_ids.contains("fresh-b"));
+    }
+
+    #[test]
+    fn session_tracker_degenerate_inputs_and_poison_recovery() {
+        let t0 = Instant::now();
+
+        // 0 capacity: clean no-op, no panic.
+        let zero_cap = SessionRecallTracker::with_limits(0, Duration::from_secs(60));
+        zero_cap.record_at("s1", ["m1".to_string()], t0);
+        assert_eq!(zero_cap.session_count_at(t0), 0);
+        assert!(zero_cap.recent_ids_at("s1", t0).is_empty());
+        assert!(!zero_cap.with_recent_ids_at("s1", t0, |is_recent| is_recent("m1")));
+
+        // 0 TTL: clean no-op, no panic.
+        let zero_ttl = SessionRecallTracker::with_limits(16, Duration::ZERO);
+        zero_ttl.record_at("s1", ["m1".to_string()], t0);
+        assert_eq!(zero_ttl.session_count_at(t0), 0);
+        assert!(zero_ttl.recent_ids_at("s1", t0).is_empty());
+
+        // Empty session_id and empty id batches do not allocate slots or evict live entries.
+        let single_cap = SessionRecallTracker::with_limits(1, Duration::from_secs(60));
+        single_cap.record_at("", ["m0".to_string()], t0);
+        assert_eq!(single_cap.session_count_at(t0), 0);
+        assert!(single_cap.recent_ids_at("", t0).is_empty());
+        assert!(!single_cap.with_recent_ids_at("", t0, |is_recent| is_recent("m0")));
+
+        single_cap.record_at("ghost", std::iter::empty::<String>(), t0);
+        assert_eq!(single_cap.session_count_at(t0), 0);
+
+        // Single-slot cap (`head == tail`): insert, touch, then evict cleanly.
+        single_cap.record_at("only", ["m1".to_string()], t0);
+        single_cap.record_at("ghost-2", std::iter::empty::<String>(), t0);
+        assert!(single_cap.recent_ids_at("only", t0).contains("m1"));
+        single_cap.record_at("next", ["m2".to_string()], t0 + Duration::from_secs(1));
+        assert_eq!(single_cap.session_count_at(t0 + Duration::from_secs(1)), 1);
+        assert_eq!(single_cap.slot_vec_len(), 1);
+        assert!(
+            single_cap
+                .recent_ids_at("only", t0 + Duration::from_secs(1))
+                .is_empty()
+        );
+        assert!(
+            single_cap
+                .recent_ids_at("next", t0 + Duration::from_secs(1))
+                .contains("m2")
+        );
+
+        // Poisoned mutex stays infallible (no unwrap/panic).
+        let poisoned = Arc::new(SessionRecallTracker::with_limits(
+            4,
+            Duration::from_secs(60),
+        ));
+        poisoned.record("victim", ["m1".to_string()]);
+        let poisoned_clone = Arc::clone(&poisoned);
+        let handle = thread::spawn(move || {
+            poisoned_clone.with_recent_ids("victim", |_| {
+                panic!("intentional poison test panic");
+            });
+        });
+        assert!(handle.join().is_err());
+        assert_eq!(poisoned.session_count(), 0);
+        assert!(poisoned.recent_ids("victim").is_empty());
+        assert!(!poisoned.with_recent_ids("victim", |is_recent| is_recent("m1")));
+        poisoned.record("after-poison", ["m2".to_string()]);
+    }
+
+    #[test]
+    fn session_tracker_concurrent_multithread_bounded() {
+        const CAP: usize = 64;
+        const THREADS: usize = 8;
+        const OPS_PER_THREAD: usize = 1_000;
+
+        let tracker = Arc::new(SessionRecallTracker::with_limits(
+            CAP,
+            Duration::from_secs(60),
+        ));
+        let mut handles = Vec::with_capacity(THREADS);
+        for tid in 0..THREADS {
+            let t = Arc::clone(&tracker);
+            handles.push(thread::spawn(move || {
+                for step in 0..OPS_PER_THREAD {
+                    let sid = format!("t{tid}-s{}", step % 256);
+                    t.record(&sid, [format!("m-{tid}-{step}")]);
+                    let _ =
+                        t.with_recent_ids(&sid, |is_recent| is_recent(&format!("m-{tid}-{step}")));
+                    if step % 16 == 0 {
+                        let _ = t.recent_ids(&sid);
+                        assert!(
+                            t.session_count() <= CAP,
+                            "concurrent session_count exceeded cap {CAP}"
+                        );
+                    }
+                }
+            }));
+        }
+        for handle in handles {
+            assert!(handle.join().is_ok(), "worker thread must not panic");
+        }
+        assert!(tracker.session_count() <= CAP);
+        assert!(
+            tracker.slot_vec_len() <= CAP,
+            "backing arena must remain bounded at {CAP}, got {}",
+            tracker.slot_vec_len()
+        );
+    }
+
+    #[test]
+    fn session_tracker_100k_ephemeral_sessions_stress_bounded() {
+        let tracker = SessionRecallTracker::new();
+        let t0 = Instant::now();
+        for i in 0..100_000_usize {
+            tracker.record_at(
+                &format!("ephemeral-{i}"),
+                [format!("mem-a-{i}"), format!("mem-b-{i}")],
+                t0,
+            );
+        }
+        assert_eq!(
+            tracker.session_count_at(t0),
+            DEFAULT_MAX_TRACKED_SESSIONS,
+            "session tracker must stay bounded at DEFAULT_MAX_TRACKED_SESSIONS under 100K ephemeral sessions"
+        );
+        assert_eq!(
+            tracker.slot_vec_len(),
+            DEFAULT_MAX_TRACKED_SESSIONS,
+            "backing slot arena must stay bounded at DEFAULT_MAX_TRACKED_SESSIONS"
+        );
+        assert!(
+            tracker.recent_ids_at("ephemeral-0", t0).is_empty(),
+            "oldest ephemeral session must have been evicted"
+        );
+        let newest = tracker.recent_ids_at("ephemeral-99999", t0);
+        assert!(newest.contains("mem-a-99999") && newest.contains("mem-b-99999"));
     }
 }
