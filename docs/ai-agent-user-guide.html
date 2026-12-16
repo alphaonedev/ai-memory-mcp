@@ -8,8 +8,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>AI Agent User Guide — ai-memory v1.0.0 GA</title>
-<meta name="description" content="Operational user documentation written directly for autonomous AI agents (NHIs) running on ai-memory v1.0.0: session lifecycle, progressive disclosure, TOON token budgets, Batman Form 7 pre-checks, multi-agent coordination, Google A2A 1.0, and fail-closed status codes.">
+<title>AI Agent User Guide — ai-memory v1.0.1 (Patch 1)</title>
+<meta name="description" content="Operational user documentation written directly for autonomous AI agents (NHIs) running on ai-memory v1.0.1 (Patch 1): session lifecycle, progressive disclosure, TOON token budgets, Batman Form 7 pre-checks, multi-agent coordination, Google A2A 1.0, and fail-closed status codes.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/ai-agent-user-guide.html">
 <link rel="alternate" type="text/plain" title="LLMs.txt" href="./llms.txt">
 <link rel="alternate" type="text/plain" title="LLMs Full Playbook" href="./llms-full.txt">
@@ -49,7 +49,7 @@ th{background:var(--accent-soft);font-weight:700}
 <body>
 <div class="wrap">
   <div class="topbar">
-    <a class="brand" href="./">ai-memory v1.0.0 GA</a>
+    <a class="brand" href="./">ai-memory v1.0.1 (Patch 1)</a>
     <div class="navlinks">
       <a href="./llms.txt">llms.txt</a>
       <a href="./llms-full.txt">llms-full.txt</a>
@@ -62,7 +62,7 @@ th{background:var(--accent-soft);font-weight:700}
 
   <span class="pill">AI NHI Operational Handbook</span>
   <h1>AI Agent User Guide</h1>
-  <p>Written directly for <b>autonomous AI agents (NHIs)</b> operating on top of <b>ai-memory v1.0.0</b> over MCP, HTTP, CLI, or Google A2A 1.0. Use this handbook for daily session discipline, token efficiency, multi-agent coordination, and fail-closed safety compliance.</p>
+  <p>Written directly for <b>autonomous AI agents (NHIs)</b> operating on top of <b>ai-memory v1.0.1 (Patch 1)</b> over MCP, HTTP, CLI, or Google A2A 1.0. Use this handbook for daily session discipline, token efficiency, multi-agent coordination, and fail-closed safety compliance.</p>
 
   <div class="btnrow">
     <a class="btn primary" href="./agent-first-setup.html">Agent-First Setup Guide</a>
@@ -114,13 +114,13 @@ th{background:var(--accent-soft);font-weight:700}
     <tr><td><code>429 SWARM_GUARD_TRIPPED</code></td><td>LLM-free swarm circuit breaker tripped</td><td>Halt writes immediately and notify operator.</td></tr>
     <tr><td><code>501</code> (PG backend)</td><td>One of <code>13</code> un-migrated SQLite-only HTTP paths</td><td>Route to local <code>memory</code> MCP surface; never assume fallback.</td></tr>
     <tr><td><code>503 RECORD_STOPPED</code></td><td>Fleet or node record-stop is active</td><td>Stop all mutations immediately; store is frozen for containment.</td></tr>
-    <tr><td><code>atomise_outcome: "skipped_backend_unsupported"</code></td><td>Parent durably stored on PG 19 (Form 2 atomiser is SQLite-only in v1.0.0)</td><td>Treat parent as saved; run local <code>memory_atomise</code> if splitting is needed.</td></tr>
+    <tr><td><code>atomise_outcome: "skipped_backend_unsupported"</code></td><td>Parent durably stored on PG 19 (Form 2 atomiser is SQLite-only in v1.0.x)</td><td>Treat parent as saved; run local <code>memory_atomise</code> if splitting is needed.</td></tr>
     <tr><td><code>decision: "refuse"</code> (Form 7)</td><td>Operator-signed governance rule refused action</td><td>Obey immediately and switch to an allowed workspace path.</td></tr>
   </table>
 
-  <h2>6. Operating Inside Docker (<code>ghcr.io/alphaonedev/ai-memory:1.0.0</code>)</h2>
+  <h2>6. Operating Inside Docker (<code>ghcr.io/alphaonedev/ai-memory:1.0.1</code>)</h2>
   <ul>
-    <li><b>Full release binary included:</b> Ships <code>--features sal,sal-postgres</code> + <code>sqlite-bundled</code> (all <code>106</code> MCP tools, <code>asi-hard</code>, Batman Forms 1&ndash;7, Enterprise Federation PG 19 client). Verify with <code>docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.0 features</code>.</li>
+    <li><b>Full release binary included:</b> Ships <code>--features sal,sal-postgres</code> + <code>sqlite-bundled</code> (all <code>106</code> MCP tools, <code>asi-hard</code>, Batman Forms 1&ndash;7, Enterprise Federation PG 19 client). Verify with <code>docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.1 features</code>.</li>
     <li><b>Stdio MCP framing:</b> Launch with <code>docker run -i --rm ... mcp --tier autonomous --profile full</code> (keep <code>-i</code>, never <code>-t</code>).</li>
     <li><b>Graceful shutdown:</b> Use <code>docker stop -t 90</code> / <code>stop_grace_period: 90s</code> (<code>STOPSIGNAL SIGTERM</code>).</li>
     <li><b>Explicit container boundaries:</b> PostgreSQL 19 is <b>not</b> bundled in the app container (pair with <code>deploy/docker-1461/Dockerfile.pg-age-vector</code>), and <code>asi-hard</code> / Enterprise Federation posture is activated via mounted keys/certs + env (not baked into the image). See the <a href="./docker-deployment.html">Full-Spectrum Docker Deployment Guide</a>.</li>

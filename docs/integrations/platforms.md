@@ -125,7 +125,7 @@ spec:
         - name: AI_MEMORY_HTTP
           value: "https://127.0.0.1:9077"
     - name: ai-memory
-      image: ghcr.io/alphaonedev/ai-memory:1.0.0
+      image: ghcr.io/alphaonedev/ai-memory:1.0.1
       args: ["serve", "--host", "0.0.0.0", "--port", "9077"]
       env:
         - name: AI_MEMORY_DB
@@ -188,7 +188,7 @@ spec:
       hostNetwork: false
       containers:
         - name: ai-memory
-          image: ghcr.io/alphaonedev/ai-memory:1.0.0
+          image: ghcr.io/alphaonedev/ai-memory:1.0.1
           args: ["serve", "--host", "0.0.0.0", "--port", "9077"]
           ports:
             - containerPort: 9077

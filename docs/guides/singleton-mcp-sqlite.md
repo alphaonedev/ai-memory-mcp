@@ -2,11 +2,11 @@
 Copyright 2026 AlphaOne LLC
 SPDX-License-Identifier: Apache-2.0
 -->
-# Singleton MCP SQLite Deployment Guide (v1.0.0 GA)
+# Singleton MCP SQLite Deployment Guide (v1.0.1 Patch 1 / v1.0.0 GA)
 
-> **Open Source · Apache License 2.0 · v1.0.0 GA** — Licensed under [Apache-2.0](../../LICENSE) ([NOTICE](../../NOTICE) · [SECURITY.md](../../SECURITY.md)). Security controls operate only when properly provisioned and operated; see [What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html).
+> **Open Source · Apache License 2.0 · v1.0.1 (Patch 1)** — Licensed under [Apache-2.0](../../LICENSE) ([NOTICE](../../NOTICE) · [SECURITY.md](../../SECURITY.md)). Security controls operate only when properly provisioned and operated; see [What's New in v1.0.1 (Patch 1) & v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html).
 
-This guide takes you from zero to a hardened, production-ready **Singleton MCP SQLite** deployment of `ai-memory` at **v1.0.0 GA** (schema `v109`, `56` SQLite tables): one operator, one host, local SQLite storage, MCP stdio client integration, at-rest encryption, signed writes with audit-head witnessing, automated `VACUUM INTO` backups with crash-safe verified restore, and `ai-memory doctor` diagnostics.
+This guide takes you from zero to a hardened, production-ready **Singleton MCP SQLite** deployment of `ai-memory` at **v1.0.1 (Patch 1)** (zero-migration drop-in over **v1.0.0 GA**, schema `v109`, `56` SQLite tables): one operator, one host, local SQLite storage, MCP stdio client integration, at-rest encryption, signed writes with audit-head witnessing, automated `VACUUM INTO` backups with crash-safe verified restore, and `ai-memory doctor` diagnostics.
 
 - Need every `config.toml` key, type, default, and env override across all 31 sections (194 accepted leaf keys)? See the [Complete `config.toml` Reference](../CONFIGURATION.md).
 - Need the complete catalog of all 106 MCP tools, 111 HTTP routes, and 99/101 CLI subcommands? See the [Complete v1.0.0 GA Surface Reference](../REFERENCE-V1.0.0-SURFACE.md).

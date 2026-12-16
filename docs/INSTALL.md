@@ -75,10 +75,10 @@ layout: doc
 
    **Docker (official GHCR image — full `--features sal,sal-postgres`, `106` MCP tools, `asi-hard` & Batman Forms 1-7):**
    ```bash
-   docker pull ghcr.io/alphaonedev/ai-memory:1.0.0
-   docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.0 features
+   docker pull ghcr.io/alphaonedev/ai-memory:1.0.1
+   docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.1 features
    ```
-   The container runs non-root (`USER aimem`), drains cleanly on `SIGTERM` (`docker stop -t 90`), and is Sigstore-attested (`gh attestation verify oci://ghcr.io/alphaonedev/ai-memory:1.0.0 --repo alphaonedev/ai-memory-mcp`). It does not bundle PostgreSQL 19 inside the app image (pair with `deploy/docker-1461/Dockerfile.pg-age-vector` & `deploy/docker-1461/docker-compose.yml`) and activates `asi-hard` / Enterprise Federation / Batman-Active posture via mounted keys/certs + env (`docs/deploy/enterprise-federation.env`). See [Docker Deployment Guide](docker-deployment.html) ([Markdown](guides/docker-deployment.md)) for Track 1 stdio MCP (`docker run -i`) and Track 2 Enterprise Federation examples.
+   The container runs non-root (`USER aimem`), drains cleanly on `SIGTERM` (`docker stop -t 90`), and is Sigstore-attested (`gh attestation verify oci://ghcr.io/alphaonedev/ai-memory:1.0.1 --repo alphaonedev/ai-memory-mcp`). It does not bundle PostgreSQL 19 inside the app image (pair with `deploy/docker-1461/Dockerfile.pg-age-vector` & `deploy/docker-1461/docker-compose.yml`) and activates `asi-hard` / Enterprise Federation / Batman-Active posture via mounted keys/certs + env (`docs/deploy/enterprise-federation.env`). See [Docker Deployment Guide](docker-deployment.html) ([Markdown](guides/docker-deployment.md)) for Track 1 stdio MCP (`docker run -i`) and Track 2 Enterprise Federation examples.
 
    **From source (requires Rust + C compiler):**
    ```bash
@@ -90,19 +90,19 @@ layout: doc
    For production deployments, pin to an exact version. The substrate
    honours semver discipline within a minor series; `0.8.0` (released
    2026-06-25) and `0.8.1` (released 2026-06-29) already shipped their
-   schema bumps and new tools, and the current release is `1.0.0`
-   (schema v109, 106 MCP tools at `--profile full`). The supported pin
+   schema bumps and new tools, and the current release is `1.0.1`
+   (Patch 1, zero schema migration over `v1.0.0` GA, schema v109, 106 MCP tools at `--profile full`). The supported pin
    syntax per channel:
 
    | Channel       | Pin syntax                                                          |
    |---------------|---------------------------------------------------------------------|
-   | Cargo         | `cargo install ai-memory --version =1.0.0 --locked`                 |
-   | cargo-binstall| `cargo binstall ai-memory --version 1.0.0`                          |
-   | Homebrew      | The tap publishes a single rolling `Formula/ai-memory.rb` (no versioned `@1.0.0` formula). Pin by installing the desired release, then `brew pin ai-memory` to block upgrades. |
-   | COPR          | `sudo dnf install ai-memory-1.0.0-1.fc40`                           |
-   | .deb / .rpm   | Download the `1.0.0` artifact from the GH Release; pin by filename. |
-   | AUR           | AUR helpers build the latest PKGBUILD; pin by checking out the package at the `1.0.0-1` revision and `makepkg -si`, or hold with `IgnorePkg = ai-memory` in `pacman.conf`. |
-   | Docker        | `docker pull ghcr.io/alphaonedev/ai-memory:1.0.0` (digest pin is even safer: `@sha256:…`). |
+   | Cargo         | `cargo install ai-memory --version =1.0.1 --locked`                 |
+   | cargo-binstall| `cargo binstall ai-memory --version 1.0.1`                          |
+   | Homebrew      | The tap publishes a single rolling `Formula/ai-memory.rb` (no versioned `@1.0.1` formula). Pin by installing the desired release, then `brew pin ai-memory` to block upgrades. |
+   | COPR          | `sudo dnf install ai-memory-1.0.1-1.fc40`                           |
+   | .deb / .rpm   | Download the `1.0.1` artifact from the GH Release; pin by filename. |
+   | AUR           | AUR helpers build the latest PKGBUILD; pin by checking out the package at the `1.0.1-1` revision and `makepkg -si`, or hold with `IgnorePkg = ai-memory` in `pacman.conf`. |
+   | Docker        | `docker pull ghcr.io/alphaonedev/ai-memory:1.0.1` (digest pin is even safer: `@sha256:…`). |
 
    In CI, prefer the cargo-binstall + `--version` form so the version
    appears in your build manifest and reproducibility is trivial.
@@ -281,7 +281,7 @@ sudo mv ai-memory /usr/local/bin/
   ```
 
 
-- **Docker**: The official GHCR image (`ghcr.io/alphaonedev/ai-memory:1.0.0`) and repository `Dockerfile` build the full release feature set (`--features sal,sal-postgres` + `sqlite-bundled`, pure-Rust `sqlx` on `rustls`, non-root `USER aimem`, `STOPSIGNAL SIGTERM` with 90s drain `docker stop -t 90`). For full Track 1 stdio MCP (`mcp --tier autonomous --profile full`) and Track 2 Enterprise Federation (`asi-hard` + Batman-Active Mode + companion `deploy/docker-1461/Dockerfile.pg-age-vector`) examples, see [Docker Deployment Guide](docker-deployment.html) ([Markdown](guides/docker-deployment.md)). To build from a local checkout:
+- **Docker**: The official GHCR image (`ghcr.io/alphaonedev/ai-memory:1.0.1`) and repository `Dockerfile` build the full release feature set (`--features sal,sal-postgres` + `sqlite-bundled`, pure-Rust `sqlx` on `rustls`, non-root `USER aimem`, `STOPSIGNAL SIGTERM` with 90s drain `docker stop -t 90`). For full Track 1 stdio MCP (`mcp --tier autonomous --profile full`) and Track 2 Enterprise Federation (`asi-hard` + Batman-Active Mode + companion `deploy/docker-1461/Dockerfile.pg-age-vector`) examples, see [Docker Deployment Guide](docker-deployment.html) ([Markdown](guides/docker-deployment.md)). To build from a local checkout:
   ```bash
   docker build -t ai-memory .
   docker run --rm ai-memory features
