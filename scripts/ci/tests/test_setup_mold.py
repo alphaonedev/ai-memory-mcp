@@ -15,6 +15,8 @@ import stat
 import tarfile
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -88,6 +90,50 @@ class TarballExtractionTests(unittest.TestCase):
         self.assertFalse(setup_mold.verify_sha256(sample, "0" * 64))
         self.assertTrue(setup_mold.verify_sha256(sample, hashlib.sha256(payload).hexdigest()))
 
+    def test_extract_does_not_follow_preexisting_symlink_at_dest(self):
+        archive = self.work / "mold.tar.gz"
+        arch = "x86_64"
+        expected = f"mold-{setup_mold.MOLD_VERSION}-{arch}-linux/bin/mold"
+        with tarfile.open(archive, "w:gz") as tf:
+            good = tarfile.TarInfo(expected)
+            payload = b"#!/bin/sh\necho mold 2.4.1\n"
+            good.size = len(payload)
+            tf.addfile(good, io.BytesIO(payload))
+
+        victim = self.work / "victim.txt"
+        victim.write_bytes(b"original-untouched")
+        bin_dir = self.work / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "mold").symlink_to(victim)
+
+        extracted = setup_mold._extract_mold_from_tarball(archive, arch, bin_dir)
+        self.assertEqual(extracted, str(bin_dir / "mold"))
+        self.assertEqual(victim.read_bytes(), b"original-untouched")
+        self.assertFalse((bin_dir / "mold").is_symlink())
+
+    def test_https_redirect_handler_rejects_http_downgrade(self):
+        handler = setup_mold._HttpsOnlyRedirectHandler()
+        req = urllib.request.Request("https://github.com/rui314/mold/releases/download/v2.4.1/mold.tar.gz")
+        with self.assertRaises(urllib.error.URLError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://example.invalid/mold.tar.gz")
+
+    def test_download_https_bounded_rejects_oversized_payload(self):
+        class _FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                self.close()
+
+        class _FakeOpener:
+            def open(self, _req, timeout=None):
+                return _FakeResp(b"x" * 2048)
+
+        dest = self.work / "big.tar.gz"
+        with mock.patch.object(setup_mold.urllib.request, "build_opener", return_value=_FakeOpener()):
+            with self.assertRaises(ValueError):
+                setup_mold._download_https_bounded("https://github.com/example.tar.gz", dest, max_bytes=1024)
+
 
 class MainBehaviourTests(unittest.TestCase):
     def setUp(self):
@@ -141,6 +187,21 @@ class MainBehaviourTests(unittest.TestCase):
                 "--github-path", str(self.github_path),
                 "--work-dir", str(self.work),
             ])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.github_env.read_text(encoding="utf-8"), "")
+
+    def test_mold_without_discoverable_ld_mold_falls_back_cleanly(self):
+        with (
+            mock.patch.object(setup_mold.sys, "platform", "linux"),
+            mock.patch.object(
+                setup_mold.shutil,
+                "which",
+                side_effect=lambda name: "/usr/bin/mold" if name == "mold" else None,
+            ),
+            mock.patch.object(setup_mold, "verify_mold_binary", return_value="mold 2.30.0"),
+            mock.patch.dict(os.environ, {"RUSTFLAGS": "", "RUNNER_TEMP": ""}, clear=False),
+        ):
+            rc = setup_mold.main(["--github-env", str(self.github_env)])
         self.assertEqual(rc, 0)
         self.assertEqual(self.github_env.read_text(encoding="utf-8"), "")
 

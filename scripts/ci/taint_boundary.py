@@ -121,6 +121,7 @@ TRUSTED_ONLY_CHECKOUT_REFS = frozenset({
 })
 CHECKOUT_ACTION = "actions/checkout"
 UPLOAD_ACTION = "actions/upload-artifact"
+DOWNLOAD_ACTION = "actions/download-artifact"
 DOWNLOAD_MARKERS = ("actions/download-artifact", "gh run download", "download-artifact")
 
 # Every action a workflow may use, by name without ref. ``pr_code``: running the action
@@ -4105,6 +4106,10 @@ def _analyse_job_steps(wf: str, job_id: str, job: dict[str, object], doc: dict[s
             if with_.get("persist-credentials") is not False:
                 leaky_checkouts.append(step)
             continue
+        if isinstance(uses, str) and _action_name(uses) == DOWNLOAD_ACTION:
+            pr_tree = True
+            if taint is None:
+                taint = step
         if taint is None:
             event_text = facts.event_text and bool(job_events & (PR_EVENTS | {CALL_EVENT}))
             env_write = ENV_FILE_WRITE_RE.search(_dump([body.get("run"), body.get("with")])) is not None
@@ -4250,17 +4255,25 @@ CROSS_RUN_DOWNLOAD_EVENTS = frozenset({"workflow_run", "pull_request_target", "r
 CROSS_RUN_DOWNLOAD_WITH_KEYS = frozenset({"run-id", "github-token", "repository"})
 
 
+def _step_has_default_token(step: dict[str, object]) -> bool:
+    uses = step.get("uses")
+    return (isinstance(uses, str) and not uses.startswith(LOCAL_PREFIX)
+            and KNOWN_ACTIONS.get(_action_name(uses), ActionFacts()).default_token)
+
+
 def _has_cross_run_or_privileged_download(workflows: dict[str, str], actions: dict[str, str]) -> bool:
     """True when any workflow or action downloads an artifact into a cross-run or privileged context.
 
     Same-run, read-only, GitHub-hosted ``actions/download-artifact`` handoffs (without
-    ``run-id``/``github-token``/``repository``, no secrets in the job, no write scope, no gate
-    output) stay within one untrusted run and do not cross a trust boundary (the downloading step
-    still carries ``pr_code=True`` in ``KNOWN_ACTIONS``, so any secret/write/output/self-hosted
-    use in that job is caught on its own). Any CLI download (``gh run download``), any composite
-    action download, any cross-run download (``workflow_run``/``pull_request_target``/
-    ``workflow_call``/``run-id``), any unexplained download marker, or any unparseable workflow
-    containing a download marker fails closed to ``True``.
+    ``run-id``/``github-token``/``repository``, no secrets/default-token actions in the job,
+    no write scope, no deployment ``environment``, no gate output) stay within one untrusted run
+    and do not cross a trust boundary (the downloading step unconditionally sets ``pr_tree`` and
+    taints the consumer job). Any CLI download (``gh run download``), any composite action
+    download, any co-resident non-``actions/download-artifact`` step carrying a download marker,
+    any malformed ``steps``/step/``with`` structure, any cross-run download
+    (``workflow_run``/``pull_request_target``/``workflow_call``/``run-id``), any unexplained
+    download marker, or any unparseable workflow containing a download marker fails closed to
+    ``True``.
     """
     for text in actions.values():
         low = text.lower()
@@ -4277,6 +4290,9 @@ def _has_cross_run_or_privileged_download(workflows: dict[str, str], actions: di
             events = _workflow_events(doc, name)
             if events & CROSS_RUN_DOWNLOAD_EVENTS:
                 return True
+            for top_key, top_val in doc.items():
+                if top_key != "jobs" and any(m in _dump(top_val).lower() for m in DOWNLOAD_MARKERS):
+                    return True
             jobs = doc.get("jobs")
             if not isinstance(jobs, dict):
                 return True
@@ -4284,20 +4300,36 @@ def _has_cross_run_or_privileged_download(workflows: dict[str, str], actions: di
             for job_id, job in jobs.items():
                 if not isinstance(job, dict):
                     return True
+                for job_key, job_val in job.items():
+                    if job_key != "steps" and any(m in _dump(job_val).lower() for m in DOWNLOAD_MARKERS):
+                        return True
                 steps = job.get("steps")
-                if not isinstance(steps, list):
+                if steps is None:
                     continue
+                if not isinstance(steps, list):
+                    return True
                 for step in steps:
                     if not isinstance(step, dict):
-                        continue
-                    run_text = step.get("run")
-                    if isinstance(run_text, str) and any(m in run_text.lower() for m in DOWNLOAD_MARKERS):
                         return True
                     uses = step.get("uses")
-                    if not isinstance(uses, str) or _action_name(uses).lower() != "actions/download-artifact":
+                    is_download_action = (
+                        isinstance(uses, str) and _action_name(uses).lower() == DOWNLOAD_ACTION
+                    )
+                    if not is_download_action:
+                        if any(m in _dump(step).lower() for m in DOWNLOAD_MARKERS):
+                            return True
                         continue
-                    with_ = step.get("with") if isinstance(step.get("with"), dict) else {}
-                    if any(k.lower() in CROSS_RUN_DOWNLOAD_WITH_KEYS for k in with_):
+                    if step.get("run") is not None:
+                        return True
+                    raw_with = step.get("with")
+                    if raw_with is not None and not isinstance(raw_with, dict):
+                        return True
+                    with_ = raw_with or {}
+                    if any(not isinstance(k, str) or k.lower() in CROSS_RUN_DOWNLOAD_WITH_KEYS for k in with_):
+                        return True
+                    if any(m in _dump(with_).lower() for m in DOWNLOAD_MARKERS):
+                        return True
+                    if job.get("environment") is not None or job.get("outputs"):
                         return True
                     perms = _permissions(job, doc, f"{name}/{job_id}")
                     legs = _runs_on_legs(job, f"{name}/{job_id}")
@@ -4305,7 +4337,7 @@ def _has_cross_run_or_privileged_download(workflows: dict[str, str], actions: di
                         return True
                     if _has_secret_ref(_dump([doc.get("env"), job])):
                         return True
-                    if job.get("outputs"):
+                    if any(isinstance(s, dict) and _step_has_default_token(s) for s in steps):
                         return True
                     explained_download = True
             if not explained_download:

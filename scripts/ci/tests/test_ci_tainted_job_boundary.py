@@ -1692,6 +1692,101 @@ class RealWorkflows(unittest.TestCase):
         res_cross = tb.scan_texts({"handoff.yml": cross_run})
         self.assertEqual(res_cross.verdicts[("handoff.yml", "build")], "iv")
 
+        # #3871 F1: no-checkout consumer & base-SHA checkout consumer MUST still be tainted.
+        no_checkout = HEADER + """\
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build
+        run: cargo build --locked
+      - name: Upload bin
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin
+          path: target/ci-release/ai-memory
+  consume:
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - name: Download bin
+        uses: actions/download-artifact@v4
+        with:
+          name: bin
+      - name: Leak
+        env:
+          PROD: ${{ secrets.PROD_KEY }}
+        run: echo leak
+"""
+        res_no_co = tb.scan_texts({"handoff.yml": no_checkout})
+        self.assertEqual(res_no_co.taint_steps[("handoff.yml", "consume")], "Download bin")
+        self.assertEqual(res_no_co.verdicts[("handoff.yml", "consume")], "i")
+        self.assertEqual(res_no_co.verdicts[("handoff.yml", "build")], "iv")
+
+        base_checkout = HEADER + """\
+  consume:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Download bin
+        uses: actions/download-artifact@v4
+        with:
+          name: bin
+      - name: Leak
+        env:
+          PROD: ${{ secrets.PROD_KEY }}
+        run: echo leak
+"""
+        res_base_co = tb.scan_texts({"handoff.yml": base_checkout})
+        self.assertEqual(res_base_co.taint_steps[("handoff.yml", "consume")], "Download bin")
+        self.assertEqual(res_base_co.verdicts[("handoff.yml", "consume")], "i")
+
+        # #3871 F2 + #3872 F1: deployment environment, co-resident downloaders, and malformed YAML fail closed.
+        env_prod = same_run.replace("  test:\n    runs-on: ubuntu-24.04\n",
+                                    "  test:\n    runs-on: ubuntu-24.04\n    environment: production\n")
+        self.assertTrue(tb._has_cross_run_or_privileged_download({"handoff.yml": env_prod}, {}))
+        self.assertEqual(tb.scan_texts({"handoff.yml": env_prod}).verdicts[("handoff.yml", "build")], "iv")
+
+        coresident_third_party = same_run + """\
+  sneaky:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Third party download
+        uses: dawidd6/action-download-artifact@v3
+        with:
+          name: bin
+"""
+        self.assertTrue(tb._has_cross_run_or_privileged_download({"handoff.yml": coresident_third_party}, {}))
+
+        coresident_script = same_run + """\
+  sneaky:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Script download
+        uses: actions/github-script@v7
+        with:
+          script: |
+            execSync('gh run download 123')
+"""
+        self.assertTrue(tb._has_cross_run_or_privileged_download({"handoff.yml": coresident_script}, {}))
+
+        malformed_with = same_run.replace(
+            "        with:\n          name: bin\n",
+            "        with: not-a-dict\n",
+        )
+        self.assertTrue(tb._has_cross_run_or_privileged_download({"handoff.yml": malformed_with}, {}))
+
+        malformed_step = same_run + "  bad:\n    runs-on: ubuntu-24.04\n    steps:\n      - \"gh run download\"\n"
+        self.assertTrue(tb._has_cross_run_or_privileged_download({"handoff.yml": malformed_step}, {}))
+
+        malformed_steps = same_run + "  bad:\n    runs-on: ubuntu-24.04\n    steps: not-a-list\n"
+        self.assertTrue(tb._has_cross_run_or_privileged_download({"handoff.yml": malformed_steps}, {}))
+
 
 if __name__ == "__main__":
     unittest.main()

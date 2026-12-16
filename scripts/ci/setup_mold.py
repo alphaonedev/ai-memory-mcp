@@ -31,6 +31,7 @@ import sys
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -154,6 +155,8 @@ SUPPORTED_ARCHES = frozenset(MOLD_TARBALL_SHA256)
 FETCH_ATTEMPTS = 2
 FETCH_TIMEOUT_SECS = 90
 FETCH_RETRY_SLEEP_SECS = 3
+MAX_TARBALL_BYTES = 64 * 1024 * 1024
+DOWNLOAD_CHUNK_BYTES = 65536
 APT_ATTEMPTS = 2
 APT_TIMEOUT_SECS = 180
 APT_RETRY_SLEEP_SECS = 5
@@ -203,11 +206,41 @@ def ensure_ld_mold_on_path(mold_path: str, bin_dir: Path | None) -> Path | None:
     return bin_dir
 
 
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse any redirect that downgrades from https:// to a non-HTTPS scheme."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
+            raise urllib.error.URLError("refused non-HTTPS redirect")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _download_https_bounded(url: str, dest: Path, max_bytes: int = MAX_TARBALL_BYTES) -> None:
+    """Stream an HTTPS-only download to `dest`, failing closed if size exceeds `max_bytes`."""
+    if urllib.parse.urlsplit(url).scheme.lower() != "https":
+        raise urllib.error.URLError("refused non-HTTPS URL")
+    opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+    req = urllib.request.Request(url, headers={"User-Agent": "ai-memory-ci-setup-mold/1"})
+    written = 0
+    with opener.open(req, timeout=FETCH_TIMEOUT_SECS) as resp, open(dest, "wb") as out:
+        while True:
+            chunk = resp.read(DOWNLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > max_bytes:
+                raise ValueError("tarball exceeds size cap (%d bytes)" % max_bytes)
+            out.write(chunk)
+
+
 def _extract_mold_from_tarball(archive: Path, arch: str, bin_dir: Path) -> str | None:
-    """Extract only the `bin/mold` member from the release tarball into `bin_dir`."""
+    """Extract only the `bin/mold` member from the release tarball into `bin_dir` without following symlinks."""
     expected_member = f"mold-{MOLD_VERSION}-{arch}-linux/bin/mold"
     bin_dir.mkdir(parents=True, exist_ok=True)
     dest = bin_dir / "mold"
+    tmp_dest = bin_dir / f".mold.tmp.{os.getpid()}"
+    if tmp_dest.exists() or tmp_dest.is_symlink():
+        tmp_dest.unlink()
     try:
         with tarfile.open(archive, "r:gz") as tf:
             target = None
@@ -221,11 +254,17 @@ def _extract_mold_from_tarball(archive: Path, arch: str, bin_dir: Path) -> str |
             src = tf.extractfile(target)
             if src is None:
                 return None
-            with src, open(dest, "wb") as out:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            mode = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
+            fd = os.open(tmp_dest, flags, mode)
+            with src, os.fdopen(fd, "wb") as out:
                 shutil.copyfileobj(src, out)
+        os.chmod(tmp_dest, stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+        os.replace(tmp_dest, dest)
     except (OSError, tarfile.TarError):
+        if tmp_dest.exists() or tmp_dest.is_symlink():
+            tmp_dest.unlink()
         return None
-    os.chmod(dest, stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
     link_path = bin_dir / "ld.mold"
     if link_path.exists() or link_path.is_symlink():
         link_path.unlink()
@@ -258,12 +297,12 @@ def install_mold_from_tarball(work_root: Path, arch: str) -> tuple[str | None, P
     downloaded = False
     for attempt in range(1, FETCH_ATTEMPTS + 1):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "ai-memory-ci-setup-mold/1"})
-            with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_SECS) as resp, open(archive, "wb") as out:
-                shutil.copyfileobj(resp, out)
+            _download_https_bounded(url, archive)
             downloaded = True
             break
-        except (OSError, urllib.error.URLError) as err:
+        except (OSError, urllib.error.URLError, ValueError) as err:
+            if archive.exists() or archive.is_symlink():
+                archive.unlink()
             wa.out(wa.log_line("setup_mold: tarball fetch attempt %d failed: %s" % (attempt, err)))
             if attempt < FETCH_ATTEMPTS:
                 time.sleep(FETCH_RETRY_SLEEP_SECS)
@@ -359,6 +398,13 @@ def main(argv=None) -> int:
     version = verify_mold_binary(mold_path) if mold_path else None
     if not version:
         wa.out(wa.annotation("warning", "mold linker unavailable; falling back to default system linker"))
+        return EXIT_OK
+
+    ld_mold_discoverable = bool(shutil.which("ld.mold")) or (
+        extra_path_dir is not None and (extra_path_dir / "ld.mold").exists() and bool(args.github_path)
+    )
+    if not ld_mold_discoverable:
+        wa.out(wa.annotation("warning", "mold present but ld.mold is not discoverable on PATH; falling back to default system linker"))
         return EXIT_OK
 
     if extra_path_dir is not None and args.github_path:

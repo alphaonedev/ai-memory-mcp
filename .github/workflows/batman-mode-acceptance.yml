@@ -252,9 +252,11 @@ jobs:
         run: |
           set -euo pipefail
           HANDOFF=.local-runs/batman-bin-handoff
+          test -d "$HANDOFF" && test ! -L "$HANDOFF" || { echo "::error::missing or symlinked handoff directory"; exit 1; }
           test -f "$HANDOFF/commit.sha" && test ! -L "$HANDOFF/commit.sha" || { echo "::error::missing or symlinked commit.sha in artifact handoff"; exit 1; }
           test -f "$HANDOFF/ai-memory.sha256" && test ! -L "$HANDOFF/ai-memory.sha256" || { echo "::error::missing or symlinked ai-memory.sha256 in artifact handoff"; exit 1; }
           test -f "$HANDOFF/ai-memory" && test ! -L "$HANDOFF/ai-memory" || { echo "::error::missing or symlinked ai-memory binary in artifact handoff"; exit 1; }
+          test -n "${GITHUB_SHA:-}" || { echo "::error::GITHUB_SHA is empty"; exit 1; }
           GOT_SHA="$(tr -d '[:space:]' < "$HANDOFF/commit.sha")"
           if [ "$GOT_SHA" != "$GITHUB_SHA" ]; then
             echo "::error::artifact commit SHA mismatch"
