@@ -42,9 +42,9 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "pre-existing flatten of enforce_governance's error; classify in v1.0.1",
     ),
     (
-        "recall.rs",
+        "recall_tests.rs",
         r#"anyhow::bail!("FailEmbedder: synthetic failure on call {n}");"#,
-        "cfg(test) synthetic embedder inside the file's test module",
+        "cfg(test) synthetic embedder inside the recall test module",
     ),
 ];
 

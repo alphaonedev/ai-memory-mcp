@@ -11,7 +11,7 @@
 /// fenced at the dispatch layer. Fail-closed: a newly added tool that
 /// is not in this set is treated as a write.
 pub(crate) fn mcp_tool_is_read_only(name: &str) -> bool {
-    use crate::mcp::registry::tool_names as t;
+    use crate::mcp::tool_schema::tool_names as t;
     matches!(
         name,
         t::MEMORY_RECALL

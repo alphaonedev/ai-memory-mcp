@@ -12,7 +12,7 @@ use crate::corroboration::{
     CorroborateInput, CorroborationError, active_corroboration_config, corroborate_sqlite,
 };
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -48,7 +48,7 @@ pub struct CorroborateTool;
 
 impl McpTool for CorroborateTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_CORROBORATE
+        crate::mcp::tool_schema::tool_names::MEMORY_CORROBORATE
     }
     fn description() -> &'static str {
         "Record multi-writer corroboration on a memory and advance asserted -> corroborated -> established."
@@ -57,7 +57,7 @@ impl McpTool for CorroborateTool {
         "#10646 G-03b. Rejects self-corroboration and duplicate writers; applies same-model-family discount so monoculture echo cannot reach established; promotes to corroborated at required_corroboration distinct writers and established with >=2 distinct model families or operator endorsement. Record-stop gated; appends signed memory.corroborated event."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<CorroborateRequest>()
+        crate::mcp::tool_schema::input_schema_for::<CorroborateRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

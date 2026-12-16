@@ -4,7 +4,7 @@
 //! MCP `memory_promote` handler.
 
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::Tier;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -50,7 +50,7 @@ pub struct PromoteTool;
 
 impl McpTool for PromoteTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_PROMOTE
+        crate::mcp::tool_schema::tool_names::MEMORY_PROMOTE
     }
     fn description() -> &'static str {
         "Promote a memory to long (or chosen tier) / ancestor namespace."
@@ -59,7 +59,7 @@ impl McpTool for PromoteTool {
         "Default: bump to long (clears expiry); short->long and mid->long are single-call. #831: target_tier ('mid'|'long') stops on intermediate. Task 1.7: to_namespace clones to an ancestor + derived_from link. #3171: `id` also accepts a UNIQUE ID PREFIX — an over-short prefix resolves to whichever row matches first."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<PromoteRequest>()
+        crate::mcp::tool_schema::input_schema_for::<PromoteRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Lifecycle.name()
@@ -164,7 +164,7 @@ pub(super) fn handle_promote(
                 (crate::models::field_names::TO_NAMESPACE): to_ns,
                 "mode": "vertical",
             });
-            crate::mcp::consult_pre_governance_decision_gate(
+            crate::mcp::governance_gates::consult_pre_governance_decision_gate(
                 to_ns,
                 "promote",
                 &dest_agent_id,
@@ -209,7 +209,7 @@ pub(super) fn handle_promote(
             crate::governance::audit::record_decision(
                 &dest_agent_id,
                 "allow",
-                crate::mcp::registry::tool_names::MEMORY_PROMOTE,
+                crate::mcp::tool_schema::tool_names::MEMORY_PROMOTE,
                 to_ns,
                 crate::governance::audit::ForensicPayload::new()
                     .ident("id", &resolved_id)
@@ -255,7 +255,7 @@ pub(super) fn handle_promote(
         .map_err(|rej| crate::governance::capability::edge_reject_message(&rej))?;
         // #2356 (W1A6-03) — `pre_governance_decision` mandatory-hook-presence
         // consult BEFORE the governance decision dispatches.
-        crate::mcp::consult_pre_governance_decision_gate(
+        crate::mcp::governance_gates::consult_pre_governance_decision_gate(
             &target.namespace,
             "promote",
             &agent_id,

@@ -569,16 +569,33 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // deltas, measured by the Conductor at 17_515 on the resolved order — so whoever merges LAST
     // re-measures this file on the resolved tree and re-cuts to that actual; 17_447 is the
     // branch truth, not the chain's. Never lower.
-    ("src/mcp/mod.rs", 17_600), /* #3393-v2 QUAL-6 fix: `dispatch_memory_capture_turn` renders the now anyhow-typed `handle_capture_turn_mcp` into the legacy String envelope at the dispatch boundary (+1 `.map_err` line, +2 comment lines); MEASURED 17_450, ceiling 17_447 -> 17_450 exact, lockstep, never lower. PRIOR: #3297 re-MEASURED 17_345 on 1880b1cc (`wc -l`; ceiling 17_400 unchanged, 55 headroom). PRIOR: 2026-08-31 #3329 QUAL-10: the non-blocking boot embedding backfill — the `backfill_on_boot` dispatch in `run_mcp_server`, `run_embedding_backfill_bounded` + `BackfillProgress` + `BOOT_BACKFILL_BLOCKING_BUDGET` + `spawn_boot_backfill`, plus the bounded/background backfill regression tests — lands mcp/mod.rs at MEASURED 17_073. Ceiling 16_890 -> 17_150 (+77 headroom, lockstep, never lower). PRIOR: 2026-08-29 B15 QUAL-10: MEASURED 16_809 after Wave-2 B6 MCP fail-closed allowlist. Ceiling 16_760 -> 16_890 (+81 headroom, lockstep, never lower). PRIOR: 2026-08-24 (#3220 rebase onto 72e4c100): MEASURED 16_683. Ceiling 16_680 -> 16_760 (+77 headroom). PRIOR: 2026-08-22 (#3171/#3204): tools/call envelope pins (non-object `arguments` → -32602; absent `arguments` still means `{}`; reserved-sentinel `agent_id` cannot stamp the audit actor) land the file at 16_564+~70; ceiling 16_580 -> 16_680 (+headroom, lockstep). PRIOR: 2026-08-16 #2983-#2987 QUAL-10 (Batman auto-atomise remediation, 5-agent vote 4d3ea1c5): the bounded single-consumer atomise worker wiring in `run_mcp_server` (the drain-time atomiser cell + its reload re-seed + the #2985 curator-less boot WARN), the `atomise_queue` field on `ToolDispatchCtx` + `handle_request`, the `AtomiseWiring` forward in `dispatch_memory_store`, and the `handle_store_with_atomise_for_tests` injection entry point land the file at 16_495; ceiling 16_400 -> 16_580 (+85 headroom, lockstep). PRIOR: 2026-08-04 #2544 (CB-15): the namespace-standard lifecycle/expiry
-                                guard in lookup_namespace_standard (a non-live standard is no longer
-                                served into recall/session_start) + the inject_namespace_standard_skips_non_live_standard_2544
-                                regression test landed the file at 16_361; ceiling 16_300 -> 16_400. PRIOR: 2026-07-30 #2537 (5-agent vote 4d3ea1c5): the namespace-standard read leak fix — the StandardLookup tri-state enum, the caller-threaded lookup_namespace_standard, the H2-d decorated-standard reuse, and the doc blocks recording WHY the chain-carve-out alternative was rejected — landed the file at 16_254; ceiling 16_150 -> 16_300. PRIOR: 2026-07-18 campaign/docs-disclosure-bundle (#1868): B7-STREAM disposition comment block + initialize_advertises_no_streaming_capability_1868 regression test landed the file at 15_753 (was 15_700, #2172). Then #1834 claim-bitemporal residual (PR #2204): valid_at recall/list dispatch + valid_until update threading + Memory struct-literal valid_from/valid_until fanout landed the merged file at 15_861; ceiling 15_800 -> 15_900. Then #2356 (W1A6-03 PE-1): consult_pre_governance_decision_gate dispatch helper + doc block landed the file at 15_914; ceiling 15_900 -> 15_950. Then #2390 (N9, 2026-07-24): the pre-event
-                                gate gained a substrate-resolved `namespaces` parameter plus the per-event
-                                namespace resolvers (`pre_event_gate_installed`, `namespaces_for_ids`,
-                                `arg_id_list`, `pre_event_namespaces_for_arg_ids`, `push_ns`,
-                                `consolidate_pre_event_namespaces`, `reflect_pre_event_namespaces`) so a
-                                namespace-scoped hook actually fires; landed the file at 16_117; ceiling
-                                15_950 -> 16_150 */
+    // v1.0.3 Phase 3B — decomposed 17,581-line god file into strictly acyclic submodules;
+    // ratcheted mod.rs ceiling 17_600 -> 1_150 and pinned every extracted submodule.
+    ("src/mcp/mod.rs", 1_150),
+    ("src/mcp/tool_schema.rs", 520),
+    ("src/mcp/registry.rs", 220),
+    ("src/mcp/registry_wire.rs", 980),
+    ("src/mcp/protocol.rs", 220),
+    ("src/mcp/audit_bridge.rs", 250),
+    ("src/mcp/namespace_standard.rs", 260),
+    ("src/mcp/governance_gates.rs", 420),
+    ("src/mcp/signal_hooks.rs", 230),
+    ("src/mcp/backfill.rs", 520),
+    ("src/mcp/dispatch_wrappers.rs", 1_620),
+    ("src/mcp/dispatch.rs", 600),
+    ("src/mcp/server.rs", 1_250),
+    ("src/mcp/tools/recall.rs", 1_120),
+    ("src/mcp/tools/recall_decorate.rs", 580),
+    /* Historical mod.rs bump log: #3393-v2 QUAL-6 fix: `dispatch_memory_capture_turn` renders the now anyhow-typed `handle_capture_turn_mcp` into the legacy String envelope at the dispatch boundary (+1 `.map_err` line, +2 comment lines); MEASURED 17_450, ceiling 17_447 -> 17_450 exact, lockstep, never lower. PRIOR: #3297 re-MEASURED 17_345 on 1880b1cc (`wc -l`; ceiling 17_400 unchanged, 55 headroom). PRIOR: 2026-08-31 #3329 QUAL-10: the non-blocking boot embedding backfill — the `backfill_on_boot` dispatch in `run_mcp_server`, `run_embedding_backfill_bounded` + `BackfillProgress` + `BOOT_BACKFILL_BLOCKING_BUDGET` + `spawn_boot_backfill`, plus the bounded/background backfill regression tests — lands mcp/mod.rs at MEASURED 17_073. Ceiling 16_890 -> 17_150 (+77 headroom, lockstep, never lower). PRIOR: 2026-08-29 B15 QUAL-10: MEASURED 16_809 after Wave-2 B6 MCP fail-closed allowlist. Ceiling 16_760 -> 16_890 (+81 headroom, lockstep, never lower). PRIOR: 2026-08-24 (#3220 rebase onto 72e4c100): MEASURED 16_683. Ceiling 16_680 -> 16_760 (+77 headroom). PRIOR: 2026-08-22 (#3171/#3204): tools/call envelope pins (non-object `arguments` → -32602; absent `arguments` still means `{}`; reserved-sentinel `agent_id` cannot stamp the audit actor) land the file at 16_564+~70; ceiling 16_580 -> 16_680 (+headroom, lockstep). PRIOR: 2026-08-16 #2983-#2987 QUAL-10 (Batman auto-atomise remediation, 5-agent vote 4d3ea1c5): the bounded single-consumer atomise worker wiring in `run_mcp_server` (the drain-time atomiser cell + its reload re-seed + the #2985 curator-less boot WARN), the `atomise_queue` field on `ToolDispatchCtx` + `handle_request`, the `AtomiseWiring` forward in `dispatch_memory_store`, and the `handle_store_with_atomise_for_tests` injection entry point land the file at 16_495; ceiling 16_400 -> 16_580 (+85 headroom, lockstep). PRIOR: 2026-08-04 #2544 (CB-15): the namespace-standard lifecycle/expiry
+    guard in lookup_namespace_standard (a non-live standard is no longer
+    served into recall/session_start) + the inject_namespace_standard_skips_non_live_standard_2544
+    regression test landed the file at 16_361; ceiling 16_300 -> 16_400. PRIOR: 2026-07-30 #2537 (5-agent vote 4d3ea1c5): the namespace-standard read leak fix — the StandardLookup tri-state enum, the caller-threaded lookup_namespace_standard, the H2-d decorated-standard reuse, and the doc blocks recording WHY the chain-carve-out alternative was rejected — landed the file at 16_254; ceiling 16_150 -> 16_300. PRIOR: 2026-07-18 campaign/docs-disclosure-bundle (#1868): B7-STREAM disposition comment block + initialize_advertises_no_streaming_capability_1868 regression test landed the file at 15_753 (was 15_700, #2172). Then #1834 claim-bitemporal residual (PR #2204): valid_at recall/list dispatch + valid_until update threading + Memory struct-literal valid_from/valid_until fanout landed the merged file at 15_861; ceiling 15_800 -> 15_900. Then #2356 (W1A6-03 PE-1): consult_pre_governance_decision_gate dispatch helper + doc block landed the file at 15_914; ceiling 15_900 -> 15_950. Then #2390 (N9, 2026-07-24): the pre-event
+    gate gained a substrate-resolved `namespaces` parameter plus the per-event
+    namespace resolvers (`pre_event_gate_installed`, `namespaces_for_ids`,
+    `arg_id_list`, `pre_event_namespaces_for_arg_ids`, `push_ns`,
+    `consolidate_pre_event_namespaces`, `reflect_pre_event_namespaces`) so a
+    namespace-scoped hook actually fires; landed the file at 16_117; ceiling
+    15_950 -> 16_150 */
     // postgres.rs bumped 13_000 → 15_200 by FX-D2 to accommodate
     // FX-C2-batch{1..5} ARCH-2 SAL trait method implementations
     // (fdfa69dd9 / 1d2b9553f / 6c8283cdf / dca98bd6b / 5d7f083e4 —

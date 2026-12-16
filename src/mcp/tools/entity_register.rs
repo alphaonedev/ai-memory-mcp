@@ -4,7 +4,7 @@
 //! MCP `memory_entity_register` handler.
 
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::field_names;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -46,7 +46,7 @@ pub struct EntityRegisterTool;
 
 impl McpTool for EntityRegisterTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ENTITY_REGISTER
+        crate::mcp::tool_schema::tool_names::MEMORY_ENTITY_REGISTER
     }
     fn description() -> &'static str {
         "Register an entity (canonical name + aliases) under a namespace."
@@ -60,7 +60,7 @@ impl McpTool for EntityRegisterTool {
          entity's metadata or owner."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<EntityRegisterRequest>()
+        crate::mcp::tool_schema::input_schema_for::<EntityRegisterRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Graph.name()

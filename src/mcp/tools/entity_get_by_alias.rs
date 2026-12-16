@@ -3,7 +3,7 @@
 
 //! MCP `memory_entity_get_by_alias` handler.
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::field_names;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -30,7 +30,7 @@ pub struct EntityGetByAliasTool;
 
 impl McpTool for EntityGetByAliasTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ENTITY_GET_BY_ALIAS
+        crate::mcp::tool_schema::tool_names::MEMORY_ENTITY_GET_BY_ALIAS
     }
     fn description() -> &'static str {
         "Resolve an alias to its registered entity."
@@ -39,7 +39,7 @@ impl McpTool for EntityGetByAliasTool {
         "Pillar 2 / Stream B: resolve alias to entity. Without namespace, most-recently-created wins. Null when no match."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<EntityGetByAliasRequest>()
+        crate::mcp::tool_schema::input_schema_for::<EntityGetByAliasRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Graph.name()

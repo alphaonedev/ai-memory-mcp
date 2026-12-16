@@ -3,7 +3,7 @@
 
 //! MCP `memory_list` handler.
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::Tier;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -47,7 +47,7 @@ pub struct ListTool;
 
 impl McpTool for ListTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_LIST
+        crate::mcp::tool_schema::tool_names::MEMORY_LIST
     }
     fn description() -> &'static str {
         "List memories, optionally filtered by namespace or tier."
@@ -58,7 +58,7 @@ impl McpTool for ListTool {
          format=\"json\" for a JSON envelope. as_agent is unsupported; visibility uses the enforced caller."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ListRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ListRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Core.name()

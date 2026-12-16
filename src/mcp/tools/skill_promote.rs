@@ -551,7 +551,7 @@ fn build_verified_skill_artifacts(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_skill_promote_from_reflection ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use anyhow::Context as _;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -591,7 +591,7 @@ pub struct SkillPromoteFromReflectionTool;
 
 impl McpTool for SkillPromoteFromReflectionTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SKILL_PROMOTE_FROM_REFLECTION
+        crate::mcp::tool_schema::tool_names::MEMORY_SKILL_PROMOTE_FROM_REFLECTION
     }
     fn description() -> &'static str {
         "Promote a Reflection into a reusable Agent Skill."
@@ -600,7 +600,7 @@ impl McpTool for SkillPromoteFromReflectionTool {
         "L2-6 (#671): reflection (depth>=namespace.governance.skill_promotion_min_depth, default 1) -> SKILL.md. Each reflects_on source -> references/source_{i}.md. Frontmatter preserves derived_from_reflection_id + original_reflection_depth. Promote->export->register => identical SHA-256. Refuses depth-0. #3551: admits the reflection and every source before rendering, auditing or registration; hidden/missing sources refuse alike, with no deleted-source stubs. metadata.promoted_by records the resolved actor. HTTP promotion remains SQLite-only (PostgreSQL 501, #2804)."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SkillPromoteFromReflectionRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SkillPromoteFromReflectionRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Other.name()

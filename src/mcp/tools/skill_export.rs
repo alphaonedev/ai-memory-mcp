@@ -887,7 +887,7 @@ fn build_frontmatter_yaml(f: &FrontmatterFields<'_>) -> Result<String, String> {
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_skill_export ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -908,7 +908,7 @@ pub struct SkillExportTool;
 
 impl McpTool for SkillExportTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SKILL_EXPORT
+        crate::mcp::tool_schema::tool_names::MEMORY_SKILL_EXPORT
     }
     fn description() -> &'static str {
         "Export a skill to a folder; re-register produces identical digest."
@@ -917,7 +917,7 @@ impl McpTool for SkillExportTool {
         "L1-5: write SKILL.md + resources/ to target_folder. Round-trip identical SHA-256. Emits skill.exported signed_events row."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SkillExportRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SkillExportRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Other.name()

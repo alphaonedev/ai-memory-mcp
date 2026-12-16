@@ -718,7 +718,7 @@ fn suggested_filename(namespace: &str, id: &str, format: ExportFormat) -> String
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_export_reflection ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use anyhow::Context as _;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -741,7 +741,7 @@ pub struct ExportReflectionTool;
 
 impl McpTool for ExportReflectionTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_EXPORT_REFLECTION
+        crate::mcp::tool_schema::tool_names::MEMORY_EXPORT_REFLECTION
     }
     fn description() -> &'static str {
         "Render a single reflection memory as markdown or JSON (no filesystem write)."
@@ -750,7 +750,7 @@ impl McpTool for ExportReflectionTool {
         "QW-1: render reflection + reflects_on provenance as YAML-frontmatter md (default) or JSON envelope. Returns {content, suggested_filename}. No FS write — harness owns disk I/O. #3171: `format` accepts `md` (or the alias `markdown`) and `json`, case-insensitively; any other value is REFUSED. #3551: the reflection and every linked source must be readable by the resolved caller; hidden or missing members return reflection not found keyed only to the requested reflection. A malformed configured MCP identity is refused."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ExportReflectionRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ExportReflectionRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

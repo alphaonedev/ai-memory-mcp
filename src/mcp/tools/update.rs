@@ -6,7 +6,7 @@
 use crate::embeddings::Embed;
 use crate::hnsw::VectorSearchIndex;
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::{EditSource, LifecycleState, Tier};
 use crate::storage::VersionConflict;
 use crate::{db, validate};
@@ -123,7 +123,7 @@ pub struct UpdateTool;
 
 impl McpTool for UpdateTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_UPDATE
+        crate::mcp::tool_schema::tool_names::MEMORY_UPDATE
     }
     fn description() -> &'static str {
         "Update an existing memory by ID (only provided fields change)."
@@ -132,7 +132,7 @@ impl McpTool for UpdateTool {
         "Partial update by id. Omitted fields preserved. Tier monotone-only. metadata.agent_id preserved. Receipt carries embed_status (skipped|failed) and embed_status_reason (e.g. embedding_failed, no embedder configured) only when a title/content change ends with no vector stored; both are absent otherwise."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<UpdateRequest>()
+        crate::mcp::tool_schema::input_schema_for::<UpdateRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Lifecycle.name()
@@ -472,7 +472,7 @@ fn handle_update_inner(
         .map_err(|rej| crate::governance::capability::edge_reject_message(&rej))?;
         // #2356 (W1A6-03) — `pre_governance_decision` mandatory-hook-presence
         // consult BEFORE the governance decision dispatches.
-        crate::mcp::consult_pre_governance_decision_gate(
+        crate::mcp::governance_gates::consult_pre_governance_decision_gate(
             &effective_namespace,
             "store",
             &agent_id,

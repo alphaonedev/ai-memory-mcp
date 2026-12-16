@@ -19,7 +19,8 @@
 //! creates no second memory or link) and K-4 (the row stays queued and is
 //! written once the writer recovers) bound that window.
 
-use super::{RpcRequest, RpcResponse, err_response, jsonrpc};
+use super::jsonrpc;
+use super::protocol::{RpcRequest, RpcResponse, err_response};
 use crate::governance::audit::{self, AckMark, AuditDurable};
 
 /// The JSON-RPC methods that never mutate (a `tools/call` is judged by its

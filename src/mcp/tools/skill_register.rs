@@ -27,7 +27,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::identity::keypair::AgentKeypair;
@@ -38,36 +37,7 @@ use crate::identity::object_owner::{
 use crate::parsing::skill_md;
 use crate::signed_events::{SignedEvent, append_signed_event_no_tx, payload_hash};
 
-// ---------------------------------------------------------------------------
-// Digest computation
-// ---------------------------------------------------------------------------
-
-/// Compute the canonical SHA-256 digest over the skill's signing surface:
-///   `canonical_frontmatter_json_bytes || body_bytes || sorted_resource_digests`
-///
-/// `resource_digests` is a sorted list of per-resource SHA-256 hashes
-/// (empty when no resources are attached).
-pub(super) fn compute_skill_digest(
-    canonical_fm: &[u8],
-    body_bytes: &[u8],
-    mut resource_digests: Vec<Vec<u8>>,
-) -> Vec<u8> {
-    resource_digests.sort();
-    let mut hasher = Sha256::new();
-    hasher.update(canonical_fm);
-    hasher.update(body_bytes);
-    for rd in &resource_digests {
-        hasher.update(rd);
-    }
-    hasher.finalize().to_vec()
-}
-
-/// Compute a per-resource SHA-256 over decompressed bytes.
-pub(super) fn resource_digest(content: &[u8]) -> Vec<u8> {
-    let mut hasher = Sha256::new();
-    hasher.update(content);
-    hasher.finalize().to_vec()
-}
+pub(super) use super::skill_integrity::{compute_skill_digest, resource_digest};
 
 // ---------------------------------------------------------------------------
 // v0.9.0 §11.5 B7-SKILL (#1865) — parameters_schema fail-closed validation
@@ -1062,7 +1032,7 @@ mod hex {
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_skill_register ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -1107,7 +1077,7 @@ pub struct SkillRegisterTool;
 
 impl McpTool for SkillRegisterTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SKILL_REGISTER
+        crate::mcp::tool_schema::tool_names::MEMORY_SKILL_REGISTER
     }
     fn description() -> &'static str {
         "Register an agentskills.io SKILL.md from a folder or inline text."
@@ -1116,7 +1086,7 @@ impl McpTool for SkillRegisterTool {
         "L1-5: Ed25519-attested skill registration with version chaining. Re-register same (name, namespace) supersedes prior row."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SkillRegisterRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SkillRegisterRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Other.name()

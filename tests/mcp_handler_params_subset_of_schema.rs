@@ -304,8 +304,8 @@ fn handler_param_reads_are_declared_in_the_tool_schema_3171() {
             .expect("param_names.rs must be readable"),
     );
     let tool_names = const_map(
-        &std::fs::read_to_string(pathpin::pin_file(manifest.join("src/mcp/registry.rs")))
-            .expect("registry.rs must be readable"),
+        &std::fs::read_to_string(pathpin::pin_file(manifest.join("src/mcp/tool_schema.rs")))
+            .expect("tool_schema.rs must be readable"),
     );
     assert!(
         param_names.len() > 100 && tool_names.len() > 100,
@@ -372,8 +372,15 @@ fn handler_param_reads_are_declared_in_the_tool_schema_3171() {
 
     // #3171 Fable MED (5) — dispatcher-owned handlers live in src/mcp/mod.rs
     // (`memory_offload` / `memory_deref` `arguments.get(AGENT_ID)`).
-    let dispatcher = pathpin::pin_file(manifest.join("src/mcp/mod.rs"));
-    let dispatcher_src = std::fs::read_to_string(&dispatcher).expect("mcp/mod.rs readable");
+    let dispatcher_wrappers = pathpin::pin_file(manifest.join("src/mcp/dispatch_wrappers.rs"));
+    let dispatcher_router = pathpin::pin_file(manifest.join("src/mcp/dispatch.rs"));
+    let dispatcher_server = pathpin::pin_file(manifest.join("src/mcp/server.rs"));
+    let dispatcher_src = format!(
+        "{}\n{}\n{}",
+        std::fs::read_to_string(&dispatcher_wrappers).expect("mcp/dispatch_wrappers.rs readable"),
+        std::fs::read_to_string(&dispatcher_router).expect("mcp/dispatch.rs readable"),
+        std::fs::read_to_string(&dispatcher_server).expect("mcp/server.rs readable"),
+    );
     let dispatcher_cleaned = strip_comments(&dispatcher_src);
     unit_reads
         .entry("dispatcher".into())

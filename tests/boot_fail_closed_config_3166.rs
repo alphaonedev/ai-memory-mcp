@@ -488,6 +488,7 @@ fn all_sites_share_one_skip_config_helper_3167() {
     for (path, src) in [
         ("src/config.rs", include_str!("../src/config.rs") as &str),
         ("src/mcp/mod.rs", include_str!("../src/mcp/mod.rs")),
+        ("src/mcp/server.rs", include_str!("../src/mcp/server.rs")),
     ] {
         assert!(
             !src.contains("var(\"AI_MEMORY_NO_CONFIG\").is_ok()"),

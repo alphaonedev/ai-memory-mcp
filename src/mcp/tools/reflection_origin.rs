@@ -75,7 +75,7 @@ pub fn handle_reflection_origin(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_reflection_origin ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -93,7 +93,7 @@ pub struct ReflectionOriginTool;
 
 impl McpTool for ReflectionOriginTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_REFLECTION_ORIGIN
+        crate::mcp::tool_schema::tool_names::MEMORY_REFLECTION_ORIGIN
     }
     fn description() -> &'static str {
         "Inspect the cross-peer provenance of a reflection memory."
@@ -102,7 +102,7 @@ impl McpTool for ReflectionOriginTool {
         "L2-2 (S6-M1): {memory_id, peer_origin, signing_agent, original_depth, local_depth_at_arrival, is_reflection}. Non-reflections return envelope with is_reflection=false. Unknown ids => error."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ReflectionOriginRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ReflectionOriginRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

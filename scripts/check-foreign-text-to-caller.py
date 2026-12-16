@@ -313,11 +313,12 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         for hm in re.finditer(r'\bfrom_fn(?:_with_state)?\s*\(', t):
             for nm in _path_args(t, hm.end()-1):
                 HTTP_ROOTS.add(nm)
-    mcp = files.get('src/mcp/mod.rs')
-    if mcp:
-        for hm in re.finditer(r'register_mcp_tool!\s*\(\s*[^,]+,\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)', mcp['text']):
-            MCP_ROOTS.add(last_seg(hm.group(1)))
-        if fns_by_name.get('handle_request'): MCP_ROOTS.add('handle_request')
+    for mcp_rel in ('src/mcp/mod.rs', 'src/mcp/dispatch_wrappers.rs'):
+        mcp = files.get(mcp_rel)
+        if mcp:
+            for hm in re.finditer(r'register_mcp_tool!\s*\(\s*[^,]+,\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)', mcp['text']):
+                MCP_ROOTS.add(last_seg(hm.group(1)))
+    if fns_by_name.get('handle_request'): MCP_ROOTS.add('handle_request')
     RESP_SIG_RE = re.compile(r'->\s*(?:[^{;]*?)(?:\bResponse\b|IntoResponse|\(\s*(?:axum::http::|http::)?StatusCode\b|\bJson\s*<)')
     WIRE_ERR_SIG_RE = re.compile(r'->\s*(?:[^{;]*?)Result\s*<.*,\s*String\s*>', re.S)
     def reach(roots, keep, edge=None):

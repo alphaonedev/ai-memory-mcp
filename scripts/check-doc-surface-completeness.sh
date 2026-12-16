@@ -387,7 +387,7 @@ FROZEN = re.compile(
     r"^docs/(v0\.|internal/|audit/|rfc/|adr|BASELINE|"
     r"v1\.0\.0/perfect-endpoint-assessment/)")
 
-reg = read("src/mcp/registry.rs")
+reg = read("src/mcp/tool_schema.rs") or read("src/mcp/registry.rs")
 if reg:
     tnb = re.search(r"pub mod tool_names\s*\{(.*?)\n\}", reg, re.S)
     tools = []

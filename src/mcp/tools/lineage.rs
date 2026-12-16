@@ -11,7 +11,7 @@
 //! consolidated-away source is still an ancestor; conserving it is the
 //! whole point of the lineage-DAG.
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::{db, validate};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -46,7 +46,7 @@ pub struct LineageTool;
 
 impl McpTool for LineageTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_LINEAGE
+        crate::mcp::tool_schema::tool_names::MEMORY_LINEAGE
     }
     fn description() -> &'static str {
         "Walk a memory's derivation lineage (ancestors or descendants) over provenance links."
@@ -56,7 +56,7 @@ impl McpTool for LineageTool {
          Returns {id, cid, relation, depth} per node; tombstoned ancestors included. max_depth<=5."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<LineageRequest>()
+        crate::mcp::tool_schema::input_schema_for::<LineageRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Graph.name()
