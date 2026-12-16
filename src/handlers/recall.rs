@@ -1258,14 +1258,26 @@ async fn recall_response(
             // bare for v0.6.x backwards compat per the existing
             // contract on this surface.
             let scored: Vec<serde_json::Value> = if provenance_shape.is_verbose() {
-                // Re-acquire DB lock briefly for the batched
-                // attestation lookup; the lock guard drops at the
-                // end of this block. One IN(...) SQL emit covers the
-                // whole batch instead of N per-row round-trips.
-                let lock = app.db.lock().await;
-                let out = crate::mcp::decorate_memory_many(&r, true, &lock.0);
-                drop(lock);
-                out
+                // Run the batched attestation lookup on the WAL read pool so
+                // synchronous SQLite I/O never blocks a Tokio worker thread.
+                // One IN(...) SQL emit covers the whole batch instead of N
+                // per-row round-trips.
+                let r_for_decorate = r;
+                match super::read_pool::db_read_op(app.db.clone(), move |conn| {
+                    crate::mcp::decorate_memory_many(&r_for_decorate, true, conn)
+                })
+                .await
+                {
+                    Ok(out) => out,
+                    Err(e) => {
+                        tracing::error!(
+                            target: crate::handlers::transport::DB_OP_TRACE_TARGET,
+                            error = %e,
+                            "recall (sqlite): decorate_memory_many dispatch failed"
+                        );
+                        return crate::handlers::errors::handler_error_500(&e);
+                    }
+                }
             } else {
                 // Verbose-OFF path: pure-CPU serde shape. No DB
                 // access required; the lock is NOT re-acquired here.

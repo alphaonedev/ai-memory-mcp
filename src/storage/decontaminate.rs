@@ -131,6 +131,16 @@ impl OperatorDecontaminateKey {
     pub fn pubkey_b64(&self) -> String {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.verifying_key().to_bytes())
     }
+
+    /// Crate-internal clone used strictly to move a validated operator key
+    /// across a `tokio::task::spawn_blocking` boundary (#10749).
+    #[cfg(feature = "sal")]
+    #[must_use]
+    pub(crate) fn clone_for_blocking(&self) -> Self {
+        Self {
+            signing_key: self.signing_key.clone(),
+        }
+    }
 }
 
 /// Deterministic 16-hex-char fingerprint of a 32-byte Ed25519 public key.
