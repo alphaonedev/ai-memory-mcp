@@ -141,6 +141,11 @@ pub struct RecallArgs {
     /// recall semantics.
     #[arg(long = "session-id", value_name = "SESSION_ID")]
     pub session_id: Option<String>,
+    /// v1.0.1 #10741 — drop recall candidates whose final score is below
+    /// this finite >= 0.0 relevance floor. Omit to keep all ranked hits
+    /// up to `--limit` (100% backwards-compatible default).
+    #[arg(long = "min-score", value_name = "SCORE", allow_hyphen_values = true)]
+    pub min_score: Option<f64>,
 }
 
 /// v0.7.0 Form 4 (issue #757) — post-filter a recall result set by
@@ -175,6 +180,31 @@ pub fn apply_form4_recall_filters(
         .collect()
 }
 
+/// v1.0.1 #10741 — post-filter scored recall candidates by an optional
+/// minimum relevance score floor (`score >= min_score`, inclusive).
+///
+/// Fail-closed:
+/// - `None` returns `results` unchanged (zero overhead, backwards compatible).
+/// - A non-finite or negative `min_score` (if a caller bypassed
+///   [`crate::validate::validate_min_score`]) returns an empty `Vec`.
+/// - Any candidate carrying a non-finite (`NaN`) score is dropped.
+#[must_use]
+pub fn apply_min_score_filter(
+    results: Vec<(crate::models::Memory, f64)>,
+    min_score: Option<f64>,
+) -> Vec<(crate::models::Memory, f64)> {
+    let Some(threshold) = min_score else {
+        return results;
+    };
+    if !threshold.is_finite() || threshold.is_sign_negative() {
+        return Vec::new();
+    }
+    results
+        .into_iter()
+        .filter(|(_, score)| score.is_finite() && *score >= threshold)
+        .collect()
+}
+
 /// `recall` handler. Mirrors `cmd_recall` from the pre-W5b `main.rs`
 /// verbatim except every emit routes through `out.stdout` / `out.stderr`
 /// instead of `println!` / `eprintln!`. The embedder is built via the
@@ -202,6 +232,10 @@ pub fn run(
     }
     if let Some(ref v) = args.until {
         validate::validate_rfc3339_timestamp("until", v)?;
+    }
+    // v1.0.1 #10741 — reject non-finite or negative --min-score up front.
+    if let Some(v) = args.min_score {
+        validate::validate_min_score(v)?;
     }
     let mut conn = db::open(db_path)?;
     // Intentional discard (rust-1.98 ERRORS-19: "Never silently drop a
@@ -306,6 +340,11 @@ pub(crate) fn run_with_embedder(
     embedder_model_description: Option<&str>,
     out: &mut CliOutput<'_>,
 ) -> Result<()> {
+    // v1.0.1 #10741 — validate --min-score here too so direct callers of
+    // `run_with_embedder` cannot bypass validation.
+    if let Some(v) = args.min_score {
+        validate::validate_min_score(v)?;
+    }
     let tier_config = feature_tier.config();
     // v0.8.0 #1720 A3 — owner-keyed scope=private visibility caller for
     // the `db::recall*` SQL gate. CLI is single-tenant operator-as-
@@ -623,6 +662,10 @@ pub(crate) fn run_with_embedder(
         })
         .collect();
 
+    // v1.0.1 #10741 — drop trailing low-score filler rows below `--min-score`
+    // BEFORE recording recall observations or rendering output.
+    let results = apply_min_score_filter(results, args.min_score);
+
     // v0.9.0 P0-1 (#1869, T8) — CLI ledger append: with recall pure by
     // default, a recall that writes no `recall_observations` row
     // vanishes from the access signal (its counts freeze). Record the
@@ -830,6 +873,7 @@ mod tests {
             // Test fixtures default to None so existing tests keep
             // their pre-#1257 semantics (no in-session boost).
             session_id: None,
+            min_score: None,
         }
     }
 

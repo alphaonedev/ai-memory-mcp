@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] — 2026-12-15
+
+### Security & Data Integrity (Patch 1 — #10719, PR #10734)
+
+- **13 P0 Security & Data-Integrity Fixes (`patch-1-p0`):** Landed all 13 Patch-1 P0 security, attestation, governance, and storage-integrity fixes on schema `v109` (zero schema migrations — fully drop-in compatible with `v1.0.0` SQLite and PostgreSQL 19.0 stores, with verified direct binary rollback).
+- **`32/32` Hardened `asi-hard` Posture (`AI_MEMORY_MTLS_AGENT_BINDING=enforce`, PR `#10734`):** Raised `src/security_profile.rs::KNOBS` to **32 pinned knobs**, enforcing mTLS certificate-to-agent identity binding (`AI_MEMORY_MTLS_AGENT_BINDING=enforce`) under `AI_MEMORY_SECURITY_PROFILE=asi-hard` so peer certificate identities cannot drift from claimed agent IDs.
+
+### Performance & Benchmarks (PR #10736, PR #10743, PR #10744, PR #10745, #10728)
+
+- **PostgreSQL 19.0 10K Recall Optimization (`#10730`, PR `#10736` + PR `#10743`):** Replaced slow disjunctive OR FTS fallback scoring with `ts_rank` on PostgreSQL 19.0 + Apache AGE `1.7.0` + pgvector `0.8.7`, achieving **`3.84 ms` P95 on macOS Apple Silicon** and **`17.27 ms` P95 (`11.67 ms` P50) on Linux** at 10K scale with **`100% R@5`** accuracy.
+- **Apache AGE `kg_query` / `consolidate` & SQLite Warmup (`#10731`, `#10732`, `#10733`, PR `#10736`):** Eliminated N+1 batch source fetches in PostgreSQL `consolidate`, tuned Apache AGE `kg_query` traversal paths, and improved SQLite cold-start warmup latency.
+- **Unified Reproducible Benchmark Harness & 100% Linux / Apple Silicon Parity Docs (`#10728`, PR `#10736`, PR `#10744`, PR `#10745`):** Shipped the zero-`/tmp`, stdlib-only Python benchmark suite (`benchmarks/v1.0.0-ga/` — Tier-1 Efficiency/Lifecycle/PrecisionMem/PersonaMem/LoCoMo/LongMemEval-S, Tier-2 BEAM/STATE-Bench/LifeBench/LegalBench-RAG/BrowseComp-Plus, DolphinBench `DRIVER_CONTRACT.md` adapter, and closed-loop triage/report engine) plus complete Linux and Apple Silicon parity guides (`docs/benchmarks/v1.0.0-ga-benchmark-suite.md`, `docs/guides/performance-tuning.md`, `docs/benchmarks.html`, `docs/performance-tuning.html`).
+
+### Added (#10741)
+
+- **Backwards-Compatible Recall Precision Cutoff (`min_score`, `#10741`):** Added optional `min_score` relevance threshold filtering across MCP (`memory_recall`), HTTP (`GET` and `POST /api/v1/recall`), and CLI (`ai-memory recall --min-score <f64>`) with full SQLite and PostgreSQL 19.0 backend parity. When omitted, recall behavior remains 100% backwards-compatible with `v1.0.0`.
+
+### Packaging, Ecosystem & CI Hygiene (#10722, #10738, #10739, #10742, #2635)
+
+- **Android 64-Bit ABI Cleanup (`#10722`):** Dropped obsolete 32-bit Android ABI targets in favor of clean 64-bit (`aarch64` / `x86_64`) builds.
+- **Agent Ecosystem Discovery & Metadata (PR `#10736`, PR `#10739`):** Added `glama.json` MCP server manifest, root `AGENTS.md` cross-agent entry point, and Ask DeepWiki documentation refresh badge (`#10738` / `#10739`).
+- **Repository & CI Gate Hygiene (PR `#10742`, `#2635`):** Removed stale dot-artifacts (`.grok`, `.local-runs/.gitkeep`, `.ci-watch-2263.log`) and resolved the `#2635` shell paste-hazard gate regression (`test_docs_shell_paste_safe_8311.py` 24/24 PASS) in benchmark and performance-tuning documentation.
+
 ## [1.0.0] — 2026-12-08
 
 ### Verified & Fixed (#10681, #10684, #10687, #10646, #10690, #10695, #10698, #10699 — Phase 1, 2 & 3 100% PASS, 5/5 GA Standards, AI NHI Certified YES, 6/6 Bugs Fixed & §7 `STATUS=LIVE` at `246fec10e`)

@@ -1,5 +1,5 @@
 Name:           ai-memory
-Version:        1.0.0
+Version:        1.0.1
 Release:        1%{?dist}
 Summary:        AI-agnostic persistent memory system — MCP server, HTTP API, and CLI
 ExclusiveArch:  x86_64 aarch64
@@ -14,8 +14,8 @@ AutoReqProv:    no
 
 %description
 Persistent, cryptographically attested memory engine for AI agents, MCP hosts,
-and federated agent fleets. 104 MCP tools (--profile full; 7 core), 106 HTTP
-API routes across 92 unique paths, and 100 CLI subcommands (SAL build with
+and federated agent fleets. 106 MCP tools (--profile full; 7 core), 111 HTTP
+API routes across 97 unique paths, and 101 CLI subcommands (SAL build with
 sal,sal-postgres). Schema v109 with SQLite (SQLCipher) and PostgreSQL 19.0 /
 Apache AGE 1.7.0 / pgvector 0.8.7 parity, hybrid FTS5 and semantic recall,
 TOON compact format, hardened asi-hard security posture (32 knobs, 25
@@ -37,6 +37,15 @@ install -m 0755 ai-memory %{buildroot}%{_bindir}/ai-memory
 %{_bindir}/ai-memory
 
 %changelog
+* Tue Dec 15 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.1-1
+- v1.0.1 (Patch 1) release on schema v109 (zero schema migrations):
+  13 P0 security/integrity fixes & 32/32 asi-hard (AI_MEMORY_MTLS_AGENT_BINDING=enforce),
+  PG 19.0 10K recall tuning (3.84 ms P95 macOS / 17.27 ms P95 Linux, 100% R@5),
+  AGE kg_query/consolidate & SQLite warmup optimizations, backwards-compatible
+  recall min_score precision cutoff (MCP/HTTP/CLI, SQLite & PG 19),
+  Android 64-bit ABI cleanup, glama.json/AGENTS.md, and #2635 paste-hazard gate fix
+- See CHANGELOG.md for the full v1.0.1 entry
+
 * Sun Dec 06 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.0-1
 - v1.0.0 GA release: schema v109 (signed pending-action decisions at rest,
   store-scoped federation nonce claims, pull-cursor sequencing, row

@@ -37,7 +37,7 @@ Measured on quiet bare metal (`canonical: true`, `load1 < 2.0`) comparing `v1.0.
 | **Batman Mode (`asi-hard`) Recall P95 Overhead** | `+27.85 ms` | **`+2.779 ms`** *(10.0×)* | **`+0.016–0.166 ms`** | Cached posture & zero redundant policy reads |
 | **Local `semantic` (`all-MiniLM-L6-v2` offline)** | — | **`32.5 ms` / `36.3 ms`** *(store / recall)* | **`20.55 ms` / `10.04 ms`** *(P95 `21.91 / 11.11 ms`)* | `$0` API cost via cached `HF_HOME` + `HF_HUB_OFFLINE=1` (`172.53 MiB` macOS RSS) |
 
-> **Claims & Provenance Note:** Measurements above are self-assessed bare-metal engineering benchmarks on dedicated Linux x86_64 and macOS arm64 hosts running PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7. See [PERFORMANCE.md](../../PERFORMANCE.md) for the CI-enforced `src/bench.rs` p95 budget contract.
+> **Claims & Provenance Note:** Measurements above are self-assessed bare-metal engineering benchmarks on dedicated Linux x86_64 and macOS arm64 hosts running PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7. See [PERFORMANCE.md](../../PERFORMANCE.md) for the CI-enforced `src/bench.rs` p95 budget contract.
 
 ---
 
@@ -154,26 +154,38 @@ Enabling full `asi-hard` cryptographic write attestation (Ed25519 signed writes 
 
 Every benchmark claim in this repository is 100% reproducible from clean source with zero `/tmp` writes and fail-closed host/integrity gates:
 
+1. **Build release binary with all certified backends:**
+
 ```bash
-# 1. Build release binary with all certified backends
 cargo build --release --features sal,sal-postgres,sqlite-bundled --bin ai-memory
+```
 
-# 2. Verify host is quiet (load1 < 2.0) and run pinned CI micro-budgets
+2. **Verify host is quiet (`load1 < 2.0`) and run pinned CI micro-budgets:**
+
+```bash
 ai-memory bench --scale 10000 --json
+```
 
-# 3. Verify all 57 benchmark harness unit tests pass offline ($0 cost)
+3. **Verify all 57 benchmark harness unit tests pass offline (`$0` cost):**
+
+```bash
 mkdir -p .local-runs/bench-ut
 TMPDIR="$PWD/.local-runs/bench-ut" python3 -m unittest discover -s benchmarks/v1.0.0-ga/tests -v
+```
 
-# 4. Run full Tier-1 suite on SQLite (includes Batman Mode asi-hard overhead leg)
+4. **Run full Tier-1 suite on SQLite (includes Batman Mode `asi-hard` overhead leg):**
+
+```bash
 python3 benchmarks/v1.0.0-ga/run_all.py \
   --binary ./target/release/ai-memory \
   --backend sqlite \
   --tier keyword \
   --out-dir .local-runs/bench-replay/sqlite
+```
 
-# 5. Run full Tier-1 suite on ephemeral PostgreSQL 19.0 + AGE + pgvector
-# (store-url file must be chmod 0600, never placed on argv)
+5. **Run full Tier-1 suite on ephemeral PostgreSQL 19.0 + AGE + pgvector (`--pg-url-file` must be `chmod 0600`, never placed on argv):**
+
+```bash
 python3 benchmarks/v1.0.0-ga/run_all.py \
   --binary ./target/release/ai-memory \
   --backend postgres \
@@ -181,8 +193,11 @@ python3 benchmarks/v1.0.0-ga/run_all.py \
   --pg-ca-cert /path/to/ca.crt \
   --tier keyword \
   --out-dir .local-runs/bench-replay/postgres
+```
 
-# 6. Run all 5 Tier-2 extended suites (BEAM, STATE-Bench, LifeBench, LegalBench-RAG, BrowseComp-Plus)
+6. **Run all 5 Tier-2 extended suites (BEAM, STATE-Bench, LifeBench, LegalBench-RAG, BrowseComp-Plus):**
+
+```bash
 python3 benchmarks/v1.0.0-ga/eval_tier2_extended.py \
   --binary ./target/release/ai-memory \
   --backend sqlite \

@@ -8,16 +8,16 @@ ai-memory is a substrate for persistent AI/agent memory. Customers and AgenticMe
 
 | Version    | Supported |
 |------------|-----------|
-| v1.0.x     | 🚧 In development — **no `v1.0.0*` tag is cut yet**; the version stamp is `Cargo.toml`'s. Report against the release branch. |
-| v0.10.x    | ✅ Active (newest PUBLISHED release — v0.10.0, 2026-07-12, the `warn-carrier` line) |
-| v0.9.x     | ✅ Active  |
-| v0.8.x     | ✅ Active  |
-| v0.7.x     | ✅ Active  |
-| v0.6.4     | ✅ Active (LTS through v1.0 ship) |
-| v0.6.3.1   | ⚠️  Security fixes only |
+| v1.0.x     | ✅ Active (current published line — `v1.0.0` GA shipped 2026-12-12, `v1.0.1` Patch 1 on schema `v109`) |
+| v0.10.x    | ✅ Active (prior minor release — `v0.10.0`, 2026-07-12, the `warn-carrier` line) |
+| v0.9.x     | ❌ End of life (upgrade to `v1.0.x`) |
+| v0.8.x     | ❌ End of life (upgrade to `v1.0.x`) |
+| v0.7.x     | ❌ End of life (upgrade to `v1.0.x`) |
+| v0.6.4     | ⚠️  Security fixes only (transitioning out of LTS post-v1.0 ship) |
+| v0.6.3.1   | ❌ End of life |
 | v0.6.3 and earlier | ❌ End of life |
 
-Until a `v1.0.0` tag is cut, **v0.10.x is the newest published line** and every v0.7.x–v0.10.x line above stays active; v0.6.4 remains LTS through the v1.0 ship. Once v1.0 ships, the window narrows to the two most recent minor versions — v1.0.x plus the one before it — and the older 0.x lines move to end of life. The v1.0 ship date is operator-gated and not committed here.
+With the `v1.0.x` line shipped (`v1.0.0` GA + `v1.0.1` Patch 1), active security support covers the two most recent minor lines (`v1.0.x` and `v0.10.x`). Report vulnerabilities against `v1.0.x` (`main` / release branch); older `0.x` lines should upgrade through `v0.10.0` (`warn-carrier`) to `v1.0.x`.
 
 ## Federation namespace authorization correction (#3582)
 

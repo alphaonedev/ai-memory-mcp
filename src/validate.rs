@@ -1178,6 +1178,22 @@ pub fn validate_valid_at(valid_at: &str) -> Result<()> {
     validate_rfc3339_timestamp("valid_at", valid_at)
 }
 
+/// v1.0.1 #10741 — validate the optional `min_score` recall relevance floor.
+///
+/// Fail-closed: rejects `NaN`, `±inf`, and negative values so malformed
+/// thresholds never silently mis-filter recall results. Any finite value
+/// `>= 0.0` is accepted (including values `> 1.0`, which cleanly yield an
+/// empty set or match boosted scores).
+///
+/// # Errors
+/// Returns an error when `min_score` is non-finite or `< 0.0`.
+pub fn validate_min_score(min_score: f64) -> Result<()> {
+    if !min_score.is_finite() || min_score.is_sign_negative() {
+        anyhow::bail!("min_score must be a finite number >= 0.0");
+    }
+    Ok(())
+}
+
 /// v1.0.0 #1834 (pre-ship 3x7 fix) — canonicalize a claim-bitemporal
 /// VALID-time instant (`valid_from` / `valid_until` / `valid_at`) to the ONE
 /// fixed UTC rendering the substrate stores and compares:
