@@ -586,7 +586,7 @@ class TestLinearTimePerformance(SyntheticRepoMixin, unittest.TestCase):
         self.assertGreaterEqual(big_src.count("\n"), PERF_LINE_COUNT)
 
         t0 = time.monotonic()
-        prod_code, is_test, _, _ = LINT.strip_cfg_test_prod_code(big_src, Path("src/models.rs"))
+        prod_code, is_test, _, _, _ = LINT.strip_cfg_test_prod_code(big_src, Path("src/models.rs"))
         refs = LINT.extract_crate_refs(prod_code, frozenset({"models", "mcp", "handlers"}), {})
         elapsed = time.monotonic() - t0
 
@@ -611,7 +611,7 @@ class TestLinearTimePerformance(SyntheticRepoMixin, unittest.TestCase):
             + "use crate::mcp::caught;\n"
         )
         t0 = time.monotonic()
-        prod_code, _, _, _ = LINT.strip_cfg_test_prod_code(adversarial, Path("src/models.rs"))
+        prod_code, _, _, _, _ = LINT.strip_cfg_test_prod_code(adversarial, Path("src/models.rs"))
         refs = LINT.extract_crate_refs(prod_code, frozenset({"models", "mcp"}), {})
         elapsed = time.monotonic() - t0
 
@@ -1273,6 +1273,130 @@ class TestRound2ClassFixRegressions(SyntheticRepoMixin, unittest.TestCase):
         (repo / "scripts").symlink_to(outside_dir)
 
         proc = self.run_cli(repo, "--update-baseline", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_ERROR)
+        self.assertEqual(victim.read_text(encoding="utf-8"), "DO_NOT_TOUCH")
+
+
+class TestRound3FailClosedRegressions(SyntheticRepoMixin, unittest.TestCase):
+    """Regression tests for all 4 Round-3 fail-closed findings."""
+
+    def test_deep_use_tree_exceeding_cap_fails_closed(self) -> None:
+        depth = LINT.MAX_USE_TREE_DEPTH + 1
+        crate_deep = "use crate::" + ("{" * depth) + "mcp::Tool" + ("}" * depth) + ";\n"
+        repo_c = self.make_repo({"models.rs": crate_deep, "mcp.rs": ""}, baseline_edges={})
+        proc_c = self.run_cli(repo_c, "--check", "--json")
+        self.assertEqual(proc_c.returncode, LINT.EXIT_ERROR)
+        data_c = json.loads(proc_c.stdout)
+        self.assertEqual(data_c["status"], "error")
+        self.assertIn("depth", data_c["error"].lower())
+
+        super_deep = "use super::" + ("{" * depth) + "super::mcp::Tool" + ("}" * depth) + ";\n"
+        repo_s = self.make_repo(
+            {"models/mod.rs": "pub mod sub;\n", "models/sub.rs": super_deep, "mcp.rs": ""},
+            baseline_edges={},
+        )
+        proc_s = self.run_cli(repo_s, "--check", "--json")
+        self.assertEqual(proc_s.returncode, LINT.EXIT_ERROR)
+        data_s = json.loads(proc_s.stdout)
+        self.assertEqual(data_s["status"], "error")
+        self.assertIn("depth", data_s["error"].lower())
+
+    def test_struct_literal_shorthand_and_long_headers_preserve_prod(self) -> None:
+        long_where = " + ".join(["Send"] * 60)
+        long_scrutinee = " + ".join(["x"] * 120)
+        models_rs = (
+            "pub struct Local { #[cfg(test)] pub a: u32, pub b: u32 }\n"
+            "pub fn f1(a: u32) -> Local {\n"
+            "    Local { #[cfg(test)] a, b: { let _ = crate::mcp::Tool; 1 } }\n"
+            "}\n"
+            "pub struct RawS { #[cfg(test)] pub r#type: u32, pub b: u32 }\n"
+            "pub fn f2(r#type: u32) -> RawS {\n"
+            "    RawS { #[cfg(test)] r#type, b: { let _ = crate::handlers::Api; 1 } }\n"
+            "}\n"
+            f"pub enum LongEnum<T> where T: {long_where} {{\n"
+            "    #[cfg(test)] union,\n"
+            "    Bad(crate::storage::Row, core::marker::PhantomData<T>),\n"
+            "}\n"
+            "pub fn long_match(x: u32) {\n"
+            f"    match ({long_scrutinee}) {{\n"
+            "        #[cfg(test)] union if union == 0 => (),\n"
+            "        _ => { let _ = crate::federation::Peer; }\n"
+            "    }\n"
+            "}\n"
+        )
+        repo = self.make_repo(
+            {
+                "models.rs": models_rs,
+                "mcp.rs": "",
+                "handlers.rs": "",
+                "storage.rs": "",
+                "federation.rs": "",
+            },
+            baseline_edges={},
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_VIOLATION)
+        pairs = {
+            v.get("pair")
+            for v in json.loads(proc.stdout)["violations"]
+            if v["kind"] == "new_upward_edge"
+        }
+        self.assertEqual(
+            pairs,
+            {"models->mcp", "models->handlers", "models->storage", "models->federation"},
+        )
+
+    def test_inline_mod_with_path_and_lib_cross_module_test_alias_blocked(self) -> None:
+        # S2a + S2c + E12: #[path] on inline `mod ns`, #[path] on external `mod leaf`
+        # inside inline `mod ns`, AND `lib.rs` #[cfg(test)] #[path = "models/..."] alias.
+        repo = self.make_repo(
+            {
+                "lib.rs": (
+                    "pub mod models; pub mod mcp; pub mod handlers;\n"
+                    '#[cfg(test)]\n#[path = "models/custom/leaf.rs"]\nmod lib_mirror;\n'
+                ),
+                "models/mod.rs": (
+                    '#[path = "custom"]\npub mod ns { pub mod leaf; }\n'
+                    "pub mod ns2 {\n"
+                    '    #[path = "alt_leaf.rs"]\n'
+                    "    pub mod leaf2;\n"
+                    "}\n"
+                    '#[cfg(test)]\n#[path = "custom/leaf.rs"]\nmod same_alias1;\n'
+                    '#[cfg(test)]\n#[path = "ns2/alt_leaf.rs"]\nmod same_alias2;\n'
+                ),
+                "models/custom/leaf.rs": "pub fn bad1() { crate::mcp::Tool; }\n",
+                "models/ns2/alt_leaf.rs": "pub fn bad2() { crate::handlers::Api; }\n",
+                "mcp.rs": "",
+                "handlers.rs": "",
+            },
+            baseline_edges={},
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_VIOLATION)
+        pairs = {
+            v.get("pair")
+            for v in json.loads(proc.stdout)["violations"]
+            if v["kind"] == "new_upward_edge"
+        }
+        self.assertEqual(pairs, {"models->mcp", "models->handlers"})
+
+    def test_update_baseline_refuses_dotdot_through_symlink(self) -> None:
+        outside_dir = Path(tempfile.mkdtemp(prefix="layering_dotdot_", dir=_disk_scratch_parent()))
+        self.addCleanup(shutil.rmtree, outside_dir, True)
+        outside_sub = outside_dir / "sub"
+        outside_sub.mkdir()
+        victim = outside_dir / "victim.json"
+        victim.write_text("DO_NOT_TOUCH", encoding="utf-8")
+
+        repo = self.make_repo({"models.rs": ""}, baseline_edges=None)
+        ci_dir = repo / "scripts" / "ci"
+        # Move layering.toml to outside_sub so repo/scripts/ci can be a symlink
+        shutil.copy2(ci_dir / "layering.toml", outside_sub / "layering.toml")
+        shutil.rmtree(ci_dir)
+        ci_dir.symlink_to(outside_sub)
+
+        bad_baseline = repo / "scripts" / "ci" / ".." / "victim.json"
+        proc = self.run_cli(repo, "--update-baseline", "--baseline", str(bad_baseline), "--json")
         self.assertEqual(proc.returncode, LINT.EXIT_ERROR)
         self.assertEqual(victim.read_text(encoding="utf-8"), "DO_NOT_TOUCH")
 

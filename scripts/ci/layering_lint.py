@@ -92,7 +92,9 @@ EXT_MOD_RE = re.compile(
 LEX_STOP_RE = re.compile(
     r'/[/*]|#!?\[|"|\'|(?:\b(?:br|cr|r)[#"])|(?:\b[bc]["\'])'
 )
-DELIM_ONLY_RE = re.compile(r"[{}\(\)\[\]]")
+SCOPE_TOKEN_RE = re.compile(
+    r"=>|->|[{}\(\)\[\];,=<>]|\b(?:r#)?[A-Za-z_][A-Za-z0-9_]*\b"
+)
 BLOCK_COMMENT_TOKEN_RE = re.compile(r"/\*|\*/")
 STRING_ESCAPE_OR_END_RE = re.compile(r'[\\"]')
 ATTR_BRACKET_STOP_RE = re.compile(
@@ -101,7 +103,6 @@ ATTR_BRACKET_STOP_RE = re.compile(
 ITEM_SKIP_STOP_RE = re.compile(
     r'/[/*]|"|\'|(?:\b(?:br|cr|r)[#"])|(?:\b[bc]["\'])|=>|[{}\(\)\[\];,]'
 )
-MOD_WALK_RE = re.compile(r"\bmod\b|[{}]")
 REF_SCAN_STOP_RE = re.compile(r"\bcrate\b|\bsuper\b|\bmod\b|[{}]")
 REF_SCAN_CRATE_SUPER_RE = re.compile(r"\bcrate\b|\bsuper\b")
 
@@ -968,103 +969,14 @@ def _eval_cfg_combinator(op: str, args: list[bool]) -> bool | None:
     return None
 
 
-def _classify_open_brace_container(header_text: str) -> str:
-    """Classify the container kind of `{` from the comment/string-stripped code preceding it.
+def _classify_header_words(top_words: list[str]) -> tuple[str, str | None]:
+    """Classify the container kind of `{` from top-level header words in O(1) memory.
 
-    Returns one of: `'comma_container'` (struct/enum/union body), `'match_body'`,
-    or `'block_or_mod'`.
+    Returns `(container_kind, inline_mod_name_or_None)`.
     """
-    # Isolate the statement/item header after the nearest top-level boundary (`;`, `{`, `}`, `,`)
-    # skipping balanced `(...)` and `[...]` backwards.
-    n = len(header_text)
-    k = n - 1
-    paren_d = 0
-    bracket_d = 0
-    while k >= 0:
-        ch = header_text[k]
-        if ch == ")":
-            paren_d += 1
-        elif ch == "(":
-            if paren_d > 0:
-                paren_d -= 1
-            else:
-                break
-        elif ch == "]":
-            bracket_d += 1
-        elif ch == "[":
-            if bracket_d > 0:
-                bracket_d -= 1
-            else:
-                break
-        elif paren_d == 0 and bracket_d == 0 and ch in (";", "{", "}", ","):
-            break
-        k -= 1
-    segment = header_text[k + 1 :].strip()
-    if not segment:
-        return "block_or_mod"
-
-    # Extract top-level keywords (ignoring `<...>` generics, `(...)`, `[...]`)
-    top_words: list[str] = []
-    i = 0
-    sn = len(segment)
-    angle_d = 0
-    p_d = 0
-    b_d = 0
-    while i < sn and len(top_words) < 12:
-        ch = segment[i]
-        if ch == "(":
-            p_d += 1
-            i += 1
-            continue
-        if ch == ")":
-            p_d = max(0, p_d - 1)
-            i += 1
-            continue
-        if ch == "[":
-            b_d += 1
-            i += 1
-            continue
-        if ch == "]":
-            b_d = max(0, b_d - 1)
-            i += 1
-            continue
-        if p_d > 0 or b_d > 0:
-            i += 1
-            continue
-        if ch == "<":
-            angle_d += 1
-            i += 1
-            continue
-        if ch == ">":
-            angle_d = max(0, angle_d - 1)
-            i += 1
-            continue
-        if angle_d > 0:
-            i += 1
-            continue
-        if _is_ident_start(ch):
-            j = i + 1
-            while j < sn and _is_ident_char(segment[j]):
-                j += 1
-            top_words.append(segment[i:j])
-            i = j
-            continue
-        if ch == "=" and i + 1 < sn and segment[i + 1] == ">":
-            # Match arm RHS: `Pat => match x {` -> reset to tokens after `=>`
-            top_words.clear()
-            i += 2
-            continue
-        if ch == "=":
-            # RHS of assignment: `let x = match y {` or `let x = Foo {`
-            top_words.clear()
-            i += 1
-            continue
-        i += 1
-
     if not top_words:
-        return "block_or_mod"
+        return "block_or_mod", None
 
-    # Skip leading `pub` / `unsafe` / `async` / `const` / `return` / `break`
     idx = 0
     while idx < len(top_words) and top_words[idx] in (
         "pub",
@@ -1077,19 +989,32 @@ def _classify_open_brace_container(header_text: str) -> str:
     ):
         idx += 1
     if idx >= len(top_words):
-        return "block_or_mod"
+        return "block_or_mod", None
 
     lead = top_words[idx]
+    if lead == "mod" and idx + 1 < len(top_words):
+        return "block_or_mod", top_words[idx + 1]
     if lead in ("struct", "enum"):
-        return "comma_container"
+        return "comma_container", None
     if lead == "union" and idx + 1 < len(top_words):
-        return "comma_container"
+        return "comma_container", None
     if lead == "match":
-        return "match_body"
-    # Check `if ... match ... {` is unlikely; `match` anywhere as an expression head
+        return "match_body", None
     if "match" in top_words and lead not in ("fn", "mod", "impl", "trait"):
-        return "match_body"
-    return "block_or_mod"
+        return "match_body", None
+    return "block_or_mod", None
+
+
+def _extract_external_mod_from_words(top_words: list[str]) -> str | None:
+    """If `top_words` before `;` declares an external `mod <ident>;`, return `<ident>`."""
+    if not top_words:
+        return None
+    idx = 0
+    while idx < len(top_words) and top_words[idx] == "pub":
+        idx += 1
+    if idx + 1 == len(top_words) - 1 and top_words[idx] == "mod":
+        return top_words[idx + 1]
+    return None
 
 
 def _peek_block_or_mod_item_kind(text: str, start: int) -> str:
@@ -1146,9 +1071,12 @@ def _peek_block_or_mod_item_kind(text: str, start: int) -> str:
             words.append(ident)
             k = after_ident
             if is_raw:
-                # Raw identifier (e.g. `r#box! { ... }`, or `r#type: val,` in struct literal)
+                # Raw identifier (e.g. `r#box! { ... }`, `r#type: val,`, or shorthand `r#type,`)
                 nxt = _skip_ws_and_comments(text, k)
-                if nxt < n and text[nxt] == ":" and (nxt + 1 >= n or text[nxt + 1] != ":"):
+                if nxt < n and (
+                    text[nxt] == ","
+                    or (text[nxt] == ":" and (nxt + 1 >= n or text[nxt + 1] != ":"))
+                ):
                     return "comma_or_expr"
                 return "block"
 
@@ -1183,9 +1111,12 @@ def _peek_block_or_mod_item_kind(text: str, start: int) -> str:
 
             if saw_const:
                 return "semicolon"
-            # Check struct-literal field `field: val,` (single `:`, not `::`)
+            # Check struct-literal field `field: val,` or shorthand `field,`
             nxt = _skip_ws_and_comments(text, k)
-            if nxt < n and text[nxt] == ":" and (nxt + 1 >= n or text[nxt + 1] != ":"):
+            if nxt < n and (
+                text[nxt] == ","
+                or (text[nxt] == ":" and (nxt + 1 >= n or text[nxt + 1] != ":"))
+            ):
                 return "comma_or_expr"
             return "block"
         break
@@ -1419,110 +1350,154 @@ def _resolve_external_mod_candidates(
     return [base / f"{mod_name}.rs", base / mod_name / "mod.rs"]
 
 
-def _extract_prod_external_mod_targets(prod_code: str, file_path: Path) -> list[Path]:
-    """Walk `prod_code` tracking nested inline `mod <name> { ... }` scopes in O(n) time
-    and return candidate target paths for every external `mod <child>;` declaration.
+def _peek_attached_mod_kind(text: str, pos: int) -> tuple[str | None, str | None]:
+    """Peek after an attribute stack at `pos` to see if it attaches to `mod <ident> {` or `mod <ident>;`.
+
+    Returns `('inline' | 'external' | None, ident_or_None)`.
     """
-    if "mod" not in prod_code:
-        return []
-    targets: list[Path] = []
-    n = len(prod_code)
-    i = 0
-    brace_depth = 0
-    inline_mods: list[tuple[int, str]] = []
-
-    while i < n:
-        m = MOD_WALK_RE.search(prod_code, i)
-        if m is None:
-            break
-        ms = m.start()
-        tok = m.group(0)
-        if tok == "{":
-            brace_depth += 1
-            i = m.end()
-            continue
-        if tok == "}":
-            if brace_depth > 0:
-                brace_depth -= 1
-            while inline_mods and brace_depth < inline_mods[-1][0]:
-                inline_mods.pop()
-            i = m.end()
-            continue
-        # tok == "mod"
-        if _preceded_by_path_sep_or_raw_prefix(prod_code, ms):
-            i = m.end()
-            continue
-        j = m.end()
-        while j < n and prod_code[j].isspace():
-            j += 1
-        ident, after_ident = _read_rust_ident(prod_code, j)
-        if ident is None:
-            i = m.end()
-            continue
-        k = after_ident
-        while k < n and prod_code[k].isspace():
+    n = len(text)
+    k = _skip_ws_and_comments(text, pos)
+    # Skip optional `pub(...)`
+    ident, after_ident = _read_rust_ident(text, k)
+    if ident == "pub":
+        k = _skip_ws_and_comments(text, after_ident)
+        if k < n and text[k] == "(":
+            depth = 1
             k += 1
-        if k < n and prod_code[k] == "{":
-            brace_depth += 1
-            inline_mods.append((brace_depth, ident))
-            i = k + 1
-            continue
-        if k < n and prod_code[k] == ";":
-            mod_parts = tuple(name for _, name in inline_mods)
-            targets.extend(_resolve_external_mod_candidates(file_path, ident, None, mod_parts))
-            i = k + 1
-            continue
-        i = m.end()
-
-    return targets
+            while k < n and depth > 0:
+                if text[k] == "(":
+                    depth += 1
+                elif text[k] == ")":
+                    depth -= 1
+                k += 1
+            k = _skip_ws_and_comments(text, k)
+        ident, after_ident = _read_rust_ident(text, k)
+    if ident != "mod":
+        return None, None
+    k = _skip_ws_and_comments(text, after_ident)
+    mod_name, after_name = _read_rust_ident(text, k)
+    if mod_name is None:
+        return None, None
+    k = _skip_ws_and_comments(text, after_name)
+    if k < n and text[k] == "{":
+        return "inline", mod_name
+    if k < n and text[k] == ";":
+        return "external", mod_name
+    return None, None
 
 
 def strip_cfg_test_prod_code(
     raw_text: str,
     file_path: Path,
-) -> tuple[str, bool, list[Path], list[Path]]:
+) -> tuple[str, bool, list[Path], list[Path], list[Path]]:
     """Single-pass O(n) Rust lexer + container-aware `#[cfg(<test-only>)]` stripper.
 
-    Returns `(prod_code_only, whole_file_is_test_only, test_only_submods, prod_explicit_path_submods)`.
+    Returns:
+      `(prod_code_only, whole_file_is_test_only, test_only_submods, prod_explicit_path_submods, prod_external_mod_cands)`.
     Line numbers in `prod_code_only` match `raw_text` 1-to-1.
     """
     out: list[str] = []
     test_submods: list[Path] = []
     prod_path_submods: list[Path] = []
+    prod_external_mod_cands: list[Path] = []
     n = len(raw_text)
     i = 0
     non_test_attr_guard = 0
     inner_attr_guard = 0
     in_inner_attr_until = 0
-    delim_stack: list[tuple[str, str]] = []
+
+    file_base_dir = (
+        file_path.parent
+        if file_path.name in ("mod.rs", "lib.rs", "main.rs")
+        else file_path.parent / file_path.stem
+    )
+    # Delimiter stack entries: (open_char, container_kind, is_inline_mod_brace)
+    delim_stack: list[tuple[str, str, bool]] = []
+    # Active inline-mod directory stack (each entry is list of candidate dirs for that inline mod)
+    inline_mod_dirs: list[list[Path]] = []
+    pending_inline_mod_paths: list[str] | None = None
+    # Per-brace O(1) statement-header tracker: [top_words, p_d, b_d, angle_d]
+    scope_stack: list[list[Any]] = [[[], 0, 0, 0]]
     out_delim_synced_idx = 0
-    # Rolling tail of synced comment/string-stripped code for container classification
-    recent_code_buf = ""
     seen_non_header_token = False
 
     def sync_delim_stack() -> None:
-        nonlocal out_delim_synced_idx, recent_code_buf
+        nonlocal out_delim_synced_idx, pending_inline_mod_paths
         while out_delim_synced_idx < len(out):
             chunk = out[out_delim_synced_idx]
             out_delim_synced_idx += 1
-            last_pos = 0
-            for dm in DELIM_ONLY_RE.finditer(chunk):
-                d = dm.group(0)
-                if dm.start() > last_pos:
-                    recent_code_buf = (recent_code_buf + chunk[last_pos : dm.start()])[-320:]
-                if d == "(":
-                    delim_stack.append(("(", "paren"))
-                elif d == "[":
-                    delim_stack.append(("[", "bracket"))
-                elif d == "{":
-                    kind = _classify_open_brace_container(recent_code_buf)
-                    delim_stack.append(("{", kind))
-                elif delim_stack and delim_stack[-1][0] == MATCHING_OPEN_DELIM[d]:
-                    delim_stack.pop()
-                recent_code_buf = (recent_code_buf + d)[-320:]
-                last_pos = dm.end()
-            if last_pos < len(chunk):
-                recent_code_buf = (recent_code_buf + chunk[last_pos:])[-320:]
+            for tm in SCOPE_TOKEN_RE.finditer(chunk):
+                t = tm.group(0)
+                cur = scope_stack[-1]
+                words: list[str] = cur[0]
+                if t == "(":
+                    cur[1] += 1
+                    delim_stack.append(("(", "paren", False))
+                elif t == ")":
+                    if cur[1] > 0:
+                        cur[1] -= 1
+                    if delim_stack and delim_stack[-1][0] == "(":
+                        delim_stack.pop()
+                elif t == "[":
+                    cur[2] += 1
+                    delim_stack.append(("[", "bracket", False))
+                elif t == "]":
+                    if cur[2] > 0:
+                        cur[2] -= 1
+                    if delim_stack and delim_stack[-1][0] == "[":
+                        delim_stack.pop()
+                elif t == "{":
+                    kind, inline_mod_name = _classify_header_words(words)
+                    is_imod = inline_mod_name is not None
+                    if is_imod:
+                        if pending_inline_mod_paths is not None:
+                            base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_path.parent]
+                            next_dirs = [b / ep for b in base_dirs for ep in pending_inline_mod_paths]
+                            prod_path_submods.extend(next_dirs)
+                            inline_mod_dirs.append(next_dirs)
+                            pending_inline_mod_paths = None
+                        else:
+                            base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_base_dir]
+                            inline_mod_dirs.append([b / inline_mod_name for b in base_dirs])
+                    else:
+                        pending_inline_mod_paths = None
+                    delim_stack.append(("{", kind, is_imod))
+                    words.clear()
+                    cur[3] = 0
+                    scope_stack.append([[], 0, 0, 0])
+                elif t == "}":
+                    if delim_stack and delim_stack[-1][0] == "{":
+                        _, _, was_imod = delim_stack.pop()
+                        if was_imod and inline_mod_dirs:
+                            inline_mod_dirs.pop()
+                    if len(scope_stack) > 1:
+                        scope_stack.pop()
+                    scope_stack[-1][0].clear()
+                    scope_stack[-1][3] = 0
+                elif cur[1] == 0 and cur[2] == 0:
+                    if t == ";":
+                        ext_mod = _extract_external_mod_from_words(words)
+                        if ext_mod is not None:
+                            base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_base_dir]
+                            for b in base_dirs:
+                                prod_external_mod_cands.append(b / f"{ext_mod}.rs")
+                                prod_external_mod_cands.append(b / ext_mod / "mod.rs")
+                        words.clear()
+                        cur[3] = 0
+                        pending_inline_mod_paths = None
+                    elif t in (",", "=", "=>"):
+                        words.clear()
+                        cur[3] = 0
+                    elif t == "->":
+                        pass
+                    elif t == "<":
+                        cur[3] += 1
+                    elif t == ">":
+                        if cur[3] > 0:
+                            cur[3] -= 1
+                    elif cur[3] == 0:
+                        if len(words) < 12:
+                            words.append(t[2:] if t.startswith("r#") else t)
 
     while i < n:
         m = LEX_STOP_RE.search(raw_text, i)
@@ -1584,7 +1559,7 @@ def strip_cfg_test_prod_code(
             if is_cfg_test_only_attr(body):
                 sync_delim_stack()
                 if not delim_stack and not seen_non_header_token:
-                    return "\n" * raw_text.count("\n"), True, [], []
+                    return "\n" * raw_text.count("\n"), True, [], [], []
                 if delim_stack and delim_stack[-1][0] == "{":
                     block_close = _skip_remainder_of_brace_block(raw_text, end_b)
                     nl_count = raw_text.count("\n", ms, block_close)
@@ -1639,23 +1614,32 @@ def strip_cfg_test_prod_code(
                 if m_mod:
                     mod_name = m_mod.group(1)
                     if extracted_test_paths:
-                        for ep in extracted_test_paths:
-                            test_submods.extend(
-                                _resolve_external_mod_candidates(file_path, mod_name, ep)
-                            )
+                        base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_path.parent]
+                        for b in base_dirs:
+                            for ep in extracted_test_paths:
+                                test_submods.append(b / ep)
                     else:
-                        test_submods.extend(
-                            _resolve_external_mod_candidates(file_path, mod_name, None)
-                        )
+                        base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_base_dir]
+                        for b in base_dirs:
+                            test_submods.append(b / f"{mod_name}.rs")
+                            test_submods.append(b / mod_name / "mod.rs")
                 nl_count = raw_text.count("\n", ms, item_end)
                 out.append("\n" * nl_count if nl_count else " ")
                 i = item_end
                 continue
 
-            for ep in extracted_prod_paths:
-                prod_path_submods.append(file_path.parent / ep)
-            for ep in extracted_test_paths:
-                test_submods.append(file_path.parent / ep)
+            if extracted_prod_paths or extracted_test_paths:
+                sync_delim_stack()
+                attached_kind, _ = _peek_attached_mod_kind(raw_text, k)
+                if attached_kind == "inline" and extracted_prod_paths:
+                    pending_inline_mod_paths = extracted_prod_paths
+                else:
+                    base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_path.parent]
+                    for b in base_dirs:
+                        for ep in extracted_prod_paths:
+                            prod_path_submods.append(b / ep)
+                        for ep in extracted_test_paths:
+                            test_submods.append(b / ep)
 
             non_test_attr_guard = k
             out.append("#[")
@@ -1693,7 +1677,10 @@ def strip_cfg_test_prod_code(
         out.append(tok)
         i = m.end()
 
-    return "".join(out), False, test_submods, prod_path_submods
+    if "mod" in raw_text:
+        sync_delim_stack()
+
+    return "".join(out), False, test_submods, prod_path_submods, prod_external_mod_cands
 
 
 def _read_rust_ident(text: str, pos: int) -> tuple[str | None, int]:
@@ -1856,11 +1843,12 @@ def _parse_path_or_use_tree(
 
         active_prefix = frame_stack[-1]
         if ch == "{":
-            # Empty-prefix nested brace group (e.g. `use crate::{{mcp::Tool}};`)
+            # Fail-closed on excessive use-tree nesting (never silently drop refs)
             if len(frame_stack) >= MAX_USE_TREE_DEPTH:
-                frame_stack.append(None)
-            else:
-                frame_stack.append(active_prefix)
+                raise LayeringConfigError(
+                    f"use-tree nesting depth exceeded maximum ({MAX_USE_TREE_DEPTH})"
+                )
+            frame_stack.append(active_prefix)
             j += 1
             continue
 
@@ -1900,12 +1888,13 @@ def _parse_path_or_use_tree(
         combined = active_prefix + tuple(segs)
         if j < n and prod_code[j] == "{":
             if len(frame_stack) >= MAX_USE_TREE_DEPTH:
-                frame_stack.append(None)
-            else:
-                done = _try_resolve_full_path(
-                    combined, seg_line, eff_depth, known_modules, aliases, results
+                raise LayeringConfigError(
+                    f"use-tree nesting depth exceeded maximum ({MAX_USE_TREE_DEPTH})"
                 )
-                frame_stack.append(None if done else combined)
+            done = _try_resolve_full_path(
+                combined, seg_line, eff_depth, known_modules, aliases, results
+            )
+            frame_stack.append(None if done else combined)
             j += 1
             continue
 
@@ -2182,9 +2171,13 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
         except (OSError, UnicodeDecodeError) as exc:
             raise LayeringConfigError(f"failed to read {fpath}: {exc}") from exc
 
-        prod_code, is_whole_test, test_cands, prod_path_cands = strip_cfg_test_prod_code(
-            raw_text, fpath
-        )
+        (
+            prod_code,
+            is_whole_test,
+            test_cands,
+            prod_path_cands,
+            prod_ext_cands,
+        ) = strip_cfg_test_prod_code(raw_text, fpath)
         prod_code_by_file[resolved_f] = prod_code
         prod_path_cands_by_file[resolved_f] = prod_path_cands
         if is_whole_test:
@@ -2199,24 +2192,23 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
                 if rc.is_relative_to(resolved_src_dir):
                     edges.append(rc)
 
-        for cand in _extract_prod_external_mod_targets(prod_code, fpath):
+        for cand in prod_ext_cands:
             if cand.exists():
                 rc = _ensure_within_repo(cand, resolved_root)
                 edges.append(rc)
         prod_mod_edges[resolved_f] = edges
 
         # Hard structural same-top-level-module boundary for #[cfg(test)] exclusions:
-        # a #[cfg(test)] mod/#[path] in module A may NEVER exclude a file in a different
-        # mapped production module B.
+        # even src/lib.rs / src/main.rs may NEVER exclude a file inside another
+        # mapped production module (only outside-src paths, same top-level module,
+        # or explicitly declared [test_only] modules).
         decl_stem = _top_stem_of_src_path(resolved_f, resolved_src_dir)
-        decl_mod = config.path_owners.get(decl_stem, decl_stem) if decl_stem else None
         for cand in test_cands:
             if cand.exists():
                 rc = _ensure_within_repo(cand, resolved_root)
                 target_stem = _top_stem_of_src_path(rc, resolved_src_dir)
                 if (
-                    decl_mod in ("lib", "main")
-                    or target_stem is None
+                    target_stem is None
                     or target_stem == decl_stem
                     or target_stem in config.test_only_modules
                 ):
@@ -2441,20 +2433,25 @@ def evaluate_ratchet(
 
 
 def _verify_no_symlink_ancestors(baseline_path: Path, repo_root: Path | None) -> None:
-    """Refuse writing if `baseline_path` or any ancestor component under `repo_root` is a symlink."""
-    abs_target = Path(os.path.abspath(str(baseline_path)))
-    if abs_target.is_symlink():
+    """Refuse writing if `baseline_path` contains `..` or traverses any symlink component."""
+    if ".." in baseline_path.parts:
+        raise LayeringConfigError(
+            f"refusing baseline path containing '..' traversal: {baseline_path}"
+        )
+
+    raw_abs = baseline_path if baseline_path.is_absolute() else (Path.cwd() / baseline_path)
+    if raw_abs.is_symlink():
         raise LayeringConfigError(
             f"refusing to write baseline through symlink: {baseline_path}"
         )
 
     if repo_root is not None:
         resolved_root = repo_root.resolve(strict=True)
-        abs_root = Path(os.path.abspath(str(repo_root)))
-        # Check every component from repo_root down to baseline_path if lexically under repo_root
-        for root_anchor in (resolved_root, abs_root):
+        raw_root = repo_root if repo_root.is_absolute() else (Path.cwd() / repo_root)
+        # Walk every raw component from repo_root down to baseline_path BEFORE any normalization
+        for root_anchor in (resolved_root, raw_root):
             try:
-                rel = abs_target.relative_to(root_anchor)
+                rel = raw_abs.relative_to(root_anchor)
             except ValueError:
                 continue
             cur = root_anchor
@@ -2464,18 +2461,18 @@ def _verify_no_symlink_ancestors(baseline_path: Path, repo_root: Path | None) ->
                     raise LayeringConfigError(
                         f"refusing to write baseline through symlinked path component: {cur}"
                     )
-            resolved_parent = abs_target.parent.resolve(strict=False)
+            resolved_parent = baseline_path.parent.resolve(strict=False)
             if not resolved_parent.is_relative_to(resolved_root):
                 raise LayeringConfigError(
-                    f"baseline parent {abs_target.parent} resolves outside repo root "
+                    f"baseline parent {baseline_path.parent} resolves outside repo root "
                     f"{resolved_root} -> {resolved_parent}"
                 )
             return
 
-    # Explicit out-of-repo baseline path: still reject direct or parent symlinks
-    if abs_target.parent.is_symlink():
+    # Explicit out-of-repo baseline path: reject direct or parent symlinks
+    if raw_abs.parent.is_symlink():
         raise LayeringConfigError(
-            f"refusing to write baseline inside symlink directory: {abs_target.parent}"
+            f"refusing to write baseline inside symlink directory: {raw_abs.parent}"
         )
 
 
@@ -2490,6 +2487,8 @@ def write_baseline(
     parent = baseline_path.parent
     parent.mkdir(parents=True, exist_ok=True)
     _verify_no_symlink_ancestors(baseline_path, repo_root)
+    verified_parent = parent.resolve(strict=True)
+    verified_target = verified_parent / baseline_path.name
 
     payload = {
         "version": BASELINE_VERSION,
@@ -2505,7 +2504,7 @@ def write_baseline(
     encoded = (json.dumps(payload, indent=2, sort_keys=False) + "\n").encode("utf-8")
 
     tmp_name = f".{baseline_path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
-    tmp_path = parent / tmp_name
+    tmp_path = verified_parent / tmp_name
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     fd: int | None = None
     try:
@@ -2518,7 +2517,7 @@ def write_baseline(
         os.close(fd)
         fd = None
         _verify_no_symlink_ancestors(baseline_path, repo_root)
-        os.replace(tmp_path, baseline_path)
+        os.replace(tmp_path, verified_target)
     except OSError as exc:
         raise LayeringConfigError(
             f"failed to atomically write baseline {baseline_path}: {exc}"
