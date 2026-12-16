@@ -27,7 +27,7 @@ store returns ``403 ATTESTATION_FAILED`` unless the operator has set
 ``AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0``. See :mod:`ai_memory.attestation`.
 """
 
-from ai_memory._common import SDK_VERSION
+from ai_memory._types import SDK_VERSION
 from ai_memory.async_client import AsyncAiMemoryClient
 from ai_memory.client import AiMemoryClient
 from ai_memory.errors import (
