@@ -110,6 +110,15 @@ class MutatedDocNegativeTests(unittest.TestCase):
         with self.assertRaises(gate.GateFailure):
             gate.check_identity_docs_pins_8504_8510(self.work)
 
+        # Restore arch and verify bare CR / Unicode line separators cannot split a table row to hide "secret"
+        arch_path.write_text(
+            "| `AI_MEMORY_AGENT_ID` | a | b | c | d | config (override-authority) |\r secret |\n",
+            encoding="utf-8",
+        )
+        with self.assertRaises(gate.GateFailure) as ctx:
+            gate.check_identity_docs_pins_8504_8510(self.work)
+        self.assertIn("secret", str(ctx.exception))
+
         # Restore arch and mutate ADMIN_GUIDE with stale attestation phrase
         arch_path.write_text(orig_arch, encoding="utf-8")
         admin_path = self.work.joinpath(*gate.ADMIN_GUIDE_REL)
@@ -159,6 +168,17 @@ class MutatedDocNegativeTests(unittest.TestCase):
             gate.check_epoch_contract_conformance_1853(self.work)
         self.assertIn("frozen_within_epoch", str(ctx.exception))
 
+        # Duplicate JSON key smuggling unsafe additionalProperties before safe one
+        raw_dup = json.dumps(orig).replace(
+            '"additionalProperties": false',
+            '"additionalProperties": true, "additionalProperties": false',
+            1,
+        )
+        schema_path.write_text(raw_dup, encoding="utf-8")
+        with self.assertRaises(gate.GateFailure) as ctx:
+            gate.check_epoch_contract_conformance_1853(self.work)
+        self.assertIn("duplicate JSON key", str(ctx.exception))
+
     # --- 4. Signed rule-pack template (#1980) ---
     def test_rule_pack_template_catches_enabled_signed_real_path_and_non_example(self):
         tmpl_path = _copy_real(self.work, gate.RULE_PACK_TEMPLATE_REL)
@@ -196,6 +216,13 @@ class MutatedDocNegativeTests(unittest.TestCase):
         with self.assertRaises(gate.GateFailure) as ctx:
             gate.check_signed_rule_pack_template_1980(self.work)
         self.assertIn("EXAMPLE", str(ctx.exception))
+
+        # Duplicate JSON key smuggling enabled: true before enabled: false
+        raw_dup = json.dumps(orig).replace('"enabled": false', '"enabled": true, "enabled": false', 1)
+        tmpl_path.write_text(raw_dup, encoding="utf-8")
+        with self.assertRaises(gate.GateFailure) as ctx:
+            gate.check_signed_rule_pack_template_1980(self.work)
+        self.assertIn("duplicate JSON key", str(ctx.exception))
 
     # --- 5. CLAUDE.md crossroads vote shape (#8604) ---
     def test_claude_md_catches_fixture_drift_and_superseded_markers(self):

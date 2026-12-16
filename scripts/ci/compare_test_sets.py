@@ -117,8 +117,8 @@ CONSOLIDATION_MAP_VERSION = 1
 MAX_CONSOLIDATION_MAP_BYTES = 10_000_000
 _CONSOLIDATION_TOP_KEYS = frozenset(('version', 'mappings', '_comment'))
 _CONSOLIDATION_ENTRY_KEYS = frozenset(('new_bin', 'mod_prefix'))
-_BIN_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_-]*$')
-_MOD_PREFIX_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*$')
+_BIN_NAME_RE = re.compile(r'\A[A-Za-z_][A-Za-z0-9_-]*\Z')
+_MOD_PREFIX_RE = re.compile(r'\A[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*\Z')
 
 # ESC, or the two characters ^[ that `gh run view --log` prints in its place.
 _ANSI_RE = re.compile(r'(?:\x1b|\^\[)\[[0-9;]*[A-Za-z]')
@@ -490,8 +490,20 @@ def parse_junit(text: str) -> Outcomes:
     return out
 
 
+def _reject_duplicate_json_keys(pairs: List[Tuple[str, object]]) -> Dict[str, object]:
+    """json.loads object_pairs_hook that fails closed on any duplicate key in a JSON object."""
+    obj: Dict[str, object] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError('duplicate JSON key %r' % key)
+        obj[key] = value
+    return obj
+
+
 def _read_regular_file_bounded(path: str, label: str, max_bytes: int) -> str:
-    """Read a regular UTF-8 file without following an escaping symlink and within a byte cap."""
+    """Read a regular UTF-8 file without following symlinks and within a byte cap."""
+    if not path or not path.strip():
+        raise ParseError('%s path must be non-empty' % label)
     raw_path = os.path.abspath(path)
     parent_real = os.path.realpath(os.path.dirname(raw_path))
     target_real = os.path.realpath(raw_path)
@@ -501,9 +513,9 @@ def _read_regular_file_bounded(path: str, label: str, max_bytes: int) -> str:
         inside_parent = False
     if os.path.islink(raw_path) and not inside_parent:
         raise ParseError('%s %s: symlink escapes its parent directory' % (label, path))
-    flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0)
-    if not os.path.islink(raw_path):
-        flags |= getattr(os, 'O_NOFOLLOW', 0)
+    if os.path.islink(raw_path):
+        raise ParseError('%s %s: refused symlink (regular file required)' % (label, path))
+    flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
     try:
         fd = os.open(raw_path, flags)
     except OSError as exc:
@@ -538,7 +550,7 @@ def _read_regular_file_bounded(path: str, label: str, max_bytes: int) -> str:
 def parse_consolidation_map(text: str, source: str = '<consolidation-map>') -> ConsolidationMap:
     """Parse and validate a consolidation parity map JSON document (fail closed)."""
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_reject_duplicate_json_keys)
     except (ValueError, TypeError) as exc:
         raise ParseError('consolidation map %s: malformed JSON: %s' % (source, exc))
     if not isinstance(data, dict):
@@ -546,6 +558,8 @@ def parse_consolidation_map(text: str, source: str = '<consolidation-map>') -> C
     unknown_top = sorted(set(data) - _CONSOLIDATION_TOP_KEYS)
     if unknown_top:
         raise ParseError('consolidation map %s: unexpected top-level key(s): %s' % (source, ', '.join(unknown_top)))
+    if '_comment' in data and not isinstance(data['_comment'], str):
+        raise ParseError('consolidation map %s: optional "_comment" field must be a string' % source)
     if 'version' not in data:
         raise ParseError('consolidation map %s: missing required "version" field' % source)
     version = data['version']
@@ -558,7 +572,7 @@ def parse_consolidation_map(text: str, source: str = '<consolidation-map>') -> C
     raw_by_norm: Dict[str, str] = {}
     targets: Dict[ConsolidationTarget, str] = {}
     for old_bin, entry in data['mappings'].items():
-        if not isinstance(old_bin, str) or not old_bin or not _BIN_NAME_RE.match(old_bin):
+        if not isinstance(old_bin, str) or not old_bin or not _BIN_NAME_RE.fullmatch(old_bin):
             raise ParseError('consolidation map %s: invalid old_bin %r' % (source, old_bin))
         old_key = _norm(old_bin)
         if old_key == LIB_KEY:
@@ -574,14 +588,14 @@ def parse_consolidation_map(text: str, source: str = '<consolidation-map>') -> C
                              % (source, old_bin))
         new_bin = entry['new_bin']
         mod_prefix = entry['mod_prefix']
-        if not isinstance(new_bin, str) or not new_bin or not _BIN_NAME_RE.match(new_bin):
+        if not isinstance(new_bin, str) or not new_bin or not _BIN_NAME_RE.fullmatch(new_bin):
             raise ParseError('consolidation map %s: entry for %r has invalid new_bin %r'
                              % (source, old_bin, new_bin))
         new_key = _norm(new_bin)
         if new_key == LIB_KEY:
             raise ParseError('consolidation map %s: entry for %r targets reserved binary %r'
                              % (source, old_bin, LIB_KEY))
-        if not isinstance(mod_prefix, str) or not mod_prefix or not _MOD_PREFIX_RE.match(mod_prefix):
+        if not isinstance(mod_prefix, str) or not mod_prefix or not _MOD_PREFIX_RE.fullmatch(mod_prefix):
             raise ParseError('consolidation map %s: entry for %r has invalid mod_prefix %r'
                              % (source, old_bin, mod_prefix))
         target = (new_key, mod_prefix)
@@ -720,9 +734,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         if not (args.nextest_log or args.nextest_junit):
             raise ParseError('a candidate is required: --nextest-log and/or --nextest-junit')
-        if args.strict_consolidation_map and not args.consolidation_map:
+        if args.strict_consolidation_map and args.consolidation_map is None:
             raise ParseError('--strict-consolidation-map requires --consolidation-map')
-        consolidation_map = load_consolidation_map(args.consolidation_map) if args.consolidation_map else None
+        consolidation_map = (load_consolidation_map(args.consolidation_map)
+                             if args.consolidation_map is not None else None)
         base_scan = _load(scan_cargo_log, args.cargo_log)
         cand_scan = _load(scan_nextest_log, args.nextest_log)
         check_totals('cargo', base_scan)

@@ -22,7 +22,6 @@ import argparse
 import collections
 import json
 import os
-import re
 import stat
 import sys
 from pathlib import Path
@@ -338,7 +337,26 @@ CLI_REFERENCE_DEFAULT_SENTENCES = (
 )
 STEM_SUFFIXES = ("ing", "ed", "es", "s", "e")
 STEM_MIN_LEN = 3
-NON_ALNUM_RE = re.compile(r"[^0-9a-zA-Z_]+")
+
+
+def _rust_lines(text: str) -> List[str]:
+    """Mirror Rust ``str::lines()``: split strictly on LF and strip one trailing CR per line."""
+    if not text:
+        return []
+    parts = text.split("\n")
+    if parts and parts[-1] == "":
+        parts.pop()
+    return [p[:-1] if p.endswith("\r") else p for p in parts]
+
+
+def _reject_duplicate_json_keys(pairs: List[Tuple[str, object]]) -> Dict[str, object]:
+    """json.loads object_pairs_hook that fails closed on duplicate JSON keys."""
+    obj: Dict[str, object] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        obj[key] = value
+    return obj
 
 
 class UnusableInputError(Exception):
@@ -403,7 +421,7 @@ def read_regular_text(root: Path, parts: Sequence[str]) -> str:
 def read_regular_json(root: Path, parts: Sequence[str]) -> object:
     text = read_regular_text(root, parts)
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=_reject_duplicate_json_keys)
     except ValueError as exc:
         raise GateFailure(f"{_rel_display(parts)}: invalid JSON: {exc}") from exc
 
@@ -415,7 +433,7 @@ def check_changelog_no_duplicate_bullets_8583(root: Path) -> None:
     text = read_regular_text(root, CHANGELOG_REL)
     section = CHANGELOG_INITIAL_SECTION
     seen: Dict[Tuple[str, str], List[int]] = collections.defaultdict(list)
-    for idx, line in enumerate(text.splitlines(), 1):
+    for idx, line in enumerate(_rust_lines(text), 1):
         if line.startswith(CHANGELOG_HEADER_PREFIX):
             section = line[:CHANGELOG_EXCERPT_LEN]
             continue
@@ -440,7 +458,7 @@ def check_changelog_no_duplicate_bullets_8583(root: Path) -> None:
 def check_identity_docs_pins_8504_8510(root: Path) -> None:
     arch_text = read_regular_text(root, ARCH_REF_REL)
     arch_name = _rel_display(ARCH_REF_REL)
-    rows = [(idx, line) for idx, line in enumerate(arch_text.splitlines(), 1) if AGENT_ID_CELL in line]
+    rows = [(idx, line) for idx, line in enumerate(_rust_lines(arch_text), 1) if AGENT_ID_CELL in line]
     if not rows:
         raise GateFailure(f"{arch_name}: missing {AGENT_ID_CELL} row")
     if len(rows) > 1:
@@ -455,7 +473,7 @@ def check_identity_docs_pins_8504_8510(root: Path) -> None:
 
     admin_text = read_regular_text(root, ADMIN_GUIDE_REL)
     admin_name = _rel_display(ADMIN_GUIDE_REL)
-    for idx, line in enumerate(admin_text.splitlines(), 1):
+    for idx, line in enumerate(_rust_lines(admin_text), 1):
         if STALE_ATTESTATION in line:
             raise GateFailure(f"{admin_name}:{idx}: obsolete federation claim: {line}")
 
@@ -785,7 +803,7 @@ def _paragraph_after(text: str, marker: str) -> str:
     if at < 0:
         raise GateFailure(f"marker {marker!r} missing")
     parts: List[str] = []
-    for line in text[at:].splitlines():
+    for line in _rust_lines(text[at:]):
         body = line.lstrip("/").strip()
         if not body or (parts and line.lstrip().startswith("#[")):
             break
@@ -802,7 +820,7 @@ def check_wake_hub_verifier_wording_7786(root: Path) -> None:
         if WAKE_HUB_STALE_CLAUSE in text:
             raise GateFailure(f"{rel} still contains the stale clause {WAKE_HUB_STALE_CLAUSE!r}")
         collapsed_tokens: List[str] = []
-        for line in text.splitlines():
+        for line in _rust_lines(text):
             collapsed_tokens.extend(line.lstrip().lstrip("/").lstrip("!").split())
         collapsed = " ".join(collapsed_tokens).replace("[ ", "[").replace(" ]", "]")
         for stale in (WAKE_HUB_STALE_CLAUSE, WAKE_HUB_STALE_CLAUSE_LINKED):
@@ -825,7 +843,7 @@ def check_wake_hub_verifier_wording_7786(root: Path) -> None:
 # ===========================================================================
 def _collapse_comment_text(text: str) -> str:
     tokens: List[str] = []
-    for line in text.splitlines():
+    for line in _rust_lines(text):
         stripped = line.lstrip()
         for prefix in ("//!", "///", "//"):
             if stripped.startswith(prefix):

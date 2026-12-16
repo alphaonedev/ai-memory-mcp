@@ -1426,9 +1426,9 @@ class OsPlantNeverRuns(unittest.TestCase):
                     self.assertEqual(planted, clean)
 
     def test_sibling_scripts_os_plant_table_9365(self):
-        """Table over the 33 sibling scripts (31 on release/v1.0.0 + hf_home_private #9509 + prune_corrupt_profraw): ``--help`` with an os.py plant equals the clean run."""
+        """Table over the 34 sibling scripts (31 on release/v1.0.0 + hf_home_private #9509 + prune_corrupt_profraw + check_migrated_doc_gates #10749): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 33)
+        self.assertEqual(len(scripts), 34)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:

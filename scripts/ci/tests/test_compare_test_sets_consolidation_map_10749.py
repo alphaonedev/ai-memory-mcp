@@ -159,7 +159,7 @@ class ConsolidationMapValidation(unittest.TestCase):
                     cts.parse_consolidation_map(json.dumps(payload))
 
     def test_rejects_invalid_old_bin_new_bin_and_mod_prefix(self):
-        bad_bins = ['', '123bad', 'bin/a', 'a::b', 'a b', 'lib', 'a.rs', 42]
+        bad_bins = ['', '123bad', 'bin/a', 'a::b', 'a b', 'lib', 'a.rs', 'lib\n', 'old_a\n', 'it_core\n', 42]
         for bad in bad_bins:
             with self.subTest(old_bin=bad):
                 if isinstance(bad, str):
@@ -171,13 +171,37 @@ class ConsolidationMapValidation(unittest.TestCase):
                 with self.assertRaises(cts.ParseError):
                     cts.parse_consolidation_map(json.dumps(payload))
 
-        bad_prefixes = ['', '123bad', '::leading', 'trailing::', 'a:::b', 'a-b', 'a/b', 'a b', 'a::123', 99]
+        bad_prefixes = ['', '123bad', '::leading', 'trailing::', 'a:::b', 'a-b', 'a/b', 'a b', 'a::123', 'm\n', 'm::sub\n', 99]
         for bad in bad_prefixes:
             with self.subTest(mod_prefix=bad):
                 payload = {'version': 1, 'mappings': {'old_a': {'new_bin': 'it_x', 'mod_prefix': bad}}}
                 with self.assertRaises(cts.ParseError) as ctx:
                     cts.parse_consolidation_map(json.dumps(payload))
                 self.assertIn('mod_prefix', str(ctx.exception))
+
+    def test_rejects_duplicate_json_keys_at_all_levels(self):
+        cases = (
+            ('dup version', '{"version": 2, "version": 1, "mappings": {}}'),
+            ('dup mappings', '{"version": 1, "mappings": {"a": {"new_bin": "b1", "mod_prefix": "m1"}}, "mappings": {}}'),
+            ('dup old_bin', '{"version": 1, "mappings": {"old_a": {"new_bin": "it_one", "mod_prefix": "m1"}, "old_a": {"new_bin": "it_two", "mod_prefix": "m2"}}}'),
+            ('dup entry key', '{"version": 1, "mappings": {"old_a": {"new_bin": "it_one", "new_bin": "it_two", "mod_prefix": "m1"}}}'),
+        )
+        for label, raw in cases:
+            with self.subTest(label=label):
+                with self.assertRaises(cts.ParseError) as ctx:
+                    cts.parse_consolidation_map(raw)
+                self.assertIn('duplicate JSON key', str(ctx.exception))
+
+    def test_validates_optional_comment_is_string(self):
+        self.assertEqual(
+            cts.parse_consolidation_map(json.dumps({'version': 1, '_comment': 'ok note', 'mappings': {}})),
+            {},
+        )
+        for bad in ({'evil': 1}, ['a'], 123, True, None):
+            with self.subTest(comment=bad):
+                with self.assertRaises(cts.ParseError) as ctx:
+                    cts.parse_consolidation_map(json.dumps({'version': 1, '_comment': bad, 'mappings': {}}))
+                self.assertIn('_comment', str(ctx.exception))
 
     def test_rejects_duplicate_target_collision_in_map(self):
         payload = {
@@ -384,6 +408,17 @@ class ConsolidationMapCli(unittest.TestCase):
         self.assertEqual(done.returncode, 2)
         self.assertIn('not a regular file', done.stderr)
 
+        # Intra-directory symlink is also refused fail-closed (no O_NOFOLLOW TOCTOU)
+        intra_link = self.work / 'intra.json'
+        os.symlink(str(self.map_path), str(intra_link))
+        done = self.run_cli(
+            '--cargo-log', str(self.cargo),
+            '--nextest-log', str(self.nextest),
+            '--consolidation-map', str(intra_link),
+        )
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('symlink', done.stderr)
+
         # Symlink escaping its parent directory
         outer = Path(tempfile.mkdtemp(prefix='cts10749-outer-', dir=str(SCRATCH_ROOT)))
         try:
@@ -400,6 +435,30 @@ class ConsolidationMapCli(unittest.TestCase):
             self.assertIn('symlink escapes', done.stderr)
         finally:
             shutil.rmtree(str(outer), ignore_errors=True)
+
+    def test_empty_consolidation_map_flag_fails_closed_exit_two(self):
+        plain_nextest = (
+            '        PASS [   0.011s] ai-memory store::sqlite::tests::alpha\n'
+            '        FAIL [   0.012s] ai-memory store::sqlite::tests::beta\n'
+            '        PASS [   0.004s] ai-memory::bin/ai-memory cli::tests::parse\n'
+            '        PASS [   0.020s] ai-memory::recall_basic recall_one\n'
+            '        PASS [   0.021s] ai-memory::recall_basic sub::nested_two\n'
+            '        FAIL [   0.022s] ai-memory::recall_basic sub::deep::three\n'
+            '        PASS [   0.015s] ai-memory::lifecycle_gc gc_clean\n'
+            '        PASS [   0.016s] ai-memory::lifecycle_gc nested::gc_prune\n'
+            '        PASS [   0.010s] ai-memory::issue_800_batman_mode batman_stays_standalone\n'
+            '     Summary [   0.100s] 9 tests run: 7 passed, 2 failed, 0 skipped\n'
+        )
+        self.nextest.write_text(plain_nextest, encoding='utf-8')
+        for bad_arg in ('', '   '):
+            with self.subTest(bad_arg=bad_arg):
+                done = self.run_cli(
+                    '--cargo-log', str(self.cargo),
+                    '--nextest-log', str(self.nextest),
+                    '--consolidation-map', bad_arg,
+                )
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn('non-empty', done.stderr)
 
     def test_strict_flag_without_consolidation_map_exits_two(self):
         done = self.run_cli(
