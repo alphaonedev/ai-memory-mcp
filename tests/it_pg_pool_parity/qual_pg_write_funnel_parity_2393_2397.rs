@@ -38,14 +38,17 @@
 // #4023: ONE shared loader reads `postgres.rs` AND every child module under
 // `src/store/postgres/` (fail closed on an empty / short file set).
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 //
-#[allow(unused_imports)] use crate::pg_sources;
+#[allow(unused_imports)]
+use crate::pg_sources;
 
 // #9367: the ONE resolver of what is test-only (#4198/#4200), never copied.
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 /// The postgres SAL adapter root, relative to `CARGO_MANIFEST_DIR`. The
 /// scanned source is the root PLUS every child module (see `pg_sources`).

@@ -32,10 +32,12 @@
 //! network). CLI and MCP-stdio rows drive the real binary with `--db` under
 //! the cargo target scratch root.
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 fn pg_skip_or_fail_closed(label: &str) {
     assert!(

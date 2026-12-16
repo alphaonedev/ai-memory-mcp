@@ -18,7 +18,8 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;

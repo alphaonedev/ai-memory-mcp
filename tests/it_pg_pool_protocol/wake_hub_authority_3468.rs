@@ -153,7 +153,8 @@ fn expired_cache_and_future_cache_are_refused() {
 // (the ONE guard every guarded pg cell calls); this file no longer carries
 // a private copy of it.
 //
-#[allow(unused_imports)] use crate::common::lane_db;
+#[allow(unused_imports)]
+use crate::common::lane_db;
 
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]

@@ -7,10 +7,12 @@
 //! here so they run once.
 
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use cfg_test_modules::{cfg_requires_test, production_sources, strip_cfg_test_inline_mods};
 

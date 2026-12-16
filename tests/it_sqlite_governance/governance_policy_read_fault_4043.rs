@@ -14,7 +14,8 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};

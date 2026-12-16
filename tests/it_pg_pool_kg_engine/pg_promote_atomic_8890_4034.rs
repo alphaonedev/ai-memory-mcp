@@ -35,7 +35,8 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 use std::sync::Arc;
 

@@ -283,7 +283,8 @@ async fn h9355_sqlite_std_get_default_mode_unchanged() {
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 #[cfg(feature = "sal-postgres")]
 mod postgres_cells {

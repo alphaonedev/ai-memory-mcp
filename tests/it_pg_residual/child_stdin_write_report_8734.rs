@@ -17,7 +17,8 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};

@@ -19,12 +19,15 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 //
-#[allow(unused_imports)] use crate::route_table;
+#[allow(unused_imports)]
+use crate::route_table;
 
 use std::collections::HashMap;
 use std::sync::Arc;

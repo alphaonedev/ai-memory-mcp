@@ -43,7 +43,8 @@ use ai_memory::models::{Citation, Memory, MemoryKind, SourceSpan, Tier};
 use ai_memory::storage;
 use ai_memory::validate;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_conn as fresh_db;
 
 // ---------------------------------------------------------------------------

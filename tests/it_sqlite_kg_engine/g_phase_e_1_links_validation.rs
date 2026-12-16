@@ -24,7 +24,8 @@
 //!    `{"error":"invalid_relation","got":...,"allowed":[...]}`.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::models::ConfidenceSource;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

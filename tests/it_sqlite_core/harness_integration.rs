@@ -46,7 +46,8 @@ use ai_memory::profile::Profile;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_conn;
 
 // ---------------------------------------------------------------------------

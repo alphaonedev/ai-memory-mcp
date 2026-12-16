@@ -834,7 +834,8 @@ fn cli_skill_register_inline_smoke_v2() {
 }
 
 //
-#[allow(unused_imports)] use crate::operator_log_capture as operator_capture;
+#[allow(unused_imports)]
+use crate::operator_log_capture as operator_capture;
 
 /// Both the HTTP and MCP promotion funnels share the escaped operator channel.
 #[test]

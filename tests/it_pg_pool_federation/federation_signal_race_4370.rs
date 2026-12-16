@@ -59,10 +59,12 @@ use ai_memory::models::{Signal, SignalType};
 
 const PEER: &str = "ai:peer-4370";
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 const CHILD_POSTURE_ENV: &str = "AI_MEMORY_TEST_4370_CHILD";
 

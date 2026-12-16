@@ -47,7 +47,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const KEY: &str = "issue-4492-key";
 const ALICE: &str = "ai:alice-4492";
@@ -699,7 +700,8 @@ async fn sqlite_racing_binds_that_jointly_exceed_the_bound_one_refused_4492() {
 /// only ungranted waits on the bind key, never another advisory wait.
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_bind_wait;
+#[allow(unused_imports)]
+use crate::pg_bind_wait;
 #[cfg(feature = "sal-postgres")]
 use pg_bind_wait::await_bind_waiters;
 

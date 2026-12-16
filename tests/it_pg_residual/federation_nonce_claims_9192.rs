@@ -27,10 +27,12 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

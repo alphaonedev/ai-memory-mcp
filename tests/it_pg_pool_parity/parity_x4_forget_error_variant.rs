@@ -29,11 +29,13 @@
 
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::sqlite::SqliteStore;

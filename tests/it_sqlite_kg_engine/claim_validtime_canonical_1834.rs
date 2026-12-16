@@ -40,7 +40,8 @@ use ai_memory::storage;
 use ai_memory::validate::canonicalize_valid_time;
 use std::sync::{Mutex, OnceLock};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_conn as fresh_db;
 
 fn test_serial() -> &'static Mutex<()> {

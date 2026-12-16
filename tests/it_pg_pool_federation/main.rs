@@ -5,7 +5,7 @@
 // Execution class: pg_pool (70 consolidated test modules).
 
 #[path = "../common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod common;
 #[allow(unused_imports)]
 pub(crate) use common::child_stdin_report;
@@ -16,11 +16,11 @@ pub(crate) use common::pg_barrier;
 pub(crate) use common::tmp_retain;
 
 #[path = "../common/key_dir_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod key_dir_sandbox;
 
 #[path = "../wake_hub_harness/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod wake_hub_harness;
 
 #[cfg(feature = "sal-postgres")]

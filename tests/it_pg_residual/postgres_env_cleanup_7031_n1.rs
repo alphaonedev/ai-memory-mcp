@@ -17,7 +17,8 @@
 
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::postgres_env::{CleanupError, PostgresTestEnv, drop_schema_bounded};
 use sqlx::PgPool;

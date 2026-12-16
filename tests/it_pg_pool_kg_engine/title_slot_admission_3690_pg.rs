@@ -20,7 +20,8 @@ use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Ti
 use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{CallerContext, MemoryStore, StoreError};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::pg_barrier::ScratchDb;
 
 fn mem(id: &str, ns: &str, title: &str, content: &str) -> Memory {

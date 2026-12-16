@@ -54,7 +54,8 @@ use std::time::Duration;
 use ai_memory::store::KgBackend;
 use ai_memory::store::postgres::PostgresStore;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::{age_url, postgres_url};
 
 use sqlx::Row;

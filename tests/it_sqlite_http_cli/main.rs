@@ -5,7 +5,7 @@
 // Execution class: sqlite_parallel (88 consolidated test modules).
 
 #[path = "../common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod common;
 #[allow(unused_imports)]
 pub(crate) use common::child_stdin_report;
@@ -13,11 +13,11 @@ pub(crate) use common::child_stdin_report;
 pub(crate) use common::tmp_retain;
 
 #[path = "../common/cfg_test_modules.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod cfg_test_modules;
 
 #[path = "../common/key_dir_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod key_dir_sandbox;
 
 #[path = "../common/operator_log_capture.rs"]
@@ -27,7 +27,7 @@ mod operator_log_capture;
 pub(crate) use operator_log_capture as operator_capture;
 
 #[path = "../common/pathpin.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pathpin;
 
 #[path = "../common/restore_harness_selftest.rs"]
@@ -35,7 +35,7 @@ mod pathpin;
 mod restore_harness_selftest;
 
 #[path = "../common/restore_seed.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod restore_seed;
 
 #[path = "../common/restore_seed_selftest.rs"]
@@ -43,12 +43,12 @@ mod restore_seed;
 mod restore_seed_selftest;
 
 #[path = "../common/restore_snapshot.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod restore_snapshot;
 
 #[cfg(unix)]
 #[path = "../export_privacy_fixture/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod export_privacy_fixture;
 
 mod api_reference_http_sweep_3416;

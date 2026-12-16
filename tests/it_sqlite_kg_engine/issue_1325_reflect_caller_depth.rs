@@ -27,11 +27,13 @@ use ai_memory::mcp::handle_reflect;
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use ai_memory::storage as db;
 use chrono::Utc;
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use rusqlite::Connection;
 use serde_json::json;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_conn;
 
 fn insert_depth0_observation(conn: &Connection, namespace: &str, title: &str) -> String {

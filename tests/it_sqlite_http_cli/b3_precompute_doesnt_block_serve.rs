@@ -39,7 +39,8 @@ use assert_cmd::cargo::CommandCargoExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::free_port;
 
 /// #1721 — project-local scratch DB path (no /tmp writes; CLAUDE.md hard rule).

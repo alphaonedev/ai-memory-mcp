@@ -242,6 +242,7 @@ COMMON_PG_SUBMODS: frozenset[str] = frozenset({
     "postgres_env",
     "pg_isolate",
     "pg_barrier",
+    "pg_test_pool",
 })
 COMMON_ALL_SUBMODS: frozenset[str] = COMMON_UNCONDITIONAL_SUBMODS | COMMON_PG_SUBMODS
 
@@ -803,7 +804,7 @@ def transform_test_source(
                 span_text = src[attr_abs_start : m.end()]
                 between = src[attr_abs_end : m.start()]
                 # Preserve any other attributes between #[path] and mod (e.g. #[allow(dead_code)])
-                use_stmt = f"#[allow(unused_imports)] {vis}use crate::common;"
+                use_stmt = f"#[allow(unused_imports)]\n{vis}use crate::common;"
                 new_text = _replace_preserving_lines(span_text, between, use_stmt)
                 replacements.append((attr_abs_start, m.end(), new_text))
                 continue
@@ -832,7 +833,7 @@ def transform_test_source(
                     )
                 span_text = src[attr_abs_start : m.end()]
                 between = src[attr_abs_end : m.start()]
-                use_stmt = f"#[allow(unused_imports)] {vis}use {target_use};"
+                use_stmt = f"#[allow(unused_imports)]\n{vis}use {target_use};"
                 new_text = _replace_preserving_lines(span_text, between, use_stmt)
                 replacements.append((attr_abs_start, m.end(), new_text))
                 continue
@@ -848,7 +849,7 @@ def transform_test_source(
                 )
                 span_text = src[attr_abs_start : m.end()]
                 between = src[attr_abs_end : m.start()]
-                use_stmt = f"#[allow(unused_imports)] {vis}use {target_use};"
+                use_stmt = f"#[allow(unused_imports)]\n{vis}use {target_use};"
                 new_text = _replace_preserving_lines(span_text, between, use_stmt)
                 replacements.append((attr_abs_start, m.end(), new_text))
                 continue
@@ -872,11 +873,11 @@ def transform_test_source(
         # No #[path] attribute on this `mod <name>;`:
         if mod_name == "common":
             uses_common = True
-            replacements.append((m.start(), m.end(), f"#[allow(unused_imports)] {vis}use crate::common;"))
+            replacements.append((m.start(), m.end(), f"#[allow(unused_imports)]\n{vis}use crate::common;"))
             continue
         if mod_name in SHARED_MOD_DIRS:
             hoisted_helpers.setdefault(f"{mod_name}/mod.rs", set()).add(mod_name)
-            replacements.append((m.start(), m.end(), f"#[allow(unused_imports)] {vis}use crate::{mod_name};"))
+            replacements.append((m.start(), m.end(), f"#[allow(unused_imports)]\n{vis}use crate::{mod_name};"))
             continue
 
     # 3. Rewrite `include!`, `include_str!`, `include_bytes!` relative paths (at any brace depth, outside comments/strings).
@@ -940,7 +941,7 @@ def transform_test_source(
             code,
         ):
             if depth_at(braces, m.start()) == 0 and not overlaps_occupied(m.start(), m.end()):
-                replacements.append((m.start(), m.start(), f"{m.group('indent')}#[allow(unused_imports)] "))
+                replacements.append((m.start(), m.start(), f"{m.group('indent')}#[allow(unused_imports)]\n"))
 
     # 6. Disambiguate empty-array `Vec<usize>` PartialEq against `serde_json::Value`
     # when a pure-std test shares a crate with `serde_json`-importing siblings.
@@ -1034,11 +1035,24 @@ def transform_moved_subdir_rs(
 # ---------------------------------------------------------------------------
 # Generating `tests/<bin>/main.rs`
 # ---------------------------------------------------------------------------
+INNER_ALLOW_DEAD_CODE_RE = re.compile(r"#!\s*\[\s*allow\s*\([^)]*\bdead_code\b")
+
+
+def _helper_allow_attr(tests_dir: Path | None, h_path: str) -> str:
+    """Avoid clippy::duplicated_attributes when a hoisted helper already declares `#![allow(dead_code)]`."""
+    if tests_dir is not None:
+        target = tests_dir / h_path
+        if target.is_file() and INNER_ALLOW_DEAD_CODE_RE.search(target.read_text(encoding="utf-8", errors="ignore")):
+            return "#[allow(unused_imports)]"
+    return "#[allow(dead_code, unused_imports)]"
+
+
 def render_binary_main_rs(
     bin_name: str,
     exec_class: str,
     members: list[tuple[str, dict[str, Any]]],
     bin_uses_common: bool,
+    tests_dir: Path | None = None,
 ) -> str:
     """Render deterministic ``tests/<bin_name>/main.rs``."""
     lines: list[str] = [
@@ -1071,7 +1085,7 @@ def render_binary_main_rs(
     if bin_uses_common:
         lines.extend([
             '#[path = "../common/mod.rs"]',
-            "#[allow(dead_code, unused_imports)]",
+            _helper_allow_attr(tests_dir, "common/mod.rs"),
             "mod common;",
         ])
         for sub in sorted(used_common_submods):
@@ -1081,7 +1095,7 @@ def render_binary_main_rs(
                 lines.append(f"pub(crate) use common::{sub};")
                 lines.append('#[cfg(not(feature = "sal-postgres"))]')
                 lines.append(f'#[path = "../common/{sub}.rs"]')
-                lines.append("#[allow(dead_code, unused_imports)]")
+                lines.append(_helper_allow_attr(tests_dir, f"common/{sub}.rs"))
                 lines.append(f"mod {sub};")
             elif sub in COMMON_PG_SUBMODS:
                 lines.append('#[cfg(feature = "sal-postgres")]')
@@ -1103,7 +1117,7 @@ def render_binary_main_rs(
         if cfg_expr is not None:
             lines.append(f"#[cfg({cfg_expr})]")
         lines.append(f'#[path = "../{h_path}"]')
-        lines.append("#[allow(dead_code, unused_imports)]")
+        lines.append(_helper_allow_attr(tests_dir, h_path))
         lines.append(f"mod {canon_name};")
         for alias in sorted(aliases):
             if alias != canon_name:
@@ -1480,6 +1494,7 @@ def build_consolidation_plan(repo_root: Path) -> dict[str, Any]:
             exec_class=bin_classes[b],
             members=members,
             bin_uses_common=bin_uses_common[b],
+            tests_dir=tests_dir,
         )
 
     # Transform moved subdir .rs files

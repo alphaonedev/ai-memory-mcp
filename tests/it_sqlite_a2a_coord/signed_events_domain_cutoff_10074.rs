@@ -29,7 +29,8 @@ use rusqlite::params;
 use sha2::{Digest, Sha256};
 
 //
-#[allow(unused_imports)] use crate::home_sandbox;
+#[allow(unused_imports)]
+use crate::home_sandbox;
 
 /// Deterministic seed for the one daemon key this test binary installs. The
 /// process-wide signer is first-install-wins, so every test shares it.

@@ -14,6 +14,10 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "sal-postgres")]
+//
+#[allow(unused_imports)]
+use crate::postgres_env;
 use ai_memory::config::{FeatureTier, HttpIdentityMode, ResolvedScoring, ResolvedTtl};
 use ai_memory::db;
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
@@ -21,9 +25,6 @@ use ai_memory::identity::test_agent_id::AgentIdOverride;
 use ai_memory::models::{Memory, MemoryKind, Tier};
 #[cfg(feature = "sal")]
 use ai_memory::store::MemoryStore;
-#[cfg(feature = "sal-postgres")]
-//
-#[allow(unused_imports)] use crate::postgres_env;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};

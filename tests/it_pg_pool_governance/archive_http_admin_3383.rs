@@ -18,7 +18,8 @@ use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
 
 #[cfg(feature = "sal-postgres")]
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const OWNER_AGENT: &str = "ai:archive-owner-3383";
 const OTHER_AGENT: &str = "ai:archive-other-3383";

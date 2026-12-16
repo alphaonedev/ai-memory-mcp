@@ -17,7 +17,8 @@ use std::time::Duration;
 use tokio::sync::{Mutex, RwLock, Semaphore};
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const CAP: usize = 4;
 const CLIENTS: usize = 64;

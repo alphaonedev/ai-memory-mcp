@@ -24,7 +24,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 const TLS_SUBDIR: &str = "tls";
 const SERVER_CERT_FILE: &str = "server.pem";

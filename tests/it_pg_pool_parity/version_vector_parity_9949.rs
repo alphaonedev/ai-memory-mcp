@@ -48,7 +48,8 @@ use ai_memory::store::{CallerContext, MemoryStore, StoreError};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const AGENT: &str = "ai:vv-parity-9949";
 const NAMESPACE: &str = "vv-parity-9949";

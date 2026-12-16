@@ -30,7 +30,8 @@
 //! `db::resolve_require_approval_above_depth`).
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::config::ResolvedTtl;
 use ai_memory::db;
 use ai_memory::models::{

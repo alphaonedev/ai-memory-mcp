@@ -121,7 +121,8 @@ use sha2::{Digest, Sha256};
 use std::sync::Mutex;
 use tempfile::TempDir;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::EnvVarGuard;
 
 // ---------------------------------------------------------------------------

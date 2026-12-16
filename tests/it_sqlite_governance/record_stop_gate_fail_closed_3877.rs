@@ -24,7 +24,8 @@
 //! give, because a drop removes the stop event too.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use crate::tmp_retain::SidecarTempFile;
 use ai_memory::storage::record_stop::{
     SCOPE_RECORD_PLANE, actuate_sqlite, append_attestation_sqlite, gate_storage_conn,

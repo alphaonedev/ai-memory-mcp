@@ -67,7 +67,8 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::path::{Path, PathBuf};
 

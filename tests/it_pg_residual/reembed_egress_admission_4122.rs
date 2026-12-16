@@ -44,7 +44,8 @@ use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use serde_json::json;
 
 //
-#[allow(unused_imports)] use crate::recording_listener;
+#[allow(unused_imports)]
+use crate::recording_listener;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 

@@ -126,7 +126,8 @@ use ai_memory::mcp::{
 use ai_memory::profile::Profile;
 use clap::Parser;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::{EnvVarGuard, MultiEnvVarGuard};
 
 /// Build the semantic-tier config the capabilities tests need without

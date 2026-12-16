@@ -34,7 +34,8 @@ use ai_memory::subscriptions::{self, MAX_SUBSCRIPTION_DLQ_ROWS};
 use rusqlite::Connection;
 use std::path::Path;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const NS: &str = "_cp_3191";
 

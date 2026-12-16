@@ -33,7 +33,8 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::approvals::{
     SyntheticPermissionRule, clear_synthetic_rules_for_test, list_synthetic_rules,
     record_synthetic_rule,

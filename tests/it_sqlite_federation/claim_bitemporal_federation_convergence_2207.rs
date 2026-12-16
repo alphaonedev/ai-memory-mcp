@@ -38,7 +38,8 @@ use ai_memory::db;
 use ai_memory::models::{Memory, MemoryKind, Tier};
 use ai_memory::storage;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_conn as fresh_db;
 
 const NS: &str = "bitemporal-fed-2207";

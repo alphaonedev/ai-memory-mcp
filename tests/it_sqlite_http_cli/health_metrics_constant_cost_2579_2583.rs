@@ -367,7 +367,8 @@ fn h_control_daemon_serves_a_real_corpus_and_counts_it() {
 // `/metrics` cost and shape; the transport is not what they measure.
 // ---------------------------------------------------------------------------
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// Hang guard for the boot wait (not a product assertion): the former
 /// one-minute deadline, now named.

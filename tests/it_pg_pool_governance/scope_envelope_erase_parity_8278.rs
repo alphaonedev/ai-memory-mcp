@@ -22,11 +22,13 @@ use ai_memory::storage::{ErasureKind, crypto_erase_signable_bytes};
 use rusqlite::params;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 /// The owner of every probe row (the erasure actor of its attestation).
 const AGENT: &str = "ai:erase-8278";

@@ -42,16 +42,21 @@ use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 // #8734: the one declaration lives in `common`; `mcp_stdio_child` reaches it
 // as `super::child_stdin_report`.
-#[allow(unused_imports)] use common::child_stdin_report;
+#[allow(unused_imports)]
+use common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 //
-#[allow(unused_imports)] use crate::mcp_stdio_child;
+#[allow(unused_imports)]
+use crate::mcp_stdio_child;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 /// Number of generated ids drawn from the validator alphabet.
 const GENERATED_ID_CORPUS: usize = 2_048;

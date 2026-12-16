@@ -6,9 +6,11 @@
 //! while continuing to hold the cursor for transient apply errors (such as
 //! `StoreError::Stopped` / `BackendUnavailable`).
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

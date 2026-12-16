@@ -5,36 +5,36 @@
 // Execution class: pg_pool (40 consolidated test modules).
 
 #[path = "../common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod common;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
 #[path = "../common/cfg_test_modules.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod cfg_test_modules;
 
 #[cfg(feature = "sal")]
 #[path = "../common/key_dir_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod key_dir_sandbox;
 
 #[cfg(feature = "sal")]
 #[path = "../common/parity_fault.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod parity_fault;
 
 #[cfg(feature = "sal")]
 #[path = "../common/parity_oracle.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod parity_oracle;
 
 #[path = "../common/pathpin.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pathpin;
 
 #[path = "../common/pg_sources.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pg_sources;
 
 #[cfg(feature = "sal-postgres")]

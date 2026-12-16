@@ -33,17 +33,20 @@
 //! Counts are pinned in BOTH directions so the ledger cannot rot.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::path::Path;
 
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 // The comment/string mask and the whole-identifier scan are shared with the
 // #4447 by-id ceiling (`tests/federation_by_id_unchecked_ceiling_4447.rs`).
 //
-#[allow(unused_imports)] use crate::token_scan;
+#[allow(unused_imports)]
+use crate::token_scan;
 use token_scan::{ident_offsets, mask};
 
 /// `(file, pinned count of the bare token `merge_inbound`, disposition)`.

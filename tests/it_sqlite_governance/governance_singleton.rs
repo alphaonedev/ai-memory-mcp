@@ -13,7 +13,8 @@ use ai_memory::governance::agent_action::{AgentAction, Decision, check_agent_act
 use ai_memory::governance::rules_store::{self, Rule};
 use ed25519_dalek::Signer;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 
 // Hermetic-test pattern: production `enforced_rule_passes` drops

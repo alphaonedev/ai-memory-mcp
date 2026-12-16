@@ -31,7 +31,8 @@
 //
 //
 
-#[allow(unused_imports)] use crate::wake_hub_harness;
+#[allow(unused_imports)]
+use crate::wake_hub_harness;
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};

@@ -55,7 +55,8 @@ use ai_memory::store::postgres::PostgresStore;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::postgres_url;
 
 /// Open an out-of-band `sqlx` pool against the same URL the adapter

@@ -20,13 +20,15 @@
 //! should be a deliberate, justified act.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::path::Path;
 
 // #9367: the ONE resolver of what is test-only (#4198/#4200), never copied.
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 /// The single bounded funnel every read-path query embedding crosses.
 const FUNNEL: &str = "recall_query_embedding";

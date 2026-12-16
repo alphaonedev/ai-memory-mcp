@@ -7,9 +7,11 @@
 
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

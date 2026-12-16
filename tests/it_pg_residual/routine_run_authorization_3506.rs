@@ -10,9 +10,11 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 const OWNER: &str = "ai:routine-owner-3506";
 const STRANGER: &str = "ai:routine-stranger-3506";

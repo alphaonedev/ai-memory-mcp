@@ -54,7 +54,8 @@ use ai_memory::models::{
 use ai_memory::storage as db;
 
 //
-#[allow(unused_imports)] use crate::atomise_gate;
+#[allow(unused_imports)]
+use crate::atomise_gate;
 use atomise_gate::{AtomiseGate, GatedCurator};
 
 /// #1751 — permissive attestation opt-out, the same pin

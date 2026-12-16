@@ -5,9 +5,11 @@
 //! process-wide `OnceLock<SecretScreenMode>` is seeded to `Refuse`.
 
 //
-#[allow(unused_imports)] use crate::signed_forward_p1_8 as fx;
+#[allow(unused_imports)]
+use crate::signed_forward_p1_8 as fx;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use serde_json::{Value, json};
 

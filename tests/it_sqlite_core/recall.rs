@@ -9,7 +9,8 @@
 //! `tests/forensic.rs` ↔ `tests/forensic/bundle_test.rs` pattern.
 
 //
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[path = "recall/wt1e.rs"]
 mod wt1e;

@@ -21,7 +21,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 
 const AGENT_ID: &str = "ai:ledger-3354";
 const ISSUE: &str = "#3354";

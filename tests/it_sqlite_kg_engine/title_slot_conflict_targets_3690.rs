@@ -37,7 +37,8 @@
 //! `tests/title_slot_admission_3690{,_pg}.rs`.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::collections::BTreeMap;
 use std::path::Path;

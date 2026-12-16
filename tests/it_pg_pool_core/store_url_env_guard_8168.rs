@@ -6636,95 +6636,266 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/swarm_guard/mod.rs", "GLOBAL"),
     ("src/test_support.rs", "LOCK"),
     ("src/tls.rs", "LOCK"),
-    ("tests/it_pg_pool_kg_engine/acyclicity_equal_instant_3041.rs", "FLAG_LOCK"),
-    ("tests/it_sqlite_a2a_coord/admin_action_forensic_audit.rs", "LOCK"),
-    ("tests/it_sqlite_auth_identity/admin_audit_chain_913.rs", "LOCK"),
-    ("tests/it_pg_pool_governance/admin_header_pubkey_bind_8494.rs", "LOCK"),
-    ("tests/it_pg_pool_governance/admin_header_trust_credential_routes_8574.rs", "LOCK"),
-    ("tests/it_sqlite_auth_identity/admin_trust_advisory_shared_key.rs", "LOCK"),
-    ("tests/it_sqlite_auth_identity/agent_api_key_admin_route_3474.rs", "ENROLLED_ADMINS"),
-    ("tests/it_sqlite_auth_identity/agent_api_key_admin_route_3474.rs", "LOCK"),
-    ("tests/it_pg_pool_governance/agent_api_key_mint_principal_8535.rs", "LOCK"),
-    ("tests/it_sqlite_auth_identity/agent_attestation_integrity.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_auth_identity/agent_attestation_postgres.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_auth_identity/agent_key_hot_enroll_3418.rs", "ENV_LOCK"),
-    ("tests/it_pg_pool_governance/agent_key_stale_refresh_4066.rs", "LOCK"),
-    ("tests/it_pg_pool_governance/append_only_spine_flagon_g6.rs", "FLAG_LOCK"),
-    ("tests/it_sqlite_governance/append_only_upsert_supersede_2948.rs", "FLAG_LOCK"),
-    ("tests/it_pg_pool_governance/approval_approver_hmac_8495.rs", "LOCK_8495"),
+    (
+        "tests/it_pg_pool_kg_engine/acyclicity_equal_instant_3041.rs",
+        "FLAG_LOCK",
+    ),
+    (
+        "tests/it_sqlite_a2a_coord/admin_action_forensic_audit.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/admin_audit_chain_913.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/admin_header_pubkey_bind_8494.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/admin_header_trust_credential_routes_8574.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/admin_trust_advisory_shared_key.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/agent_api_key_admin_route_3474.rs",
+        "ENROLLED_ADMINS",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/agent_api_key_admin_route_3474.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/agent_api_key_mint_principal_8535.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/agent_attestation_integrity.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/agent_attestation_postgres.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/agent_key_hot_enroll_3418.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/agent_key_stale_refresh_4066.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/append_only_spine_flagon_g6.rs",
+        "FLAG_LOCK",
+    ),
+    (
+        "tests/it_sqlite_governance/append_only_upsert_supersede_2948.rs",
+        "FLAG_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/approval_approver_hmac_8495.rs",
+        "LOCK_8495",
+    ),
     (
         "tests/it_pg_pool_governance/approval_forgery_and_self_approve_4404.rs",
         "LOCK_4404",
     ),
     ("tests/it_sqlite_kg_engine/atomisation/core.rs", "M"),
     ("tests/it_sqlite_kg_engine/atomisation/core.rs", "SLOT"),
-    ("tests/it_sqlite_governance/audit_exoneration_asymmetry_l7.rs", "LOCK"),
-    ("tests/it_sqlite_governance/audit_truncation_anchor_1850.rs", "LOCK"),
-    ("tests/it_pg_pool_governance/audit_watermark_after_commit_7241.rs", "CELL_LOCK"),
-    ("tests/it_pg_pool_governance/audit_watermark_db_id_scope_2955.rs", "LOCK"),
+    (
+        "tests/it_sqlite_governance/audit_exoneration_asymmetry_l7.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_governance/audit_truncation_anchor_1850.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/audit_watermark_after_commit_7241.rs",
+        "CELL_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/audit_watermark_db_id_scope_2955.rs",
+        "LOCK",
+    ),
     (
         "tests/it_pg_pool_governance/audit_watermark_requires_genesis_7228.rs",
         "CELL_LOCK",
     ),
-    ("tests/it_pg_pool_governance/audit_witness_rollback_7241.rs", "CELL_LOCK"),
-    ("tests/it_pg_pool_governance/audit_witness_truncation_1822.rs", "LOCK"),
+    (
+        "tests/it_pg_pool_governance/audit_witness_rollback_7241.rs",
+        "CELL_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/audit_witness_truncation_1822.rs",
+        "LOCK",
+    ),
     ("tests/it_pg_residual/auto_atomise/core.rs", "M"),
     ("tests/it_sqlite_http_cli/b4_config_cleanup.rs", "LOCK"),
-    ("tests/it_sqlite_kg_engine/batman_atomise_wiring_2983.rs", "LOCK"),
-    ("tests/it_sqlite_ratchets/bias_displacement_invariants_2_6.rs", "M"),
-    ("tests/it_pg_pool_governance/bind_chain_depth_4492.rs", "SERIAL"),
-    ("tests/it_pg_pool_federation/boid_w2a_fleet_rewind_stop_10646.rs", "TEST_LOCK"),
+    (
+        "tests/it_sqlite_kg_engine/batman_atomise_wiring_2983.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_ratchets/bias_displacement_invariants_2_6.rs",
+        "M",
+    ),
+    (
+        "tests/it_pg_pool_governance/bind_chain_depth_4492.rs",
+        "SERIAL",
+    ),
+    (
+        "tests/it_pg_pool_federation/boid_w2a_fleet_rewind_stop_10646.rs",
+        "TEST_LOCK",
+    ),
     (
         "tests/it_sqlite_core/bulk_post_commit_stages_2724.rs",
         "DISPATCH_CELL_LOCK",
     ),
-    ("tests/it_sqlite_core/capture_turn_security_integrity.rs", "ENV_LOCK"),
-    ("tests/it_pg_residual/child_stdin_write_report_8734.rs", "SPAWN_LOCK"),
-    ("tests/it_sqlite_kg_engine/claim_bitemporal_recall_1834.rs", "M"),
-    ("tests/it_sqlite_kg_engine/claim_validtime_canonical_1834.rs", "M"),
-    ("tests/it_sqlite_a2a_coord/cli_install_pretool_hook.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_governance/cli_pending_reject_3448.rs", "LOCK"),
-    ("tests/it_sqlite_http_cli/cli_surface_cluster_r405.rs", "ENV_GUARD"),
-    ("tests/it_pg_pool_kg_engine/clientcert_identity_8590.rs", "APPROVAL_LOCK"),
-    ("tests/it_sqlite_federation/cluster_f_perf_regressions.rs", "TRACE_GUARD"),
-    ("tests/it_sqlite_federation/cluster_f_perf_regressions.rs", "TRACE_LOG"),
+    (
+        "tests/it_sqlite_core/capture_turn_security_integrity.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_residual/child_stdin_write_report_8734.rs",
+        "SPAWN_LOCK",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/claim_bitemporal_recall_1834.rs",
+        "M",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/claim_validtime_canonical_1834.rs",
+        "M",
+    ),
+    (
+        "tests/it_sqlite_a2a_coord/cli_install_pretool_hook.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_governance/cli_pending_reject_3448.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_http_cli/cli_surface_cluster_r405.rs",
+        "ENV_GUARD",
+    ),
+    (
+        "tests/it_pg_pool_kg_engine/clientcert_identity_8590.rs",
+        "APPROVAL_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/cluster_f_perf_regressions.rs",
+        "TRACE_GUARD",
+    ),
+    (
+        "tests/it_sqlite_federation/cluster_f_perf_regressions.rs",
+        "TRACE_LOG",
+    ),
     ("tests/common/home_sandbox.rs", "SANDBOX"),
     ("tests/common/mod.rs", "ENV_LOCK"),
     ("tests/common/operator_log_capture.rs", "ACTIVE_SINK"),
     ("tests/common/parity_oracle.rs", "LINEAGE_FLAGS"),
     ("tests/common/pg_isolate.rs", "PROCESS_CLONE"),
     ("tests/common/tmp_retain.rs", "REGISTRY"),
-    ("tests/it_pg_pool_kg_engine/consolidate_archive_first_9018.rs", "FLAG_LOCK"),
-    ("tests/it_pg_pool_governance/containment_relational_3946.rs", "WARMED"),
+    (
+        "tests/it_pg_pool_kg_engine/consolidate_archive_first_9018.rs",
+        "FLAG_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/containment_relational_3946.rs",
+        "WARMED",
+    ),
     (
         "tests/it_pg_pool_governance/contaminated_stamp_f1_fixes_pg_item3_3266.rs",
         "WARMED",
     ),
-    ("tests/it_pg_pool_governance/contaminated_stamp_pg_item3_3266.rs", "WARMED"),
-    ("tests/it_pg_pool_governance/corrupt_governance_escape_4285.rs", "SERIAL"),
-    ("tests/it_pg_pool_governance/corrupt_governance_severed_4285.rs", "STAR"),
-    ("tests/it_pg_pool_parity/cov3_handlers_postgres.rs", "FED_ENV_LOCK"),
-    ("tests/it_sqlite_http_cli/cov_backup_store_url_3521.rs", "STORE_URL_ENV_LOCK"),
+    (
+        "tests/it_pg_pool_governance/contaminated_stamp_pg_item3_3266.rs",
+        "WARMED",
+    ),
+    (
+        "tests/it_pg_pool_governance/corrupt_governance_escape_4285.rs",
+        "SERIAL",
+    ),
+    (
+        "tests/it_pg_pool_governance/corrupt_governance_severed_4285.rs",
+        "STAR",
+    ),
+    (
+        "tests/it_pg_pool_parity/cov3_handlers_postgres.rs",
+        "FED_ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_http_cli/cov_backup_store_url_3521.rs",
+        "STORE_URL_ENV_LOCK",
+    ),
     (
         "tests/it_sqlite_auth_identity/cov_daemon_passphrase_posture_3521.rs",
         "ALLOW_LAX_ENV_LOCK",
     ),
-    ("tests/it_sqlite_governance/cov_fupb_approvals.rs", "APPROVALS_GLOBAL_LOCK"),
-    ("tests/it_sqlite_federation/cov_fupb_fed_signing.rs", "FED_SIGNING_ENV_LOCK"),
-    ("tests/it_pg_pool_federation/cov_ga2_federation.rs", "FED_ENV_LOCK"),
+    (
+        "tests/it_sqlite_governance/cov_fupb_approvals.rs",
+        "APPROVALS_GLOBAL_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/cov_fupb_fed_signing.rs",
+        "FED_SIGNING_ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_federation/cov_ga2_federation.rs",
+        "FED_ENV_LOCK",
+    ),
     ("tests/it_pg_pool_parity/cov_ga2_handlers_b.rs", "GA2_LOCK"),
-    ("tests/it_pg_pool_federation/cov_ga2_pg_federation.rs", "FED_ENV_LOCK"),
-    ("tests/it_pg_pool_parity/cov_ga2_pg_handlers_2.rs", "ADMIN_ENV_LOCK"),
-    ("tests/it_pg_pool_federation/cov_ga2_r4_federation.rs", "FED_ENV_LOCK"),
+    (
+        "tests/it_pg_pool_federation/cov_ga2_pg_federation.rs",
+        "FED_ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_parity/cov_ga2_pg_handlers_2.rs",
+        "ADMIN_ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_federation/cov_ga2_r4_federation.rs",
+        "FED_ENV_LOCK",
+    ),
     ("tests/it_pg_pool_parity/cov_ga2_r4_handlers.rs", "LOCK"),
-    ("tests/it_sqlite_auth_identity/cov_handlers_gov_admin_1660.rs", "HMAC_LOCK"),
-    ("tests/it_pg_pool_kg_engine/cov_postgres_lineage.rs", "FLAG_LOCK"),
-    ("tests/it_pg_pool_parity/cov_postgres_recovery.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_auth_identity/cov_sal_refusal_arms_3521.rs", "FED_ENV_LOCK"),
-    ("tests/it_pg_pool_core/cross_build_db_compat_8677.rs", "LOCK"),
-    ("tests/it_sqlite_kg_engine/curator_conserves_contradiction_g7.rs", "FLAG_LOCK"),
-    ("tests/it_sqlite_a2a_coord/dispatch_integration.rs", "AUDIT_INIT_LOCK"),
-    ("tests/it_pg_pool_protocol/doctor_over_depth_4715.rs", "SERIAL"),
+    (
+        "tests/it_sqlite_auth_identity/cov_handlers_gov_admin_1660.rs",
+        "HMAC_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_kg_engine/cov_postgres_lineage.rs",
+        "FLAG_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_parity/cov_postgres_recovery.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/cov_sal_refusal_arms_3521.rs",
+        "FED_ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_core/cross_build_db_compat_8677.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/curator_conserves_contradiction_g7.rs",
+        "FLAG_LOCK",
+    ),
+    (
+        "tests/it_sqlite_a2a_coord/dispatch_integration.rs",
+        "AUDIT_INIT_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_protocol/doctor_over_depth_4715.rs",
+        "SERIAL",
+    ),
     (
         "tests/it_pg_pool_kg_engine/embedding_space_provenance_2167.rs",
         "ACTIVE_SPACE_TEST_LOCK",
@@ -6737,43 +6908,118 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "tests/it_pg_pool_kg_engine/embedding_space_provenance_2167_pg.rs",
         "PG_HEAL_ENV_LOCK",
     ),
-    ("tests/it_sqlite_http_cli/embeddings_backfill_batch_config_1260.rs", "L"),
-    ("tests/it_sqlite_auth_identity/encryption_at_rest.rs", "ENV_GATE_LOCK"),
-    ("tests/it_sqlite_auth_identity/encryption_key_absent_3718.rs", "ENV_GATE_LOCK"),
-    ("tests/it_sqlite_auth_identity/encryption_upsert_key_2383.rs", "ENV_GATE_LOCK"),
-    ("tests/it_sqlite_federation/erasure_cold_tier_2064.rs", "LOCK"),
-    ("tests/it_pg_pool_core/export_paging_3288_pg.rs", "CREATE_DB_LOCK"),
-    ("tests/it_sqlite_kg_engine/f53_claimed_vs_attested_e2e.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/fed_archive_restore_lane_3075.rs", "ENV_LOCK"),
-    ("tests/it_pg_pool_federation/fed_archive_restore_lane_3075_pg.rs", "FED_ENV_LOCK"),
-    ("tests/it_pg_pool_federation/fed_checkpoint_lane_3075_pg.rs", "FED_ENV_LOCK"),
+    (
+        "tests/it_sqlite_http_cli/embeddings_backfill_batch_config_1260.rs",
+        "L",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/encryption_at_rest.rs",
+        "ENV_GATE_LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/encryption_key_absent_3718.rs",
+        "ENV_GATE_LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/encryption_upsert_key_2383.rs",
+        "ENV_GATE_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/erasure_cold_tier_2064.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_core/export_paging_3288_pg.rs",
+        "CREATE_DB_LOCK",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/f53_claimed_vs_attested_e2e.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/fed_archive_restore_lane_3075.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_federation/fed_archive_restore_lane_3075_pg.rs",
+        "FED_ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_federation/fed_checkpoint_lane_3075_pg.rs",
+        "FED_ENV_LOCK",
+    ),
     (
         "tests/it_pg_pool_federation/fed_consolidate_source_attest_parity_2863.rs",
         "ENV_LOCK",
     ),
-    ("tests/it_sqlite_federation/fed_inbound_stamp_3624.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/fed_owner_floor_4285.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/fed_pending_identity_quorum_2710_2720.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/fed_require_server_verify_2448.rs", "LOCK"),
-    ("tests/it_pg_pool_federation/fed_rq_03_policy_refuse_stale.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/federation_1566_embed_ship.rs", "LOCK"),
-    ("tests/it_sqlite_federation/federation_1936_checkpoint_fed.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/federation_2168_embed_fingerprint.rs", "LOCK"),
+    (
+        "tests/it_sqlite_federation/fed_inbound_stamp_3624.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/fed_owner_floor_4285.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/fed_pending_identity_quorum_2710_2720.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/fed_require_server_verify_2448.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_federation/fed_rq_03_policy_refuse_stale.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_1566_embed_ship.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_1936_checkpoint_fed.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_2168_embed_fingerprint.rs",
+        "LOCK",
+    ),
     (
         "tests/it_pg_pool_federation/federation_by_id_scope_recheck_4447.rs",
         "SQLITE_CELLS",
     ),
-    ("tests/it_pg_pool_federation/federation_catchup_posture_3582.rs", "ENV_LOCK"),
-    ("tests/it_pg_residual/federation_nonce_claims_9192.rs", "LOCK"),
-    ("tests/it_pg_pool_federation/merge_barrier_9147.rs", "DROP_METRIC_LOCK"),
-    ("tests/it_pg_pool_federation/federation_causal_order_3699.rs", "FED_ENV_LOCK"),
-    ("tests/it_sqlite_federation/federation_checkpoint_ns_scope_2708.rs", "ENV_LOCK"),
+    (
+        "tests/it_pg_pool_federation/federation_catchup_posture_3582.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_residual/federation_nonce_claims_9192.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_federation/merge_barrier_9147.rs",
+        "DROP_METRIC_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_federation/federation_causal_order_3699.rs",
+        "FED_ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_checkpoint_ns_scope_2708.rs",
+        "ENV_LOCK",
+    ),
     (
         "tests/it_pg_pool_federation/federation_confine_ns_scope_2711_pg.rs",
         "FED_ENV_LOCK",
     ),
-    ("tests/it_pg_pool_federation/federation_cursor_peer_time_8743.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/federation_delete_ns_scope_2488.rs", "ENV_LOCK"),
+    (
+        "tests/it_pg_pool_federation/federation_cursor_peer_time_8743.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_delete_ns_scope_2488.rs",
+        "ENV_LOCK",
+    ),
     (
         "tests/it_pg_pool_federation/federation_delete_ns_scope_2488_pg.rs",
         "FED_ENV_LOCK",
@@ -6782,8 +7028,14 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "tests/it_pg_pool_federation/federation_dequarantine_crossid_3901.rs",
         "FED_ENV_LOCK",
     ),
-    ("tests/it_pg_pool_federation/federation_inbox_wake_3631.rs", "FED_ENV_LOCK"),
-    ("tests/it_sqlite_federation/federation_legacy_row_visibility_978.rs", "ENV_LOCK"),
+    (
+        "tests/it_pg_pool_federation/federation_inbox_wake_3631.rs",
+        "FED_ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_legacy_row_visibility_978.rs",
+        "ENV_LOCK",
+    ),
     (
         "tests/it_pg_pool_federation/federation_merge_scope_recheck_4023.rs",
         "FED_ENV_LOCK",
@@ -6796,200 +7048,578 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "tests/it_sqlite_federation/federation_namespace_meta_descendant_2536.rs",
         "ENV_LOCK",
     ),
-    ("tests/it_sqlite_federation/federation_nonce_replay_922.rs", "LOCK"),
-    ("tests/it_pg_pool_federation/federation_ns_meta_ancestor_gate_4478.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/federation_ns_meta_scope_2479.rs", "ENV_LOCK"),
-    ("tests/it_pg_pool_federation/federation_ns_meta_scope_2479_pg.rs", "FED_ENV_LOCK"),
+    (
+        "tests/it_sqlite_federation/federation_nonce_replay_922.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_federation/federation_ns_meta_ancestor_gate_4478.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_ns_meta_scope_2479.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_federation/federation_ns_meta_scope_2479_pg.rs",
+        "FED_ENV_LOCK",
+    ),
     (
         "tests/it_pg_pool_federation/federation_outbound_scope_serve_9996.rs",
         "SERVE_ENV_LOCK",
     ),
-    ("tests/it_sqlite_federation/federation_peer_enrolled_2912.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/federation_pending_ns_scope_2478.rs", "ENV_LOCK"),
+    (
+        "tests/it_sqlite_federation/federation_peer_enrolled_2912.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_pending_ns_scope_2478.rs",
+        "ENV_LOCK",
+    ),
     (
         "tests/it_pg_pool_federation/federation_pending_ns_scope_2478_pg.rs",
         "FED_ENV_LOCK",
     ),
-    ("tests/it_sqlite_federation/federation_pending_reject_ns_2532.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/federation_pending_resurrection_2529.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/federation_plaintext_peer_2477.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/federation_receive_coord_screen_3049.rs", "LOCK"),
-    ("tests/it_sqlite_federation/federation_signal_authorship_1843.rs", "LOCK"),
+    (
+        "tests/it_sqlite_federation/federation_pending_reject_ns_2532.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_pending_resurrection_2529.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_plaintext_peer_2477.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_receive_coord_screen_3049.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_signal_authorship_1843.rs",
+        "LOCK",
+    ),
     (
         "tests/it_pg_pool_federation/federation_signal_forged_redact_4027.rs",
         "FED_ENV_LOCK",
     ),
-    ("tests/it_sqlite_federation/federation_sync_push_catchup_sig_2297.rs", "LOCK"),
-    ("tests/it_sqlite_federation/federation_sync_push_tofu_1056.rs", "LOCK"),
-    ("tests/it_pg_residual/federation_sync_seq_9082.rs", "ENV_LOCK"),
+    (
+        "tests/it_sqlite_federation/federation_sync_push_catchup_sig_2297.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_sync_push_tofu_1056.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_residual/federation_sync_seq_9082.rs",
+        "ENV_LOCK",
+    ),
     ("tests/it_pg_residual/federation_sync_seq_9082.rs", "KEYS"),
-    ("tests/it_sqlite_federation/federation_sync_since_sig_1031.rs", "LOCK"),
-    ("tests/it_sqlite_federation/federation_sync_since_watermark_2441.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/federation_sync_state_merge_1709.rs", "LOCK"),
+    (
+        "tests/it_sqlite_federation/federation_sync_since_sig_1031.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_sync_since_watermark_2441.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/federation_sync_state_merge_1709.rs",
+        "LOCK",
+    ),
     (
         "tests/it_pg_pool_federation/federation_tombstone_admission_race_4029.rs",
         "SERIAL",
     ),
-    ("tests/it_pg_pool_federation/federation_transition_nonce_4024.rs", "FED_ENV_LOCK"),
+    (
+        "tests/it_pg_pool_federation/federation_transition_nonce_4024.rs",
+        "FED_ENV_LOCK",
+    ),
     (
         "tests/it_sqlite_federation/federation_visibility_non_bypassable_8261.rs",
         "ENV_LOCK",
     ),
-    ("tests/it_sqlite_federation/federation_write_ns_scope_2447.rs", "ENV_LOCK"),
-    ("tests/it_pg_pool_federation/federation_write_ns_scope_2447_pg.rs", "FED_ENV_LOCK"),
-    ("tests/it_sqlite_governance/forensic/wt1e_chain_test.rs", "M"),
+    (
+        "tests/it_sqlite_federation/federation_write_ns_scope_2447.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_federation/federation_write_ns_scope_2447_pg.rs",
+        "FED_ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_governance/forensic/wt1e_chain_test.rs",
+        "M",
+    ),
     ("tests/it_sqlite_governance/forensic_audit_log.rs", "LOCK"),
     ("tests/it_sqlite_kg_engine/form_1_synthesis.rs", "LOCK"),
-    ("tests/it_sqlite_kg_engine/form_2_synchronous_atomise.rs", "M"),
+    (
+        "tests/it_sqlite_kg_engine/form_2_synchronous_atomise.rs",
+        "M",
+    ),
     ("tests/it_sqlite_kg_engine/form_4_provenance.rs", "M"),
-    ("tests/it_sqlite_governance/fts_corrupt_vtab_9273.rs", "TRACE_9273"),
+    (
+        "tests/it_sqlite_governance/fts_corrupt_vtab_9273.rs",
+        "TRACE_9273",
+    ),
     (
         "tests/it_pg_pool_kg_engine/g3_postgres_verify_link_signature_roundtrip.rs",
         "LOCK",
     ),
-    ("tests/it_timing_exclusive/g_issue_238_sender_attestation.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_federation/g_issue_239_sync_scope.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_governance/governance_audit_verdict_2634.rs", "LOCK"),
-    ("tests/it_pg_pool_governance/governance_chain_depth_4477.rs", "SERIAL"),
-    ("tests/it_sqlite_governance/governance_l16_activation.rs", "LOCK"),
-    ("tests/it_sqlite_governance/governance_policy_attribution_4044.rs", "LOCK"),
-    ("tests/it_sqlite_governance/governance_policy_attribution_4044.rs", "TRIGGER_DB"),
-    ("tests/it_sqlite_governance/governance_policy_attribution_4044.rs", "TRIGGER_SQL"),
-    ("tests/it_sqlite_governance/governance_policy_read_fault_4043.rs", "ENV_LOCK"),
-    ("tests/it_pg_pool_governance/governance_policy_read_fault_4043_pg.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_governance/governance_pre_write_fxc5_sqlite.rs", "HOOK_MODE"),
-    ("tests/it_sqlite_governance/governance_pre_write_fxc5_sqlite.rs", "M"),
+    (
+        "tests/it_timing_exclusive/g_issue_238_sender_attestation.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/g_issue_239_sync_scope.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_governance/governance_audit_verdict_2634.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/governance_chain_depth_4477.rs",
+        "SERIAL",
+    ),
+    (
+        "tests/it_sqlite_governance/governance_l16_activation.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_governance/governance_policy_attribution_4044.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_governance/governance_policy_attribution_4044.rs",
+        "TRIGGER_DB",
+    ),
+    (
+        "tests/it_sqlite_governance/governance_policy_attribution_4044.rs",
+        "TRIGGER_SQL",
+    ),
+    (
+        "tests/it_sqlite_governance/governance_policy_read_fault_4043.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/governance_policy_read_fault_4043_pg.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_governance/governance_pre_write_fxc5_sqlite.rs",
+        "HOOK_MODE",
+    ),
+    (
+        "tests/it_sqlite_governance/governance_pre_write_fxc5_sqlite.rs",
+        "M",
+    ),
     (
         "tests/it_pg_pool_governance/governance_pre_write_postgres_parity.rs",
         "HOOK_VERDICT",
     ),
-    ("tests/it_pg_pool_governance/governance_pre_write_postgres_parity.rs", "M"),
-    ("tests/it_sqlite_governance/governance_seed_ceremony_3430.rs", "LOCK"),
-    ("tests/it_sqlite_a2a_coord/governance_storage_insert_hook.rs", "HOOK_MODE"),
-    ("tests/it_sqlite_a2a_coord/governance_storage_insert_hook.rs", "M"),
-    ("tests/it_sqlite_a2a_coord/governance_update_hook_1451.rs", "M"),
-    ("tests/it_sqlite_kg_engine/h2_invalidate_link_signed.rs", "ENV_GUARD"),
+    (
+        "tests/it_pg_pool_governance/governance_pre_write_postgres_parity.rs",
+        "M",
+    ),
+    (
+        "tests/it_sqlite_governance/governance_seed_ceremony_3430.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_a2a_coord/governance_storage_insert_hook.rs",
+        "HOOK_MODE",
+    ),
+    (
+        "tests/it_sqlite_a2a_coord/governance_storage_insert_hook.rs",
+        "M",
+    ),
+    (
+        "tests/it_sqlite_a2a_coord/governance_update_hook_1451.rs",
+        "M",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/h2_invalidate_link_signed.rs",
+        "ENV_GUARD",
+    ),
     (
         "tests/it_sqlite_http_cli/health_metrics_constant_cost_2579_2583.rs",
         "TRACE_LOG",
     ),
     ("tests/it_sqlite_core/hot_swap_llm_2166.rs", "LOCK"),
-    ("tests/it_pg_pool_governance/http_capture_attestation_3406.rs", "TEST_LOCK"),
-    ("tests/it_sqlite_auth_identity/i4_memory_replay_authz.rs", "RULES_GUARD"),
+    (
+        "tests/it_pg_pool_governance/http_capture_attestation_3406.rs",
+        "TEST_LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/i4_memory_replay_authz.rs",
+        "RULES_GUARD",
+    ),
     ("tests/it_sqlite_kg_engine/identity_e2e.rs", "ENV_GUARD"),
     (
         "tests/it_pg_residual/identity_lineage_succession.rs",
         "SQLITE_RACE_BARRIERS_10141",
     ),
-    ("tests/it_pg_residual/inference_egress_proxy_redirect_4193.rs", "ENV_LOCK"),
+    (
+        "tests/it_pg_residual/inference_egress_proxy_redirect_4193.rs",
+        "ENV_LOCK",
+    ),
     ("tests/it_sqlite_core/integration.rs", "MINT_LOCK"),
-    ("tests/it_pg_pool_kg_engine/issue_1213_atttypmod_age_schema_scope.rs", "LOCK"),
-    ("tests/it_sqlite_http_cli/issue_1234_daemon_sentinel_bootstrap.rs", "LOCK"),
+    (
+        "tests/it_pg_pool_kg_engine/issue_1213_atttypmod_age_schema_scope.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_http_cli/issue_1234_daemon_sentinel_bootstrap.rs",
+        "LOCK",
+    ),
     (
         "tests/it_pg_pool_governance/issue_1539_bind_pubkey_route.rs",
         "GUARDIAN_ENV_LOCK_10368",
     ),
-    ("tests/it_pg_pool_governance/issue_2059_2060_covenant_pg.rs", "LOCK"),
-    ("tests/it_pg_pool_governance/issue_2059_2060_covenant_write_gates.rs", "LOCK"),
-    ("tests/it_sqlite_governance/issue_2121_2122_2123_covenant_funnels.rs", "LOCK"),
-    ("tests/it_sqlite_kg_engine/issue_2122_synthesis_provenance_enforce.rs", "LOCK"),
-    ("tests/it_sqlite_core/issue_3627_retired_llm_alias.rs", "LOCK"),
-    ("tests/it_pg_pool_kg_engine/issue_4357_reflect_approval_gate_parity.rs", "SERIAL"),
+    (
+        "tests/it_pg_pool_governance/issue_2059_2060_covenant_pg.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/issue_2059_2060_covenant_write_gates.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_governance/issue_2121_2122_2123_covenant_funnels.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/issue_2122_synthesis_provenance_enforce.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_core/issue_3627_retired_llm_alias.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_kg_engine/issue_4357_reflect_approval_gate_parity.rs",
+        "SERIAL",
+    ),
     ("tests/issue_800_batman_mode.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_governance/k10_approval_http.rs", "K10_HTTP_LOCK"),
+    (
+        "tests/it_sqlite_governance/k10_approval_http.rs",
+        "K10_HTTP_LOCK",
+    ),
     (
         "tests/it_pg_pool_governance/k10_approval_postgres_dispatch_1618.rs",
         "K10_PG_DISPATCH_LOCK",
     ),
-    ("tests/it_sqlite_governance/k10_approval_security.rs", "K10_SECURITY_LOCK"),
-    ("tests/it_sqlite_core/k10_remember_forever.rs", "REMEMBER_LOCK"),
-    ("tests/it_sqlite_auth_identity/k7_hmac.rs", "K7_HMAC_GLOBAL_LOCK"),
-    ("tests/it_sqlite_kg_engine/k9_kg_invalidate_governance_gate.rs", "LOCK"),
-    ("tests/it_sqlite_auth_identity/key_dir_posture_3198.rs", "LOCK"),
-    ("tests/it_sqlite_kg_engine/kg_query_visibility_3386.rs", "ENV_GUARD"),
-    ("tests/it_sqlite_http_cli/l07_3_chunk_d_http_surface.rs", "HMAC_LOCK"),
-    ("tests/it_sqlite_http_cli/lax_perms_hatches_doctor_sink_3813.rs", "LOCK"),
+    (
+        "tests/it_sqlite_governance/k10_approval_security.rs",
+        "K10_SECURITY_LOCK",
+    ),
+    (
+        "tests/it_sqlite_core/k10_remember_forever.rs",
+        "REMEMBER_LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/k7_hmac.rs",
+        "K7_HMAC_GLOBAL_LOCK",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/k9_kg_invalidate_governance_gate.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/key_dir_posture_3198.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/kg_query_visibility_3386.rs",
+        "ENV_GUARD",
+    ),
+    (
+        "tests/it_sqlite_http_cli/l07_3_chunk_d_http_surface.rs",
+        "HMAC_LOCK",
+    ),
+    (
+        "tests/it_sqlite_http_cli/lax_perms_hatches_doctor_sink_3813.rs",
+        "LOCK",
+    ),
     (
         "tests/it_sqlite_core/lifecycle_hidden_rows_unit1_3691_3693_3626.rs",
         "FLAG_LOCK",
     ),
-    ("tests/it_pg_pool_governance/lifecycle_owner_lock_pg_4053.rs", "SERIAL"),
-    ("tests/it_sqlite_kg_engine/lineage_boot_seed_2233.rs", "BOOT_LOCK"),
+    (
+        "tests/it_pg_pool_governance/lifecycle_owner_lock_pg_4053.rs",
+        "SERIAL",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/lineage_boot_seed_2233.rs",
+        "BOOT_LOCK",
+    ),
     ("tests/it_sqlite_kg_engine/lineage_dag_g13.rs", "FLAG_LOCK"),
-    ("tests/it_pg_pool_kg_engine/lineage_schema_masks_loss_3172.rs", "ENV_LOCK"),
-    ("tests/it_pg_pool_kg_engine/link_raise_attest_10410.rs", "LOCK"),
-    ("tests/it_sqlite_kg_engine/link_restore_10388.rs", "DAG_LOCK"),
-    ("tests/it_pg_pool_kg_engine/link_restore_10414.rs", "DAG_LOCK"),
-    ("tests/it_sqlite_mcp/mcp_agent_id_env_isolation_3475.rs", "LOCK"),
-    ("tests/it_pg_pool_protocol/mcp_driver_text_closed_3761.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_mcp/mcp_orphan_owner_gate_9708.rs", "ENV_LOCK"),
+    (
+        "tests/it_pg_pool_kg_engine/lineage_schema_masks_loss_3172.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_kg_engine/link_raise_attest_10410.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/link_restore_10388.rs",
+        "DAG_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_kg_engine/link_restore_10414.rs",
+        "DAG_LOCK",
+    ),
+    (
+        "tests/it_sqlite_mcp/mcp_agent_id_env_isolation_3475.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_protocol/mcp_driver_text_closed_3761.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_mcp/mcp_orphan_owner_gate_9708.rs",
+        "ENV_LOCK",
+    ),
     ("tests/it_sqlite_core/memory_verify.rs", "ENV_GUARD"),
-    ("tests/it_pg_pool_kg_engine/migrate_lineage_roundtrip_3435.rs", "FLAG_LOCK"),
-    ("tests/it_sqlite_auth_identity/mtls_agent_binding_8357.rs", "LOCK"),
-    ("tests/it_sqlite_federation/mtls_cert_peer_binding_2045.rs", "LOCK"),
+    (
+        "tests/it_pg_pool_kg_engine/migrate_lineage_roundtrip_3435.rs",
+        "FLAG_LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/mtls_agent_binding_8357.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/mtls_cert_peer_binding_2045.rs",
+        "LOCK",
+    ),
     (
         "tests/it_pg_pool_governance/node_local_containment_item3_r2_3266.rs",
         "FED_ENV_LOCK",
     ),
-    ("tests/it_pg_pool_governance/owner_gate_toctou_pg_3953.rs", "SERIAL"),
-    ("tests/it_pg_pool_kg_engine/parity_x2_consolidate_link_audit.rs", "SERIAL"),
-    ("tests/it_pg_pool_kg_engine/pg_age_search_path_schema_isolation_7101.rs", "FLAGS"),
+    (
+        "tests/it_pg_pool_governance/owner_gate_toctou_pg_3953.rs",
+        "SERIAL",
+    ),
+    (
+        "tests/it_pg_pool_kg_engine/parity_x2_consolidate_link_audit.rs",
+        "SERIAL",
+    ),
+    (
+        "tests/it_pg_pool_kg_engine/pg_age_search_path_schema_isolation_7101.rs",
+        "FLAGS",
+    ),
     ("tests/it_pg_pool_core/pg_lock_order_4209_4210.rs", "SERIAL"),
     ("tests/it_pg_pool_core/pg_lock_order_4329_4330.rs", "SERIAL"),
-    ("tests/it_pg_pool_core/pg_lost_update_locks_9282.rs", "SERIAL"),
-    ("tests/it_pg_pool_governance/pg_sever_audit_event_3290.rs", "LOCK"),
-    ("tests/it_pg_pool_kg_engine/pillar4_4d_age_unprojection_on_delete_1783.rs", "L"),
-    ("tests/it_sqlite_kg_engine/portability_lineage_cid_2215.rs", "FLAG_LOCK"),
-    ("tests/it_pg_pool_core/postgres_cross_build_db_compat_8677.rs", "LOCK"),
-    ("tests/it_pg_pool_core/postgres_schema_downgrade_guard_2445.rs", "LOCK"),
-    ("tests/it_sqlite_auth_identity/principal_binding_3363.rs", "ENV_GUARD"),
-    ("tests/it_pg_pool_kg_engine/provenance_read_error_surfaces_9435.rs", "FLAG_LOCK"),
-    ("tests/it_pg_pool_federation/quarantine_operator_surface_2402.rs", "LOCK"),
-    ("tests/it_sqlite_core/query_embed_cache_2577.rs", "CACHE_TEST_LOCK"),
-    ("tests/it_sqlite_governance/r40_airgapped_approval.rs", "ENV_LOCK"),
-    ("tests/it_pg_pool_governance/r40_approval_chokepoint.rs", "GLOBAL_LOCK"),
-    ("tests/it_pg_pool_governance/reanchor_ceremony_2004.rs", "LOCK"),
+    (
+        "tests/it_pg_pool_core/pg_lost_update_locks_9282.rs",
+        "SERIAL",
+    ),
+    (
+        "tests/it_pg_pool_governance/pg_sever_audit_event_3290.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_kg_engine/pillar4_4d_age_unprojection_on_delete_1783.rs",
+        "L",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/portability_lineage_cid_2215.rs",
+        "FLAG_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_core/postgres_cross_build_db_compat_8677.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_core/postgres_schema_downgrade_guard_2445.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/principal_binding_3363.rs",
+        "ENV_GUARD",
+    ),
+    (
+        "tests/it_pg_pool_kg_engine/provenance_read_error_surfaces_9435.rs",
+        "FLAG_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_federation/quarantine_operator_surface_2402.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_core/query_embed_cache_2577.rs",
+        "CACHE_TEST_LOCK",
+    ),
+    (
+        "tests/it_sqlite_governance/r40_airgapped_approval.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/r40_approval_chokepoint.rs",
+        "GLOBAL_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/reanchor_ceremony_2004.rs",
+        "LOCK",
+    ),
     ("tests/it_sqlite_core/recall/wt1e.rs", "M"),
     ("tests/it_sqlite_core/recall_purity_p01.rs", "LOCK"),
-    ("tests/it_pg_pool_parity/recall_purity_p01_postgres.rs", "LOCK"),
-    ("tests/it_sqlite_kg_engine/reflect_owner_env_binding_3423.rs", "LOCK"),
-    ("tests/it_sqlite_kg_engine/reflect_read_visibility_caller_3282.rs", "ENV_GUARD"),
-    ("tests/it_sqlite_http_cli/restore_fidelity_9944.rs", "BACKUP_RESTORE"),
-    ("tests/it_sqlite_http_cli/restore_fidelity_9944.rs", "EXPORT_FULL_IMPORT"),
-    ("tests/it_sqlite_http_cli/restore_fidelity_9944.rs", "EXPORT_IMPORT"),
-    ("tests/it_pg_pool_core/restore_fidelity_9944_pg.rs", "DAG_LOCK"),
-    ("tests/it_pg_pool_core/restore_fidelity_9944_pg.rs", "EXPORT_IMPORT"),
+    (
+        "tests/it_pg_pool_parity/recall_purity_p01_postgres.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/reflect_owner_env_binding_3423.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/reflect_read_visibility_caller_3282.rs",
+        "ENV_GUARD",
+    ),
+    (
+        "tests/it_sqlite_http_cli/restore_fidelity_9944.rs",
+        "BACKUP_RESTORE",
+    ),
+    (
+        "tests/it_sqlite_http_cli/restore_fidelity_9944.rs",
+        "EXPORT_FULL_IMPORT",
+    ),
+    (
+        "tests/it_sqlite_http_cli/restore_fidelity_9944.rs",
+        "EXPORT_IMPORT",
+    ),
+    (
+        "tests/it_pg_pool_core/restore_fidelity_9944_pg.rs",
+        "DAG_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_core/restore_fidelity_9944_pg.rs",
+        "EXPORT_IMPORT",
+    ),
     ("tests/it_sqlite_core/retired_provider_aliases.rs", "LOCK"),
-    ("tests/it_sqlite_auth_identity/role_grounding_http_8443.rs", "ENV_LOCK"),
+    (
+        "tests/it_sqlite_auth_identity/role_grounding_http_8443.rs",
+        "ENV_LOCK",
+    ),
     ("tests/it_pg_residual/role_grounding_r5_8443.rs", "ENV_LOCK"),
-    ("tests/it_pg_pool_governance/role_grounding_r6_8443.rs", "ENV_LOCK"),
-    ("tests/it_pg_pool_governance/role_separation_1826.rs", "LOCK"),
-    ("tests/it_pg_pool_governance/rollback_evidence_1946.rs", "LOCK"),
-    ("tests/it_sqlite_http_cli/schema_downgrade_guard_2445.rs", "LOCK"),
-    ("tests/it_sqlite_auth_identity/security_admin_wildcard_980.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_auth_identity/security_authz_isolation_cluster.rs", "ENV_LOCK"),
-    ("tests/it_pg_pool_protocol/serve_postgres_continuation2.rs", "HMAC_SECRET_LOCK"),
-    ("tests/it_sqlite_kg_engine/ship_gate/grand_slam_composition.rs", "LOCK"),
-    ("tests/it_pg_pool_federation/signal_recipient_validation_4408.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_a2a_coord/signed_events_domain_cutoff_10074.rs", "KEY"),
-    ("tests/it_pg_pool_governance/signed_events_legacy_cutoff_10074.rs", "SINK"),
-    ("tests/it_pg_pool_governance/signed_events_legacy_cutoff_10074_pg.rs", "SINK"),
-    ("tests/it_pg_pool_kg_engine/skill_scope_integrity_8832_8834.rs", "ENV_GUARD"),
-    ("tests/it_pg_pool_kg_engine/skills_jail_caller_text_3762.rs", "SERIAL"),
-    ("tests/it_pg_pool_federation/swarm_rewind_pg_item3_3266.rs", "WARMED"),
-    ("tests/it_pg_pool_federation/swarm_rewind_route_item3_3266.rs", "WARMED"),
-    ("tests/it_sqlite_federation/sync_exempt_enforce_9766.rs", "LOCK"),
-    ("tests/it_sqlite_federation/sync_since_clock_authn_peer_9596.rs", "LOCK"),
-    ("tests/it_sqlite_federation/sync_since_visibility_gate_948.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_kg_engine/synthesis_ownership_gate_3173.rs", "LOCK"),
-    ("tests/it_sqlite_auth_identity/tls_import_daemon_3709.rs", "SANDBOX_LOCK"),
-    ("tests/it_pg_residual/transit_encryption_3705.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_auth_identity/transit_encryption_3709_lib.rs", "ENV_LOCK"),
-    ("tests/it_sqlite_auth_identity/trust_propagation_1958_1959.rs", "FLAG_LOCK"),
-    ("tests/it_pg_pool_parity/unit_escape_4356_4357_4285.rs", "SERIAL"),
-    ("tests/it_sqlite_auth_identity/v070_a1_authn.rs", "A1_HMAC_LOCK"),
-    ("tests/it_pg_pool_protocol/wake_hub_write_authority_3578.rs", "TEST_LOCK"),
-    ("tests/it_sqlite_a2a_coord/webhook_terminal_refusal_3790.rs", "KNOB"),
+    (
+        "tests/it_pg_pool_governance/role_grounding_r6_8443.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/role_separation_1826.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_governance/rollback_evidence_1946.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_http_cli/schema_downgrade_guard_2445.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/security_admin_wildcard_980.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/security_authz_isolation_cluster.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_protocol/serve_postgres_continuation2.rs",
+        "HMAC_SECRET_LOCK",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/ship_gate/grand_slam_composition.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_pg_pool_federation/signal_recipient_validation_4408.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_a2a_coord/signed_events_domain_cutoff_10074.rs",
+        "KEY",
+    ),
+    (
+        "tests/it_pg_pool_governance/signed_events_legacy_cutoff_10074.rs",
+        "SINK",
+    ),
+    (
+        "tests/it_pg_pool_governance/signed_events_legacy_cutoff_10074_pg.rs",
+        "SINK",
+    ),
+    (
+        "tests/it_pg_pool_kg_engine/skill_scope_integrity_8832_8834.rs",
+        "ENV_GUARD",
+    ),
+    (
+        "tests/it_pg_pool_kg_engine/skills_jail_caller_text_3762.rs",
+        "SERIAL",
+    ),
+    (
+        "tests/it_pg_pool_federation/swarm_rewind_pg_item3_3266.rs",
+        "WARMED",
+    ),
+    (
+        "tests/it_pg_pool_federation/swarm_rewind_route_item3_3266.rs",
+        "WARMED",
+    ),
+    (
+        "tests/it_sqlite_federation/sync_exempt_enforce_9766.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/sync_since_clock_authn_peer_9596.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_federation/sync_since_visibility_gate_948.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_kg_engine/synthesis_ownership_gate_3173.rs",
+        "LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/tls_import_daemon_3709.rs",
+        "SANDBOX_LOCK",
+    ),
+    (
+        "tests/it_pg_residual/transit_encryption_3705.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/transit_encryption_3709_lib.rs",
+        "ENV_LOCK",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/trust_propagation_1958_1959.rs",
+        "FLAG_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_parity/unit_escape_4356_4357_4285.rs",
+        "SERIAL",
+    ),
+    (
+        "tests/it_sqlite_auth_identity/v070_a1_authn.rs",
+        "A1_HMAC_LOCK",
+    ),
+    (
+        "tests/it_pg_pool_protocol/wake_hub_write_authority_3578.rs",
+        "TEST_LOCK",
+    ),
+    (
+        "tests/it_sqlite_a2a_coord/webhook_terminal_refusal_3790.rs",
+        "KNOB",
+    ),
     ("tests/it_sqlite_mcp/wt1c_mcp_atomise.rs", "M"),
     ("tests/it_sqlite_mcp/wt1c_mcp_atomise.rs", "SLOT"),
 ];

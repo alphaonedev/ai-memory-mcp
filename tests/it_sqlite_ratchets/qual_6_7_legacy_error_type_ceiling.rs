@@ -23,7 +23,8 @@
 //! discipline ratchets toward zero.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::fs;
 use std::path::Path;

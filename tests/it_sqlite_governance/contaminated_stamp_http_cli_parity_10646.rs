@@ -26,7 +26,8 @@ use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 use ai_memory::models::{LifecycleState, Memory, MemoryKind, Tier};
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 const OWNER: &str = "ai:g09a-owner";
 const VICTIM: &str = "ai:g09a-victim";

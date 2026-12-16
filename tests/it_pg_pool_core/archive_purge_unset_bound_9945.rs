@@ -43,11 +43,13 @@ use ai_memory::store::{CallerContext, MemoryStore};
 use ai_memory::validate::{RetentionDays, RetentionDaysError};
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 /// Owner of every seeded row.
 const OWNER: &str = "ai:archive-purge-9945";

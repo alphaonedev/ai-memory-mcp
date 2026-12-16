@@ -22,7 +22,8 @@ use std::process::{Command as StdCommand, Output, Stdio};
 
 use serde_json::{Value, json};
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 
 /// A fresh scratch dir + DB path under the cargo target dir.
 fn scratch(tag: &str) -> (tempfile::TempDir, PathBuf) {

@@ -28,7 +28,8 @@
 //
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -48,7 +49,8 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 //
-#[allow(unused_imports)] use crate::atomise_gate;
+#[allow(unused_imports)]
+use crate::atomise_gate;
 use atomise_gate::{AtomiseGate, GatedCurator};
 
 // ---------------------------------------------------------------------------

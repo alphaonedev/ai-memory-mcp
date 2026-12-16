@@ -13,7 +13,8 @@
 //!
 //! The DENIED twin is `tests/wake_hub_denied_3467.rs`.
 
-#[allow(unused_imports)] use crate::wake_hub_harness;
+#[allow(unused_imports)]
+use crate::wake_hub_harness;
 
 use std::sync::Arc;
 use std::time::Duration;

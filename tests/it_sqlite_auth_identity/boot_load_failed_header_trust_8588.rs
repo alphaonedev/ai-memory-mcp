@@ -14,7 +14,8 @@
 //
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

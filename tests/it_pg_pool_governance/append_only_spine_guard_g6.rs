@@ -67,7 +67,8 @@
 //! ```
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::path::{Path, PathBuf};
 

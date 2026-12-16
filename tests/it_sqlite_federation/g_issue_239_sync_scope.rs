@@ -41,10 +41,12 @@
 //! the attestation allowlist these cases pin is the layer that decides.
 
 //
-#[allow(unused_imports)] use crate::signed_pull;
+#[allow(unused_imports)]
+use crate::signed_pull;
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::models::ConfidenceSource;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

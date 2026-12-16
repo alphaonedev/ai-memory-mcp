@@ -25,7 +25,8 @@
 //! load-bearing on the fanout, not merely on the handler existing.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 

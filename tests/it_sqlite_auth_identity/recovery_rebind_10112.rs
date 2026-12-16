@@ -9,7 +9,8 @@
 //! `AI_MEMORY_RECOVERY_GUARDIAN_PUBKEYS`, and `AI_MEMORY_RECOVERY_THRESHOLD`
 //! stay strictly isolated from parallel library unit tests and live host state.
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;

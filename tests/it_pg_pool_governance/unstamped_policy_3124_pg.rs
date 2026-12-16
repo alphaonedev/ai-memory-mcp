@@ -22,7 +22,8 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use ai_memory::identity::owner_stamp::{
     ENV_UNSTAMPED_MUTATION, MODE_REFUSE, MODE_WARN, PG_CENSUS_SQL,

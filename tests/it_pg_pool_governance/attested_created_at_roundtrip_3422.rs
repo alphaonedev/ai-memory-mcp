@@ -36,7 +36,8 @@
 //! ```
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::identity::attest;
 use ai_memory::identity::keypair;
 use ai_memory::identity::verify::AttestLevel;

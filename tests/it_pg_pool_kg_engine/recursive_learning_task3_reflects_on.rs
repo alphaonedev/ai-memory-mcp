@@ -47,7 +47,8 @@ use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{Memory, MemoryLink, Tier};
 use chrono::Utc;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 #[cfg(feature = "sal-postgres")]
 use common::postgres_url;
 

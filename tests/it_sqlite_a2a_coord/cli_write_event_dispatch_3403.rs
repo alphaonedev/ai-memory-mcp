@@ -45,7 +45,8 @@
 //! cover.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -55,12 +56,14 @@ use ai_memory::subscriptions::{self, NewSubscription};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::tls_receiver::{Respond, TlsReceiver};
 
 // #9367: the ONE resolver of what is test-only (#4198/#4200), never copied.
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 // ---------------------------------------------------------------------------
 // harness (mirrors tests/webhook_coverage.rs)

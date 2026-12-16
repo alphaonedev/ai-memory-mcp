@@ -31,7 +31,8 @@ use std::time::Duration;
 use assert_cmd::Command;
 use predicates::prelude::*;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::tls_serve::spawn_serve;
 use rusqlite::params;
 use tempfile::TempDir;

@@ -12,7 +12,8 @@
 #[path = "forensic/bundle_test.rs"]
 mod bundle_test;
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 
 #[path = "forensic/wt1e_chain_test.rs"]
 mod wt1e_chain_test;

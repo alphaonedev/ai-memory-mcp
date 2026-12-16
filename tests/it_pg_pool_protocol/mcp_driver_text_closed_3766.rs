@@ -24,7 +24,8 @@ use ai_memory::mcp::error_text::DB_ERROR_TEXT;
 use serde_json::json;
 
 #[cfg(feature = "sal")]
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 fn open_mem() -> rusqlite::Connection {
     ai_memory::db::open(std::path::Path::new(":memory:")).expect("open in-memory db")

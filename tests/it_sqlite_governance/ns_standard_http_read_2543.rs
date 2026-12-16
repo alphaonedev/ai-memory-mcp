@@ -23,7 +23,8 @@
 //! - CONTROL: owner can still read their own private standard
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::sync::Arc;
 
 use crate::tmp_retain::SidecarTempFile;

@@ -26,7 +26,8 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const CALLER: &str = "ai:write-owner-3578";
 const FORGED: &str = "ai:write-forged-3578";

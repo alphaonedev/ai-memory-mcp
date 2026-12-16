@@ -41,19 +41,24 @@ use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{CallerContext, MemoryStore};
 use sqlx::Row as _;
 
-#[allow(unused_imports)] use crate::common;
-#[allow(unused_imports)] use common::pg_barrier;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use common::pg_barrier;
 
 // #7232 - the shared keystore sandbox: arm before any `get_or_create_keypair`
 // so sealed-row tests never touch the host's live `~/.config/ai-memory/keys/`.
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 //
-#[allow(unused_imports)] use crate::restore_snapshot;
+#[allow(unused_imports)]
+use crate::restore_snapshot;
 // #10382: a self-test for every check of the comparison (no server needed).
 //
-#[allow(unused_imports)] use crate::restore_harness_selftest;
+#[allow(unused_imports)]
+use crate::restore_harness_selftest;
 
 use restore_snapshot::{
     Carry, Classification, ColumnEntry, MIN_SOURCE_ROWS, Row, SchemaBaseline, SchemaObject,

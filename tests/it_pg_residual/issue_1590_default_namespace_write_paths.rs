@@ -29,9 +29,11 @@ use std::sync::mpsc;
 // (base x `AI_MEMORY_TEST_TIMING_BUDGET_MULT`, with fail-fast child-death
 // detection) instead of the fixed 15s constant this file used to carry.
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 struct McpChild {
     child: Option<Child>,

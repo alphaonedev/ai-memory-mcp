@@ -65,9 +65,11 @@
 //! (M-TAUTOLOGICAL-TESTS).
 
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::path::{Path, PathBuf};
 

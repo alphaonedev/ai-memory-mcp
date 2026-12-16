@@ -10,7 +10,8 @@ use std::process::{Command, Output};
 // #3733 — key dirs MUST be created 0700, not left at the ambient umask (0o775
 // on a umask-0002 host), which the #3198 key-dir guard correctly refuses.
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use ai_memory::config::{FeatureTier, ResolvedModels};
 use ai_memory::mcp::{

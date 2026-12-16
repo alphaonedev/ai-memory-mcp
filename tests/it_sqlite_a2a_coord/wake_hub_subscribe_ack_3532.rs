@@ -37,7 +37,8 @@
 //!   keeps "acknowledged" meaning "applied": a refusal is never dressed as
 //!   one.
 
-#[allow(unused_imports)] use crate::wake_hub_harness;
+#[allow(unused_imports)]
+use crate::wake_hub_harness;
 
 use std::time::Duration;
 

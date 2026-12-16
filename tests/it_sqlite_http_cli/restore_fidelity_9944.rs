@@ -51,18 +51,23 @@ use tempfile::TempDir;
 
 // #7232 - the shared keystore sandbox: every CLI child below is pinned to it.
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 // #9944 - the one shared snapshot comparison (also used by the PG twin).
 //
-#[allow(unused_imports)] use crate::restore_seed;
+#[allow(unused_imports)]
+use crate::restore_seed;
 //
-#[allow(unused_imports)] use crate::restore_snapshot;
+#[allow(unused_imports)]
+use crate::restore_snapshot;
 // #10382: a self-test for every check of the seed and the comparison.
 //
-#[allow(unused_imports)] use crate::restore_harness_selftest;
+#[allow(unused_imports)]
+use crate::restore_harness_selftest;
 //
-#[allow(unused_imports)] use crate::restore_seed_selftest;
+#[allow(unused_imports)]
+use crate::restore_seed_selftest;
 
 use restore_snapshot::{
     Carry, Classification, Expect, Rederived, Row, SchemaBaseline, SchemaObject, SourceStore,

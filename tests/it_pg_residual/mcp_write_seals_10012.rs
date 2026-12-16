@@ -49,9 +49,11 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 const AGENT: &str = "ai:sealer-10012";
 const OTHER_AGENT: &str = "ai:other-10012";

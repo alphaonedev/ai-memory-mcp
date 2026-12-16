@@ -6,7 +6,8 @@
 
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use ai_memory::models::{
     ConfidenceSignals, ConfidenceSource, ConfidenceTier, Memory, MemoryKind, Tier,

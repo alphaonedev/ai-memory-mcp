@@ -37,7 +37,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 
 const ALICE: &str = "ai:alice-3730";
 const BOB: &str = "ai:bob-3730";

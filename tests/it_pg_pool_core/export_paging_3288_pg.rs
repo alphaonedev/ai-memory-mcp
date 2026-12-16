@@ -38,7 +38,8 @@ use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{CallerContext, MemoryStore};
 
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 /// Environment variable providing the PostgreSQL admin URL for `sal-postgres` tests.
 const POSTGRES_URL_ENV: &str = "AI_MEMORY_TEST_POSTGRES_URL";

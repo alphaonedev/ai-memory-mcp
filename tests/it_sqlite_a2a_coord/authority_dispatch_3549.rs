@@ -10,7 +10,8 @@
 //! are refused alike (`-32603`) and the write never lands.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::identity::test_agent_id::AgentIdOverride;
 use ai_memory::mcp::dispatch_test_hook::handle_request_for_test;
 use serde_json::{Value, json};

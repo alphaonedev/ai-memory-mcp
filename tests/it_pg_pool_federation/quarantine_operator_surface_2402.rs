@@ -46,7 +46,8 @@ use ai_memory::db;
 use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier};
 use serde_json::json;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// A quarantined row for `namespace`, inserted through the ordinary writer and
 /// then moved to `quarantined` by the raw UPDATE the federation receive path

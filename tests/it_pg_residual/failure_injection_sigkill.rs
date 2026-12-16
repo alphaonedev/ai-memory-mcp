@@ -12,14 +12,18 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::mcp_stdio_child;
+#[allow(unused_imports)]
+use crate::mcp_stdio_child;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::postgres_env;
+#[allow(unused_imports)]
+use crate::postgres_env;
 
 use ai_memory::storage::sqlite_integrity::{self, Soundness};
 use ai_memory::store::sqlite::SqliteStore;

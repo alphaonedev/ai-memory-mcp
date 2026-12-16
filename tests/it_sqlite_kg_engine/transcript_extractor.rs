@@ -24,7 +24,8 @@ use std::sync::OnceLock;
 use ai_memory::config::{TranscriptNamespaceConfig, TranscriptsConfig};
 use serde_json::{Value, json};
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 
 /// v1.0.0 #3140 — ceiling on the nested `cargo build` for the sibling crate.
 ///

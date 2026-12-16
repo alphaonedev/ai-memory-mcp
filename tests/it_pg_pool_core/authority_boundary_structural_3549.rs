@@ -48,7 +48,8 @@
 //! today's tree (M-TAUTOLOGICAL-TESTS).
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -56,7 +57,8 @@ use std::path::{Path, PathBuf};
 
 // #9367: the ONE resolver of what is test-only (#4198/#4200), never copied.
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 const MCP_MOD: &str = "src/mcp/mod.rs";
 const LIB: &str = "src/lib.rs";

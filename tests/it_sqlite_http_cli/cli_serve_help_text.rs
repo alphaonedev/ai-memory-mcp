@@ -12,7 +12,8 @@
 //! `store` / `recall`. The help text must say so loudly enough
 //! that an operator reading `--help` cannot miss it.
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};

@@ -28,7 +28,8 @@ use ai_memory::mcp::handle_capabilities_with_conn_v3;
 use ai_memory::profile::Profile;
 use serde_json::Value;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::{describe_counts, fresh_conn};
 
 fn semantic_tier() -> TierConfig {

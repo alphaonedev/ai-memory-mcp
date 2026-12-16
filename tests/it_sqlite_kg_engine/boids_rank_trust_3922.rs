@@ -50,7 +50,8 @@
 //!
 //! No `set_var` in this file (no env dependency).
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use ai_memory::db;
 use ai_memory::models::{ConfidenceSource, Memory, Tier};

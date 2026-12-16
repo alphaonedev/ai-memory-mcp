@@ -56,7 +56,8 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::config::{AppConfig, FeatureTier};
 use ai_memory::models::{Memory, Tier};
 use ai_memory::reranker::{

@@ -42,7 +42,8 @@ use ai_memory::store::postgres::{EmbeddingDimIntent, PoolConfig, PostgresStore};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::postgres_env::PublicSchemaLock;
 use common::postgres_url;
 

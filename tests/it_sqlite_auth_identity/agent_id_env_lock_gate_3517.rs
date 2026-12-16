@@ -59,7 +59,8 @@
 //! ones, rather than passing vacuously on today's tree.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

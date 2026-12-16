@@ -631,7 +631,8 @@ fn skills_ref_validates_promoted_skill_if_installed() {
 // `common` in would add its unrelated unit tests to this target.
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::postgres_env;
+#[allow(unused_imports)]
+use crate::postgres_env;
 
 #[path = "skill_promote_visibility_3551/mod.rs"]
 mod visibility_3551;

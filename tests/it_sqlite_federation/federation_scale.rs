@@ -60,7 +60,8 @@ use ai_memory::quotas::{
 use rusqlite::Connection;
 use tokio::sync::Mutex;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::free_port;
 
 /// Population-scale knob. Default `N=100` agents × `M=50` ops/agent = 5000

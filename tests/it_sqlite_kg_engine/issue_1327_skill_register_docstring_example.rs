@@ -25,7 +25,8 @@
 //! 4. NO example uses `skill_folder` (regression guard).
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::mcp::tools::capabilities::tool_examples;
 use serde_json::{Value, json};
 

@@ -17,10 +17,13 @@ use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{CallerContext, Filter, MemoryStore, NotifyOutcome, StoreError};
 use std::sync::Arc;
 
-#[allow(unused_imports)] use crate::common;
-#[allow(unused_imports)] use common::pg_barrier;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use common::pg_barrier;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 const SCRATCH_PREFIX: &str = "notify8487";
 const KEY: &str = "retry-key_1.a:b";

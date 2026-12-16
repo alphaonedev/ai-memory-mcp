@@ -32,7 +32,8 @@ use ai_memory::models::ConfidenceSignals;
 use chrono::Utc;
 use rusqlite::{Connection, params};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_conn as fresh_db;
 
 /// The two tenant principals. Both carry a `/` so the #1921 subtree arms

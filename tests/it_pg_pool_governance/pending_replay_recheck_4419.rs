@@ -39,10 +39,12 @@ use serde_json::json;
 use tempfile::TempDir;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 const OWNER_AGENT: &str = "ai:ns-owner-4419";
 const REQUESTER: &str = "ai:requester-4419";

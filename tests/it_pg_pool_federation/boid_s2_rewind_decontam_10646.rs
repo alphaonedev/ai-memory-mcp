@@ -39,7 +39,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 
 #[derive(Parser)]
 struct RewindCliHarness {

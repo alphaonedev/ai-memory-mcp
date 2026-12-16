@@ -31,7 +31,8 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const ALICE: &str = "ai:alice-4356";
 const BOB: &str = "ai:bob-4356";

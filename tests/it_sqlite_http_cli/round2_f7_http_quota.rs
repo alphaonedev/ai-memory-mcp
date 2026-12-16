@@ -13,7 +13,8 @@
 //! counter advances by 50.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::path::Path;
 use std::sync::Arc;
 

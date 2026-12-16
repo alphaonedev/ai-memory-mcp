@@ -40,7 +40,8 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::SECS_PER_DAY;
 use ai_memory::db;
 use ai_memory::models::{Memory, MemoryKind, Tier};

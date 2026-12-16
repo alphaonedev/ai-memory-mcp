@@ -20,10 +20,12 @@
 // #3733 — key dirs created 0700 (not the ambient umask; the #3198 guard
 // refuses a group-writable key dir at umask 0002).
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -32,7 +34,8 @@ use ai_memory::subscriptions::{
     NewSubscription, dispatch_event, dlq_reason, insert, list_dlq, wait_dispatch_idle,
 };
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use rusqlite::Connection;
 use tempfile::TempDir;
 

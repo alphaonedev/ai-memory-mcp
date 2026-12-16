@@ -5,7 +5,7 @@
 // Execution class: sqlite_parallel (77 consolidated test modules).
 
 #[path = "../common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod common;
 #[allow(unused_imports)]
 pub(crate) use common::child_stdin_report;
@@ -13,24 +13,24 @@ pub(crate) use common::child_stdin_report;
 pub(crate) use common::tmp_retain;
 
 #[path = "../a2a_standard_8444_common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod a2a_standard_8444_common;
 
 #[path = "../common/cfg_test_modules.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod cfg_test_modules;
 
 #[path = "../common/home_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod home_sandbox;
 
 #[cfg(unix)]
 #[path = "../common/mcp_child_guard.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod mcp_child_guard;
 
 #[path = "../common/pathpin.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pathpin;
 
 #[path = "../support/wake_source_3578.rs"]
@@ -40,7 +40,7 @@ mod wake_source_3578;
 pub(crate) use wake_source_3578 as wake_source;
 
 #[path = "../wake_hub_harness/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod wake_hub_harness;
 
 mod a2a_standard_8444;

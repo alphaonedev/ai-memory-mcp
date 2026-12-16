@@ -26,7 +26,8 @@ use ai_memory::db;
 use ai_memory::embeddings::encode_embedding_blob;
 use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_conn as fresh_db;
 
 const OWNER: &str = "ai:3404-pin";

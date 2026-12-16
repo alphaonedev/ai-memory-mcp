@@ -231,7 +231,8 @@ fn recall_mode_capabilities_consistent() {
 }
 
 //
-#[allow(unused_imports)] use crate::staged_models;
+#[allow(unused_imports)]
+use crate::staged_models;
 use staged_models::staged_local_embedder;
 
 /// The brief asks: call embedder with a controlled-failure mock,

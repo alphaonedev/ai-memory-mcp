@@ -49,7 +49,8 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -63,7 +64,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const SHARED_KEY: &str = "shared-transport-key";
 const ALICE: &str = "ai:alice";

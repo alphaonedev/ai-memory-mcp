@@ -33,7 +33,8 @@ use ai_memory::store::{MemoryStore, StoreError};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::postgres_url;
 
 const ENV_ALLOW_SCHEMA_AHEAD: &str = ai_memory::storage::schema_guard::ENV_ALLOW_SCHEMA_AHEAD;

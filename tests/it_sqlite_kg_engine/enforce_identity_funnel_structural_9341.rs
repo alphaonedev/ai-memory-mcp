@@ -26,7 +26,8 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::route_table;
+#[allow(unused_imports)]
+use crate::route_table;
 
 use std::collections::BTreeSet;
 use std::fs;

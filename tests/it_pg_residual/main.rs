@@ -5,7 +5,7 @@
 // Execution class: pg_residual (62 consolidated test modules).
 
 #[path = "../common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod common;
 #[allow(unused_imports)]
 pub(crate) use common::child_stdin_report;
@@ -17,54 +17,54 @@ pub(crate) use common::pg_barrier;
 pub(crate) use common::postgres_env;
 #[cfg(not(feature = "sal-postgres"))]
 #[path = "../common/postgres_env.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod postgres_env;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
 #[path = "../common/cfg_test_modules.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod cfg_test_modules;
 
 #[path = "../common/key_dir_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod key_dir_sandbox;
 
 #[path = "../common/mcp_stdio_child.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod mcp_stdio_child;
 
 #[path = "../common/mcp_wait.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod mcp_wait;
 
 #[path = "../common/proptest_guard.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod proptest_guard;
 
 #[path = "../common/recording_listener.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod recording_listener;
 
 #[path = "../common/rust_lex.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod rust_lex;
 
 #[path = "../common/signed_pull.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod signed_pull;
 
 #[path = "../common/token_scan.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod token_scan;
 
 #[cfg(feature = "sal")]
 #[path = "../enforce_funnel_9341_common/route_table.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod route_table;
 
 #[path = "../wake_hub_harness/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod wake_hub_harness;
 
 #[allow(unused_imports)]

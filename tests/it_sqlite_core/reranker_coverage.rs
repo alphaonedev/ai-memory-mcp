@@ -29,7 +29,8 @@ use ai_memory::models::{Memory, Tier};
 use ai_memory::reranker::CrossEncoder;
 
 //
-#[allow(unused_imports)] use crate::staged_models;
+#[allow(unused_imports)]
+use crate::staged_models;
 use staged_models::{offline_cross_encoder_in, staged_cross_encoder};
 
 fn make_memory(title: &str, content: &str) -> Memory {

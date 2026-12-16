@@ -19,7 +19,8 @@ use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 
 /// Build the reference detector binary and return the absolute
 /// path to it.

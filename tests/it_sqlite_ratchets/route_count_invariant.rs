@@ -22,7 +22,8 @@ use std::fs;
 
 // #9367: the ONE resolver of what is test-only (#4198/#4200), never copied.
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 #[test]
 fn arch_14_route_count_invariant() {

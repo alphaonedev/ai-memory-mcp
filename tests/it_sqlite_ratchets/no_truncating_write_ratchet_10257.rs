@@ -20,7 +20,8 @@
 //! fails the ratchet.
 
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

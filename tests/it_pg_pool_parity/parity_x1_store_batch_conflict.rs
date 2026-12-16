@@ -21,7 +21,8 @@ use ai_memory::store::{CallerContext, Filter, MemoryStore, StoreError};
 use serde_json::json;
 
 #[cfg(feature = "sal-postgres")]
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const NS: &str = "parity-x1c";
 const ALICE: &str = "ai:alice-x1c";

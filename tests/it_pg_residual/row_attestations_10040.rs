@@ -36,11 +36,14 @@ use ai_memory::storage::row_attest::{
 use serde_json::{Value, json};
 
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 const AGENT: &str = "ai:attester-10040";
 const OTHER_AGENT: &str = "ai:other-10040";

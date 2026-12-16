@@ -79,7 +79,8 @@ use ai_memory::store::{CallerContext, KgBackend, MemoryStore};
 // ---------------------------------------------------------------------------
 
 //
-#[allow(unused_imports)] use crate::pg_sources;
+#[allow(unused_imports)]
+use crate::pg_sources;
 
 /// Read the entire postgres SAL adapter (`postgres.rs` plus all declared child
 /// modules via `pg_sources::pg_adapter_concat`, matching `#4023`) with COMMENT

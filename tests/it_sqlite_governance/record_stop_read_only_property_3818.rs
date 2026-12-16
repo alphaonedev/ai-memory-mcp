@@ -29,10 +29,12 @@
 //! STAY LIVE" (a read-freeze is deferred to v1.1 R6): a read tool staying live is
 //! correct; it must merely not MUTATE.
 
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use ai_memory::mcp::dispatch_test_hook::handle_request_for_test;
 use ai_memory::mcp::handle_skill_register;

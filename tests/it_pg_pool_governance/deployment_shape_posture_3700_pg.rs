@@ -26,7 +26,8 @@ use ai_memory::models::AgentRegistration;
 use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{CallerContext, MemoryStore};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::free_port;
 use common::postgres_env::PostgresTestEnv;
 

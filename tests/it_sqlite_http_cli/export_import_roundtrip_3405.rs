@@ -73,7 +73,8 @@ use tempfile::TempDir;
 
 // #7232 - the shared keystore sandbox: every CLI child below is pinned to it.
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 /// Exit code for "artifact written / rows applied, but INCOMPLETE" —
 /// deliberately distinct from 1 so an orchestrator can branch on it.

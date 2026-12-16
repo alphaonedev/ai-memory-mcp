@@ -36,7 +36,8 @@
 //! `idx_memories_agent_id` and the test fails.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use rusqlite::Connection;
 
 /// Bring a fresh DB up to the current schema (v53 at the moment

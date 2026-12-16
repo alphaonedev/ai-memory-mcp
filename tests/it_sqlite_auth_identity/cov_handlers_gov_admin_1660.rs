@@ -26,7 +26,8 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 
@@ -40,7 +41,8 @@ use tower::ServiceExt as _;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// The legacy `approve_pending` / `reject_pending` handlers verify HMAC
 /// against the process-global `set_active_hooks_hmac_secret`. Serialise

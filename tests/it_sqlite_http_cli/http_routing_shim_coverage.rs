@@ -26,7 +26,8 @@
 //! files restore measured coverage above the 42-threshold floor.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::sync::Arc;
 
 use crate::tmp_retain::SidecarTempFile;

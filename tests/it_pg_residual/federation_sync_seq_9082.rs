@@ -20,11 +20,14 @@
 //! Red at the cherry-picked #8815 tip: the response has no `next_seq` and the
 //! late, relayed row is never served. Every assertion names the exact value.
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 //
-#[allow(unused_imports)] use crate::signed_pull;
+#[allow(unused_imports)]
+use crate::signed_pull;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

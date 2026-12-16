@@ -10,7 +10,8 @@
 //! real tree: `src/` must resolve and hold Rust files.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -623,11 +623,17 @@ fn rustls_accept_any_shapes_are_flagged_8179() {
     );
     // the allow-listed files may use the rustls shapes, but not the reqwest bypass
     assert_eq!(
-        violations_in("tests/it_sqlite_auth_identity/mtls_nodelay_acceptor.rs", ACCEPT_ANY_VERIFIER),
+        violations_in(
+            "tests/it_sqlite_auth_identity/mtls_nodelay_acceptor.rs",
+            ACCEPT_ANY_VERIFIER
+        ),
         [] as [std::string::String; 0]
     );
     assert_eq!(
-        violations_in("tests/it_sqlite_auth_identity/mtls_nodelay_acceptor.rs", named),
+        violations_in(
+            "tests/it_sqlite_auth_identity/mtls_nodelay_acceptor.rs",
+            named
+        ),
         [] as [std::string::String; 0]
     );
     assert_eq!(

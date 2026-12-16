@@ -28,7 +28,8 @@ use serde_json::json;
 use std::path::Path;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 fn family_row(title: &str, namespace: &str, agent_id: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();

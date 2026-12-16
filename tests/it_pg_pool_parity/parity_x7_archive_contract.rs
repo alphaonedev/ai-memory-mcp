@@ -19,7 +19,8 @@
 
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::sqlite::SqliteStore;

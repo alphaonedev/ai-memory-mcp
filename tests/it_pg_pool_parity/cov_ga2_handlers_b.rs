@@ -51,7 +51,8 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -64,7 +65,8 @@ use tower::ServiceExt as _;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl, set_active_hooks_hmac_secret};
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// Serialises every test in this binary. Two pieces of process-global
 /// state are exercised: the K10 HMAC secret (`set_active_hooks_hmac_secret`)

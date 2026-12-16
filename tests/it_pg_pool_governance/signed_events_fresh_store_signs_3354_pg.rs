@@ -26,7 +26,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::free_port;
 
 const AGENT_ID: &str = "ai:ledger-3354-pg";

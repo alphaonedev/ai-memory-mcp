@@ -35,11 +35,13 @@ use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 const OWNER_X: &str = "ai:owner-x-8497";
 const FORGED_Y: &str = "ai:forged-y-8497";

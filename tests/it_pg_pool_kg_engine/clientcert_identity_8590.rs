@@ -20,13 +20,16 @@ use axum::http::{Request, StatusCode};
 use tempfile::TempDir;
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 #[cfg(feature = "sal-postgres")]
-#[allow(unused_imports)] use common::pg_barrier;
+#[allow(unused_imports)]
+use common::pg_barrier;
 
 const SHARED_KEY: &str = "shared-transport-8590";
 const ENROLLED_KEY: &str = "unrelated-agent-key-8590";

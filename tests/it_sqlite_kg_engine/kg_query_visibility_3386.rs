@@ -67,7 +67,8 @@ use ai_memory::models::{Memory, MemoryKind, Tier};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// Serialises every test in this binary: they all read / mutate the
 /// process-global `AI_MEMORY_AGENT_ID`, mirroring the crate-wide

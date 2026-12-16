@@ -16,7 +16,8 @@
 // `mod tests {` / `pub mod tests {` occurrence in each file.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use ai_memory::models::AttestLevel;
 use std::fs;
@@ -24,7 +25,8 @@ use std::path::Path;
 
 // #9367: the ONE resolver of what is test-only (#4198/#4200), never copied.
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 const SRC_DIRS: &[&str] = &["src"];
 

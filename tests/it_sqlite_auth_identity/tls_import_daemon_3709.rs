@@ -21,7 +21,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 /// Both cells write into the ONE process sandbox: serialise them and start
 /// each from an empty `tls/`.

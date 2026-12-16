@@ -5,7 +5,7 @@
 // Execution class: sqlite_parallel (114 consolidated test modules).
 
 #[path = "../common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod common;
 #[allow(unused_imports)]
 pub(crate) use common::child_stdin_report;
@@ -13,19 +13,19 @@ pub(crate) use common::child_stdin_report;
 pub(crate) use common::tmp_retain;
 
 #[path = "../common/key_dir_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod key_dir_sandbox;
 
 #[path = "../common/pathpin.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pathpin;
 
 #[path = "../common/signed_pull.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod signed_pull;
 
 #[path = "../common/staged_models.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod staged_models;
 
 mod ack_after_durable_9864;

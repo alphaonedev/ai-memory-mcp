@@ -49,7 +49,8 @@ use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// The HMAC secret is process-global state; every test in this binary
 /// takes this lock (same idiom as `tests/k10_approval_http.rs`).

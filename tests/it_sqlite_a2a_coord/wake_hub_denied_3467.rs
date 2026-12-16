@@ -15,7 +15,8 @@
 //! that overflow, the pre-auth rate limit, the per-session topic cap, and
 //! membership changes without a wired verifier.
 
-#[allow(unused_imports)] use crate::wake_hub_harness;
+#[allow(unused_imports)]
+use crate::wake_hub_harness;
 
 use std::sync::Arc;
 use std::time::Duration;

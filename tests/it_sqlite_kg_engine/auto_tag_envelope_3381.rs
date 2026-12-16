@@ -5,7 +5,8 @@
 //! Test identity and probe-free APIs stay outside production source (#3523).
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::llm::OllamaClient;
 use ai_memory::mcp::tools::handle_auto_tag_for_tests as handle_auto_tag;
 use ai_memory::storage as db;

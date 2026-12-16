@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! #3646 actual-router scope sweep and metadata non-disclosure, both backends.
 //
-#[allow(unused_imports)] use crate::common::lane_db;
+#[allow(unused_imports)]
+use crate::common::lane_db;
 
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::identity_binding::{EnrolledAgentKeys, api_key_sha256_hex};
@@ -20,9 +21,11 @@ use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
 
 //
-#[allow(unused_imports)] use crate::common::tls as tls_helper;
+#[allow(unused_imports)]
+use crate::common::tls as tls_helper;
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 const MONITOR: &str = "ai:monitor-3646";
 const TOKEN: &str = "SECRET_KEY_MATERIAL_3646";
 const CONTENT: &str = "TENANT_CONTENT_CANARY_3646";

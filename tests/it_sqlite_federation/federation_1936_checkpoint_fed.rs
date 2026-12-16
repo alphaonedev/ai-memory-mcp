@@ -30,7 +30,8 @@
 //! process-global environment, so every case runs under one async mutex.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::sync::Arc;
 use std::time::Duration;
 

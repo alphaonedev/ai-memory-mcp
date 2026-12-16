@@ -6,7 +6,8 @@
 //! twin `a2a_standard_8444.rs`.
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::a2a_standard_8444_common;
+#[allow(unused_imports)]
+use crate::a2a_standard_8444_common;
 
 use a2a_standard_8444_common::{MALLORY, SalStore, ScopeMover, app_state_with, run_suite};
 use ai_memory::config::ResolvedTtl;

@@ -46,7 +46,8 @@ use ai_memory::profile::Profile;
 use serde_json::Value;
 use std::collections::HashMap;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::{describe_counts, fresh_conn};
 
 /// v0.7.0 A3 — build a minimal `[mcp.allowlist]` table for tests.

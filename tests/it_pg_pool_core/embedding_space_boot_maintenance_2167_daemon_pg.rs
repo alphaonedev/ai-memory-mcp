@@ -33,9 +33,11 @@
 
 use ai_memory::config::{AppConfig, EmbeddingsSection};
 use ai_memory::daemon_runtime::{ServeArgs, bootstrap_serve};
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 fn pg_url() -> Option<String> {
     std::env::var("AI_MEMORY_TEST_POSTGRES_URL")

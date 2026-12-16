@@ -31,7 +31,8 @@ use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Ti
 use ai_memory::persona::{PersonaConfig, PersonaGenerator};
 use serde_json::{Value, json};
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 
 fn mem(id: &str, ns: &str, title: &str, content: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();

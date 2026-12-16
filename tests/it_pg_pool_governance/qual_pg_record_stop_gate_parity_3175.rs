@@ -36,14 +36,16 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 // #4023: ONE shared loader reads `postgres.rs` AND every child module under
 // `src/store/postgres/` (fail closed on an empty / short file set).
 //
-#[allow(unused_imports)] use crate::pg_sources;
+#[allow(unused_imports)]
+use crate::pg_sources;
 
 /// Split an adapter source file into `method name -> method body`, for
 /// methods declared at `impl`-block indentation (four spaces).

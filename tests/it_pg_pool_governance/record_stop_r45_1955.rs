@@ -32,7 +32,8 @@
 //!   convergence pauses under record-stop).
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

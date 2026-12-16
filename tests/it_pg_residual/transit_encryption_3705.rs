@@ -26,17 +26,20 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::free_port;
 // Shared `AI_MEMORY_TEST_TIMING_BUDGET_MULT` parse (u64 there, same
 // `1..=100` / default-1 contract as `tests/integration.rs`).
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 // The fails-on-head proof copies this file together with tests/common/tls.rs
 // onto the release head and declares `pub mod tls;` there, so the one
 // `common::tls` path serves both trees (a second by-path declaration is the
 // clippy `duplicate_mod` lint).
-#[allow(unused_imports)] use common::child_stdin_report;
+#[allow(unused_imports)]
+use common::child_stdin_report;
 use common::tls::{
     LOCAL_CA_CERT_FILE, LOCAL_CA_KEY_FILE, LOCAL_TLS_SUBDIR, SERVER_CERT_FILE, SERVER_KEY_FILE,
     TestTls, local_ca_client,

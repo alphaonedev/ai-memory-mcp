@@ -33,7 +33,8 @@
 //! non-resettable), so all cases share ONE installed gate in this one binary.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::sync::Arc;
 
 use crate::tmp_retain::SidecarTempFile;

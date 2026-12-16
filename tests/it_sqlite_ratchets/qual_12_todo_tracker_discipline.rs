@@ -19,7 +19,8 @@
 //! also adding the tracker reference or filing the issue first.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::fs;
 use std::path::Path;

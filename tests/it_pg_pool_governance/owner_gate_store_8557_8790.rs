@@ -25,11 +25,13 @@ use ai_memory::store::{CallerContext, MemoryStore, StoreError};
 use serde_json::json;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 fn scratch_sqlite_dir() -> tempfile::TempDir {
     let root = std::path::PathBuf::from(".local-runs").join("owner-gate-8557");

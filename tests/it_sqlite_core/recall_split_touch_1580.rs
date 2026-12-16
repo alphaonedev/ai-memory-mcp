@@ -27,7 +27,8 @@
 //!     the read phase is write-free end-to-end.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use rusqlite::params;
 
 const SHORT_EXTEND: i64 = 3_600;

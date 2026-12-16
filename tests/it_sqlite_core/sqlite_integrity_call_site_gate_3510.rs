@@ -48,9 +48,11 @@
 //! against a REAL migrated corpus and asserts the verdict is a refusal.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::path::{Path, PathBuf};
 
 /// The literal this gate polices: the PRAGMA text at the START of a Rust

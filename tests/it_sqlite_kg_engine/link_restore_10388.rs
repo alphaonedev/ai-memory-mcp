@@ -35,7 +35,8 @@ use ai_memory::portability::import::{ImportOptions, ImportReport, import_full_en
 use rusqlite::Connection;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 const CALLER: &str = "ai:importer-10388";
 const TEST_CREATED_AT: &str = "2026-11-01T00:00:00+00:00";

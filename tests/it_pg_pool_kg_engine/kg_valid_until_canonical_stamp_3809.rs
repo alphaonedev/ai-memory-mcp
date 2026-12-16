@@ -14,7 +14,8 @@
 use ai_memory::db;
 use ai_memory::models::{Memory, MemoryKind, Tier};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// A canonical stamp: UTC, microsecond precision, `Z` suffix.
 const CANONICAL_UNTIL: &str = "2026-09-18T19:11:07.138208Z";

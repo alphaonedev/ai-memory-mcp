@@ -29,7 +29,8 @@
 //! PENDING entry whose test has since been guarded (#4327).
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -12,7 +12,8 @@
 use ai_memory::governance::agent_action::{AgentAction, Decision, check_agent_action};
 use ai_memory::governance::rules_store::{self, Rule};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 
 // Tests in this file mutate the process-wide

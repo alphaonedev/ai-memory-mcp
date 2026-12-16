@@ -70,7 +70,8 @@ use ai_memory::store::{
     CallerContext, KgBackend, KgInvalidateRow, KgQueryRow, KgTimelineRow, MemoryStore,
 };
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::{age_url, postgres_url};
 
 // ---------------------------------------------------------------------------

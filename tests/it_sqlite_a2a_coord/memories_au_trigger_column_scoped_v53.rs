@@ -46,7 +46,8 @@
 //!   future regressions that revert the v53 DDL.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use rusqlite::Connection;
 
 /// Bring a fresh in-memory DB up to the substrate's

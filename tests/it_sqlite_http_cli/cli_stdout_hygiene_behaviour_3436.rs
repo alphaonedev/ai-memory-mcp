@@ -29,7 +29,8 @@
 // #3733 — create key dirs 0700, not at the ambient umask (0o775 @umask0002,
 // which the #3198 key-dir guard refuses).
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;

@@ -46,7 +46,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// Origin + one peer.
 const QUORUM_N: usize = 2;

@@ -34,10 +34,12 @@ use serde_json::{Value, json};
 use std::sync::Mutex;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 #[cfg(feature = "sal")]
 fn local_runs_tempdir(prefix: &str) -> tempfile::TempDir {

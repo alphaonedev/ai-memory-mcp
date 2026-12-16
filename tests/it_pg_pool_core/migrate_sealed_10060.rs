@@ -345,7 +345,8 @@ async fn migrate_scope_is_exactly_the_namespace_and_its_inbox_alias_sqlite_10064
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 /// The Postgres directions. Each cell runs in its own scratch database
 /// (`common::pg_barrier::ScratchDb`), so no other cell's rows are visible.

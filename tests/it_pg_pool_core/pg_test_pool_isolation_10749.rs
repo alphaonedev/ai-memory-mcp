@@ -16,7 +16,8 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::pg_test_pool;
+#[allow(unused_imports)]
+use crate::pg_test_pool;
 
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::postgres::PostgresStore;

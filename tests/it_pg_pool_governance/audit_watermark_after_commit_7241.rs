@@ -443,7 +443,8 @@ fn sqlite_store_delete_frame_anchors_7241() {
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 #[cfg(feature = "sal-postgres")]
 mod postgres_twin {

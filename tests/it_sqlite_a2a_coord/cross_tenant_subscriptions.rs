@@ -41,10 +41,12 @@
 
 use crate::tmp_retain::SidecarTempFile;
 use ai_memory::subscriptions::{self, NewSubscription};
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use rusqlite::Connection;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_path as fresh_db;
 
 fn fresh_conn() -> (SidecarTempFile, Connection) {

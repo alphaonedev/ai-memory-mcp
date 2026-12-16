@@ -24,7 +24,8 @@ use ai_memory::config::{AdminConfig, AppConfig};
 use ai_memory::daemon_runtime::{ServeArgs, bootstrap_serve, serve_http_with_shutdown_future};
 use tokio::sync::Notify;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const ADMIN: &str = "ops:admin-3427";
 const API_KEY: &str = "k-3427-fixture";

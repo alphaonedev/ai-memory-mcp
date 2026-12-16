@@ -16,7 +16,8 @@
 //! `src/wake_hub/histogram.rs`, and the doctor posture verdicts in
 //! `src/cli/doctor_wake_hub.rs`.
 
-#[allow(unused_imports)] use crate::wake_hub_harness;
+#[allow(unused_imports)]
+use crate::wake_hub_harness;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

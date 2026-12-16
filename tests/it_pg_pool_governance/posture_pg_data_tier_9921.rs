@@ -19,7 +19,8 @@ use ai_memory::enterprise_federation_posture::pg_data_tier::{
 };
 
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 const PG_SCRATCH_PREFIX: &str = "posture_tier_9921";
 

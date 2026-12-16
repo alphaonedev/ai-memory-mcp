@@ -43,10 +43,12 @@ use ai_memory::models::{Memory, Tier};
 use ai_memory::store::{CallerContext, MemoryStore};
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 static SERVE_ENV_LOCK: Mutex<()> = Mutex::const_new(());
 

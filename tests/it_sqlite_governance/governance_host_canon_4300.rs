@@ -14,7 +14,8 @@ use ai_memory::governance::agent_action::{AgentAction, Decision, check_agent_act
 use ai_memory::governance::rules_store::{self, Rule};
 use ed25519_dalek::{Signer, SigningKey};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 
 // Same pattern as `tests/governance_a2a_rules.rs`: production

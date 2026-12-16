@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 #[cfg(unix)]
 use ai_memory::stop_signal::DrainOutcome;
 use common::tls_serve::{READINESS_POLL_INTERVAL, ServeChild};

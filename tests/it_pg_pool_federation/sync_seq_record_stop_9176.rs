@@ -16,9 +16,11 @@
 //! lives in the puller's sqlite database on every deployment, so the
 //! postgres half pins the open-time bind under record-stop.
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use std::fs;
 use std::path::{Path, PathBuf};

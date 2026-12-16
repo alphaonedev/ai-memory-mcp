@@ -48,7 +48,8 @@
 //! the sig/enrollment knobs from the process-global environment.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::sync::Arc;
 use std::time::Duration;
 

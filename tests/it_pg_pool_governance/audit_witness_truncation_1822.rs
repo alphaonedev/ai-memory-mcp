@@ -52,7 +52,8 @@ use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 /// Process-global serialisation for the witness ENV + throttle static.
 fn env_lock() -> &'static Mutex<()> {

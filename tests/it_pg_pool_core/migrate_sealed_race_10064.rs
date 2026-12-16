@@ -585,7 +585,8 @@ fn mcp_export_reflection_refuses_source_sealed_inside_read_sqlite_10082() {
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 /// The Postgres pairs. Each cell runs in its own scratch database
 /// (`common::pg_barrier::ScratchDb`). Self-skips, naming the variable, when

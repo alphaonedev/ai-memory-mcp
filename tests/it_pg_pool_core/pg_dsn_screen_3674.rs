@@ -24,7 +24,8 @@
 //! through sqlx directly, does contain the secret.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::io;
 use std::path::{Path, PathBuf};

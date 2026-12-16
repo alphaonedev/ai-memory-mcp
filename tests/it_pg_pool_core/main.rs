@@ -5,20 +5,23 @@
 // Execution class: pg_pool (85 consolidated test modules).
 
 #[path = "../common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod common;
 #[cfg(feature = "sal-postgres")]
 #[allow(unused_imports)]
 pub(crate) use common::pg_barrier;
+#[cfg(feature = "sal-postgres")]
+#[allow(unused_imports)]
+pub(crate) use common::pg_test_pool;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
 #[path = "../common/cfg_test_modules.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod cfg_test_modules;
 
 #[path = "../common/key_dir_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod key_dir_sandbox;
 
 #[path = "../common/operator_log_capture.rs"]
@@ -28,17 +31,12 @@ mod operator_log_capture;
 pub(crate) use operator_log_capture as operator_capture;
 
 #[path = "../common/pathpin.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pathpin;
-
-#[cfg(feature = "sal-postgres")]
-#[path = "../common/pg_test_pool.rs"]
-#[allow(dead_code, unused_imports)]
-mod pg_test_pool;
 
 #[cfg(all(feature = "sal", unix))]
 #[path = "../common/recording_listener.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod recording_listener;
 
 #[cfg(feature = "sal-postgres")]
@@ -48,11 +46,11 @@ mod restore_harness_selftest;
 
 #[cfg(feature = "sal-postgres")]
 #[path = "../common/restore_snapshot.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod restore_snapshot;
 
 #[path = "../common/token_scan.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod token_scan;
 
 mod archive_on_gc_config_3385;

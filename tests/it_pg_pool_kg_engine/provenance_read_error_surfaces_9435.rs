@@ -653,7 +653,8 @@ fn pre_v74_migrating_open_backfills_the_genesis_so_the_read_is_ok_some() {
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 #[cfg(feature = "sal-postgres")]
 mod pg_twin {

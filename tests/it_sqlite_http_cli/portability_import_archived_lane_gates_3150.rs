@@ -32,7 +32,8 @@
 //! explicit here.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

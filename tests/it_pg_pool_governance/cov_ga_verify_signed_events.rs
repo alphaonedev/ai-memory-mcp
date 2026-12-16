@@ -23,7 +23,8 @@ use ai_memory::signed_events::{SignedEvent, append_signed_event, payload_hash};
 use ed25519_dalek::SigningKey;
 
 //
-#[allow(unused_imports)] use crate::home_sandbox;
+#[allow(unused_imports)]
+use crate::home_sandbox;
 
 const TEST_DAEMON_SEED: [u8; 32] = [0x5a; 32];
 

@@ -33,7 +33,8 @@ use ai_memory::store::{CallerContext, MemoryStore};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, RwLock};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::{DAEMON_READY_TIMEOUT, free_port, pg_test_client, postgres_url, wait_for_http_ready};
 
 /// The tenant principals. Both carry a `/` so the #1921 subtree arms have an

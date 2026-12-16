@@ -20,7 +20,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 const PG_URL_ENV: &str = "AI_MEMORY_TEST_POSTGRES_URL";
 const PRIV_SUFFIX: &str = ".x25519.priv";

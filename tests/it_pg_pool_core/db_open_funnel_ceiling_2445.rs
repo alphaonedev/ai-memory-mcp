@@ -30,12 +30,14 @@
 //! after the raw open — NOT to widen the allowlist without a reason.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::path::{Path, PathBuf};
 
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 /// The frozen inventory: `(file, count, disposition)`.
 ///

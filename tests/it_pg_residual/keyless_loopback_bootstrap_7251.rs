@@ -15,14 +15,19 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
-#[allow(unused_imports)] use common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::mcp_wait;
+#[allow(unused_imports)]
+use common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::mcp_stdio_child;
+#[allow(unused_imports)]
+use crate::mcp_stdio_child;
 
 use std::fs::File;
 use std::os::unix::fs::PermissionsExt as _;

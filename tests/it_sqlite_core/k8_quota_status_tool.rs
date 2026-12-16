@@ -26,7 +26,8 @@ use ai_memory::quotas::{self, GLOBAL_NAMESPACE, QuotaOp};
 use rusqlite::Connection;
 use serde_json::json;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::{describe_counts, fresh_db_tempfile_path as fresh_db};
 
 #[test]

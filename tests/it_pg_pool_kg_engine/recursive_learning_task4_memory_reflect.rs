@@ -76,7 +76,8 @@ use chrono::Utc;
 use rusqlite::Connection;
 use serde_json::Value;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 #[cfg(feature = "sal-postgres")]
 use common::postgres_url;
 

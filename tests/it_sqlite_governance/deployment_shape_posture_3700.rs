@@ -28,7 +28,8 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::{free_port, permissive_attestation_for_tests};
 
 /// A valid, EMPTY peer allowlist: federation is CONFIGURED (a `federated`

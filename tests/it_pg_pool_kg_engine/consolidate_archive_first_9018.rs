@@ -324,7 +324,8 @@ async fn consolidate_archive_first_9018_sqlite() {
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 #[cfg(feature = "sal-postgres")]
 #[tokio::test(flavor = "multi_thread")]

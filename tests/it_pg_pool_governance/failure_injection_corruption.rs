@@ -11,7 +11,8 @@
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::postgres_env;
+#[allow(unused_imports)]
+use crate::postgres_env;
 
 use ai_memory::governance::rules_store::{
     self, Rule, canonical_bytes_for_signing, verify_rule_signature,

@@ -26,17 +26,20 @@
 //! `//` fails closed with a file and offset message; write it as a raw string.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::collections::{HashMap, HashSet};
 
 // #4023: ONE shared loader reads `postgres.rs` AND every child module under
 // `src/store/postgres/` (fail closed on an empty / short file set).
 //
-#[allow(unused_imports)] use crate::pg_sources;
+#[allow(unused_imports)]
+use crate::pg_sources;
 // #9367 r1 Class B: the production view is the shared resolver (#4198).
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 const GATE_MARKERS: &[&str] = &["gate_record_stop", "refuse_if_record_stopped"];
 

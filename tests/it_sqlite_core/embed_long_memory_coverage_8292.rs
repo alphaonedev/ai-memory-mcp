@@ -16,7 +16,8 @@
 use ai_memory::embeddings::{Embedder, embedding_document};
 
 //
-#[allow(unused_imports)] use crate::staged_models;
+#[allow(unused_imports)]
+use crate::staged_models;
 use staged_models::staged_local_embedder;
 
 const TITLE: &str = "long memory coverage";

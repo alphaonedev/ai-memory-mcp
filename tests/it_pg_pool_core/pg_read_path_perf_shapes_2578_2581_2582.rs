@@ -36,7 +36,8 @@ use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{CallerContext, MemoryStore};
 use sqlx::Row;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::postgres_url;
 
 /// Connect, or print a skip and return `None` when no live server is named.

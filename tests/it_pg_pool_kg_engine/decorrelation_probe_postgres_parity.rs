@@ -39,7 +39,8 @@
 
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use ai_memory::config::ReflectDecorrelationMode;
 use ai_memory::curator::decorrelation_probe::{

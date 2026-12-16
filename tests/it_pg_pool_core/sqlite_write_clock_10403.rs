@@ -39,7 +39,8 @@ use ai_memory::models::{Memory, Tier};
 use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
 use std::time::{Duration, Instant};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const AGENT: &str = "ai:write-clock-10403";
 const TEST_NAMESPACE: &str = "write-clock-10403";

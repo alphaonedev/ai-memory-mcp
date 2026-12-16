@@ -39,7 +39,8 @@
 //! than picking an arbitrary fixed sleep — keeps the suite fast while
 //! tolerating slow CI.
 
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,7 +53,8 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::tls_receiver::{Recorded, Respond, TlsReceiver};
 
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};

@@ -17,11 +17,14 @@
 
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 //
-#[allow(unused_imports)] use crate::parity_fault;
+#[allow(unused_imports)]
+use crate::parity_fault;
 //
-#[allow(unused_imports)] use crate::parity_oracle;
+#[allow(unused_imports)]
+use crate::parity_oracle;
 
 use ai_memory::models::Tier;
 use ai_memory::store::{CallerContext, MemoryStore, StoreError};

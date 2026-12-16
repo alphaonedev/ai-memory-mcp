@@ -22,7 +22,8 @@ use ai_memory::profile::{Family, Profile};
 use ai_memory::subscriptions::{self, NewSubscription};
 use rusqlite::Connection;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_path as fresh_db;
 
 fn subscribe(db_path: &std::path::Path, url: &str) -> String {

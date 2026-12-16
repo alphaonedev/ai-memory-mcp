@@ -24,8 +24,10 @@
 //
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
-#[allow(unused_imports)] use crate::wake_hub_harness;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::wake_hub_harness;
 
 use std::path::PathBuf;
 use std::sync::Arc;

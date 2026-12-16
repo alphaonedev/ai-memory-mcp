@@ -35,7 +35,8 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use rusqlite::{Connection, params};
 
 #[cfg(feature = "sal-postgres")]
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const NS_ALPHA: &str = "ns-alpha-9946";
 const NS_BETA: &str = "ns-beta-9946";

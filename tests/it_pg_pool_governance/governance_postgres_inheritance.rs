@@ -45,7 +45,8 @@ use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{GovernedAction, MemoryStore};
 use sqlx::PgPool;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::postgres_url;
 
 fn unique_suffix() -> String {

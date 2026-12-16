@@ -14,10 +14,12 @@
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::postgres_env;
+#[allow(unused_imports)]
+use crate::postgres_env;
 
 use ai_memory::models::{Memory, MemoryKind, Tier};
 use ai_memory::store::sqlite::SqliteStore;

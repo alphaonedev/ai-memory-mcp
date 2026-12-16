@@ -39,7 +39,8 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 //
-#[allow(unused_imports)] use crate::home_sandbox;
+#[allow(unused_imports)]
+use crate::home_sandbox;
 
 /// #10007 — the `git` child this ratchet spawns runs under the sandbox HOME
 /// (no global git config of the real HOME is read), and the process itself

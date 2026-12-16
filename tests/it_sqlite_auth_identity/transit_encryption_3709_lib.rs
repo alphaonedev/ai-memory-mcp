@@ -12,10 +12,12 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::tls::TestTls;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 /// The DECLARED singleton shape (`[deployment] shape` absent or
 /// `"singleton"`): the only shape that mints the local CA (#3709 ruling).

@@ -41,7 +41,8 @@ use ed25519_dalek::SigningKey;
 use rusqlite::Connection;
 use serde_json::json;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 
 // Hermetic-test pattern: production `enforced_rule_passes` drops

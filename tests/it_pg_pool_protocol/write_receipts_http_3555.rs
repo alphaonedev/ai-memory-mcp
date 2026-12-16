@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! #3555: real write receipts on both HTTP storage backends.
+#[allow(unused_imports)]
+use crate::common;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 use axum::body::Body;
@@ -12,7 +14,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
-#[allow(unused_imports)] use crate::common;
 #[cfg_attr(
     not(feature = "sal"),
     expect(

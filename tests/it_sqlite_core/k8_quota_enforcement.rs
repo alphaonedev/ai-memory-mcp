@@ -17,10 +17,12 @@ use ai_memory::quotas::{
     GLOBAL_NAMESPACE, QuotaCheckError, QuotaLimit, QuotaOp,
 };
 #[cfg(feature = "sal")]
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use rusqlite::{Connection, params};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_path as fresh_db;
 
 /// Tighten a row's caps so the test can hit the wall in O(1) calls.

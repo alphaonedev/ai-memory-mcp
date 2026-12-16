@@ -27,9 +27,11 @@ use ai_memory::governance::rules_store::{self, Rule};
 use ai_memory::signed_events::event_types::GOVERNANCE_POLICY_ADVANCED;
 
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 fn deny_rule() -> Rule {
     Rule {

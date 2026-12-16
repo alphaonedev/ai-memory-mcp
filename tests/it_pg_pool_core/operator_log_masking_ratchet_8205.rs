@@ -5,7 +5,8 @@
 
 #[allow(dead_code)]
 //
-#[allow(unused_imports)] use crate::operator_log_capture as operator_capture;
+#[allow(unused_imports)]
+use crate::operator_log_capture as operator_capture;
 
 const CASE_COUNT: usize = 3_960;
 const SECRET_WINDOW: usize = 4;

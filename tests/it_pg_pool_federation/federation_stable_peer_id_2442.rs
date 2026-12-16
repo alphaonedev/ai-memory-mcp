@@ -44,7 +44,8 @@ use std::time::Duration;
 use ai_memory::federation::FederationConfig;
 use ai_memory::federation::peer::is_legacy_positional_peer_id;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const PEER_A: &str = "https://peer-a.example:8443/base";
 const PEER_B: &str = "https://peer-b.example:8443/base";

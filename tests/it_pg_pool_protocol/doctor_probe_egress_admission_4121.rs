@@ -26,7 +26,8 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::recording_listener;
+#[allow(unused_imports)]
+use crate::recording_listener;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;

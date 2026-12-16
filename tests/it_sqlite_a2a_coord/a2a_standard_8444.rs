@@ -5,7 +5,8 @@
 //! (JSON-RPC binding, shape S1, posture P1) on the SQLite backend. The
 //! PostgreSQL twin is `a2a_standard_8444_pg.rs`; both run the same scenarios.
 
-#[allow(unused_imports)] use crate::a2a_standard_8444_common;
+#[allow(unused_imports)]
+use crate::a2a_standard_8444_common;
 
 use a2a_standard_8444_common::{run_suite, sqlite_app_state, sqlite_scope_mover};
 

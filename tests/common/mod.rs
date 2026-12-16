@@ -559,7 +559,7 @@ pub fn age_url() -> Option<String> {
         }
         // #6383: mint first so the AGE URL is rewritten to the same clone.
         let _ = pg_isolate::isolated_url();
-        return std::env::var("AI_MEMORY_TEST_AGE_URL").ok();
+        std::env::var("AI_MEMORY_TEST_AGE_URL").ok()
     }
     #[cfg(not(feature = "sal-postgres"))]
     {

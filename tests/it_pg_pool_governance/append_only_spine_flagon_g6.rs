@@ -79,7 +79,8 @@ static FLAG_LOCK: Mutex<()> = Mutex::new(());
 /// valid for signature verification across every test.
 static AUDIT_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 
 fn flag_guard() -> std::sync::MutexGuard<'static, ()> {
     // Recover from a poisoned lock so one failing test does not cascade-mask

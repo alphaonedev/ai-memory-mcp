@@ -36,9 +36,11 @@ use serde_json::{Value, json};
 // #9906 F1: every spawned child is owned by one guard (kill + reap + stderr on
 // every failure path), shared by the three drain test files.
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::mcp_child_guard;
+#[allow(unused_imports)]
+use crate::mcp_child_guard;
 use mcp_child_guard::{ChildGuard, TIER_LINE, pid_exists, requested_tiers, spawn_line_reader};
 
 /// Writer delay that makes a queued row certainly outlive a signalled process.

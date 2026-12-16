@@ -65,7 +65,8 @@ use ai_memory::store::postgres::PostgresStore;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::postgres_url;
 
 /// Legacy schema versions replayed to the tip.

@@ -27,7 +27,8 @@ use ai_memory::models::ConfidenceSource;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 #[cfg(feature = "sal")]
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use serde_json::json;
 use std::sync::Mutex;
 use tower::ServiceExt as _;
@@ -37,7 +38,8 @@ use tower::ServiceExt as _;
 // (which binds the #8495 layout-v2 `<ts>.POST.<n>:<pending_id>@<m>:<approver>.<body>`
 // canonical) is preserved as a facade that delegates to the common
 // helper so this file's call-sites do not churn.
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 // TEST-2 (med/low review batch) — module-scoped mutex rationale.
 // The K10 approval-flow HTTP tests in this file exercise process-global

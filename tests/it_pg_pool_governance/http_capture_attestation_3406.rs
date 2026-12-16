@@ -17,7 +17,8 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const AGENT: &str = "ai:capture-owner-3406";

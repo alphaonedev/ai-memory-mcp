@@ -51,7 +51,8 @@ use ai_memory::storage;
 use chrono::Utc;
 use rusqlite::Connection;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_conn as fresh_db;
 
 /// Vendor-neutral non-"user" fixture source for this test file's

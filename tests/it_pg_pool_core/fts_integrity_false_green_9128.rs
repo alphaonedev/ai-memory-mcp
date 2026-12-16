@@ -45,7 +45,8 @@ use ai_memory::background::fts_integrity::{
 use ai_memory::models::{Memory, Tier};
 use ai_memory::storage as db;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// Rows every drift arm seeds. Small: the arms are about correctness.
 const ARM_ROWS: usize = 5;

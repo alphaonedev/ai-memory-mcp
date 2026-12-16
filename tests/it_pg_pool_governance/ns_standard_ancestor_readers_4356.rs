@@ -36,7 +36,8 @@ use ai_memory::store::{CallerContext, MemoryStore, StoreError};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const ALICE: &str = "ai:alice-4356r";
 const BOB: &str = "ai:bob-4356r";

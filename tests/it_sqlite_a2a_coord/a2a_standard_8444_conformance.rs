@@ -6,7 +6,8 @@
 //! `a2a_standard_8444_pg.rs`, which executes the same scenarios). One test per
 //! checklist line, named `a2a_conformance_<upstream#>_<description>`.
 
-#[allow(unused_imports)] use crate::a2a_standard_8444_common;
+#[allow(unused_imports)]
+use crate::a2a_standard_8444_common;
 
 use a2a_standard_8444_common::conformance;
 use a2a_standard_8444_common::{router, sqlite_app_state};

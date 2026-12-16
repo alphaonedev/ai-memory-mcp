@@ -30,12 +30,14 @@ use ai_memory::config::{
     HooksConfig, HooksSubscriptionConfig, active_hooks_hmac_secret, set_active_hooks_hmac_secret,
 };
 use ai_memory::subscriptions::{self, NewSubscription};
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use rusqlite::Connection;
 use std::sync::Mutex;
 use std::time::Duration;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::tls_receiver::{Recorded, TlsReceiver, ack_echo};
 
 /// Serialize the four tests that mutate the process-wide K7 HMAC

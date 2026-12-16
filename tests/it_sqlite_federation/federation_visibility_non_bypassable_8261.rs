@@ -21,10 +21,12 @@
 //
 
 //
-#[allow(unused_imports)] use crate::signed_pull;
+#[allow(unused_imports)]
+use crate::signed_pull;
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 
 use ai_memory::federation::peer_attestation::{
     PEER_ATTESTATION_ENV, PEER_ID_HEADER, PeerAttestationConfig, PeerScope, SYNC_TRUST_PEER_ENV,

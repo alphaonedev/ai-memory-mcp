@@ -8,10 +8,12 @@
 use ai_memory::cli::doctor::Severity;
 use ai_memory::cli::doctor_effect_marker_4345::{section, warning_note};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 fn scratch_sqlite() -> (tempfile::TempDir, tempfile::NamedTempFile) {
     let dir = tempfile::Builder::new()

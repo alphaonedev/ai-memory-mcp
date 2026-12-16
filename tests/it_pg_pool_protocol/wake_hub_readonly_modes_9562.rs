@@ -43,7 +43,8 @@ use ai_memory::wake_hub::delegation_verifier::{
 };
 use ai_memory::wake_hub::server::MAX_SOCKET_PATH_BYTES;
 //
-#[allow(unused_imports)] use crate::short_sock;
+#[allow(unused_imports)]
+use crate::short_sock;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

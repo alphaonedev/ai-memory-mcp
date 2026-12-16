@@ -7,7 +7,8 @@ use std::{
     process::{Command, Stdio},
 };
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 
 /// `CARGO_TARGET_DIR` is an INPUT to cargo, not something it exports to a
 /// test process, so it is unset by default on every machine; fall back to

@@ -21,10 +21,12 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::mcp::error_text::DB_ERROR_TEXT;
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use serde_json::json;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// #7361: the tests below write the process environment (`open_mem` and
 /// `namespace_ownership_refusal_passes_through_3761`) and open SQLite, whose

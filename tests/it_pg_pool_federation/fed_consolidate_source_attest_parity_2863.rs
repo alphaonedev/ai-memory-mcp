@@ -25,7 +25,8 @@
 //! `handlers::federation_receive::tests::rebroadcast_source_honors_crypto_attested_claim_2863`.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;

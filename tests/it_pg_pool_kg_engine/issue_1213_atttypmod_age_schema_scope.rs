@@ -43,7 +43,8 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::postgres_env::PublicSchemaLock;
 
 fn postgres_url() -> Option<String> {

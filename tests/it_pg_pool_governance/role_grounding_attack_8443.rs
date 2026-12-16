@@ -31,10 +31,12 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 const OWNER: &str = "ai:owner";
 const ATTACKER: &str = "ai:attacker";

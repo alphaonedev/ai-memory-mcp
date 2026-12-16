@@ -144,7 +144,9 @@ class TransformSourceTests(unittest.TestCase):
             own_moved_subdirs=set(),
             bin_uses_common=True,
         )
-        self.assertEqual(new_src.count("\n"), src.count("\n"))
+        # Rustfmt-compliant `#[allow(unused_imports)]\nuse crate::common;` adds 1 line for bare `mod common;`.
+        self.assertEqual(new_src.count("\n"), src.count("\n") + 1)
+        self.assertIn("#[allow(unused_imports)]\nuse crate::common;", new_src)
         self.assertTrue(meta["uses_common"])
         self.assertIn("tmp_retain", meta["common_submods"])
         self.assertIn("common/key_dir_sandbox.rs", meta["hoisted_helpers"])

@@ -35,7 +35,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 //
-#[allow(unused_imports)] use crate::token_scan;
+#[allow(unused_imports)]
+use crate::token_scan;
 use token_scan::{ident_offsets, mask};
 
 /// The guarded identifiers, in table column order.
@@ -86,9 +87,18 @@ const ALLOWED: &[Row] = &[
     // The conversion's definition and the boot funnel's order-less call.
     Row("src/store/postgres.rs", [3, 2, 2, 0, 0, 2, 0]),
     // Integration tests that drive the conversion through the argv order.
-    Row("tests/it_pg_pool_core/embedding_dim_migration.rs", [12, 1, 1, 0, 1, 3, 3]),
-    Row("tests/it_pg_pool_core/embedding_dim_no_null_9933.rs", [5, 0, 0, 0, 0, 0, 0]),
-    Row("tests/it_pg_pool_core/embedding_dim_no_null_9952.rs", [8, 0, 0, 0, 0, 0, 0]),
+    Row(
+        "tests/it_pg_pool_core/embedding_dim_migration.rs",
+        [12, 1, 1, 0, 1, 3, 3],
+    ),
+    Row(
+        "tests/it_pg_pool_core/embedding_dim_no_null_9933.rs",
+        [5, 0, 0, 0, 0, 0, 0],
+    ),
+    Row(
+        "tests/it_pg_pool_core/embedding_dim_no_null_9952.rs",
+        [8, 0, 0, 0, 0, 0, 0],
+    ),
 ];
 
 fn manifest_dir() -> PathBuf {

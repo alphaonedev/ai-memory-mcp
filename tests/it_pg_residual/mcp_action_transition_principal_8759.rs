@@ -19,13 +19,16 @@
 use serde_json::json;
 
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 //
-#[allow(unused_imports)] use crate::mcp_stdio_child;
+#[allow(unused_imports)]
+use crate::mcp_stdio_child;
 
 use mcp_stdio_child::{Fixture, Mcp};
 

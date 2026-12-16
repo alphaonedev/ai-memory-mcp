@@ -38,7 +38,8 @@ use ai_memory::signed_events::{
 use rusqlite::Connection;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 /// Serialises every cell (the witness slot, env and sink are process-global).
 static CELL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -184,7 +185,8 @@ fn sqlite_rolled_back_due_append_burns_the_witness_slot_7241() {
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 #[cfg(feature = "sal-postgres")]
 mod postgres_twin {

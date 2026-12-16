@@ -66,7 +66,8 @@ use ai_memory::federation::{FederationConfig, PeerEndpoint};
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use ai_memory::replication::QuorumPolicy;
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 
 const NS: &str = "erasure-2446";
 

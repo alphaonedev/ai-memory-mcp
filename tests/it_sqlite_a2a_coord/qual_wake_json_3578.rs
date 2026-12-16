@@ -54,8 +54,9 @@ fn assert_closed(line: &Value) {
 
 #[test]
 fn json_output_preserves_exact_hint_and_reporting_fields_3578() {
-    let vectors: Value = serde_json::from_str(include_str!("../../sdk/fixtures/wake_meta_3578.json"))
-        .expect("shared vectors");
+    let vectors: Value =
+        serde_json::from_str(include_str!("../../sdk/fixtures/wake_meta_3578.json"))
+            .expect("shared vectors");
     let resolved = resolved();
     for case in vectors["allowed"].as_array().expect("allowed vectors") {
         let raw = hex::decode(case["hex"].as_str().expect("hex")).expect("bytes");

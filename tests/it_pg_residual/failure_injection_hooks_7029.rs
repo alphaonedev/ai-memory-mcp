@@ -6,13 +6,17 @@
 //! `failure_hook_acceptance_7103`. No hook alone fulfills a campaign cell.
 
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::mcp_stdio_child;
+#[allow(unused_imports)]
+use crate::mcp_stdio_child;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 //
-#[allow(unused_imports)] use crate::postgres_env;
+#[allow(unused_imports)]
+use crate::postgres_env;
 
 #[test]
 fn h3_mcp_pid_is_the_real_direct_child_7029() {

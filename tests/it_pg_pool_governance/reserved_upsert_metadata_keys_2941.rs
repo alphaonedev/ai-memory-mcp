@@ -39,7 +39,8 @@
 //! the first two tests here are the anti-drift gate for that.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use crate::tmp_retain::SidecarTempFile;
 use base64::Engine as _;
 use serde_json::json;

@@ -77,7 +77,8 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 
 // ---------------------------------------------------------------------------
 // Subprocess timing (#2525)
@@ -95,7 +96,8 @@ use tempfile::TempDir;
 // ---------------------------------------------------------------------------
 
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 // ---------------------------------------------------------------------------
 // Constants

@@ -16,7 +16,8 @@
 //! unambiguous is a first-order guardrail on that truth.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::collections::BTreeSet;
 use std::fs;

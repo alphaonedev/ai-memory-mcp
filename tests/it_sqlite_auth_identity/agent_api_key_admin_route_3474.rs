@@ -60,7 +60,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const SHARED_KEY: &str = "3474-shared-transport-key";
 const HMAC_SECRET: &str = "3474-approval-hmac-secret";

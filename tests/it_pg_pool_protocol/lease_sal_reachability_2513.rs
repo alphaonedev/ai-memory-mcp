@@ -26,7 +26,8 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::models::{Action, ActionState};
 use ai_memory::store::{CallerContext, MemoryStore};
 

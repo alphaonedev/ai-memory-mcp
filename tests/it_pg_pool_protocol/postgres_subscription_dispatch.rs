@@ -30,7 +30,8 @@
 
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,7 +42,8 @@ use ai_memory::subscriptions::wait_dispatch_idle;
 use chrono::Utc;
 use tokio::sync::{Mutex, RwLock};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::tls_receiver::{Respond, TlsReceiver, ack_echo};
 
 /// Local SHA-256 helper — the `ai_memory::subscriptions::sha256_hex`

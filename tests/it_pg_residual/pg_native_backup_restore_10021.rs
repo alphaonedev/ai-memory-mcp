@@ -23,10 +23,12 @@
 //
 
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 #[path = "pg_native_backup_restore_10021/corpus.rs"]
 mod corpus;

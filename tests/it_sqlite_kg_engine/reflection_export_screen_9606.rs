@@ -21,7 +21,8 @@
 //! the fixtures as test code (the Gate-3 precedent).
 
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 #[cfg(test)]
 mod tests {

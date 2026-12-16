@@ -10,7 +10,8 @@
 //! allowlist loaded from a 0600 file on disk, and a hello presented across a
 //! Unix domain socket.
 
-#[allow(unused_imports)] use crate::wake_hub_harness;
+#[allow(unused_imports)]
+use crate::wake_hub_harness;
 
 use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};

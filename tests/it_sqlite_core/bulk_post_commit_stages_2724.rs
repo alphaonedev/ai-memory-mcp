@@ -38,7 +38,8 @@ use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl, set_allow_loo
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 use ai_memory::subscriptions::{self, NewSubscription};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// #1751 — the v0.9 HTTP-direct default is REQUIRED; opt out so the unsigned
 /// store fixtures below exercise the post-commit stages, not a 403.

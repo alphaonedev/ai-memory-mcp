@@ -1306,7 +1306,8 @@ async fn underscore_stamp_is_not_redriven_postgres_9996() {
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 /// Prefix of the per-cell scratch databases (swept by `ScratchDb::create`).
 #[cfg(feature = "sal-postgres")]

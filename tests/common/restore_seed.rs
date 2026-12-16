@@ -7,7 +7,7 @@
 //!
 //! decision: schema-driven raw-SQL rows for the node-local tables over
 //! per-table funnels because ~40 node-local tables have no CLI or library
-//! writer reachable from a test, and BACKUP_RESTORE copies the store bytes
+//! writer reachable from a test, and `BACKUP_RESTORE` copies the store bytes
 //! regardless of which writer put them there. The Portability v2 record
 //! classes (tombstones, revisions, lineage, attestations, governance rules,
 //! signed events) are written through the product funnels, because the

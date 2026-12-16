@@ -3,16 +3,14 @@
 
 //! #3551: transport caller admission covers the reflection and every source.
 //! MCP identities are isolated in child processes, never process-global mutations.
+use crate::common::child_stdin_report;
 use ai_memory::models::{Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier};
 use serde_json::{Value, json};
 use std::io::{BufRead as _, BufReader};
 use std::process::{Command, Stdio};
-#[path = "../../common/child_stdin_report.rs"]
-mod child_stdin_report;
 #[cfg(feature = "sal")]
 mod http;
-#[path = "../../common/mcp_wait.rs"]
-mod mcp_wait;
+use crate::mcp_wait;
 
 const ALICE: &str = "ai:alice3551";
 const BOB: &str = "ai:bob3551";

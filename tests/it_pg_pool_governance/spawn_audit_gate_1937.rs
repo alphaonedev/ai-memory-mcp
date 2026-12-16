@@ -38,7 +38,8 @@
 //! `verify_audit_trail` twin walks + verifies it.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use ai_memory::signed_events::{event_types::PROCESS_SPAWN_AUDITED, verify_audit_trail};
 use ai_memory::spawn_audit::{
@@ -49,7 +50,8 @@ use std::path::{Path, PathBuf};
 
 // #9367: the ONE resolver of what is test-only (#4198/#4200), never copied.
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 /// The single allowlisted production module that may construct a raw
 /// `Command::new` — it IS the audited chokepoint.

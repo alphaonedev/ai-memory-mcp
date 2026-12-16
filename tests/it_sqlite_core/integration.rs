@@ -14,9 +14,11 @@
 // (embeddings::Embedder::download_within) so a stalled HF connection
 // degrades to keyword-only instead of hanging the test process.
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 #[cfg(feature = "sal")]
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use common::{DAEMON_READY_TIMEOUT, bounded_test_client, free_port, wait_for_http_ready};
 
 // #3354/#3198 FIXTURE ISOLATION — this suite previously set NO `HOME` and NO
@@ -27,12 +29,15 @@ use common::{DAEMON_READY_TIMEOUT, bounded_test_client, free_port, wait_for_http
 // … could not be generated" boot refusal on the ledger-writing tests. #3733
 // moved eleven key-dir-CREATING fixtures onto this sandbox; THIS file was
 // missed because it CREATES nothing, it merely INHERITED. See `cmd`.
-#[allow(unused_imports)] use common::child_stdin_report;
+#[allow(unused_imports)]
+use common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 // #9996 / #10037 — the outbound-scope config of a signed `/sync/since` puller.
 //
-#[allow(unused_imports)] use crate::signed_pull;
+#[allow(unused_imports)]
+use crate::signed_pull;
 
 /// #998 (2026-05-21) — concrete admin id seeded into
 /// `AI_MEMORY_ADMIN_AGENT_IDS` for every spawned integration daemon.

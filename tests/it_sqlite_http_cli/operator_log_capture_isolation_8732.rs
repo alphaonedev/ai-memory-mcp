@@ -17,7 +17,8 @@
 
 #[allow(dead_code)]
 //
-#[allow(unused_imports)] use crate::operator_log_capture as operator_capture;
+#[allow(unused_imports)]
+use crate::operator_log_capture as operator_capture;
 
 use operator_capture::captured;
 use std::panic::{AssertUnwindSafe, catch_unwind};

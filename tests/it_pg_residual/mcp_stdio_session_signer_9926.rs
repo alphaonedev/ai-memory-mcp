@@ -33,11 +33,14 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 const AGENT: &str = "ai:signer-9926";
 const OTHER_AGENT: &str = "ai:unkeyed-9926";

@@ -108,7 +108,7 @@ const DDL_HEX_LEN: usize = 8;
 /// `sync_seq_counter` row 1 (`head = 0`, fresh epoch, `node_identity = NULL`),
 /// resets the `memories_sync_seq_pending` sequence if present, and drops any
 /// leftover `test_*` schemas created by prior tests.
-pub const FAST_SLOT_RESET_SQL: &str = r#"
+pub const FAST_SLOT_RESET_SQL: &str = r"
 DO $$
 DECLARE
     tbl_list TEXT;
@@ -139,7 +139,7 @@ BEGIN
         EXECUTE format('DROP SCHEMA IF EXISTS %I CASCADE', sch);
     END LOOP;
 END $$;
-"#;
+";
 
 /// Typed errors returned by [`PgTestPool`] operations.
 ///
@@ -238,14 +238,14 @@ impl PgPoolConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or_else(|| global_slot_raw.map(str::trim).filter(|s| !s.is_empty()));
-        let Some(slot_raw) = slot_source else {
+        let Some(selected_slot_raw) = slot_source else {
             return Ok(None);
         };
 
         validate_prefix(prefix)?;
         let slots = parse_slots(slots_raw)?;
-        let nextest_slot = slot_raw.parse::<usize>().map_err(|_| {
-            PgPoolError::InvalidConfig(format!("invalid nextest slot value {slot_raw:?}"))
+        let nextest_slot = selected_slot_raw.parse::<usize>().map_err(|_| {
+            PgPoolError::InvalidConfig(format!("invalid nextest slot value {selected_slot_raw:?}"))
         })?;
 
         let validated_template = match template.map(str::trim).filter(|s| !s.is_empty()) {
@@ -277,7 +277,7 @@ impl PgPoolConfig {
     /// # Errors
     ///
     /// Returns [`PgPoolError`] if pool env vars are set to invalid or unsafe values.
-    pub fn from_env() -> Result<Option<Self>, PgPoolError> {
+    pub fn from_pg_pool_env() -> Result<Option<Self>, PgPoolError> {
         let base_url = std::env::var(ENV_POSTGRES_URL).ok();
         let prefix = std::env::var(ENV_POOL_PREFIX).ok();
         let slots_raw = std::env::var(ENV_POOL_SLOTS).ok();
@@ -359,8 +359,8 @@ impl PgTestPool {
     /// # Errors
     ///
     /// Returns [`PgPoolError`] if pool env vars are set but malformed.
-    pub fn from_env() -> Result<Option<Self>, PgPoolError> {
-        Ok(PgPoolConfig::from_env()?.map(Self::new))
+    pub fn from_pg_pool_env() -> Result<Option<Self>, PgPoolError> {
+        Ok(PgPoolConfig::from_pg_pool_env()?.map(Self::new))
     }
 
     /// Underlying validated configuration.
@@ -437,7 +437,7 @@ impl fmt::Debug for PgTestSlot {
             .field("mode", &self.mode)
             .field("reset_duration", &self.reset_duration)
             .field("cleanup_on_drop", &self.cleanup_on_drop)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -567,7 +567,7 @@ pub async fn live_pg() -> Option<PgTestSlot> {
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())?;
 
-    match PgTestPool::from_env() {
+    match PgTestPool::from_pg_pool_env() {
         Ok(Some(pool)) => Some(
             pool.acquire_slot()
                 .await
@@ -643,7 +643,7 @@ static PROCESS_SLOT_URL: OnceLock<Option<String>> = OnceLock::new();
 pub fn resolve_slot_url() -> Option<String> {
     PROCESS_SLOT_URL
         .get_or_init(|| {
-            let config = match PgPoolConfig::from_env() {
+            let config = match PgPoolConfig::from_pg_pool_env() {
                 Ok(Some(cfg)) => cfg,
                 Ok(None) => return None,
                 Err(e) => panic!("PgTestPool::resolve_slot_url invalid config: {e}"),
@@ -659,10 +659,11 @@ pub fn resolve_slot_url() -> Option<String> {
                     .unwrap_or_else(|e| {
                         panic!("PgTestPool::resolve_slot_url could not spawn reset thread: {e}")
                     });
-                match handle.join() {
-                    Ok(Ok(_elapsed)) => {}
-                    Ok(Err(e)) => panic!("PgTestPool::resolve_slot_url reset failed: {e}"),
-                    Err(_) => panic!("PgTestPool::resolve_slot_url reset thread panicked"),
+                let reset_result = handle
+                    .join()
+                    .expect("PgTestPool::resolve_slot_url reset thread panicked");
+                if let Err(e) = reset_result {
+                    panic!("PgTestPool::resolve_slot_url reset failed: {e}");
                 }
             }
             Some(slot_url)
@@ -734,7 +735,7 @@ async fn acquire_ddl_isolated_from(
             Ok(Err(e)) => {
                 let is_in_use = e
                     .as_database_error()
-                    .and_then(|de| de.code())
+                    .and_then(sqlx::error::DatabaseError::code)
                     .is_some_and(|code| code == SQLSTATE_OBJECT_IN_USE);
                 last_err = redact_text(&e.to_string());
                 if is_in_use && attempt < CLONE_RETRY_ATTEMPTS {
@@ -993,7 +994,7 @@ pub fn validate_template_db_name(name: &str) -> Result<(), PgPoolError> {
     Ok(())
 }
 
-/// Validate that `name` is an exact managed PgTestPool database identifier
+/// Validate that `name` is an exact managed `PgTestPool` database identifier
 /// (template, slot, or DDL clone). Refuses `ai_memory`, the legacy shared live
 /// store unconditionally on every port, and all non-matching `ai_memory_*` names
 /// such as dogfood/prod/live databases (#3883 F1).

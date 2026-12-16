@@ -34,9 +34,11 @@
 // consolidated: promoted inner attribute to parent module
 
 #[cfg(feature = "sal-postgres")]
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use ai_memory::models::Memory;
 use serde_json::json;

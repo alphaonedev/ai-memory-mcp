@@ -22,9 +22,11 @@
 //! the expected column (read-only or write) is written by hand below, and a
 //! tool missing from both hand lists fails the table.
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
-#[allow(unused_imports)] use common::child_stdin_report;
+#[allow(unused_imports)]
+use common::child_stdin_report;
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader};

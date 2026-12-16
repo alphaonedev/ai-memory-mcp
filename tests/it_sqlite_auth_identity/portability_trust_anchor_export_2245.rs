@@ -3,7 +3,8 @@
 
 //! #2245 — portability-v2 exports custody-file role anchors, not only env keys.
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use std::collections::BTreeMap;
 

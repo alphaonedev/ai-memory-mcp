@@ -25,7 +25,8 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const ALICE: &str = "ai:alice-4356race";
 const BOB: &str = "ai:bob-4356race";
@@ -145,7 +146,8 @@ async fn sqlite_concurrent_first_bind_cannot_pass_on_a_stale_chain_4356() {
 /// only ungranted waits on the bind key, never another advisory wait.
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_bind_wait;
+#[allow(unused_imports)]
+use crate::pg_bind_wait;
 
 #[cfg(feature = "sal-postgres")]
 mod pg {

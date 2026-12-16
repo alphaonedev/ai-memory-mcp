@@ -5,7 +5,8 @@
 //! a previously upgraded store whose derived-cache triggers were lost.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::db;
 use rusqlite::Connection;
 

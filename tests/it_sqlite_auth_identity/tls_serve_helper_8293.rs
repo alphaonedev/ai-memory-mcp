@@ -45,7 +45,8 @@ fn tls_startup_budget_has_one_owner_8293() {
     );
 }
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::tls_serve::{self, SPAWN_BIND_RETRY_ATTEMPTS, SPAWN_TIMEOUT, SpawnFailure};
 use std::cell::Cell;

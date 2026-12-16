@@ -34,7 +34,8 @@
 //! `cargo test` parallelises across the file.
 
 //
-#[allow(unused_imports)] use crate::tmp_retain;
+#[allow(unused_imports)]
+use crate::tmp_retain;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};

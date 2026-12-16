@@ -87,7 +87,8 @@
 //! own: the whole point is that it shares its process with nothing.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::llm::OllamaClient;
 use ai_memory::mcp::tools::handle_detect_contradiction_for_tests;
 use ai_memory::storage as db;

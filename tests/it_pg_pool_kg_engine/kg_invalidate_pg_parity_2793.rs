@@ -43,7 +43,8 @@
 //! reproduces on plain pgvector (no AGE needed), so the PR gate CAN catch it.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::sync::Arc;
 
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};

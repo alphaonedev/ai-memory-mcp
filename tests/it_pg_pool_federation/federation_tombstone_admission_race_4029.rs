@@ -40,7 +40,8 @@ use ai_memory::storage::admission_hook::test_seam;
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 /// Every test in this binary installs the ONE process-wide admission hook and
 /// may flip the process-wide append-only flag: serialize them. An async-aware

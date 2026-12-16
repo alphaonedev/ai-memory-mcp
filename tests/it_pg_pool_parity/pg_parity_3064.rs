@@ -45,7 +45,8 @@ use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, RwLock};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::{DAEMON_READY_TIMEOUT, free_port, pg_test_client, postgres_url, wait_for_http_ready};
 
 /// Admin allow-list principal used by every fixture in this file.

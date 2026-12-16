@@ -20,7 +20,8 @@ use ai_memory::store::{CallerContext, MemoryStore};
 use serde_json::json;
 
 #[cfg(feature = "sal-postgres")]
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const NS: &str = "parity-x1";
 const BOB: &str = "ai:bob-x1";

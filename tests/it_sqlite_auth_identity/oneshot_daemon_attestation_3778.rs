@@ -23,7 +23,8 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const API_KEY: &str = "attestation-3778";
 const ENV: &str = "AI_MEMORY_REQUIRE_AGENT_ATTESTATION";

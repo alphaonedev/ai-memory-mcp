@@ -12,7 +12,8 @@
 //! consumer containment (`include_recall_consumers`).
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use ai_memory::mcp::{handle_swarm_rewind, param_names};
 use ai_memory::models::{LifecycleState, Memory, MemoryKind, Tier};

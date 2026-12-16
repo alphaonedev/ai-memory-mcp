@@ -26,9 +26,11 @@ use tempfile::TempDir;
 // (and that `tests/issue_1317_cli_reflect_wire_layer_preserves_caller_
 // metadata.rs` copied verbatim before it flaked on PR #2522).
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 /// RAII guard for the MCP child. Drops kill the child so a failed
 /// assertion doesn't leak the process.

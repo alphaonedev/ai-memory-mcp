@@ -13,9 +13,11 @@
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 const AGENT: &str = "ai:clear-expires-10415";
 const TEST_NAMESPACE: &str = "clear-expires-10415";

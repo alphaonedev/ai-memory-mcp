@@ -37,11 +37,13 @@ use std::path::{Path, PathBuf};
 
 // Leaf helper: comment and literal blanking, whole-identifier search.
 //
-#[allow(unused_imports)] use crate::token_scan;
+#[allow(unused_imports)]
+use crate::token_scan;
 
 // The Rust token lexer layer 2 shares with the process-start census.
 //
-#[allow(unused_imports)] use crate::rust_lex;
+#[allow(unused_imports)]
+use crate::rust_lex;
 use rust_lex::{Lexed, Tok, group_end, is_ident_tok, lex};
 use token_scan::{ident_offsets, mask};
 
@@ -87,8 +89,16 @@ const SPAWNER_ALLOWLIST_10176: &[(&str, usize, &str)] = &[
         1,
         WHY_INTEGRATION_CHILD,
     ),
-    ("tests/it_pg_residual/agent_id_refusal_9616.rs", 1, WHY_INTEGRATION_CHILD),
-    ("tests/it_pg_pool_governance/audit_signature_pin_l4.rs", 1, WHY_INTEGRATION_CHILD),
+    (
+        "tests/it_pg_residual/agent_id_refusal_9616.rs",
+        1,
+        WHY_INTEGRATION_CHILD,
+    ),
+    (
+        "tests/it_pg_pool_governance/audit_signature_pin_l4.rs",
+        1,
+        WHY_INTEGRATION_CHILD,
+    ),
     (
         "tests/it_pg_residual/auto_atomise/tmp_leak_8634.rs",
         1,
@@ -145,13 +155,21 @@ const SPAWNER_ALLOWLIST_10176: &[(&str, usize, &str)] = &[
         1,
         WHY_INTEGRATION_CHILD,
     ),
-    ("tests/it_sqlite_core/integration.rs", 2, WHY_INTEGRATION_CHILD),
+    (
+        "tests/it_sqlite_core/integration.rs",
+        2,
+        WHY_INTEGRATION_CHILD,
+    ),
     (
         "tests/it_pg_pool_governance/issue_1539_bind_pubkey_route.rs",
         3,
         WHY_INTEGRATION_CHILD,
     ),
-    ("tests/it_sqlite_auth_identity/key_dir_isolation_3355.rs", 4, WHY_INTEGRATION_CHILD),
+    (
+        "tests/it_sqlite_auth_identity/key_dir_isolation_3355.rs",
+        4,
+        WHY_INTEGRATION_CHILD,
+    ),
     (
         "tests/it_sqlite_core/keypair_write_crash_injection_3146.rs",
         1,
@@ -167,9 +185,21 @@ const SPAWNER_ALLOWLIST_10176: &[(&str, usize, &str)] = &[
         1,
         WHY_INTEGRATION_CHILD,
     ),
-    ("tests/it_pg_pool_parity/parity_x1_store_batch.rs", 1, WHY_INTEGRATION_CHILD),
-    ("tests/it_pg_pool_core/pg_isolate_helper_6383.rs", 2, WHY_INTEGRATION_CHILD),
-    ("tests/it_sqlite_core/power_loss_durability.rs", 1, WHY_INTEGRATION_CHILD),
+    (
+        "tests/it_pg_pool_parity/parity_x1_store_batch.rs",
+        1,
+        WHY_INTEGRATION_CHILD,
+    ),
+    (
+        "tests/it_pg_pool_core/pg_isolate_helper_6383.rs",
+        2,
+        WHY_INTEGRATION_CHILD,
+    ),
+    (
+        "tests/it_sqlite_core/power_loss_durability.rs",
+        1,
+        WHY_INTEGRATION_CHILD,
+    ),
     (
         "tests/it_sqlite_core/private_tempdir_off_home_7450.rs",
         1,
@@ -180,15 +210,31 @@ const SPAWNER_ALLOWLIST_10176: &[(&str, usize, &str)] = &[
         1,
         WHY_INTEGRATION_CHILD,
     ),
-    ("tests/it_pg_residual/row_attestations_10040.rs", 3, WHY_INTEGRATION_CHILD),
+    (
+        "tests/it_pg_residual/row_attestations_10040.rs",
+        3,
+        WHY_INTEGRATION_CHILD,
+    ),
     (
         "tests/it_pg_pool_protocol/serve_postgres_continuation2.rs",
         1,
         WHY_INTEGRATION_CHILD,
     ),
-    ("tests/it_pg_residual/skill_promote_test.rs", 1, WHY_INTEGRATION_CHILD),
-    ("tests/it_sqlite_http_cli/tmp_leak_guard_6122.rs", 1, WHY_INTEGRATION_CHILD),
-    ("tests/it_sqlite_kg_engine/transcript_extractor.rs", 1, WHY_INTEGRATION_CHILD),
+    (
+        "tests/it_pg_residual/skill_promote_test.rs",
+        1,
+        WHY_INTEGRATION_CHILD,
+    ),
+    (
+        "tests/it_sqlite_http_cli/tmp_leak_guard_6122.rs",
+        1,
+        WHY_INTEGRATION_CHILD,
+    ),
+    (
+        "tests/it_sqlite_kg_engine/transcript_extractor.rs",
+        1,
+        WHY_INTEGRATION_CHILD,
+    ),
     (
         "tests/it_pg_residual/witness_key_dir_isolation_10421.rs",
         8,

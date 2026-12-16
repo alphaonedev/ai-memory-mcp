@@ -35,7 +35,8 @@
 //! the cache with `scripts/ci/stage_hf_cache.py`.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::sync::Arc;
 
 use crate::tmp_retain::SidecarTempFile;
@@ -50,7 +51,8 @@ use ai_memory::embeddings::{EmbedStatus, Embedder};
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 
 //
-#[allow(unused_imports)] use crate::staged_models;
+#[allow(unused_imports)]
+use crate::staged_models;
 use staged_models::staged_local_embedder;
 
 /// #1751 — pin this test binary (and any spawned `ai-memory` child, which

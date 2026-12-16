@@ -32,7 +32,8 @@
 //! The postgres half lives in `tests/recall_purity_p01_postgres.rs`
 //! (CI-run via the postgres-parity-nightly allowlist).
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 

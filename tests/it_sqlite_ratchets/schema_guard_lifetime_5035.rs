@@ -38,7 +38,8 @@ use ai_memory::storage::StorageError;
 use ai_memory::storage::schema_guard::ENV_ALLOW_SCHEMA_AHEAD;
 use serde_json::json;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const TEST_NS_5035: &str = "schema-guard-lifetime-5035";
 

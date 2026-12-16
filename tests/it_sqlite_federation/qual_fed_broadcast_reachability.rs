@@ -28,7 +28,8 @@
 //! unreachable fn) and PASSES after the HTTP resolve surface is wired.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::collections::BTreeSet;
 use std::fs;

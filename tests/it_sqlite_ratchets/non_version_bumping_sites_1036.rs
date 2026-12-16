@@ -42,7 +42,8 @@
 // consolidated: promoted inner attribute to parent module // `conn` + `conf` flagged; intentional in this short test.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::db;
 use ai_memory::models::Memory;
 

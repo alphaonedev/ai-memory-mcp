@@ -36,7 +36,8 @@
 //! to add/keep the guard and update the pin — NOT to widen it silently.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::path::{Path, PathBuf};
 
@@ -44,7 +45,8 @@ use std::path::{Path, PathBuf};
 // removes each inline test-only module body and keeps every other line; no
 // first-marker cut.
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 /// The frozen guard-CALL inventory: `(file, count, disposition)`.
 ///

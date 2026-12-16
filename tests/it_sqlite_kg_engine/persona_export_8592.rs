@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::export_privacy_fixture;
+#[allow(unused_imports)]
+use crate::export_privacy_fixture;
 
 use export_privacy_fixture::{Fixture, MODE_MASK, OLD_CONTENT, PRIVATE_FILE, Writer};
 use std::fs;

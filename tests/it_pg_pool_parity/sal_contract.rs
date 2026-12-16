@@ -42,9 +42,11 @@
 use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{AgentRegistration, Memory, MemoryLink, Tier};
 use ai_memory::store::{CallerContext, Capabilities, Filter, MemoryStore, StoreError, UpdatePatch};
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 // ---------------------------------------------------------------------------
 // Generic helpers + contract bodies — backend-agnostic.

@@ -5,7 +5,7 @@
 // Execution class: pg_pool (132 consolidated test modules).
 
 #[path = "../common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod common;
 #[allow(unused_imports)]
 pub(crate) use common::child_stdin_report;
@@ -17,40 +17,40 @@ pub(crate) use common::pg_barrier;
 pub(crate) use common::postgres_env;
 #[cfg(not(feature = "sal-postgres"))]
 #[path = "../common/postgres_env.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod postgres_env;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
 #[path = "../common/cfg_test_modules.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod cfg_test_modules;
 
 #[path = "../common/home_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod home_sandbox;
 
 #[path = "../common/key_dir_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod key_dir_sandbox;
 
 #[path = "../common/legacy_cutoff_cli.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod legacy_cutoff_cli;
 #[allow(unused_imports)]
 pub(crate) use legacy_cutoff_cli as cli;
 
 #[path = "../common/pathpin.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pathpin;
 
 #[cfg(feature = "sal")]
 #[path = "../common/pg_bind_wait.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pg_bind_wait;
 
 #[path = "../common/pg_sources.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pg_sources;
 
 #[path = "../common/rust_tokens.rs"]
@@ -58,7 +58,7 @@ mod pg_sources;
 mod rust_tokens;
 
 #[path = "../wake_hub_harness/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod wake_hub_harness;
 
 #[allow(

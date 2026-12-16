@@ -5,7 +5,7 @@
 // Execution class: pg_pool (48 consolidated test modules).
 
 #[path = "../common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod common;
 #[allow(unused_imports)]
 pub(crate) use common::lane_db;
@@ -14,7 +14,7 @@ pub(crate) use common::lane_db;
 pub(crate) use common::postgres_env;
 #[cfg(not(feature = "sal-postgres"))]
 #[path = "../common/postgres_env.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod postgres_env;
 #[allow(unused_imports)]
 pub(crate) use common::tls;
@@ -23,29 +23,29 @@ pub(crate) use common::tmp_retain;
 
 #[cfg(feature = "sal-postgres")]
 #[path = "../a2a_standard_8444_common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod a2a_standard_8444_common;
 
 #[path = "../common/cfg_test_modules.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod cfg_test_modules;
 
 #[path = "../common/key_dir_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod key_dir_sandbox;
 
 #[path = "../common/pathpin.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pathpin;
 
 #[cfg(unix)]
 #[path = "../common/recording_listener.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod recording_listener;
 
 #[cfg(unix)]
 #[path = "../common/short_sock.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod short_sock;
 
 #[path = "../support/wake_source_3578.rs"]
@@ -55,7 +55,7 @@ mod wake_source_3578;
 pub(crate) use wake_source_3578 as wake_source;
 
 #[path = "../wake_hub_harness/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod wake_hub_harness;
 
 #[cfg(feature = "sal-postgres")]

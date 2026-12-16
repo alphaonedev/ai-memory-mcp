@@ -53,7 +53,8 @@ use ai_memory::governance::deferred_audit::{
 use ai_memory::governance::rules_store::{self, Rule};
 use ed25519_dalek::{Signature, Signer, SigningKey};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 
 // Same pattern as `tests/governance_a2a_rules.rs` /

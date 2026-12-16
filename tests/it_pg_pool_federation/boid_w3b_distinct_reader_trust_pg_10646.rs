@@ -6,7 +6,8 @@
 
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use ai_memory::models::{
     MID_TTL_EXTEND_SECS, MID_TTL_MAX_LIFETIME_SECS, Memory, SHORT_TTL_EXTEND_SECS,

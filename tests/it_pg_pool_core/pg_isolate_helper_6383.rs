@@ -34,7 +34,8 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::lane_db;
 use common::pg_isolate::{self, Plan};

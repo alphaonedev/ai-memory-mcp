@@ -25,7 +25,8 @@ use ai_memory::store::{
 };
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 const TEST_NS: &str = "cov-ga-migrate-floor";
 const TEST_AGENT: &str = "ai:cov-ga-migrate-floor";

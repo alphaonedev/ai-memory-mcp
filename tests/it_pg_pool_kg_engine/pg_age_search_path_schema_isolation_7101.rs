@@ -10,10 +10,12 @@ use ai_memory::store::{CallerContext, MemoryStore, StoreError};
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::common::lane_db;
+#[allow(unused_imports)]
+use crate::common::lane_db;
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 const AGENT: &str = "ai:7101";
 const TEST_NS_7101: &str = "schema-isolation-7101";

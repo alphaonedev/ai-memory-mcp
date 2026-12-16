@@ -24,7 +24,8 @@
 //!    operator can audit which branch fired.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use crate::tmp_retain::SidecarTempFile;
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use serde_json::json;

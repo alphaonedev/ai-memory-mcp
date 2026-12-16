@@ -20,7 +20,8 @@ use ai_memory::models::{Memory, Tier};
 use ai_memory::store::{CallerContext, MemoryStore, StoreError};
 use serde_json::{Value, json};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const MERGE_AGENT_10406: &str = "ai:merge-clock-parity-10406";
 const MERGE_NAMESPACE_10406: &str = "merge-clock-parity-10406";

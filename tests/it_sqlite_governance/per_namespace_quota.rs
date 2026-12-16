@@ -34,7 +34,8 @@ use ai_memory::quotas::{
 use ai_memory::storage::current_schema_version_for_tests;
 use rusqlite::{Connection, params};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_path as fresh_db;
 
 // ─────────────────────────────────────────────────────────────────────

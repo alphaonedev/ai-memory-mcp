@@ -55,7 +55,8 @@
 use ai_memory::encryption::{get_or_create_keypair, seal_content_per_record};
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use ai_memory::storage as db;
 use rusqlite::params;

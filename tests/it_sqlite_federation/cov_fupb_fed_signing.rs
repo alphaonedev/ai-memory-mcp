@@ -24,7 +24,8 @@
 // consolidated: promoted inner attribute to parent module
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::sync::{Arc, Mutex};
 
 use ai_memory::federation::signing as fed_signing;

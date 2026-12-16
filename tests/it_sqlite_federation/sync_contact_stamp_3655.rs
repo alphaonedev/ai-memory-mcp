@@ -14,7 +14,8 @@
 //! and are stored apart.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::net::SocketAddr;
 
 use axum::Router;

@@ -36,10 +36,12 @@ use ai_memory::portability::import::{ImportOptions, ImportReport, import_full_en
 use rusqlite::Connection;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 #[cfg(feature = "sal-postgres")]
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const CALLER: &str = "ai:importer-10414";
 const TEST_NAMESPACE: &str = "link-restore-10414";

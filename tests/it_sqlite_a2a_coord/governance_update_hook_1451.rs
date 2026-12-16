@@ -26,7 +26,8 @@ use ai_memory::db;
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use ai_memory::storage::{self, GovernanceRefusal};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_conn;
 
 static HOOK_FIRE_COUNT: OnceLock<AtomicU64> = OnceLock::new();

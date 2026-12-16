@@ -8,7 +8,8 @@
 //! under `tests/atomisation/`.
 
 //
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[path = "atomisation/core.rs"]
 mod core;

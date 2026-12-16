@@ -18,10 +18,12 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 //
-#[allow(unused_imports)] use crate::wake_source_3578 as wake_source;
+#[allow(unused_imports)]
+use crate::wake_source_3578 as wake_source;
 use wake_source::{group_end, production_tokens, tokens};
 
 #[derive(Deserialize)]

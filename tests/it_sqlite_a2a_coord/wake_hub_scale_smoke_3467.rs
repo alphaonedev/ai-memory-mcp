@@ -26,7 +26,8 @@
 //! The fd counter uses `fcntl(F_GETFD)` rather than `/proc/self/fd`, so the
 //! same assertion runs on the `linux-fed` and `macos-fed` legs.
 
-#[allow(unused_imports)] use crate::wake_hub_harness;
+#[allow(unused_imports)]
+use crate::wake_hub_harness;
 
 use std::sync::Arc;
 use std::time::Duration;

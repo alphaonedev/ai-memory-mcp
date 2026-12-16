@@ -19,7 +19,8 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use tempfile::TempDir;
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 
 /// Build the standard `ai-memory --db <tmp>` command shape with
 /// `AI_MEMORY_NO_CONFIG=1` set. The returned `Command` still needs the

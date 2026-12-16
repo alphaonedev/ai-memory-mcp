@@ -28,7 +28,8 @@ use ai_memory::models::{Memory, MemoryKind, Tier};
 use ai_memory::storage;
 use std::sync::{Mutex, OnceLock};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_conn as fresh_db;
 
 fn test_serial() -> &'static Mutex<()> {

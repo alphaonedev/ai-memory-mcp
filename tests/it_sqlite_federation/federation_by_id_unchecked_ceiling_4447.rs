@@ -25,14 +25,17 @@
 //! string literals are not code.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::path::Path;
 
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 //
-#[allow(unused_imports)] use crate::token_scan;
+#[allow(unused_imports)]
+use crate::token_scan;
 use token_scan::{ident_offsets, mask};
 
 /// `(token, &[(file, pinned count, disposition)])`.

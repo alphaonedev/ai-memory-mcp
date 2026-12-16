@@ -45,7 +45,8 @@
 //! Design decided by the Fable 5 1×7 adversarial vote (`4d3ea1c5`), 7/7.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};

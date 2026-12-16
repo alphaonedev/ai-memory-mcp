@@ -31,9 +31,11 @@
 //! is n/a for this binary.
 
 //
-#[allow(unused_imports)] use crate::common::tls as tls_helper;
+#[allow(unused_imports)]
+use crate::common::tls as tls_helper;
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 
 use std::collections::HashMap;
 use std::sync::Arc;

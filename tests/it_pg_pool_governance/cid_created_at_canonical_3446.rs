@@ -32,7 +32,8 @@
 //! ```
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::identity::cid;
 use ai_memory::models::{Memory, Tier};
 

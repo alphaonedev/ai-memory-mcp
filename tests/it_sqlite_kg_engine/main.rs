@@ -5,7 +5,7 @@
 // Execution class: sqlite_parallel (104 consolidated test modules).
 
 #[path = "../common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod common;
 #[allow(unused_imports)]
 pub(crate) use common::child_stdin_report;
@@ -13,15 +13,15 @@ pub(crate) use common::child_stdin_report;
 pub(crate) use common::tmp_retain;
 
 #[path = "../common/atomise_gate.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod atomise_gate;
 
 #[path = "../common/cfg_test_modules.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod cfg_test_modules;
 
 #[path = "../common/key_dir_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod key_dir_sandbox;
 
 #[path = "../common/operator_log_capture.rs"]
@@ -31,20 +31,20 @@ mod operator_log_capture;
 pub(crate) use operator_log_capture as operator_capture;
 
 #[path = "../common/pathpin.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pathpin;
 
 #[path = "../common/proptest_guard.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod proptest_guard;
 
 #[path = "../enforce_funnel_9341_common/route_table.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod route_table;
 
 #[cfg(unix)]
 #[path = "../export_privacy_fixture/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod export_privacy_fixture;
 
 mod accept_provenance_http;

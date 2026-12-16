@@ -29,7 +29,8 @@
 // #3733 — key dirs created 0700 (not the ambient umask; the #3198 guard
 // refuses a group-writable key dir at umask 0002).
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use std::path::Path;
 

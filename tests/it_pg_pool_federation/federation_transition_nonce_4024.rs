@@ -47,7 +47,8 @@ use ai_memory::models::{Action, ActionState};
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 /// Serializes every test that mutates the process-global federation env.
 static FED_ENV_LOCK: Mutex<()> = Mutex::const_new(());

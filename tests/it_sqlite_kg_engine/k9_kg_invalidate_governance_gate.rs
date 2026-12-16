@@ -54,7 +54,8 @@ use rusqlite::Connection;
 use serde_json::json;
 use std::path::Path;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_conn;
 
 /// Process-wide mutex serialising registry mutation across the

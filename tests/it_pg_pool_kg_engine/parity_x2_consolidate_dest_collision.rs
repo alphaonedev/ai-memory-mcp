@@ -21,7 +21,8 @@
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 use ai_memory::models::{LifecycleState, Memory, Tier};
 use ai_memory::store::sqlite::SqliteStore;

@@ -31,7 +31,8 @@ use ai_memory::mcp::{
 use ai_memory::profile::Profile;
 use serde_json::{Value, json};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::describe_counts;
 
 // ---------------------------------------------------------------------------

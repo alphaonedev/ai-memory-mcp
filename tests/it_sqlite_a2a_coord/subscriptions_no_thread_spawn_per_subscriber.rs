@@ -36,7 +36,8 @@ use ai_memory::subscriptions::{
 use common::tls_receiver::{TlsReceiver, ack_echo_slow};
 use rusqlite::Connection;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_path as fresh_db;
 
 const BOUND: usize = 8;

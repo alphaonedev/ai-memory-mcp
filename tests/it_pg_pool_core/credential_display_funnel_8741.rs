@@ -17,9 +17,11 @@
 //! over stdout + stderr (`RUST_LOG=trace`, backtraces on), case-folded; the
 //! `config show` cells also assert the exact rendering.
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use std::path::Path;
 use std::time::{Duration, Instant};

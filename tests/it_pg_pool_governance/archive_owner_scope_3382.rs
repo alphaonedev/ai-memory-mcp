@@ -229,7 +229,8 @@ async fn sqlite_sal_restore_denied_and_allowed() {
 }
 
 #[cfg(feature = "sal")]
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]

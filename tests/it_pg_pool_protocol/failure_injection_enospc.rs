@@ -12,7 +12,8 @@
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::postgres_env;
+#[allow(unused_imports)]
+use crate::postgres_env;
 
 use ai_memory::models::{Memory, Tier, default_metadata};
 use ai_memory::storage::sqlite_integrity::{self, Soundness};

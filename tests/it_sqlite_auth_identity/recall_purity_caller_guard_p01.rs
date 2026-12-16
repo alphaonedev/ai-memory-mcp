@@ -21,7 +21,8 @@
 //! callsite anywhere still deserves review).
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::collections::BTreeMap;
 use std::path::Path;

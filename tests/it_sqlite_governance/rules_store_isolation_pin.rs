@@ -34,7 +34,8 @@ use ai_memory::governance::rules_store::{self, Rule};
 use ed25519_dalek::Signer;
 use rusqlite::Connection;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::*;
 
 // Hermetic-test pattern: production `enforced_rule_passes` drops

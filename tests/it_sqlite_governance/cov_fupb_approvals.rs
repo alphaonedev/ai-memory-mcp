@@ -20,7 +20,8 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use std::sync::{Arc, Mutex};
 
 use ai_memory::approvals::ApprovalEvent;
@@ -32,7 +33,8 @@ use axum::http::{Request, StatusCode};
 use serde_json::json;
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// Serialises tests that mutate process-global state: the K10 HMAC
 /// secret + the active permission rule registry.

@@ -4,7 +4,8 @@
 //! Operator diagnostics retain causes while keeping caller text unchanged.
 
 //
-#[allow(unused_imports)] use crate::operator_log_capture as operator_capture;
+#[allow(unused_imports)]
+use crate::operator_log_capture as operator_capture;
 use operator_capture::captured;
 
 use ai_memory::mcp::error_text::{DB_ERROR_TEXT, log_foreign, mcp_error_text, mcp_foreign_err};

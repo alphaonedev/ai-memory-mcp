@@ -5,7 +5,7 @@
 // Execution class: pg_pool (93 consolidated test modules).
 
 #[path = "../common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod common;
 #[allow(unused_imports)]
 pub(crate) use common::lane_db;
@@ -17,28 +17,28 @@ pub(crate) use common::pg_barrier;
 pub(crate) use common::postgres_env;
 #[cfg(not(feature = "sal-postgres"))]
 #[path = "../common/postgres_env.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod postgres_env;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
 #[path = "../common/key_dir_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod key_dir_sandbox;
 
 #[cfg(feature = "sal")]
 #[path = "../common/parity_fault.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod parity_fault;
 
 #[cfg(feature = "sal")]
 #[path = "../common/parity_oracle.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod parity_oracle;
 
 #[cfg(feature = "sal-postgres")]
 #[path = "../common/pg_sources.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pg_sources;
 
 #[allow(

@@ -5,33 +5,33 @@
 // Execution class: sqlite_parallel (81 consolidated test modules).
 
 #[path = "../common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod common;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
 #[path = "../common/cfg_test_modules.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod cfg_test_modules;
 
 #[path = "../common/key_dir_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod key_dir_sandbox;
 
 #[path = "../common/mcp_child_guard.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod mcp_child_guard;
 
 #[path = "../common/pathpin.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pathpin;
 
 #[path = "../common/proptest_guard.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod proptest_guard;
 
 #[path = "../common/signed_forward_p1_8.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod signed_forward_p1_8;
 #[allow(unused_imports)]
 pub(crate) use signed_forward_p1_8 as fx;

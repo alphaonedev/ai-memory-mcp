@@ -34,7 +34,8 @@ use ai_memory::subscriptions::{self, NewSubscription, override_dispatch_concurre
 use common::tls_receiver::{TlsReceiver, ack_echo_slow};
 use rusqlite::{Connection, params};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_path as fresh_db;
 
 /// The reason the drain sweep writes (`subscriptions::dlq_reason`). Spelled

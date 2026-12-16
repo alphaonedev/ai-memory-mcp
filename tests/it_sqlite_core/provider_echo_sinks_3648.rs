@@ -13,7 +13,8 @@
 //! the MCP chat sinks are pinned in `src/mcp/provider_echo_sinks_3648_tests.rs`.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::sync::Arc;
 
 use crate::tmp_retain::SidecarTempFile;

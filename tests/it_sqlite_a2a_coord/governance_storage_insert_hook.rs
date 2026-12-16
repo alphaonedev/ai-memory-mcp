@@ -57,7 +57,8 @@ use ai_memory::errors::MemoryError;
 use ai_memory::models::{Memory, MemoryKind, Tier};
 use ai_memory::storage::{self, GovernanceRefusal};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::{free_port, fresh_conn};
 
 /// #1721 — project-local scratch DB path (no files under /tmp; CLAUDE.md

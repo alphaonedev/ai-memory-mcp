@@ -67,7 +67,8 @@
 //
 
 //
-#[allow(unused_imports)] use crate::tmp_retain;
+#[allow(unused_imports)]
+use crate::tmp_retain;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

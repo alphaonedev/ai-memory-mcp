@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 
 use ai_memory::store::postgres::PostgresStore;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const PG_URL_ENV: &str = "AI_MEMORY_TEST_POSTGRES_URL";
 

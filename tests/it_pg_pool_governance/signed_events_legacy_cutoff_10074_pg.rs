@@ -26,11 +26,14 @@ use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 //
-#[allow(unused_imports)] use crate::legacy_cutoff_cli as cli;
+#[allow(unused_imports)]
+use crate::legacy_cutoff_cli as cli;
 //
-#[allow(unused_imports)] use crate::home_sandbox;
+#[allow(unused_imports)]
+use crate::home_sandbox;
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 /// Deterministic seed for the one daemon key this test binary installs.
 const TEST_DAEMON_SEED: [u8; 32] = [0x5a; 32];

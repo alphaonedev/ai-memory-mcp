@@ -5,7 +5,7 @@
 // Execution class: timing_exclusive (2 consolidated test modules).
 
 #[path = "../common/tmp_retain.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod tmp_retain;
 
 #[allow(clippy::redundant_closure_for_method_calls)]

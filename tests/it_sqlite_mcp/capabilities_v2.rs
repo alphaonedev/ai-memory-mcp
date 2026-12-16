@@ -30,7 +30,8 @@ use ai_memory::mcp::{CapabilitiesAccept, handle_capabilities_with_conn};
 use ai_memory::reranker::{BatchedReranker, CrossEncoder};
 use serde_json::Value;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_conn;
 
 // ---------------------------------------------------------------------------

@@ -47,7 +47,8 @@
 // #10176: every proptest! block here opens with proptest_guarded(..), which
 // refuses proptest's fork and timeout (a child process outside the sandbox).
 //
-#[allow(unused_imports)] use crate::proptest_guard;
+#[allow(unused_imports)]
+use crate::proptest_guard;
 use proptest_guard::proptest_guarded;
 
 use ai_memory::db::{

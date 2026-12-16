@@ -14,7 +14,8 @@
 //!   (d) concurrency — a swap concurrent to reads never panics/deadlocks.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::tmp_retain::SidecarTempFile;

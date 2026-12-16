@@ -23,7 +23,8 @@
 //!      ordering matters).
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::approvals::{ApprovalEvent, publish, subscribe};
 use serde_json::json;
 use std::time::Duration;

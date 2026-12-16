@@ -5,34 +5,34 @@
 // Execution class: sqlite_parallel (95 consolidated test modules).
 
 #[path = "../common/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod common;
 #[allow(unused_imports)]
 pub(crate) use common::tmp_retain;
 
 #[cfg(feature = "sal")]
 #[path = "../common/atomise_gate.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod atomise_gate;
 
 #[path = "../common/cfg_test_modules.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod cfg_test_modules;
 
 #[path = "../common/key_dir_sandbox.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod key_dir_sandbox;
 
 #[path = "../common/pathpin.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod pathpin;
 
 #[path = "../common/signed_pull.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod signed_pull;
 
 #[path = "../common/token_scan.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 mod token_scan;
 
 mod agent_id_spoof_901_regression;

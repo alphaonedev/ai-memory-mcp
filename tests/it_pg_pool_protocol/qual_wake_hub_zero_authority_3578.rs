@@ -28,10 +28,12 @@ const ALLOWED_EDGES: &[&str] = &[
 ];
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 //
-#[allow(unused_imports)] use crate::wake_source_3578 as wake_source;
+#[allow(unused_imports)]
+use crate::wake_source_3578 as wake_source;
 use wake_source::{group_end, production_tokens, tokens};
 
 fn use_leaves(t: &[&str], prefix: &[String], out: &mut Vec<Vec<String>>) {

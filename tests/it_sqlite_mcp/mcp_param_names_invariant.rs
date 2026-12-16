@@ -23,7 +23,8 @@
 // `src/mcp/param_names.rs` is the gate for unused-allowlist creep.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use ai_memory::mcp::param_names::ALL_PARAM_NAMES;
 use std::collections::HashSet;
@@ -32,7 +33,8 @@ use std::path::{Path, PathBuf};
 
 // #9367: the ONE resolver of what is test-only (#4198/#4200), never copied.
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 fn is_skip_file(name: &str) -> bool {
     name.contains("test") || name == "tests.rs"

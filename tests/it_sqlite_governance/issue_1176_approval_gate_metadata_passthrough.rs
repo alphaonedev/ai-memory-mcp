@@ -49,7 +49,8 @@ use chrono::Utc;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_path;
 
 // ---------------------------------------------------------------------------

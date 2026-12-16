@@ -29,10 +29,12 @@
 use std::path::Path;
 
 //
-#[allow(unused_imports)] use crate::cfg_test_modules;
+#[allow(unused_imports)]
+use crate::cfg_test_modules;
 
 //
-#[allow(unused_imports)] use crate::token_scan;
+#[allow(unused_imports)]
+use crate::token_scan;
 use token_scan::mask;
 
 /// The shared helper every new snapshot site calls.

@@ -16,7 +16,8 @@
 #[path = "curator/compaction_test.rs"]
 mod compaction_test;
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 
 // Issue #1548 — `run_reflection_pass` now operates over the SAL
 // `MemoryStore` trait (`SqliteStore`), which is `sal`-gated. Compile the

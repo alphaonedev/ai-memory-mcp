@@ -27,7 +27,8 @@
 //! the handler directly, mirroring the pattern in `tests/skill_test.rs`.
 
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 use ai_memory::models::ConfidenceSource;
 use std::path::PathBuf;
 

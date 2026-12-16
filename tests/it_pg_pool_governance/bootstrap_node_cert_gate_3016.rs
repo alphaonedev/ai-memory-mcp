@@ -35,7 +35,8 @@
 
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use ai_memory::cli::audit::{self, AuditAction, AuditArgs, BootstrapNodeArgs};
 use ai_memory::config::AppConfig;

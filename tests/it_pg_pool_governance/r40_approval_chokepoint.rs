@@ -28,7 +28,8 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use std::sync::{Arc, Mutex};
 
 use ai_memory::approvals::Decision;
@@ -45,7 +46,8 @@ use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// Serialises the env-mutating (operator-key enrollment) + K7-secret tests.
 static GLOBAL_LOCK: Mutex<()> = Mutex::new(());

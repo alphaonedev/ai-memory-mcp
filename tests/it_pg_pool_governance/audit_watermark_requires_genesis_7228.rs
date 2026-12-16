@@ -257,7 +257,8 @@ fn assert_skips_bounded_by_due_cadence(skips: u64, appends: i64) {
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 #[cfg(feature = "sal-postgres")]
 mod postgres_twin {

@@ -21,9 +21,11 @@
 //! (An earlier file-backed + `multi_thread` shape hung the receive path.)
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 #[cfg(feature = "sal")]
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

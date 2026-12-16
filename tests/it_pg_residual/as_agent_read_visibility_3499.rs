@@ -12,12 +12,14 @@ use ai_memory::models::{Memory, Tier};
 use serde_json::{Value, json};
 
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 #[cfg(feature = "sal")]
 #[path = "as_agent_read_visibility_3499/http.rs"]
 mod http;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 const ALICE: &str = "ai:alice";
 const BOB: &str = "ai:bob";

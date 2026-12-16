@@ -32,10 +32,12 @@
 
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[cfg(feature = "sal-postgres")]
-#[allow(unused_imports)] use common::pg_barrier;
+#[allow(unused_imports)]
+use common::pg_barrier;
 
 use ai_memory::db;
 use ai_memory::identity::keypair::{self, AgentKeypair};

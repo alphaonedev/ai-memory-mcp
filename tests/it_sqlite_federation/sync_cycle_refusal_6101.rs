@@ -17,7 +17,8 @@
 //! Postgres form, so there is one sqlite cell per branch.
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

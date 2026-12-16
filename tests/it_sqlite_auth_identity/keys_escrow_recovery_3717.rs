@@ -27,7 +27,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 const AGENT: &str = "ai:escrow-3717";
 const CONTENT: &str = "sealed content that must survive the loss of its key — #3717";

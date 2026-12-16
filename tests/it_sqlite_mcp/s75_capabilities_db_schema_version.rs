@@ -43,7 +43,8 @@
 //! test that reproduces against the same code path the live HTTP
 //! deployment uses.
 
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use std::sync::Arc;
 
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
@@ -53,7 +54,8 @@ use ai_memory::store::sqlite::SqliteStore;
 use serde_json::Value;
 use tokio::sync::{Mutex, Notify, RwLock};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::free_port;
 
 /// Build an `AppState` with a SAL-routed `SqliteStore` opened against

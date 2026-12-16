@@ -25,7 +25,8 @@ use ai_memory::store::{MemoryStore, StoreError};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::pg_barrier::{ScratchDb, quote_ident};
 use common::postgres_url;
 

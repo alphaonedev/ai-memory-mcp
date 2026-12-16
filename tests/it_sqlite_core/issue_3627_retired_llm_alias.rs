@@ -33,7 +33,8 @@
 //! failing control rather than as a green vacuum.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;

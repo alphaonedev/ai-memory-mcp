@@ -17,7 +17,8 @@ use std::sync::Arc;
 use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const CALLER: &str = "authority-parity-8655";
 const BODY_LIMIT: usize = 64 * 1024;

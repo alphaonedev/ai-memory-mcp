@@ -44,7 +44,8 @@ use rand_core::OsRng;
 static FLAG_LOCK: Mutex<()> = Mutex::new(());
 static AUDIT_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
 
 fn flag_guard() -> std::sync::MutexGuard<'static, ()> {
     FLAG_LOCK

@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 // #9906 F1: the one guard of every spawned child, shared by the three drain
 // test files.
 //
-#[allow(unused_imports)] use crate::mcp_child_guard;
+#[allow(unused_imports)]
+use crate::mcp_child_guard;
 use mcp_child_guard::{ChildGuard, TIER_LINE, requested_tiers, spawn_line_reader};
 
 /// The namespace every probe purges (the forensic row is written before the

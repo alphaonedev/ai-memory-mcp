@@ -39,7 +39,8 @@
 use ai_memory::db;
 use ai_memory::models::{Memory, MemoryKind, Tier};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const AGENT: &str = "ai:kg-order-3810";
 /// Distinct depth-1 targets of the parallel-edge fixture; the last one carries

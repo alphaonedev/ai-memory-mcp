@@ -21,7 +21,8 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[cfg(feature = "sal-postgres")]
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 const OWNER_AGENT: &str = "ai:auto-tag-owner-3381";
 const OTHER_AGENT: &str = "ai:auto-tag-other-3381";

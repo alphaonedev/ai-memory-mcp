@@ -22,12 +22,16 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-#[allow(unused_imports)] use crate::common;
-#[allow(unused_imports)] use common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common;
+#[allow(unused_imports)]
+use common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::mcp_stdio_child;
+#[allow(unused_imports)]
+use crate::mcp_stdio_child;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 /// The one revision the server implements end to end today (the SSOT pin in
 /// `mcp_protocol_revision_ssot_6157.rs` proves this is a member of

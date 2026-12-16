@@ -26,7 +26,8 @@
 //! the longer-term re-split goal.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::fs;
 

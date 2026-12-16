@@ -32,7 +32,8 @@ use ai_memory::store::{MemoryStore, StoreError};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::postgres_url;
 
 const SCRATCH_PREFIX: &str = "ai_memory_poison_";

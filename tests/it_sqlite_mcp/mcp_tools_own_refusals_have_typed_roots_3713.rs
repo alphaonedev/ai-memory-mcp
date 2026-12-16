@@ -13,7 +13,8 @@
 //! on the next line and counts too — three promote refusals had that shape.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::path::Path;
 

@@ -16,9 +16,11 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 const CLIENT_NAME: &str = "claude-code";
 const ENV_OWNER: &str = "ai:env-owner";

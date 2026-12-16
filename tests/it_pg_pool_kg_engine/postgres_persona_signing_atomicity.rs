@@ -70,7 +70,8 @@ use sqlx::Executor;
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::postgres_url;
 
 /// Build a fresh `Memory` row template the test can seed via the SAL

@@ -17,7 +17,8 @@
 //!    down-weighting in PG `recall_hybrid`, plus `POST /api/v1/memories/detect-contradiction`.
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 use ai_memory::config::AppConfig;
 #[cfg(feature = "sal-postgres")]

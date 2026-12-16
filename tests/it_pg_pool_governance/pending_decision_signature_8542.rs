@@ -30,11 +30,13 @@ use serde_json::json;
 use tempfile::TempDir;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 const FIXTURE_DAEMON_SEED: [u8; 32] = [0x85; 32];
 const FIXTURE_REQUESTER: &str = "requester-8542";

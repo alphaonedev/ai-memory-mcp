@@ -28,9 +28,11 @@ use ai_memory::toon::invalid_format_msg;
 use serde_json::{Value, json};
 
 //
-#[allow(unused_imports)] use crate::common::child_stdin_report;
+#[allow(unused_imports)]
+use crate::common::child_stdin_report;
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 const NS: &str = "fmt3803";
 const NEEDLE: &str = "formatproof3803";

@@ -41,7 +41,8 @@ use std::process::Stdio;
 use std::process::{Command, Output};
 
 #[cfg(feature = "sal")]
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// Upper bound on one `serve` boot, a HANG GUARD and not a performance
 /// assertion (#4166): the wait ends on the child's exit or on `/health`, and

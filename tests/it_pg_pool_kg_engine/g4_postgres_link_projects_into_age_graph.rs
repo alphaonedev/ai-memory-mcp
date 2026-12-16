@@ -64,7 +64,8 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use tokio::sync::{Mutex, Notify, RwLock};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::{DAEMON_READY_TIMEOUT, free_port, wait_for_http_ready};
 
 /// AGE-or-Postgres URL fallback — sibling of g2/g4_unsigned/g5; differs

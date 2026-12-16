@@ -23,7 +23,8 @@ use ai_memory::models::Memory;
 use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{CallerContext, MemoryStore};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::postgres_url;
 
 fn unique_title(base: &str) -> String {

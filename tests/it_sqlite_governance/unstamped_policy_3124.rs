@@ -20,7 +20,8 @@
 
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -31,7 +32,8 @@ use ai_memory::identity::owner_stamp::{
 };
 use ai_memory::models::{Memory, MemoryKind, Tier};
 use common::EnvVarGuard;
-#[allow(unused_imports)] use common::child_stdin_report;
+#[allow(unused_imports)]
+use common::child_stdin_report;
 use serde_json::{Value, json};
 
 const NS: &str = "unstamped-3124";

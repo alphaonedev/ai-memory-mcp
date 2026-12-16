@@ -12,4 +12,5 @@ mod core;
 #[path = "auto_atomise/tmp_leak_8634.rs"]
 mod tmp_leak_8634;
 //
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[allow(unused_imports)]
+use crate::common::tmp_retain;

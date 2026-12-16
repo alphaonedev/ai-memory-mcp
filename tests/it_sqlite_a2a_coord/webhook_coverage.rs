@@ -33,12 +33,14 @@ use ai_memory::subscriptions::{
     self, ConsolidatedEventDetails, DeleteEventDetails, LinkCreatedEventDetails, NewSubscription,
     PromoteEventDetails,
 };
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use rusqlite::Connection;
 use std::path::PathBuf;
 use std::time::Duration;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::tls_receiver::{Recorded, Respond, TlsReceiver};
 
 /// Stand up a fresh on-disk `SQLite` at a tempfile path with the

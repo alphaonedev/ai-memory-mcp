@@ -33,7 +33,8 @@
 //!    test asserts the order of magnitude is correct.
 
 //
-#[allow(unused_imports)] use crate::mcp_wait;
+#[allow(unused_imports)]
+use crate::mcp_wait;
 
 use std::time::Duration;
 

@@ -25,7 +25,8 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
-#[allow(unused_imports)] use common::tmp_retain;
+#[allow(unused_imports)]
+use common::tmp_retain;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -36,7 +37,8 @@ use axum::http::{Request, StatusCode};
 use serde_json::json;
 use tower::ServiceExt as _;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 /// Serialises the tests in this binary — the K10 HMAC secret is
 /// process-global state (`set_active_hooks_hmac_secret`). Same idiom

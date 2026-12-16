@@ -32,12 +32,15 @@ use rusqlite::params;
 use sha2::{Digest, Sha256};
 
 //
-#[allow(unused_imports)] use crate::legacy_cutoff_cli as cli;
+#[allow(unused_imports)]
+use crate::legacy_cutoff_cli as cli;
 //
-#[allow(unused_imports)] use crate::home_sandbox;
+#[allow(unused_imports)]
+use crate::home_sandbox;
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::postgres_env;
+#[allow(unused_imports)]
+use crate::postgres_env;
 
 /// Deterministic seed for the one daemon key this test binary installs.
 const TEST_DAEMON_SEED: [u8; 32] = [0x3c; 32];

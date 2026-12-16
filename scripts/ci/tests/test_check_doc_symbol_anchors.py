@@ -132,6 +132,58 @@ class DocAnchors8171Tests(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertIn("../../scripts/ci/real_tool.py", out)
 
+    def test_10749_consolidation_map_resolves_moved_tests_fail_closed(self):
+        import json
+
+        (self.fix / "tests" / "it_sqlite_core" / "transcripts").mkdir(parents=True)
+        (self.fix / "tests" / "it_sqlite_core" / "moved_ok.rs").write_text("#[test] fn t() {}\n")
+        (self.fix / "tests" / "it_sqlite_core" / "transcripts" / "replay.rs").write_text(
+            "#[test] fn r() {}\n"
+        )
+        map_path = self.fix / "scripts" / "ci" / "tests_consolidation_map.json"
+        map_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "files": {
+                        "moved_ok": {
+                            "old_path": "tests/moved_ok.rs",
+                            "new_path": "tests/it_sqlite_core/moved_ok.rs",
+                            "new_bin": "it_sqlite_core",
+                        },
+                        "transcripts": {
+                            "old_path": "tests/transcripts.rs",
+                            "new_path": "tests/it_sqlite_core/transcripts.rs",
+                            "new_bin": "it_sqlite_core",
+                        },
+                        "missing_target": {
+                            "old_path": "tests/missing_target.rs",
+                            "new_path": "tests/it_sqlite_core/missing_target.rs",
+                            "new_bin": "it_sqlite_core",
+                        },
+                        "bad_traversal": {
+                            "old_path": "tests/bad_traversal.rs",
+                            "new_path": "tests/../scripts/ci/real_tool.py",
+                            "new_bin": "it_sqlite_core",
+                        },
+                    },
+                }
+            )
+        )
+        # Valid consolidated top-level and subdir citations PASS.
+        rc, out = self.run_gate(
+            "See `tests/moved_ok.rs` and `tests/transcripts/replay.rs`.\n"
+        )
+        self.assertEqual(rc, 0, out)
+        # Mapped target that does NOT exist on disk still FAILS CLOSED.
+        rc, out = self.run_gate("See `tests/missing_target.rs`.\n")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("tests/missing_target.rs", out)
+        # Mapped traversal path still FAILS CLOSED.
+        rc, out = self.run_gate("See `tests/bad_traversal.rs`.\n")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("tests/bad_traversal.rs", out)
+
 
 if __name__ == "__main__":
     unittest.main()

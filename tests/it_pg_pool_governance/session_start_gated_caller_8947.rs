@@ -769,7 +769,8 @@ async fn e8947_sqlite_blank_header_default_mode() {
 
 #[cfg(feature = "sal-postgres")]
 //
-#[allow(unused_imports)] use crate::pg_barrier;
+#[allow(unused_imports)]
+use crate::pg_barrier;
 
 #[cfg(feature = "sal-postgres")]
 mod postgres_cells {

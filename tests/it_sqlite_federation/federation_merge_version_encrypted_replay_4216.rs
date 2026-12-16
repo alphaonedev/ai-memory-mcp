@@ -14,7 +14,8 @@ use ai_memory::storage as db;
 use std::sync::Mutex;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 /// Serializes the tests that toggle the process-global at-rest gate.
 static ENV_GATE_LOCK: Mutex<()> = Mutex::new(());

@@ -31,7 +31,8 @@
 //! (the bare `cargo test` umask trap is #2628).
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

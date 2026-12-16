@@ -47,10 +47,12 @@ use ai_memory::secret_screen::{REDACTION_PLACEHOLDER, SecretScreenMode, set_scre
 const AWS_AKIA_FIXTURE: &str = "AKIAIOSFODNN7EXAMPLE";
 const PEER: &str = "ai:peer-4027";
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 /// Serialises the cells: they mutate process-global federation env vars.
 static FED_ENV_LOCK: Mutex<()> = Mutex::const_new(());

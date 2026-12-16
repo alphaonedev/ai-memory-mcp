@@ -21,7 +21,8 @@
 //!   Cargo.toml comment; the script-based consumer is honoured.
 
 //
-#[allow(unused_imports)] use crate::pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::fs;
 use std::path::Path;

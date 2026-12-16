@@ -18,7 +18,8 @@
 use ai_memory::quotas::{self, GLOBAL_NAMESPACE, QuotaOp};
 use rusqlite::{Connection, params};
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 use common::fresh_db_tempfile_path as fresh_db;
 
 #[test]

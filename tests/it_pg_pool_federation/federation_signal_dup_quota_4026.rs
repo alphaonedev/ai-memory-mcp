@@ -39,10 +39,12 @@ const PEER: &str = "ai:peer-4026";
 /// Redeliveries of the SAME signal, each in a fresh envelope.
 const REDELIVERIES: usize = 5;
 
-#[allow(unused_imports)] use crate::common;
+#[allow(unused_imports)]
+use crate::common;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 const CHILD_POSTURE_ENV: &str = "AI_MEMORY_TEST_4026_CHILD";
 

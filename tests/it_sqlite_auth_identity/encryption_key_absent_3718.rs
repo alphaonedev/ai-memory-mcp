@@ -23,7 +23,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 //
-#[allow(unused_imports)] use crate::key_dir_sandbox;
+#[allow(unused_imports)]
+use crate::key_dir_sandbox;
 
 const PRIV_SUFFIX: &str = ".x25519.priv";
 const PUB_SUFFIX: &str = ".x25519.pub";
