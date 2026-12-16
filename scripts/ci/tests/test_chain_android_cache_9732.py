@@ -191,7 +191,7 @@ EXPRESSION_CLOSE = "}}"
 RUN_DIGESTS = {
     NDK_STEPS[1]: "00650e036555d79d37b5bbfff4ef135b02a338704da1cd0ac7f6198e2ea08d5a",
     CARGO_CHECK_STEP: "2f00f397597c0a1efaafca33b4f78981c17ee0fa5dcf54e95e525c474a1517d9",
-    MOLD_STEP: "ad7783748ae47cffaf38d3169929c2464388cca3338d0a58ad3911126d3578f4",
+    MOLD_STEP: "ce7514b38c9b0c40c9eef83e00e90a0670b721e3e30a10a0706c38712aa45b5e",
     BUILD_PR_STEP: "b734261985204e154371ccd0b2f52491dc5a7bdfb3e6e5bd6c134ab51e5ca562",
     BUILD_WARM_STEP: "b734261985204e154371ccd0b2f52491dc5a7bdfb3e6e5bd6c134ab51e5ca562",
 }
@@ -980,7 +980,7 @@ class MirrorInputs9732(unittest.TestCase):
             NDK_CONFIGURE: "00650e036555d79d37b5bbfff4ef135b02a338704da1cd0ac7f6198e2ea08d5a",
             "cargo check (--lib --features sqlite-bundled)":
                 "2f00f397597c0a1efaafca33b4f78981c17ee0fa5dcf54e95e525c474a1517d9",
-            MOLD_STEP: "ad7783748ae47cffaf38d3169929c2464388cca3338d0a58ad3911126d3578f4",
+            MOLD_STEP: "ce7514b38c9b0c40c9eef83e00e90a0670b721e3e30a10a0706c38712aa45b5e",
             BUILD_PR_LABEL: "b734261985204e154371ccd0b2f52491dc5a7bdfb3e6e5bd6c134ab51e5ca562",
             BUILD_WARM_LABEL: "b734261985204e154371ccd0b2f52491dc5a7bdfb3e6e5bd6c134ab51e5ca562"})
         self.assertEqual(JOB_KEYS_MAY_DIFFER, ("name", "needs", "timeout-minutes", "strategy",
