@@ -94,9 +94,12 @@ impl PostgresStore {
         // (source_id, target_id, relation) index makes duplicate
         // pushes a no-op (ON CONFLICT DO NOTHING), so retries and
         // peer-to-peer fanouts converge cleanly.
-        let created_at = parse_rfc3339_required(&link.created_at)?;
-        let valid_from = parse_rfc3339_opt(link.valid_from.as_deref());
-        let valid_until = parse_rfc3339_opt(link.valid_until.as_deref());
+        // #10430 — normalize and validate inbound link timestamps through
+        // `WriteClock` fail-closed (never silently coercing garbage to NULL).
+        let created_at = pg_write_clock(field_names::CREATED_AT, &link.created_at)?;
+        let valid_from = pg_write_clock_opt(field_names::VALID_FROM, link.valid_from.as_deref())?;
+        let valid_until =
+            pg_write_clock_opt(field_names::VALID_UNTIL, link.valid_until.as_deref())?;
 
         // v0.7.0.1 G4 — federation replay must keep the AGE
         // projection in sync with the SQL `memory_links` table the

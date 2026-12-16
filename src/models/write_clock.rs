@@ -212,6 +212,35 @@ pub fn canonical_write_clock(field: &'static str, text: &str) -> Result<String, 
     WriteClock::from_caller(field, text).map(WriteClock::canonical)
 }
 
+/// #10430 — validate the caller-supplied clocks of an inbound replicated
+/// `memory_links` row without rewriting them: `SQLite` `create_link_inbound`
+/// must preserve valid peer-signed timestamp bytes verbatim so `memory_verify`
+/// can re-derive the peer's CBOR pre-image, while still refusing malformed,
+/// out-of-range, or over-64B timestamps fail-closed with [`WriteClockError`]
+/// (matching the `PostgreSQL` `apply_remote_link` funnel). An empty
+/// `created_at` is left to the caller's legacy-peer default substitute.
+///
+/// # Errors
+///
+/// The first [`WriteClock::from_caller`] refusal, naming its field.
+pub fn validate_inbound_link_clocks(
+    created_at: &str,
+    valid_from: Option<&str>,
+    valid_until: Option<&str>,
+) -> Result<(), WriteClockError> {
+    use crate::models::field_names::{CREATED_AT, VALID_FROM, VALID_UNTIL};
+    if !created_at.is_empty() {
+        WriteClock::from_caller(CREATED_AT, created_at)?;
+    }
+    if let Some(vf) = valid_from {
+        WriteClock::from_caller(VALID_FROM, vf)?;
+    }
+    if let Some(vu) = valid_until {
+        WriteClock::from_caller(VALID_UNTIL, vu)?;
+    }
+    Ok(())
+}
+
 /// The write clocks of a memory a funnel stores, in the canonical form:
 /// `updated_at`, and `last_accessed_at` and `confidence_decayed_at` when
 /// set. Two clocks are checked (refused when they do not parse, the same
