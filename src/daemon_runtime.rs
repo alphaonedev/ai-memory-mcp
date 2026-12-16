@@ -4986,6 +4986,31 @@ async fn build_store_handle(
     store_url: Option<&str>,
     db_path: &Path,
     postgres_statement_timeout_secs: Option<u64>,
+    configured_embedding_dim: Option<crate::store::embedding_dim_policy::EmbeddingDimIntent>,
+    embedder_available: bool,
+    pool: crate::store::PoolConfig,
+) -> Result<(
+    crate::handlers::StorageBackend,
+    Arc<dyn crate::store::MemoryStore>,
+)> {
+    build_store_handle_with_vector_index(
+        store_url,
+        db_path,
+        postgres_statement_timeout_secs,
+        configured_embedding_dim,
+        embedder_available,
+        pool,
+        None,
+    )
+    .await
+}
+
+#[cfg(feature = "sal")]
+#[allow(clippy::too_many_arguments)]
+async fn build_store_handle_with_vector_index(
+    store_url: Option<&str>,
+    db_path: &Path,
+    postgres_statement_timeout_secs: Option<u64>,
     // Issue #877 / #9933: the embedder dim and its source. `None` keeps
     // `DEFAULT_EMBEDDING_DIM` (keyword-only). `Some(intent)` takes the
     // auto-migrate path: an EMPTY column at another dim is converted, a
@@ -5008,6 +5033,9 @@ async fn build_store_handle(
     // produced by `AppConfig::resolve_pg_pool`. Threaded into the sqlx
     // `PgPoolOptions` build; inert on the sqlite path.
     pool: crate::store::PoolConfig,
+    // #10749 — shared daemon vector index handle wired into `SqliteStore` so
+    // `SqliteStore::recall_hybrid` uses the ANN index instead of linear scan.
+    vector_index: Option<crate::store::sqlite::SharedVectorIndex>,
 ) -> Result<(
     crate::handlers::StorageBackend,
     Arc<dyn crate::store::MemoryStore>,
@@ -5095,8 +5123,11 @@ async fn build_store_handle(
                     .strip_prefix('/')
                     .map_or(path, |p| if p.starts_with('/') { p } else { path });
                 tracing::info!("Wave-3: opening SQLite SAL store at {clean} (--store-url)");
-                let store = crate::store::sqlite::SqliteStore::open(clean)
+                let mut store = crate::store::sqlite::SqliteStore::open(clean)
                     .map_err(|e| anyhow::anyhow!("open sqlite adapter: {e}"))?;
+                if let Some(vi) = vector_index {
+                    store = store.with_vector_index(vi);
+                }
                 Ok((StorageBackend::Sqlite, Arc::new(store)))
             } else {
                 // #1579 A3 (SECURITY) — a mistyped scheme can still
@@ -5113,8 +5144,11 @@ async fn build_store_handle(
             let _ = embedder_available;
             let _ = pool;
             tracing::debug!("Wave-3: --store-url absent; opening SQLite SAL store at --db path");
-            let store = crate::store::sqlite::SqliteStore::open(db_path)
+            let mut store = crate::store::sqlite::SqliteStore::open(db_path)
                 .map_err(|e| anyhow::anyhow!("open sqlite adapter: {e}"))?;
+            if let Some(vi) = vector_index {
+                store = store.with_vector_index(vi);
+            }
             Ok((StorageBackend::Sqlite, Arc::new(store)))
         }
     }
@@ -7016,7 +7050,7 @@ pub async fn bootstrap_serve(
     #[cfg(feature = "sal")]
     let configured_embedding_dim = resolve_configured_embedding_dim(app_config, &tier_config);
     #[cfg(feature = "sal")]
-    let (storage_backend, store_handle) = build_store_handle(
+    let (storage_backend, store_handle) = build_store_handle_with_vector_index(
         args.store_url.as_deref(),
         db_path,
         app_config.postgres_statement_timeout_secs,
@@ -7031,6 +7065,7 @@ pub async fn bootstrap_serve(
         // `Some` even under egress-deny, which is the #2567 defect.
         embedder_arc.is_some(),
         app_config.resolve_pg_pool(),
+        Some(Arc::clone(&vector_index_state)),
     )
     .await
     .context("build SAL store handle")?;

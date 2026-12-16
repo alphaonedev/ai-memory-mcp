@@ -112,9 +112,9 @@ pub(crate) async fn resolve_pre_event_namespaces(
     if !crate::mcp::pre_event_gate_installed() || ids.is_empty() {
         return Vec::new();
     }
-    let mut out: Vec<String> = Vec::new();
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
+        let mut out: Vec<String> = Vec::new();
         // #9342 — an unresolvable caller resolves NO namespace, which the
         // dispatcher turns into the fail-closed refusal documented above;
         // never the silent `anonymous:invalid` principal.
@@ -132,18 +132,31 @@ pub(crate) async fn resolve_pre_event_namespaces(
     }
     let _ = headers;
     // Sqlite: the prefix-capable resolution, matching the sqlite write handlers.
-    // The guard is released at the end of this function, before the handler
-    // takes its own lock for the write.
-    let guard = app.db.lock().await;
-    for id in ids {
-        if let Ok(Some(mem)) = crate::db::resolve_id(&guard.0, id)
-            && !out.contains(&mem.namespace)
-        {
-            out.push(mem.namespace);
+    // Offloaded onto the WAL read pool so it never blocks a Tokio worker thread.
+    let ids_owned: Vec<String> = ids.to_vec();
+    match super::read_pool::db_read_op(app.db.clone(), move |conn| {
+        let mut resolved: Vec<String> = Vec::new();
+        for id in &ids_owned {
+            if let Ok(Some(mem)) = crate::db::resolve_id(conn, id)
+                && !resolved.contains(&mem.namespace)
+            {
+                resolved.push(mem.namespace);
+            }
+        }
+        resolved
+    })
+    .await
+    {
+        Ok(resolved) => resolved,
+        Err(e) => {
+            tracing::warn!(
+                target: super::transport::DB_OP_TRACE_TARGET,
+                error = %e,
+                "resolve_namespaces_for_ids: db_read_op dispatch failed"
+            );
+            Vec::new()
         }
     }
-    drop(guard);
-    out
 }
 
 /// #2356 (W1A6-03) — consult the pre-event enforcement gate for
@@ -1027,17 +1040,30 @@ async fn fanout_and_assemble_create_response(
     // even when matching subscribers were registered. The MCP
     // `handle_store` path at `src/mcp/tools/store/mod.rs:469` has
     // always emitted this event; the HTTP path now matches.
-    // Fire-and-forget (worker threads handle delivery).
+    // Fire-and-forget (worker threads handle delivery), offloaded off Tokio
+    // worker threads via `db_op`.
     {
-        let lock = app.db.lock().await;
-        crate::subscriptions::dispatch_event(
-            &lock.0,
-            crate::mcp::registry::tool_names::MEMORY_STORE,
-            actual_id,
-            &mem.namespace,
-            resolved_agent_id.as_deref(),
-            &lock.1,
-        );
+        let actual_id_owned = actual_id.to_string();
+        let ns_owned = mem.namespace.clone();
+        let resolved_agent_owned = resolved_agent_id.clone();
+        if let Err(e) = super::transport::db_op(app.db.clone(), move |lock| {
+            crate::subscriptions::dispatch_event(
+                &lock.0,
+                crate::mcp::registry::tool_names::MEMORY_STORE,
+                &actual_id_owned,
+                &ns_owned,
+                resolved_agent_owned.as_deref(),
+                &lock.1,
+            );
+        })
+        .await
+        {
+            tracing::warn!(
+                target: super::transport::DB_OP_TRACE_TARGET,
+                error = %e,
+                "create_memory: webhook dispatch_event could not be dispatched"
+            );
+        }
     }
 
     // v0.7 federation: fan out to peers when --quorum-writes is
@@ -1135,7 +1161,19 @@ async fn create_memory_postgres(
     // `ttl_for_tier` in a tight scope with no `await` held so the shared
     // writer lock is never pinned across the network work below.
     let expires_at = {
-        let tier_default = app.db.lock().await.2.ttl_for_tier(&body.tier);
+        let tier_for_ttl = body.tier.clone();
+        let tier_default = super::transport::db_op(app.db.clone(), move |lock| {
+            lock.2.ttl_for_tier(&tier_for_ttl)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(
+                target: super::transport::DB_OP_TRACE_TARGET,
+                error = %e,
+                "create_memory_postgres: ttl_for_tier lookup failed; falling back to default"
+            );
+            crate::config::ResolvedTtl::default().ttl_for_tier(&body.tier)
+        });
         crate::handlers::parity::resolve_create_expires_at(
             now,
             // v1.0.0 #2399 — the long-tier permanence gate lives in the SSOT.
@@ -1809,14 +1847,28 @@ async fn create_memory_write(
             #[cfg(feature = "sal")]
             if matches!(app.storage_backend, StorageBackend::Postgres) {
                 crate::swarm_guard::emit_trip_audit_pg(&snap);
-            } else {
-                let lock = app.db.lock().await;
+            } else if let Err(e) = super::transport::db_op(app.db.clone(), move |lock| {
                 crate::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+            })
+            .await
+            {
+                tracing::warn!(
+                    target: super::transport::DB_OP_TRACE_TARGET,
+                    error = %e,
+                    "create_memory: swarm_guard trip audit could not be dispatched"
+                );
             }
             #[cfg(not(feature = "sal"))]
-            {
-                let lock = app.db.lock().await;
+            if let Err(e) = super::transport::db_op(app.db.clone(), move |lock| {
                 crate::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+            })
+            .await
+            {
+                tracing::warn!(
+                    target: super::transport::DB_OP_TRACE_TARGET,
+                    error = %e,
+                    "create_memory: swarm_guard trip audit could not be dispatched"
+                );
             }
         }
     }
