@@ -110,10 +110,10 @@ fn hooks_executor_invokes_wire_check_before_command_spawn() {
 
 #[test]
 fn federation_sync_invokes_wire_check_before_peer_post() {
-    let body = src("src/federation/sync.rs");
+    let body = src("src/federation/sync/transport.rs");
     assert!(
         body.contains("wire_check::check_governed(&net_action)"),
-        "src/federation/sync.rs must call wire_check::check_governed(&net_action) before peer POST"
+        "src/federation/sync/transport.rs must call wire_check::check_governed(&net_action) before peer POST"
     );
     // check_governed appears before the req.send() that drives the POST
     let wire_idx = body
@@ -122,7 +122,7 @@ fn federation_sync_invokes_wire_check_before_peer_post() {
     let post_idx = body.find("req.send()").expect("req.send() must exist");
     assert!(
         wire_idx < post_idx,
-        "wire_check::check_governed must precede req.send() in src/federation/sync.rs"
+        "wire_check::check_governed must precede req.send() in src/federation/sync/transport.rs"
     );
 }
 

@@ -444,7 +444,7 @@ pub(crate) const ENV_NAME_ROWS: &[(&str, usize, &str)] = &[
     ("src/enterprise_federation_posture.rs", 3, R_ENV_NAME),
     ("src/enterprise_federation_posture/hardened_env_fixture_tests.rs", 4, R_ENV_NAME),
     ("src/erasure/mod.rs", 2, R_ENV_NAME),
-    ("src/federation/receive_auth.rs", 2, R_ENV_NAME),
+    ("src/federation/receive_auth/flags.rs", 2, R_ENV_NAME),
     ("src/governance/audit.rs", 4, R_ENV_NAME),
     ("src/handlers/federation_receive.rs", 4, R_ENV_NAME),
     ("src/handlers/tests.rs", 6, R_ENV_NAME),

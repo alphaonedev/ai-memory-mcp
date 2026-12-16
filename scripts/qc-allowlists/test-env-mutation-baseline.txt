@@ -45,8 +45,8 @@
 0 4 src/federation/identity/resolver.rs
 0 23 src/federation/peer_attestation.rs
 0 2 src/federation/peer.rs
-0 6 src/federation/push_dlq.rs
-0 28 src/federation/receive_auth.rs
+0 6 src/federation/push_dlq/tests.rs
+0 28 src/federation/receive_auth/tests.rs
 0 6 src/federation/signing.rs
 0 9 src/governance/audit.rs
 0 17 src/governance/rules_store.rs

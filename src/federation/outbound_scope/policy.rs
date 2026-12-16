@@ -1,67 +1,14 @@
-//! #9996 — sender-side outbound namespace scope for federation push.
-//!
-//! The sender decides what a peer may receive. Every `/sync/push` body is
-//! cut per peer by that peer's [`PeerOutboundScope`] before it reaches the
-//! transport, and the transport only accepts a [`ScopedOutbound`], a value
-//! whose only constructor is [`admit`]. A peer with no configured scope is
-//! [`PeerOutboundScope::Deny`] and receives nothing (deny by default).
-//!
-//! ## Config contract (`AI_MEMORY_FED_PEER_OUTBOUND_SCOPE`)
-//!
-//! A JSON object that mirrors the inbound `AI_MEMORY_FED_PEER_ATTESTATION`
-//! `PeerScope` shape, keyed by the peer URL as given in `--quorum-peers`:
-//!
-//! ```json
-//! {"https://peer-b:9077": {"allowed_namespaces": ["team/a/**", "shared"]}}
-//! ```
-//!
-//! An entry may also name `peer_ids` (#10037): the authenticated peer ids
-//! under which that peer pulls `GET /sync/since`, at most
-//! [`MAX_OUTBOUND_PEER_IDS`] per entry and each named by one entry only:
-//!
-//! ```json
-//! {"https://peer-b:9077": {"allowed_namespaces": ["team/a/**"], "peer_ids": ["ai:peer-b"]}}
-//! ```
-//!
-//! The pull path applies the same scope as the push lanes
-//! ([`super::outbound_scope_serve`]). The peer id is the authenticated one
-//! only: the id bound to the presented mTLS certificate, else an
-//! `X-Peer-Id` whose signature verified. An unauthenticated request, an id
-//! no entry names, an unset value or a malformed one is served nothing.
-//!
-//! Patterns use the receive side's own matcher
-//! ([`super::peer_attestation::namespace_allowed_test_glob`]), so both sides
-//! agree by construction. The all-namespaces pattern is the literal
-//! [`ALL_NAMESPACES_PATTERN`] (`**`); it must be written by the operator and
-//! doctor reports it as a failing posture row under
-//! `--posture enterprise-federation`.
-//!
-//! ## Item rules
-//!
-//! - Items that carry a namespace (`memories`, `checkpoints`, `pendings`,
-//!   `signals`, `namespace_meta`) are kept only when that namespace is in
-//!   scope; an item without a string namespace is dropped (fail closed).
-//! - `embeddings` ride only beside a kept memory (matched on `memory_id`).
-//! - `namespace_meta_clears` entries are namespaces and are filtered as such.
-//! - Id-only items (`deletions`, `archives`, `restores`, `links`, ...)
-//!   carry no namespace of their own. The lane that builds the body records
-//!   the namespace of every id in [`OUTBOUND_NAMESPACES_KEY`] (an
-//!   [`ItemNamespaces`] map, a link naming both endpoints). An id-only item
-//!   is kept only when every id it names is annotated with a namespace in
-//!   scope, or the peer's scope is all-namespaces. An id whose namespace is
-//!   not known sends nothing to a narrowed peer (fail closed).
-//! - The annotation is sender-local: it is kept in the queued payload (so a
-//!   DLQ replay re-admits the same way) and never reaches the wire
-//!   ([`ScopedOutbound::body`] strips it).
-//! - A body with no item left is refused ([`OutboundRefusal::NothingInScope`])
-//!   and sends no request.
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Outbound namespace-scope policy types, env parser, item admission, and metrics.
 
 use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::peer_attestation::namespace_allowed_test_glob;
+use crate::federation::peer_attestation::namespace_allowed_test_glob;
 
 /// Env key holding the per-peer outbound scope JSON (V1 config contract).
 pub const OUTBOUND_SCOPE_ENV: &str = "AI_MEMORY_FED_PEER_OUTBOUND_SCOPE";
@@ -129,10 +76,10 @@ const KEY_ACTION_ID: &str = "action_id";
 
 const NAMESPACED_ITEM_KEYS: [&str; 5] = [
     KEY_MEMORIES,
-    crate::federation::receive_auth::LANE_CHECKPOINTS,
+    crate::federation::receive_auth::lanes::LANE_CHECKPOINTS,
     "pendings",
     "signals",
-    crate::federation::receive_auth::LANE_NAMESPACE_META,
+    crate::federation::receive_auth::lanes::LANE_NAMESPACE_META,
 ];
 
 /// Posture label for a scope that admits every namespace (`**`).
@@ -686,7 +633,7 @@ pub fn parse_entries(
             peer_ids: entry.peer_ids,
         };
         if out
-            .insert(super::peer::stable_peer_id(&url), parsed)
+            .insert(crate::federation::peer_id::stable_peer_id(&url), parsed)
             .is_some()
         {
             return Err(OutboundScopeConfigError::DuplicatePeer(shown));
@@ -708,40 +655,6 @@ pub fn from_env() -> Result<BTreeMap<String, PeerOutboundScope>, OutboundScopeCo
     }
 }
 
-/// Apply a parsed scope map to the configured peers. Every key must name a
-/// peer; a peer with no key stays [`PeerOutboundScope::Deny`].
-///
-/// # Errors
-///
-/// [`OutboundScopeConfigError::UnknownPeer`] for a key that names no peer.
-pub fn apply(
-    config: &mut super::FederationConfig,
-    mut scopes: BTreeMap<String, PeerOutboundScope>,
-) -> Result<(), OutboundScopeConfigError> {
-    for peer in &mut config.peers {
-        peer.outbound_scope = scopes.remove(&peer.id).unwrap_or_default();
-    }
-    if let Some((id, _)) = scopes.into_iter().next() {
-        return Err(OutboundScopeConfigError::UnknownPeer(id));
-    }
-    Ok(())
-}
-
-/// Daemon boot wrapper: apply [`from_env`] to a built federation config.
-///
-/// # Errors
-///
-/// The config error, so boot refuses instead of sending unscoped.
-pub fn apply_env(
-    config: Option<super::FederationConfig>,
-) -> Result<Option<super::FederationConfig>, OutboundScopeConfigError> {
-    let Some(mut cfg) = config else {
-        return Ok(None);
-    };
-    apply(&mut cfg, from_env()?)?;
-    Ok(Some(cfg))
-}
-
 /// The scope of each `sync-daemon --peers` URL, in order, from a parsed map.
 /// A URL with no key is [`PeerOutboundScope::Deny`].
 ///
@@ -754,7 +667,7 @@ pub fn resolve_for_urls(
 ) -> Result<Vec<PeerOutboundScope>, OutboundScopeConfigError> {
     let ids: Vec<String> = urls
         .iter()
-        .map(|u| super::peer::stable_peer_id(u))
+        .map(|u| crate::federation::peer_id::stable_peer_id(u))
         .collect();
     let known: HashSet<&str> = ids.iter().map(String::as_str).collect();
     if let Some(id) = scopes.keys().find(|k| !known.contains(k.as_str())) {
@@ -764,27 +677,6 @@ pub fn resolve_for_urls(
         .iter()
         .map(|id| scopes.get(id).cloned().unwrap_or_default())
         .collect())
-}
-
-/// `serve` boot: apply [`from_env`] to the built federation config and
-/// record one row (and one WARN when unscoped) per peer (C-5).
-///
-/// # Errors
-///
-/// A malformed value or a key naming no peer, so boot refuses rather than
-/// sending unscoped.
-pub fn install_for_serve(
-    config: Option<super::FederationConfig>,
-) -> anyhow::Result<Option<super::FederationConfig>> {
-    let config = apply_env(config).map_err(|e| anyhow::anyhow!("{e}"))?;
-    if let Some(cfg) = config.as_ref() {
-        record_boot_scopes(
-            cfg.peers
-                .iter()
-                .map(|p| (p.id.as_str(), p.sync_push_url.as_str(), &p.outbound_scope)),
-        );
-    }
-    Ok(config)
 }
 
 /// `sync-daemon` boot: the scope of each `--peers` URL, in order, from
@@ -800,7 +692,7 @@ pub fn sync_daemon_scopes(
     let scopes = resolve_for_urls(urls, &map).map_err(|e| anyhow::anyhow!("{e}"))?;
     let ids: Vec<String> = urls
         .iter()
-        .map(|u| super::peer::stable_peer_id(u))
+        .map(|u| crate::federation::peer_id::stable_peer_id(u))
         .collect();
     record_boot_scopes(
         ids.iter()
@@ -809,68 +701,6 @@ pub fn sync_daemon_scopes(
             .map(|((id, url), scope)| (id.as_str(), url.as_str(), scope)),
     );
     Ok(scopes.into_iter().map(std::sync::Arc::new).collect())
-}
-
-/// The per-peer cut of one lane's body: who receives what, who is refused.
-pub(super) struct DispatchPlan {
-    admitted: Vec<(super::PeerEndpoint, ScopedOutbound)>,
-}
-
-impl DispatchPlan {
-    /// Admit `body` for every configured peer. A refused peer gets no
-    /// request and no queue row; the refusal is traced and counted.
-    pub(super) fn new(config: &super::FederationConfig, body: &Value, lane: &str) -> Self {
-        let mut admitted = Vec::with_capacity(config.peers.len());
-        for peer in &config.peers {
-            match admit_recorded(&peer.id, &peer.outbound_scope, body) {
-                Ok(scoped) => admitted.push((peer.clone(), scoped)),
-                Err(refusal) => note_refusal(&peer.id, lane, &refusal),
-            }
-        }
-        Self { admitted }
-    }
-
-    /// The same admitted peers, each with `body` cut to its scope. Used for
-    /// the per-id queue rows of a multi-id push: a peer whose scope refuses
-    /// the narrower body drops out (it was traced on the first admission).
-    pub(super) fn rescoped(&self, body: &Value) -> Self {
-        let admitted = self
-            .admitted
-            .iter()
-            .filter_map(|(peer, _)| {
-                admit(&peer.outbound_scope, body)
-                    .ok()
-                    .map(|scoped| (peer.clone(), scoped))
-            })
-            .collect();
-        Self { admitted }
-    }
-
-    /// The admitted peers with their cut bodies.
-    pub(super) fn admitted(&self) -> impl Iterator<Item = (&super::PeerEndpoint, &ScopedOutbound)> {
-        self.admitted.iter().map(|(p, s)| (p, s))
-    }
-
-    /// #9996 (vote V2-9996 C-4) — the write's quorum denominator is the
-    /// local commit plus the admitted peers; the minimum stays `W`. A set
-    /// below `W` makes the lane answer `QuorumFailureReason::OutboundScope`
-    /// (never a narrowed `W`, never quorum-met).
-    pub(super) fn record_quorum_scope(
-        &self,
-        tracker: &mut crate::replication::AckTracker,
-        lane: &str,
-    ) {
-        if let Some((w, replicas)) = tracker.record_scope_replicas(self.admitted.len()) {
-            tracing::warn!(
-                target: OUTBOUND_SCOPE_TRACE_TARGET,
-                lane = %lane,
-                quorum_minimum = w,
-                replicas_in_scope = replicas,
-                "federation: lane {lane} cannot reach quorum W={w}: only {replicas} \
-                 replica(s) are in outbound scope for this push",
-            );
-        }
-    }
 }
 
 /// [`note_refusal`] for a crate caller outside `federation` (the sync daemon).
@@ -895,7 +725,7 @@ pub(crate) fn admit_recorded(
 }
 
 /// Trace one refusal. No body byte is logged.
-pub(super) fn note_refusal(peer_id: &str, lane: &str, refusal: &OutboundRefusal) {
+pub(crate) fn note_refusal(peer_id: &str, lane: &str, refusal: &OutboundRefusal) {
     tracing::debug!(
         target: OUTBOUND_SCOPE_TRACE_TARGET,
         peer_id = %peer_id,
@@ -915,7 +745,7 @@ static FILTERED_SERIES: std::sync::Mutex<BTreeMap<(String, String), u64>> =
     std::sync::Mutex::new(BTreeMap::new());
 
 /// `namespace` cut to [`MAX_FILTERED_LABEL_BYTES`] at a char boundary.
-fn label_of(namespace: &str) -> &str {
+pub(super) fn label_of(namespace: &str) -> &str {
     if namespace.len() <= MAX_FILTERED_LABEL_BYTES {
         return namespace;
     }
@@ -1135,7 +965,3 @@ pub fn boot_scope_rows() -> Option<Vec<PeerScopeRow>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
 }
-
-#[cfg(test)]
-#[path = "outbound_scope_tests.rs"]
-mod tests;

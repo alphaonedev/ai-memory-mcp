@@ -30,7 +30,8 @@ use serde::{Deserialize, Serialize};
 use super::FederationConfig;
 use super::peer_tasks::PeerTasks;
 use super::signing::ED25519_PREFIX;
-use super::sync::{AckOutcome, post_and_classify};
+use super::sync::ack::AckOutcome;
+use super::sync::transport::post_and_classify;
 use crate::models::field_names;
 use crate::replication::{AckTracker, QuorumError};
 
@@ -512,7 +513,7 @@ async fn broadcast_control_body(
     )));
     tracker.lock().await.record_local();
 
-    let scoped_body = super::outbound_scope::admit(
+    let scoped_body = super::outbound_scope::policy::admit(
         &super::outbound_scope::PeerOutboundScope::all_explicit(),
         body,
     )

@@ -70,7 +70,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::PeerEndpoint;
+use super::config::PeerEndpoint;
 
 /// `tracing` target for every freshness escalation / recovery line.
 pub const FRESHNESS_TRACE_TARGET: &str = "federation.peer_freshness";
@@ -249,16 +249,7 @@ impl PeerFreshness {
     }
 }
 
-/// Per-peer DLQ backlog as read from the sink.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PeerDlqBacklog {
-    /// `federation_push_dlq.peer_id`.
-    pub peer_id: String,
-    /// Pending rows for the peer.
-    pub pending: i64,
-    /// Unix seconds of the oldest pending row's `failed_at`, when parseable.
-    pub oldest_failed_unix: Option<i64>,
-}
+pub use super::push_dlq::sink::PeerDlqBacklog;
 
 fn table() -> MutexGuard<'static, HashMap<String, PeerFreshness>> {
     static TABLE: OnceLock<Mutex<HashMap<String, PeerFreshness>>> = OnceLock::new();
@@ -286,7 +277,8 @@ fn now_unix() -> i64 {
 /// shape may be a URL and a URL may embed credentials.
 #[must_use]
 pub fn peer_label(peer_id: &str) -> String {
-    if super::peer::is_minted_peer_id(peer_id) || super::peer::is_legacy_positional_peer_id(peer_id)
+    if super::peer_id::is_minted_peer_id(peer_id)
+        || super::peer_id::is_legacy_positional_peer_id(peer_id)
     {
         return peer_id.to_string();
     }
@@ -598,8 +590,8 @@ fn record_at(peer_id: &str, direction: Direction, observation: Observation, now:
 }
 
 /// Record a push outcome from the typed fan-out result.
-pub(super) fn record_push_outcome(peer_id: &str, outcome: &super::sync::AckOutcome) {
-    use super::sync::AckOutcome;
+pub(super) fn record_push_outcome(peer_id: &str, outcome: &super::sync::ack::AckOutcome) {
+    use super::sync::ack::AckOutcome;
     let observation = match outcome {
         AckOutcome::Ack => Observation::Success,
         AckOutcome::IdDrift => Observation::Failure(FailureClass::NotApplied),

@@ -292,10 +292,22 @@ const ALLOW: &[Allow] = &[
         "cfg(test): #9342 test name `invalid_header_is_a_400_not_anonymous_invalid_9342`",
     ),
     allow(
-        "src/federation/receive.rs",
+        "src/federation/receive/mod.rs",
         HeaderName,
-        Exactly(3),
-        "outbound federation request header writes",
+        Exactly(1),
+        "outbound federation request header write (test driver)",
+    ),
+    allow(
+        "src/federation/receive/sal.rs",
+        HeaderName,
+        Exactly(1),
+        "outbound federation request header write (SAL catchup)",
+    ),
+    allow(
+        "src/federation/receive/legacy.rs",
+        HeaderName,
+        Exactly(1),
+        "outbound federation request header write (legacy catchup)",
     ),
     allow(
         "src/mcp/tools/store/transport.rs",

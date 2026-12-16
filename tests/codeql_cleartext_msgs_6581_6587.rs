@@ -42,12 +42,13 @@ const SCANNED_FILES: &[&str] = &[
     "src/config_redact.rs",
     "src/daemon_runtime.rs",
     "src/federation/mod.rs",
+    "src/federation/tests/config_and_mtls.rs",
     "src/cli/boot.rs",
     "src/cli/install.rs",
     "src/cli/schema_init.rs",
     "src/federation/peer.rs",
     "src/federation/erasure_outbox.rs",
-    "src/federation/receive_auth.rs",
+    "src/federation/receive_auth/mod.rs",
     "src/handlers/errors.rs",
     "src/handlers/skills.rs",
     "src/handlers/agent_api_key.rs",
@@ -1294,8 +1295,12 @@ struct Site {
     min_hits: usize,
 }
 
-/// The text of the file from its first `#[cfg(test)]` module onward.
+/// The text of the file from its first `#[cfg(test)]` module onward (or the
+/// full file when `rel` is already a dedicated test-only module file).
 fn test_module(rel: &str, src: &str) -> String {
+    if rel.contains("/tests/") || rel.ends_with("/tests.rs") || rel.ends_with("_tests.rs") {
+        return src.to_string();
+    }
     let mut search_from = 0;
     while let Some(off) = src[search_from..].find("#[cfg(test)]") {
         let at = search_from + off;
@@ -1445,7 +1450,7 @@ fn cleartext_msgs_6586_daemon_runtime() {
 #[test]
 fn cleartext_msgs_6587_federation_mod() {
     assert_clean(
-        "src/federation/mod.rs",
+        "src/federation/tests/config_and_mtls.rs",
         &[
             Site {
                 anchor: "stable-identity prefix",
@@ -1618,7 +1623,7 @@ sibling_cell!(
 );
 sibling_cell!(
     cleartext_msgs_sibling_federation_receive_auth,
-    "src/federation/receive_auth.rs"
+    "src/federation/receive_auth/mod.rs"
 );
 sibling_cell!(
     cleartext_msgs_sibling_handlers_errors,

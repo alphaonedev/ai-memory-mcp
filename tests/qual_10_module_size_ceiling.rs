@@ -1701,6 +1701,39 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // lockstep, never lower). Pinned-constructor family is the new inference-egress
     // pin surface and cannot live elsewhere (it wraps the LlmClient builders).
     ("src/llm.rs", 7_200),
+    // Phase 3B (v1.0.3) — `src/federation/` god-file decomposition ceilings.
+    // Every decomposed facade and production submodule stays well below 1_100 LOC.
+    ("src/federation/mod.rs", 200),
+    ("src/federation/config.rs", 85),
+    ("src/federation/constants.rs", 60),
+    ("src/federation/embedding.rs", 320),
+    ("src/federation/peer.rs", 750),
+    ("src/federation/peer_id.rs", 260),
+    ("src/federation/outbound_scope/mod.rs", 100),
+    ("src/federation/outbound_scope/policy.rs", 1_100),
+    ("src/federation/outbound_scope/dispatch.rs", 180),
+    ("src/federation/push_dlq/mod.rs", 120),
+    ("src/federation/push_dlq/sink.rs", 360),
+    ("src/federation/push_dlq/erased.rs", 200),
+    ("src/federation/push_dlq/classify.rs", 380),
+    ("src/federation/push_dlq/replay.rs", 980),
+    ("src/federation/push_dlq/sqlite.rs", 620),
+    ("src/federation/push_dlq/postgres.rs", 550),
+    ("src/federation/receive/mod.rs", 260),
+    ("src/federation/receive/helpers.rs", 600),
+    ("src/federation/receive/sal.rs", 680),
+    ("src/federation/receive/legacy.rs", 400),
+    ("src/federation/receive_auth/mod.rs", 50),
+    ("src/federation/receive_auth/lanes.rs", 220),
+    ("src/federation/receive_auth/flags.rs", 480),
+    ("src/federation/receive_auth/transition.rs", 560),
+    ("src/federation/receive_auth/namespace.rs", 740),
+    ("src/federation/sync/mod.rs", 40),
+    ("src/federation/sync/ack.rs", 220),
+    ("src/federation/sync/transport.rs", 690),
+    ("src/federation/sync/broadcast_memory.rs", 980),
+    ("src/federation/sync/broadcast_graph.rs", 650),
+    ("src/federation/sync/broadcast_control.rs", 960),
 ];
 
 /// A ceiling-table path resolved against the crate root (not the cwd).
