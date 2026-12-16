@@ -52,7 +52,7 @@ import stat
 from pathlib import Path
 from typing import Callable
 
-from ai_memory import _acl
+import ai_memory._acl as _acl  # noqa: PLR0402 - avoid submodule -> __init__ cycle (#10749)
 
 __all__ = [
     "BUNDLE_MODE_ADVICE",

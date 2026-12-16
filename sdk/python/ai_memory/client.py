@@ -20,10 +20,6 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from ai_memory._common import (
-    DEFAULT_BASE_URL,
-    DEFAULT_EXPORT_PAGE_ROWS,
-    DEFAULT_TIMEOUT,
-    VerifyArg,
     build_create_body,
     build_httpx_kwargs,
     encode_path_segment,
@@ -34,6 +30,12 @@ from ai_memory._common import (
     wrap_transport_error,
 )
 from ai_memory._tls import gate_transports
+from ai_memory._types import (
+    DEFAULT_BASE_URL,
+    DEFAULT_EXPORT_PAGE_ROWS,
+    DEFAULT_TIMEOUT,
+    VerifyArg,
+)
 from ai_memory.attestation import sign_bind_challenge
 from ai_memory.errors import AiMemoryError
 from ai_memory.models import (
