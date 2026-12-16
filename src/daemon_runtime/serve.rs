@@ -37,7 +37,6 @@ use super::tls_posture::{TlsMaterial, cert_peer_binding_boot_warnings};
 /// Emit startup banner + hooks enforcement line, install HTTP pre-event
 /// enforcement gate when enabled, initialize Agent Card base URL, and arm
 /// Unix SIGHUP live `[llm]` reload.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn init_banner_hooks_and_reload(
     db_path: &Path,
     app_config: &AppConfig,
@@ -182,7 +181,6 @@ pub(super) struct PreparedTlsListener {
 /// Load TLS/mTLS rustls config, certificate-to-agent binding table, spawn the
 /// daily managed-certificate renewal task when `material.managed`, and emit
 /// mTLS cert-peer binding boot warnings.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn prepare_tls_listener(
     material: &TlsMaterial,
     host: &str,

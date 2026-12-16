@@ -252,18 +252,7 @@ pub fn resolve_admin_agent_ids(admin_cfg: Option<&crate::config::AdminConfig>) -
         .unwrap_or_default()
 }
 
-/// #1458 (SEC, MED) — operator opt-in: when `AI_MEMORY_REQUIRE_API_KEY`
-/// is truthy, the daemon hard-refuses to start without an `api_key` on
-/// ANY bind host (including loopback). This is the hardened posture for
-/// deployments that front the daemon with a reverse proxy /
-/// `--network=host` container / `socat` forward — the loopback host
-/// string the daemon sees does not reflect off-host reachability, so the
-/// string-match loopback guard alone cannot protect them.
-pub(super) fn require_api_key_strict() -> bool {
-    require_api_key_strict_value(std::env::var("AI_MEMORY_REQUIRE_API_KEY").ok().as_deref())
-}
-
-/// Pure parser for the [`require_api_key_strict`] env value — truthy on
+/// Pure parser for the `require_api_key_strict` env value — truthy on
 /// `"1"` / `"true"` (case-insensitive), false otherwise (including absent).
 ///
 /// Factored out so the parse behaviour is unit-testable WITHOUT mutating the
@@ -287,39 +276,9 @@ pub(super) fn require_api_key_strict_value(value: Option<&str>) -> bool {
 /// accepted posture.
 ///
 /// #3705 removed this hatch: a truthy value now refuses boot as a downgrade
-/// path ([`allow_plaintext_nonloopback_enabled`]); it never permits a
+/// path (`allow_plaintext_nonloopback_enabled`); it never permits a
 /// plaintext bind (#4006).
 pub const ENV_ALLOW_PLAINTEXT_NONLOOPBACK: &str = "AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK";
-
-/// #2032 M2 (class-a, 5-agent vote `4d3ea1c5`) — env name for the
-/// fail-closed-now TLS opt-in. When truthy the operator demands in-process
-/// TLS on every bind; a plaintext bind is refused.
-///
-/// Since #3705 the floor is always in force ([`require_tls_enabled`]); a
-/// falsy or unrecognised value refuses boot rather than making TLS optional
-/// (#4006).
-pub const ENV_REQUIRE_TLS: &str = "AI_MEMORY_REQUIRE_TLS";
-
-/// #2032 M2 → #3705 — the `AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK` hatch is a
-/// REMOVED downgrade path: it can never open a plaintext bind again. A
-/// truthy value refuses boot
-/// ([`crate::transit_encryption::enforce_no_downgrade_paths`]); this
-/// resolver therefore always answers `false`.
-#[must_use]
-pub fn allow_plaintext_nonloopback_enabled() -> bool {
-    false
-}
-
-/// #2032 M2 → #3705 — in-process TLS is a FLOOR on every bind, so the
-/// requirement is always in force. The `AI_MEMORY_REQUIRE_TLS` token is
-/// validated through the ONE truthy grammar by
-/// [`crate::transit_encryption::enforce_require_tls_token`]: unset and every
-/// canonical truthy token affirm the floor; a falsy or unrecognised token
-/// refuses boot instead of silently leaving TLS optional.
-#[must_use]
-pub fn require_tls_enabled() -> bool {
-    true
-}
 
 /// #1458 (SEC, MED) — decide whether the daemon may bind given the
 /// configured api_key, the bind `host`, and the `strict` opt-in.
@@ -429,36 +388,10 @@ pub(super) fn boot_security_posture_warnings(
     warnings
 }
 
-/// #2032 M2 → #3705 — decide whether a bind may proceed. Since the
-/// "only encrypted data in transit" mandate the decision has ONE input:
-/// in-process TLS (`--tls-cert` + `--tls-key` both set) is present, or the
-/// bind is refused. There is no loopback exemption (loopback is shared by
-/// every local process on a multi-agent host — *peer is loopback* is not
-/// *peer is trusted*, the #2502 ruling), no upstream-termination
-/// acknowledgement, and no opt-in: the pre-#3705 `AI_MEMORY_REQUIRE_TLS`
-/// opt-in that defaulted OFF was fail-OPEN with respect to the mandate.
-///
-/// Pulled out of `bootstrap_serve` (the [`api_key_bind_guard`] precedent) so
-/// the outcome is unit-testable without standing up a daemon. The refusal
-/// names the plaintext path being refused.
-///
-/// # Errors
-///
-/// No in-process TLS material for the bind (the QUAL-7 shape: a typed
-/// `anyhow` refusal the caller propagates, not a stringly-typed unit result).
-pub(super) fn tls_bind_guard(tls_present: bool, host: &str, port: u16) -> anyhow::Result<()> {
-    if tls_present {
-        return Ok(());
-    }
-    anyhow::bail!(crate::transit_encryption::plaintext_listener_refusal(
-        host, port,
-    ))
-}
-
 /// #2045 L6 — boot-time posture warnings for the mTLS cert↔X-Peer-Id
 /// cross-check. Returns the operator-facing WARN lines (empty ⇒ silent) so
 /// the logic is unit-testable independent of the tracing sink (the
-/// [`tls_bind_guard`] pattern).
+/// `tls_bind_guard` pattern).
 ///
 /// Two silent-footgun states are surfaced:
 /// - **INERT posture** — `enforce`/`warn` is selected but nothing feeds the

@@ -689,7 +689,7 @@ pub(super) fn sqlite_store_url_to_path(url: &str) -> Option<&str> {
 /// needed), then dispatches to the postgres `verify_audit_trail` twin
 /// and renders identically to the sqlite path.
 #[cfg(feature = "sal-postgres")]
-async fn verify_audit_trail_postgres(
+pub(super) async fn verify_audit_trail_postgres(
     url: &str,
     a: &crate::cli::verify_audit_trail::VerifyAuditTrailArgs,
     app_config: &AppConfig,

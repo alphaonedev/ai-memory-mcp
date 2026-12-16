@@ -149,7 +149,7 @@ FOUNDATIONAL_PATTERNS = (
     "src/lib.rs", "src/main.rs", "src/validate.rs", "src/profile.rs",
     "src/errors.rs", "src/identity.rs", "src/identity/*",
     # Configuration + boot
-    "src/config.rs", "src/config/*", "src/daemon_runtime.rs",
+    "src/config.rs", "src/config/*", "src/daemon_runtime.rs", "src/daemon_runtime/*",
     "src/bootloader.rs",
     # Schema migrations + the sqlite substrate (every test touching the
     # DB depends on these). #1802 R-05: the storage/mod.rs monolith is

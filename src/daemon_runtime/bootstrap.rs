@@ -28,9 +28,9 @@ use crate::tls;
 
 use super::builders::{build_embedder, build_llm_client, spawn_vector_index_boot_load};
 use super::constants::{
-    AGENT_QUOTA_RESET_INTERVAL_SECS, FamilyEmbeddingsCache, GC_INTERVAL_SECS,
-    PENDING_TIMEOUT_DEFAULT_SECS, PENDING_TIMEOUT_SWEEP_INTERVAL_SECS,
-    TRANSCRIPT_LIFECYCLE_SWEEP_INTERVAL_SECS, WAL_CHECKPOINT_INTERVAL_SECS,
+    AGENT_QUOTA_RESET_INTERVAL_SECS, FamilyEmbeddingsCache, PENDING_TIMEOUT_DEFAULT_SECS,
+    PENDING_TIMEOUT_SWEEP_INTERVAL_SECS, TRANSCRIPT_LIFECYCLE_SWEEP_INTERVAL_SECS,
+    WAL_CHECKPOINT_INTERVAL_SECS,
 };
 use super::supervisors::{
     run_sqlite_embedding_space_boot_maintenance, spawn_agent_quota_reset_loop,
@@ -45,7 +45,7 @@ use super::supervisors::{
 use super::tls_posture::{
     TlsMaterial, api_key_bind_guard, boot_security_posture_warnings,
     enforce_admin_header_trust_boot_gate, enforce_unattested_admin_boot_gate,
-    require_api_key_strict, resolve_admin_agent_ids, resolve_tls_material, tls_bind_guard,
+    resolve_admin_agent_ids, resolve_tls_material,
 };
 
 /// Aggregated state produced by [`bootstrap_serve`].
@@ -101,6 +101,8 @@ pub(super) struct ServeBootstrapParams<'a> {
     pub(super) quorum_ca_cert: Option<&'a Path>,
     pub(super) federation_identity: Option<&'a str>,
     pub(super) catchup_interval_secs: u64,
+    pub(super) require_strict_auth: bool,
+    pub(super) gc_interval_secs: u64,
     #[cfg(feature = "sal")]
     pub(super) store_url: Option<&'a str>,
 }
@@ -227,7 +229,7 @@ pub(super) fn preflight_and_open_sqlite(
     let keyless_loopback_boot = match api_key_bind_guard(
         normalized_api_key.is_some(),
         params.host,
-        require_api_key_strict(),
+        params.require_strict_auth,
     ) {
         Ok(None) => false,
         Ok(Some(warning)) => {
@@ -276,7 +278,6 @@ pub(super) fn preflight_and_open_sqlite(
         params.port,
         shape_assessment.declared,
     )?;
-    tls_bind_guard(true, params.host, params.port)?;
 
     // #7251 — prerequisite for #2046 (v1.1.0 auth-on-by-default):
     // on first keyless loopback boot, atomically mint a `0600` key into
@@ -313,7 +314,7 @@ pub(super) fn preflight_and_open_sqlite(
     // a channel the operator already accepted. Default is `false` (refuse), so
     // a router built outside this bootstrap never mints.
     // #3705/#3709 — a listener exists only with in-process TLS (operator
-    // material or the local certificate), so the transport is confidential;
+    // material or the local certificate), so the transport is TLS-protected;
     // loopback no longer counts on its own.
     crate::handlers::agent_api_key::mark_credential_transport_confidential(true);
 
@@ -731,62 +732,6 @@ pub(super) async fn init_embedder_llm_and_federation(
         tokio::sync::RwLock<Option<Vec<(crate::profile::Family, Vec<f32>)>>>,
     > = Arc::new(tokio::sync::RwLock::new(None));
     let embedder_arc = Arc::new(embedder);
-
-    // #1691 — build + install the cross-encoder reranker for the HTTP
-    // daemon so the HTTP recall surface applies the SAME neural rerank
-    // stage the MCP/CLI recall paths run (the prior n23 NOTE in
-    // handlers/recall.rs documented the gap). Gated on the resolved tier
-    // enabling the cross-encoder, mirroring the MCP boot path
-    // (`run_mcp_server`). Installed into the process-global
-    // RuntimeContext (interior `OnceLock`) so no AppState field-shape
-    // change is needed; the recall handler reads it via
-    // `app.runtime.reranker()`. Keyword/semantic/smart tiers leave the
-    // slot empty and recall runs without the rerank stage, exactly as
-    // before.
-    // v1.0.0 #2576 — ALSO gate on a live embedder. `maybe_apply_rerank`
-    // only fires when the recall reached `mode == "hybrid"`, and recall can
-    // only reach hybrid when a query embedding was produced. With no
-    // embedder (construction failed per #1593, or
-    // `AI_MEMORY_INFERENCE_EGRESS=deny`/`loopback-only` refused the API
-    // backend per env #131) every recall returns `mode:keyword` and the
-    // cross-encoder is UNREACHABLE — yet pre-#2576 the tier alone decided,
-    // so a degraded-embedder deployment still paid the model load and its
-    // resident memory for a stage that can never run. Gate on the RESOLVED
-    // embedder, never on the tier: the tier still says "autonomous" when
-    // the embedder failed, which is precisely the bug.
-    if crate::reranker::should_build_cross_encoder(
-        tier_config.cross_encoder,
-        embedder_arc.is_some(),
-    ) {
-        tracing::info!("serve: loading neural cross-encoder (#1691 HTTP recall rerank)");
-        let ce = crate::reranker::CrossEncoder::new_neural();
-        if ce.is_neural() {
-            tracing::info!("serve: neural cross-encoder ready (batched)");
-        } else {
-            tracing::warn!("serve: neural cross-encoder unavailable, using lexical fallback");
-        }
-        // #1691/n14 — apply the operator-configured score floor
-        // (env > [reranker].score_floor > Off) on the HTTP recall reranker
-        // too, matching the MCP build site.
-        let reranker = Arc::new(crate::reranker::BatchedReranker::with_score_floor(
-            ce,
-            app_config.resolve_reranker_score_floor(),
-        ));
-        // v1.0.0 #2576 — warm the forward path OFF the request thread so
-        // the first user recall does not pay the cold-start cliff. Detached:
-        // it must never gate the listener coming up.
-        let warm = Arc::clone(&reranker);
-        std::thread::spawn(move || warm.encoder().warm_up());
-        crate::runtime_context::RuntimeContext::global().install_reranker(reranker);
-    } else if tier_config.cross_encoder {
-        tracing::warn!(
-            "serve: tier enables the cross-encoder but no embedder is available — \
-             skipping cross-encoder load (#2576). Recall degrades to keyword, so the \
-             rerank stage is unreachable and its model load + resident memory would \
-             be paid for nothing. Restore the embedder (`ai-memory doctor`) to \
-             re-enable neural reranking."
-        );
-    }
 
     let precompute_family_embeddings_enabled =
         std::env::var("AI_MEMORY_PRECOMPUTE_FAMILY_EMBEDDINGS")
@@ -1539,7 +1484,7 @@ pub(super) async fn wire_store_and_spawn_workers(
         db_state.clone(),
         app_config.archive_retention(),
         shadow_retention_days,
-        Duration::from_secs(GC_INTERVAL_SECS),
+        Duration::from_secs(params.gc_interval_secs),
         Arc::clone(&blocking_tasks),
     ));
 

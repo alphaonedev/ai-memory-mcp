@@ -59,10 +59,6 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 #[cfg(test)]
-use axum::Router;
-#[cfg(test)]
-use rusqlite::Connection;
-#[cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(test)]
 use tokio::sync::Mutex;
@@ -106,9 +102,7 @@ use crate::config::FeatureTier;
 #[cfg(test)]
 use crate::embeddings::Embedder;
 #[cfg(test)]
-use crate::hnsw::VectorIndex;
-#[cfg(test)]
-use crate::{embeddings, federation, hnsw, llm, mcp};
+use crate::hnsw;
 
 mod bootstrap;
 mod builders;
@@ -122,8 +116,10 @@ mod sync_daemon;
 mod tls_posture;
 
 pub use bootstrap::ServeBootstrap;
-#[cfg(test)]
-use builders::resolve_embedder_model_reported;
+#[allow(unused_imports)] // Preserve pre-split pub(crate) visibility on daemon_runtime root
+pub(crate) use builders::resolve_embedder_model_reported;
+#[cfg(all(test, feature = "sal-postgres"))]
+use builders::verify_audit_trail_postgres;
 pub(crate) use builders::{
     BootEmbedderModel, load_boot_index_entries, resolve_boot_embedder_model,
 };
@@ -133,15 +129,11 @@ pub use builders::{
 use builders::{run_verify_audit_trail, sqlite_store_url_to_path};
 
 pub(crate) use constants::DEFAULT_DB;
-pub use constants::FatalShutdownError;
-#[cfg(any(test, feature = "sal"))]
-use constants::PENDING_TIMEOUT_DEFAULT_SECS;
 #[cfg(test)]
-use constants::{
-    AGENT_QUOTA_RESET_INTERVAL_SECS, FamilyEmbeddingsCache, GC_INTERVAL_SECS,
-    PENDING_TIMEOUT_SWEEP_INTERVAL_SECS, TRANSCRIPT_LIFECYCLE_SWEEP_INTERVAL_SECS,
-    WAL_CHECKPOINT_INTERVAL_SECS,
-};
+use constants::FamilyEmbeddingsCache;
+pub use constants::FatalShutdownError;
+#[cfg(feature = "sal")]
+use constants::PENDING_TIMEOUT_DEFAULT_SECS;
 use constants::{
     DEFAULT_PORT, FINAL_CERTIFICATION_TIMEOUT, SERVER_AUX_TASK_REGISTRY_POISONED,
     classify_server_failure, fatal_shutdown,
@@ -163,9 +155,9 @@ use sync_daemon::urlencoding_minimal;
 
 #[cfg(test)]
 use supervisors::{
-    BlockingTaskGuard, log_erasure_gc_report, run_sqlite_embedding_space_boot_maintenance,
-    spawn_family_embedding_precompute_if_enabled, spawn_gc_loop_with_shadow_retention_tracked,
-    spawn_sqlite_fold_loop_if_enabled, spawn_tracked_blocking,
+    BlockingTaskGuard, run_sqlite_embedding_space_boot_maintenance,
+    spawn_family_embedding_precompute_if_enabled, spawn_sqlite_fold_loop_if_enabled,
+    spawn_tracked_blocking,
 };
 pub use supervisors::{
     build_router, spawn_agent_quota_reset_loop, spawn_gc_loop, spawn_gc_loop_with_shadow_retention,
@@ -175,16 +167,19 @@ pub use supervisors::{
 #[cfg(all(test, feature = "sal"))]
 use supervisors::{spawn_postgres_fold_loop_if_enabled, spawn_postgres_maintenance_loop_with_ctx};
 
+use tls_posture::require_api_key_strict_value;
 pub use tls_posture::{
-    ENV_ALLOW_PLAINTEXT_NONLOOPBACK, ENV_REQUIRE_TLS, TlsMaterial,
-    allow_plaintext_nonloopback_enabled, passphrase_from_file, require_tls_enabled,
-    resolve_admin_agent_ids, resolve_tls_material,
+    ENV_ALLOW_PLAINTEXT_NONLOOPBACK, TlsMaterial, passphrase_from_file, resolve_admin_agent_ids,
+    resolve_tls_material,
 };
 #[cfg(test)]
 use tls_posture::{
     api_key_bind_guard, boot_security_posture_warnings, cert_peer_binding_boot_warnings,
-    enforce_admin_header_trust_boot_gate, enforce_unattested_admin_boot_gate, host_is_loopback,
-    require_api_key_strict, require_api_key_strict_value, resolve_local_material, tls_bind_guard,
+    resolve_local_material,
+};
+#[allow(unused_imports)] // Preserve pre-split pub(crate) visibility on daemon_runtime root
+pub(crate) use tls_posture::{
+    enforce_admin_header_trust_boot_gate, enforce_unattested_admin_boot_gate,
 };
 
 // ---------------------------------------------------------------------------
@@ -3740,6 +3735,121 @@ fn governance_consultation_unavailable_inner(
     }
 }
 
+/// Automatic GC cadence (seconds), anchored in `daemon_runtime.rs` for
+/// doc-symbol stability and delegated from `constants::GC_INTERVAL_SECS`.
+const GC_INTERVAL_SECS: u64 = constants::GC_INTERVAL_SECS;
+
+/// #2032 M2 (class-a, 5-agent vote `4d3ea1c5`) — env name for the
+/// fail-closed-now TLS opt-in. When truthy the operator demands in-process
+/// TLS on every bind; a plaintext bind is refused.
+///
+/// Since #3705 the floor is always in force ([`require_tls_enabled`]); a
+/// falsy or unrecognised value refuses boot rather than making TLS optional
+/// (#4006).
+pub const ENV_REQUIRE_TLS: &str = "AI_MEMORY_REQUIRE_TLS";
+
+/// #2032 M2 → #3705 — the `AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK` hatch is a
+/// REMOVED downgrade path: it can never open a plaintext bind again. A
+/// truthy value refuses boot
+/// ([`crate::transit_encryption::enforce_no_downgrade_paths`]); this
+/// resolver therefore always answers `false`.
+#[must_use]
+pub fn allow_plaintext_nonloopback_enabled() -> bool {
+    false
+}
+
+/// #2032 M2 → #3705 — in-process TLS is a FLOOR on every bind, so the
+/// requirement is always in force. The `AI_MEMORY_REQUIRE_TLS` token is
+/// validated through the ONE truthy grammar by
+/// [`crate::transit_encryption::enforce_require_tls_token`]: unset and every
+/// canonical truthy token affirm the floor; a falsy or unrecognised token
+/// refuses boot instead of silently leaving TLS optional.
+#[must_use]
+pub fn require_tls_enabled() -> bool {
+    true
+}
+
+/// #1458 (SEC, MED) — operator opt-in: when `AI_MEMORY_REQUIRE_API_KEY`
+/// is truthy, the daemon hard-refuses to start without an `api_key` on
+/// ANY bind host (including loopback). This is the hardened posture for
+/// deployments that front the daemon with a reverse proxy /
+/// `--network=host` container / `socat` forward — the loopback host
+/// string the daemon sees does not reflect off-host reachability, so the
+/// string-match loopback guard alone cannot protect them.
+fn require_api_key_strict() -> bool {
+    require_api_key_strict_value(std::env::var("AI_MEMORY_REQUIRE_API_KEY").ok().as_deref())
+}
+
+/// #2032 M2 → #3705 — decide whether a bind may proceed. Since the
+/// "only encrypted data in transit" mandate the decision has ONE input:
+/// in-process TLS (`--tls-cert` + `--tls-key` both set) is present, or the
+/// bind is refused. There is no loopback exemption (loopback is shared by
+/// every local process on a multi-agent host — *peer is loopback* is not
+/// *peer is trusted*, the #2502 ruling), no upstream-termination
+/// acknowledgement, and no opt-in: the pre-#3705 `AI_MEMORY_REQUIRE_TLS`
+/// opt-in that defaulted OFF was fail-OPEN with respect to the mandate.
+///
+/// Pulled out of `bootstrap_serve` (`api_key_bind_guard` precedent) so
+/// the outcome is unit-testable without standing up a daemon. The refusal
+/// names the plaintext path being refused.
+///
+/// # Errors
+///
+/// No in-process TLS material for the bind (the QUAL-7 shape: a typed
+/// `anyhow` refusal the caller propagates, not a stringly-typed unit result).
+fn tls_bind_guard(tls_present: bool, host: &str, port: u16) -> anyhow::Result<()> {
+    if tls_present {
+        return Ok(());
+    }
+    anyhow::bail!(crate::transit_encryption::plaintext_listener_refusal(
+        host, port,
+    ))
+}
+
+/// #1691 / #2576 — build and install the HTTP neural cross-encoder reranker
+/// into [`crate::runtime_context::RuntimeContext::global`] when both the
+/// resolved tier enables it and an embedder is live.
+///
+/// Kept in `src/daemon_runtime.rs` so the HF-cache staging pin
+/// (`scripts/ci/tests/test_hf_cache_staging_pin_9509.py`) continues to audit
+/// the production `CrossEncoder::new_neural()` site at its canonical path.
+fn maybe_install_cross_encoder(
+    cross_encoder_enabled: bool,
+    embedder_available: bool,
+    app_config: &AppConfig,
+) {
+    if crate::reranker::should_build_cross_encoder(cross_encoder_enabled, embedder_available) {
+        tracing::info!("serve: loading neural cross-encoder (#1691 HTTP recall rerank)");
+        let ce = crate::reranker::CrossEncoder::new_neural();
+        if ce.is_neural() {
+            tracing::info!("serve: neural cross-encoder ready (batched)");
+        } else {
+            tracing::warn!("serve: neural cross-encoder unavailable, using lexical fallback");
+        }
+        // #1691/n14 — apply the operator-configured score floor
+        // (env > [reranker].score_floor > Off) on the HTTP recall reranker
+        // too, matching the MCP build site.
+        let reranker = Arc::new(crate::reranker::BatchedReranker::with_score_floor(
+            ce,
+            app_config.resolve_reranker_score_floor(),
+        ));
+        // v1.0.0 #2576 — warm the forward path OFF the request thread so
+        // the first user recall does not pay the cold-start cliff. Detached:
+        // it must never gate the listener coming up.
+        let warm = Arc::clone(&reranker);
+        std::thread::spawn(move || warm.encoder().warm_up());
+        crate::runtime_context::RuntimeContext::global().install_reranker(reranker);
+    } else if cross_encoder_enabled {
+        tracing::warn!(
+            "serve: tier enables the cross-encoder but no embedder is available — \
+             skipping cross-encoder load (#2576). Recall degrades to keyword, so the \
+             rerank stage is unreachable and its model load + resident memory would \
+             be paid for nothing. Restore the embedder (`ai-memory doctor`) to \
+             re-enable neural reranking."
+        );
+    }
+}
+
 /// Build all daemon state and spawn background tasks. Returns the
 /// aggregated state without binding any sockets — testable in isolation.
 /// The peer-posture gate also protects library callers; CLI serve already ran
@@ -3780,12 +3890,15 @@ pub async fn bootstrap_serve(
         quorum_ca_cert: args.quorum_ca_cert.as_deref(),
         federation_identity: args.federation_identity.as_deref(),
         catchup_interval_secs: args.catchup_interval_secs,
+        require_strict_auth: require_api_key_strict(),
+        gc_interval_secs: GC_INTERVAL_SECS,
         #[cfg(feature = "sal")]
         store_url: args.store_url.as_deref(),
     };
     let mut sqlite_ctx = Some(bootstrap::preflight_and_open_sqlite(
         db_path, &params, app_config,
     )?);
+    tls_bind_guard(true, args.host.as_str(), args.port)?;
 
     // v0.7.0 #1017 — long-lived consultation connection shared between both
     // governance hooks (pinned by `tests/rules_store_isolation_pin.rs`).
@@ -3822,6 +3935,11 @@ pub async fn bootstrap_serve(
     let compute_ctx =
         bootstrap::init_embedder_llm_and_federation(db_path, &params, app_config, &mut sqlite_ctx)
             .await?;
+    maybe_install_cross_encoder(
+        compute_ctx.tier_config.cross_encoder,
+        compute_ctx.embedder_arc.is_some(),
+        app_config,
+    );
     let (active_keypair, daemon_keypair_outcome) = ensure_and_load_daemon_keypair()?;
 
     #[cfg(feature = "sal")]
@@ -4486,14 +4604,13 @@ mod daemon_runtime_1579_tests;
 #[path = "daemon_runtime_10292_tests.rs"]
 mod daemon_runtime_10292_tests;
 #[cfg(test)]
+#[allow(deprecated)] // DOC-6: tests intentionally exercise legacy AppConfig flat fields
 mod unit_tests;
 
 #[cfg(test)]
 #[allow(deprecated)] // DOC-6: tests intentionally exercise legacy AppConfig flat fields
 mod tests {
-    use super::unit_tests::{
-        args_with_db, fp_allowlist, keyword_app_state, prb_args, write_passphrase_strict,
-    };
+    use super::unit_tests::{args_with_db, fp_allowlist, keyword_app_state, prb_args};
 
     /// Keyless loopback bind is permitted but MUST warn about the
     /// reverse-proxy/host-network re-exposure hazard.
@@ -4552,7 +4669,6 @@ mod tests {
 
     use super::*;
     use crate::cli::test_utils::TestEnv;
-    use crate::config::ResolvedTtl;
     #[cfg(feature = "sal")]
     use crate::store::embedding_dim_policy::EmbeddingDimIntent as Edi;
     use axum::body::Body;
@@ -4809,8 +4925,6 @@ mod tests {
     // ----- #2045 L6 cert-peer-binding boot posture warnings --------------
 
     // ----- R-04 / R-12 boot security-posture warnings (#1798) ------------
-
-    use crate::config::PermissionsMode;
 
     // ----- helpers -------------------------------------------------------
 
