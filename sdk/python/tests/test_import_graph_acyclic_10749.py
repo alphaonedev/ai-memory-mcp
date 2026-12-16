@@ -153,16 +153,22 @@ def build_import_graph(
                     continue
 
                 base_target = _resolve_target(base, known_modules)
-                if base_target is not None:
-                    graph[src_rel].add(base_target)
-
+                has_non_submodule_alias = False
                 for alias in node.names:
                     if alias.name == "*":
+                        has_non_submodule_alias = True
                         continue
                     sub_dotted = f"{base}.{alias.name}"
                     sub_target = _resolve_target(sub_dotted, known_modules)
                     if sub_target is not None:
                         graph[src_rel].add(sub_target)
+                    else:
+                        has_non_submodule_alias = True
+
+                if base_target is not None and (
+                    base_target != src_rel or has_non_submodule_alias
+                ):
+                    graph[src_rel].add(base_target)
 
     return graph
 
@@ -257,6 +263,19 @@ def test_tarjan_detector_catches_synthetic_cycles_10749() -> None:
     cyclic["d.py"].add("d.py")
     cyclic["leaf.py"] = set()
     assert find_cycles_tarjan(dict(cyclic)) == [["a.py", "b.py", "c.py"], ["d.py"]]
+
+
+def test_init_relative_submodule_reexport_no_spurious_self_loop_10749(
+    tmp_path: Path,
+) -> None:
+    """``from . import submod`` in ``__init__.py`` must not report a self-loop."""
+    pkg = tmp_path / "mypkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("from . import leaf\n", encoding="utf-8")
+    (pkg / "leaf.py").write_text("VALUE = 1\n", encoding="utf-8")
+    graph = build_import_graph(pkg, "mypkg")
+    assert graph["mypkg/__init__.py"] == {"mypkg/leaf.py"}
+    assert find_cycles_tarjan(graph) == []
 
 
 def test_public_all_preserved_and_importable_10749() -> None:
