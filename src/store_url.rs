@@ -85,9 +85,14 @@ pub fn store_url_from_file(path: &Path) -> Result<String> {
         })?;
         let mode = meta.permissions().mode();
         if mode & 0o077 != 0 {
-            let fail_open = std::env::var(STORE_URL_FILE_ALLOW_LAX_PERMS_ENV)
-                .map(|v| crate::security_profile::is_truthy(&v))
-                .unwrap_or(false);
+            let fail_open = crate::effective_policy::EffectivePolicy::with_current(|p| {
+                p.store_url_file_allow_lax_perms
+            })
+            .unwrap_or_else(|| {
+                std::env::var(STORE_URL_FILE_ALLOW_LAX_PERMS_ENV)
+                    .map(|v| crate::security_profile::is_truthy(&v))
+                    .unwrap_or(false)
+            });
             if fail_open {
                 tracing::warn!(
                     path = %path.display(),

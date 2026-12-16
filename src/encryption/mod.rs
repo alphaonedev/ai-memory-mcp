@@ -1091,7 +1091,15 @@ pub fn set_config_at_rest(enabled: bool) {
 /// `AI_MEMORY_PERMISSIONS_MODE` config knob.
 #[must_use]
 pub fn encryption_enabled(config_flag: Option<bool>) -> bool {
-    if matches!(config_flag, Some(true)) || CONFIG_AT_REST.load(Ordering::Relaxed) {
+    if matches!(config_flag, Some(true)) {
+        return true;
+    }
+    if let Some(enabled) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.encryption_at_rest)
+    {
+        return enabled;
+    }
+    if CONFIG_AT_REST.load(Ordering::Relaxed) {
         return true;
     }
     matches!(

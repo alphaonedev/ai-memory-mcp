@@ -234,29 +234,22 @@ fn main() -> Result<()> {
         ai_memory::storage::refuse_at_rest_requested_without_sqlcipher()?;
     }
 
-    // #2386 (v1.0.0 #1961 posture) — resolve + enforce the security posture
-    // HERE too, under the same #1889 pre-runtime contract: under `asi-hard`
-    // the enforcement PINS every unset fail-closed knob via
-    // `std::env::set_var`, which must never run once the tracing appender
-    // worker (spawned by `init_file_logging` below) or a tokio runtime
-    // worker exists. Fail-closed: a loosening override or a garbage posture
-    // token aborts the boot right here, before anything else starts. The
-    // async body logs the stashed pin report via the READ-ONLY
-    // `security_profile::runtime_boot_report`.
-    // #3714 — the deployment shape derives the posture: under a hardened
-    // shape an unset `AI_MEMORY_SECURITY_PROFILE` is pinned to `asi-hard`
-    // (same `set_var` pre-runtime contract as the KNOBS pins below) and a
-    // `standard` override refuses; the at-rest floor is checked here too.
-    // MUST precede `security_profile::enforce_at_boot_pre_runtime` so the
-    // posture enforcement observes the pin. `doctor` still runs so it can
-    // report a shape refusal.
-    match ai_memory::config::shape::enforce_at_boot_pre_runtime(&app_config) {
-        Ok(_) => {}
+    // #2386 / #3714 / #10749 — capture the process environment ONCE and resolve
+    // deployment shape + security posture + typed policy into an immutable
+    // `Arc<EffectivePolicy>` installed on `RuntimeContext::global().policy`
+    // (zero `std::env::set_var` mutation). `doctor` still runs on a shape
+    // refusal so it can render its diagnostic report.
+    let boot_env = ai_memory::effective_policy::EnvSnapshot::from_process();
+    let shape_ok = match ai_memory::config::shape::enforce_at_boot_pre_runtime(&app_config) {
+        Ok(_) => true,
         // `doctor` reports a shape refusal in its "Deployment shape"
         // section instead of dying on it (the pin is simply not applied).
-        Err(e) if is_doctor => eprintln!("ai-memory: WARN shape enforcement: {e:#}"),
+        Err(e) if is_doctor => {
+            eprintln!("ai-memory: WARN shape enforcement: {e:#}");
+            false
+        }
         Err(e) => return Err(e),
-    }
+    };
 
     // v1.0.0 #3700 — the deployment-shape DETECTOR (read-only): holds the
     // configured signals (peers, bindings, allowlist, forward URL, wake hub,
@@ -279,6 +272,16 @@ fn main() -> Result<()> {
         let announce = argv.is_some();
         ai_memory::config::shape::detector::assess_pre_runtime(&app_config, argv, announce)?;
     }
+
+    // #10749 — resolve and install the immutable `Arc<EffectivePolicy>` once
+    // for the lifetime of the process (virtual overlay for shape + all 32
+    // asi-hard KNOBS + anonymize_default + typed hot-path policy fields).
+    let effective_policy = if shape_ok {
+        ai_memory::effective_policy::EffectivePolicy::resolve(&app_config, &boot_env)?
+    } else {
+        ai_memory::effective_policy::EffectivePolicy::resolve_for_doctor(&app_config, &boot_env)?
+    };
+    let _ = ai_memory::effective_policy::EffectivePolicy::install_global(effective_policy);
     ai_memory::security_profile::enforce_at_boot_pre_runtime()?;
 
     // v1.0.0 #3124 — the unstamped-row mutation posture is a mandate-class

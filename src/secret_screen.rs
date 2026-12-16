@@ -829,9 +829,15 @@ pub fn set_screen_mode(mode: SecretScreenMode) {
     let _ = SCREEN_MODE.set(mode);
 }
 
-/// The resolved process-wide screen mode (`Off` until seeded).
+/// The resolved process-wide screen mode (`EffectivePolicy` when installed, else
+/// `SCREEN_MODE` fallback / `Off` until seeded).
 #[must_use]
 pub fn screen_mode() -> SecretScreenMode {
+    if let Some(mode) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.secret_screen_mode)
+    {
+        return mode;
+    }
     SCREEN_MODE.get().copied().unwrap_or(SecretScreenMode::Off)
 }
 

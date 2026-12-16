@@ -279,6 +279,24 @@ pub fn is_recognised_token(raw: &str) -> bool {
 ///
 /// The value is set but is not a recognised token.
 pub fn validate_boot_token() -> anyhow::Result<()> {
+    if let Some(res) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        if p.is_env_non_utf8(ENV_UNSTAMPED_MUTATION) {
+            return Err(anyhow::anyhow!(
+                "{ENV_UNSTAMPED_MUTATION} is set to a non-UTF-8 value: accepted {MODE_WARN} | \
+                 {MODE_REFUSE} — refusing to boot (#3124)"
+            ));
+        }
+        match p.effective_env(ENV_UNSTAMPED_MUTATION) {
+            Some(raw) if !is_recognised_token(raw) => Err(anyhow::anyhow!(
+                "{ENV_UNSTAMPED_MUTATION}={raw:?} is not a recognised value: accepted \
+                 {MODE_WARN} | {MODE_REFUSE} (case-insensitive; empty or unset = {MODE_WARN}) — \
+                 refusing to boot rather than guess the unstamped-row mutation posture (#3124)"
+            )),
+            _ => Ok(()),
+        }
+    }) {
+        return res;
+    }
     match std::env::var(ENV_UNSTAMPED_MUTATION) {
         Ok(raw) if !is_recognised_token(&raw) => Err(anyhow::anyhow!(
             "{ENV_UNSTAMPED_MUTATION}={raw:?} is not a recognised value: accepted \
@@ -293,11 +311,15 @@ pub fn validate_boot_token() -> anyhow::Result<()> {
     }
 }
 
-/// Resolve the process posture from [`ENV_UNSTAMPED_MUTATION`]. Read per call
-/// (a mutation, never a hot read path) so an `asi-hard` boot pin and a test's
-/// scoped env are both honoured without a seeding funnel to forget.
+/// Resolve the process posture from [`EffectivePolicy`] (or [`ENV_UNSTAMPED_MUTATION`]
+/// when unseeded).
 #[must_use]
 pub fn mode() -> UnstampedMutationMode {
+    if let Some(m) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.unstamped_mutation_mode)
+    {
+        return m;
+    }
     UnstampedMutationMode::parse(std::env::var(ENV_UNSTAMPED_MUTATION).ok().as_deref())
 }
 

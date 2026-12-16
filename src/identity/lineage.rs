@@ -87,6 +87,11 @@ pub const REQUIRE_IDENTITY_LINEAGE_ENV: &str = "AI_MEMORY_REQUIRE_IDENTITY_LINEA
 /// spelling is uniform across the K2-style gates.
 #[must_use]
 pub fn require_identity_lineage_enabled() -> bool {
+    if let Some(enabled) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.require_identity_lineage)
+    {
+        return enabled;
+    }
     std::env::var(REQUIRE_IDENTITY_LINEAGE_ENV)
         .map(|v| {
             let v = v.trim();

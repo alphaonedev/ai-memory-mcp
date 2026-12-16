@@ -171,7 +171,7 @@ pub const ENTERPRISE_FEDERATION_CHECK_COUNT: usize = 25;
 pub const TRACING_TARGET: &str = "security.posture.enterprise_federation";
 
 /// One §5.3 requirement's evaluated outcome.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PostureCheck {
     /// Short stable identifier for the control (also the doctor report
     /// line label).
@@ -274,6 +274,202 @@ pub fn evaluate_with_live(
     evaluate_with_live_observations(app_config, live_synchronous, None)
 }
 
+/// Internal read-only source selector allowing [`evaluate_with_live_observations`]
+/// (unseeded process fallback) and [`evaluate_with_policy_live_observations`]
+/// (`EffectivePolicy`) to share a single 25-check implementation with zero drift.
+#[derive(Clone, Copy)]
+enum PostureSource<'a> {
+    Process,
+    Policy(&'a crate::effective_policy::EffectivePolicy),
+}
+
+impl PostureSource<'_> {
+    fn is_asi_hard(self) -> bool {
+        match self {
+            Self::Process => crate::security_profile::is_asi_hard(),
+            Self::Policy(p) => p.posture == crate::security_profile::SecurityPosture::AsiHard,
+        }
+    }
+
+    fn resolved_security_profile_label(self) -> &'static str {
+        match self {
+            Self::Process => resolved_security_profile_label(),
+            Self::Policy(p) => p.posture.as_str(),
+        }
+    }
+
+    fn asi_hard_below_floor(self) -> Vec<(&'static str, String, &'static str)> {
+        match self {
+            Self::Process => crate::security_profile::asi_hard_below_floor(),
+            Self::Policy(p) => crate::security_profile::asi_hard_below_floor_with(|k| {
+                p.effective_env(k).map(str::to_owned)
+            }),
+        }
+    }
+
+    fn env_var(self, key: &str) -> Option<String> {
+        match self {
+            Self::Process => std::env::var(key).ok(),
+            Self::Policy(p) => p.effective_env(key).map(str::to_owned),
+        }
+    }
+
+    fn require_peer_enrollment(self) -> bool {
+        match self {
+            Self::Process => {
+                crate::handlers::federation_signing_check::require_peer_enrollment_enabled()
+            }
+            Self::Policy(p) => p.fed_require_peer_enrollment,
+        }
+    }
+
+    fn allow_unenrolled_peers(self) -> bool {
+        match self {
+            Self::Process => {
+                crate::handlers::federation_signing_check::allow_unenrolled_peers_enabled()
+            }
+            Self::Policy(p) => p.fed_allow_unenrolled_peers,
+        }
+    }
+
+    fn require_sig(self) -> bool {
+        match self {
+            Self::Process => crate::federation::signing::require_sig(),
+            Self::Policy(p) => p.fed_require_sig,
+        }
+    }
+
+    fn require_nonce(self) -> bool {
+        match self {
+            Self::Process => crate::federation::signing::require_nonce(),
+            Self::Policy(p) => p.fed_require_nonce,
+        }
+    }
+
+    fn require_push_namespace_scope(self) -> bool {
+        match self {
+            Self::Process => {
+                crate::federation::receive_auth::require_push_namespace_scope_enabled()
+            }
+            Self::Policy(p) => p.fed_require_push_namespace_scope,
+        }
+    }
+
+    fn permissions_mode(self, app_config: &AppConfig) -> PermissionsMode {
+        match self {
+            Self::Process => app_config.effective_permissions_mode(),
+            Self::Policy(p) => p.permissions_mode,
+        }
+    }
+
+    fn governance_fail_open(self) -> bool {
+        match self {
+            Self::Process => crate::daemon_runtime::governance_fail_open_on_error(),
+            Self::Policy(p) => p.governance_fail_open_on_error,
+        }
+    }
+
+    fn sync_trust_peer_bypass(self) -> bool {
+        match self {
+            Self::Process => crate::federation::peer_attestation::sync_trust_peer_bypass(),
+            Self::Policy(p) => p.fed_sync_trust_peer_bypass,
+        }
+    }
+
+    fn trust_body_agent_id_bypass(self) -> bool {
+        match self {
+            Self::Process => crate::federation::peer_attestation::trust_body_agent_id_bypass(),
+            Self::Policy(p) => p.fed_trust_body_agent_id_bypass,
+        }
+    }
+
+    fn encryption_enabled(self) -> bool {
+        match self {
+            Self::Process => crate::encryption::encryption_enabled(None),
+            Self::Policy(p) => p.encryption_at_rest,
+        }
+    }
+
+    fn plaintext_peers_allowed(self) -> bool {
+        match self {
+            Self::Process => crate::tls::plaintext_peers_allowed(),
+            Self::Policy(p) => p.fed_allow_plaintext_peers,
+        }
+    }
+
+    fn resolve_posture_required(self) -> anyhow::Result<bool> {
+        match self {
+            Self::Process => resolve_enterprise_federation_posture_required(),
+            Self::Policy(p) => {
+                if p.is_env_non_utf8(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE) {
+                    anyhow::bail!(
+                        "{ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE} is not valid UTF-8 \
+                         (expected a truthy token: \"1\", \"true\", \"yes\", \"on\" to arm the \
+                         enterprise-federation boot gate, or a falsy token: \"0\", \"false\", \"no\", \
+                         \"off\" / unset to disarm it)"
+                    );
+                }
+                parse_enterprise_federation_posture_required(
+                    p.effective_env(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE),
+                )
+            }
+        }
+    }
+
+    fn require_policy_current(self) -> bool {
+        match self {
+            Self::Process => crate::federation::receive_auth::require_policy_current_enabled(),
+            Self::Policy(p) => p.fed_require_policy_current,
+        }
+    }
+
+    fn append_only(self, app_config: &AppConfig) -> bool {
+        match self {
+            Self::Process => app_config.resolve_storage().append_only,
+            Self::Policy(p) => p.append_only,
+        }
+    }
+
+    fn check_synchronous(
+        self,
+        live_synchronous: Option<crate::storage::SynchronousLevel>,
+    ) -> PostureCheck {
+        match self {
+            Self::Process => synchronous::check_synchronous(live_synchronous),
+            Self::Policy(p) => {
+                synchronous::check_synchronous_resolved(p.db_synchronous, live_synchronous)
+            }
+        }
+    }
+}
+
+/// Evaluate the certified enterprise-federation posture directly against a
+/// pre-resolved [`crate::effective_policy::EffectivePolicy`] (#10749).
+#[must_use]
+pub fn evaluate_with_policy(
+    app_config: &AppConfig,
+    policy: &crate::effective_policy::EffectivePolicy,
+) -> Vec<PostureCheck> {
+    evaluate_with_policy_live_observations(app_config, policy, None, None)
+}
+
+/// [`evaluate_with_policy`] extended with optional live SQLite `PRAGMA synchronous`
+/// and PostgreSQL data-tier observations.
+#[must_use]
+pub fn evaluate_with_policy_live_observations(
+    app_config: &AppConfig,
+    policy: &crate::effective_policy::EffectivePolicy,
+    live_synchronous: Option<crate::storage::SynchronousLevel>,
+    live_pg: Option<&LivePgDataTierObservation>,
+) -> Vec<PostureCheck> {
+    evaluate_with_source(
+        app_config,
+        PostureSource::Policy(policy),
+        live_synchronous,
+        live_pg,
+    )
+}
+
 /// [`evaluate_with_live`] extended with an optional live PostgreSQL data-tier
 /// observation (#9921) collected by `doctor --posture` when the resolved store
 /// URL targets PostgreSQL. Still touches no database itself.
@@ -283,15 +479,38 @@ pub fn evaluate_with_live_observations(
     live_synchronous: Option<crate::storage::SynchronousLevel>,
     live_pg: Option<&LivePgDataTierObservation>,
 ) -> Vec<PostureCheck> {
+    if let Some(policy) = crate::effective_policy::EffectivePolicy::current() {
+        return evaluate_with_policy_live_observations(
+            app_config,
+            &policy,
+            live_synchronous,
+            live_pg,
+        );
+    }
+    evaluate_with_source(
+        app_config,
+        PostureSource::Process,
+        live_synchronous,
+        live_pg,
+    )
+}
+
+fn evaluate_with_source(
+    app_config: &AppConfig,
+    source: PostureSource<'_>,
+    live_synchronous: Option<crate::storage::SynchronousLevel>,
+    live_pg: Option<&LivePgDataTierObservation>,
+) -> Vec<PostureCheck> {
     let mut out = Vec::with_capacity(ENTERPRISE_FEDERATION_CHECK_COUNT);
 
     // ---- 1. asi-hard engaged --------------------------------------
-    let asi_hard = crate::security_profile::is_asi_hard();
+    let asi_hard = source.is_asi_hard();
     out.push(check(
         "AI_MEMORY_SECURITY_PROFILE",
         "asi-hard",
-        std::env::var(crate::security_profile::ENV_SECURITY_PROFILE)
-            .unwrap_or_else(|_| "(unset -> standard)".to_string()),
+        source
+            .env_var(crate::security_profile::ENV_SECURITY_PROFILE)
+            .unwrap_or_else(|| "(unset -> standard)".to_string()),
         asi_hard,
         "set AI_MEMORY_SECURITY_PROFILE=asi-hard",
     ));
@@ -312,7 +531,7 @@ pub fn evaluate_with_live_observations(
     // `asi-hard` the rendered `actual` / `pass` / `fix` are byte-identical
     // to pre-#2923; only the `required` text gained its (always-true,
     // previously implicit) engagement precondition.
-    let below_floor = crate::security_profile::asi_hard_below_floor();
+    let below_floor = source.asi_hard_below_floor();
     let knob_count = crate::security_profile::pinned_knobs().len();
     let pins_at_floor = asi_hard && below_floor.is_empty();
     out.push(check(
@@ -322,7 +541,7 @@ pub fn evaluate_with_live_observations(
             format!(
                 "(profile={} — asi-hard pins not in force; the {knob_count}-knob hard floor was \
                  not evaluated)",
-                resolved_security_profile_label()
+                source.resolved_security_profile_label()
             )
         } else if below_floor.is_empty() {
             format!("{knob_count}/{knob_count} at floor")
@@ -358,10 +577,8 @@ pub fn evaluate_with_live_observations(
     // (plain `asi-hard` refuses a truthy hatch at boot); this row remains
     // so a certified doctor run still names the combined live predicate
     // even when the operator is not on `asi-hard`.
-    let peer_enrollment_required =
-        crate::handlers::federation_signing_check::require_peer_enrollment_enabled();
-    let unenrolled_peers_allowed =
-        crate::handlers::federation_signing_check::allow_unenrolled_peers_enabled();
+    let peer_enrollment_required = source.require_peer_enrollment();
+    let unenrolled_peers_allowed = source.allow_unenrolled_peers();
     out.push(check(
         crate::handlers::federation_signing_check::REQUIRE_PEER_ENROLLMENT_ENV,
         "not explicitly disabled (peer enrollment required) AND \
@@ -369,11 +586,13 @@ pub fn evaluate_with_live_observations(
         format!(
             "{}={:?}; {}={:?}",
             crate::handlers::federation_signing_check::REQUIRE_PEER_ENROLLMENT_ENV,
-            std::env::var(crate::handlers::federation_signing_check::REQUIRE_PEER_ENROLLMENT_ENV)
-                .unwrap_or_else(|_| MSG_UNSET_DEFAULTS_STRICT.to_string()),
+            source
+                .env_var(crate::handlers::federation_signing_check::REQUIRE_PEER_ENROLLMENT_ENV)
+                .unwrap_or_else(|| MSG_UNSET_DEFAULTS_STRICT.to_string()),
             crate::handlers::federation_signing_check::ALLOW_UNENROLLED_PEERS_ENV,
-            std::env::var(crate::handlers::federation_signing_check::ALLOW_UNENROLLED_PEERS_ENV)
-                .unwrap_or_else(|_| "(unset)".to_string()),
+            source
+                .env_var(crate::handlers::federation_signing_check::ALLOW_UNENROLLED_PEERS_ENV)
+                .unwrap_or_else(|| "(unset)".to_string()),
         ),
         peer_enrollment_required && !unenrolled_peers_allowed,
         "unset AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT (or set it to 1) AND unset \
@@ -392,9 +611,10 @@ pub fn evaluate_with_live_observations(
     // behaviour, which is exactly the false-green/false-red class this
     // module exists to prevent.
     let (sig_ok, sig_actual) = (
-        crate::federation::signing::require_sig(),
-        std::env::var(crate::federation::signing::REQUIRE_SIG_ENV)
-            .unwrap_or_else(|_| MSG_UNSET_DEFAULTS_STRICT.to_string()),
+        source.require_sig(),
+        source
+            .env_var(crate::federation::signing::REQUIRE_SIG_ENV)
+            .unwrap_or_else(|| MSG_UNSET_DEFAULTS_STRICT.to_string()),
     );
     out.push(check(
         crate::federation::signing::REQUIRE_SIG_ENV,
@@ -407,9 +627,10 @@ pub fn evaluate_with_live_observations(
     // ---- 5. AI_MEMORY_FED_REQUIRE_NONCE -----------------------------
     // NB1 fix — same real-reader substitution as check #4.
     let (nonce_ok, nonce_actual) = (
-        crate::federation::signing::require_nonce(),
-        std::env::var(crate::federation::signing::REQUIRE_NONCE_ENV)
-            .unwrap_or_else(|_| MSG_UNSET_DEFAULTS_STRICT.to_string()),
+        source.require_nonce(),
+        source
+            .env_var(crate::federation::signing::REQUIRE_NONCE_ENV)
+            .unwrap_or_else(|| MSG_UNSET_DEFAULTS_STRICT.to_string()),
     );
     out.push(check(
         crate::federation::signing::REQUIRE_NONCE_ENV,
@@ -423,9 +644,10 @@ pub fn evaluate_with_live_observations(
     out.push(check(
         crate::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
         "not explicitly disabled (inbound-write namespace confinement required)",
-        std::env::var(crate::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV)
-            .unwrap_or_else(|_| MSG_UNSET_DEFAULTS_STRICT.to_string()),
-        crate::federation::receive_auth::require_push_namespace_scope_enabled(),
+        source
+            .env_var(crate::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV)
+            .unwrap_or_else(|| MSG_UNSET_DEFAULTS_STRICT.to_string()),
+        source.require_push_namespace_scope(),
         "unset AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE or set it to 1",
     ));
 
@@ -435,7 +657,7 @@ pub fn evaluate_with_live_observations(
     // `AppConfig::ENV_PERMISSIONS_MODE` is the hoisted const both this
     // label and `effective_permissions_mode()` read from (pm-v3.1
     // hardcoded-literal-duplication gate) — no bare literal here.
-    let mode = app_config.effective_permissions_mode();
+    let mode = source.permissions_mode(app_config);
     out.push(check(
         &format!(
             "{} (ruling: AI_MEMORY_FED_PERMISSIONS_MODE)",
@@ -453,18 +675,20 @@ pub fn evaluate_with_live_observations(
     // ---- 8. AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR=0 --------------
     // Ruling §5.3 literal `AI_MEMORY_FED_GOVERNANCE_FAIL_OPEN_ON_ERROR=0`
     // reconciled to the real knob (see module docs).
-    let fail_open = crate::daemon_runtime::governance_fail_open_on_error();
+    let fail_open = source.governance_fail_open();
     out.push(check(
         crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN,
         "0 (fail-CLOSED on governance rule-consultation error)",
-        std::env::var(crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN)
-            .unwrap_or_else(|_| "(unset -> 0)".to_string()),
+        source
+            .env_var(crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN)
+            .unwrap_or_else(|| "(unset -> 0)".to_string()),
         !fail_open,
         "unset AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR or set it to 0",
     ));
 
     // ---- 9. AI_MEMORY_FED_TRUST_DOMAIN=<set> -----------------------
-    let trust_domain = std::env::var(crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV)
+    let trust_domain = source
+        .env_var(crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV)
         .unwrap_or_default();
     out.push(check(
         crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV,
@@ -482,7 +706,7 @@ pub fn evaluate_with_live_observations(
     out.push(peer_pins::check_peer_fingerprints());
 
     // ---- 11 + 12. AI_MEMORY_FED_PEER_ATTESTATION -------------------
-    let attestation_raw = std::env::var(PEER_ATTESTATION_ENV).unwrap_or_default();
+    let attestation_raw = source.env_var(PEER_ATTESTATION_ENV).unwrap_or_default();
     let attestation_set = !attestation_raw.trim().is_empty();
     let parsed: Option<HashMap<String, PeerScope>> = if attestation_set {
         serde_json::from_str(&attestation_raw).ok()
@@ -537,12 +761,13 @@ pub fn evaluate_with_live_observations(
     // The real gate trips ONLY on the literal `1`, so e.g. `=true` never
     // opens the bypass in production but `must_be_unset_env`'s truthy
     // grammar would have false-FAILED this check against a compliant env.
-    let sync_trust_bypassed = crate::federation::peer_attestation::sync_trust_peer_bypass();
+    let sync_trust_bypassed = source.sync_trust_peer_bypass();
     out.push(check(
         crate::federation::peer_attestation::SYNC_TRUST_PEER_ENV,
         "UNSET (or not the literal `1` — the real gate's exact-match grammar)",
-        std::env::var(crate::federation::peer_attestation::SYNC_TRUST_PEER_ENV)
-            .map_or_else(|_| "(unset)".to_string(), |v| format!("{v:?}")),
+        source
+            .env_var(crate::federation::peer_attestation::SYNC_TRUST_PEER_ENV)
+            .map_or_else(|| "(unset)".to_string(), |v| format!("{v:?}")),
         !sync_trust_bypassed,
         "unset AI_MEMORY_FED_SYNC_TRUST_PEER",
     ));
@@ -550,12 +775,13 @@ pub fn evaluate_with_live_observations(
     // ---- 14. AI_MEMORY_FED_TRUST_BODY_AGENT_ID — MUST BE UNSET -----
     // NB1 fix — same real-reader substitution as check #13
     // (`peer_attestation::trust_body_agent_id_bypass`, exact `"1"` match).
-    let trust_body_bypassed = crate::federation::peer_attestation::trust_body_agent_id_bypass();
+    let trust_body_bypassed = source.trust_body_agent_id_bypass();
     out.push(check(
         crate::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV,
         "UNSET (or not the literal `1` — the real gate's exact-match grammar)",
-        std::env::var(crate::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV)
-            .map_or_else(|_| "(unset)".to_string(), |v| format!("{v:?}")),
+        source
+            .env_var(crate::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV)
+            .map_or_else(|| "(unset)".to_string(), |v| format!("{v:?}")),
         !trust_body_bypassed,
         "unset AI_MEMORY_FED_TRUST_BODY_AGENT_ID",
     ));
@@ -615,8 +841,9 @@ pub fn evaluate_with_live_observations(
             }
             crate::transit_encryption::SslmodeFloor::Unparseable => "unparseable DSN".to_string(),
         };
-        let attested_raw =
-            std::env::var(ENV_PG_AT_REST_ATTESTED).unwrap_or_else(|_| "(unset)".to_string());
+        let attested_raw = source
+            .env_var(ENV_PG_AT_REST_ATTESTED)
+            .unwrap_or_else(|| "(unset)".to_string());
         let attested = is_truthy(&attested_raw);
         out.push(check(
             &format!("{ENV_PG_AT_REST_ATTESTED} (postgres at-rest, COMPENSATING control)"),
@@ -636,14 +863,15 @@ pub fn evaluate_with_live_observations(
         ));
     } else {
         let sqlcipher_build = crate::build_features::has_feature("sqlcipher");
-        let encrypt_env_truthy = crate::encryption::encryption_enabled(None);
+        let encrypt_env_truthy = source.encryption_enabled();
         out.push(check(
             crate::encryption::ENV_ENCRYPT_AT_REST,
             "1, on a binary built with --features sqlcipher",
             format!(
                 "env={} sqlcipher_build={sqlcipher_build}",
-                std::env::var(crate::encryption::ENV_ENCRYPT_AT_REST)
-                    .unwrap_or_else(|_| "(unset)".to_string())
+                source
+                    .env_var(crate::encryption::ENV_ENCRYPT_AT_REST)
+                    .unwrap_or_else(|| "(unset)".to_string())
             ),
             sqlcipher_build && encrypt_env_truthy,
             // NB3 fix (Fable review, 2026-08-11): the parenthetical
@@ -690,15 +918,16 @@ pub fn evaluate_with_live_observations(
     // Same underlying knob as one of the 27 asi-hard pins (#154) —
     // named separately here because §5.3 calls it out as its own
     // enumerated requirement ("peer URLs: https:// only").
-    let plaintext_allowed = crate::tls::plaintext_peers_allowed();
+    let plaintext_allowed = source.plaintext_peers_allowed();
     out.push(check(
         &format!(
             "{} (https-only peers)",
             crate::tls::FED_ALLOW_PLAINTEXT_PEERS_ENV
         ),
         "not truthy (the plaintext-peer refusal stays in force)",
-        std::env::var(crate::tls::FED_ALLOW_PLAINTEXT_PEERS_ENV)
-            .unwrap_or_else(|_| "(unset)".to_string()),
+        source
+            .env_var(crate::tls::FED_ALLOW_PLAINTEXT_PEERS_ENV)
+            .unwrap_or_else(|| "(unset)".to_string()),
         !plaintext_allowed,
         "unset AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS — same knob as the asi-hard pin above; \
          every non-loopback peer URL must be https://",
@@ -713,17 +942,18 @@ pub fn evaluate_with_live_observations(
     // Reuses the real tri-state resolver (#8752) so an unrecognised token
     // (e.g. `enforce`, `required`) renders as FAIL with the exact refusal reason
     // instead of looking like an inert unset gate.
-    let (boot_gate_armed, boot_gate_actual) = match resolve_enterprise_federation_posture_required()
-    {
+    let (boot_gate_armed, boot_gate_actual) = match source.resolve_posture_required() {
         Ok(true) => (
             true,
-            std::env::var(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE)
-                .unwrap_or_else(|_| "1".to_string()),
+            source
+                .env_var(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE)
+                .unwrap_or_else(|| "1".to_string()),
         ),
         Ok(false) => (
             false,
-            std::env::var(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE)
-                .unwrap_or_else(|_| "(unset — boot gate inert)".to_string()),
+            source
+                .env_var(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE)
+                .unwrap_or_else(|| "(unset — boot gate inert)".to_string()),
         ),
         Err(err) => (false, format!("invalid ({err})")),
     };
@@ -746,9 +976,10 @@ pub fn evaluate_with_live_observations(
     out.push(check(
         crate::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV,
         "not explicitly disabled (detected-stale inbound policy_version refused)",
-        std::env::var(crate::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV)
-            .unwrap_or_else(|_| MSG_UNSET_DEFAULTS_STRICT.to_string()),
-        crate::federation::receive_auth::require_policy_current_enabled(),
+        source
+            .env_var(crate::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV)
+            .unwrap_or_else(|| MSG_UNSET_DEFAULTS_STRICT.to_string()),
+        source.require_policy_current(),
         "unset AI_MEMORY_FED_REQUIRE_POLICY_CURRENT or set it to 1",
     ));
 
@@ -765,7 +996,7 @@ pub fn evaluate_with_live_observations(
     // and probes the daemon signing key the same way `init_forensic_audit` will
     // (an already-installed process key OR a loadable key file). A doctor run
     // (post-init) also PASSes via the installed-key arm.
-    let append_only_resolved = app_config.resolve_storage().append_only;
+    let append_only_resolved = source.append_only(app_config);
     let audit_signer_armed = crate::governance::audit::audit_key_is_installed() || {
         let agent_id = crate::identity::resolve_agent_id(None, None)
             .unwrap_or_else(|_| "ai-memory".to_string());
@@ -822,7 +1053,7 @@ pub fn evaluate_with_live_observations(
     // ---- 21. PRAGMA synchronous durability posture (#3553) ------------
     // The row builder lives in `synchronous.rs` (submodule-over-bump); the
     // rationale and the wording contract are documented there.
-    out.push(synchronous::check_synchronous(live_synchronous));
+    out.push(source.check_synchronous(live_synchronous));
 
     // ---- 22. backup manifest signing (#3199; N/A on postgres) ----------
     out.push(backup_signing::check_backup_signing(backend_is_postgres));
@@ -889,6 +1120,11 @@ pub fn parse_enterprise_federation_posture_required(raw: Option<&str>) -> anyhow
 /// Propagates the parse error for any unrecognised or non-UTF-8 token
 /// (fail-closed).
 pub fn resolve_enterprise_federation_posture_required() -> anyhow::Result<bool> {
+    if let Some(res) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        PostureSource::Policy(p).resolve_posture_required()
+    }) {
+        return res;
+    }
     match std::env::var(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE) {
         Ok(raw) => parse_enterprise_federation_posture_required(Some(&raw)),
         Err(std::env::VarError::NotPresent) => Ok(false),
@@ -2164,6 +2400,41 @@ mod tests {
                 msg.contains("\"1\"") && msg.contains("\"0\""),
                 "error must list accepted tokens for {bad:?}: {msg}"
             );
+        }
+    }
+
+    #[test]
+    fn golden_parity_evaluate_vs_evaluate_with_policy_all_25_checks_10749() {
+        if crate::config::run_env_isolated_child_or_spawn(
+            "enterprise_federation_posture::tests::golden_parity_evaluate_vs_evaluate_with_policy_all_25_checks_10749",
+        ) {
+            return;
+        }
+        let lock = hardened_env_fixture_tests::EnvLockGuard::acquire();
+        let app_config = AppConfig::default();
+
+        // Bare / standard environment parity across all 25 checks.
+        {
+            let _bare = hardened_env_fixture_tests::PostureEnv::bare(&lock);
+            let snap = crate::effective_policy::EnvSnapshot::from_process();
+            let policy =
+                crate::effective_policy::EffectivePolicy::resolve(&app_config, &snap).unwrap();
+            let legacy = evaluate(&app_config);
+            let via_policy = evaluate_with_policy(&app_config, &policy);
+            assert_eq!(legacy.len(), ENTERPRISE_FEDERATION_CHECK_COUNT);
+            assert_eq!(legacy, via_policy, "bare posture parity drifted");
+        }
+
+        // Fully hardened enterprise-federation environment parity across all 25 checks.
+        {
+            let _hard = hardened_env_fixture_tests::PostureEnv::fully_hardened(&lock);
+            let snap = crate::effective_policy::EnvSnapshot::from_process();
+            let policy =
+                crate::effective_policy::EffectivePolicy::resolve(&app_config, &snap).unwrap();
+            let legacy = evaluate(&app_config);
+            let via_policy = evaluate_with_policy(&app_config, &policy);
+            assert_eq!(legacy.len(), ENTERPRISE_FEDERATION_CHECK_COUNT);
+            assert_eq!(legacy, via_policy, "hardened posture parity drifted");
         }
     }
 }
