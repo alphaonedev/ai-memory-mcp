@@ -19074,42 +19074,6 @@ async fn pg_prefetch_store_batch(
     })
 }
 
-/// Allocation-free read-only mirror of `role_grounding::is_claim_key`: returns
-/// `true` when `key` equals [`crate::role_grounding::META_CONTENT_PRINCIPAL`]
-/// after stripping Unicode hidden/format characters and folding ASCII case.
-fn is_content_principal_claim_key(key: &str) -> bool {
-    let mut target = crate::role_grounding::META_CONTENT_PRINCIPAL.bytes();
-    for c in key
-        .chars()
-        .filter(|c| !crate::yaml_frontmatter::is_hidden_text_char(*c))
-    {
-        let Some(expected) = target.next() else {
-            return false;
-        };
-        if !c.is_ascii() || !(c as u8).eq_ignore_ascii_case(&expected) {
-            return false;
-        }
-    }
-    target.next().is_none()
-}
-
-/// Read-only probe matching `role_grounding::strip_content_principal` up to
-/// [`crate::role_grounding::STRIP_MAX_DEPTH`]. Lets `store_batch` keep clean
-/// rows borrowed (`Cow::Borrowed`) with zero `Memory` clones on the common path.
-fn metadata_has_content_principal_claim(value: &serde_json::Value, depth: usize) -> bool {
-    match value {
-        serde_json::Value::Object(obj) => obj.iter().any(|(k, v)| {
-            is_content_principal_claim_key(k)
-                || (depth < crate::role_grounding::STRIP_MAX_DEPTH
-                    && metadata_has_content_principal_claim(v, depth + 1))
-        }),
-        serde_json::Value::Array(items) if depth < crate::role_grounding::STRIP_MAX_DEPTH => items
-            .iter()
-            .any(|item| metadata_has_content_principal_claim(item, depth + 1)),
-        _ => false,
-    }
-}
-
 /// v1.0.0 #2383 (N1) — BATCHED twin of [`seal_content_for_upsert`] for the
 /// multi-row `store_batch` upsert.
 ///
@@ -23632,6 +23596,122 @@ impl MemoryStore for PostgresStore {
             return Ok(Vec::new());
         }
 
+        // Declared at the top of `store_batch` (before title-slot admission and
+        // conflict returns) so `#3690` item-span attribution, `#2393` funnel
+        // parity, and `#1823` G6 sanction scans all observe one cohesive funnel.
+        static STORE_BATCH_INSERT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(
+            || {
+                // APPEND-ONLY-SANCTIONED (#1823 G6 / #2948) — COW SUPERSEDE
+                // (bulk): `store_batch` probes pre-upsert versions under sorted
+                // advisory locks and emits one identity-only SUPERSEDE leaf per
+                // overwritten live row in the same transaction.
+                format!(
+                    "INSERT INTO memories (
+                id, tier, namespace, title, content, tags, priority, confidence,
+                source, access_count, created_at, updated_at, last_accessed_at,
+                expires_at, metadata, reflection_depth, memory_kind,
+                citations, source_uri, source_span,
+                confidence_source, confidence_signals, confidence_decayed_at,
+                entity_id, persona_version,
+                mentioned_entity_id, lifecycle_state, encrypted_envelope,
+                cid, cid_genesis, kind_provenance,
+                valid_from, valid_until
+            )
+            SELECT * FROM UNNEST(
+                $1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
+                $6::jsonb[], $7::int4[], $8::float8[], $9::text[], $10::int8[],
+                $11::timestamptz[], $12::timestamptz[], $13::timestamptz[],
+                $14::timestamptz[], $15::jsonb[], $16::int4[], $17::text[],
+                $18::text[], $19::text[], $20::text[],
+                $21::text[], $22::text[], $23::text[],
+                $24::text[], $25::int4[],
+                $26::text[], $27::text[], $28::bytea[],
+                $29::text[], $30::bytea[], $31::text[],
+                $32::text[], $33::text[]
+            ) {conflict_target} DO UPDATE SET
+                content = EXCLUDED.content,
+                -- #8907 / #8948 — a merge that changed the document drops the old vector.
+                {PG_UPSERT_EMBEDDING_CLEAR},
+                -- #2288 — content + envelope move together on upsert (sqlite +
+                -- `store()` parity): a re-store replaces both the placeholder
+                -- and the ciphertext, and an encryption-off write clears any
+                -- stale envelope to NULL.
+                encrypted_envelope = EXCLUDED.encrypted_envelope,
+                tier = CASE
+                    WHEN tier_rank(EXCLUDED.tier) >= tier_rank(memories.tier)
+                        THEN EXCLUDED.tier
+                    ELSE memories.tier
+                END,
+                tags = EXCLUDED.tags,
+                -- #1629 — sqlite parity: MAX-merge, source follows incoming,
+                -- expiry long→NULL + COALESCE (see `store()` for rationale).
+                priority = GREATEST(memories.priority, EXCLUDED.priority),
+                confidence = GREATEST(memories.confidence, EXCLUDED.confidence),
+                source = EXCLUDED.source,
+                updated_at = EXCLUDED.updated_at,
+                -- v1.0.0 #2515 (GA Wave-1 data-integrity blocker) — floor TTL, never shorten.
+                expires_at = CASE
+                    WHEN EXCLUDED.tier = 'long' OR memories.tier = 'long' THEN NULL
+                    ELSE GREATEST(COALESCE(EXCLUDED.expires_at, memories.expires_at),
+                                  COALESCE(memories.expires_at, EXCLUDED.expires_at))
+                END,
+                metadata = (EXCLUDED.metadata || (
+                    -- #1784 — preserve immutable provenance keys from the existing row.
+                    SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{{}}'::jsonb)
+                    FROM jsonb_each(memories.metadata) AS prov(k, v)
+                    -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
+                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
+                )) {unstamped_owner_drop},
+                reflection_depth = GREATEST(memories.reflection_depth, EXCLUDED.reflection_depth),
+                memory_kind = CASE WHEN memories.memory_kind = 'reflection' THEN 'reflection'
+                                   WHEN memories.memory_kind = 'persona' THEN 'persona'
+                                   ELSE EXCLUDED.memory_kind END,
+                citations = CASE WHEN EXCLUDED.citations = '[]'
+                                 THEN memories.citations
+                                 ELSE EXCLUDED.citations END,
+                source_uri = COALESCE(EXCLUDED.source_uri, memories.source_uri),
+                source_span = COALESCE(EXCLUDED.source_span, memories.source_span),
+                -- v1.0.0 #2395 — atomic confidence calibration tuple following GREATEST winner.
+                confidence_source = CASE WHEN EXCLUDED.confidence > memories.confidence THEN EXCLUDED.confidence_source
+                                         WHEN EXCLUDED.confidence < memories.confidence THEN memories.confidence_source
+                                         WHEN EXCLUDED.confidence_source != 'caller_provided' THEN EXCLUDED.confidence_source
+                                         ELSE memories.confidence_source END,
+                confidence_signals = CASE WHEN EXCLUDED.confidence > memories.confidence THEN EXCLUDED.confidence_signals
+                                          WHEN EXCLUDED.confidence < memories.confidence THEN memories.confidence_signals
+                                          WHEN EXCLUDED.confidence_source != 'caller_provided' THEN EXCLUDED.confidence_signals
+                                          ELSE memories.confidence_signals END,
+                confidence_decayed_at = CASE WHEN EXCLUDED.confidence > memories.confidence THEN EXCLUDED.confidence_decayed_at
+                                             WHEN EXCLUDED.confidence < memories.confidence THEN memories.confidence_decayed_at
+                                             WHEN EXCLUDED.confidence_source != 'caller_provided' THEN EXCLUDED.confidence_decayed_at
+                                             ELSE memories.confidence_decayed_at END,
+                entity_id = COALESCE(memories.entity_id, EXCLUDED.entity_id),
+                persona_version = COALESCE(memories.persona_version, EXCLUDED.persona_version),
+                mentioned_entity_id = COALESCE(EXCLUDED.mentioned_entity_id, memories.mentioned_entity_id),
+                -- v0.8.0 Pillar 2 (#1709) — lifecycle_state preserved on re-store (sqlite parity).
+                lifecycle_state = memories.lifecycle_state,
+                -- v1.0.0 #2280 / #1834 — valid_from immutable, valid_until updatable.
+                valid_from = memories.valid_from,
+                valid_until = COALESCE(EXCLUDED.valid_until, memories.valid_until),
+                -- #1632 (pg twin) — upsert-merge bumps the Gap-1 counter.
+                version = memories.version + 1,
+                -- v1.0.0 #2394 — epistemic-typing provenance follows the winning kind.
+                kind_provenance = CASE WHEN EXCLUDED.memory_kind = memories.memory_kind
+                                            THEN COALESCE(EXCLUDED.kind_provenance, memories.kind_provenance)
+                                       WHEN memories.memory_kind IN ('reflection', 'persona')
+                                            THEN memories.kind_provenance
+                                       ELSE EXCLUDED.kind_provenance END
+            {merge_backstop}
+            RETURNING id, title, namespace, metadata->>'agent_id' AS retained_agent_id",
+                    conflict_target = crate::models::TITLE_SLOT_CONFLICT_TARGET,
+                    merge_backstop = crate::models::title_slot_merge_backstop("memories"),
+                    unstamped_owner_drop =
+                        crate::identity::owner_stamp::pg_upsert_unstamped_owner_drop(
+                            crate::identity::owner_stamp::UPSERT_SURVIVING_METADATA_COL,
+                        ),
+                )
+            },
+        );
+
         // #10749 — single-pass Cow preparation: fuses the #1821/#1844
         // credential REDACT backstop, the #2124 substrate `why_trace` stamp
         // (under `bypass_visibility`), and the #8443 ingress
@@ -23648,7 +23728,7 @@ impl MemoryStore for PostgresStore {
                     crate::storage::stamp_substrate_why_trace(&mut cow.to_mut().metadata);
                 }
             } else if !ctx.keep_server_principal
-                && metadata_has_content_principal_claim(&cow.metadata, 0)
+                && crate::role_grounding::has_content_principal_claim(&cow.metadata)
             {
                 crate::role_grounding::strip_content_principal(&mut cow.to_mut().metadata);
             }
@@ -23934,119 +24014,6 @@ impl MemoryStore for PostgresStore {
                 memory.valid_until.as_deref(),
             ));
         }
-
-        static STORE_BATCH_INSERT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(
-            || {
-                // APPEND-ONLY-SANCTIONED (#1823 G6 / #2948) — COW SUPERSEDE
-                // (bulk): `store_batch` probes pre-upsert versions under sorted
-                // advisory locks and emits one identity-only SUPERSEDE leaf per
-                // overwritten live row in the same transaction.
-                format!(
-                    "INSERT INTO memories (
-                id, tier, namespace, title, content, tags, priority, confidence,
-                source, access_count, created_at, updated_at, last_accessed_at,
-                expires_at, metadata, reflection_depth, memory_kind,
-                citations, source_uri, source_span,
-                confidence_source, confidence_signals, confidence_decayed_at,
-                entity_id, persona_version,
-                mentioned_entity_id, lifecycle_state, encrypted_envelope,
-                cid, cid_genesis, kind_provenance,
-                valid_from, valid_until
-            )
-            SELECT * FROM UNNEST(
-                $1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
-                $6::jsonb[], $7::int4[], $8::float8[], $9::text[], $10::int8[],
-                $11::timestamptz[], $12::timestamptz[], $13::timestamptz[],
-                $14::timestamptz[], $15::jsonb[], $16::int4[], $17::text[],
-                $18::text[], $19::text[], $20::text[],
-                $21::text[], $22::text[], $23::text[],
-                $24::text[], $25::int4[],
-                $26::text[], $27::text[], $28::bytea[],
-                $29::text[], $30::bytea[], $31::text[],
-                $32::text[], $33::text[]
-            ) {conflict_target} DO UPDATE SET
-                content = EXCLUDED.content,
-                -- #8907 / #8948 — a merge that changed the document drops the old vector.
-                {PG_UPSERT_EMBEDDING_CLEAR},
-                -- #2288 — content + envelope move together on upsert (sqlite +
-                -- `store()` parity): a re-store replaces both the placeholder
-                -- and the ciphertext, and an encryption-off write clears any
-                -- stale envelope to NULL.
-                encrypted_envelope = EXCLUDED.encrypted_envelope,
-                tier = CASE
-                    WHEN tier_rank(EXCLUDED.tier) >= tier_rank(memories.tier)
-                        THEN EXCLUDED.tier
-                    ELSE memories.tier
-                END,
-                tags = EXCLUDED.tags,
-                -- #1629 — sqlite parity: MAX-merge, source follows incoming,
-                -- expiry long→NULL + COALESCE (see `store()` for rationale).
-                priority = GREATEST(memories.priority, EXCLUDED.priority),
-                confidence = GREATEST(memories.confidence, EXCLUDED.confidence),
-                source = EXCLUDED.source,
-                updated_at = EXCLUDED.updated_at,
-                -- v1.0.0 #2515 (GA Wave-1 data-integrity blocker) — floor TTL, never shorten.
-                expires_at = CASE
-                    WHEN EXCLUDED.tier = 'long' OR memories.tier = 'long' THEN NULL
-                    ELSE GREATEST(COALESCE(EXCLUDED.expires_at, memories.expires_at),
-                                  COALESCE(memories.expires_at, EXCLUDED.expires_at))
-                END,
-                metadata = (EXCLUDED.metadata || (
-                    -- #1784 — preserve immutable provenance keys from the existing row.
-                    SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{{}}'::jsonb)
-                    FROM jsonb_each(memories.metadata) AS prov(k, v)
-                    -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
-                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
-                )) {unstamped_owner_drop},
-                reflection_depth = GREATEST(memories.reflection_depth, EXCLUDED.reflection_depth),
-                memory_kind = CASE WHEN memories.memory_kind = 'reflection' THEN 'reflection'
-                                   WHEN memories.memory_kind = 'persona' THEN 'persona'
-                                   ELSE EXCLUDED.memory_kind END,
-                citations = CASE WHEN EXCLUDED.citations = '[]'
-                                 THEN memories.citations
-                                 ELSE EXCLUDED.citations END,
-                source_uri = COALESCE(EXCLUDED.source_uri, memories.source_uri),
-                source_span = COALESCE(EXCLUDED.source_span, memories.source_span),
-                -- v1.0.0 #2395 — atomic confidence calibration tuple following GREATEST winner.
-                confidence_source = CASE WHEN EXCLUDED.confidence > memories.confidence THEN EXCLUDED.confidence_source
-                                         WHEN EXCLUDED.confidence < memories.confidence THEN memories.confidence_source
-                                         WHEN EXCLUDED.confidence_source != 'caller_provided' THEN EXCLUDED.confidence_source
-                                         ELSE memories.confidence_source END,
-                confidence_signals = CASE WHEN EXCLUDED.confidence > memories.confidence THEN EXCLUDED.confidence_signals
-                                          WHEN EXCLUDED.confidence < memories.confidence THEN memories.confidence_signals
-                                          WHEN EXCLUDED.confidence_source != 'caller_provided' THEN EXCLUDED.confidence_signals
-                                          ELSE memories.confidence_signals END,
-                confidence_decayed_at = CASE WHEN EXCLUDED.confidence > memories.confidence THEN EXCLUDED.confidence_decayed_at
-                                             WHEN EXCLUDED.confidence < memories.confidence THEN memories.confidence_decayed_at
-                                             WHEN EXCLUDED.confidence_source != 'caller_provided' THEN EXCLUDED.confidence_decayed_at
-                                             ELSE memories.confidence_decayed_at END,
-                entity_id = COALESCE(memories.entity_id, EXCLUDED.entity_id),
-                persona_version = COALESCE(memories.persona_version, EXCLUDED.persona_version),
-                mentioned_entity_id = COALESCE(EXCLUDED.mentioned_entity_id, memories.mentioned_entity_id),
-                -- v0.8.0 Pillar 2 (#1709) — lifecycle_state preserved on re-store (sqlite parity).
-                lifecycle_state = memories.lifecycle_state,
-                -- v1.0.0 #2280 / #1834 — valid_from immutable, valid_until updatable.
-                valid_from = memories.valid_from,
-                valid_until = COALESCE(EXCLUDED.valid_until, memories.valid_until),
-                -- #1632 (pg twin) — upsert-merge bumps the Gap-1 counter.
-                version = memories.version + 1,
-                -- v1.0.0 #2394 — epistemic-typing provenance follows the winning kind.
-                kind_provenance = CASE WHEN EXCLUDED.memory_kind = memories.memory_kind
-                                            THEN COALESCE(EXCLUDED.kind_provenance, memories.kind_provenance)
-                                       WHEN memories.memory_kind IN ('reflection', 'persona')
-                                            THEN memories.kind_provenance
-                                       ELSE EXCLUDED.kind_provenance END
-            {merge_backstop}
-            RETURNING id, title, namespace, metadata->>'agent_id' AS retained_agent_id",
-                    conflict_target = crate::models::TITLE_SLOT_CONFLICT_TARGET,
-                    merge_backstop = crate::models::title_slot_merge_backstop("memories"),
-                    unstamped_owner_drop =
-                        crate::identity::owner_stamp::pg_upsert_unstamped_owner_drop(
-                            crate::identity::owner_stamp::UPSERT_SURVIVING_METADATA_COL,
-                        ),
-                )
-            },
-        );
 
         let rows = sqlx::query(STORE_BATCH_INSERT_SQL.as_str())
             .bind(&col_id)

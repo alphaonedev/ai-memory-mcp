@@ -136,6 +136,68 @@ fn statement_cache_capacity_defaults_to_1024_and_honours_explicit_override() {
         Some("0"),
         "explicit statement-cache-capacity=0 for PgBouncer must be preserved"
     );
+
+    // Percent-encoded key decodes to `statement-cache-capacity` under Url::query_pairs.
+    let pct_dsn =
+        "postgres://db.example:5432/mem?sslmode=verify-full&statement%2Dcache%2Dcapacity=0";
+    let pct_opts = dsn::floored_connect_options(pct_dsn).expect("parse percent-encoded dsn");
+    let effective_pct = apply_default_statement_cache_capacity(pct_dsn, pct_opts);
+    let pct_cap: Option<String> = effective_pct
+        .to_url_lossy()
+        .query_pairs()
+        .find(|(k, _)| k == "statement-cache-capacity")
+        .map(|(_, v)| v.into_owned());
+    assert_eq!(
+        pct_cap.as_deref(),
+        Some("0"),
+        "percent-encoded statement-cache-capacity=0 must be honoured"
+    );
+
+    // Uppercase key is NOT recognised by sqlx (case-sensitive), so default 1024 applies.
+    let upper_dsn = "postgres://db.example:5432/mem?sslmode=verify-full&STATEMENT-CACHE-CAPACITY=0";
+    let upper_opts = dsn::floored_connect_options(upper_dsn).expect("parse uppercase dsn");
+    let effective_upper = apply_default_statement_cache_capacity(upper_dsn, upper_opts);
+    let upper_cap: Option<String> = effective_upper
+        .to_url_lossy()
+        .query_pairs()
+        .find(|(k, _)| k == "statement-cache-capacity")
+        .map(|(_, v)| v.into_owned());
+    assert_eq!(
+        upper_cap.as_deref(),
+        Some("1024"),
+        "unrecognised uppercase STATEMENT-CACHE-CAPACITY must fall back to 1024"
+    );
+
+    // Duplicate query parameter: explicit override preserved (sqlx takes last value).
+    let dup_dsn = "postgres://db.example:5432/mem?sslmode=verify-full&statement-cache-capacity=64&statement-cache-capacity=128";
+    let dup_opts = dsn::floored_connect_options(dup_dsn).expect("parse duplicate dsn");
+    let effective_dup = apply_default_statement_cache_capacity(dup_dsn, dup_opts);
+    let dup_cap: Option<String> = effective_dup
+        .to_url_lossy()
+        .query_pairs()
+        .find(|(k, _)| k == "statement-cache-capacity")
+        .map(|(_, v)| v.into_owned());
+    assert_eq!(
+        dup_cap.as_deref(),
+        Some("128"),
+        "duplicate statement-cache-capacity override must preserve sqlx's resolved value"
+    );
+
+    // Explicit `100` (sqlx's built-in default spelled explicitly) must NOT be clobbered to 1024.
+    let explicit_100_dsn =
+        "postgres://db.example:5432/mem?sslmode=verify-full&statement-cache-capacity=100";
+    let opts_100 = dsn::floored_connect_options(explicit_100_dsn).expect("parse explicit 100 dsn");
+    let effective_100 = apply_default_statement_cache_capacity(explicit_100_dsn, opts_100);
+    let cap_100: Option<String> = effective_100
+        .to_url_lossy()
+        .query_pairs()
+        .find(|(k, _)| k == "statement-cache-capacity")
+        .map(|(_, v)| v.into_owned());
+    assert_eq!(
+        cap_100.as_deref(),
+        Some("100"),
+        "explicit statement-cache-capacity=100 must be preserved verbatim"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -294,11 +356,23 @@ async fn pg_store_batch_hotpath_semantics_and_foreign_owner_refusal() {
     let innocent_id = innocent.id.clone();
     let pk_err = store
         .store_batch(&alice, &[innocent, dup_pk_a, dup_pk_b])
-        .await;
-    assert!(
-        pk_err.is_err(),
-        "duplicate primary key within batch must fail"
-    );
+        .await
+        .expect_err("duplicate primary key within batch must fail");
+    match pk_err {
+        StoreError::BackendUnavailable {
+            ref backend,
+            ref sqlstate,
+            ..
+        } => {
+            assert_eq!(backend, "postgres");
+            assert_eq!(
+                sqlstate.as_deref(),
+                Some("23505"),
+                "duplicate primary key must surface PostgreSQL SQLSTATE 23505, got {pk_err:?}"
+            );
+        }
+        other => panic!("expected StoreError::BackendUnavailable(23505), got {other:?}"),
+    }
     assert!(
         matches!(
             store.get(&alice, &innocent_id).await,
@@ -362,6 +436,97 @@ async fn pg_store_batch_hotpath_semantics_and_foreign_owner_refusal() {
         .await
         .expect("get alice private");
     assert_eq!(alice_intact.content, "alice private secret");
+}
+
+struct AppendOnlyGuard(bool);
+
+impl AppendOnlyGuard {
+    fn arm() -> Self {
+        let prev = ai_memory::config::append_only_enabled();
+        ai_memory::config::set_append_only(true);
+        Self(prev)
+    }
+}
+
+impl Drop for AppendOnlyGuard {
+    fn drop(&mut self) {
+        ai_memory::config::set_append_only(self.0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_store_batch_append_only_emits_supersede_leaf_under_sorted_locks() {
+    let Some(env) = common::postgres_env::PostgresTestEnv::new("p1_1_append_only").await else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let store = PostgresStore::connect(env.url())
+        .await
+        .expect("connect postgres");
+
+    let ns = uid("p1-1-ao");
+    let alice_id = uid("ai:alice");
+    let alice = CallerContext::for_agent(alice_id.clone());
+
+    let seeded = make_memory(
+        &ns,
+        "z-existing-slot",
+        "v1 body",
+        json!({ "agent_id": alice_id, "scope": "collective" }),
+    );
+    let existing_id = store.store(&alice, &seeded).await.expect("seed v1 row");
+
+    let _guard = AppendOnlyGuard::arm();
+
+    // Unsorted title order (`z-...`, `a-...`) exercises sorted batched advisory
+    // lock acquisition (`pg_advisory_lock_title_namespace_batch`) plus single
+    // `SUPERSEDE` leaf emission only for the overwritten row.
+    let upsert_row = make_memory(
+        &ns,
+        "z-existing-slot",
+        "v2 body via append-only batch",
+        json!({ "agent_id": alice_id, "scope": "collective" }),
+    );
+    let fresh_row = make_memory(
+        &ns,
+        "a-fresh-slot",
+        "fresh body",
+        json!({ "agent_id": alice_id, "scope": "collective" }),
+    );
+    let ids = store
+        .store_batch(&alice, &[upsert_row, fresh_row])
+        .await
+        .expect("append-only store_batch");
+    assert_eq!(ids[0], existing_id);
+
+    let supersede_rows: Vec<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT kind, prior_version FROM memory_revisions WHERE memory_id = $1 ORDER BY sequence",
+    )
+    .bind(&existing_id)
+    .fetch_all(store.pool())
+    .await
+    .expect("query memory_revisions for upserted row");
+    assert_eq!(
+        supersede_rows,
+        vec![(
+            ai_memory::revisions::RecordKind::Supersede
+                .as_str()
+                .to_string(),
+            Some(1),
+        )],
+        "armed append-only store_batch must emit one SUPERSEDE leaf with prior_version=1"
+    );
+
+    let fresh_revs: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM memory_revisions WHERE memory_id = $1")
+            .bind(&ids[1])
+            .fetch_one(store.pool())
+            .await
+            .expect("query memory_revisions for fresh row");
+    assert_eq!(
+        fresh_revs, 0,
+        "fresh insert in armed store_batch must not emit a spurious SUPERSEDE leaf"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -517,6 +682,106 @@ async fn pg_find_paths_batched_visibility_filters_hidden_intermediate_and_termin
     .await
     .expect("missing nodes find_paths");
     assert_eq!(no_paths, Vec::<Vec<String>>::new());
+
+    // #3498/#2633 endpoint-anchor vs intermediate substrate-row rule:
+    // Even for an admin (`bypass_visibility = true`), a path passing THROUGH a
+    // substrate row (`_curator/reports`) as an intermediate node is dropped,
+    // while the same substrate row as an explicit endpoint anchor is allowed.
+    let sub_node = make_memory(
+        "_curator/reports",
+        &uid("p1-1-sub-report"),
+        "substrate report node",
+        json!({ "agent_id": bob_id, "scope": "collective" }),
+    );
+    let node_c = make_memory(
+        &ns,
+        "path-c",
+        "beyond substrate bridge",
+        json!({ "agent_id": bob_id, "scope": "collective" }),
+    );
+    store
+        .store_batch(&admin, &[sub_node.clone(), node_c.clone()])
+        .await
+        .expect("seed substrate bridge");
+    add_edge(&store, &admin, &node_a.id, &sub_node.id).await;
+    add_edge(&store, &admin, &sub_node.id, &node_c.id).await;
+
+    let through_sub =
+        MemoryStore::find_paths(&store, &admin, &node_a.id, &node_c.id, Some(3), Some(10))
+            .await
+            .expect("admin find_paths through substrate intermediate");
+    assert_eq!(
+        through_sub,
+        Vec::<Vec<String>>::new(),
+        "#3498/#2633: intermediate substrate row must be withheld even for bypass_visibility"
+    );
+    let to_sub_anchor =
+        MemoryStore::find_paths(&store, &admin, &node_a.id, &sub_node.id, Some(2), Some(10))
+            .await
+            .expect("admin find_paths to substrate endpoint anchor");
+    assert_eq!(
+        to_sub_anchor,
+        vec![vec![node_a.id.clone(), sub_node.id.clone()]],
+        "#3498/#2633: explicit substrate endpoint anchor must remain visible"
+    );
+
+    // Fail-closed dangling/missing intermediate node: remove `node_ghost` from
+    // `memories` after dropping the per-test schema's FK cascades so both CTE
+    // and AGE traversals still return `[A, GHOST, D]`, then verify the batched
+    // visibility filter drops the path fail-closed.
+    let node_ghost = make_memory(
+        &ns,
+        "path-ghost",
+        "ephemeral bridge",
+        json!({ "agent_id": bob_id, "scope": "collective" }),
+    );
+    let node_d = make_memory(
+        &ns,
+        "path-d",
+        "target behind ghost",
+        json!({ "agent_id": bob_id, "scope": "collective" }),
+    );
+    store
+        .store_batch(&admin, &[node_ghost.clone(), node_d.clone()])
+        .await
+        .expect("seed ghost bridge");
+    add_edge(&store, &admin, &node_a.id, &node_ghost.id).await;
+    add_edge(&store, &admin, &node_ghost.id, &node_d.id).await;
+
+    sqlx::query(
+        "ALTER TABLE memory_links \
+         DROP CONSTRAINT memory_links_source_id_fkey, \
+         DROP CONSTRAINT memory_links_target_id_fkey",
+    )
+    .execute(store.pool())
+    .await
+    .expect("drop test-schema FK constraints for dangling-node fixture");
+    sqlx::query("DELETE FROM memories WHERE id = $1")
+        .bind(&node_ghost.id)
+        .execute(store.pool())
+        .await
+        .expect("delete ghost row leaving dangling graph node");
+
+    let raw_dangling = PostgresStore::find_paths(&store, &node_a.id, &node_d.id, Some(3), Some(10))
+        .await
+        .expect("inherent find_paths sees dangling path");
+    assert!(
+        raw_dangling.contains(&vec![
+            node_a.id.clone(),
+            node_ghost.id.clone(),
+            node_d.id.clone(),
+        ]),
+        "fixture must produce the dangling path before visibility filtering: {raw_dangling:?}"
+    );
+    let filtered_dangling =
+        MemoryStore::find_paths(&store, &admin, &node_a.id, &node_d.id, Some(3), Some(10))
+            .await
+            .expect("SAL find_paths filters dangling path");
+    assert_eq!(
+        filtered_dangling,
+        Vec::<Vec<String>>::new(),
+        "batched visibility check must fail closed on missing/dangling intermediate node"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -653,4 +918,28 @@ async fn pg_recall_hybrid_parallel_fts_and_ann_merges_deterministically() {
         small_pool_ids, hit_ids,
         "small-pool concurrent recall_hybrid must produce identical deterministic order"
     );
+
+    // `tokio::try_join!` error propagation: a dimension-mismatched query
+    // embedding fails the pgvector ANN `<=>` branch while the FTS branch
+    // succeeds; `recall_hybrid` must propagate the typed `BackendUnavailable`
+    // error rather than swallowing it.
+    let bad_dim_vec = vec![1.0_f32; dim + 1];
+    let ann_err = store
+        .recall_hybrid(&alice, "quantum entanglement", Some(&bad_dim_vec), &filter)
+        .await
+        .expect_err("mismatched embedding dimension must propagate ANN error via try_join!");
+    match ann_err {
+        StoreError::BackendUnavailable {
+            ref backend,
+            ref detail,
+            ..
+        } => {
+            assert_eq!(backend, "postgres");
+            assert!(
+                detail.contains("recall_hybrid semantic pool"),
+                "expected semantic pool error context, got: {detail}"
+            );
+        }
+        other => panic!("expected StoreError::BackendUnavailable from ANN branch, got {other:?}"),
+    }
 }
