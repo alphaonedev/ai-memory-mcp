@@ -84,6 +84,8 @@ SITES = (
       ("pg_isolate_cluster_audit.py", "pg_isolate_cluster_audit")), ()),
     ("ci/cov_shard_handoff.py", "cov_shard_handoff", EXIT_REFUSED_DEFAULT,
      (("workflow_annotation.py", "workflow_annotation"),), ("-I",)),
+    ("ci/layering_lint.py", "layering_lint", EXIT_REFUSED_DEFAULT,
+     (("workflow_annotation.py", "workflow_annotation"),), ("-I",)),
     ("ci/pg_isolate_split.py", "pg_isolate_split", EXIT_REFUSED_DEFAULT,
      (("workflow_annotation.py", "workflow_annotation"),
       ("partition_test_binaries.py", "partition_test_binaries")), ()),

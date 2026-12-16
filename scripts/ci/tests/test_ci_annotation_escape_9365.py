@@ -1137,6 +1137,7 @@ SIBLING_SCRIPTS = {
     "scripts/ci/shared_cargo_target.py": (),
     "scripts/ci/tier_cred_preflight.py": ("scripts/ci/ensure-age-extension.py",),
     "scripts/ci/cov_shard_handoff.py": (),
+    "scripts/ci/layering_lint.py": (),  # #7263 6-layer module DAG ratchet gate
     "scripts/ci/pg_isolate_split.py": ("scripts/ci/partition_test_binaries.py", "scripts/ci/pg_isolate_serial_residual.txt"),
     "scripts/ci/pg_pool_bootstrap.py": (),
     "scripts/ci/pg_pool_slot_exec.py": (),
@@ -1429,9 +1430,9 @@ class OsPlantNeverRuns(unittest.TestCase):
                     self.assertEqual(planted, clean)
 
     def test_sibling_scripts_os_plant_table_9365(self):
-        """Table over the 37 sibling scripts (31 on release/v1.0.0 + hf_home_private #9509 + prune_corrupt_profraw + check_migrated_doc_gates + 3 PgTestPool/cov-shard #10749): ``--help`` with an os.py plant equals the clean run."""
+        """Table over the 38 sibling scripts (31 on release/v1.0.0 + hf_home_private #9509 + prune_corrupt_profraw + check_migrated_doc_gates + 3 PgTestPool/cov-shard + layering_lint #10749/#7263): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 37)
+        self.assertEqual(len(scripts), 38)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1604,8 +1605,6 @@ NON_GATE_LOAD_EXIT_CODES = {
     # 0 ok, 2 usage or a refused root. New in #9509 (no BASE row): the load runs before argparse and before any
     # directory or $GITHUB_ENV write
     "scripts/ci/hf_home_private.py": 3,
-    # 0 clean, 1 violations, 2 config/baseline error or argparse usage (#7263).
-    "scripts/ci/layering_lint.py": 3,
 }
 # The 3 scripts that load the shared module through the #9399 sibling loader (one checked loader per file): a failed
 # load of any kind ends the process with the same exit code as before and ONE fixed line on stderr, nothing on stdout
@@ -1619,6 +1618,7 @@ SIBLING_LOADER_EXIT_CODES = {
     # be loaded (<cause>)" (another script's line); a missing attribute gave rc 0, no output, the split files WRITTEN
     "scripts/ci/consolidate_tests_codemod.py": 3,
     "scripts/ci/cov_shard_handoff.py": 3,
+    "scripts/ci/layering_lint.py": 3,
     "scripts/ci/pg_isolate_split.py": 3,
     "scripts/ci/pg_pool_bootstrap.py": 3,
     "scripts/ci/pg_pool_slot_exec.py": 3,
@@ -1775,7 +1775,7 @@ class SiblingLoadFailsClosed(unittest.TestCase):
     def test_failed_load_of_any_kind_fails_each_sibling_closed_9365(self):
         if os.geteuid() == 0:
             self.skipTest("root reads a mode-0 file")
-        self.assertEqual(len(NON_GATE_LOAD_EXIT_CODES), 22)
+        self.assertEqual(len(NON_GATE_LOAD_EXIT_CODES), 21)
         for rel in NON_GATE_LOAD_EXIT_CODES:
             for kind in SIBLING_LOAD_BREAKS:
                 for label, flags in PYTHON_FLAG_SETS:
@@ -1783,10 +1783,10 @@ class SiblingLoadFailsClosed(unittest.TestCase):
                         self.cell(rel, kind, flags)
 
     def test_failed_load_through_the_sibling_loader_fails_closed_9399(self):
-        """The 10 scripts on the #9399 loader: every kind, every flag set, the same exit code, one refusal line."""
+        """The 11 scripts on the #9399 loader: every kind, every flag set, the same exit code, one refusal line."""
         if os.geteuid() == 0:
             self.skipTest("root reads a mode-0 file")
-        self.assertEqual(len(SIBLING_LOADER_EXIT_CODES), 10)
+        self.assertEqual(len(SIBLING_LOADER_EXIT_CODES), 11)
         self.assertEqual(set(SIBLING_LOADER_REASONS), set(SIBLING_LOAD_BREAKS))
         for rel in SIBLING_LOADER_EXIT_CODES:
             for kind in SIBLING_LOAD_BREAKS:
