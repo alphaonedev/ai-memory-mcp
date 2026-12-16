@@ -23,7 +23,7 @@
 
 #[allow(unused_imports)] use crate::common;
 #[cfg(feature = "sal")]
-use common::tmp_retain;
+#[allow(unused_imports)] use common::tmp_retain;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

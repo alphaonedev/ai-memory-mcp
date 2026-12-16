@@ -393,11 +393,11 @@ tests/it_pg_pool_federation/boid_w2a_fleet_rewind_stop_10646.rs	TEST_LOCK	lock: 
 tests/it_sqlite_kg_engine/bulk_consolidate_quota_1788.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
 tests/it_pg_pool_core/bulk_create_conflict_2874.rs	ONCE	once: value computed once; no lock is held after init (#1985 — pin this binary to the explicit permissive agent-attestation opt-out;)
 tests/it_sqlite_core/bulk_on_conflict_2725.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this binary to the explicit permissive agent-attestation opt-out;)
-tests/it_sqlite_misc/bulk_post_commit_stages_2724.rs	DISPATCH_CELL_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (The dispatch semaphore is process-wide:)
-tests/it_sqlite_misc/bulk_post_commit_stages_2724.rs	ONCE	once: value computed once; no lock is held after init (#1751 — the v0.9 HTTP-direct default is REQUIRED;)
+tests/it_sqlite_core/bulk_post_commit_stages_2724.rs	DISPATCH_CELL_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (The dispatch semaphore is process-wide:)
+tests/it_sqlite_core/bulk_post_commit_stages_2724.rs	ONCE	once: value computed once; no lock is held after init (#1751 — the v0.9 HTTP-direct default is REQUIRED;)
 tests/it_sqlite_auth_identity/bulk_secret_screen_order_3071.rs	ONCE	once: value computed once; no lock is held after init (Pin required-agent-attestation ON (HTTP-direct default) and the secret screen to `refuse`, ONCE for this ...)
 tests/it_sqlite_core/bulk_write_truthfulness_2551.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this binary to the explicit permissive agent-attestation opt-out;)
-tests/it_sqlite_misc/capture_turn_security_integrity.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serializes every `AI_MEMORY_L4_HOST_PUBKEY_ALLOWLIST` mutation in this binary.)
+tests/it_sqlite_core/capture_turn_security_integrity.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serializes every `AI_MEMORY_L4_HOST_PUBKEY_ALLOWLIST` mutation in this binary.)
 tests/it_pg_residual/child_stdin_write_report_8734.rs	SPAWN_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (One lock held across every spawn in this binary.)
 tests/it_sqlite_kg_engine/claim_bitemporal_recall_1834.rs	M	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/it_sqlite_kg_engine/claim_validtime_canonical_1834.rs	M	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
@@ -443,7 +443,7 @@ tests/it_pg_pool_federation/cov_ga2_pg_federation.rs	FED_ENV_LOCK	lock: test-bin
 tests/it_pg_pool_parity/cov_ga2_pg_handlers_1.rs	ONCE	once: value computed once; no lock is held after init (Opt into the #1570 legacy header-trust posture so a bare `X-Agent-Id` naming an allowlisted admin resolves to ...)
 tests/it_pg_pool_parity/cov_ga2_pg_handlers_2.rs	ADMIN_ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serializes the taxonomy tests that flip the process-global `AI_MEMORY_ADMIN_HEADER_TRUST` env var.)
 tests/it_pg_pool_parity/cov_ga2_pg_handlers_2.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary to the explicit permissive agent-attestation opt-out;)
-tests/it_sqlite_misc/cov_ga2_power.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
+tests/it_sqlite_core/cov_ga2_power.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
 tests/it_pg_pool_federation/cov_ga2_r4_federation.rs	FED_ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises the Postgres router tests that touch the process-global federation env, quota-defaults OnceLock, ...)
 tests/it_pg_pool_parity/cov_ga2_r4_handlers.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (v0.9.0 pre-GA (#1853) — serialise every test that flips the PROCESS-GLOBAL hooks HMAC secret ...)
 tests/it_pg_pool_parity/cov_ga2_r4_handlers.rs	ONCE	once: value computed once; no lock is held after init (Opt into the #1570 legacy header-trust posture so a bare `X-Agent-Id` naming an allowlisted admin resolves to ...)
@@ -461,8 +461,8 @@ tests/it_sqlite_auth_identity/daemon_signer_ratchet_10074.rs	BASE	once: value co
 tests/it_sqlite_a2a_coord/dispatch_integration.rs	AUDIT_INIT_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-wide lock that serializes audit-seeding tests.)
 tests/it_pg_pool_protocol/doctor_over_depth_4715.rs	SERIAL	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (One cell at a time:)
 tests/it_sqlite_governance/doctor_synchronous_posture_3553.rs	SCRATCH_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (Per-process scratch-home sequence.)
-tests/it_sqlite_misc/e1_orchestration_dry_run.rs	BIN	once: value computed once; no lock is held after init (Resolve the orchestrator binary once per `cargo test` run and return the absolute path to it:)
-tests/it_sqlite_misc/e2_post_ship_dry_run.rs	BIN	once: value computed once; no lock is held after init (Build the verifier binary once per `cargo test` run and return the absolute path to it.)
+tests/it_sqlite_core/e1_orchestration_dry_run.rs	BIN	once: value computed once; no lock is held after init (Resolve the orchestrator binary once per `cargo test` run and return the absolute path to it:)
+tests/it_sqlite_core/e2_post_ship_dry_run.rs	BIN	once: value computed once; no lock is held after init (Build the verifier binary once per `cargo test` run and return the absolute path to it.)
 tests/it_pg_pool_kg_engine/embedding_space_provenance_2167.rs	ACTIVE_SPACE_TEST_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serializes the S8 tests that mutate the process-wide active-space global.)
 tests/it_pg_pool_kg_engine/embedding_space_provenance_2167.rs	STRICT_FLAG_GUARD	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Coordinates access to the process-wide strict embed-model-match flag ...)
 tests/it_pg_pool_kg_engine/embedding_space_provenance_2167_pg.rs	PG_HEAL_ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises the two process-globals the `list_unembedded` widened arm reads — the ...)
@@ -600,10 +600,10 @@ tests/it_sqlite_kg_engine/identity_e2e.rs	ENV_GUARD	lock: test-binary lock; a te
 tests/it_pg_residual/identity_lineage_succession.rs	SQLITE_RACE_BARRIERS_10141	lock: thread-local RefCell holding test-only race Barriers; orders nothing across unrelated tests
 tests/it_sqlite_auth_identity/import_attestation_3421.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this binary to the permissive store-path attestation posture;)
 tests/it_pg_residual/inference_egress_proxy_redirect_4193.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises every env-mutating cell in this binary.)
-tests/it_sqlite_misc/integration.rs	FED_LEGACY_BYPASS_INIT	once: value computed once; no lock is held after init (v0.7.0 #238/#239 — set the federation legacy-bypass env vars once per test process so the integration suite's ...)
-tests/it_sqlite_misc/integration.rs	ISOLATED	once: value computed once; no lock is held after init (Process-wide isolated `HOME` + key directory for every spawned child, so the suite's result depends on state ...)
-tests/it_sqlite_misc/integration.rs	MINT_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-tests/it_sqlite_misc/integration.rs	ROOT	once: value computed once; no lock is held after init
+tests/it_sqlite_core/integration.rs	FED_LEGACY_BYPASS_INIT	once: value computed once; no lock is held after init (v0.7.0 #238/#239 — set the federation legacy-bypass env vars once per test process so the integration suite's ...)
+tests/it_sqlite_core/integration.rs	ISOLATED	once: value computed once; no lock is held after init (Process-wide isolated `HOME` + key directory for every spawned child, so the suite's result depends on state ...)
+tests/it_sqlite_core/integration.rs	MINT_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+tests/it_sqlite_core/integration.rs	ROOT	once: value computed once; no lock is held after init
 tests/it_pg_pool_kg_engine/issue_1213_atttypmod_age_schema_scope.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialize the two `#[tokio::test]` functions in this file against each other under the canonical Per-Module ...)
 tests/it_sqlite_http_cli/issue_1234_daemon_sentinel_bootstrap.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Cross-test mutex — env-var state is process-global;)
 tests/it_pg_pool_governance/issue_1539_bind_pubkey_route.rs	GUARDIAN_ENV_LOCK_10368	lock: shared state behind a lock; serialises #10368 guardian recovery tests, not the store-url environment
@@ -622,17 +622,17 @@ tests/it_sqlite_kg_engine/issue_809_nhi_self_persona_any_agent.rs	INIT_TRACING	o
 tests/it_sqlite_governance/k10_approval_http.rs	K10_HTTP_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (TEST-2 (med/low review batch) — module-scoped mutex rationale.)
 tests/it_pg_pool_governance/k10_approval_postgres_dispatch_1618.rs	K10_PG_DISPATCH_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises the tests in this binary — the K10 HMAC secret is process-global state ...)
 tests/it_sqlite_governance/k10_approval_security.rs	K10_SECURITY_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (File-wide serialiser.)
-tests/it_sqlite_misc/k10_remember_forever.rs	REMEMBER_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
+tests/it_sqlite_core/k10_remember_forever.rs	REMEMBER_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/it_sqlite_auth_identity/k7_hmac.rs	K7_HMAC_GLOBAL_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialize the four tests that mutate the process-wide K7 HMAC override.)
 tests/it_sqlite_kg_engine/k9_kg_invalidate_governance_gate.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-wide mutex serialising registry mutation across the scenarios below.)
 tests/it_sqlite_auth_identity/key_dir_posture_3198.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (`umask(2)` is process-wide.)
-tests/it_sqlite_misc/keygen_race_3772.rs	SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (A fresh, `0o700`, owner-only key directory under the canonicalised system temp root (matching ...)
+tests/it_sqlite_core/keygen_race_3772.rs	SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (A fresh, `0o700`, owner-only key directory under the canonicalised system temp root (matching ...)
 tests/it_sqlite_kg_engine/kg_query_visibility_3386.rs	ENV_GUARD	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises every test in this binary:)
 tests/it_pg_pool_protocol/l07_3_chunk_d_http_surface.rs	FED_LEGACY_BYPASS_INIT	once: value computed once; no lock is held after init (v0.7.0 #238/#239 — this test file drives /sync/push through the in-process axum router without the new ...)
 tests/it_pg_pool_protocol/l07_3_chunk_d_http_surface.rs	HMAC_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-wide serialiser for tests that mutate the global HMAC secret.)
 tests/it_pg_pool_protocol/l07_3_chunk_d_http_surface.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
 tests/it_sqlite_http_cli/lax_perms_hatches_doctor_sink_3813.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
-tests/it_sqlite_misc/lifecycle_hidden_rows_unit1_3691_3693_3626.rs	FLAG_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
+tests/it_sqlite_core/lifecycle_hidden_rows_unit1_3691_3693_3626.rs	FLAG_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/it_pg_pool_governance/lifecycle_owner_lock_pg_4053.rs	SERIAL	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Cells install a trigger on the shared `memories` table and identify backends by "blocked behind pid X", so ...)
 tests/it_sqlite_kg_engine/lineage_boot_seed_2233.rs	BOOT_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serializes the two tests:)
 tests/it_sqlite_kg_engine/lineage_dag_g13.rs	FLAG_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serializes the tests so one test's flag writes cannot race another's expectation (the lineage flags are ...)
@@ -678,7 +678,7 @@ tests/it_pg_pool_core/postgres_schema_downgrade_guard_2445.rs	LOCK	lock: test-bi
 tests/it_sqlite_governance/pre_governance_decision_gate_2356.rs	ONCE	once: value computed once; no lock is held after init
 tests/it_sqlite_auth_identity/principal_binding_3363.rs	ENV_GUARD	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises every test in this binary:)
 tests/it_pg_pool_kg_engine/provenance_read_error_surfaces_9435.rs	FLAG_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
-tests/it_sqlite_misc/provider_echo_sinks_3648.rs	ONCE	once: value computed once; no lock is held after init
+tests/it_sqlite_core/provider_echo_sinks_3648.rs	ONCE	once: value computed once; no lock is held after init
 tests/it_pg_pool_federation/quarantine_operator_surface_2402.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (The dequarantine counter is process-global (`prometheus::IntCounter`).)
 tests/it_sqlite_core/query_embed_cache_2577.rs	CACHE_TEST_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (The cache and its capacity knob are PROCESS-GLOBAL, so these tests must not interleave:)
 tests/it_sqlite_governance/r40_airgapped_approval.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Env-mutating tests are process-global;)
@@ -696,7 +696,7 @@ tests/it_sqlite_http_cli/restore_fidelity_9944.rs	EXPORT_FULL_IMPORT	lock: share
 tests/it_sqlite_http_cli/restore_fidelity_9944.rs	EXPORT_IMPORT	lock: shared state or crate type; guards data or test serialisation, not the store-url environment
 tests/it_pg_pool_core/restore_fidelity_9944_pg.rs	DAG_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/it_pg_pool_core/restore_fidelity_9944_pg.rs	EXPORT_IMPORT	lock: shared state or crate type; guards data or test serialisation, not the store-url environment
-tests/it_sqlite_misc/retired_provider_aliases.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises the env-reading and env-mutating tests in this binary.)
+tests/it_sqlite_core/retired_provider_aliases.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises the env-reading and env-mutating tests in this binary.)
 tests/it_sqlite_auth_identity/role_grounding_http_8443.rs	ENV_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/it_pg_residual/role_grounding_r5_8443.rs	ENV_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/it_pg_pool_governance/role_grounding_r6_8443.rs	ENV_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment

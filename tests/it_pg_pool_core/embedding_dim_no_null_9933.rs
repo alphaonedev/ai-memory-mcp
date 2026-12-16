@@ -37,7 +37,7 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
 #[allow(unused_imports)] use crate::common;
-use common::pg_barrier;
+#[allow(unused_imports)] use common::pg_barrier;
 use common::postgres_url;
 
 /// Scratch database prefix (`<prefix>_<unix>_<hex>`, dropped on exit and unwind).

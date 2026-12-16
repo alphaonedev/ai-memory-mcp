@@ -20,7 +20,7 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
-use common::tmp_retain;
+#[allow(unused_imports)] use common::tmp_retain;
 use std::sync::{Arc, Mutex};
 
 use ai_memory::approvals::ApprovalEvent;

@@ -776,7 +776,7 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
-        file: "tests/it_sqlite_misc/ack_after_durable_9864.rs",
+        file: "tests/it_sqlite_core/ack_after_durable_9864.rs",
         site: "fn spawn_child_with",
         op: Op::Child,
         reason: CHILD,
@@ -1556,19 +1556,19 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: PROCESS,
     },
     SiteRow {
-        file: "tests/it_sqlite_misc/coverage_uplift_3885.rs",
+        file: "tests/it_sqlite_core/coverage_uplift_3885.rs",
         site: "#[cfg(target_os = \"linux\")] fn doctor_hooks_json_emits_the_configured_executor_fields_3885",
         op: Op::Child,
         reason: CHILD,
     },
     SiteRow {
-        file: "tests/it_sqlite_misc/coverage_uplift_3885.rs",
+        file: "tests/it_sqlite_core/coverage_uplift_3885.rs",
         site: "fn ai_memory",
         op: Op::Child,
         reason: CHILD,
     },
     SiteRow {
-        file: "tests/it_sqlite_misc/coverage_uplift_3885.rs",
+        file: "tests/it_sqlite_core/coverage_uplift_3885.rs",
         site: "fn doctor_config_health_reports_compiled_defaults_when_config_absent_3885",
         op: Op::Child,
         reason: CHILD,
@@ -1844,7 +1844,7 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: PROCESS,
     },
     SiteRow {
-        file: "tests/it_sqlite_misc/file_sink_warn_3650.rs",
+        file: "tests/it_sqlite_core/file_sink_warn_3650.rs",
         site: "fn isolated_command_3650",
         op: Op::Child,
         reason: CHILD,
@@ -2048,7 +2048,7 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
-        file: "tests/it_sqlite_misc/integration.rs",
+        file: "tests/it_sqlite_core/integration.rs",
         site: "fn cmd",
         op: Op::Child,
         reason: CHILD,
@@ -2132,7 +2132,7 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
-        file: "tests/it_sqlite_misc/lifecycle_hidden_rows_unit1_3691_3693_3626.rs",
+        file: "tests/it_sqlite_core/lifecycle_hidden_rows_unit1_3691_3693_3626.rs",
         site: "fn mcp",
         op: Op::Child,
         reason: CHILD,
@@ -2144,7 +2144,7 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
-        file: "tests/it_sqlite_misc/logging_pipeline_3651.rs",
+        file: "tests/it_sqlite_core/logging_pipeline_3651.rs",
         site: "fn run_with_section",
         op: Op::Child,
         reason: CHILD,
@@ -2258,19 +2258,19 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
-        file: "tests/it_sqlite_misc/private_tempdir_off_home_7450.rs",
+        file: "tests/it_sqlite_core/private_tempdir_off_home_7450.rs",
         site: "fn private_tempdir_is_off_home_when_tmpdir_is_under_home_7450",
         op: Op::Child,
         reason: CHILD,
     },
     SiteRow {
-        file: "tests/it_sqlite_misc/private_tempdir_off_home_7450.rs",
+        file: "tests/it_sqlite_core/private_tempdir_off_home_7450.rs",
         site: "fn private_tempdir_probe",
         op: Op::Write,
         reason: PROCESS,
     },
     SiteRow {
-        file: "tests/it_sqlite_misc/private_tempdir_off_home_7450.rs",
+        file: "tests/it_sqlite_core/private_tempdir_off_home_7450.rs",
         site: "use",
         op: Op::Use,
         reason: SANDBOX_USER,
@@ -2336,7 +2336,7 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
-        file: "tests/it_sqlite_misc/retired_provider_aliases.rs",
+        file: "tests/it_sqlite_core/retired_provider_aliases.rs",
         site: "fn product_command",
         op: Op::Child,
         reason: CHILD,
@@ -2372,7 +2372,7 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
-        file: "tests/it_sqlite_misc/security_profile_prerun_2386.rs",
+        file: "tests/it_sqlite_core/security_profile_prerun_2386.rs",
         site: "fn below_floor_abort_still_fires_after_relocation_2386",
         op: Op::Child,
         reason: CHILD,

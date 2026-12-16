@@ -57,6 +57,7 @@ Self-test:
 
 import argparse
 import fnmatch
+import json
 import os
 from pathlib import Path
 import re
@@ -114,6 +115,7 @@ COUNT_NONE = "0"
 DEFAULT_HEAD = "HEAD"
 SELF_TEST_FLAG = "--self-test"
 TESTS_DIR = "tests"
+CONSOLIDATION_MAP_REL = "scripts/ci/tests_consolidation_map.json"
 MIN_TOKEN_LEN = 3
 TOKEN_SEPARATORS = "_./-"
 PERCENT = 100
@@ -265,30 +267,77 @@ def tokenise(path):
     return sorted(tokens)
 
 
+def _load_consolidation_map(repo_root):
+    """Return (old_stem -> new_bin, new_bin -> [old_stems]) from tests_consolidation_map.json if present."""
+    map_path = Path(repo_root) / CONSOLIDATION_MAP_REL
+    if not map_path.is_file():
+        return {}, {}
+    try:
+        raw = json.loads(map_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, {}
+    files = raw.get("files")
+    if not isinstance(files, dict):
+        return {}, {}
+    old_to_bin = {}
+    bin_to_olds = {}
+    for stem, entry in files.items():
+        if not isinstance(entry, dict):
+            continue
+        new_bin = entry.get("new_bin")
+        if isinstance(new_bin, str) and new_bin:
+            old_to_bin[stem] = new_bin
+            bin_to_olds.setdefault(new_bin, []).append(stem)
+    return old_to_bin, bin_to_olds
+
+
 def list_test_names(repo_root):
     tests = Path(repo_root) / TESTS_DIR
     try:
-        entries = [p for p in tests.iterdir() if p.is_file() and p.name.endswith(".rs")]
+        entries = list(tests.iterdir())
     except OSError:
         return []
-    return sorted(p.name for p in entries)
+    names = []
+    for p in entries:
+        if p.is_file() and p.name.endswith(".rs"):
+            names.append(p.name)
+        elif p.is_dir() and (p / "main.rs").is_file():
+            names.append(p.name + ".rs")
+    return sorted(names)
 
 
 def compute_impact(repo_root, changed):
     tokens = set()
     direct = set()
+    tests_dir = Path(repo_root) / TESTS_DIR
+    old_to_bin, bin_to_olds = _load_consolidation_map(repo_root)
     for path in changed:
         if fnmatch.fnmatchcase(path, "tests/*.rs"):
-            direct.add(_strip_ext(path.rsplit("/", 1)[-1]))
+            parts = path.split("/")
+            if len(parts) == 2:
+                direct.add(_strip_ext(parts[1]))
+            elif len(parts) == 3 and (tests_dir / parts[1] / "main.rs").is_file():
+                direct.add(parts[1])
+            else:
+                tokens.update(tokenise(path))
         elif path.startswith("src/") or path.startswith("tests/"):
             tokens.update(tokenise(path))
     impacted = set()
     for name in [_strip_ext(n) for n in list_test_names(repo_root)]:
         if name in direct or tokens.intersection(tokenise(name + ".rs")):
             impacted.add(name)
+            continue
+        for member in bin_to_olds.get(name, ()):
+            if member in direct or tokens.intersection(tokenise(member + ".rs")):
+                impacted.add(name)
+                break
     for name in ALWAYS_RUN_PARITY_TESTS:
-        if (Path(repo_root) / TESTS_DIR / (name + ".rs")).is_file():
+        if (tests_dir / (name + ".rs")).is_file():
             impacted.add(name)
+        else:
+            mapped_bin = old_to_bin.get(name)
+            if mapped_bin and (tests_dir / mapped_bin / "main.rs").is_file():
+                impacted.add(mapped_bin)
     return sorted(impacted)
 
 
@@ -434,10 +483,19 @@ def run_self_test():
 
     if (repo_root / TESTS_DIR).is_dir():
         out = compute_impact(repo_root, ["src/handlers/admin.rs"])
-        check("compute_impact(handlers/admin.rs) includes admin_*", "yes",
-              "yes" if any("admin_" in n for n in out) else "no - got: %s" % " ".join(out))
-        check("compute_impact always includes route_count_invariant", "yes",
-              yes_no("route_count_invariant" in out))
+        old_to_bin, bin_to_olds = _load_consolidation_map(repo_root)
+        if old_to_bin:
+            admin_bins = {b for b, ms in bin_to_olds.items() if any("admin_" in m for m in ms)}
+            route_bin = old_to_bin.get("route_count_invariant", "route_count_invariant")
+            check("compute_impact(handlers/admin.rs) includes admin_*", "yes",
+                  "yes" if admin_bins.intersection(out) else "no - got: %s" % " ".join(out))
+            check("compute_impact always includes route_count_invariant", "yes",
+                  yes_no(route_bin in out))
+        else:
+            check("compute_impact(handlers/admin.rs) includes admin_*", "yes",
+                  "yes" if any("admin_" in n for n in out) else "no - got: %s" % " ".join(out))
+            check("compute_impact always includes route_count_invariant", "yes",
+                  yes_no("route_count_invariant" in out))
 
     check("parse_gate_stems accepts a plain stem", "qual_a",
           " ".join(parse_gate_stems("p  m  run: cargo test --test qual_a\n")[0]))

@@ -960,13 +960,13 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test empties a lineage table and drops its own scratch schema",
     ),
     (
-        "tests/it_sqlite_misc/migration_core_relation_empty_corpus_3113.rs",
+        "tests/it_sqlite_core/migration_core_relation_empty_corpus_3113.rs",
         "enforced_posture_never_bricks_an_empty_corpus",
         2,
         "test drops core relations in its own temp database",
     ),
     (
-        "tests/it_sqlite_misc/migration_core_relation_integrity_3113.rs",
+        "tests/it_sqlite_core/migration_core_relation_integrity_3113.rs",
         "populated_db_missing",
         1,
         "test drops a core relation in its own temp database",

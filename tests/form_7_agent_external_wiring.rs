@@ -23,8 +23,8 @@
 //! (b) the Allow path proceeds, and (c) the install-defaults CLI flips
 //! the seeded rule rows.
 
-//
-#[allow(unused_imports)] use crate::common::tmp_retain;
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use ai_memory::governance::agent_action::AgentAction;
 use ai_memory::governance::wire_check::{self, GOVERNANCE_PRE_ACTION};
 use rusqlite::params;

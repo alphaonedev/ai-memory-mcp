@@ -24,7 +24,7 @@ use ai_memory::secret_screen::{
 use ai_memory::signed_events::SignedEvent;
 use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{CallerContext, MemoryStore, StoreError};
-use common::pg_barrier;
+#[allow(unused_imports)] use common::pg_barrier;
 use sha2::{Digest, Sha256};
 
 const PW: &str = concat!("Xk9m", "Q2vLp7Rw");

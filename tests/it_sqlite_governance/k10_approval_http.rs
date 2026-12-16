@@ -27,7 +27,7 @@ use ai_memory::models::ConfidenceSource;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 #[cfg(feature = "sal")]
-use common::tmp_retain;
+#[allow(unused_imports)] use common::tmp_retain;
 use serde_json::json;
 use std::sync::Mutex;
 use tower::ServiceExt as _;

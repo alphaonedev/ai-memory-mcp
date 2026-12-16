@@ -1962,10 +1962,10 @@ PY
 # the rule off (#3566 r2).
 check_read_path_side_effects_rule() {
     local rule_name="READ_PATH_SIDE_EFFECTS"
-    local test_rs="$REPO_ROOT/tests/recall_purity_p01.rs"
+    local test_rs="$REPO_ROOT/tests/it_sqlite_core/recall_purity_p01.rs"
     if [[ ! -f "$test_rs" ]]; then
         [[ -n "${AI_MEMORY_DOCS_GATE_ROOT:-}" ]] && return 0
-        printf 'FAIL: %s: tests/recall_purity_p01.rs missing: READ_PATH_SIDE_EFFECTS cannot resolve its citation\n' "$rule_name" >&2
+        printf 'FAIL: %s: tests/it_sqlite_core/recall_purity_p01.rs missing: READ_PATH_SIDE_EFFECTS cannot resolve its citation\n' "$rule_name" >&2
         fail_count=$((fail_count + 1))
         return 0
     fi
@@ -1975,10 +1975,10 @@ import re
 import sys
 
 root = sys.argv[1]
-test_src = open(f"{root}/tests/recall_purity_p01.rs", encoding="utf-8").read()
+test_src = open(f"{root}/tests/it_sqlite_core/recall_purity_p01.rs", encoding="utf-8").read()
 cite = re.search(r"docs/[A-Za-z0-9_./-]+\.md, section '([^']+)'", test_src)
 if not cite:
-    print("tests/recall_purity_p01.rs cites no \"<doc>, section '<heading>'\" for the read-path side-effect set")
+    print("tests/it_sqlite_core/recall_purity_p01.rs cites no \"<doc>, section '<heading>'\" for the read-path side-effect set")
     sys.exit(1)
 doc = re.search(r"(docs/[A-Za-z0-9_./-]+\.md), section '", cite.group(0)).group(1)
 heading = cite.group(1)
@@ -4200,9 +4200,9 @@ HTMLSTAMPFROZEN
     mv "$tmpdir/docs/reference.aside" "$tmpdir/docs/reference"
 
     # ---- #3566 r2: READ_PATH_SIDE_EFFECTS resolves the purity test's doc citation.
-    mkdir -p "$tmpdir/tests"
+    mkdir -p "$tmpdir/tests/it_sqlite_core"
     printf '%s\n' "const D: &str = \"docs/RPSE_FIXTURE.md, section 'Read-path side effects'\";" \
-        > "$tmpdir/tests/recall_purity_p01.rs"
+        > "$tmpdir/tests/it_sqlite_core/recall_purity_p01.rs"
     printf '# Doc\n\n## Other heading\n\ngc_if_needed record_recall_observations fold_recall_accesses EXPECTED_REFUSAL\n' \
         > "$tmpdir/docs/RPSE_FIXTURE.md"
     rpse_out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1 || true)

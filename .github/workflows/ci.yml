@@ -3219,7 +3219,7 @@ jobs:
             IFS=$' \t\n' read -r -d '' -a impact_words <<< "$TEST_IMPACT" || true
             set +f
             for impact_word in ${impact_words[@]+"${impact_words[@]}"}; do
-              if ! [[ "$impact_word" =~ ^[A-Za-z0-9_]+$ ]] || [ ! -f "tests/${impact_word}.rs" ]; then
+              if ! [[ "$impact_word" =~ ^[A-Za-z0-9_]+$ ]] || { [ ! -f "tests/${impact_word}.rs" ] && [ ! -f "tests/${impact_word}/main.rs" ]; }; then
                 impact_rejected=$((impact_rejected + 1))
               fi
             done
@@ -4048,7 +4048,7 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/red-cause" || true
           set +e
-          cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test vectorlite_1860 2>&1 | tee "${RUNNER_TEMP}/red-cause/vectorlite-1860.log"
+          cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test it_sqlite_core vectorlite_1860:: 2>&1 | tee "${RUNNER_TEMP}/red-cause/vectorlite-1860.log"
           status="${PIPESTATUS[0]}"
           set -e
           exit "$status"
@@ -4060,7 +4060,7 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/red-cause" || true
           set +e
-          cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test config_precedence 2>&1 | tee "${RUNNER_TEMP}/red-cause/config-precedence.log"
+          cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test it_sqlite_http_cli config_precedence:: 2>&1 | tee "${RUNNER_TEMP}/red-cause/config-precedence.log"
           status="${PIPESTATUS[0]}"
           set -e
           exit "$status"

@@ -16,7 +16,7 @@
 
 #[allow(unused_imports)] use crate::common;
 #[cfg(feature = "sal")]
-use common::tmp_retain;
+#[allow(unused_imports)] use common::tmp_retain;
 use common::{DAEMON_READY_TIMEOUT, bounded_test_client, free_port, wait_for_http_ready};
 
 // #3354/#3198 FIXTURE ISOLATION — this suite previously set NO `HOME` and NO
@@ -27,7 +27,7 @@ use common::{DAEMON_READY_TIMEOUT, bounded_test_client, free_port, wait_for_http
 // … could not be generated" boot refusal on the ledger-writing tests. #3733
 // moved eleven key-dir-CREATING fixtures onto this sandbox; THIS file was
 // missed because it CREATES nothing, it merely INHERITED. See `cmd`.
-use common::child_stdin_report;
+#[allow(unused_imports)] use common::child_stdin_report;
 //
 #[allow(unused_imports)] use crate::key_dir_sandbox;
 // #9996 / #10037 — the outbound-scope config of a signed `/sync/since` puller.

@@ -23,7 +23,7 @@ filter = 'kind(lib) & (test(~store::postgres) | test(~store::update_atomicity_31
 test-group = 'pg-serial'
 
 [[profile.default.overrides]]
-filter = 'binary(it_timing_exclusive) | (binary(it_sqlite_misc) & test(=integration::http_list_memories_cap_raised_to_max_bulk_size)) | (binary(it_pg_residual) & test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040))'
+filter = 'binary(it_timing_exclusive) | (binary(it_sqlite_core) & test(=integration::http_list_memories_cap_raised_to_max_bulk_size)) | (binary(it_pg_residual) & test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040))'
 threads-required = 'num-cpus'
 
 [[profile.default.overrides]]

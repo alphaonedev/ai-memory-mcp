@@ -42,7 +42,7 @@ use ai_memory::store::{CallerContext, MemoryStore};
 use sqlx::Row as _;
 
 #[allow(unused_imports)] use crate::common;
-use common::pg_barrier;
+#[allow(unused_imports)] use common::pg_barrier;
 
 // #7232 - the shared keystore sandbox: arm before any `get_or_create_keypair`
 // so sealed-row tests never touch the host's live `~/.config/ai-memory/keys/`.

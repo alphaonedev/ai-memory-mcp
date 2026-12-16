@@ -912,6 +912,77 @@ class Cli(unittest.TestCase):
                             '--consolidation-map', str(bad))
         self.assertEqual(done.returncode, 2)
 
+    def test_consolidation_map_refuses_tampered_collisions_a1_through_a4(self):
+        import json
+        # A1: empty mod_prefix on non-identity / duplicate empty mod_prefix
+        a1 = self.dir / 'a1.json'
+        a1.write_text(json.dumps({
+            'schema_version': 1,
+            'files': {
+                'authz_a': {'new_bin': 'it_sqlite_auth', 'mod_prefix': ''},
+                'authz_b': {'new_bin': 'it_sqlite_auth', 'mod_prefix': ''},
+            },
+        }))
+        with self.assertRaises(cts.ParseError):
+            cts.load_consolidation_map(str(a1))
+
+        # A2: mixing empty and non-empty mod_prefix on the same new_bin (cross-prefix collision)
+        a2 = self.dir / 'a2.json'
+        a2.write_text(json.dumps({
+            'schema_version': 1,
+            'files': {
+                'it_sqlite_auth': {'new_bin': 'it_sqlite_auth', 'mod_prefix': ''},
+                'authz_a': {'new_bin': 'it_sqlite_auth', 'mod_prefix': 'sub'},
+            },
+        }))
+        with self.assertRaises(cts.ParseError):
+            cts.load_consolidation_map(str(a2))
+
+        # A2b: invalid mod_prefix containing ::
+        a2b = self.dir / 'a2b.json'
+        a2b.write_text(json.dumps({
+            'schema_version': 1,
+            'files': {
+                'authz_a': {'new_bin': 'it_sqlite_auth', 'mod_prefix': 'a::b'},
+            },
+        }))
+        with self.assertRaises(cts.ParseError):
+            cts.load_consolidation_map(str(a2b))
+
+        # A3: duplicate normalized old_bin ("authz-a" and "authz_a")
+        a3 = self.dir / 'a3.json'
+        a3.write_text(json.dumps({
+            'schema_version': 1,
+            'files': {
+                'authz-a': {'new_bin': 'it_sqlite_auth', 'mod_prefix': 'a'},
+                'authz_a': {'new_bin': 'it_sqlite_auth', 'mod_prefix': 'b'},
+            },
+        }))
+        with self.assertRaises(cts.ParseError):
+            cts.load_consolidation_map(str(a3))
+
+        # A4: mapped baseline key colliding with an unmapped baseline key
+        mapping = {'authz_a': ('it_sqlite_auth', 'authz_a')}
+        colliding = {
+            ('authz_a', 'test_deny'): cts.PASS,
+            ('it_sqlite_auth', 'authz_a::test_deny'): cts.PASS,
+        }
+        with self.assertRaises(cts.ParseError):
+            cts.remap_outcomes(colliding, mapping)
+
+        # Standalone identity (mod_prefix == "" and new_bin == old_bin) is valid
+        ok_map = self.dir / 'ok_standalone.json'
+        ok_map.write_text(json.dumps({
+            'schema_version': 1,
+            'files': {
+                'issue_800_batman_mode': {'new_bin': 'issue_800_batman_mode', 'mod_prefix': ''},
+                'recall_basic': {'new_bin': 'it_sqlite_core', 'mod_prefix': 'recall_basic'},
+            },
+        }))
+        loaded = cts.load_consolidation_map(str(ok_map))
+        self.assertEqual(loaded['issue_800_batman_mode'], ('issue_800_batman_mode', ''))
+        self.assertEqual(loaded['recall_basic'], ('it_sqlite_core', 'recall_basic'))
+
 
 class NoShell(unittest.TestCase):
     def test_script_is_python_without_shell_true(self):

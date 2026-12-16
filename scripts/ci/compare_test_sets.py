@@ -472,8 +472,21 @@ def parse_junit(text: str) -> Outcomes:
     return out
 
 
+_MOD_PREFIX_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+
+
 def load_consolidation_map(path: str) -> Dict[str, Tuple[str, str]]:
-    """Load ``old_bin -> (new_bin, mod_prefix)`` from ``tests_consolidation_map.json`` (fail closed)."""
+    """Load ``old_bin -> (new_bin, mod_prefix)`` from ``tests_consolidation_map.json`` (fail closed).
+
+    Enforces a strict bijection so a tampered map can never collapse two distinct
+    tests into one key and hide deleted tests:
+      - duplicate normalized ``old_bin`` keys are refused;
+      - ``mod_prefix == ""`` is permitted ONLY for standalone identity (``_norm(new_bin) == norm_old``);
+      - every consolidated entry must carry a valid single-segment Rust module identifier
+        (``^[A-Za-z_][A-Za-z0-9_]*$``, no ``::``);
+      - ``(new_bin, mod_prefix)`` must be globally unique (including empty ``mod_prefix``);
+      - a ``new_bin`` cannot mix empty and non-empty ``mod_prefix`` entries.
+    """
     try:
         raw = Path(path).read_text(encoding='utf-8')
     except OSError as exc:
@@ -489,6 +502,7 @@ def load_consolidation_map(path: str) -> Dict[str, Tuple[str, str]]:
         raise ParseError('consolidation map: expected non-empty "files" map in %s' % path)
     mapping: Dict[str, Tuple[str, str]] = {}
     seen_targets: Dict[Tuple[str, str], str] = {}
+    bin_prefix_modes: Dict[str, bool] = {}  # norm_new_bin -> True if non-empty mod_prefix, False if empty
     for old_bin, entry in files.items():
         if not isinstance(old_bin, str) or not old_bin or not isinstance(entry, dict):
             raise ParseError('consolidation map: malformed entry for %r' % (old_bin,))
@@ -497,29 +511,62 @@ def load_consolidation_map(path: str) -> Dict[str, Tuple[str, str]]:
         if not isinstance(new_bin, str) or not new_bin or not isinstance(mod_prefix, str):
             raise ParseError('consolidation map: missing new_bin/mod_prefix for %r' % (old_bin,))
         norm_old = _norm(old_bin)
-        target = (_norm(new_bin), mod_prefix)
-        if mod_prefix and target in seen_targets:
+        norm_new = _norm(new_bin)
+        if norm_old in mapping:
+            raise ParseError('consolidation map: duplicate normalized old_bin %r' % (norm_old,))
+        if mod_prefix == '':
+            if norm_new != norm_old:
+                raise ParseError(
+                    'consolidation map: empty mod_prefix is allowed only for standalone identity '
+                    '(%r -> %r)' % (norm_old, norm_new)
+                )
+        else:
+            if not _MOD_PREFIX_RE.match(mod_prefix):
+                raise ParseError(
+                    'consolidation map: invalid mod_prefix %r for %r (must be a single Rust identifier)'
+                    % (mod_prefix, norm_old)
+                )
+        has_prefix = bool(mod_prefix)
+        prev_mode = bin_prefix_modes.get(norm_new)
+        if prev_mode is not None and prev_mode != has_prefix:
+            raise ParseError(
+                'consolidation map: binary %r mixes empty and non-empty mod_prefix entries' % (norm_new,)
+            )
+        bin_prefix_modes[norm_new] = has_prefix
+        target = (norm_new, mod_prefix)
+        if target in seen_targets:
             raise ParseError(
                 'consolidation map: duplicate target %r for %r and %r'
                 % (target, seen_targets[target], norm_old)
             )
-        if mod_prefix:
-            seen_targets[target] = norm_old
+        seen_targets[target] = norm_old
         mapping[norm_old] = target
     return mapping
 
 
 def remap_outcomes(outcomes: Outcomes, mapping: Dict[str, Tuple[str, str]]) -> Outcomes:
-    """Project pre-consolidation ``(old_bin, test)`` keys to ``(new_bin, mod_prefix::test)``."""
+    """Project pre-consolidation ``(old_bin, test)`` keys to ``(new_bin, mod_prefix::test)`` (strict 1:1 injection)."""
     out: Outcomes = {}
+    sources: Dict[Key, Key] = {}
     for (binary, name), outcome in outcomes.items():
         mapped = mapping.get(binary)
         if mapped is not None:
             new_bin, mod_prefix = mapped
             new_name = ('%s::%s' % (mod_prefix, name)) if mod_prefix else name
-            _merge(out, (new_bin, new_name), outcome)
+            new_key: Key = (new_bin, new_name)
         else:
-            _merge(out, (binary, name), outcome)
+            new_key = (binary, name)
+        if new_key in out:
+            raise ParseError(
+                'consolidation map: collision mapping %r and %r to %r'
+                % (sources[new_key], (binary, name), new_key)
+            )
+        sources[new_key] = (binary, name)
+        out[new_key] = outcome
+    if len(out) != len(outcomes):
+        raise ParseError(
+            'consolidation map: cardinality loss during remap (%d -> %d)' % (len(outcomes), len(out))
+        )
     return out
 
 

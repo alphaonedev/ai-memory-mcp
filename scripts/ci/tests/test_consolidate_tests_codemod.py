@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
 import sys
 import time
 import unittest
@@ -298,6 +301,138 @@ class SyntheticRepoIdempotencyTests(unittest.TestCase):
         self.assertEqual(data["files"]["sqlite_recall_test"]["execution_class"], "sqlite_parallel")
         self.assertEqual(data["files"]["pg_foo_test"]["execution_class"], "pg_pool")
         self.assertEqual(data["files"]["row_attestations_10040"]["execution_class"], "pg_residual")
+
+    def test_outer_attrs_deduplicates_synthetic_and_inner_cfg(self):
+        src = '#![cfg(feature = "sal")]\n#[test] fn t() {}\n'
+        _, meta = cm.transform_test_source(
+            stem="embed_skip_undecryptable_3344",
+            src=src,
+            target_bin="it_pg_pool_core",
+            file_map={},
+            moved_subdirs={},
+            own_moved_subdirs=set(),
+            bin_uses_common=False,
+        )
+        self.assertEqual(meta["outer_attrs"].count('#[cfg(feature = "sal")]'), 1)
+
+    def test_check_refuses_symlink_and_path_traversal_and_missing_mod_and_unmapped_file(self):
+        rc1 = cm.main(["--root", str(self.root), "--apply"])
+        self.assertEqual(rc1, cm.EXIT_OK)
+
+        # 1. Path traversal in consolidation map -> refused
+        map_path = self.root / cm.MAP_FILE_REL
+        orig_map = map_path.read_text(encoding="utf-8")
+        bad_trav = json.loads(orig_map)
+        bad_trav["files"]["sqlite_recall_test"]["new_path"] = "tests/../outside.rs"
+        map_path.write_text(json.dumps(bad_trav), encoding="utf-8")
+        self.assertEqual(cm.main(["--root", str(self.root), "--check"]), cm.EXIT_DRIFT)
+        map_path.write_text(orig_map, encoding="utf-8")
+
+        # 2. Symlink inside tests/<bin>/ -> refused
+        outside = self.root / "outside_secret.rs"
+        outside.write_text("#[test] fn evil() {}\n", encoding="utf-8")
+        target = self.root / "tests" / "it_sqlite_core" / "sqlite_recall_test.rs"
+        saved_target = target.read_text(encoding="utf-8")
+        target.unlink()
+        os.symlink(outside, target)
+        try:
+            self.assertEqual(cm.main(["--root", str(self.root), "--check"]), cm.EXIT_DRIFT)
+        finally:
+            target.unlink()
+            target.write_text(saved_target, encoding="utf-8")
+            outside.unlink()
+
+        # 3. Missing `mod <stem>;` in tests/<bin>/main.rs -> refused
+        main_rs = self.root / "tests" / "it_sqlite_core" / "main.rs"
+        saved_main = main_rs.read_text(encoding="utf-8")
+        main_rs.write_text(saved_main.replace("mod sqlite_recall_test;", ""), encoding="utf-8")
+        self.assertEqual(cm.main(["--root", str(self.root), "--check"]), cm.EXIT_DRIFT)
+        main_rs.write_text(saved_main, encoding="utf-8")
+
+        # 4. Unmapped extra .rs inside tests/<bin>/ -> refused
+        orphan = self.root / "tests" / "it_sqlite_core" / "orphan_unmapped.rs"
+        orphan.write_text("#[test] fn orphan() {}\n", encoding="utf-8")
+        try:
+            self.assertEqual(cm.main(["--root", str(self.root), "--check"]), cm.EXIT_DRIFT)
+        finally:
+            orphan.unlink()
+
+        # Back to clean state
+        self.assertEqual(cm.main(["--root", str(self.root), "--check"]), cm.EXIT_OK)
+
+    def test_remap_rust_const_table_paths_remaps_and_sorts(self):
+        sample = (
+            'const VERIFY_COLLECT_SITES_10116: &[(&str, [usize; 4])] = &[\n'
+            '    ("crate_mod/row_attest/tests.rs", [1, 1, 2, 0]),\n'
+            '    ("tests/alpha_test.rs", [3, 0, 0, 0]),\n'
+            '    ("tests/zeta_test.rs", [0, 6, 0, 0]),\n'
+            '];\n'
+        )
+        remapped = cm.remap_rust_const_table_paths(
+            sample,
+            "VERIFY_COLLECT_SITES_10116",
+            {
+                "tests/alpha_test.rs": "tests/it_sqlite_auth_identity/alpha_test.rs",
+                "tests/zeta_test.rs": "tests/it_pg_pool_governance/zeta_test.rs",
+            },
+        )
+        idx_pg = remapped.index("tests/it_pg_pool_governance/zeta_test.rs")
+        idx_sq = remapped.index("tests/it_sqlite_auth_identity/alpha_test.rs")
+        self.assertLess(idx_pg, idx_sq)
+        self.assertNotIn('"tests/alpha_test.rs"', remapped)
+        self.assertNotIn('"tests/zeta_test.rs"', remapped)
+
+
+class WorkflowTestTargetPinTests(unittest.TestCase):
+    def test_every_literal_workflow_test_flag_resolves_to_live_cargo_test_target(self):
+        proc = subprocess.run(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        meta = json.loads(proc.stdout)
+        live_targets: set[str] = set()
+        for pkg in meta.get("packages", []):
+            for tgt in pkg.get("targets", []):
+                if "test" in tgt.get("kind", []):
+                    live_targets.add(tgt["name"])
+        self.assertGreaterEqual(len(live_targets), 18)
+        self.assertLessEqual(len(live_targets), 25)
+
+        wf_dir = REPO / ".github" / "workflows"
+        pat = re.compile(r"(?:^|[\s'\"])--test\s+([A-Za-z_][A-Za-z0-9_-]*)")
+        missing: list[str] = []
+        for wf in sorted(wf_dir.glob("*.yml")):
+            for lineno, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
+                stripped = line.lstrip()
+                if stripped.startswith("#") or stripped.startswith(('echo "::', "echo '::")):
+                    continue
+                for m in pat.finditer(line):
+                    name = m.group(1)
+                    if name not in live_targets:
+                        missing.append(f"{wf.name}:{lineno}: --test {name}")
+        self.assertEqual(
+            missing,
+            [],
+            f"Workflow --test targets missing from cargo metadata: {missing}",
+        )
+
+    def test_every_literal_workflow_path_trigger_test_rs_exists(self):
+        wf_dir = REPO / ".github" / "workflows"
+        pat = re.compile(r"^\s*-\s*['\"]?(tests/[A-Za-z0-9_/-]+\.rs)['\"]?\s*$")
+        missing: list[str] = []
+        for wf in sorted(wf_dir.glob("*.yml")):
+            for lineno, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
+                m = pat.match(line)
+                if m and not (REPO / m.group(1)).is_file():
+                    missing.append(f"{wf.name}:{lineno}: {m.group(1)}")
+        self.assertEqual(
+            missing,
+            [],
+            f"Workflow paths: trigger references missing test file(s): {missing}",
+        )
 
 
 if __name__ == "__main__":

@@ -20,20 +20,20 @@
 //
 // Selection rationale: see `tests/mobile/README.md`.
 
-#[path = "../mobile/harness.rs"]
+#[path = "mobile/harness.rs"]
 mod harness;
 
-#[path = "../mobile/tests_fs_sandbox.rs"]
+#[path = "mobile/tests_fs_sandbox.rs"]
 mod tests_fs_sandbox;
 
-#[path = "../mobile/tests_sqlite_fts.rs"]
+#[path = "mobile/tests_sqlite_fts.rs"]
 mod tests_sqlite_fts;
 
-#[path = "../mobile/tests_hnsw_recall.rs"]
+#[path = "mobile/tests_hnsw_recall.rs"]
 mod tests_hnsw_recall;
 
-#[path = "../mobile/tests_embedder_cpu.rs"]
+#[path = "mobile/tests_embedder_cpu.rs"]
 mod tests_embedder_cpu;
 
-#[path = "../mobile/tests_llm_tls.rs"]
+#[path = "mobile/tests_llm_tls.rs"]
 mod tests_llm_tls;

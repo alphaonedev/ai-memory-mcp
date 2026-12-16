@@ -26,7 +26,7 @@ use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{Memory, MemoryLink, Tier};
 use ai_memory::store::sqlite::SqliteStore;
 use ai_memory::store::{CallerContext, MemoryStore};
-use common::tmp_retain;
+#[allow(unused_imports)] use common::tmp_retain;
 
 #[allow(unused_imports)] use crate::common;
 

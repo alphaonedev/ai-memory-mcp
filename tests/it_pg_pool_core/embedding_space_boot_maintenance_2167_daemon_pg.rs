@@ -33,7 +33,7 @@
 
 use ai_memory::config::{AppConfig, EmbeddingsSection};
 use ai_memory::daemon_runtime::{ServeArgs, bootstrap_serve};
-use common::tmp_retain;
+#[allow(unused_imports)] use common::tmp_retain;
 
 #[allow(unused_imports)] use crate::common;
 

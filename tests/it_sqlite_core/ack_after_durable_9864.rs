@@ -24,7 +24,7 @@
 
 #[allow(unused_imports)] use crate::common;
 
-use common::child_stdin_report;
+#[allow(unused_imports)] use common::child_stdin_report;
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader};

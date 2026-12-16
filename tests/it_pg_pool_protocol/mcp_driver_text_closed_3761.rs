@@ -21,7 +21,7 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::mcp::error_text::DB_ERROR_TEXT;
-use common::tmp_retain;
+#[allow(unused_imports)] use common::tmp_retain;
 use serde_json::json;
 
 #[allow(unused_imports)] use crate::common;

@@ -27,14 +27,14 @@ fi
 # Quiet user config so embedder cold-load can't gate test startup.
 export AI_MEMORY_NO_CONFIG=1
 
-echo "==> 1/3  cargo test --test boot_primitive_contract"
-cargo test --test boot_primitive_contract
+echo "==> 1/3  cargo test --test it_sqlite_http_cli boot_primitive_contract::"
+cargo test --test it_sqlite_http_cli boot_primitive_contract::
 
-echo "==> 2/3  cargo test --test recipe_contract"
-cargo test --test recipe_contract
+echo "==> 2/3  cargo test --test it_sqlite_kg_engine recipe_contract::"
+cargo test --test it_sqlite_kg_engine recipe_contract::
 
-echo "==> 3/3  cargo test --test boot_lifecycle"
-cargo test --test boot_lifecycle
+echo "==> 3/3  cargo test --test it_sqlite_http_cli boot_lifecycle::"
+cargo test --test it_sqlite_http_cli boot_lifecycle::
 
 # Optional gated live-agent smoke. Off by default — running it requires
 # the `claude` binary on PATH plus a real ANTHROPIC_API_KEY. When skipped,

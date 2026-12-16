@@ -30,7 +30,7 @@
 
 // consolidated: promoted inner attribute to parent module
 
-use common::tmp_retain;
+#[allow(unused_imports)] use common::tmp_retain;
 use std::sync::Arc;
 use std::time::Duration;
 

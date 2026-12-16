@@ -18,7 +18,7 @@ use ai_memory::store::{CallerContext, Filter, MemoryStore, NotifyOutcome, StoreE
 use std::sync::Arc;
 
 #[allow(unused_imports)] use crate::common;
-use common::pg_barrier;
+#[allow(unused_imports)] use common::pg_barrier;
 //
 #[allow(unused_imports)] use crate::key_dir_sandbox;
 

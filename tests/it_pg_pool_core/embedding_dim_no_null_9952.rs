@@ -27,7 +27,7 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
 #[allow(unused_imports)] use crate::common;
-use common::pg_barrier;
+#[allow(unused_imports)] use common::pg_barrier;
 use common::postgres_url;
 
 // #3733 - sandboxed 0o700 key directory creation for spawned CLI children.

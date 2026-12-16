@@ -37,7 +37,7 @@
 #[allow(unused_imports)] use crate::common;
 //
 #[allow(unused_imports)] use crate::key_dir_sandbox;
-use common::tmp_retain;
+#[allow(unused_imports)] use common::tmp_retain;
 
 use std::path::PathBuf;
 

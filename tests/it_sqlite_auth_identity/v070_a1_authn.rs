@@ -29,7 +29,7 @@ use ai_memory::config::set_active_hooks_hmac_secret;
 use ai_memory::handlers::agent_api_key::approval_subject;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::tmp_retain;
+#[allow(unused_imports)] use common::tmp_retain;
 use serde_json::json;
 use std::sync::Mutex;
 use tower::ServiceExt as _;

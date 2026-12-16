@@ -96,8 +96,8 @@ class ColdBuildPerProcess(unittest.TestCase):
 
     # test file -> the one stable target-dir name its cold build must use
     BUILDERS = {
-        'it_sqlite_misc/e2_post_ship_dry_run.rs': '"ai-memory-post-ship-converge-target"',
-        'it_sqlite_misc/e1_orchestration_dry_run.rs': '"ai-memory-t0-orchestrate-target"',
+        'it_sqlite_core/e2_post_ship_dry_run.rs': '"ai-memory-post-ship-converge-target"',
+        'it_sqlite_core/e1_orchestration_dry_run.rs': '"ai-memory-t0-orchestrate-target"',
         'it_sqlite_kg_engine/g11_auto_link_detector.rs': '"ai-memory-auto-link-detector-target"',
         'it_sqlite_kg_engine/transcript_extractor.rs': '"ai-memory-transcript-extractor-target"',
     }

@@ -145,7 +145,7 @@ const SPAWNER_ALLOWLIST_10176: &[(&str, usize, &str)] = &[
         1,
         WHY_INTEGRATION_CHILD,
     ),
-    ("tests/it_sqlite_misc/integration.rs", 2, WHY_INTEGRATION_CHILD),
+    ("tests/it_sqlite_core/integration.rs", 2, WHY_INTEGRATION_CHILD),
     (
         "tests/it_pg_pool_governance/issue_1539_bind_pubkey_route.rs",
         3,
@@ -169,9 +169,9 @@ const SPAWNER_ALLOWLIST_10176: &[(&str, usize, &str)] = &[
     ),
     ("tests/it_pg_pool_parity/parity_x1_store_batch.rs", 1, WHY_INTEGRATION_CHILD),
     ("tests/it_pg_pool_core/pg_isolate_helper_6383.rs", 2, WHY_INTEGRATION_CHILD),
-    ("tests/it_sqlite_misc/power_loss_durability.rs", 1, WHY_INTEGRATION_CHILD),
+    ("tests/it_sqlite_core/power_loss_durability.rs", 1, WHY_INTEGRATION_CHILD),
     (
-        "tests/it_sqlite_misc/private_tempdir_off_home_7450.rs",
+        "tests/it_sqlite_core/private_tempdir_off_home_7450.rs",
         1,
         WHY_INTEGRATION_CHILD,
     ),
@@ -796,7 +796,7 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_misc/ack_after_durable_9864.rs",
+        path: "tests/it_sqlite_core/ack_after_durable_9864.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
@@ -1061,7 +1061,7 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "re-runs this test binary as a child process (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_misc/coverage_uplift_3885.rs",
+        path: "tests/it_sqlite_core/coverage_uplift_3885.rs",
         count: 3,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
@@ -1146,12 +1146,12 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_misc/e1_orchestration_dry_run.rs",
+        path: "tests/it_sqlite_core/e1_orchestration_dry_run.rs",
         count: 2,
         reason: "runs the orchestrator helper binary built from this repo by this test (child env isolation: #10183); runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate",
     },
     Row {
-        path: "tests/it_sqlite_misc/e2_post_ship_dry_run.rs",
+        path: "tests/it_sqlite_core/e2_post_ship_dry_run.rs",
         count: 4,
         reason: "runs the ai-memory-post-ship-converge helper binary built from this repo by this test (child env isolation: #10183); runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate",
     },
@@ -1191,7 +1191,7 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "re-runs this test binary as a child process (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_misc/entrypoint_toml_escape_3197.rs",
+        path: "tests/it_sqlite_core/entrypoint_toml_escape_3197.rs",
         count: 1,
         reason: "runs the system tool bash, a binary not built from this repo, so outside the #10176 isolation gate",
     },
@@ -1246,7 +1246,7 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "re-runs this test binary as a child process (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_misc/file_sink_warn_3650.rs",
+        path: "tests/it_sqlite_core/file_sink_warn_3650.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
@@ -1331,7 +1331,7 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "runs the system tool python3, a binary not built from this repo, so outside the #10176 isolation gate",
     },
     Row {
-        path: "tests/it_sqlite_misc/integration.rs",
+        path: "tests/it_sqlite_core/integration.rs",
         count: 16,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183); re-runs this test binary as a child process (child env isolation: #10183); runs the system tool curl, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool kill, a binary not built from this repo, so outside the #10176 isolation gate; runs the system tool openssl, a binary not built from this repo, so outside the #10176 isolation gate",
     },
@@ -1381,7 +1381,7 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_misc/lifecycle_hidden_rows_unit1_3691_3693_3626.rs",
+        path: "tests/it_sqlite_core/lifecycle_hidden_rows_unit1_3691_3693_3626.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
@@ -1396,7 +1396,7 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "re-runs this test binary as a child process (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_misc/logging_pipeline_3651.rs",
+        path: "tests/it_sqlite_core/logging_pipeline_3651.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
@@ -1451,7 +1451,7 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_misc/no_openssl_sys_android_1070.rs",
+        path: "tests/it_sqlite_core/no_openssl_sys_android_1070.rs",
         count: 1,
         reason: "runs the system tool cargo, a binary not built from this repo, so outside the #10176 isolation gate",
     },
@@ -1491,12 +1491,12 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_misc/power_loss_durability.rs",
+        path: "tests/it_sqlite_core/power_loss_durability.rs",
         count: 1,
         reason: "re-runs this test binary as a child process (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_misc/private_tempdir_off_home_7450.rs",
+        path: "tests/it_sqlite_core/private_tempdir_off_home_7450.rs",
         count: 1,
         reason: "re-runs this test binary as a child process (child env isolation: #10183)",
     },
@@ -1546,7 +1546,7 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_misc/retired_provider_aliases.rs",
+        path: "tests/it_sqlite_core/retired_provider_aliases.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
@@ -1581,7 +1581,7 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
-        path: "tests/it_sqlite_misc/security_profile_prerun_2386.rs",
+        path: "tests/it_sqlite_core/security_profile_prerun_2386.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },

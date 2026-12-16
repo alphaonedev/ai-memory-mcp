@@ -2,7 +2,7 @@
   "binaries": {
     "it_pg_pool_core": {
       "execution_class": "pg_pool",
-      "file_count": 85,
+      "file_count": 84,
       "files": [
         "archive_on_gc_config_3385",
         "archive_purge_unset_bound_9945",
@@ -31,7 +31,6 @@
         "fts_integrity_false_green_9128",
         "graph_read_funnels_3498",
         "handler_postgres_branches_fake_pg",
-        "hf_cache_staged_3788",
         "i1_zstd_bomb",
         "inference_client_class_guard_4193",
         "memory_find_paths",
@@ -782,32 +781,82 @@
     },
     "it_sqlite_core": {
       "execution_class": "sqlite_parallel",
-      "file_count": 55,
+      "file_count": 114,
       "files": [
+        "ack_after_durable_9864",
+        "auth_backoff_failopen_2502",
+        "authority_resolver_matrix_3549",
         "bulk_on_conflict_2725",
+        "bulk_post_commit_stages_2724",
         "bulk_write_truthfulness_2551",
+        "c3_no_inline_examples",
+        "calibration_t0",
+        "capture_turn_security_integrity",
+        "codeql_cleartext_msgs_6581_6587",
+        "cov_fupb_system_parity",
+        "cov_ga2_power",
         "cov_store_default_arms_3521",
+        "coverage_uplift_3885",
+        "data_integrity_v17",
+        "detect_contradiction_3387",
+        "discovery_gate_t1_t3",
+        "dockerfile_manifest_targets_3488",
+        "dockerignore_excludes_claude_worktrees_1225",
+        "e1_orchestration_dry_run",
+        "e2_post_ship_dry_run",
+        "edit_history_split",
         "embed_api_backend_1598",
         "embed_backfill_resilience_1595",
         "embed_long_memory_coverage_8292",
         "embedding_backfill_batch",
+        "entrypoint_toml_escape_3197",
+        "epoch_apply_s5",
         "ffi_version_arch_10",
+        "file_sink_warn_3650",
+        "harness_integration",
         "hot_swap_llm_2166",
+        "integration",
         "issue_1169_embedding_dim_resolver",
+        "issue_1175_vendor_monoculture_source",
         "issue_1579_storage_perf",
         "issue_1596_touch_ttl_extension_floor",
         "issue_1601_forget_and_semantics",
         "issue_1602_forget_match_listing",
         "issue_3627_retired_llm_alias",
+        "k10_remember_forever",
+        "k7_replay_tool",
+        "k8_daily_reset",
+        "k8_quota_enforcement",
+        "k8_quota_status_tool",
+        "k9_permission_pipeline",
+        "keygen_race_3772",
         "keypair_persistence_ordering_3146_3147",
         "keypair_write_crash_injection_3146",
         "l1_1_memory_kind",
+        "lifecycle_hidden_rows_unit1_3691_3693_3626",
         "lifecycle_short_tier_ttl_replace",
+        "lifecycle_state_machine_1709",
+        "load_family_metadata_pushdown_2580",
+        "load_family_skips_undecryptable_row_3373",
+        "logging_pipeline_3651",
         "long_tier_permanence_lane_parity_2399",
         "memory_load_family",
         "memory_smart_load",
         "memory_verify",
+        "migration_core_relation_empty_corpus_3113",
+        "migration_core_relation_integrity_3113",
+        "migration_core_relation_unreadable_corpus_3246",
+        "migration_filename_uniqueness",
+        "no_openssl_sys_android_1070",
+        "notification",
+        "optimistic_concurrency",
+        "overload_bounds",
+        "packaging_exec_lines_parse_3971",
+        "permissions_mode_gate",
+        "power_loss_durability",
+        "private_tempdir_off_home_7450",
         "proactive_conflict",
+        "provider_echo_sinks_3648",
         "query_embed_cache_2577",
         "recall",
         "recall_decoration",
@@ -821,12 +870,20 @@
         "recall_split_touch_1580",
         "rerank_cross_encoder_gate_2576",
         "reranker_coverage",
+        "retired_provider_aliases",
         "round2_f10_embed_status",
         "round2_f11_forget_safety",
+        "round2_f12_keypair_autogen",
+        "round2_f14_smart_load",
         "round2_f15_store_metadata",
+        "round2_f17_find_paths_doc",
+        "round2_f18_dup_threshold",
         "round2_f6_llm",
+        "round2_f8_enforce_default",
         "sal_parity_batch_atomicity_3181",
         "sal_parity_failopen_reads_3182",
+        "security_profile_prerun_2386",
+        "silent_discard_observability_2427_2596",
         "sqlite_integrity_call_site_gate_3510",
         "sqlite_write_txn_immediate_gate_5084",
         "storage_chain_fbl",
@@ -835,6 +892,7 @@
         "store_residuum_coverage",
         "store_synthesis_error_paths",
         "tier_fail_closed_3130",
+        "tracing_capture_isolation_4090",
         "vectorlite_1860",
         "write_receipt_models_3555",
         "write_receipts_3555",
@@ -1031,7 +1089,7 @@
     },
     "it_sqlite_http_cli": {
       "execution_class": "sqlite_parallel",
-      "file_count": 89,
+      "file_count": 88,
       "files": [
         "api_reference_http_sweep_3416",
         "archive_serialization",
@@ -1097,7 +1155,6 @@
         "migrate_no_create_3435",
         "migrate_unattributed_embedding_3085",
         "migrate_v064_to_v070_lossless",
-        "mobile_runtime",
         "no_config_writes_nothing_7192",
         "ollama_client_current_thread_tokio_no_panic",
         "operator_log_capture_isolation_8732",
@@ -1126,7 +1183,7 @@
     },
     "it_sqlite_kg_engine": {
       "execution_class": "sqlite_parallel",
-      "file_count": 106,
+      "file_count": 105,
       "files": [
         "accept_provenance_http",
         "api_reference_memory_graph_sweep_3428",
@@ -1169,7 +1226,6 @@
         "form_4_provenance",
         "form_5_confidence_calibration",
         "form_6_memorykind_vocab",
-        "form_7_agent_external_wiring",
         "g11_auto_link_detector",
         "g_phase_e_1_links_validation",
         "get_links_temporal",
@@ -1274,71 +1330,6 @@
         "wt1c_mcp_atomise"
       ]
     },
-    "it_sqlite_misc": {
-      "execution_class": "sqlite_parallel",
-      "file_count": 59,
-      "files": [
-        "ack_after_durable_9864",
-        "auth_backoff_failopen_2502",
-        "authority_resolver_matrix_3549",
-        "bulk_post_commit_stages_2724",
-        "c3_no_inline_examples",
-        "calibration_t0",
-        "capture_turn_security_integrity",
-        "codeql_cleartext_msgs_6581_6587",
-        "cov_fupb_system_parity",
-        "cov_ga2_power",
-        "coverage_uplift_3885",
-        "data_integrity_v17",
-        "detect_contradiction_3387",
-        "discovery_gate_t1_t3",
-        "dockerfile_manifest_targets_3488",
-        "dockerignore_excludes_claude_worktrees_1225",
-        "e1_orchestration_dry_run",
-        "e2_post_ship_dry_run",
-        "edit_history_split",
-        "entrypoint_toml_escape_3197",
-        "epoch_apply_s5",
-        "file_sink_warn_3650",
-        "harness_integration",
-        "integration",
-        "issue_1175_vendor_monoculture_source",
-        "k10_remember_forever",
-        "k7_replay_tool",
-        "k8_daily_reset",
-        "k8_quota_enforcement",
-        "k8_quota_status_tool",
-        "k9_permission_pipeline",
-        "keygen_race_3772",
-        "lifecycle_hidden_rows_unit1_3691_3693_3626",
-        "lifecycle_state_machine_1709",
-        "load_family_metadata_pushdown_2580",
-        "load_family_skips_undecryptable_row_3373",
-        "logging_pipeline_3651",
-        "migration_core_relation_empty_corpus_3113",
-        "migration_core_relation_integrity_3113",
-        "migration_core_relation_unreadable_corpus_3246",
-        "migration_filename_uniqueness",
-        "no_openssl_sys_android_1070",
-        "notification",
-        "optimistic_concurrency",
-        "overload_bounds",
-        "packaging_exec_lines_parse_3971",
-        "permissions_mode_gate",
-        "power_loss_durability",
-        "private_tempdir_off_home_7450",
-        "provider_echo_sinks_3648",
-        "retired_provider_aliases",
-        "round2_f12_keypair_autogen",
-        "round2_f14_smart_load",
-        "round2_f17_find_paths_doc",
-        "round2_f18_dup_threshold",
-        "round2_f8_enforce_default",
-        "security_profile_prerun_2386",
-        "silent_discard_observability_2427_2596",
-        "tracing_capture_isolation_4090"
-      ]
-    },
     "it_sqlite_ratchets": {
       "execution_class": "sqlite_parallel",
       "file_count": 33,
@@ -1387,7 +1378,7 @@
       ]
     }
   },
-  "binary_count": 19,
+  "binary_count": 21,
   "files": {
     "a2a_campaign_round1": {
       "execution_class": "pg_residual",
@@ -1427,8 +1418,8 @@
     "ack_after_durable_9864": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "ack_after_durable_9864",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/ack_after_durable_9864.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/ack_after_durable_9864.rs",
       "old_path": "tests/ack_after_durable_9864.rs"
     },
     "acyclicity_equal_instant_3041": {
@@ -2057,8 +2048,8 @@
     "auth_backoff_failopen_2502": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "auth_backoff_failopen_2502",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/auth_backoff_failopen_2502.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/auth_backoff_failopen_2502.rs",
       "old_path": "tests/auth_backoff_failopen_2502.rs"
     },
     "auth_backoff_serve_wiring_2502": {
@@ -2099,8 +2090,8 @@
     "authority_resolver_matrix_3549": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "authority_resolver_matrix_3549",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/authority_resolver_matrix_3549.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/authority_resolver_matrix_3549.rs",
       "old_path": "tests/authority_resolver_matrix_3549.rs"
     },
     "authz_named_approver_2538_pg": {
@@ -2449,8 +2440,8 @@
     "bulk_post_commit_stages_2724": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "bulk_post_commit_stages_2724",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/bulk_post_commit_stages_2724.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/bulk_post_commit_stages_2724.rs",
       "old_path": "tests/bulk_post_commit_stages_2724.rs"
     },
     "bulk_secret_screen_order_3071": {
@@ -2477,8 +2468,8 @@
     "c3_no_inline_examples": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "c3_no_inline_examples",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/c3_no_inline_examples.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/c3_no_inline_examples.rs",
       "old_path": "tests/c3_no_inline_examples.rs"
     },
     "calibrate_confidence_caller_gate_3507": {
@@ -2498,8 +2489,8 @@
     "calibration_t0": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "calibration_t0",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/calibration_t0.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/calibration_t0.rs",
       "old_path": "tests/calibration_t0.rs"
     },
     "capabilities_embedder_truth_3063": {
@@ -2568,8 +2559,8 @@
     "capture_turn_security_integrity": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "capture_turn_security_integrity",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/capture_turn_security_integrity.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/capture_turn_security_integrity.rs",
       "old_path": "tests/capture_turn_security_integrity.rs"
     },
     "catchup_sync_since_zero_touch_cred_10691": {
@@ -2862,8 +2853,8 @@
     "codeql_cleartext_msgs_6581_6587": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "codeql_cleartext_msgs_6581_6587",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/codeql_cleartext_msgs_6581_6587.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/codeql_cleartext_msgs_6581_6587.rs",
       "old_path": "tests/codeql_cleartext_msgs_6581_6587.rs"
     },
     "compliance_capability_truth_2400_2401": {
@@ -3135,8 +3126,8 @@
     "cov_fupb_system_parity": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "cov_fupb_system_parity",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/cov_fupb_system_parity.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/cov_fupb_system_parity.rs",
       "old_path": "tests/cov_fupb_system_parity.rs"
     },
     "cov_ga2_federation": {
@@ -3205,8 +3196,8 @@
     "cov_ga2_power": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "cov_ga2_power",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/cov_ga2_power.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/cov_ga2_power.rs",
       "old_path": "tests/cov_ga2_power.rs"
     },
     "cov_ga2_r4_federation": {
@@ -3324,8 +3315,8 @@
     "coverage_uplift_3885": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "coverage_uplift_3885",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/coverage_uplift_3885.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/coverage_uplift_3885.rs",
       "old_path": "tests/coverage_uplift_3885.rs"
     },
     "crdt_merge_convergence_4030_4031_4032": {
@@ -3443,8 +3434,8 @@
     "data_integrity_v17": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "data_integrity_v17",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/data_integrity_v17.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/data_integrity_v17.rs",
       "old_path": "tests/data_integrity_v17.rs"
     },
     "db_open_funnel_ceiling_2445": {
@@ -3548,15 +3539,15 @@
     "detect_contradiction_3387": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "detect_contradiction_3387",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/detect_contradiction_3387.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/detect_contradiction_3387.rs",
       "old_path": "tests/detect_contradiction_3387.rs"
     },
     "discovery_gate_t1_t3": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "discovery_gate_t1_t3",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/discovery_gate_t1_t3.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/discovery_gate_t1_t3.rs",
       "old_path": "tests/discovery_gate_t1_t3.rs"
     },
     "dispatch_integration": {
@@ -3597,15 +3588,15 @@
     "dockerfile_manifest_targets_3488": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "dockerfile_manifest_targets_3488",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/dockerfile_manifest_targets_3488.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/dockerfile_manifest_targets_3488.rs",
       "old_path": "tests/dockerfile_manifest_targets_3488.rs"
     },
     "dockerignore_excludes_claude_worktrees_1225": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "dockerignore_excludes_claude_worktrees_1225",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/dockerignore_excludes_claude_worktrees_1225.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/dockerignore_excludes_claude_worktrees_1225.rs",
       "old_path": "tests/dockerignore_excludes_claude_worktrees_1225.rs"
     },
     "doctor_cli": {
@@ -3667,15 +3658,15 @@
     "e1_orchestration_dry_run": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "e1_orchestration_dry_run",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/e1_orchestration_dry_run.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/e1_orchestration_dry_run.rs",
       "old_path": "tests/e1_orchestration_dry_run.rs"
     },
     "e2_post_ship_dry_run": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "e2_post_ship_dry_run",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/e2_post_ship_dry_run.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/e2_post_ship_dry_run.rs",
       "old_path": "tests/e2_post_ship_dry_run.rs"
     },
     "ec1_reference_configs_resolve": {
@@ -3688,8 +3679,8 @@
     "edit_history_split": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "edit_history_split",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/edit_history_split.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/edit_history_split.rs",
       "old_path": "tests/edit_history_split.rs"
     },
     "egress_audit_honors_db_1991": {
@@ -3912,8 +3903,8 @@
     "entrypoint_toml_escape_3197": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "entrypoint_toml_escape_3197",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/entrypoint_toml_escape_3197.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/entrypoint_toml_escape_3197.rs",
       "old_path": "tests/entrypoint_toml_escape_3197.rs"
     },
     "env_lock_singleton_gate_3523": {
@@ -3933,8 +3924,8 @@
     "epoch_apply_s5": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "epoch_apply_s5",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/epoch_apply_s5.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/epoch_apply_s5.rs",
       "old_path": "tests/epoch_apply_s5.rs"
     },
     "epoch_apply_s5_pg": {
@@ -4801,8 +4792,8 @@
     "file_sink_warn_3650": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "file_sink_warn_3650",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/file_sink_warn_3650.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/file_sink_warn_3650.rs",
       "old_path": "tests/file_sink_warn_3650.rs"
     },
     "find_paths_budget_3196": {
@@ -4939,10 +4930,10 @@
       "old_path": "tests/form_6_memorykind_vocab.rs"
     },
     "form_7_agent_external_wiring": {
-      "execution_class": "sqlite_parallel",
-      "mod_prefix": "form_7_agent_external_wiring",
-      "new_bin": "it_sqlite_kg_engine",
-      "new_path": "tests/it_sqlite_kg_engine/form_7_agent_external_wiring.rs",
+      "execution_class": "standalone",
+      "mod_prefix": "",
+      "new_bin": "form_7_agent_external_wiring",
+      "new_path": "tests/form_7_agent_external_wiring.rs",
       "old_path": "tests/form_7_agent_external_wiring.rs"
     },
     "fts_corrupt_vtab_9273": {
@@ -5361,8 +5352,8 @@
     "harness_integration": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "harness_integration",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/harness_integration.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/harness_integration.rs",
       "old_path": "tests/harness_integration.rs"
     },
     "head_attestation_golden": {
@@ -5387,10 +5378,10 @@
       "old_path": "tests/health_metrics_constant_cost_2579_2583.rs"
     },
     "hf_cache_staged_3788": {
-      "execution_class": "pg_pool",
-      "mod_prefix": "hf_cache_staged_3788",
-      "new_bin": "it_pg_pool_core",
-      "new_path": "tests/it_pg_pool_core/hf_cache_staged_3788.rs",
+      "execution_class": "standalone",
+      "mod_prefix": "",
+      "new_bin": "hf_cache_staged_3788",
+      "new_path": "tests/hf_cache_staged_3788.rs",
       "old_path": "tests/hf_cache_staged_3788.rs"
     },
     "hidden_occupant_refusal_identity_3696": {
@@ -5809,8 +5800,8 @@
     "integration": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "integration",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/integration.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/integration.rs",
       "old_path": "tests/integration.rs"
     },
     "issue_1168_capabilities_resolver_drift": {
@@ -5837,8 +5828,8 @@
     "issue_1175_vendor_monoculture_source": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "issue_1175_vendor_monoculture_source",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/issue_1175_vendor_monoculture_source.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/issue_1175_vendor_monoculture_source.rs",
       "old_path": "tests/issue_1175_vendor_monoculture_source.rs"
     },
     "issue_1176_approval_gate_metadata_passthrough": {
@@ -6082,8 +6073,8 @@
     "k10_remember_forever": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "k10_remember_forever",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/k10_remember_forever.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/k10_remember_forever.rs",
       "old_path": "tests/k10_remember_forever.rs"
     },
     "k11_migrate_dry_run": {
@@ -6124,29 +6115,29 @@
     "k7_replay_tool": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "k7_replay_tool",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/k7_replay_tool.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/k7_replay_tool.rs",
       "old_path": "tests/k7_replay_tool.rs"
     },
     "k8_daily_reset": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "k8_daily_reset",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/k8_daily_reset.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/k8_daily_reset.rs",
       "old_path": "tests/k8_daily_reset.rs"
     },
     "k8_quota_enforcement": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "k8_quota_enforcement",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/k8_quota_enforcement.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/k8_quota_enforcement.rs",
       "old_path": "tests/k8_quota_enforcement.rs"
     },
     "k8_quota_status_tool": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "k8_quota_status_tool",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/k8_quota_status_tool.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/k8_quota_status_tool.rs",
       "old_path": "tests/k8_quota_status_tool.rs"
     },
     "k9_kg_invalidate_governance_gate": {
@@ -6159,8 +6150,8 @@
     "k9_permission_pipeline": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "k9_permission_pipeline",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/k9_permission_pipeline.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/k9_permission_pipeline.rs",
       "old_path": "tests/k9_permission_pipeline.rs"
     },
     "key_dir_bind_guard_9730": {
@@ -6194,8 +6185,8 @@
     "keygen_race_3772": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "keygen_race_3772",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/keygen_race_3772.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/keygen_race_3772.rs",
       "old_path": "tests/keygen_race_3772.rs"
     },
     "keyless_loopback_bootstrap_7251": {
@@ -6348,8 +6339,8 @@
     "lifecycle_hidden_rows_unit1_3691_3693_3626": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "lifecycle_hidden_rows_unit1_3691_3693_3626",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/lifecycle_hidden_rows_unit1_3691_3693_3626.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/lifecycle_hidden_rows_unit1_3691_3693_3626.rs",
       "old_path": "tests/lifecycle_hidden_rows_unit1_3691_3693_3626.rs"
     },
     "lifecycle_owner_lock_pg_4053": {
@@ -6376,8 +6367,8 @@
     "lifecycle_state_machine_1709": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "lifecycle_state_machine_1709",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/lifecycle_state_machine_1709.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/lifecycle_state_machine_1709.rs",
       "old_path": "tests/lifecycle_state_machine_1709.rs"
     },
     "lineage_boot_seed_2233": {
@@ -6474,8 +6465,8 @@
     "load_family_metadata_pushdown_2580": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "load_family_metadata_pushdown_2580",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/load_family_metadata_pushdown_2580.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/load_family_metadata_pushdown_2580.rs",
       "old_path": "tests/load_family_metadata_pushdown_2580.rs"
     },
     "load_family_metadata_pushdown_2580_pg": {
@@ -6488,15 +6479,15 @@
     "load_family_skips_undecryptable_row_3373": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "load_family_skips_undecryptable_row_3373",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/load_family_skips_undecryptable_row_3373.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/load_family_skips_undecryptable_row_3373.rs",
       "old_path": "tests/load_family_skips_undecryptable_row_3373.rs"
     },
     "logging_pipeline_3651": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "logging_pipeline_3651",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/logging_pipeline_3651.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/logging_pipeline_3651.rs",
       "old_path": "tests/logging_pipeline_3651.rs"
     },
     "long_tier_permanence_lane_parity_2399": {
@@ -6894,15 +6885,15 @@
     "migration_core_relation_empty_corpus_3113": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "migration_core_relation_empty_corpus_3113",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/migration_core_relation_empty_corpus_3113.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/migration_core_relation_empty_corpus_3113.rs",
       "old_path": "tests/migration_core_relation_empty_corpus_3113.rs"
     },
     "migration_core_relation_integrity_3113": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "migration_core_relation_integrity_3113",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/migration_core_relation_integrity_3113.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/migration_core_relation_integrity_3113.rs",
       "old_path": "tests/migration_core_relation_integrity_3113.rs"
     },
     "migration_core_relation_refusal_3113": {
@@ -6915,15 +6906,15 @@
     "migration_core_relation_unreadable_corpus_3246": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "migration_core_relation_unreadable_corpus_3246",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/migration_core_relation_unreadable_corpus_3246.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/migration_core_relation_unreadable_corpus_3246.rs",
       "old_path": "tests/migration_core_relation_unreadable_corpus_3246.rs"
     },
     "migration_filename_uniqueness": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "migration_filename_uniqueness",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/migration_filename_uniqueness.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/migration_filename_uniqueness.rs",
       "old_path": "tests/migration_filename_uniqueness.rs"
     },
     "migration_guard_trigger_rebuild_8341": {
@@ -6941,10 +6932,10 @@
       "old_path": "tests/migration_ladder_integrity.rs"
     },
     "mobile_runtime": {
-      "execution_class": "sqlite_parallel",
-      "mod_prefix": "mobile_runtime",
-      "new_bin": "it_sqlite_http_cli",
-      "new_path": "tests/it_sqlite_http_cli/mobile_runtime.rs",
+      "execution_class": "standalone",
+      "mod_prefix": "",
+      "new_bin": "mobile_runtime",
+      "new_path": "tests/mobile_runtime.rs",
       "old_path": "tests/mobile_runtime.rs"
     },
     "monitoring_api_3646": {
@@ -7013,8 +7004,8 @@
     "no_openssl_sys_android_1070": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "no_openssl_sys_android_1070",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/no_openssl_sys_android_1070.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/no_openssl_sys_android_1070.rs",
       "old_path": "tests/no_openssl_sys_android_1070.rs"
     },
     "no_sig_on_claimed_attestation_9510": {
@@ -7048,8 +7039,8 @@
     "notification": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "notification",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/notification.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/notification.rs",
       "old_path": "tests/notification.rs"
     },
     "notify_idempotency_key_8487": {
@@ -7237,8 +7228,8 @@
     "optimistic_concurrency": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "optimistic_concurrency",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/optimistic_concurrency.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/optimistic_concurrency.rs",
       "old_path": "tests/optimistic_concurrency.rs"
     },
     "ordering_determinism_2602_2615": {
@@ -7258,8 +7249,8 @@
     "overload_bounds": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "overload_bounds",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/overload_bounds.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/overload_bounds.rs",
       "old_path": "tests/overload_bounds.rs"
     },
     "owner_gate_store_8557_8790": {
@@ -7321,8 +7312,8 @@
     "packaging_exec_lines_parse_3971": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "packaging_exec_lines_parse_3971",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/packaging_exec_lines_parse_3971.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/packaging_exec_lines_parse_3971.rs",
       "old_path": "tests/packaging_exec_lines_parse_3971.rs"
     },
     "parity_harness_contract": {
@@ -7496,8 +7487,8 @@
     "permissions_mode_gate": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "permissions_mode_gate",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/permissions_mode_gate.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/permissions_mode_gate.rs",
       "old_path": "tests/permissions_mode_gate.rs"
     },
     "persona": {
@@ -8049,8 +8040,8 @@
     "power_loss_durability": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "power_loss_durability",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/power_loss_durability.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/power_loss_durability.rs",
       "old_path": "tests/power_loss_durability.rs"
     },
     "power_visibility_post_filter_947": {
@@ -8077,8 +8068,8 @@
     "private_tempdir_off_home_7450": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "private_tempdir_off_home_7450",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/private_tempdir_off_home_7450.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/private_tempdir_off_home_7450.rs",
       "old_path": "tests/private_tempdir_off_home_7450.rs"
     },
     "proactive_conflict": {
@@ -8140,8 +8131,8 @@
     "provider_echo_sinks_3648": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "provider_echo_sinks_3648",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/provider_echo_sinks_3648.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/provider_echo_sinks_3648.rs",
       "old_path": "tests/provider_echo_sinks_3648.rs"
     },
     "provider_error_redaction_3648": {
@@ -8700,8 +8691,8 @@
     "retired_provider_aliases": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "retired_provider_aliases",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/retired_provider_aliases.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/retired_provider_aliases.rs",
       "old_path": "tests/retired_provider_aliases.rs"
     },
     "role_grounding_attack_8443": {
@@ -8791,8 +8782,8 @@
     "round2_f12_keypair_autogen": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "round2_f12_keypair_autogen",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/round2_f12_keypair_autogen.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/round2_f12_keypair_autogen.rs",
       "old_path": "tests/round2_f12_keypair_autogen.rs"
     },
     "round2_f13_capabilities": {
@@ -8805,8 +8796,8 @@
     "round2_f14_smart_load": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "round2_f14_smart_load",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/round2_f14_smart_load.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/round2_f14_smart_load.rs",
       "old_path": "tests/round2_f14_smart_load.rs"
     },
     "round2_f15_store_metadata": {
@@ -8826,15 +8817,15 @@
     "round2_f17_find_paths_doc": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "round2_f17_find_paths_doc",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/round2_f17_find_paths_doc.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/round2_f17_find_paths_doc.rs",
       "old_path": "tests/round2_f17_find_paths_doc.rs"
     },
     "round2_f18_dup_threshold": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "round2_f18_dup_threshold",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/round2_f18_dup_threshold.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/round2_f18_dup_threshold.rs",
       "old_path": "tests/round2_f18_dup_threshold.rs"
     },
     "round2_f6_llm": {
@@ -8854,8 +8845,8 @@
     "round2_f8_enforce_default": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "round2_f8_enforce_default",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/round2_f8_enforce_default.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/round2_f8_enforce_default.rs",
       "old_path": "tests/round2_f8_enforce_default.rs"
     },
     "round2_f9_http_400": {
@@ -9162,8 +9153,8 @@
     "security_profile_prerun_2386": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "security_profile_prerun_2386",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/security_profile_prerun_2386.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/security_profile_prerun_2386.rs",
       "old_path": "tests/security_profile_prerun_2386.rs"
     },
     "security_reserved_agent_ids_977": {
@@ -9365,8 +9356,8 @@
     "silent_discard_observability_2427_2596": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "silent_discard_observability_2427_2596",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/silent_discard_observability_2427_2596.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/silent_discard_observability_2427_2596.rs",
       "old_path": "tests/silent_discard_observability_2427_2596.rs"
     },
     "skill_cli_http_parity": {
@@ -9869,8 +9860,8 @@
     "tracing_capture_isolation_4090": {
       "execution_class": "sqlite_parallel",
       "mod_prefix": "tracing_capture_isolation_4090",
-      "new_bin": "it_sqlite_misc",
-      "new_path": "tests/it_sqlite_misc/tracing_capture_isolation_4090.rs",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/tracing_capture_isolation_4090.rs",
       "old_path": "tests/tracing_capture_isolation_4090.rs"
     },
     "transcript_extractor": {
@@ -10360,7 +10351,7 @@
     "tests/forensic/bundle_test.rs": "tests/it_sqlite_governance/forensic/bundle_test.rs",
     "tests/forensic/wt1e_chain_test.rs": "tests/it_sqlite_governance/forensic/wt1e_chain_test.rs",
     "tests/kg/cycle_check_test.rs": "tests/it_sqlite_kg_engine/kg/cycle_check_test.rs",
-    "tests/notification/invalidation_test.rs": "tests/it_sqlite_misc/notification/invalidation_test.rs",
+    "tests/notification/invalidation_test.rs": "tests/it_sqlite_core/notification/invalidation_test.rs",
     "tests/offload/acceptance.rs": "tests/it_sqlite_kg_engine/offload/acceptance.rs",
     "tests/offload/registration.rs": "tests/it_sqlite_kg_engine/offload/registration.rs",
     "tests/persona/acceptance.rs": "tests/it_sqlite_kg_engine/persona/acceptance.rs",
@@ -10375,6 +10366,9 @@
   },
   "schema_version": 1,
   "standalone": [
-    "issue_800_batman_mode"
+    "form_7_agent_external_wiring",
+    "hf_cache_staged_3788",
+    "issue_800_batman_mode",
+    "mobile_runtime"
   ]
 }

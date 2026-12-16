@@ -183,7 +183,42 @@ QC_ALLOWLIST_PATH_FILES: tuple[Path, ...] = (
     Path("tests/store_url_env_guard_8168_statics.tsv"),
 )
 
-STANDALONE_BINARIES: frozenset[str] = frozenset({"issue_800_batman_mode"})
+# Rust static path-allowlist tables remapped and sorted in lockstep (#10749).
+# Entries may name a file path or a root directory (e.g. Path("src")) scanned
+# by symbol name so the codemod never embeds fragile hard-coded source-tree literals (#7260).
+RUST_PATH_TABLE_SPECS: tuple[tuple[Path, str], ...] = (
+    (Path("src"), "VERIFY_COLLECT_SITES_10116"),
+    (Path("tests/common/census_macros_10287.rs"), "MACRO_ROWS"),
+)
+
+
+def _iter_rust_table_files(repo_root: Path, rel_target: Path, const_name: str) -> list[Path]:
+    """Return every `.rs` file at or under ``repo_root / rel_target`` defining ``const <const_name>``."""
+    target = repo_root / rel_target
+    needle = f"const {const_name}"
+    if target.is_file():
+        return [target] if needle in target.read_text(encoding="utf-8") else []
+    if target.is_dir():
+        hits: list[Path] = []
+        for rs_file in sorted(target.rglob("*.rs")):
+            if rs_file.is_symlink() or not rs_file.is_file():
+                continue
+            if needle in rs_file.read_text(encoding="utf-8", errors="ignore"):
+                hits.append(rs_file)
+        return hits
+    return []
+
+# Standalone binaries kept at top-level tests/*.rs:
+# - issue_800_batman_mode: pinned by batman-mode-acceptance.yml & GA cert refs
+# - form_7_agent_external_wiring: pinned by batman-mode-acceptance.yml & check-test-env-lock.sh ($HOME isolation)
+# - hf_cache_staged_3788: pinned by check-test-env-lock.sh ($HOME isolation)
+# - mobile_runtime: cross-compiled standalone for iOS Simulator & Android emulator in mobile-runtime.yml
+STANDALONE_BINARIES: frozenset[str] = frozenset({
+    "issue_800_batman_mode",
+    "form_7_agent_external_wiring",
+    "hf_cache_staged_3788",
+    "mobile_runtime",
+})
 TIMING_EXCLUSIVE_BINARIES: frozenset[str] = frozenset({
     "handlers_concurrent_http_no_block",
     "g_issue_238_sender_attestation",
@@ -403,22 +438,8 @@ SQLITE_DOMAINS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "repair_text",
         ),
     ),
-    (
-        "it_sqlite_core",
-        (
-            "storage", "db_", "sqlite", "schema", "recall", "search", "fts",
-            "embed", "hnsw", "vectorlite", "rerank", "llm", "ollama",
-            "token", "cache", "decay", "perf", "sr3", "cluster_f",
-            "memory", "memories", "tier", "ttl", "expiry", "gc", "compact",
-            "version", "clock", "upsert", "batch", "conflict", "ordering",
-            "pagination", "sal_", "store_", "create_", "update_", "delete_",
-            "forget", "get_", "list_", "touch", "write_", "read_", "query",
-            "rank", "score", "index", "blob", "wal", "txn", "lock",
-            "valid_time", "valid_until", "expires", "dedup", "duplicate",
-        ),
-    ),
-    # Catch-all pure-parallel SQLite bucket
-    ("it_sqlite_misc", ()),
+    # Catch-all pure-parallel SQLite core bucket (keeps total binaries at 22: 9 it_sqlite_* + 6 it_pg_pool_* + 1 residual + 1 timing + 4 standalone + 1 acceptance)
+    ("it_sqlite_core", ()),
 )
 
 IDENT_CH_RE = re.compile(r"[A-Za-z0-9_]")
@@ -746,10 +767,14 @@ def transform_test_source(
         if cfg_inner is not None:
             if cfg_inner not in cfg_preds:
                 cfg_preds.append(cfg_inner)
-            outer_attrs.append(_inner_to_outer(raw_attr))
+            promoted = _inner_to_outer(raw_attr)
+            if promoted not in outer_attrs:
+                outer_attrs.append(promoted)
             replacements.append((m.start(), close_bracket + 1, _comment_preserving_lines(raw_attr)))
         elif _is_allow_inner(raw_attr):
-            outer_attrs.append(_inner_to_outer(raw_attr))
+            promoted = _inner_to_outer(raw_attr)
+            if promoted not in outer_attrs:
+                outer_attrs.append(promoted)
             replacements.append((m.start(), close_bracket + 1, _comment_preserving_lines(raw_attr)))
 
     # 2. Rewrite depth-0 `mod <name>;` (with or without preceding `#[path = "..."]`).
@@ -1241,6 +1266,102 @@ def remap_allowlist_text(text: str, old_to_new: dict[str, str], sort_non_comment
     return "\n".join(out_lines) + ("\n" if text.endswith("\n") else "")
 
 
+def _find_const_slice_span(text: str, const_name: str) -> tuple[int, int] | None:
+    """Return ``(body_start, body_end)`` indices inside ``const <const_name>: &[...] = &[ ... ];``."""
+    m = re.search(rf"\bconst\s+{re.escape(const_name)}\b.*?=\s*&\[", text, re.S)
+    if not m:
+        return None
+    body_start = m.end()
+    _code, shape = mask_rust(text)
+    depth = 1
+    i = body_start
+    n = len(shape)
+    while i < n:
+        ch = shape[i]
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return body_start, i
+        i += 1
+    return None
+
+
+def remap_rust_const_table_paths(text: str, const_name: str, old_to_new: dict[str, str]) -> str:
+    """Remap moved ``tests/*.rs`` string literals inside ``const <const_name> = &[...];`` and keep ``tests/`` rows sorted."""
+    if not old_to_new:
+        return text
+    span = _find_const_slice_span(text, const_name)
+    if span is None:
+        return text
+    body_start, body_end = span
+    body = text[body_start:body_end]
+    _bcode, bshape = mask_rust(body)
+
+    # Parse body into chunks: each chunk is (leading_trivia_and_comments, tuple_text_with_trailing_comma, first_path_or_None).
+    entries: list[tuple[str, str, str | None]] = []
+    pos = 0
+    n = len(body)
+    path_lit_re = re.compile(r'"(tests/[^"]+)"')
+    while pos < n:
+        open_idx = bshape.find("(", pos)
+        if open_idx == -1:
+            break
+        lead = body[pos:open_idx]
+        depth = 0
+        j = open_idx
+        while j < n:
+            ch = bshape[j]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    j += 1
+                    break
+            j += 1
+        # Consume optional comma right after ')'
+        if j < n and bshape[j] == ",":
+            j += 1
+        raw_tuple = body[open_idx:j]
+        pm = path_lit_re.search(raw_tuple)
+        first_path: str | None = None
+        if pm:
+            old_p = pm.group(1)
+            new_p = old_to_new.get(old_p, old_p)
+            if new_p != old_p:
+                raw_tuple = raw_tuple[: pm.start(1)] + new_p + raw_tuple[pm.end(1) :]
+            first_path = new_p
+        entries.append((lead, raw_tuple, first_path))
+        pos = j
+    tail = body[pos:]
+
+    # Re-sort contiguous runs of `tests/` entries lexicographically by (path, tuple_text) while preserving non-tests entries.
+    rebuilt_parts: list[str] = []
+    idx = 0
+    while idx < len(entries):
+        if entries[idx][2] is None:
+            rebuilt_parts.append(entries[idx][0] + entries[idx][1])
+            idx += 1
+            continue
+        run_start = idx
+        while idx < len(entries) and entries[idx][2] is not None:
+            idx += 1
+        run = entries[run_start:idx]
+        # Preserve each slot's leading whitespace/newline when sorting pure rows without interleaved comments.
+        if all("//" not in e[0] and "/*" not in e[0] for e in run):
+            leads = [e[0] for e in run]
+            sorted_tuples = sorted(run, key=lambda e: (e[2] or "", e[1]))
+            for lead, (_old_lead, tup, _p) in zip(leads, sorted_tuples):
+                rebuilt_parts.append(lead + tup)
+        else:
+            for lead, tup, _p in sorted(run, key=lambda e: (e[2] or "", e[1])):
+                rebuilt_parts.append(lead + tup)
+    rebuilt_parts.append(tail)
+    return text[:body_start] + "".join(rebuilt_parts) + text[body_end:]
+
+
 # ---------------------------------------------------------------------------
 # Idempotent plan / apply / check orchestration
 # ---------------------------------------------------------------------------
@@ -1376,24 +1497,52 @@ def build_consolidation_plan(repo_root: Path) -> dict[str, Any]:
     }
 
 
+def _assert_under_tests(repo_root: Path, rel_path: str | Path) -> Path:
+    """Resolve ``rel_path`` under ``repo_root / tests``; refuse absolute paths, ``..`` traversal, and symlinks."""
+    tests_root = (repo_root / TESTS_DIR_REL).resolve()
+    raw = str(rel_path).replace("\\", "/")
+    if raw.startswith("/") or ".." in Path(raw).parts:
+        raise ValueError(f"Refusing non-relative or traversing path under tests/: {raw!r}")
+    candidate = repo_root / raw
+    # Walk every component from repo_root/tests down to candidate and refuse any symlink.
+    rel_from_root = Path(raw)
+    if not rel_from_root.parts or rel_from_root.parts[0] != str(TESTS_DIR_REL):
+        raise ValueError(f"Refusing path outside tests/: {raw!r}")
+    cur = repo_root
+    for part in rel_from_root.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"Refusing symlink component under tests/: {cur}")
+    resolved = candidate.resolve()
+    if os.path.commonpath([str(tests_root), str(resolved)]) != str(tests_root) or resolved == tests_root:
+        raise ValueError(f"Refusing path escaping tests/ root: {raw!r} -> {resolved}")
+    return candidate
+
+
 def apply_plan(repo_root: Path, plan: dict[str, Any]) -> None:
     """Apply consolidation plan atomically to ``repo_root`` (idempotent)."""
     if plan["already_consolidated"]:
         return
 
     tests_dir = repo_root / TESTS_DIR_REL
+    if tests_dir.is_symlink():
+        raise RuntimeError(f"Refusing symlinked tests/ directory: {tests_dir}")
     file_map = plan["file_map"]
     moved_subdirs = plan["moved_subdirs"]
 
     # 1. Write new consolidated test directories and main.rs files
     for rel_path, content in sorted(plan["transformed_files"].items()):
-        dest = repo_root / rel_path
+        dest = _assert_under_tests(repo_root, rel_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.parent.is_symlink() or dest.is_symlink():
+            raise RuntimeError(f"Refusing symlink write target: {dest}")
         dest.write_text(content, encoding="utf-8")
 
     for rel_path, content in sorted(plan["generated_mains"].items()):
-        dest = repo_root / rel_path
+        dest = _assert_under_tests(repo_root, rel_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.parent.is_symlink() or dest.is_symlink():
+            raise RuntimeError(f"Refusing symlink write target: {dest}")
         dest.write_text(content, encoding="utf-8")
 
     # 2. Write moved subdir .rs files (and copy any non-rs files in those subdirs, then remove old dirs)
@@ -1401,17 +1550,20 @@ def apply_plan(repo_root: Path, plan: dict[str, Any]) -> None:
     for owner_stem, subdirs in sorted(plan["owner_to_subdirs"].items()):
         dest_bin = file_map[owner_stem]["new_bin"]
         for d_name in sorted(subdirs):
-            src_dir = tests_dir / d_name
-            dst_dir = tests_dir / dest_bin / d_name
+            src_dir = _assert_under_tests(repo_root, f"tests/{d_name}")
+            dst_dir = _assert_under_tests(repo_root, f"tests/{dest_bin}/{d_name}")
             moved_dir_roots.append((src_dir, dst_dir))
             for item in sorted(src_dir.rglob("*")):
+                if item.is_symlink():
+                    raise RuntimeError(f"Refusing symlink inside moved test subdir: {item}")
                 if item.is_file() and item.suffix != ".rs":
-                    target_non_rs = dst_dir / item.relative_to(src_dir)
+                    rel_dest = f"tests/{dest_bin}/{d_name}/{item.relative_to(src_dir).as_posix()}"
+                    target_non_rs = _assert_under_tests(repo_root, rel_dest)
                     target_non_rs.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(item, target_non_rs)
 
     for rel_path, content in sorted(plan["transformed_subdir_files"].items()):
-        dest = repo_root / rel_path
+        dest = _assert_under_tests(repo_root, rel_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(content, encoding="utf-8")
 
@@ -1419,11 +1571,13 @@ def apply_plan(repo_root: Path, plan: dict[str, Any]) -> None:
     for stem, info in sorted(file_map.items()):
         if info["execution_class"] == "standalone":
             continue
-        old_file = repo_root / info["old_path"]
+        old_file = _assert_under_tests(repo_root, info["old_path"])
         if old_file.is_file():
             old_file.unlink()
 
     for src_dir, _dst_dir in moved_dir_roots:
+        if src_dir.is_symlink():
+            raise RuntimeError(f"Refusing to remove symlinked directory: {src_dir}")
         if src_dir.is_dir():
             # Guard: only remove directories strictly inside repo_root/tests/
             resolved_src = src_dir.resolve()
@@ -1473,6 +1627,16 @@ def apply_plan(repo_root: Path, plan: dict[str, Any]) -> None:
             )
             allow_path.write_text(updated, encoding="utf-8")
 
+    # 6b. Remap moved paths in lockstep Rust static allowlist tables
+    for rel_target, const_name in RUST_PATH_TABLE_SPECS:
+        for rs_path in _iter_rust_table_files(repo_root, rel_target, const_name):
+            updated_rs = remap_rust_const_table_paths(
+                rs_path.read_text(encoding="utf-8"),
+                const_name,
+                old_to_new_rel,
+            )
+            rs_path.write_text(updated_rs, encoding="utf-8")
+
 
 def check_consolidated_state(repo_root: Path) -> list[str]:
     """Verify an already-consolidated tree matches its map and invariants. Returns list of errors."""
@@ -1480,8 +1644,10 @@ def check_consolidated_state(repo_root: Path) -> list[str]:
     tests_dir = repo_root / TESTS_DIR_REL
     map_path = repo_root / MAP_FILE_REL
 
-    if not map_path.is_file():
-        return [f"Missing consolidation map: {MAP_FILE_REL}"]
+    if tests_dir.is_symlink():
+        return [f"Refusing symlinked tests/ directory: {tests_dir}"]
+    if not map_path.is_file() or map_path.is_symlink():
+        return [f"Missing or symlinked consolidation map: {MAP_FILE_REL}"]
 
     data = json.loads(map_path.read_text(encoding="utf-8"))
     top_rs = sorted(p.stem for p in tests_dir.iterdir() if p.is_file() and p.suffix == ".rs")
@@ -1489,19 +1655,70 @@ def check_consolidated_state(repo_root: Path) -> list[str]:
     if extra_top:
         errors.append(f"Unconsolidated top-level tests/*.rs files remain: {extra_top[:10]} (total {len(extra_top)})")
 
-    for bin_name, binfo in sorted(data.get("binaries", {}).items()):
-        main_rs = tests_dir / bin_name / "main.rs"
+    mapped_bins = data.get("binaries", {})
+    for bin_name, binfo in sorted(mapped_bins.items()):
+        try:
+            main_rs = _assert_under_tests(repo_root, f"tests/{bin_name}/main.rs")
+        except ValueError as exc:
+            errors.append(str(exc))
+            continue
         if not main_rs.is_file():
             errors.append(f"Missing binary root: tests/{bin_name}/main.rs")
-        for stem in binfo.get("files", []):
-            mod_file = tests_dir / bin_name / f"{stem}.rs"
+            continue
+
+        # Verify main.rs declares `mod <stem>;` for every mapped stem.
+        _main_code, main_shape = mask_rust(main_rs.read_text(encoding="utf-8"))
+        declared_mods = {m.group("name") for m in MOD_DECL_RE.finditer(main_shape)}
+        expected_stems = set(binfo.get("files", []))
+        for stem in sorted(expected_stems):
+            try:
+                mod_file = _assert_under_tests(repo_root, f"tests/{bin_name}/{stem}.rs")
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
             if not mod_file.is_file():
                 errors.append(f"Missing consolidated test module: tests/{bin_name}/{stem}.rs")
+            if stem not in declared_mods:
+                errors.append(f"tests/{bin_name}/main.rs does not declare `mod {stem};`")
+
+        # Verify zero unmapped top-level `.rs` files exist inside tests/<bin_name>/ (other than main.rs).
+        bin_dir = main_rs.parent
+        actual_stems = {
+            p.stem for p in bin_dir.iterdir() if p.is_file() and p.suffix == ".rs" and p.name != "main.rs"
+        }
+        unmapped_rs = sorted(actual_stems - expected_stems)
+        if unmapped_rs:
+            errors.append(
+                f"Unmapped .rs files in tests/{bin_name}/: {unmapped_rs[:10]} (total {len(unmapped_rs)})"
+            )
 
     for stem, finfo in sorted(data.get("files", {}).items()):
-        new_p = repo_root / finfo["new_path"]
+        raw_new = finfo.get("new_path", "")
+        try:
+            new_p = _assert_under_tests(repo_root, raw_new)
+        except ValueError as exc:
+            errors.append(f"Map entry {stem} invalid new_path: {exc}")
+            continue
         if not new_p.is_file():
-            errors.append(f"Map entry {stem} missing file: {finfo['new_path']}")
+            errors.append(f"Map entry {stem} missing file: {raw_new}")
+    moved_old_paths = {
+        finfo["old_path"]
+        for finfo in data.get("files", {}).values()
+        if isinstance(finfo, dict) and finfo.get("old_path") and finfo.get("old_path") != finfo.get("new_path")
+    }
+    for rel_target, const_name in RUST_PATH_TABLE_SPECS:
+        for rs_path in _iter_rust_table_files(repo_root, rel_target, const_name):
+            rs_text = rs_path.read_text(encoding="utf-8")
+            span = _find_const_slice_span(rs_text, const_name)
+            if span is None:
+                continue
+            table_body = rs_text[span[0] : span[1]]
+            rel_display = rs_path.relative_to(repo_root).as_posix()
+            for m in re.finditer(r'"(tests/[^"]+)"', table_body):
+                ref_path = m.group(1)
+                if ref_path in moved_old_paths:
+                    errors.append(f"Stale moved test path in {rel_display}::{const_name}: {ref_path}")
+
     return errors
 
 
