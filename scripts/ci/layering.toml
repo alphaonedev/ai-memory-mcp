@@ -1,0 +1,206 @@
+# Copyright 2026 AlphaOne LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Canonical 6-layer module DAG (`L0 -> L5`) for `scripts/ci/layering_lint.py`
+# (Issue #7263 / Epic #10749 Section 4).
+#
+# Direction rule:
+#   - Production cross-module references MUST flow downward or stay within the
+#     same layer: `layer[target] <= layer[source]`.
+#   - Any reference with `layer[target] > layer[source]` is an UPWARD edge.
+#   - Existing upward edges are frozen in `scripts/ci/layering-baseline.json`
+#     and ratcheted strictly downward toward `target_upward_edges = 0`.
+#   - Every top-level module in `src/` MUST be mapped below (fail-closed).
+
+version = 1
+target_upward_edges = 0
+
+# Backward-compatibility `pub use <target> as <alias>;` re-exports in `src/lib.rs`.
+[aliases]
+db = "storage"
+permissions = "governance"
+
+# Production files placed at `src/<file>.rs` that are `#[path = "..."]` submodules
+# of a top-level module rather than independent crate-root modules.
+[path_owners]
+daemon_runtime_maintenance_tick_10009 = "daemon_runtime"
+
+# Top-level `src/` files or directories that are strictly `#[cfg(test)]`-gated
+# in their parent module. `layering_lint.py` verifies every entry here is
+# actually `#[cfg(test)]`-gated in `src/` (fail-closed against misclassification).
+[test_only]
+modules = [
+  "daemon_runtime_10292_tests",
+  "daemon_runtime_1579_tests",
+  "daemon_runtime_shutdown_tests",
+  "failure_hook_tests",
+  "secret_screen_linear_9599_tests",
+  "test_resolver",
+  "test_support",
+  "tls_bootstrap_not_durable_10310_tests",
+  "toon_principal_cell_8684_tests",
+]
+
+[[layers]]
+rank = 0
+name = "L0"
+crate_group = "ai-memory-core"
+description = "Pure domain models, DTOs, errors, validation, visibility, profiles, receipts, and leaf utilities"
+modules = [
+  "build_features",
+  "claim",
+  "color",
+  "content_patch",
+  "durability",
+  "errors",
+  "eval_clock",
+  "harness",
+  "kg",
+  "log_paths",
+  "models",
+  "notify_dedup",
+  "parsing",
+  "partition",
+  "profile",
+  "replication",
+  "retention",
+  "sizes",
+  "stop_signal",
+  "toon",
+  "url_display",
+  "validate",
+  "visibility",
+  "write_receipt",
+  "yaml_frontmatter",
+]
+
+[[layers]]
+rank = 1
+name = "L1"
+crate_group = "ai-memory-security"
+description = "Identity, crypto, encryption, governance, config, posture, secret screening, signed events, audit, logging, metrics, and cost"
+modules = [
+  "agent_key_file",
+  "approvals",
+  "audit",
+  "config",
+  "config_redact",
+  "coordination_audit",
+  "coordination_guard",
+  "cost",
+  "egress",
+  "encryption",
+  "enterprise_federation_posture",
+  "export_paging",
+  "export_scope",
+  "export_sealed",
+  "export_taxonomy",
+  "governance",
+  "identity",
+  "keys",
+  "logging",
+  "loopback_key_bootstrap",
+  "metrics",
+  "mtls_agent_binding",
+  "ns_standard_ancestor",
+  "quotas",
+  "revisions",
+  "role_grounding",
+  "runtime_context",
+  "secret_screen",
+  "security_profile",
+  "sequencer",
+  "signed_events",
+  "spawn_audit",
+  "store_url",
+  "store_url_writer",
+  "swarm_guard",
+  "tls",
+  "tls_bootstrap",
+  "transit_encryption",
+  "trust",
+]
+
+[[layers]]
+rank = 2
+name = "L2"
+crate_group = "ai-memory-ml"
+description = "Embeddings, reranker, HNSW/ANN vector index, LLM, and inference backends"
+modules = [
+  "embeddings",
+  "hnsw",
+  "inference",
+  "llm",
+  "llm_cli_wrap",
+  "reranker",
+  "vectorlite",
+]
+
+[[layers]]
+rank = 3
+name = "L3"
+crate_group = "ai-memory-store"
+description = "SAL trait surface, concrete SQLite/PostgreSQL storage backends, migrations, and low-level store primitives"
+modules = [
+  "actions",
+  "checkpoints",
+  "confidence",
+  "corroboration",
+  "erasure",
+  "migrate",
+  "observations",
+  "offload",
+  "routines",
+  "signals",
+  "storage",
+  "store",
+]
+
+[[layers]]
+rank = 4
+name = "L4"
+crate_group = "ai-memory-engine"
+description = "Curator, autonomy, atomisation, portability, hooks, A2A protocol, federation, wake hub/client/sink, and subscriptions"
+modules = [
+  "a2a",
+  "atomisation",
+  "autonomy",
+  "background",
+  "boot_cluster",
+  "curator",
+  "decision",
+  "federation",
+  "forensic",
+  "hooks",
+  "inbox_wake",
+  "mine",
+  "multistep_ingest",
+  "notification",
+  "persona",
+  "portability",
+  "recover",
+  "reload",
+  "subscriptions",
+  "synthesis",
+  "transcripts",
+  "wake_client",
+  "wake_hub",
+  "wake_sink",
+  "write_events",
+]
+
+[[layers]]
+rank = 5
+name = "L5"
+crate_group = "ai-memory-surface"
+description = "MCP stdio surface, HTTP Axum handlers, CLI, daemon runtime, benchmarks, and root crate entrypoints"
+modules = [
+  "bench",
+  "bench_relevance",
+  "cli",
+  "daemon_runtime",
+  "handlers",
+  "lib",
+  "main",
+  "mcp",
+]
