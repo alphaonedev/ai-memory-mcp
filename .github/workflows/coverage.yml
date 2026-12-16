@@ -404,6 +404,9 @@ jobs:
 
       - name: Install cargo-llvm-cov
         env:
+          # Isolate both CARGO_HOME and HOME per shard so concurrent coverage
+          # shards on f2 never race inside shared $HOME/.install-action/{tmp,bin}.
+          HOME: ${{ runner.temp }}/install-action-home
           CARGO_HOME: ${{ runner.temp }}/cargo-llvm-cov-home
         uses: taiki-e/install-action@6001e75680da9482e125349961b715573ec77af8 # cargo-llvm-cov
         with:
@@ -439,8 +442,8 @@ jobs:
           PG_CONTAINER="pg-age-cov-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-s${COV_SHARD}"
           PG_PORT="$(( 15432 + (GITHUB_RUN_ID % 1000) * 3 + COV_SHARD ))"
           docker rm -f "$PG_CONTAINER" 2>/dev/null || true
-          docker run -d --name "$PG_CONTAINER" -p "${PG_PORT}:5432" \
-            -e POSTGRES_USER=ai_memory -e POSTGRES_PASSWORD=ai_memory_test -e POSTGRES_DB=postgres \
+          POSTGRES_PASSWORD=ai_memory_test docker run -d --name "$PG_CONTAINER" -p "${PG_PORT}:5432" \
+            -e POSTGRES_USER=ai_memory -e POSTGRES_PASSWORD -e POSTGRES_DB=postgres \
             -v "$TLS_DIR:/certs-src:ro" \
             apache/age:release_PG16_1.6.0 \
             bash -c 'mkdir -p /certs && cp /certs-src/server.crt /certs-src/server.key /certs && chown postgres:postgres /certs/* && chmod 600 /certs/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key -c max_connections=200'
@@ -801,9 +804,11 @@ jobs:
 
       - name: Install cargo-llvm-cov
         env:
-          # f2 self-hosted runners harden ~/.cargo/bin as chattr +i immutable;
-          # a non-existent CARGO_HOME routes taiki-e/install-action to
-          # ~/.install-action/bin and adds it to GITHUB_PATH cleanly.
+          # f2 self-hosted runners harden ~/.cargo/bin as chattr +i immutable,
+          # and concurrent coverage shards share runner $HOME; isolating both
+          # HOME and CARGO_HOME routes taiki-e/install-action to a per-job
+          # $RUNNER_TEMP/install-action-home/.install-action/{tmp,bin}.
+          HOME: ${{ runner.temp }}/install-action-home
           CARGO_HOME: ${{ runner.temp }}/cargo-llvm-cov-home
         uses: taiki-e/install-action@6001e75680da9482e125349961b715573ec77af8 # cargo-llvm-cov
         with:
@@ -870,8 +875,8 @@ jobs:
           PG_CONTAINER="pg-age-cov-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-merge"
           PG_PORT="$(( 15432 + (GITHUB_RUN_ID % 1000) * 3 ))"
           docker rm -f "$PG_CONTAINER" 2>/dev/null || true
-          docker run -d --name "$PG_CONTAINER" -p "${PG_PORT}:5432" \
-            -e POSTGRES_USER=ai_memory -e POSTGRES_PASSWORD=ai_memory_test -e POSTGRES_DB=postgres \
+          POSTGRES_PASSWORD=ai_memory_test docker run -d --name "$PG_CONTAINER" -p "${PG_PORT}:5432" \
+            -e POSTGRES_USER=ai_memory -e POSTGRES_PASSWORD -e POSTGRES_DB=postgres \
             -v "$TLS_DIR:/certs-src:ro" \
             apache/age:release_PG16_1.6.0 \
             bash -c 'mkdir -p /certs && cp /certs-src/server.crt /certs-src/server.key /certs && chown postgres:postgres /certs/* && chmod 600 /certs/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key'
