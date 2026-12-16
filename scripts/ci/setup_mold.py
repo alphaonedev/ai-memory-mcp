@@ -365,8 +365,8 @@ def append_github_path(github_path: Path, directory: Path) -> None:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--github-env", help="path to $GITHUB_ENV file")
-    parser.add_argument("--github-path", help="path to $GITHUB_PATH file")
+    parser.add_argument("--env-file", help="path to $GITHUB_ENV file")
+    parser.add_argument("--path-file", help="path to $GITHUB_PATH file")
     parser.add_argument("--work-dir", help="disk-backed scratch dir (defaults to $RUNNER_TEMP)")
     args = parser.parse_args(argv)
 
@@ -401,18 +401,18 @@ def main(argv=None) -> int:
         return EXIT_OK
 
     ld_mold_discoverable = bool(shutil.which("ld.mold")) or (
-        extra_path_dir is not None and (extra_path_dir / "ld.mold").exists() and bool(args.github_path)
+        extra_path_dir is not None and (extra_path_dir / "ld.mold").exists() and bool(args.path_file)
     )
     if not ld_mold_discoverable:
         wa.out(wa.annotation("warning", "mold present but ld.mold is not discoverable on PATH; falling back to default system linker"))
         return EXIT_OK
 
-    if extra_path_dir is not None and args.github_path:
-        append_github_path(Path(args.github_path), extra_path_dir)
+    if extra_path_dir is not None and args.path_file:
+        append_github_path(Path(args.path_file), extra_path_dir)
 
     new_rustflags = merged_rustflags(os.environ.get("RUSTFLAGS", ""))
-    if args.github_env:
-        append_github_env(Path(args.github_env), "RUSTFLAGS", new_rustflags)
+    if args.env_file:
+        append_github_env(Path(args.env_file), "RUSTFLAGS", new_rustflags)
 
     wa.out(wa.log_line("setup_mold: enabled %s (RUSTFLAGS=%s)" % (version, new_rustflags)))
     return EXIT_OK

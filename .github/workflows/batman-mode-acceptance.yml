@@ -139,7 +139,7 @@ jobs:
           # #9681: a pull_request or merge_group run restores, never writes.
           save-if: ${{ github.event_name == 'push' }}
       - name: Configure mold linker (Linux)
-        run: python3 -I scripts/ci/setup_mold.py --github-env "$GITHUB_ENV" --github-path "$GITHUB_PATH"
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
       - name: Build release binary
         run: cargo build --locked --profile ci-release --bin ai-memory
       - name: Compose stack boot smoke (#3838)

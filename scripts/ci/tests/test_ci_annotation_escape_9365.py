@@ -1692,7 +1692,7 @@ def sibling_work_argv(rel, fx):
         "scripts/test/pg_isolated_binary.py": ["setup", "--emit-env", "--db", "ai_memory_9365"],
         "scripts/ci/hf_home_private.py": ["--runner-temp", str(target), "--workspace", str(work / "ws"),
                                           "--github-env", out],
-        "scripts/ci/setup_mold.py": ["--github-env", out, "--work-dir", str(work)],
+        "scripts/ci/setup_mold.py": ["--env-file", out, "--work-dir", str(work)],
     }.get(rel, ["--help"])
 
 

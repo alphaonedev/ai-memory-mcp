@@ -1070,7 +1070,7 @@ jobs:
           # #9681: a pull_request or merge_group run restores, never writes.
           save-if: ${{ github.event_name == 'push' }}
       - name: Configure mold linker (Linux)
-        run: python3 -I scripts/ci/setup_mold.py --github-env "$GITHUB_ENV" --github-path "$GITHUB_PATH"
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
       - name: Check formatting
         run: cargo fmt --check
       - name: Clippy
@@ -2156,7 +2156,7 @@ jobs:
 
       - name: Configure mold linker (Linux)
         if: needs.classify.outputs.cargo_skip != 'true' && runner.os == 'Linux' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
-        run: python3 -I scripts/ci/setup_mold.py --github-env "$GITHUB_ENV" --github-path "$GITHUB_PATH"
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
 
       # #3539 HYGIENE — NOT the fix. The `Check (macos-fed,sqlite)` failure
       # this addresses came from a process-global INSIDE the lib test binary
@@ -3612,7 +3612,7 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
 
       - name: Configure mold linker (Linux)
-        run: python3 -I scripts/ci/setup_mold.py --github-env "$GITHUB_ENV" --github-path "$GITHUB_PATH"
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
 
       - name: Clippy (sal-postgres feature, lib + tests)
         run: cargo clippy --locked --features sal-postgres --tests -- -D warnings -D clippy::all -D clippy::pedantic
@@ -3787,7 +3787,7 @@ jobs:
 
       - name: Configure mold linker (Linux)
         if: needs.classify.outputs.cargo_skip != 'true' && matrix.once
-        run: python3 -I scripts/ci/setup_mold.py --github-env "$GITHUB_ENV" --github-path "$GITHUB_PATH"
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
 
       # cargo-audit runs once (the advisory DB is platform-independent) — on
       # the android `once` entry so it does not multiply across the targets.
@@ -3908,7 +3908,7 @@ jobs:
           cache-directories: ${{ runner.temp }}/cargo-nextest
 
       - name: Configure mold linker (Linux)
-        run: python3 -I scripts/ci/setup_mold.py --github-env "$GITHUB_ENV" --github-path "$GITHUB_PATH"
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
 
       # shell: bash on every tee step below: the step status is cargo's own (PIPESTATUS[0]), so the tee (#9709)
       # can neither mask a red cargo command nor turn a green one red; the log directory is best effort.
@@ -4044,7 +4044,7 @@ jobs:
           cache-directories: ${{ runner.temp }}/cargo-nextest
 
       - name: Configure mold linker (Linux)
-        run: python3 -I scripts/ci/setup_mold.py --github-env "$GITHUB_ENV" --github-path "$GITHUB_PATH"
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
 
       # shell: bash on every tee step below: the step status is cargo's own (PIPESTATUS[0]), so the tee (#9709)
       # can neither mask a red cargo command nor turn a green one red; the log directory is best effort.

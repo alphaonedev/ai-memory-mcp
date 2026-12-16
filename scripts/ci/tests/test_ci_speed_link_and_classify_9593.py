@@ -136,7 +136,7 @@ ALLOWED_SETTING_SITES = (
 # none can name a debuginfo variable: the loop is over the two passphrase names, and the helpers
 # are scripts/ci/shared_cargo_target.py, scripts/ci/sccache_env.py and
 # scripts/test/pg_isolated_binary.py, none of which mentions debuginfo.
-_SETUP_MOLD_RUN = 'run: python3 -I scripts/ci/setup_mold.py --github-env "$GITHUB_ENV" --github-path "$GITHUB_PATH"'
+_SETUP_MOLD_RUN = 'run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"'
 ALLOWED_DYNAMIC_ENV_WRITERS = frozenset({
     ("batman-mode-acceptance.yml", "rust-integration", _SETUP_MOLD_RUN),
     ("ci.yml", "lint", _SETUP_MOLD_RUN),

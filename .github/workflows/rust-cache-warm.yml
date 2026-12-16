@@ -187,7 +187,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Configure mold linker (Linux)
-        run: python3 -I scripts/ci/setup_mold.py --github-env "$GITHUB_ENV" --github-path "$GITHUB_PATH"
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
 
       # The debug test build of the hosted sqlite leg (FEAT is empty there), its one
       # cache-kept cargo command. Since #9680 the release-profile smoke and the pinned
@@ -487,7 +487,7 @@ jobs:
 
       - name: Configure mold linker (Linux)
         if: steps.rust-cache.outputs.cache-hit != 'true'
-        run: python3 -I scripts/ci/setup_mold.py --github-env "$GITHUB_ENV" --github-path "$GITHUB_PATH"
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
 
       # The cargo-audit binary, built from source at the #3138 pin with the PR job's own install
       # line. The PR job installs only when the pinned version is missing; here the install is

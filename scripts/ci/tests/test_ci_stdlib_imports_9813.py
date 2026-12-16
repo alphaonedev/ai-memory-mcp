@@ -155,6 +155,8 @@ THIRD_PARTY_ALLOW: dict[tuple[str, str], tuple[int, str, int]] = {
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/ci/sccache_env.py", NONLITERAL % "exec"): (
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/setup_mold.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/ci/sibling_load.py", NONLITERAL % "exec"): (
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/ci/tests/cf_pages_harness_7313.py", "playwright"): (

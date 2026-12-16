@@ -150,8 +150,8 @@ class MainBehaviourTests(unittest.TestCase):
     def test_non_linux_skips_without_modifying_env(self):
         with mock.patch.object(setup_mold.sys, "platform", "darwin"):
             rc = setup_mold.main([
-                "--github-env", str(self.github_env),
-                "--github-path", str(self.github_path),
+                "--env-file", str(self.github_env),
+                "--path-file", str(self.github_path),
                 "--work-dir", str(self.work),
             ])
         self.assertEqual(rc, 0)
@@ -166,8 +166,8 @@ class MainBehaviourTests(unittest.TestCase):
             mock.patch.dict(os.environ, {"RUSTFLAGS": "-C debuginfo=0"}, clear=False),
         ):
             rc = setup_mold.main([
-                "--github-env", str(self.github_env),
-                "--github-path", str(self.github_path),
+                "--env-file", str(self.github_env),
+                "--path-file", str(self.github_path),
                 "--work-dir", str(self.work),
             ])
         self.assertEqual(rc, 0)
@@ -183,8 +183,8 @@ class MainBehaviourTests(unittest.TestCase):
             mock.patch.dict(os.environ, {"RUNNER_ENVIRONMENT": "self-hosted", "RUSTFLAGS": ""}, clear=False),
         ):
             rc = setup_mold.main([
-                "--github-env", str(self.github_env),
-                "--github-path", str(self.github_path),
+                "--env-file", str(self.github_env),
+                "--path-file", str(self.github_path),
                 "--work-dir", str(self.work),
             ])
         self.assertEqual(rc, 0)
@@ -201,7 +201,7 @@ class MainBehaviourTests(unittest.TestCase):
             mock.patch.object(setup_mold, "verify_mold_binary", return_value="mold 2.30.0"),
             mock.patch.dict(os.environ, {"RUSTFLAGS": "", "RUNNER_TEMP": ""}, clear=False),
         ):
-            rc = setup_mold.main(["--github-env", str(self.github_env)])
+            rc = setup_mold.main(["--env-file", str(self.github_env)])
         self.assertEqual(rc, 0)
         self.assertEqual(self.github_env.read_text(encoding="utf-8"), "")
 
