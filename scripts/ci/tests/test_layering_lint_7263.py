@@ -1401,6 +1401,129 @@ class TestRound3FailClosedRegressions(SyntheticRepoMixin, unittest.TestCase):
         self.assertEqual(victim.read_text(encoding="utf-8"), "DO_NOT_TOUCH")
 
 
+class TestRound4ScopeAndKeywordRegressions(SyntheticRepoMixin, unittest.TestCase):
+    """Regression tests for both Round-4 findings (all generic/where/comparison/wrapped-match
+    scope_stack cases and contextual keywords default/macro_rules in struct literals)."""
+
+    def test_generics_where_comparisons_and_wrapped_match_headers(self) -> None:
+        cases = [
+            (
+                "enum_default_generic",
+                "pub enum E<T = u32> {\n"
+                "    #[cfg(test)] Var(T),\n"
+                "    Bad(crate::mcp::Tool, core::marker::PhantomData<T>),\n"
+                "}\n",
+            ),
+            (
+                "enum_where_assoc_eq",
+                "pub enum E<T> where T: Iterator<Item = u32> {\n"
+                "    #[cfg(test)] Var(T),\n"
+                "    Bad(crate::mcp::Tool, core::marker::PhantomData<T>),\n"
+                "}\n",
+            ),
+            (
+                "enum_two_generics",
+                "pub enum E<A, B> {\n"
+                "    #[cfg(test)] Var(A),\n"
+                "    Bad(crate::mcp::Tool, core::marker::PhantomData<(A, B)>),\n"
+                "}\n",
+            ),
+            (
+                "enum_where_two_bounds",
+                "pub enum E<T, U> where T: Send, U: Sync {\n"
+                "    #[cfg(test)] Var(T),\n"
+                "    Bad(crate::mcp::Tool, core::marker::PhantomData<(T, U)>),\n"
+                "}\n",
+            ),
+            (
+                "enum_const_generic_default",
+                "pub enum E<const N: usize = 1> {\n"
+                "    #[cfg(test)] V([u8; N]),\n"
+                "    Bad(crate::mcp::Tool),\n"
+                "}\n",
+            ),
+            (
+                "match_le_scrutinee",
+                "pub fn f(x: u32) { match x <= 1 { #[cfg(test)] true => (), _ => { let _ = crate::mcp::Tool; } } }\n",
+            ),
+            (
+                "match_eq_scrutinee",
+                "pub fn f(x: u32) { match x == 0 { #[cfg(test)] true => (), _ => { let _ = crate::mcp::Tool; } } }\n",
+            ),
+            (
+                "match_ne_scrutinee",
+                "pub fn f(x: u32) { match x != 0 { #[cfg(test)] true => (), _ => { let _ = crate::mcp::Tool; } } }\n",
+            ),
+            (
+                "match_ge_scrutinee",
+                "pub fn f(x: u32) { match x >= 1 { #[cfg(test)] true => (), _ => { let _ = crate::mcp::Tool; } } }\n",
+            ),
+            (
+                "match_bitand_eq_scrutinee",
+                "pub fn f(x: u32) { match x & 1 == 0 { #[cfg(test)] true => (), _ => { let _ = crate::mcp::Tool; } } }\n",
+            ),
+            (
+                "match_in_call_parens",
+                "pub fn sink(_: ()) {}\n"
+                "pub fn f(x: u32) { sink(match x { #[cfg(test)] 0 => (), _ => { let _ = crate::mcp::Tool; } }); }\n",
+            ),
+            (
+                "match_in_array_brackets",
+                "pub fn f(x: u32) { let _ = [match x { #[cfg(test)] 0 => (), _ => { let _ = crate::mcp::Tool; } }]; }\n",
+            ),
+            (
+                "match_after_union_arm_arrow",
+                "pub fn f(x: u32, y: u32) { match x { union => match y { #[cfg(test)] 0 => (), _ => { let _ = crate::mcp::Tool; } } } }\n",
+            ),
+        ]
+        for label, models_rs in cases:
+            with self.subTest(case=label):
+                repo = self.make_repo({"models.rs": models_rs, "mcp.rs": ""}, baseline_edges={})
+                proc = self.run_cli(repo, "--check", "--json")
+                self.assertEqual(
+                    proc.returncode,
+                    LINT.EXIT_VIOLATION,
+                    f"case {label} failed: {proc.stdout}\n{proc.stderr}",
+                )
+                pairs = {
+                    v.get("pair")
+                    for v in json.loads(proc.stdout)["violations"]
+                    if v["kind"] == "new_upward_edge"
+                }
+                self.assertIn("models->mcp", pairs, f"case {label} missed models->mcp")
+
+    def test_contextual_keywords_default_and_macro_rules_in_struct_literals(self) -> None:
+        models_rs = (
+            "pub struct S1 { #[cfg(test)] pub default: u32, pub b: u32 }\n"
+            "pub fn f1(default: u32) -> S1 { S1 { #[cfg(test)] default, b: { let _ = crate::mcp::Tool; 1 } } }\n"
+            "pub fn f2() -> S1 { S1 { #[cfg(test)] default: 1, b: { let _ = crate::handlers::Api; 1 } } }\n"
+            "pub struct S2 { #[cfg(test)] pub macro_rules: u32, pub b: u32 }\n"
+            "pub fn f3(macro_rules: u32) -> S2 { S2 { #[cfg(test)] macro_rules, b: { let _ = crate::storage::Row; 1 } } }\n"
+            "pub fn f4() -> S2 { S2 { #[cfg(test)] macro_rules: 1, b: { let _ = crate::federation::Peer; 1 } } }\n"
+        )
+        repo = self.make_repo(
+            {
+                "models.rs": models_rs,
+                "mcp.rs": "",
+                "handlers.rs": "",
+                "storage.rs": "",
+                "federation.rs": "",
+            },
+            baseline_edges={},
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_VIOLATION)
+        pairs = {
+            v.get("pair")
+            for v in json.loads(proc.stdout)["violations"]
+            if v["kind"] == "new_upward_edge"
+        }
+        self.assertEqual(
+            pairs,
+            {"models->mcp", "models->handlers", "models->storage", "models->federation"},
+        )
+
+
 class TestWorkflowWiring(unittest.TestCase):
     """Verify `.github/workflows/c8-precheck.yml` wires the layering lint gate."""
 

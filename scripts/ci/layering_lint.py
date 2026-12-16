@@ -93,7 +93,33 @@ LEX_STOP_RE = re.compile(
     r'/[/*]|#!?\[|"|\'|(?:\b(?:br|cr|r)[#"])|(?:\b[bc]["\'])'
 )
 SCOPE_TOKEN_RE = re.compile(
-    r"=>|->|[{}\(\)\[\];,=<>]|\b(?:r#)?[A-Za-z_][A-Za-z0-9_]*\b"
+    r"<<=|>>=|==|!=|<=|>=|<<|>>|\+=|-=|\*=|/=|%=|&=|\|=|\^=|=>|->|::"
+    r"|[{}\(\)\[\];,=<>]|\b(?:r#)?[A-Za-z_][A-Za-z0-9_]*\b"
+)
+SCOPE_IGNORE_OPS = frozenset(
+    {
+        "<<=",
+        ">>=",
+        "==",
+        "!=",
+        "<=",
+        ">=",
+        "<<",
+        ">>",
+        "+=",
+        "-=",
+        "*=",
+        "/=",
+        "%=",
+        "&=",
+        "|=",
+        "^=",
+        "->",
+        "::",
+    }
+)
+HEADER_PERSIST_KEYWORDS = frozenset(
+    {"struct", "enum", "union", "fn", "trait", "impl", "mod", "match"}
 )
 BLOCK_COMMENT_TOKEN_RE = re.compile(r"/\*|\*/")
 STRING_ESCAPE_OR_END_RE = re.compile(r'[\\"]')
@@ -1005,6 +1031,29 @@ def _classify_header_words(top_words: list[str]) -> tuple[str, str | None]:
     return "block_or_mod", None
 
 
+def _is_persistent_header(top_words: list[str]) -> bool:
+    """Return True if `top_words` already opens an item or `match` header that must not be
+    cleared by `,` or `=` (e.g. `enum E<A, B = u32> where T: Send, U: Sync`, `match x {`).
+    """
+    idx = 0
+    while idx < len(top_words) and top_words[idx] in (
+        "pub",
+        "unsafe",
+        "async",
+        "const",
+        "return",
+        "break",
+        "yield",
+    ):
+        idx += 1
+    if idx >= len(top_words):
+        return False
+    lead = top_words[idx]
+    if lead == "union":
+        return idx + 1 < len(top_words)
+    return lead in HEADER_PERSIST_KEYWORDS
+
+
 def _extract_external_mod_from_words(top_words: list[str]) -> str | None:
     """If `top_words` before `;` declares an external `mod <ident>;`, return `<ident>`."""
     if not top_words:
@@ -1070,14 +1119,17 @@ def _peek_block_or_mod_item_kind(text: str, start: int) -> str:
             is_raw = text.startswith("r#", k)
             words.append(ident)
             k = after_ident
-            if is_raw:
-                # Raw identifier (e.g. `r#box! { ... }`, `r#type: val,`, or shorthand `r#type,`)
+            # Check struct-literal field `<ident>,` or `<ident>: ...` FIRST, before
+            # any keyword dispatch (handles contextual keywords `default`, `macro_rules`,
+            # `union`, `r#type`, etc.). No Rust item starts with `<ident>,` or `<ident>:`.
+            if len(words) == 1:
                 nxt = _skip_ws_and_comments(text, k)
                 if nxt < n and (
                     text[nxt] == ","
                     or (text[nxt] == ":" and (nxt + 1 >= n or text[nxt + 1] != ":"))
                 ):
                     return "comma_or_expr"
+            if is_raw:
                 return "block"
 
             if saw_extern and ident == "crate":
@@ -1111,13 +1163,6 @@ def _peek_block_or_mod_item_kind(text: str, start: int) -> str:
 
             if saw_const:
                 return "semicolon"
-            # Check struct-literal field `field: val,` or shorthand `field,`
-            nxt = _skip_ws_and_comments(text, k)
-            if nxt < n and (
-                text[nxt] == ","
-                or (text[nxt] == ":" and (nxt + 1 >= n or text[nxt + 1] != ":"))
-            ):
-                return "comma_or_expr"
             return "block"
         break
 
@@ -1416,8 +1461,9 @@ def strip_cfg_test_prod_code(
     # Active inline-mod directory stack (each entry is list of candidate dirs for that inline mod)
     inline_mod_dirs: list[list[Path]] = []
     pending_inline_mod_paths: list[str] | None = None
-    # Per-brace O(1) statement-header tracker: [top_words, p_d, b_d, angle_d]
-    scope_stack: list[list[Any]] = [[[], 0, 0, 0]]
+    # Per-delimiter O(1) statement-header tracker: [top_words, angle_d]
+    # Pushed on `(`, `[`, and `{`; popped on matching `)`, `]`, and `}`.
+    scope_stack: list[list[Any]] = [[[], 0]]
     out_delim_synced_idx = 0
     seen_non_header_token = False
 
@@ -1428,24 +1474,26 @@ def strip_cfg_test_prod_code(
             out_delim_synced_idx += 1
             for tm in SCOPE_TOKEN_RE.finditer(chunk):
                 t = tm.group(0)
+                if t in SCOPE_IGNORE_OPS:
+                    continue
                 cur = scope_stack[-1]
                 words: list[str] = cur[0]
                 if t == "(":
-                    cur[1] += 1
                     delim_stack.append(("(", "paren", False))
+                    scope_stack.append([[], 0])
                 elif t == ")":
-                    if cur[1] > 0:
-                        cur[1] -= 1
                     if delim_stack and delim_stack[-1][0] == "(":
                         delim_stack.pop()
+                        if len(scope_stack) > 1:
+                            scope_stack.pop()
                 elif t == "[":
-                    cur[2] += 1
                     delim_stack.append(("[", "bracket", False))
+                    scope_stack.append([[], 0])
                 elif t == "]":
-                    if cur[2] > 0:
-                        cur[2] -= 1
                     if delim_stack and delim_stack[-1][0] == "[":
                         delim_stack.pop()
+                        if len(scope_stack) > 1:
+                            scope_stack.pop()
                 elif t == "{":
                     kind, inline_mod_name = _classify_header_words(words)
                     is_imod = inline_mod_name is not None
@@ -1463,41 +1511,43 @@ def strip_cfg_test_prod_code(
                         pending_inline_mod_paths = None
                     delim_stack.append(("{", kind, is_imod))
                     words.clear()
-                    cur[3] = 0
-                    scope_stack.append([[], 0, 0, 0])
+                    cur[1] = 0
+                    scope_stack.append([[], 0])
                 elif t == "}":
                     if delim_stack and delim_stack[-1][0] == "{":
                         _, _, was_imod = delim_stack.pop()
                         if was_imod and inline_mod_dirs:
                             inline_mod_dirs.pop()
-                    if len(scope_stack) > 1:
-                        scope_stack.pop()
+                        if len(scope_stack) > 1:
+                            scope_stack.pop()
                     scope_stack[-1][0].clear()
-                    scope_stack[-1][3] = 0
-                elif cur[1] == 0 and cur[2] == 0:
-                    if t == ";":
-                        ext_mod = _extract_external_mod_from_words(words)
-                        if ext_mod is not None:
-                            base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_base_dir]
-                            for b in base_dirs:
-                                prod_external_mod_cands.append(b / f"{ext_mod}.rs")
-                                prod_external_mod_cands.append(b / ext_mod / "mod.rs")
+                    scope_stack[-1][1] = 0
+                elif t == ";":
+                    ext_mod = _extract_external_mod_from_words(words)
+                    if ext_mod is not None:
+                        base_dirs = inline_mod_dirs[-1] if inline_mod_dirs else [file_base_dir]
+                        for b in base_dirs:
+                            prod_external_mod_cands.append(b / f"{ext_mod}.rs")
+                            prod_external_mod_cands.append(b / ext_mod / "mod.rs")
+                    words.clear()
+                    cur[1] = 0
+                    pending_inline_mod_paths = None
+                elif t == "<":
+                    cur[1] += 1
+                elif t == ">":
+                    if cur[1] > 0:
+                        cur[1] -= 1
+                elif cur[1] > 0:
+                    # Inside `<...>` generic arguments/bounds: ignore `,`, `=`, etc.
+                    continue
+                elif t == "=>":
+                    words.clear()
+                elif t in (",", "="):
+                    if not _is_persistent_header(words):
                         words.clear()
-                        cur[3] = 0
-                        pending_inline_mod_paths = None
-                    elif t in (",", "=", "=>"):
-                        words.clear()
-                        cur[3] = 0
-                    elif t == "->":
-                        pass
-                    elif t == "<":
-                        cur[3] += 1
-                    elif t == ">":
-                        if cur[3] > 0:
-                            cur[3] -= 1
-                    elif cur[3] == 0:
-                        if len(words) < 12:
-                            words.append(t[2:] if t.startswith("r#") else t)
+                else:
+                    if len(words) < 12:
+                        words.append(t[2:] if t.startswith("r#") else t)
 
     while i < n:
         m = LEX_STOP_RE.search(raw_text, i)
