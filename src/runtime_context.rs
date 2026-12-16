@@ -127,6 +127,12 @@ pub struct RuntimeContext {
     /// `Default` (interval `0`), which renders `disabled`: honest about the
     /// absent control rather than presenting an unearned pass.
     pub fts_integrity: Arc<crate::background::fts_integrity::IntegrityStatus>,
+
+    /// v1.0.2 (#10749) — immutable boot-resolved [`EffectivePolicy`], installed
+    /// once in the synchronous pre-runtime phase of `fn main()`. `None` when
+    /// running as a direct library / unbooted test caller (in which case every
+    /// policy reader falls back to its legacy static / env resolution).
+    pub policy: OnceLock<Arc<crate::effective_policy::EffectivePolicy>>,
 }
 
 impl std::fmt::Debug for RuntimeContext {
@@ -156,6 +162,14 @@ impl std::fmt::Debug for RuntimeContext {
                 "reranker",
                 &if self.reranker.get().is_some() {
                     "<reranker>"
+                } else {
+                    "<unset>"
+                },
+            )
+            .field(
+                "policy",
+                &if self.policy.get().is_some() {
+                    "<policy>"
                 } else {
                     "<unset>"
                 },

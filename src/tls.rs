@@ -122,6 +122,11 @@ pub const FED_REQUIRE_SERVER_VERIFY_OFF: &str = "0";
 /// copy of the grammar on that false premise (#3987).
 #[must_use]
 pub fn server_verify_required() -> bool {
+    if let Some(v) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_require_server_verify)
+    {
+        return v;
+    }
     crate::federation::receive_auth::env_flag_default_on(FED_REQUIRE_SERVER_VERIFY_ENV)
 }
 
@@ -142,7 +147,8 @@ pub const FED_ALLOW_PLAINTEXT_PEERS_ENV: &str = "AI_MEMORY_FED_ALLOW_PLAINTEXT_P
 /// the `asi-hard` pin (which requires it unset) and the docs can name it.
 #[must_use]
 pub fn plaintext_peers_allowed() -> bool {
-    false
+    crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_allow_plaintext_peers)
+        .unwrap_or(false)
 }
 
 /// The loopback host set. SSOT shared by the daemon's inbound bind guard
@@ -480,6 +486,11 @@ impl CertPeerBindingMode {
 /// `enforce` only).
 #[must_use]
 pub fn cert_peer_binding_mode() -> CertPeerBindingMode {
+    if let Some(mode) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_cert_peer_binding_mode)
+    {
+        return mode;
+    }
     match std::env::var(FED_CERT_PEER_BINDING_ENV) {
         Err(_) => CertPeerBindingMode::Warn,
         Ok(v) => match CertPeerBindingMode::parse(&v) {

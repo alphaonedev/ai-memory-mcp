@@ -20,6 +20,15 @@ use crate::storage::SynchronousLevel;
 /// agreement / disagreement with the resolved level rather than inventing
 /// a green.
 pub(super) fn check_synchronous(live_synchronous: Option<SynchronousLevel>) -> PostureCheck {
+    check_synchronous_resolved(crate::storage::resolved_synchronous(), live_synchronous)
+}
+
+/// Pure twin of [`check_synchronous`] operating on an already-resolved
+/// [`crate::storage::ResolvedSynchronous`] (used by `evaluate_with_policy`).
+pub(super) fn check_synchronous_resolved(
+    resolved: crate::storage::ResolvedSynchronous,
+    live_synchronous: Option<SynchronousLevel>,
+) -> PostureCheck {
     // ---- 21. PRAGMA synchronous durability posture (#3553) ------------
     // Standard §0.1: the certified SQLite envelope is `synchronous=FULL` —
     // NOT the compiled `NORMAL` default — "or the asi-hard profile", and
@@ -35,7 +44,6 @@ pub(super) fn check_synchronous(live_synchronous: Option<SynchronousLevel>) -> P
     // caller supplied one) is an observation of a connection THIS process
     // opened, and is worded that way — it is corroboration of the funnel,
     // never a claim about a running daemon's connection.
-    let resolved = crate::storage::resolved_synchronous();
     let live_note = match live_synchronous {
         Some(live) if live == resolved.level => {
             "; live PRAGMA synchronous on this process's own read-only connection agrees"

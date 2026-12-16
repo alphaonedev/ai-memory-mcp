@@ -10,6 +10,8 @@
 
 #![allow(clippy::missing_panics_doc)]
 
+use ai_memory::config::AppConfig;
+use ai_memory::effective_policy::{EffectivePolicy, EnvSnapshot};
 use ai_memory::mtls_agent_binding::{AgentBindingMode, MTLS_AGENT_BINDING_ENV};
 use ai_memory::security_profile::{
     ENV_SECURITY_PROFILE, PINNED_KNOB_COUNT, PinAction, SecurityPosture, asi_hard_below_floor,
@@ -62,9 +64,21 @@ fn asi_hard_pins_mtls_agent_binding_enforce_and_refuses_downgrade() {
             }),
             "MTLS_AGENT_BINDING must be pinned from unset"
         );
-        let raw = std::env::var(MTLS_AGENT_BINDING_ENV).expect("pinned in env");
+        // #10749: pinning lives in EffectivePolicy's virtual overlay, never mutating std::env.
+        assert!(
+            std::env::var(MTLS_AGENT_BINDING_ENV).is_err(),
+            "asi-hard must not mutate process env for MTLS_AGENT_BINDING"
+        );
+        let policy = EffectivePolicy::resolve(&AppConfig::default(), &EnvSnapshot::from_process())
+            .expect("EffectivePolicy resolves asi-hard cleanly");
         assert_eq!(
-            AgentBindingMode::resolve(Some(&raw), true).expect("live parse"),
+            policy.effective_env(MTLS_AGENT_BINDING_ENV),
+            Some("enforce")
+        );
+        assert_eq!(policy.mtls_agent_binding_raw.as_deref(), Some("enforce"));
+        assert_eq!(
+            AgentBindingMode::resolve(policy.mtls_agent_binding_raw.as_deref(), true)
+                .expect("live parse"),
             AgentBindingMode::Enforce
         );
     }
@@ -82,6 +96,13 @@ fn asi_hard_pins_mtls_agent_binding_enforce_and_refuses_downgrade() {
         assert!(
             msg.contains("asi-hard") && msg.contains(MTLS_AGENT_BINDING_ENV),
             "refusal for {bad:?} must name posture and knob: {msg}"
+        );
+        let ep_err = EffectivePolicy::resolve(&AppConfig::default(), &EnvSnapshot::from_process())
+            .unwrap_err();
+        assert_eq!(
+            ep_err.to_string(),
+            msg,
+            "EffectivePolicy::resolve and enforce_at_boot refusal must match for {bad:?}"
         );
         let below = asi_hard_below_floor();
         assert!(

@@ -957,6 +957,11 @@ pub fn set_active_permission_rules(rules: Vec<PermissionRule>) {
 /// suspend points.
 #[must_use]
 pub fn active_permission_rules() -> Vec<PermissionRule> {
+    if let Some(rules) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.permission_rules.to_vec())
+    {
+        return rules;
+    }
     ACTIVE_PERMISSION_RULES
         .read()
         .map(|g| g.clone())

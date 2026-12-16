@@ -1168,6 +1168,11 @@ pub(crate) const UNDECRYPTABLE_ROW_SKIPPED_MSG: &str = "at-rest envelope did not
 /// process-env read here is off every hot path.
 #[must_use]
 pub fn strict_decrypt_reads_enabled() -> bool {
+    if let Some(enabled) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.strict_decrypt_reads)
+    {
+        return enabled;
+    }
     std::env::var(ENV_STRICT_DECRYPT_READS)
         .map(|v| {
             let v = v.trim();

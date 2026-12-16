@@ -650,40 +650,21 @@ pub fn at_rest_pending_escrow_warning(shape: DeploymentShape) -> String {
     )
 }
 
-/// Pre-runtime shape enforcement (#3714). MUST run in the synchronous,
-/// single-threaded phase of `fn main()` BEFORE
-/// `security_profile::enforce_at_boot_pre_runtime`, because the posture
-/// pin it applies is a `std::env::set_var` (the same #1889 / #2386
-/// contract as the `KNOBS` pins) and because the posture enforcement
-/// must observe the pinned value.
+/// Pre-runtime shape enforcement (#3714 / #10749). Validates deployment-shape
+/// floors against the loaded config and environment and emits the at-rest
+/// escrow warnings. Pure with respect to the process environment (never calls
+/// `std::env::set_var`); the posture and quarantine pins are applied via
+/// [`crate::effective_policy::EffectivePolicy::resolve`].
 ///
 /// # Errors
-/// Propagates every [`evaluate_boot`] refusal.
+/// Propagates every [`evaluate_boot`] and [`evaluate_quarantine_unattributed`]
+/// refusal.
 pub fn enforce_at_boot_pre_runtime(cfg: &super::AppConfig) -> anyhow::Result<ShapeBootReport> {
     let env = std::env::var(crate::security_profile::ENV_SECURITY_PROFILE).ok();
-    let (report, pin) = evaluate_boot(cfg, env.as_deref())?;
-    if let Some(value) = pin {
-        // SAFETY: called ONLY from the synchronous single-threaded
-        // pre-runtime phase of `fn main()` — before the tracing appender
-        // worker or any tokio runtime worker exists — so no other thread
-        // can be reading the environment concurrently (#1889 / #2386).
-        unsafe {
-            std::env::set_var(crate::security_profile::ENV_SECURITY_PROFILE, value);
-        }
-    }
+    let (report, _pin) = evaluate_boot(cfg, env.as_deref())?;
     let quarantine_raw =
         std::env::var(crate::federation::receive_auth::FED_QUARANTINE_UNATTRIBUTED_ENV).ok();
-    let quarantine = evaluate_quarantine_unattributed(report.shape, quarantine_raw.as_deref())?;
-    if let Some(value) = quarantine {
-        // SAFETY: same single-threaded pre-runtime phase as the posture pin
-        // above (#1889 / #2386).
-        unsafe {
-            std::env::set_var(
-                crate::federation::receive_auth::FED_QUARANTINE_UNATTRIBUTED_ENV,
-                value,
-            );
-        }
-    }
+    let _quarantine = evaluate_quarantine_unattributed(report.shape, quarantine_raw.as_deref())?;
     if report.at_rest_pending_escrow {
         eprintln!("{}", at_rest_pending_escrow_warning(report.shape));
     }
@@ -947,7 +928,8 @@ mod tests {
             );
         }
         enforce_at_boot_pre_runtime(&cfg).expect("shape layer defers to asi-hard");
-        let err = crate::security_profile::enforce_at_boot()
+        let snap = crate::effective_policy::EnvSnapshot::from_process();
+        let err = crate::effective_policy::EffectivePolicy::resolve(&cfg, &snap)
             .expect_err("production with an explicit 0 must refuse to boot")
             .to_string();
         assert!(err.contains("asi-hard"), "{err}");
@@ -1026,6 +1008,15 @@ mod tests {
         }
         let cfg = cfg_with(Some(DeploymentShape::Federated), None);
         enforce_at_boot_pre_runtime(&cfg).unwrap();
-        assert!(crate::federation::receive_auth::quarantine_unattributed_enabled());
+        let policy = crate::effective_policy::EffectivePolicy::resolve(
+            &cfg,
+            &crate::effective_policy::EnvSnapshot::from_process(),
+        )
+        .unwrap();
+        // Zero process env mutation: the virtual overlay activates quarantine.
+        assert!(std::env::var(env).is_err());
+        crate::effective_policy::with_effective_policy(policy, || {
+            assert!(crate::federation::receive_auth::quarantine_unattributed_enabled());
+        });
     }
 }

@@ -250,6 +250,11 @@ pub fn require_agent_attestation_for(surface: WriteSurface) -> bool {
         2 => return true,
         _ => {}
     }
+    if let Some(required) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.require_agent_attestation_for(surface)
+    }) {
+        return required;
+    }
     resolve_require_agent_attestation(
         std::env::var(ENV_REQUIRE_AGENT_ATTESTATION).ok().as_deref(),
         surface,
@@ -281,6 +286,11 @@ pub fn global_strict_attestation_enabled() -> bool {
         1 => return false,
         2 => return true,
         _ => {}
+    }
+    if let Some(strict) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.global_strict_attestation)
+    {
+        return strict;
     }
     matches!(
         std::env::var(ENV_REQUIRE_AGENT_ATTESTATION).ok().as_deref(),
@@ -523,7 +533,10 @@ pub fn reset_for_reowned_row(
 /// every surface; unset or any unrecognized value → the surface-scoped
 /// compiled default (HTTP-direct fails CLOSED, MCP/CLI operator-as-actor stay
 /// permissive) so a typo fails closed on the network surface.
-fn resolve_require_agent_attestation(value: Option<&str>, surface: WriteSurface) -> bool {
+pub(crate) fn resolve_require_agent_attestation(
+    value: Option<&str>,
+    surface: WriteSurface,
+) -> bool {
     match value {
         Some(v) if v == "0" || v.eq_ignore_ascii_case("false") => false,
         Some(v) if crate::security_profile::is_truthy(v) => true,

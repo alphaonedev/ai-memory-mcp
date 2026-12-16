@@ -3254,6 +3254,11 @@ pub(crate) const REQUIRE_PEER_ENROLLMENT_ENV: &str = "AI_MEMORY_FED_REQUIRE_PEER
 /// share the EXACT same resolution logic as the receive-path gate
 /// instead of re-deriving the truthy/falsy grammar a second time.
 pub(crate) fn require_peer_enrollment_enabled() -> bool {
+    if let Some(v) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_require_peer_enrollment)
+    {
+        return v;
+    }
     match std::env::var(REQUIRE_PEER_ENROLLMENT_ENV) {
         Ok(v) => peer_enrollment_value_enabled(&v),
         // UNSET → secure default ON (#1789).
@@ -3305,6 +3310,11 @@ pub(crate) const ALLOW_UNENROLLED_PEERS_ENV: &str = "AI_MEMORY_FED_ALLOW_UNENROL
 /// posture check shares the EXACT combined predicate the live receive
 /// gate uses, instead of checking only half of it.
 pub(crate) fn allow_unenrolled_peers_enabled() -> bool {
+    if let Some(v) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_allow_unenrolled_peers)
+    {
+        return v;
+    }
     std::env::var(ALLOW_UNENROLLED_PEERS_ENV)
         .map(|v| allow_unenrolled_peers_value_enabled(&v))
         .unwrap_or(false)
