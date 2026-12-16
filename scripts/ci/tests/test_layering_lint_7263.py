@@ -2161,11 +2161,12 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
         def checked(
             out: list[str],
             memo: dict[int, bool],
-            dj: dict[tuple[int, int], tuple[int, int] | str] | None = None,
+            dj: dict[tuple[int, int], tuple[object, ...] | str] | None = None,
             aj: dict[tuple[int, int], tuple[int, int] | None] | None = None,
+            last_nonws_char: str | None = None,
         ) -> bool:
-            got = orig_fn(out, memo, dj, aj)
-            exp = orig_fn(out, {}, {}, {})
+            got = orig_fn(out, memo, dj, aj, last_nonws_char)
+            exp = orig_fn(out, {}, {}, {}, None)
             if got != exp:
                 mismatches.append((got, exp))
             return got
@@ -2247,11 +2248,12 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
         def checked(
             out: list[str],
             memo: dict[int, bool],
-            dj: dict[tuple[int, int], tuple[int, int] | str] | None = None,
+            dj: dict[tuple[int, int], tuple[object, ...] | str] | None = None,
             aj: dict[tuple[int, int], tuple[int, int] | None] | None = None,
+            last_nonws_char: str | None = None,
         ) -> bool:
-            got = orig_fn(out, memo, dj, aj)
-            exp = orig_fn(out, {}, {}, {})
+            got = orig_fn(out, memo, dj, aj, last_nonws_char)
+            exp = orig_fn(out, {}, {}, {}, None)
             if got != exp:
                 mismatches.append((got, exp))
             return got
@@ -2268,6 +2270,103 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
         finally:
             LINT._in_generic_param_list = orig_fn
         self.assertEqual(mismatches, [], f"dead-closer parity mismatches: {mismatches}")
+
+    def test_consecutive_cfg_test_items_and_wrapped_imbalanced_delims_stay_linear(self) -> None:
+        pad50 = "let _x = 0;\n" * 4200
+        pad800 = "let _x = 0;\n" * 4000
+        dos_cases = [
+            (
+                "consecutive_cfg_test_fns_4000",
+                "pub fn f() {}\n"
+                + "".join(f"#[cfg(test)] fn t{i}() {{}}\n" for i in range(4000)),
+            ),
+            (
+                "consecutive_cfg_test_arr_2000",
+                "pub fn f() {\n    let _ = [\n        0,\n"
+                + "        #[cfg(test)]\n        1,\n" * 2000
+                + "    ];\n}\n",
+            ),
+            (
+                "valid_match_bare_gt_2000",
+                "pub fn f(x: i32, a: i32, b: i32) { match x { 0 => a > b, "
+                + "#[cfg(test)] 1 => a > b, " * 2000
+                + "_ => false }; }\n",
+            ),
+            (
+                "wrapped_rbracket_parens_400",
+                "pub fn f() { let _ = "
+                + "(" * 400
+                + pad50
+                + "], #[cfg(test)] 1"
+                + "), #[cfg(test)] 1" * 399
+                + "); }\n",
+            ),
+            (
+                "wrapped_rbrace_parens_400",
+                "pub fn f() { let _ = "
+                + "(" * 400
+                + pad50
+                + "}, #[cfg(test)] 1"
+                + "), #[cfg(test)] 1" * 399
+                + "); }\n",
+            ),
+            (
+                "wrapped_brace_rbracket_parens_400",
+                "pub fn f() { let _ = "
+                + "(" * 400
+                + "{ "
+                + pad50
+                + " ] 0 }, #[cfg(test)] 1"
+                + "), #[cfg(test)] 1" * 399
+                + "); }\n",
+            ),
+            (
+                "quad_scale_800",
+                "pub fn f() { let _ = "
+                + "(" * 800
+                + pad800
+                + "], #[cfg(test)] 1"
+                + "), #[cfg(test)] 1" * 799
+                + "); }\n",
+            ),
+        ]
+        for label, src in dos_cases:
+            with self.subTest(case=label):
+                t0 = time.monotonic()
+                _, wt, _, _, _ = LINT.strip_cfg_test_prod_code(src, Path("src/models.rs"))
+                dt = time.monotonic() - t0
+                self.assertFalse(wt)
+                self.assertLess(dt, 0.5, f"{label} took {dt:.3f}s (>= 0.5s)")
+
+        # Exact unmemoized parity on wrapped imbalanced closers and consecutive #[cfg(test)]
+        orig_fn = LINT._in_generic_param_list
+        mismatches: list[tuple[bool, bool]] = []
+
+        def checked(
+            out: list[str],
+            memo: dict[int, bool],
+            dj: dict[tuple[int, int], tuple[object, ...] | str] | None = None,
+            aj: dict[tuple[int, int], tuple[int, int] | None] | None = None,
+            last_nonws_char: str | None = None,
+        ) -> bool:
+            got = orig_fn(out, memo, dj, aj, last_nonws_char)
+            exp = orig_fn(out, {}, {}, {}, None)
+            if got != exp:
+                mismatches.append((got, exp))
+            return got
+
+        LINT._in_generic_param_list = checked
+        try:
+            for s in (
+                "pub fn f() { let _ = (((a ], #[cfg(test)] 1), #[cfg(test)] 2), #[cfg(test)] 3); }\n",
+                "pub fn f() { let _ = ((({ a ] 0 }, #[cfg(test)] 1), #[cfg(test)] 2), #[cfg(test)] 3); }\n",
+                "pub struct S<#[cfg(test)] A, #[cfg(test)] B, #[cfg(test)] const N: usize> { pub x: u32 }\n",
+                "pub fn f() {}\n#[cfg(test)] fn a() {}\n#[cfg(test)] fn b() {}\n",
+            ):
+                LINT.strip_cfg_test_prod_code(s, Path("src/models.rs"))
+        finally:
+            LINT._in_generic_param_list = orig_fn
+        self.assertEqual(mismatches, [], f"r10 jump/memo parity mismatches: {mismatches}")
 
 
 class TestWorkflowWiring(unittest.TestCase):

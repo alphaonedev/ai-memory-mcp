@@ -1395,16 +1395,20 @@ def _classify_cfg_target(text: str, start: int) -> str:
 def _in_generic_param_list(
     out: list[str],
     memo: dict[int, bool],
-    delim_jumps: dict[tuple[int, int], tuple[int, int] | str] | None = None,
+    delim_jumps: dict[tuple[int, int], tuple[Any, ...] | str] | None = None,
     angle_jumps: dict[tuple[int, int], tuple[int, int] | None] | None = None,
+    last_nonws_char: str | None = None,
 ) -> bool:
     """Detect whether the current position at the end of `out` is inside a Rust generic
     parameter list (`< ... >`) in O(n)-amortized total time across the file.
 
-    Combines exact boundary-keyed `memo` (zero-depth chunk boundaries) with lazy
-    matched-delimiter and dead-closer jump caches (`delim_jumps` for `()`/`[]`/`{}` and
-    `angle_jumps` for zero-bracket-depth `<>`). Because `out` is append-only, every chunk,
-    matched nested delimiter pair, and unmatched closer (`a > b`, BOF-dead `)`/`]`/`}`) is
+    Combines an O(1) trailing non-whitespace pre-check (`last_nonws_char`), exact
+    boundary-keyed `memo` (zero-depth chunk boundaries), and lazy delta-carrying
+    delimiter/angle jump caches (`delim_jumps` storing 5-tuple matched jumps
+    `(open_ci, open_pos, dp, db, dc)`, 6-tuple unmatched-opener jumps
+    `(fail_ch, open_ci, open_pos, dp, db, dc)`, or `""` for BOF-dead closers; and
+    `angle_jumps` storing `(open_ci, open_pos)` or `None` for dead `>`). Because `out` is
+    append-only, every chunk, matched/imbalanced delimiter pair, and dead closer is
     traversed at most once across the file while remaining mathematically identical to an
     unmemoized backward scan.
     """
@@ -1448,12 +1452,16 @@ def _in_generic_param_list(
                     ci, pos = step_left(r_ci, r_pos)
         return word, is_raw, ci, pos
 
-    # Fast O(1) exit for `{`, `}`, `;`, `=`, etc. (does not write to `memo`).
-    chk_ci, chk_pos = step_left(end_idx, 0)
-    while chk_ci >= 0 and out[chk_ci][chk_pos].isspace():
-        chk_ci, chk_pos = step_left(chk_ci, chk_pos)
-    if chk_ci < 0 or out[chk_ci][chk_pos] not in ("<", ","):
-        return False
+    # True O(1) trailing non-whitespace pre-check (fallback scan only for direct callers).
+    if last_nonws_char is not None:
+        if last_nonws_char not in ("<", ","):
+            return False
+    else:
+        chk_ci, chk_pos = step_left(end_idx, 0)
+        while chk_ci >= 0 and out[chk_ci][chk_pos].isspace():
+            chk_ci, chk_pos = step_left(chk_ci, chk_pos)
+        if chk_ci < 0 or out[chk_ci][chk_pos] not in ("<", ","):
+            return False
 
     if end_idx in memo:
         return memo[end_idx]
@@ -1466,23 +1474,70 @@ def _in_generic_param_list(
     delim_stack: list[tuple[str, tuple[int, int], tuple[int, int, int]]] = []
     angle_stack: list[tuple[tuple[int, int], int]] = []
 
-    def finish(result: bool, dead_delim: str | None = None) -> bool:
+    def finish(
+        result: bool,
+        dead_info: tuple[str, int, int] | None = None,
+    ) -> bool:
         for b in visited_boundaries:
             memo[b] = result
         if not result:
             for angle_loc, _ in angle_stack:
                 angle_jumps[angle_loc] = None
-            if dead_delim is not None:
+            if dead_info is not None:
+                dead_ch, dead_ci, dead_pos = dead_info
                 for _, d_loc, (p0, b0, c0) in delim_stack:
-                    if dead_delim == "":
+                    if dead_ch == "":
                         delim_jumps[d_loc] = ""
                     elif (
-                        (dead_delim == "(" and p0 == 0)
-                        or (dead_delim == "[" and b0 == 0)
-                        or (dead_delim == "{" and c0 == 0)
+                        (dead_ch == "(" and p0 == 0)
+                        or (dead_ch == "[" and b0 == 0)
+                        or (dead_ch == "{" and c0 == 0)
                     ):
-                        delim_jumps[d_loc] = dead_delim
+                        delim_jumps[d_loc] = (
+                            dead_ch,
+                            dead_ci,
+                            dead_pos,
+                            paren_d - p0,
+                            bracket_d - b0,
+                            brace_d - c0,
+                        )
         return result
+
+    def consume_open_delim(open_ch: str, open_ci: int, open_pos: int) -> bool:
+        """Consume `open_ch` at `(open_ci, open_pos)`; return False iff it underflows depth 0."""
+        nonlocal paren_d, bracket_d, brace_d
+        if open_ch == "(":
+            if paren_d > 0:
+                paren_d -= 1
+            else:
+                return False
+        elif open_ch == "[":
+            if bracket_d > 0:
+                bracket_d -= 1
+            else:
+                return False
+        else:
+            if brace_d > 0:
+                brace_d -= 1
+            else:
+                return False
+        expected_close = MATCHING_CLOSE_DELIM[open_ch]
+        while delim_stack and (
+            delim_stack[-1][2][0] > paren_d
+            or delim_stack[-1][2][1] > bracket_d
+            or delim_stack[-1][2][2] > brace_d
+        ):
+            delim_stack.pop()
+        if delim_stack and delim_stack[-1][0] == expected_close:
+            _, close_loc, (p0, b0, c0) = delim_stack.pop()
+            delim_jumps[close_loc] = (
+                open_ci,
+                open_pos,
+                paren_d - p0,
+                bracket_d - b0,
+                brace_d - c0,
+            )
+        return True
 
     ci, pos = step_left(end_idx, 0)
     while ci >= 0:
@@ -1491,16 +1546,30 @@ def _in_generic_param_list(
         if ch in (")", "]", "}"):
             loc = (ci, pos)
             jump = delim_jumps.get(loc)
+            if jump == "":
+                return finish(False, dead_info=("", -1, -1))
             if isinstance(jump, tuple):
-                ci, pos = jump
-                old_ci = ci
-            elif isinstance(jump, str) and (
-                jump == ""
-                or (jump == "(" and paren_d == 0)
-                or (jump == "[" and bracket_d == 0)
-                or (jump == "{" and brace_d == 0)
-            ):
-                return finish(False, dead_delim=jump)
+                if len(jump) == 5:
+                    tci, tpos, dp, db, dc = jump
+                    ci, pos = tci, tpos
+                    old_ci = ci
+                    paren_d += dp
+                    bracket_d += db
+                    brace_d += dc
+                else:
+                    fail_ch, tci, tpos, dp, db, dc = jump
+                    paren_d += dp
+                    bracket_d += db
+                    brace_d += dc
+                    if (
+                        (fail_ch == "(" and paren_d == 0)
+                        or (fail_ch == "[" and bracket_d == 0)
+                        or (fail_ch == "{" and brace_d == 0)
+                    ):
+                        return finish(False, dead_info=(fail_ch, tci, tpos))
+                    ci, pos = tci, tpos
+                    old_ci = ci
+                    consume_open_delim(fail_ch, tci, tpos)
             else:
                 delim_stack.append((ch, loc, (paren_d, bracket_d, brace_d)))
                 if ch == ")":
@@ -1510,32 +1579,8 @@ def _in_generic_param_list(
                 else:
                     brace_d += 1
         elif ch in ("(", "[", "{"):
-            if ch == "(":
-                if paren_d > 0:
-                    paren_d -= 1
-                else:
-                    return finish(False, dead_delim="(")
-            elif ch == "[":
-                if bracket_d > 0:
-                    bracket_d -= 1
-                else:
-                    return finish(False, dead_delim="[")
-            else:
-                if brace_d > 0:
-                    brace_d -= 1
-                else:
-                    return finish(False, dead_delim="{")
-            expected_close = MATCHING_CLOSE_DELIM[ch]
-            while delim_stack and (
-                delim_stack[-1][2][0] > paren_d
-                or delim_stack[-1][2][1] > bracket_d
-                or delim_stack[-1][2][2] > brace_d
-            ):
-                delim_stack.pop()
-            if delim_stack and delim_stack[-1][0] == expected_close:
-                _, close_loc, saved_depths = delim_stack.pop()
-                if saved_depths == (paren_d, bracket_d, brace_d):
-                    delim_jumps[close_loc] = (ci, pos)
+            if not consume_open_delim(ch, ci, pos):
+                return finish(False, dead_info=(ch, ci, pos))
         elif paren_d == 0 and bracket_d == 0 and brace_d == 0:
             if ch == ";":
                 return finish(False)
@@ -1589,7 +1634,7 @@ def _in_generic_param_list(
                     return finish(memo[boundary])
                 visited_boundaries.append(boundary)
 
-    return finish(False, dead_delim="")
+    return finish(False, dead_info=("", -1, -1))
 
 
 def _skip_rust_item(
@@ -1898,9 +1943,17 @@ def strip_cfg_test_prod_code(
     mod_state = 0
     pending_mod_name = ""
     seen_non_header_token = False
+    last_nonws_char = ""
     generic_param_memo: dict[int, bool] = {}
-    generic_delim_jumps: dict[tuple[int, int], tuple[int, int] | str] = {}
+    generic_delim_jumps: dict[tuple[int, int], tuple[Any, ...] | str] = {}
     generic_angle_jumps: dict[tuple[int, int], tuple[int, int] | None] = {}
+
+    def emit(chunk: str) -> None:
+        nonlocal last_nonws_char
+        out.append(chunk)
+        stripped = chunk.rstrip()
+        if stripped:
+            last_nonws_char = stripped[-1]
 
     def sync_mod_and_depth() -> None:
         nonlocal out_synced_idx, brace_depth, pending_inline_mod_paths
@@ -1998,14 +2051,14 @@ def strip_cfg_test_prod_code(
             tail = raw_text[i:n]
             if tail.strip() and i >= in_inner_attr_until:
                 seen_non_header_token = True
-            out.append(tail)
+            emit(tail)
             break
         ms = m.start()
         if ms > i:
             chunk = raw_text[i:ms]
             if ms > in_inner_attr_until and raw_text[max(i, in_inner_attr_until) : ms].strip():
                 seen_non_header_token = True
-            out.append(chunk)
+            emit(chunk)
         tok = m.group(0)
 
         if tok == "//":
@@ -2038,13 +2091,13 @@ def strip_cfg_test_prod_code(
                 out.append(" ")
                 i = end_ch
             else:
-                out.append("'")
+                emit("'")
                 i = m.end()
             continue
 
         if tok == "#![":
             if ms < inner_attr_guard:
-                out.append("#![")
+                emit("#![")
                 i = m.end()
                 continue
             body, end_b = _read_attr_bracket(raw_text, ms + 2)
@@ -2059,20 +2112,20 @@ def strip_cfg_test_prod_code(
                     out.append("\n" * nl_count if nl_count else " ")
                     i = block_close
                     continue
-                out.append("#![")
+                emit("#![")
                 i = m.end()
                 continue
             sync_mod_and_depth()
             if brace_depth == 0 and not seen_non_header_token:
                 in_inner_attr_until = max(in_inner_attr_until, end_b)
-            out.append("#![")
+            emit("#![")
             i = m.end()
             continue
 
         if tok == "#[":
             seen_non_header_token = True
             if ms < non_test_attr_guard:
-                out.append("#[")
+                emit("#[")
                 i = m.end()
                 continue
             attrs: list[str] = []
@@ -2105,6 +2158,7 @@ def strip_cfg_test_prod_code(
                     generic_param_memo,
                     generic_delim_jumps,
                     generic_angle_jumps,
+                    last_nonws_char=last_nonws_char,
                 )
                 item_header, item_end = _skip_rust_item(
                     raw_text,
@@ -2160,7 +2214,7 @@ def strip_cfg_test_prod_code(
                             test_submods.append(b / ep)
 
             non_test_attr_guard = k
-            out.append("#[")
+            emit("#[")
             i = m.end()
             continue
 
@@ -2174,7 +2228,7 @@ def strip_cfg_test_prod_code(
                 out.append(" ")
                 i = end_ch
             else:
-                out.append(tok)
+                emit(tok)
                 i = m.end()
             continue
 
@@ -2197,11 +2251,11 @@ def strip_cfg_test_prod_code(
         if tok == "r#":
             _, ident_end = _read_rust_ident(raw_text, ms)
             if ident_end > m.end():
-                out.append(raw_text[ms:ident_end])
+                emit(raw_text[ms:ident_end])
                 i = ident_end
                 continue
 
-        out.append(tok)
+        emit(tok)
         i = m.end()
 
     if "mod" in raw_text:
