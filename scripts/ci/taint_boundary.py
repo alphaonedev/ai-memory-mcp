@@ -142,6 +142,7 @@ KNOWN_ACTIONS: dict[str, ActionFacts] = {
     "actions/cache/restore": ActionFacts(),
     "actions/cache/save": ActionFacts(),
     "actions/checkout": ActionFacts(),
+    "actions/download-artifact": ActionFacts(pr_code=True),
     "actions/setup-node": ActionFacts(),
     "actions/setup-python": ActionFacts(),
     "actions/upload-artifact": ActionFacts(),
@@ -4245,6 +4246,75 @@ def _analyse_workflow(name: str, text: str, workflows: dict[str, str], actions: 
             result.verdicts[key] = UNCLASSIFIABLE
 
 
+CROSS_RUN_DOWNLOAD_EVENTS = frozenset({"workflow_run", "pull_request_target", "repository_dispatch", CALL_EVENT})
+CROSS_RUN_DOWNLOAD_WITH_KEYS = frozenset({"run-id", "github-token", "repository"})
+
+
+def _has_cross_run_or_privileged_download(workflows: dict[str, str], actions: dict[str, str]) -> bool:
+    """True when any workflow or action downloads an artifact into a cross-run or privileged context.
+
+    Same-run, read-only, GitHub-hosted ``actions/download-artifact`` handoffs (without
+    ``run-id``/``github-token``/``repository``, no secrets in the job, no write scope, no gate
+    output) stay within one untrusted run and do not cross a trust boundary (the downloading step
+    still carries ``pr_code=True`` in ``KNOWN_ACTIONS``, so any secret/write/output/self-hosted
+    use in that job is caught on its own). Any CLI download (``gh run download``), any composite
+    action download, any cross-run download (``workflow_run``/``pull_request_target``/
+    ``workflow_call``/``run-id``), any unexplained download marker, or any unparseable workflow
+    containing a download marker fails closed to ``True``.
+    """
+    for text in actions.values():
+        low = text.lower()
+        if any(marker in low for marker in DOWNLOAD_MARKERS):
+            return True
+    for name, text in workflows.items():
+        low = text.lower()
+        if not any(marker in low for marker in DOWNLOAD_MARKERS):
+            continue
+        try:
+            doc = parse_yaml(text, name)
+            if not isinstance(doc, dict):
+                return True
+            events = _workflow_events(doc, name)
+            if events & CROSS_RUN_DOWNLOAD_EVENTS:
+                return True
+            jobs = doc.get("jobs")
+            if not isinstance(jobs, dict):
+                return True
+            explained_download = False
+            for job_id, job in jobs.items():
+                if not isinstance(job, dict):
+                    return True
+                steps = job.get("steps")
+                if not isinstance(steps, list):
+                    continue
+                for step in steps:
+                    if not isinstance(step, dict):
+                        continue
+                    run_text = step.get("run")
+                    if isinstance(run_text, str) and any(m in run_text.lower() for m in DOWNLOAD_MARKERS):
+                        return True
+                    uses = step.get("uses")
+                    if not isinstance(uses, str) or _action_name(uses).lower() != "actions/download-artifact":
+                        continue
+                    with_ = step.get("with") if isinstance(step.get("with"), dict) else {}
+                    if any(k.lower() in CROSS_RUN_DOWNLOAD_WITH_KEYS for k in with_):
+                        return True
+                    perms = _permissions(job, doc, f"{name}/{job_id}")
+                    legs = _runs_on_legs(job, f"{name}/{job_id}")
+                    if _has_write(perms) or not all(_leg_hosted(leg) for leg in legs):
+                        return True
+                    if _has_secret_ref(_dump([doc.get("env"), job])):
+                        return True
+                    if job.get("outputs"):
+                        return True
+                    explained_download = True
+            if not explained_download:
+                return True
+        except Unclassifiable as exc:
+            return bool(str(exc)) or True
+    return False
+
+
 def scan_texts(workflows: dict[str, str], actions: dict[str, str] | None = None,
                repo_files: frozenset[str] | set[str] | None = None) -> ScanResult:
     """Classify every job of every workflow given as text (name -> YAML); actions: dir -> YAML.
@@ -4255,7 +4325,7 @@ def scan_texts(workflows: dict[str, str], actions: dict[str, str] | None = None,
     actions = actions or {}
     del repo_files
     result = ScanResult()
-    downloads = any(marker in text for text in workflows.values() for marker in DOWNLOAD_MARKERS)
+    downloads = _has_cross_run_or_privileged_download(workflows, actions)
     for name in sorted(workflows):
         try:
             _analyse_workflow(name, workflows[name], workflows, actions, downloads, result)

@@ -66,7 +66,7 @@ RUST_CACHE_SITES: dict[str, dict[str, int]] = {
     "ci.yml": {"lint": 1, "check": 1, "postgres-feature": 1, "mobile-cross-compile": 1,
                "sal-feature": 1, "vectorlite-feature": 1},
     "coverage.yml": {"per-module-thresholds": 1},
-    "batman-mode-acceptance.yml": {"rust-integration": 1, "bash-integration": 1},
+    "batman-mode-acceptance.yml": {"rust-integration": 1},
     "bench.yml": {"bench": 1, "regenerate-baseline": 1},
     "cert-postgres-age.yml": {"cert-postgres-age": 1},
     "mobile-runtime.yml": {"ios-simulator": 1, "android-emulator": 1},
@@ -172,7 +172,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                      "Target sweep unit tests (#7160)",
                      "Patch applier and generator tests (#9965/#9982/#9983)",
                      "Decide the Check tiers (#8174)"),
-        "lint": ("Check formatting", "Clippy",
+        "lint": ("Configure mold linker (Linux)", "Check formatting", "Clippy",
                  "Clippy (all targets, sal — cfg-stripped doc-lint class)"),
         "build-script-vetting": ("Verify every custom-build package is ledgered",
                                  "Self-test (prove the gate is load-bearing)",
@@ -192,6 +192,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   "Prebuild t0 orchestrator (macOS e1 anti-flake,",
                   "Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)",
                   "Run the pg_isolated_binary live cells (enterprise-fed legs only)",
+                  "Configure mold linker (Linux)",
                   "Install cargo-nextest (#7259)",
                   "Private HF home (#9509)",
                   "Stage HF model cache (#9509)",
@@ -211,18 +212,19 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   "Sweep target/debug to the size cap (self-hosted)",
                   "Sweep per-runner cargo target to the size cap (self-hosted,",
                   "Purge runner TMPDIR leftovers (#7748) (post-job)"),
-        "postgres-feature": ("Clippy (sal-postgres feature, lib + tests)",),
+        "postgres-feature": ("Configure mold linker (Linux)", "Clippy (sal-postgres feature, lib + tests)"),
         # #9680 moved `Security audit` and the release smoke from `check` to the android entry.
         "mobile-cross-compile": ("cargo check (--lib --features sqlite-bundled)",
+                                 "Configure mold linker (Linux)",
                                  "Security audit",
                                  "Build release (once leg — release-profile smoke)",
                                  "Wake-hub publish hand-off as real root (two uids, #3971)"),
-        "sal-feature": ("Clippy (sal feature)", "Build release (sal feature)",
+        "sal-feature": ("Configure mold linker (Linux)", "Clippy (sal feature)", "Build release (sal feature)",
                         "Install cargo-nextest (#7259)",
                         "Private HF home (#9509)",
                         "Stage HF model cache (#9509)",
                         "Run lib tests (sal feature)", "Red cause summary (#9709)"),
-        "vectorlite-feature": ("Clippy (vectorlite feature, all targets)",
+        "vectorlite-feature": ("Configure mold linker (Linux)", "Clippy (vectorlite feature, all targets)",
                                "Install cargo-nextest (#7259)",
                                "Run vectorlite no-native-lib seam tests (#1860)",
                                "Run config-precedence under vectorlite (#2256 feature-gated pin)",
@@ -244,12 +246,12 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                                   "Purge runner TMPDIR leftovers (#7748) (post-job)"),
     },
     "batman-mode-acceptance.yml": {
-        "rust-integration": ("Build release binary", "Compose stack boot smoke (#3838)",
+        "rust-integration": ("Configure mold linker (Linux)", "Build release binary",
+                             "Compose stack boot smoke (#3838)",
                              "init-batman api_key rewrite fixtures (#4291)",
                              "Run Batman Mode regression tests",
                              "Run Form 7 agent-EXTERNAL wiring tests (regression cordon)"),
-        "bash-integration": ("Build release binary + install to PATH",
-                             "Run Batman Mode bash integration suite (quick mode)"),
+        "bash-integration": ("Run Batman Mode bash integration suite (quick mode)",),
         "surface-stability": (),
     },
     "bench.yml": {
@@ -326,6 +328,7 @@ MIRRORED_STEPS: dict[tuple[str, str], tuple[str, ...]] = {
         "actions/setup-node",
         "Install Rust 1.99.1 (matches rust-toolchain.toml pin)",
         "Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)",
+        "Configure mold linker (Linux)",
     ),
     ("coverage.yml", "per-module-thresholds"): (
         "Free disk + add swap (#1148 belt-and-suspenders, aggressive)",
@@ -2081,6 +2084,7 @@ NON_WRITER_ACTIONS: dict[str, str] = {
     "actions/checkout": "fetches the repository",
     CACHE_RESTORE: "restore half of the split cache action: it has no post step",
     "actions/upload-artifact": "uploads a run artifact, not an Actions cache entry",
+    "actions/download-artifact": "downloads a run artifact, not an Actions cache entry",
     "dtolnay/rust-toolchain": "runs rustup; no cache input",
     "taiki-e/install-action": "downloads a pinned binary release; no cache input",
     "marocchino/sticky-pull-request-comment": "writes a PR comment",
@@ -2335,7 +2339,6 @@ UNPAIRED_RUST_CACHE_SITES: dict[tuple[str, str, str], UnpairedSite] = {
     ("ci.yml", "sal-feature", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("ci.yml", "vectorlite-feature", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("batman-mode-acceptance.yml", "rust-integration", ""): UnpairedSite(V12_ISSUES, V12_COLD),
-    ("batman-mode-acceptance.yml", "bash-integration", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("bench.yml", "bench", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("mobile-runtime.yml", "ios-simulator", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("mobile-runtime.yml", "android-emulator", ""): UnpairedSite(V12_ISSUES, V12_COLD),
@@ -3647,6 +3650,9 @@ CI_IF_HOSTED = ("needs.classify.outputs.cargo_skip != 'true' && runner.environme
 CI_IF_LOW_MEM = ("needs.classify.outputs.cargo_skip != 'true' && matrix.leg == "
                  "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true' "
                  "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
+CI_IF_LINUX = ("needs.classify.outputs.cargo_skip != 'true' && runner.os == 'Linux' "
+               "&& env.LEG_SKIP != 'true' "
+               "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
 WARM_IF_CACHE_MISS = "steps.rust-cache.outputs.cache-hit != 'true'"
 WARM_CACHE_ID = "rust-cache"
 WARM_CACHE_NAME = "Rust cache (write the key the PR job restores)"
@@ -3687,6 +3693,9 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             Row("Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)",
                 "Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)",
                 {"if": (CI_IF_LOW_MEM, None)}),
+            Row("Configure mold linker (Linux)",
+                "Configure mold linker (Linux)",
+                {"if": (CI_IF_LINUX, None)}),
             Row("Run tests (impact-aware)", "Build the test targets (no run)", {
                 "name": (ANY, ANY), "run": (ANY, ANY), "shell": ("bash", None),
                 "id": ("run-tests", None),

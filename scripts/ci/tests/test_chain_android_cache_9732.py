@@ -49,7 +49,7 @@ TOOLCHAIN_ACTION = "dtolnay/rust-toolchain"
 NDK_STEPS = ("Install Android NDK r26d", "Configure NDK toolchain for cargo")
 # Written by hand from the android leg (independent of the reader): the cargo lines rust-cache keeps.
 EXPECTED_COMMANDS = (
-    "cargo build --locked --release",
+    "cargo build --locked --profile ci-release",
     "cargo check --locked --target aarch64-linux-android --no-default-features --features "
     "sqlite-bundled --lib",
     "cargo install cargo-audit --locked --force --version 0.22.2",
@@ -115,6 +115,7 @@ ONCE_GATE = f"{SKIP_GATE} && matrix.once"
 AUDIT_ONCE_GATE = f"${{{{ !cancelled() && {ONCE_GATE} }}}}"
 NDK_GATE = f"{SKIP_GATE} && matrix.target == 'aarch64-linux-android'"
 CARGO_CHECK_STEP = "cargo check (--lib --features sqlite-bundled)"
+MOLD_STEP = "Configure mold linker (Linux)"
 AUDIT_PR_STEP = "Security audit"
 AUDIT_WARM_STEP = "Install the pinned cargo-audit (no audit run)"
 AUDIT_WARM_RUN = 'cargo install cargo-audit --locked --force --version "${CARGO_AUDIT_VERSION}"'
@@ -143,6 +144,7 @@ MIRRORS = (
     Row(NDK_STEPS[1], NDK_STEPS[1], {"if": (NDK_GATE, CACHE_GATE)}),
     Row(CARGO_CHECK_STEP, CARGO_CHECK_STEP, {"if": (SKIP_GATE, CACHE_GATE)}),
     Row("actions/setup-python", "actions/setup-python", {"if": (ONCE_GATE, CACHE_GATE)}),
+    Row(MOLD_STEP, MOLD_STEP, {"if": (ONCE_GATE, CACHE_GATE)}),
     Row(AUDIT_PR_STEP, AUDIT_WARM_STEP,
         {"name": (AUDIT_PR_STEP, AUDIT_WARM_STEP), "if": (AUDIT_ONCE_GATE, CACHE_GATE),
          "run": (ANY, AUDIT_WARM_RUN)}),
@@ -189,8 +191,9 @@ EXPRESSION_CLOSE = "}}"
 RUN_DIGESTS = {
     NDK_STEPS[1]: "00650e036555d79d37b5bbfff4ef135b02a338704da1cd0ac7f6198e2ea08d5a",
     CARGO_CHECK_STEP: "2f00f397597c0a1efaafca33b4f78981c17ee0fa5dcf54e95e525c474a1517d9",
-    BUILD_PR_STEP: "5b28776f1756fee3da74170d331353f4f00c0543bc7c52332c931b9ce7b69c70",
-    BUILD_WARM_STEP: "5b28776f1756fee3da74170d331353f4f00c0543bc7c52332c931b9ce7b69c70",
+    MOLD_STEP: "ad7783748ae47cffaf38d3169929c2464388cca3338d0a58ad3911126d3578f4",
+    BUILD_PR_STEP: "b734261985204e154371ccd0b2f52491dc5a7bdfb3e6e5bd6c134ab51e5ca562",
+    BUILD_WARM_STEP: "b734261985204e154371ccd0b2f52491dc5a7bdfb3e6e5bd6c134ab51e5ca562",
 }
 
 
@@ -773,11 +776,13 @@ class MirrorInputs9732(unittest.TestCase):
     def test_a_changed_run_of_the_build_release_step_is_refused_on_either_side(self) -> None:
         for side in SIDES:
             with self.subTest(side=side):
-                got = _on_side(side, (("sub", "run: cargo build --locked --release",
-                                       "run: cargo build --locked --release --features sal"),))
-                pr_val, warm_val = (("cargo build --locked --release --features sal", "cargo build --locked --release")
+                got = _on_side(side, (("sub", "run: cargo build --locked --profile ci-release",
+                                       "run: cargo build --locked --profile ci-release --features sal"),))
+                pr_val, warm_val = (("cargo build --locked --profile ci-release --features sal",
+                                     "cargo build --locked --profile ci-release")
                                     if side == "pr"
-                                    else ("cargo build --locked --release", "cargo build --locked --release --features sal"))
+                                    else ("cargo build --locked --profile ci-release",
+                                          "cargo build --locked --profile ci-release --features sal"))
                 self.assertEqual(got, [_step_diff(BUILD_PR_LABEL, BUILD_WARM_LABEL, "run", pr_val,
                                                   warm_val)])
 
@@ -955,6 +960,7 @@ class MirrorInputs9732(unittest.TestCase):
             ("cargo check (--lib --features sqlite-bundled)",
              "cargo check (--lib --features sqlite-bundled)"),
             ("actions/setup-python", "actions/setup-python"),
+            ("Configure mold linker (Linux)", "Configure mold linker (Linux)"),
             ("Security audit", "Install the pinned cargo-audit (no audit run)"),
             (BUILD_PR_LABEL, BUILD_WARM_LABEL)])
         for row in MIRRORS:
@@ -974,8 +980,9 @@ class MirrorInputs9732(unittest.TestCase):
             NDK_CONFIGURE: "00650e036555d79d37b5bbfff4ef135b02a338704da1cd0ac7f6198e2ea08d5a",
             "cargo check (--lib --features sqlite-bundled)":
                 "2f00f397597c0a1efaafca33b4f78981c17ee0fa5dcf54e95e525c474a1517d9",
-            BUILD_PR_LABEL: "5b28776f1756fee3da74170d331353f4f00c0543bc7c52332c931b9ce7b69c70",
-            BUILD_WARM_LABEL: "5b28776f1756fee3da74170d331353f4f00c0543bc7c52332c931b9ce7b69c70"})
+            MOLD_STEP: "ad7783748ae47cffaf38d3169929c2464388cca3338d0a58ad3911126d3578f4",
+            BUILD_PR_LABEL: "b734261985204e154371ccd0b2f52491dc5a7bdfb3e6e5bd6c134ab51e5ca562",
+            BUILD_WARM_LABEL: "b734261985204e154371ccd0b2f52491dc5a7bdfb3e6e5bd6c134ab51e5ca562"})
         self.assertEqual(JOB_KEYS_MAY_DIFFER, ("name", "needs", "timeout-minutes", "strategy",
                                                "steps"))
         self.assertEqual(set(JOB_KEYS_COMPARED), {"defaults", "container", "services",
@@ -1006,7 +1013,7 @@ EVENT_BODY = "github.event.head_commit.message"
 SIDE_WF = {"pr": (PR_NAME, PR_JOB_ID), "warm": (base.WARM, WARM_JOB_ID)}
 NDK_CONFIGURE = NDK_STEPS[1]
 LS_ANCHOR = 'ls "$TC" | head -40'
-BUILD_RUN_ANCHOR = "run: cargo build --locked --release"
+BUILD_RUN_ANCHOR = "run: cargo build --locked --profile ci-release"
 BUILD_WARM_ANCHOR = "- name: Build release (release-profile smoke)"
 BUILD_PR_ANCHOR = "- name: Build release (once leg"
 CHECK_STEP_ANCHOR = "- name: cargo check (--lib --features sqlite-bundled)"
@@ -1128,7 +1135,8 @@ class ClassInvariants9732(unittest.TestCase):
         for side in SIDES:
             with self.subTest(side=side):
                 got = _on_side(side, (("sub", BUILD_RUN_ANCHOR, f"{BUILD_RUN_ANCHOR} # keep"),))
-                bare, kept = "cargo build --locked --release", "cargo build --locked --release # keep"
+                bare, kept = ("cargo build --locked --profile ci-release",
+                              "cargo build --locked --profile ci-release # keep")
                 pr_val, warm_val = (kept, bare) if side == "pr" else (bare, kept)
                 self.assertEqual(got, [_step_diff(BUILD_PR_LABEL, BUILD_WARM_LABEL, "run", pr_val,
                                                   warm_val)])
@@ -1137,8 +1145,9 @@ class ClassInvariants9732(unittest.TestCase):
         line = f"{BUILD_RUN_ANCHOR} # {EVENT_EXPR}"
         got = _on_side("warm", (("sub", BUILD_RUN_ANCHOR, line),))
         self.assertEqual(got, [
-            _step_diff(BUILD_PR_LABEL, BUILD_WARM_LABEL, "run", "cargo build --locked --release",
-                       f"cargo build --locked --release # {EVENT_EXPR}"),
+            _step_diff(BUILD_PR_LABEL, BUILD_WARM_LABEL, "run",
+                       "cargo build --locked --profile ci-release",
+                       f"cargo build --locked --profile ci-release # {EVENT_EXPR}"),
             _expr_msg("warm", BUILD_WARM_LABEL, line, EVENT_BODY)])
 
     def test_h08_the_same_expression_comment_in_both_ndk_blocks_is_refused(self) -> None:

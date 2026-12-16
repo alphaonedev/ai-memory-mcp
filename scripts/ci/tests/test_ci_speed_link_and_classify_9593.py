@@ -58,7 +58,6 @@ _H, _S = "hosted", "self-hosted"
 _LTO = DEBUG_WORKFLOW_VALUE
 EXPECTED_CARGO_DEBUG: dict = {
     ("batman-mode-acceptance.yml", "rust-integration", ""): (_H, "", ""),
-    ("batman-mode-acceptance.yml", "bash-integration", ""): (_H, "", ""),
     ("bench.yml", "bench", ""): (_H, "", ""),
     ("bench.yml", "regenerate-baseline", ""): (_H, "", ""),
     ("cert-postgres-age.yml", "cert-postgres-age", ""): (_S, "0", "0"),
@@ -137,21 +136,32 @@ ALLOWED_SETTING_SITES = (
 # none can name a debuginfo variable: the loop is over the two passphrase names, and the helpers
 # are scripts/ci/shared_cargo_target.py, scripts/ci/sccache_env.py and
 # scripts/test/pg_isolated_binary.py, none of which mentions debuginfo.
+_SETUP_MOLD_RUN = 'run: python3 -I scripts/ci/setup_mold.py --github-env "$GITHUB_ENV" --github-path "$GITHUB_PATH"'
 ALLOWED_DYNAMIC_ENV_WRITERS = frozenset({
+    ("batman-mode-acceptance.yml", "rust-integration", _SETUP_MOLD_RUN),
+    ("ci.yml", "lint", _SETUP_MOLD_RUN),
     ("ci.yml", "check", "printf '%s=\\n' \"$name\" >> \"$GITHUB_ENV\""),
     ("ci.yml", "check", ('run: python3 -I scripts/ci/shared_cargo_target.py --github-env "$GITHUB_ENV" '
                          '--runner-name "$RUNNER_NAME_ARG"')),
     ("ci.yml", "check", 'run: python3 -I scripts/ci/sccache_env.py --github-env "$GITHUB_ENV"'),
+    ("ci.yml", "check", _SETUP_MOLD_RUN),
     ("ci.yml", "check", ('AI_MEMORY_TEST_POSTGRES_URL="$new_url" python3 -I scripts/test/pg_isolated_binary.py '
                          'setup --db "$CI_FED_DB" --jobs 8 --emit-env >> "$GITHUB_ENV"')),
     ("ci.yml", "check", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                          '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
+    ("ci.yml", "postgres-feature", _SETUP_MOLD_RUN),
+    ("ci.yml", "mobile-cross-compile", _SETUP_MOLD_RUN),
+    ("ci.yml", "sal-feature", _SETUP_MOLD_RUN),
     ("ci.yml", "sal-feature", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                                '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
+    ("ci.yml", "vectorlite-feature", _SETUP_MOLD_RUN),
     ("coverage.yml", "per-module-thresholds", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                                                '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
+    ("postgres-ignored.yml", "postgres-ignored", _SETUP_MOLD_RUN),
+    ("rust-cache-warm.yml", "check-hosted-sqlite", _SETUP_MOLD_RUN),
     ("rust-cache-warm.yml", "coverage", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                                          '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
+    ("rust-cache-warm.yml", "mobile-android-audit-release", _SETUP_MOLD_RUN),
 })
 # What can set a debuginfo level: the cargo profile variables, rustc's -C debuginfo, RUSTFLAGS in any
 # spelling, a cargo --config profile key.

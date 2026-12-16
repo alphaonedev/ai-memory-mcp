@@ -182,7 +182,7 @@ EXPECTED_STEP_IFS = {
     ("mobile-cross-compile", SECURITY_AUDIT): f"${{{{ !cancelled() && {ONCE_GUARD} }}}}",
     ("mobile-cross-compile", RELEASE_SMOKE): ONCE_GUARD,
 }
-RELEASE_SMOKE_RUN = "cargo build --locked --release"
+RELEASE_SMOKE_RUN = "cargo build --locked --profile ci-release"
 SETUP_PYTHON_USES = "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5"
 
 # The audit gate lines the Security audit step runs after the install (base form).

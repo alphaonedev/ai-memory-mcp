@@ -1636,6 +1636,62 @@ class RealWorkflows(unittest.TestCase):
                 self.assertEqual(caught.exception.reason,
                                  reader.BARE_CR if brk == "\r" else reader.LINE_BREAK)
 
+    def test_10749_same_run_untrusted_artifact_handoff_taints_consumer_without_poisoning_uploads(self) -> None:
+        """#10749: same-run, read-only, GitHub-hosted actions/download-artifact does not cross a trust
+        boundary for unrelated uploads, but still taints the consumer job (pr_code=True), while
+        cross-run (run-id:) or privileged downloaders DO flag upload-artifact as class (iv)."""
+        _need_module(self)
+        same_run = HEADER + """\
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build
+        run: cargo build --locked
+      - name: Upload bin
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin
+          path: target/ci-release/ai-memory
+  test:
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download bin
+        uses: actions/download-artifact@v4
+        with:
+          name: bin
+      - name: Verify
+        run: echo ok
+"""
+        res = tb.scan_texts({"handoff.yml": same_run})
+        self.assertEqual(res.unclassifiable, [])
+        self.assertEqual(res.violations, [])
+        self.assertEqual(res.verdicts[("handoff.yml", "build")], "clean")
+        self.assertEqual(res.verdicts[("handoff.yml", "test")], "clean")
+        self.assertEqual(res.taint_steps[("handoff.yml", "test")], "Download bin")
+
+        tainted_consumer = same_run + """\
+      - name: Leak secret
+        env:
+          T: ${{ secrets.T }}
+        run: echo leak
+"""
+        res_bad = tb.scan_texts({"handoff.yml": tainted_consumer})
+        self.assertEqual(res_bad.verdicts[("handoff.yml", "test")], "i")
+
+        cross_run = same_run.replace(
+            "      - name: Download bin\n        uses: actions/download-artifact@v4\n        with:\n          name: bin\n",
+            "      - name: Download bin\n        uses: actions/download-artifact@v4\n        with:\n          name: bin\n          run-id: 12345\n",
+        )
+        res_cross = tb.scan_texts({"handoff.yml": cross_run})
+        self.assertEqual(res_cross.verdicts[("handoff.yml", "build")], "iv")
+
 
 if __name__ == "__main__":
     unittest.main()

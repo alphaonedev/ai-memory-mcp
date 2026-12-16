@@ -97,6 +97,7 @@ EXPECTED = {
             ("Purge runner TMPDIR leftovers (#7748)", guarded(PURGE_7748_GUARD)),
             (ASSERT_RUSTUP, guarded(NOT_HOSTED)),
             ("Install Rust 1.99.1 (matches rust-toolchain.toml pin)", guarded()),
+            ("Configure mold linker (Linux)", guarded()),
             ("Point at the native enterprise-fed tier (per-job ephemeral db)", guarded()),
             ("Load gate (#7795)", guarded()),
             ("cargo test --features sal-postgres -- --ignored", guarded()),
