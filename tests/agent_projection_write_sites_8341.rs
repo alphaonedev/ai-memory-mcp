@@ -80,7 +80,12 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         1,
     ),
     ("storage/migrations.rs", "backfill_memory_cids", 1),
-    ("storage/migrations.rs", "migrate", 5),
+    (
+        "storage/migrations.rs",
+        "backfill_v54_tier_default_expiry",
+        1,
+    ),
+    ("storage/migrations.rs", "migrate", 4),
     ("storage/mod.rs", "INSERT_IF_NEWER_SQL", 1),
     ("storage/mod.rs", "INSERT_UPSERT_SQL", 1),
     ("storage/mod.rs", "SQL_UPDATE_EMBEDDING_NULL_DIM", 1),
