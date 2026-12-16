@@ -234,14 +234,16 @@ section.alt{background:var(--bg2)}
     <div class="dropdown">
       <button type="button" aria-haspopup="true">Guides &#x25BE;</button>
       <div class="dropdown-menu">
-        <a href="./whats-new-v10.html">What's New in v1.0.0 GA<span>Flagship release overview, v78 &rarr; v109 &amp; PG parity</span></a>
+        <a href="./whats-new-v10.html">What's New in v1.0.0 GA &amp; v1.0.1<span>Flagship release overview, v78 &rarr; v109 &amp; PG parity</span></a>
         <a href="./north-star-moonshot.html">The Big 5, North Star &amp; Moonshot<span>Release standards, M1&ndash;M7 &amp; autonomous AI / NHI proofs</span></a>
         <a href="./enterprise-federation-pg19.html">Enterprise Federation (PG 19)<span>PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7</span></a>
         <a href="./singleton-mcp-sqlite.html">Singleton Local-First MCP<span>Rust + SQLite single binary, 7 core / 106 full tools</span></a>
-        <a href="./configuration.html">config.toml Reference<span>Complete v1.0.0 GA config (31 sections, 194 leaves)</span></a>
+        <a href="./configuration.html">config.toml Reference<span>Complete v1.0.1 config (31 sections, 194 leaves)</span></a>
         <a href="./crypto-key-lifecycle.html">Crypto &amp; Key Lifecycle<span>Zero-touch at-rest &amp; 3-leg TLS in-transit sealing</span></a>
         <a href="./batman-mode.html">Batman Mode Security<span>Active defense, 32 ASI-Hard knobs &amp; 25 EF checks</span></a>
-        <a href="./at-a-glance.html">At-a-Glance Atlas<span>Full v1.0.0 architecture &amp; documentation map</span></a>
+        <a href="./benchmarks.html">Benchmarks Suite (v1.0.1)<span>Bare-metal SQLite, PG 19.0 (17.27/3.84 ms), LongMemEval-S 96.4%</span></a>
+        <a href="./performance-tuning.html">Performance Tuning Guide<span>PG 19.0 GIN tuning, SQLite WAL/FTS5, Batman native signer</span></a>
+        <a href="./at-a-glance.html">At-a-Glance Atlas<span>Full v1.0.1 architecture &amp; documentation map</span></a>
         <a href="./audience/developer.html">Developer Documentation<span>MCP, HTTP API (111 routes / 97 paths) &amp; CLI</span></a>
       </div>
     </div>
@@ -264,18 +266,18 @@ section.alt{background:var(--bg2)}
 
 <div class="hero"><div class="wrap hero-in">
   <div class="pill-row">
-    <a class="pill-top" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0"><span class="d"></span> Open Source &middot; Apache License 2.0 &middot; v1.0.0 GA PUBLISHED</a>
+    <a class="pill-top" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.1"><span class="d"></span> Open Source &middot; Apache License 2.0 &middot; v1.0.1 PUBLISHED</a>
   </div>
   <h1 class="hero-h">AI agents are genius amnesiacs.<br><span class="a">We built their memory.</span></h1>
   <p class="hero-sub"><b>ai-memory</b> is a dependable, model-neutral <b>endpoint memory substrate</b> for AI agents — <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">licensed under Apache 2.0</a> — spanning a <b>singleton local-first Rust + SQLite MCP binary</b> on laptops, servers, mobile, IoT, and air-gapped endpoints up to a <b>full-security Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> with encryption, cryptographic attestation, quarantine-at-the-door, Batman Mode active defense, and a forensic audit trail.</p>
 
-  <div class="rigor-strip" aria-label="Verified v1.0.0 GA Engineering Rigor">
+  <div class="rigor-strip" aria-label="Verified v1.0.1 Engineering Rigor">
     <div class="rigor-head">
-      <span class="rigor-kicker">Verified v1.0.0 GA Engineering Rigor &middot; High-Assurance Infrastructure Grade</span>
-      <span class="rigor-note">Self-assessed &middot; Reproducible in CI &middot; Signed tag <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0"><code>v1.0.0</code></a> (<code>a1d2e418b</code>)</span>
+      <span class="rigor-kicker">Verified v1.0.1 Engineering Rigor &middot; High-Assurance Infrastructure Grade</span>
+      <span class="rigor-note">Self-assessed &middot; Reproducible in CI &middot; Signed tag <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.1"><code>v1.0.1</code></a> (<code>913f27ecc</code> &middot; drop-in over <code>v1.0.0</code> GA)</span>
     </div>
     <div class="rigor-grid">
-      <div class="rcard"><div class="rv vital">92.47%</div><div class="rl">Global Line Coverage</div><div class="rs">179/179 per-module floors PASS (ratchet &ge;90%)</div></div>
+      <div class="rcard"><div class="rv vital">92.44%</div><div class="rl">Global Line Coverage</div><div class="rs">179/179 per-module floors PASS (ratchet &ge;90%)</div></div>
       <div class="rcard"><div class="rv">22,578</div><div class="rl">Passing Tests</div><div class="rs">1.50M lines of Rust (1.99.1) &middot; 0 skipped gates</div></div>
       <div class="rcard"><div class="rv">43 / 43</div><div class="rl">Fail-Closed CI Gates</div><div class="rs">Supply-chain, crypto, PG 19 &amp; security checks</div></div>
       <div class="rcard"><div class="rv vital">5 / 5</div><div class="rl">GA Trust Standards</div><div class="rs">AI NHI Existence-Bet Certified YES (<code>#10684</code>)</div></div>
@@ -299,7 +301,7 @@ section.alt{background:var(--bg2)}
   </div>
 
   <div class="hero-cta">
-    <a class="btn primary" href="#install">Install v1.0.0</a>
+    <a class="btn primary" href="#install">Install v1.0.1</a>
     <a class="btn teal" href="./agent-first-setup.html">For AI Agents: Agent-First Setup &amp; llms.txt</a>
     <a class="btn ghost" href="./ai-agent-user-guide.html">AI Agent User Guide</a>
     <a class="btn ghost" href="./enterprise-federation-pg19.html">Enterprise Federation (PG 19)</a>
@@ -313,12 +315,14 @@ section.alt{background:var(--bg2)}
     <a href="./agent-first-setup.html"><b>Agent-First Setup</b></a>
     <a href="./ai-agent-user-guide.html"><b>AI Agent User Guide</b></a>
     <a href="./docker-deployment.html"><b>Docker Full-Spectrum</b></a>
+    <a href="./benchmarks.html"><b>Benchmarks Suite (v1.0.1)</b></a>
+    <a href="./performance-tuning.html"><b>Performance Tuning</b></a>
     <a href="./whats-new-v10.html">What's New in v1.0.0 GA</a>
     <a href="./north-star-moonshot.html">Big 5 &middot; North Star &middot; Moonshot</a>
     <a href="./configuration.html">config.toml Reference</a>
     <a href="./crypto-key-lifecycle.html">Crypto &amp; Key Lifecycle</a>
     <a href="./batman-mode.html">Batman Mode</a>
-    <a href="./at-a-glance.html">v1.0.0 Atlas</a>
+    <a href="./at-a-glance.html">v1.0.1 Atlas</a>
     <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">Apache License 2.0</a>
   </div>
   <div class="proof">
@@ -331,7 +335,7 @@ section.alt{background:var(--bg2)}
     <span><b>Phase 1:</b> <b>100% PASS</b> (<code>9f6e50992</code>) &middot; <b>5/5 GA Standards</b> &middot; <b>AI NHI Certified YES</b></span>
     <span><b>Boid Poisoning (<code>#10646</code>):</b> <b>100% Completed (17/17)</b></span>
     <span><b>&sect;7 Cert:</b> <code>STATUS=LIVE</code> (2026-12-08 &middot; <code>246fec10e</code>)</span>
-    <span><b>v1.0.0 GA:</b> <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0"><b>PUBLISHED</b></a> (<code>a1d2e418b</code> &middot; <b>92.47%</b> cov)</span>
+    <span><b>v1.0.1:</b> <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.1"><b>PUBLISHED</b></a> (<code>913f27ecc</code> &middot; <b>92.44%</b> cov &middot; zero schema migration)</span>
     <span><b>PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</b></span>
     <span><b>32</b> ASI-Hard knobs &middot; <b>25</b> EF checks</span>
     <span>Rust <b>1.99.1</b></span>
@@ -343,7 +347,7 @@ section.alt{background:var(--bg2)}
   <div class="sec-h">
     <div class="eyebrow">For Autonomous AI Agents (NHIs) &middot; Machine-Readable</div>
     <h2>Readable by machines. <span class="a">Self-installable in minutes.</span></h2>
-    <p>Any AI agent discovering this site or repository can fetch <a href="./llms.txt"><code>llms.txt</code></a> (index) or <a href="./llms-full.txt"><code>llms-full.txt</code></a> (complete single-fetch playbook) to autonomously install, configure, harden, and operate <b>ai-memory v1.0.0</b> &mdash; for either <b>Track 1 (Singleton MCP SQLite)</b> or <b>Track 2 (Enterprise Federation Full Profile + Full Security <code>asi-hard</code> + Batman-Active Mode on PG 19 + Apache AGE + pgvector)</b>.</p>
+    <p>Any AI agent discovering this site or repository can fetch <a href="./llms.txt"><code>llms.txt</code></a> (index) or <a href="./llms-full.txt"><code>llms-full.txt</code></a> (complete single-fetch playbook) to autonomously install, configure, harden, and operate <b>ai-memory v1.0.1</b> &mdash; for either <b>Track 1 (Singleton MCP SQLite)</b> or <b>Track 2 (Enterprise Federation Full Profile + Full Security <code>asi-hard</code> + Batman-Active Mode on PG 19 + Apache AGE + pgvector)</b>.</p>
   </div>
   <div class="hero-topos">
     <a class="htopo" href="./agent-first-setup.html">
@@ -379,11 +383,11 @@ section.alt{background:var(--bg2)}
     <div class="ic"><div class="lbl">Cargo <span class="copy cmd-copy" data-copy="cargo install ai-memory">Copy</span></div><code class="cmd" data-copy="cargo install ai-memory"><b>cargo</b> install ai-memory</code></div>
     <div class="ic"><div class="lbl">Homebrew <span class="copy cmd-copy" data-copy="brew install alphaonedev/tap/ai-memory">Copy</span></div><code class="cmd" data-copy="brew install alphaonedev/tap/ai-memory"><b>brew</b> install alphaonedev/tap/ai-memory</code></div>
     <div class="ic"><div class="lbl">From source <span class="copy cmd-copy" data-copy="cargo install --git https://github.com/alphaonedev/ai-memory-mcp.git">Copy</span></div><code class="cmd" data-copy="cargo install --git https://github.com/alphaonedev/ai-memory-mcp.git"><b>cargo</b> install --git https://github.com/alphaonedev/ai-memory-mcp.git</code></div>
-    <div class="ic"><div class="lbl">Docker (GHCR &middot; full sal-postgres + Batman) <span class="copy cmd-copy" data-copy="docker pull ghcr.io/alphaonedev/ai-memory:1.0.0">Copy</span></div><code class="cmd" data-copy="docker pull ghcr.io/alphaonedev/ai-memory:1.0.0"><b>docker</b> pull ghcr.io/alphaonedev/ai-memory:1.0.0</code></div>
+    <div class="ic"><div class="lbl">Docker (GHCR &middot; full sal-postgres + Batman) <span class="copy cmd-copy" data-copy="docker pull ghcr.io/alphaonedev/ai-memory:1.0.1">Copy</span></div><code class="cmd" data-copy="docker pull ghcr.io/alphaonedev/ai-memory:1.0.1"><b>docker</b> pull ghcr.io/alphaonedev/ai-memory:1.0.1</code></div>
     <div class="ic"><div class="lbl">Run the daemon <span class="copy cmd-copy" data-copy="ai-memory serve --host 127.0.0.1 --port 9077">Copy</span></div><code class="cmd" data-copy="ai-memory serve --host 127.0.0.1 --port 9077"><b>ai-memory</b> serve --host 127.0.0.1 --port 9077</code></div>
     <div class="ic"><div class="lbl">Wire into an MCP client <span class="copy cmd-copy" data-copy="ai-memory install claude-code --apply">Copy</span></div><code class="cmd" data-copy="ai-memory install claude-code --apply"><b>ai-memory</b> install claude-code --apply</code></div>
   </div>
-  <p class="install-note">Full installation, configuration, and upgrade guides &rarr; <a href="./INSTALL.html">INSTALL</a> &middot; <a href="./docker-deployment.html">Docker Full-Spectrum Guide</a> &middot; <a href="./configuration.html">config.toml Reference</a> &middot; <a href="./singleton-mcp-sqlite.html">Singleton SQLite</a> &middot; <a href="./enterprise-federation-pg19.html">Enterprise Federation PG 19</a></p>
+  <p class="install-note">Live <code>v1.0.1</code> channels: Homebrew, crates.io (<code>1.0.1</code>), GHCR (<code>:1.0.1</code>), Fedora/EPEL COPR (<code>1.0.1-1</code>, 6/6 chroots), npm (<code>@alphaone/ai-memory</code>), PyPI (<code>ai-memory-mcp</code>), and <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.1">GitHub Releases v1.0.1</a> (23 assets + CycloneDX SBOM). Guides &rarr; <a href="./INSTALL.html">INSTALL</a> &middot; <a href="./docker-deployment.html">Docker Full-Spectrum Guide</a> &middot; <a href="./configuration.html">config.toml Reference</a> &middot; <a href="./benchmarks.html">Benchmarks Suite</a> &middot; <a href="./performance-tuning.html">Performance Tuning</a></p>
 </div></section>
 
 <!-- PROBLEM -->
@@ -400,7 +404,7 @@ section.alt{background:var(--bg2)}
   <div class="sec-h">
     <div class="eyebrow">What it fixes</div>
     <h2>The 11 ways agent memory <span class="a">quietly betrays a business</span> — each one closed.</h2>
-    <p>Drawn from 2,200+ real issues and audited against the shipping v1.0.0 GA code: the failures that make an AI agent — one, a cluster, a swarm, or a whole hive — act on <b>wrong, leaked, resurrected, or unauthorized</b> memory as if it were the truth. Each is answered by a real, shipping feature and maps to a North-Star pillar — <b>data integrity &middot; security &middot; performance &middot; reliability</b>.</p>
+    <p>Drawn from 2,200+ real issues and audited against the shipping v1.0.1 code: the failures that make an AI agent — one, a cluster, a swarm, or a whole hive — act on <b>wrong, leaked, resurrected, or unauthorized</b> memory as if it were the truth. Each is answered by a real, shipping feature and maps to a North-Star pillar — <b>data integrity &middot; security &middot; performance &middot; reliability</b>.</p>
   </div>
   <div class="grid">
     <div class="feat"><div class="fn">&#x25C6; Data integrity &middot; &#x25CF; Security &middot; &#x25A0; Reliability</div><h3>1 &middot; Deletes that actually forget</h3><p>You tell a customer their data is erased — then a lagging machine somewhere in the fleet quietly brings the record back to life. <b>ai-memory guarantees</b> a delete destroys the data's own encryption key and replicates the <i>erasure itself</i>, so no copy on any node can resurrect it — forgotten stays forgotten, fleet-wide. <i style="opacity:.7">For engineers: filter-required forget + per-record crypto-erase (envelopes 0x03 &amp; 0x05) + replicated erasure outbox with restore-supersede guards.</i></p></div>
@@ -429,7 +433,7 @@ section.alt{background:var(--bg2)}
     <div class="col"><div class="lbl">Phase 1 Live Evidence &middot; #10681 &amp; #10684 CLOSED</div><h3>106/106 tools &middot; 25/25 posture &middot; 4 real bugs fixed</h3><ul>
       <li><b>Stage 1 SQLite MCP (<code>#10681</code>):</b> <b>106 / 106</b> MCP tools + <b>18 / 18</b> feature/CLI/HTTPS/Boid/security/backup-restore checks <b>PASS</b> (<code>0</code> fail, <code>0</code> missing) on both Linux x86_64 &amp; macOS arm64; caught &amp; fixed 3 real bugs (PRs <code>#10682</code>, <code>#10683</code>).</li>
       <li><b>Stage 2 Enterprise Federation PG 19 (<code>#10684</code>):</b> Live heterogeneous two-node <b>PG 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> (<code>sslmode=verify-full</code>): <b>25 / 25</b> <code>doctor --posture enterprise-federation</code> PASS on both nodes, <b>69 / 69</b> cluster/security/federation/DR + <b>12 / 12</b> MCP Batman-Active Forms 1&ndash;7 / <code>#9926</code> Ed25519 session signer / mTLS <code>sync-daemon</code> / signed PG 19 backup PASS; Bug #4 fixed in PR <code>#10685</code> (<code>0</code> audit chain/signature failures on both nodes).</li>
-      <li><b>Transparent boundaries &amp; 3-Continent Cloud V&amp;V (<code>#10687</code> CLOSED):</b> PG Form 2 inline atomiser (<code>#8255</code>), PG spine-write bring-up ceremonies on sidecar (<code>#2217</code>), and <code>#9926</code> MCP session signer via mTLS <code>sync-daemon</code> are transparently documented; Phase 2 &amp; Phase 3 DigitalOcean Cloud V&amp;V (<code>#10687</code> CLOSED) subsequently passed <b>68/68</b> full-spectrum, <b>7,855/7,855</b> Atlas corpus, <b>1,000</b> concurrent NHIs, 9/9 zero-touch CA rotation, and 10m+3m soak with 0 daemon errors. <i>(<b><code>v1.0.0</code> GA PUBLISHED:</b> SSH-signed annotated tag <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0"><code>v1.0.0</code></a> at Commit A <code>a1d2e418b</code>, <code>#9941</code> Commit B cryptographic sign-off <code>1f189a3ca</code>, 43/43 CI GREEN, 92.47% line coverage.)</i></li>
+      <li><b>Transparent boundaries &amp; 3-Continent Cloud V&amp;V (<code>#10687</code> CLOSED):</b> PG Form 2 inline atomiser (<code>#8255</code>), PG spine-write bring-up ceremonies on sidecar (<code>#2217</code>), and <code>#9926</code> MCP session signer via mTLS <code>sync-daemon</code> are transparently documented; Phase 2 &amp; Phase 3 DigitalOcean Cloud V&amp;V (<code>#10687</code> CLOSED) subsequently passed <b>68/68</b> full-spectrum, <b>7,855/7,855</b> Atlas corpus, <b>1,000</b> concurrent NHIs, 9/9 zero-touch CA rotation, and 10m+3m soak with 0 daemon errors. <i>(<b><code>v1.0.0</code> GA PUBLISHED:</b> SSH-signed annotated tag <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.0"><code>v1.0.0</code></a> at Commit A <code>a1d2e418b</code>, <code>#9941</code> Commit B cryptographic sign-off <code>1f189a3ca</code>, 43/43 CI GREEN, 92.47% line coverage. <b><code>v1.0.1</code> Patch 1 PUBLISHED (2026-12-16):</b> zero-migration drop-in tag <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.1"><code>v1.0.1</code></a> at <code>913f27ecc</code>, 92.44% global coverage / 179/179 modules PASS, optional <code>min_score</code> relevance cutoff <code>#10741</code>, and tuned PG 19.0 10K recall at <code>17.27 ms</code> Linux / <code>3.84 ms</code> macOS.)</i></li>
     </ul></div>
     <div class="col tealed"><div class="lbl">Stage 3 &middot; The 5 GA Standards &amp; AI NHI Verdict</div><h3>All 5 Standards PASS &middot; Certified YES (100%)</h3><ul>
       <li><b>1. No Data Destruction (PASS):</b> Append-only revision spines (<code>FORGET</code>/<code>SUPERSEDE</code>/<code>TOMBSTONE</code>), archived recovery, canonical <code>503 RECORD_STOPPED</code> across SQLite, PG 19 &amp; live fleet stop.</li>
@@ -561,7 +565,7 @@ section.alt{background:var(--bg2)}
   <div class="pillars" style="margin-bottom:18px">
     <div class="pil"><div class="g">&#x25C6;</div><h4>Data integrity</h4><p>Big 5 #1 &amp; #2: zero silent data destruction, fail-closed self-protection, schema <code>v109</code>, crypto-erase (<code>0x03</code> &amp; <code>0x05</code>).</p></div>
     <div class="pil"><div class="g">&#x25CF;</div><h4>Security</h4><p>Big 5 #3 &amp; #5: Ed25519 signed writes, 3-leg TLS, zero-touch at-rest sealing, quarantine, Batman Mode, 25/25 EF checks.</p></div>
-    <div class="pil"><div class="g">&#x25B2;</div><h4>Performance</h4><p>Bounded admission control (<code>503</code>), pure recall with <code>ACCESS_SCORE_CAP = 10</code>, live under fleet contention.</p></div>
+    <div class="pil"><div class="g">&#x25B2;</div><h4>Performance</h4><p>v1.0.1 bare-metal: SQLite 1K <code>5.46 ms</code> Linux / <code>2.56 ms</code> macOS, PG 19.0 10K <code>17.27 ms</code> / <code>3.84 ms</code> at 100% R@5, <code>96.4% R@5</code> LongMemEval-S, optional <code>min_score</code> cutoff (<code>#10741</code>) (<a href="./benchmarks.html">Benchmarks</a> &middot; <a href="./performance-tuning.html">Tuning</a>).</p></div>
     <div class="pil"><div class="g">&#x25A0;</div><h4>Reliability</h4><p>Big 5 #4: proven round-trip restore on SQLite &amp; PostgreSQL 19.0, 97/111 (84/97) PG route parity, durable DLQ replay.</p></div>
   </div>
   <div class="explain" style="margin-top:0">
