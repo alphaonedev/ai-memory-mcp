@@ -48,16 +48,24 @@ use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
-use axum::Router;
+#[cfg(feature = "sal")]
+use anyhow::Context;
+use anyhow::Result;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
-use rusqlite::Connection;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+
+#[cfg(test)]
+use axum::Router;
+#[cfg(test)]
+use rusqlite::Connection;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(test)]
+use tokio::sync::Mutex;
 
 use crate::cli::agents::{AgentsArgs, PendingArgs};
 use crate::cli::archive::ArchiveArgs;
@@ -89,46 +97,95 @@ use crate::cli::wake_hub::WakeHubArgs;
 use crate::cli::wake_listen::WakeListenArgs;
 use crate::cli::watch::WatchArgs;
 use crate::cli::wrap::WrapArgs;
-use crate::config::{AppConfig, FeatureTier};
-use crate::embeddings::Embedder;
+use crate::config::AppConfig;
 use crate::handlers::{ApiKeyState, AppState, Db};
+use crate::{bench, bench_relevance, cli, db, tls};
+
+#[cfg(test)]
+use crate::config::FeatureTier;
+#[cfg(test)]
+use crate::embeddings::Embedder;
+#[cfg(test)]
 use crate::hnsw::VectorIndex;
-use crate::{bench, bench_relevance, cli, db, embeddings, federation, hnsw, llm, mcp, tls};
+#[cfg(test)]
+use crate::{embeddings, federation, hnsw, llm, mcp};
+
+mod bootstrap;
+mod builders;
+mod constants;
+mod dispatch;
+#[path = "daemon_runtime_maintenance_tick_10009.rs"]
+mod maintenance_tick_10009;
+mod serve;
+mod supervisors;
+mod sync_daemon;
+mod tls_posture;
+
+pub use bootstrap::ServeBootstrap;
+#[cfg(test)]
+use builders::resolve_embedder_model_reported;
+pub(crate) use builders::{
+    BootEmbedderModel, load_boot_index_entries, resolve_boot_embedder_model,
+};
+pub use builders::{
+    build_embedder, build_llm_client, build_vector_index, spawn_vector_index_boot_load,
+};
+use builders::{run_verify_audit_trail, sqlite_store_url_to_path};
+
+pub(crate) use constants::DEFAULT_DB;
+pub use constants::FatalShutdownError;
+#[cfg(any(test, feature = "sal"))]
+use constants::PENDING_TIMEOUT_DEFAULT_SECS;
+#[cfg(test)]
+use constants::{
+    AGENT_QUOTA_RESET_INTERVAL_SECS, FamilyEmbeddingsCache, GC_INTERVAL_SECS,
+    PENDING_TIMEOUT_SWEEP_INTERVAL_SECS, TRANSCRIPT_LIFECYCLE_SWEEP_INTERVAL_SECS,
+    WAL_CHECKPOINT_INTERVAL_SECS,
+};
+use constants::{
+    DEFAULT_PORT, FINAL_CERTIFICATION_TIMEOUT, SERVER_AUX_TASK_REGISTRY_POISONED,
+    classify_server_failure, fatal_shutdown,
+};
 
 #[cfg(feature = "sal")]
-use crate::migrate;
+pub use maintenance_tick_10009::pg_maintenance_tick;
+pub use maintenance_tick_10009::sqlite_gc_tick;
 
-pub(crate) const DEFAULT_DB: &str = "ai-memory.db";
-const DEFAULT_PORT: u16 = 9077;
-const GC_INTERVAL_SECS: u64 = 30 * crate::SECS_PER_MINUTE as u64;
-/// WAL auto-checkpoint cadence in the HTTP daemon. Bounds `*-wal`
-/// file growth between `SQLite`'s internal page-count checkpoints.
-const WAL_CHECKPOINT_INTERVAL_SECS: u64 = 10 * crate::SECS_PER_MINUTE as u64;
-/// v0.7.0 K2 — pending_actions timeout sweeper cadence. Fires every
-/// 60s and transitions `status='pending'` rows whose age exceeds the
-/// per-row `default_timeout_seconds` (or the global default below) to
-/// `status='expired'`.
-const PENDING_TIMEOUT_SWEEP_INTERVAL_SECS: u64 = 60;
-/// Default per-row TTL applied when a `pending_actions` row has a NULL
-/// `default_timeout_seconds`. 24 hours — matches the operator-facing
-/// `doctor` warning window so a row already classed CRITICAL by
-/// `doctor_oldest_pending_age_secs` is also a sweeper candidate.
-const PENDING_TIMEOUT_DEFAULT_SECS: i64 = crate::SECS_PER_DAY;
-/// v0.7.0 I3 — transcript archive→prune sweeper cadence. The lifecycle
-/// scan walks every transcript row plus a per-candidate join into
-/// `memories`, so we run it less aggressively than the K2 60-second
-/// pending-actions sweeper. 10 minutes is fast enough that operator-
-/// visible drift between TTL expiry and archive is bounded by one
-/// tick, and slow enough that the scan never dominates a busy
-/// daemon's wall-clock.
-const TRANSCRIPT_LIFECYCLE_SWEEP_INTERVAL_SECS: u64 = 600;
-/// v0.7.0 K8 — agent-quota daily-counter reset cadence. The sweep
-/// zeroes `current_memories_today` + `current_links_today` for every
-/// row whose `day_started_at` predates the current UTC date. 60-second
-/// cadence matches the K2 pending-actions sweeper — a single SQL
-/// UPDATE that touches at most one row per registered agent per
-/// midnight crossing.
-const AGENT_QUOTA_RESET_INTERVAL_SECS: u64 = 60;
+#[cfg(feature = "sal")]
+use serve::cmd_migrate;
+#[cfg(any(test, feature = "test-support"))]
+pub use serve::{
+    serve_http_with_shutdown, serve_http_with_shutdown_future,
+    serve_http_with_shutdown_future_and_timeout,
+};
+#[cfg(test)]
+use sync_daemon::urlencoding_minimal;
+
+#[cfg(test)]
+use supervisors::{
+    BlockingTaskGuard, log_erasure_gc_report, run_sqlite_embedding_space_boot_maintenance,
+    spawn_family_embedding_precompute_if_enabled, spawn_gc_loop_with_shadow_retention_tracked,
+    spawn_sqlite_fold_loop_if_enabled, spawn_tracked_blocking,
+};
+pub use supervisors::{
+    build_router, spawn_agent_quota_reset_loop, spawn_gc_loop, spawn_gc_loop_with_shadow_retention,
+    spawn_pending_timeout_sweep_loop, spawn_transcript_lifecycle_sweep_loop,
+    spawn_wal_checkpoint_loop,
+};
+#[cfg(all(test, feature = "sal"))]
+use supervisors::{spawn_postgres_fold_loop_if_enabled, spawn_postgres_maintenance_loop_with_ctx};
+
+pub use tls_posture::{
+    ENV_ALLOW_PLAINTEXT_NONLOOPBACK, ENV_REQUIRE_TLS, TlsMaterial,
+    allow_plaintext_nonloopback_enabled, passphrase_from_file, require_tls_enabled,
+    resolve_admin_agent_ids, resolve_tls_material,
+};
+#[cfg(test)]
+use tls_posture::{
+    api_key_bind_guard, boot_security_posture_warnings, cert_peer_binding_boot_warnings,
+    enforce_admin_header_trust_boot_gate, enforce_unattested_admin_boot_gate, host_is_loopback,
+    require_api_key_strict, require_api_key_strict_value, resolve_local_material, tls_bind_guard,
+};
 
 // ---------------------------------------------------------------------------
 // Clap-derived CLI surface
@@ -1316,91 +1373,6 @@ async fn dispatch_recover_previous_session(
     }
 }
 
-/// #3065 (Wave-2 Cluster B, cert-core) — resolve the LIVE `ADMIN_HEADER_TRUST`
-/// identity boot-gate inputs and apply the refusal. Extracted from [`run`] so
-/// the daemon-side WIRING (posture / header-trust env reads, mTLS-allowlist file
-/// load + fingerprint count, [`crate::handlers::admin_role::AdminHeaderTrustBootInputs`]
-/// assembly, and the refusal → boot-abort) is unit-testable end-to-end — the
-/// pure verdict fn `admin_header_trust_boot_refusal` is separately tested, but
-/// the wiring that feeds it live config is what this covers.
-///
-/// `run` calls this ONCE at boot with the resolved HTTP identity-binding mode,
-/// the enrolled per-agent api-key count, and the `--mtls-allowlist` path.
-/// `Ok(())` permits boot; `Err` refuses (the daemon aborts) — either the pure
-/// `admin_header_trust_boot_refusal` reason (dangerous header-trust topology) or
-/// a fail-closed mTLS-allowlist read error.
-///
-/// Cheap short-circuit: the allowlist file is only read when the gate could
-/// actually bite (certified/asi-hard posture engaged AND header-trust on); the
-/// pure verdict fn re-checks both defensively. Absent `--mtls-allowlist` ⇒ 0
-/// fingerprints (which the `!= 1` boundary refuses under the dangerous combo).
-///
-/// # Errors
-/// Returns the refusal reason for the dangerous header-trust topology, or the
-/// mTLS-allowlist read error (fail-closed — the same file
-/// `load_mtls_rustls_config` would reject moments later).
-pub(crate) async fn enforce_admin_header_trust_boot_gate(
-    http_identity_mode: crate::config::HttpIdentityMode,
-    agent_api_key_count: usize,
-    mtls_allowlist: Option<&std::path::Path>,
-) -> Result<()> {
-    let posture_engaged = crate::security_profile::is_asi_hard()
-        || crate::enterprise_federation_posture::resolve_enterprise_federation_posture_required()?;
-    if !(posture_engaged && crate::handlers::admin_role::admin_header_trust_enabled()) {
-        return Ok(());
-    }
-    let mtls_allowlist_len = match mtls_allowlist {
-        Some(path) => crate::tls::load_fingerprint_allowlist(path)
-            .await
-            .with_context(|| {
-                format!(
-                    "#3065 admin-header-trust boot gate: cannot read the inbound mTLS \
-                     allowlist {}",
-                    path.display()
-                )
-            })?
-            .len(),
-        None => 0,
-    };
-    let inputs = crate::handlers::admin_role::AdminHeaderTrustBootInputs {
-        posture_engaged,
-        header_trust_enabled: true,
-        mtls_allowlist_len,
-        attested_identity_enforced: http_identity_mode == crate::config::HttpIdentityMode::Enforce,
-        agent_api_key_count,
-    };
-    if let Some(reason) = crate::handlers::admin_role::admin_header_trust_boot_refusal(inputs) {
-        anyhow::bail!(reason);
-    }
-    Ok(())
-}
-
-/// #7707 — boot signal for allowlisted admin ids that cannot be key-attested.
-///
-/// Applies [`crate::handlers::admin_role::unattested_admin_boot_reason`]: a WARN
-/// by default, and a boot REFUSAL under the certified / asi-hard posture, the
-/// same posture test [`enforce_admin_header_trust_boot_gate`] (#3065) uses. The
-/// reason is operator log text, never caller-facing.
-///
-/// # Errors
-/// Returns the reason when the posture is engaged and an admin id is unkeyed.
-pub(crate) fn enforce_unattested_admin_boot_gate(
-    http_identity_mode: crate::config::HttpIdentityMode,
-    enrolled: &std::collections::HashMap<String, String>,
-    admin_ids: &[String],
-) -> Result<()> {
-    let Some(reason) = crate::handlers::admin_role::unattested_admin_boot_reason(
-        http_identity_mode,
-        enrolled,
-        admin_ids,
-    ) else {
-        return Ok(());
-    };
-    let posture_engaged = crate::security_profile::is_asi_hard()
-        || crate::enterprise_federation_posture::resolve_enterprise_federation_posture_required()?;
-    crate::handlers::admin_role::unattested_admin_boot_decision(Some(reason), posture_engaged)
-}
-
 /// Top-level CLI dispatch. Called from `main()` after `Cli::parse()`.
 ///
 /// Handles:
@@ -1522,86 +1494,10 @@ pub async fn run(
         crate::enterprise_federation_posture::resolve_enterprise_federation_posture_required()?
     };
     if ef_posture_armed {
-        let checks = crate::enterprise_federation_posture::evaluate(app_config);
-        let mut fail_count = 0usize;
-        for c in &checks {
-            if c.pass {
-                tracing::info!(
-                    target: crate::enterprise_federation_posture::TRACING_TARGET,
-                    control = %c.control,
-                    required = %c.required,
-                    actual = %c.actual,
-                    "enterprise-federation posture: PASS"
-                );
-            } else {
-                fail_count += 1;
-                tracing::warn!(
-                    target: crate::enterprise_federation_posture::TRACING_TARGET,
-                    control = %c.control,
-                    required = %c.required,
-                    actual = %c.actual,
-                    remediation = %c.remediation,
-                    "enterprise-federation posture: FAIL"
-                );
-            }
-        }
-        tracing::warn!(
-            target: crate::enterprise_federation_posture::TRACING_TARGET,
-            checked = checks.len(),
-            failing = fail_count,
-            "enterprise-federation posture ENGAGED (AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE) \
-             — effective posture logged above; `ai-memory doctor --posture enterprise-federation` \
-             for the full report"
-        );
+        dispatch::log_enterprise_federation_banner(app_config);
     }
-    // Seed the process-wide per-agent quota defaults from the resolved
-    // `[limits]` config (env `AI_MEMORY_MAX_*` > `[limits]` > compiled
-    // default). `ensure_row` / the Postgres quota-row auto-inserts read
-    // these when stamping a fresh `agent_quotas` row, so every
-    // subcommand path (serve / mcp / CLI writes) charges the same
-    // operator-tuned daily caps. Idempotent — first writer wins; later
-    // calls are no-ops.
-    {
-        let limits = app_config.resolve_limits();
-        crate::quotas::set_quota_defaults(crate::quotas::QuotaDefaults {
-            max_memories_per_day: limits.max_memories_per_day,
-            max_storage_bytes: limits.max_storage_bytes,
-            max_links_per_day: limits.max_links_per_day,
-        });
-        // #1733 (Pillar-4 4.A) + #2032 M3 — seed the process-wide HTTP
-        // admission-control in-flight cap from the resolved `[limits]` config
-        // (env `AI_MEMORY_MAX_INFLIGHT_REQUESTS` >
-        // `[limits].max_inflight_requests` > CPU-scaled default). Per the
-        // #2032 M3 T3 fail-open→fail-closed flip an UNSET knob resolves to
-        // `config::resolve_default_max_inflight_requests()` (floor 256,
-        // ceiling 4096), so this seeds admission control ON by default; only
-        // an explicit `0` disables it. `build_router_with_timeout` reads it
-        // at router-build time. Idempotent; harmless on the mcp/CLI paths
-        // that never build the HTTP router.
-        crate::set_max_inflight_requests(limits.max_inflight_requests);
-        // #3040 — seed the process-wide list/bulk page-size cap from the same
-        // resolved `[limits]` config (env `AI_MEMORY_MAX_PAGE_SIZE` >
-        // `[limits].max_page_size` > compiled `MAX_BULK_SIZE`). The HTTP surface
-        // reads `AppState.max_page_size`; the MCP stdio list handler has no
-        // `AppState`, so it consults this seeded global — closing the asymmetry
-        // where MCP `memory_list` ignored the OOM guard HTTP honors. Idempotent;
-        // harmless on every subcommand path.
-        crate::set_max_page_size(limits.max_page_size);
-    }
-    // #1579 B7 — seed the process-wide sqlite `PRAGMA mmap_size` from
-    // the resolved `[storage]` config (env `AI_MEMORY_DB_MMAP_SIZE` >
-    // `[storage].db_mmap_size_bytes` > compiled 256 MiB default).
-    // Every subsequent `db::open` on any subcommand path (serve / mcp /
-    // CLI) applies it. Idempotent — first writer wins, same as the
-    // quota seeding above.
     let resolved_storage = app_config.resolve_storage();
-    crate::storage::set_db_mmap_size(resolved_storage.db_mmap_size_bytes);
-    // #1735 (Pillar-4 4.C) — seed the process-wide AGE-projection mode from
-    // the resolved `[storage]` config (env `AI_MEMORY_AGE_PROJECTION_MODE` >
-    // `[storage].age_projection_mode` > compiled default `sync`).
-    // `PostgresStore::link_internal` reads it at write time. Default sync =
-    // byte-identical inline AGE MERGE; harmless on sqlite/mcp/CLI paths.
-    crate::config::set_age_projection_mode(resolved_storage.age_projection_mode);
+    dispatch::seed_runtime_limits_and_storage(app_config, &resolved_storage);
     // v0.9.0 G6 (#1823; production boot seed WIRED by PR-2 hardening) — seed
     // the process-wide append-only revision-spine flag from the resolved
     // `[storage]` config (env `AI_MEMORY_APPEND_ONLY` > `[storage].append_only`
@@ -1674,113 +1570,7 @@ pub async fn run(
             resolved_storage.consolidate_tombstone_sources,
         );
     }
-    // v0.8.1 W1 (#1821 / gap G29) — seed the process-wide credential-screen
-    // mode from the resolved `[security]` config (env
-    // `AI_MEMORY_SECRET_SCREEN_MODE` > `[security].secret_screen_mode` >
-    // compiled default `refuse`). Every subsequent caller-origin write
-    // (validate_content) + the storage funnel (db::insert / insert_if_newer /
-    // postgres store) read it. Default `refuse` screens caller writes;
-    // receive/internal paths degrade to redact. Seeded on every subcommand
-    // path (serve / mcp / CLI) before any write.
-    crate::secret_screen::set_screen_mode(app_config.resolve_secret_screen_mode());
-    // v0.9.0 G10.1 (#1827) — seed the process-wide capability-token config
-    // from the resolved `[capabilities]` block (env `AI_MEMORY_CAPABILITIES`
-    // > `[capabilities].enabled` > compiled default FALSE). Every governance
-    // gate (`db::enforce_governance` + the postgres inline gate) and every
-    // transport edge (MCP `capability` param / `X-AI-Memory-Capability`
-    // header / CLI `--capability`) reads it via
-    // `config::active_capability_config`. Default disabled ⇒ the gate
-    // wrapper is a pure identity and the edges parse nothing —
-    // byte-identical legacy. Seeded on every subcommand path
-    // (serve / mcp / CLI) before any write, mirroring the secret-screen
-    // seed above.
-    crate::config::set_active_capability_config(app_config.load_capability_config());
-    // #10646 G-01 — seed the process-wide swarm circuit breaker from `[swarm_guard]`
-    // TOML config when present (`#[cfg(not(test))]`-gated so parallel lib unit tests
-    // cannot race with boot dispatch).
-    #[cfg(not(test))]
-    if let Some(sg_cfg) = app_config.swarm_guard.clone() {
-        crate::swarm_guard::global_guard().reconfigure(sg_cfg);
-    }
-    // v1.0.0 #2400 — seed the process-wide REPORT-ONLY compaction-enabled flag
-    // from the resolved `[curator.compaction]` config (env
-    // `AI_MEMORY_COMPACTION_ENABLED` #81 > section > compiled `false`). Read
-    // ONLY by the `memory_capabilities` reporter so it can carry the
-    // shipped-feature `enabled` bit; drives NO storage/consolidate behavior (the
-    // live consolidator reads `CuratorConfig.compaction.enabled`, threaded
-    // independently at the curator build sites). `#[cfg(not(test))]`-gated for
-    // TEST ISOLATION ONLY, mirroring the lineage-DAG seed above — the lib's own
-    // `cargo test --lib` build skips it so a `run()` dispatch test cannot flip
-    // the atomic under a concurrent capabilities unit test; the production
-    // binary and every `tests/` integration test exercise the real seed.
-    #[cfg(not(test))]
-    crate::config::set_compaction_enabled(app_config.resolve_compaction_enabled());
-    #[cfg(test)]
-    let _ = app_config.resolve_compaction_enabled();
-    // v1.0.0 #2401 — FAIL CLOSED on a compliance-preset defaults-lie. An
-    // `applied` SOC2/HIPAA/GDPR/FedRAMP preset that sets `encrypt_at_rest = true`
-    // (while the real at-rest content-encryption gate is inactive) or
-    // `pseudonymize_actors = true` (RESERVED — zero consumer at v1.0.0, so
-    // permanently unsatisfiable) used to boot SILENT while the docs + preset
-    // templates advertised the control — the exact bet-the-farm overclaim on a
-    // compliance surface. Per the operator cutline ruling (2026-08-01,
-    // §1-condition-2), a compliance defaults-lie is a HARD BOOT ERROR, not a
-    // WARN: `applied && flag && !real_gate` REFUSES to boot. This binding
-    // prescription governs over the earlier 5-agent WARN vote (a vote cannot
-    // override an explicit operator ruling; Fable escalated the correction on
-    // PR #2897). Refusing is safe + correct here — pre-GA (no fielded v1.0.0 to
-    // brick) and the preset is opt-in, so a HIPAA/GDPR surface never serves
-    // while silently not encrypting at rest. The `encrypt_at_rest` real gate is
-    // `crate::encryption::encryption_enabled(None)` — the exact signal the
-    // storage write path consults for at-rest content sealing.
-    if let Some(compliance) = app_config.effective_audit().compliance.as_ref() {
-        let at_rest_active = crate::encryption::encryption_enabled(None);
-        let claims = compliance.unenforced_claims(at_rest_active);
-        if !claims.is_empty() {
-            for claim in &claims {
-                tracing::error!(
-                    target: "compliance.unenforced",
-                    preset = claim.preset,
-                    field = claim.field,
-                    "COMPLIANCE PRESET OVERCLAIM — [audit.compliance.{preset}].{field} = true is \
-                     ADVERTISED but NOT ENFORCED: {does_not}. Remediation: {remediation}.",
-                    preset = claim.preset,
-                    field = claim.field,
-                    does_not = claim.does_not,
-                    remediation = claim.remediation,
-                );
-            }
-            return Err(anyhow::anyhow!(
-                crate::config::AuditComplianceConfig::overclaim_refusal_message(&claims)
-            ));
-        }
-    }
-    // #1604 — seed the process-wide rerank input-sequence cap from the
-    // resolved `[reranker]` config (env `AI_MEMORY_RERANK_MAX_SEQ` >
-    // `[reranker].max_seq_tokens` > compiled default). Every subsequent
-    // batched cross-encoder rerank forward on any subcommand path
-    // (serve / mcp / CLI) applies it. Idempotent — first writer wins,
-    // same as the mmap seeding above.
-    crate::reranker::set_rerank_max_seq(app_config.resolve_reranker().max_seq_tokens);
-    // n15 — seed the process-wide per-namespace confidence-decay
-    // half-life overrides from `[curator.confidence_decay_half_life_days]`.
-    // `apply_decay_touch` (the recall-time decay updater on any subcommand
-    // path) resolves the per-namespace half-life through this global.
-    // Idempotent — first writer wins, same as the seeding above.
-    crate::confidence::decay::set_namespace_half_life_overrides(
-        app_config.confidence_decay_half_life_overrides(),
-    );
-    // #1590 — seed the process-wide operator-configured default
-    // namespace (Some ONLY when `[storage].default_namespace` — or the
-    // legacy flat field — was explicitly set). Every write surface
-    // (MCP `memory_store`, HTTP `POST /api/v1/memories`, the CLI
-    // namespace ladder) consults this; unconfigured deployments keep
-    // their historical per-surface defaults.
-    crate::config::set_configured_default_namespace(
-        resolved_storage
-            .explicit_default_namespace()
-            .map(str::to_string),
-    );
+    dispatch::seed_runtime_security_and_compliance(app_config, &resolved_storage)?;
     let j = cli.json;
 
     // v1.0.0 #3436 — the `--json` CONTRACT gate, BEFORE any work.
@@ -1832,45 +1622,13 @@ pub async fn run(
                     std::process::exit(2);
                 }
             };
-            // v0.7.0 F6 — `mcp::run_mcp_server` is a synchronous
-            // stdin-reading loop that internally calls
-            // `reqwest::blocking::Client` for every LLM-backed tool
-            // (`memory_consolidate`, `memory_expand_query`,
-            // `memory_auto_tag`, `memory_detect_contradiction`).
-            // Running that on a tokio worker thread directly does
-            // two bad things at once:
-            //   1. Pegs a worker thread on a synchronous read and
-            //      keeps the multi-threaded runtime spinning on
-            //      the remaining workers (the 99.3% CPU
-            //      `clock_gettime` / `mach_absolute_time` poll loop
-            //      observed in Round-2 sample profiling).
-            //   2. Calls `reqwest::blocking::Client::send()` from
-            //      within an active tokio runtime context, which
-            //      either panics ("Cannot start a runtime from
-            //      within a runtime") or silently fails the chat
-            //      RPC ("Failed to send chat request") — the
-            //      proximate cause of the four LLM-backed tools
-            //      returning errors while ollama itself was healthy.
-            // Routing the entire MCP loop through `spawn_blocking`
-            // gives it its own dedicated thread with no tokio
-            // runtime context, so the blocking reqwest calls inside
-            // `OllamaClient::generate` are issued cleanly.
-            let db_path_owned = db_path.clone();
-            let app_config_owned = app_config.clone();
-            // #4347 — SIGTERM / SIGINT / SIGHUP stop the loop gracefully and
-            // run the exit drain; handlers are installed before it starts.
-            // Fail closed: with no stop listener the server would serve, then
-            // lose queued forensic rows to a default-disposition kill.
-            let stop_signals = mcp::shutdown::StopSignals::install().await?;
-            let loop_handle = tokio::task::spawn_blocking(move || {
-                mcp::run_mcp_server(
-                    &db_path_owned,
-                    feature_tier,
-                    &app_config_owned,
-                    &resolved_profile,
-                )
-            });
-            mcp::shutdown::supervise(loop_handle, stop_signals).await
+            dispatch::run_mcp_server_supervised(
+                &db_path,
+                feature_tier,
+                app_config,
+                resolved_profile,
+            )
+            .await
         }
         Command::Store(a) => {
             let stdout = std::io::stdout();
@@ -1888,92 +1646,49 @@ pub async fn run(
             )
         }
         Command::Update(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::update::run(&db_path, &a, j, &mut out)
+            dispatch::with_cli_output(|out| cli::update::run(&db_path, &a, j, out))
         }
         Command::Recall(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::recall::run(&db_path, &a, j, app_config, &mut out)
+            dispatch::with_cli_output(|out| cli::recall::run(&db_path, &a, j, app_config, out))
         }
         Command::Search(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::search::run(&db_path, &a, j, &mut out)
+            dispatch::with_cli_output(|out| cli::search::run(&db_path, &a, j, out))
         }
         Command::Get(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::crud::cmd_get(&db_path, &a, j, &mut out)
+            dispatch::with_cli_output(|out| cli::crud::cmd_get(&db_path, &a, j, out))
         }
         Command::List(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::crud::cmd_list(&db_path, &a, j, app_config, &mut out)
+            dispatch::with_cli_output(|out| cli::crud::cmd_list(&db_path, &a, j, app_config, out))
         }
         Command::Delete(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::crud::cmd_delete(&db_path, &a, j, cli_agent_id.as_deref(), &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::crud::cmd_delete(&db_path, &a, j, cli_agent_id.as_deref(), out)
+            })
         }
         Command::Promote(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::promote::cmd_promote(&db_path, &a, j, cli_agent_id.as_deref(), &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::promote::cmd_promote(&db_path, &a, j, cli_agent_id.as_deref(), out)
+            })
         }
         Command::Forget(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::forget::cmd_forget(&db_path, &a, j, &mut out)
+            dispatch::with_cli_output(|out| cli::forget::cmd_forget(&db_path, &a, j, out))
         }
         Command::Link(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::link::cmd_link(&db_path, &a, j, cli_agent_id.as_deref(), &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::link::cmd_link(&db_path, &a, j, cli_agent_id.as_deref(), out)
+            })
         }
         Command::Consolidate(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::consolidate::run(&db_path, a, j, cli_agent_id.as_deref(), &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::consolidate::run(&db_path, a, j, cli_agent_id.as_deref(), out)
+            })
         }
         Command::Resolve(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::link::cmd_resolve(&db_path, &a, j, &mut out)
+            dispatch::with_cli_output(|out| cli::link::cmd_resolve(&db_path, &a, j, out))
         }
         Command::Shell => cli::shell::run(&db_path),
         Command::Sync(a) => {
@@ -1990,28 +1705,17 @@ pub async fn run(
         }
         Command::SyncDaemon(a) => cli::sync::run_daemon(&db_path, a, cli_agent_id.as_deref()).await,
         Command::AutoConsolidate(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::consolidate::run_auto(&db_path, &a, j, cli_agent_id.as_deref(), &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::consolidate::run_auto(&db_path, &a, j, cli_agent_id.as_deref(), out)
+            })
         }
         Command::Gc => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::gc::run_gc(&db_path, j, app_config, &mut out)
+            dispatch::with_cli_output(|out| cli::gc::run_gc(&db_path, j, app_config, out))
         }
         Command::Stats => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::gc::run_stats(&db_path, j, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| cli::gc::run_stats(&db_path, j, out))
         }
         Command::Features => {
             // #2676 — no DB, no network: pure compile-time report.
@@ -2020,25 +1724,10 @@ pub async fn run(
             Ok(())
         }
         Command::Namespaces => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::gc::run_namespaces(&db_path, j, &mut out)
+            dispatch::with_cli_output(|out| cli::gc::run_namespaces(&db_path, j, out))
         }
         Command::Namespace(a) => {
-            // v0.7.0 (issue #800) — Batman Mode Crack 1. First-class CLI
-            // wrapper around the MCP `memory_namespace_set_standard` /
-            // `_get_standard` / `_clear_standard` tools so operators
-            // don't need to drop into MCP-stdio JSON-RPC just to bind
-            // a `GovernancePolicy` to a namespace.
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::namespace::run(&db_path, a, j, &mut out)
+            dispatch::with_cli_output(|out| cli::namespace::run(&db_path, a, j, out))
         }
         Command::Config(a) => {
             // v0.7.x (#1146) — enterprise configuration tooling.
@@ -2112,20 +1801,11 @@ pub async fn run(
             )
         }
         Command::Archive(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::archive::run(&db_path, a, j, &mut out)
+            dispatch::with_cli_output(|out| cli::archive::run(&db_path, a, j, out))
         }
         Command::Links(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::links::run(&db_path, a, j, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| cli::links::run(&db_path, a, j, out))
         }
         Command::Agents(a) => {
             // #2095 MAJOR 1 — the HTTP per-agent api-key enrollment/revocation
@@ -2218,74 +1898,24 @@ pub async fn run(
             )
         }
         Command::Identity(a) => {
-            // v0.7 H1 — keypair lifecycle is DB-free. The handler
-            // resolves the key directory itself (via --key-dir or the
-            // default <config>/ai-memory/keys). The db_path backs ONLY
-            // the v0.9.0 G13 lineage verbs (enroll-lineage / succeed /
-            // register-recovery-key); the H1 verbs never open it.
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::identity::run(&db_path, a, j, &mut out)
+            dispatch::with_cli_output(|out| cli::identity::run(&db_path, a, j, out))
         }
         Command::Tls(a) => {
-            // v1.0.0 #3709 item 2 — DB-free; reads/writes only <key_dir>/tls/
-            // through the bootstrap module the listener itself uses.
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::tls::run(a, j, app_config, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| cli::tls::run(a, j, app_config, out))
         }
         Command::Capability(a) => {
-            // v0.9.0 G10.1 (#1827) — capability-token lifecycle is
-            // DB-free: keygen/mint/attenuate resolve the key directory
-            // themselves (--key-dir > AI_MEMORY_KEY_DIR > platform
-            // default); verify resolves issuers via the loaded
-            // [capabilities] config.
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::capability::run(a, j, app_config, &mut out)
+            dispatch::with_cli_output(|out| cli::capability::run(a, j, app_config, out))
         }
         Command::Offload(a) => {
-            // v0.7.0 QW-3 — context-offload substrate primitive.
-            // Reads `--file` (or `-` stdin), writes a row into
-            // `offloaded_blobs`, returns the `ref_id`. The full
-            // short-term-context-compression pattern (Mermaid canvas
-            // + auto-cadence + node_id integration) targets v0.8.0.
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::offload::run_offload(&db_path, &a, &mut out)
+            dispatch::with_cli_output(|out| cli::offload::run_offload(&db_path, &a, out))
         }
         Command::Deref(a) => {
-            // v0.7.0 QW-3 — dereference a `ref_id` produced by
-            // `ai-memory offload`. Refuses tampered rows.
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::offload::run_deref(&db_path, &a, &mut out)
+            dispatch::with_cli_output(|out| cli::offload::run_deref(&db_path, &a, out))
         }
         Command::Rules(a) => {
-            // v0.7.0 (issue #691) — substrate-level agent-action rules
-            // engine. Mutation verbs require the operator key on disk;
-            // read verbs (list / check) work without it.
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::rules::run(&db_path, a, j, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| cli::rules::run(&db_path, a, j, out))
         }
         Command::Quarantine(a) => {
             // v1.0.0 #2402 — the operator route OUT of quarantine. Mirrors
@@ -2339,47 +1969,22 @@ pub async fn run(
             }
         }
         Command::ModelAttest(a) => {
-            // v0.9.0 §25.3 S1 (#1870) — model-attestation substrate CLI.
-            // `enroll` requires the operator key; `list` is unprivileged.
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::model_attest::run(&db_path, a, j, &mut out)
+            dispatch::with_cli_output(|out| cli::model_attest::run(&db_path, a, j, out))
         }
         Command::EpochApply(a) => {
-            // v0.9.0 §25.3 S5 (RQ-10, #1878) — verify-only epoch consumer.
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::epoch_apply::run(&db_path, a, j, &mut out)
+            dispatch::with_cli_output(|out| cli::epoch_apply::run(&db_path, a, j, out))
         }
         Command::Pending(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::agents::run_pending(&db_path, a, j, cli_agent_id.as_deref(), &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::agents::run_pending(&db_path, a, j, cli_agent_id.as_deref(), out)
+            })
         }
         Command::Backup(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::backup::run_backup(&db_path, &a, j, &mut out)
+            dispatch::with_cli_output(|out| cli::backup::run_backup(&db_path, &a, j, out))
         }
         Command::Restore(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::backup::run_restore(&db_path, &a, j, &mut out)
+            dispatch::with_cli_output(|out| cli::backup::run_restore(&db_path, &a, j, out))
         }
         Command::Curator(a) => {
             // v0.7.0 #1548 — the `--db` / `--store-url` mutual exclusion
@@ -2394,65 +1999,7 @@ pub async fn run(
             // another subscriber is already installed.
             init_tracing();
 
-            // #2637 (CWE-284 gate-integrity) — INSTALL the process pre-event
-            // enforcement gate on the CURATOR, mirroring `run_mcp_server` (#1885)
-            // and `bootstrap_serve` (#1924). The curator's autonomous
-            // `ConsolidationPass::run` (the hard-DELETE consolidation merge) is
-            // the one destructive path NOT reached by the caller-facing
-            // `PreConsolidate` consult, so pre-#2637 a `pre_compaction` hook —
-            // even with `fail_mode = "closed"` and declared a `required_event` —
-            // NEVER fired: the curator process never installed the gate that
-            // `ConsolidationPass::run` consults. Installed ONLY when enforce is
-            // active AND a required event is declared → default (off) curators
-            // never install it (byte-identical to pre-#2637). Idempotent
-            // OnceLock: harmless if another surface on the same process already
-            // installed it.
-            {
-                use crate::hooks::{HookEnforceMode, config::HookConfig};
-                let mode = app_config.resolve_hooks_enforce_mode();
-                let required = app_config.resolve_required_events();
-                if mode != HookEnforceMode::Off && !required.is_empty() {
-                    // #9637: an existing hooks file that cannot be honoured refuses.
-                    let all_hooks = HookConfig::load_for_boot()?;
-                    // `install_pre_event_enforce_gate_for_tests` is the ONLY
-                    // public installer for the process-global gate (the `_for_tests`
-                    // suffix names its introduction, not a `#[cfg(test)]` guard);
-                    // reused here so the curator shares the identical install path.
-                    crate::mcp::install_pre_event_enforce_gate_for_tests(all_hooks, mode, required);
-                    tracing::info!(
-                        "#2637 — curator pre-event enforcement gate installed \
-                         (pre_compaction gates the autonomous hard-DELETE merge)"
-                    );
-                }
-            }
-
-            // Daemon mode runs indefinitely on a `spawn_blocking` worker
-            // that itself calls `tracing::info!`. If the dispatch held
-            // the process-wide `Stdout::lock()` while the daemon ran,
-            // the blocking thread's tracing write would deadlock on the
-            // ReentrantMutex (same-thread re-entry is fine; cross-thread
-            // contention isn't). `--daemon` doesn't write to `out`
-            // anyway, so route it to `io::sink()`. #8779 — the other
-            // modes (`--once`, `--reflect`, `--rollback`) also run their
-            // sweep on a `spawn_blocking` worker, so they write through
-            // the UNLOCKED `Stdout`/`Stderr` handles: each write takes
-            // the process lock only for that call, and no stdio lock is
-            // ever held across an `.await` (per CONCURRENCY-20). The
-            // ratchet `tests/stdio_lock_never_held_in_dispatch_8779.rs`
-            // keeps every dispatch arm on the unlocked handles.
-            if a.daemon {
-                let mut so = std::io::sink();
-                let mut se = std::io::sink();
-                let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-                cli::curator::run(&db_path, &a, app_config, &mut out).await
-            } else {
-                let stdout = std::io::stdout();
-                let stderr = std::io::stderr();
-                let mut so = stdout;
-                let mut se = stderr;
-                let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-                cli::curator::run(&db_path, &a, app_config, &mut out).await
-            }
+            dispatch::run_curator(&db_path, &a, app_config).await
         }
         Command::Bench(a) => cmd_bench(&a),
         #[cfg(feature = "sal")]
@@ -2576,15 +2123,7 @@ pub async fn run(
                 api_key: a.api_key,
                 api_key_file: a.api_key_file,
             };
-            let join = tokio::task::spawn_blocking(move || {
-                let stdout = std::io::stdout();
-                let stderr = std::io::stderr();
-                let mut so = stdout;
-                let mut se = stderr;
-                let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-                cli::doctor::run(&db_path_doctor, &args, &mut out)
-            })
-            .await;
+            let join = dispatch::run_doctor_health_pass(db_path_doctor, args).await;
             match join {
                 Ok(Ok(0)) => Ok(()),
                 Ok(Ok(code)) => std::process::exit(code),
@@ -2593,48 +2132,10 @@ pub async fn run(
             }
         }
         Command::Boot(mut a) => {
-            // #3411 — honour global `--json` as `--format json` when the
-            // operator did not pick an explicit format (Local json_support).
-            crate::cli::json_contract::apply_global_json_to_format(
-                &mut a.format,
-                j,
-                "text",
-                "json",
-            );
-            // Issue #487. Read-only, fast, no embedder, no daemon. Suitable
-            // for invocation from any AI-agent integration (Claude Code
-            // SessionStart hook, Cursor / Cline / Continue / Windsurf
-            // system-message, programmatic prepend in Claude Agent SDK /
-            // OpenAI Apps SDK / Codex CLI, OpenClaw built-in, local models
-            // via LM Studio / Ollama / vLLM).
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            // PR-5: a `boot` invocation is itself an audit-worthy event.
-            // Emission is a no-op when audit is disabled.
-            crate::audit::emit(crate::audit::EventBuilder::new(
-                crate::audit::AuditAction::SessionBoot,
-                crate::audit::actor(
-                    cli_agent_id.as_deref().unwrap_or("anonymous"),
-                    "explicit_or_default",
-                    None,
-                ),
-                crate::audit::target_sweep(a.namespace.as_deref().unwrap_or("auto")),
-            ));
-            cli::boot::run(&db_path, &a, app_config, &mut out)
+            dispatch::run_boot(&db_path, &mut a, j, cli_agent_id.as_deref(), app_config)
         }
         Command::Install(a) => {
-            // Issue #487 PR-2. Read-only filesystem op against the agent's
-            // config file (NOT the ai-memory DB). Default is dry-run; --apply
-            // is opt-in and writes a backup before mutating anything.
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::install::run(&a, cli_agent_id.as_deref(), &mut out)
+            dispatch::with_cli_output(|out| cli::install::run(&a, cli_agent_id.as_deref(), out))
         }
         Command::Wrap(a) => {
             // Issue #487 PR-6. Pure-Rust cross-platform replacement for
@@ -2660,12 +2161,8 @@ pub async fn run(
             }
         }
         Command::Logs(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::logs::run(a, app_config, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| cli::logs::run(a, app_config, out))
         }
         Command::Audit(a) => {
             let stdout = std::io::stdout();
@@ -2889,52 +2386,32 @@ pub async fn run(
             }
         }
         Command::Share(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            // v0.7.0 #1095 — `ai-memory share`. Wraps the same substrate
-            // primitive (`mcp::tools::share::handle_share`) the MCP +
-            // HTTP surfaces consume; wire envelope is byte-equal across
-            // the three.
-            cli::share::cmd_share(&db_path, &a, &mut out)
+            dispatch::with_cli_output(|out| cli::share::cmd_share(&db_path, &a, out))
         }
         // v0.7.0 ARCH-3 / FX-12 — MCP/CLI parity build-out. Each
         // dispatch arm wraps the same substrate primitive the MCP tool
         // consumes; wire envelope is byte-equal across MCP / HTTP /
         // CLI. See `docs/v0.7.0/arch-3-mcp-cli-parity-audit.md`.
         Command::KgQuery(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::kg_query::cmd_kg_query(&db_path, &a, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::commands::kg_query::cmd_kg_query(&db_path, &a, out)
+            })
         }
         Command::FindPaths(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::find_paths::cmd_find_paths(&db_path, &a, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::commands::find_paths::cmd_find_paths(&db_path, &a, out)
+            })
         }
         Command::Lineage(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::lineage::cmd_lineage(&db_path, &a, &mut out)
+            dispatch::with_cli_output(|out| cli::commands::lineage::cmd_lineage(&db_path, &a, out))
         }
         Command::RecallObservations(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::recall_observations::cmd_recall_observations(&db_path, &a, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::commands::recall_observations::cmd_recall_observations(&db_path, &a, out)
+            })
         }
         Command::CheckDuplicate(a) => {
             let stdout = std::io::stdout();
@@ -3012,12 +2489,7 @@ pub async fn run(
             }
         }
         Command::Replay(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::replay::cmd_replay(&db_path, &a, &mut out)
+            dispatch::with_cli_output(|out| cli::commands::replay::cmd_replay(&db_path, &a, out))
         }
         // v0.7.0 ARCH-3 / FX-C3 (batch2) — 16 additional CLI parity
         // dispatch arms. Each wraps the same substrate primitive the
@@ -3026,20 +2498,13 @@ pub async fn run(
         // `docs/v0.7.0/arch-3-mcp-cli-parity-audit.md` §"Added in
         // fix/arch3-mcp-cli-parity-batch2".
         Command::Reflect(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::reflect::cmd_reflect(&db_path, &a, &mut out)
+            dispatch::with_cli_output(|out| cli::commands::reflect::cmd_reflect(&db_path, &a, out))
         }
         Command::Subscribe(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::subscribe::cmd_subscribe(&db_path, &a, cli_agent_id.as_deref(), &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::commands::subscribe::cmd_subscribe(&db_path, &a, cli_agent_id.as_deref(), out)
+            })
         }
         Command::Unsubscribe(a) => {
             let stdout = std::io::stdout();
@@ -3068,20 +2533,16 @@ pub async fn run(
             )
         }
         Command::SubscriptionReplay(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::subscription_replay::cmd_subscription_replay(&db_path, &a, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::commands::subscription_replay::cmd_subscription_replay(&db_path, &a, out)
+            })
         }
         Command::SubscriptionDlqList(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::subscription_dlq_list::cmd_subscription_dlq_list(&db_path, &a, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::commands::subscription_dlq_list::cmd_subscription_dlq_list(&db_path, &a, out)
+            })
         }
         Command::Notify(a) => {
             let stdout = std::io::stdout();
@@ -3136,36 +2597,28 @@ pub async fn run(
             cli::commands::ingest_multistep::cmd_ingest_multistep(&a, app_config, agent, &mut out)
         }
         Command::KgInvalidate(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::kg_invalidate::cmd_kg_invalidate(&db_path, &a, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::commands::kg_invalidate::cmd_kg_invalidate(&db_path, &a, out)
+            })
         }
         Command::KgTimeline(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::kg_timeline::cmd_kg_timeline(&db_path, &a, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::commands::kg_timeline::cmd_kg_timeline(&db_path, &a, out)
+            })
         }
         Command::EntityRegister(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::entity_register::cmd_entity_register(&db_path, &a, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::commands::entity_register::cmd_entity_register(&db_path, &a, out)
+            })
         }
         Command::EntityGetByAlias(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::entity_get_by_alias::cmd_entity_get_by_alias(&db_path, &a, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::commands::entity_get_by_alias::cmd_entity_get_by_alias(&db_path, &a, out)
+            })
         }
         Command::DependentsOfInvalidated(a) => {
             let stdout = std::io::stdout();
@@ -3182,20 +2635,16 @@ pub async fn run(
                 .await
         }
         Command::ReflectionOrigin(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::reflection_origin::cmd_reflection_origin(&db_path, &a, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::commands::reflection_origin::cmd_reflection_origin(&db_path, &a, out)
+            })
         }
         Command::QuotaStatus(a) => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout;
-            let mut se = stderr;
-            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::quota_status::cmd_quota_status(&db_path, &a, &mut out)
+            // routed via dispatch::with_cli_output
+            dispatch::with_cli_output(|out| {
+                cli::commands::quota_status::cmd_quota_status(&db_path, &a, out)
+            })
         }
         Command::Cost(a) => {
             let stdout = std::io::stdout();
@@ -3317,110 +2766,6 @@ pub fn is_write_command(cmd: &Command) -> bool {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Startup helpers (passphrase, anonymize default)
-// ---------------------------------------------------------------------------
-
-/// Read the `SQLCipher` passphrase from `path`. Strips a single trailing
-/// newline / CRLF; rejects an empty passphrase (post-strip) with an error;
-/// preserves all other internal whitespace.
-///
-/// v0.7.0 #1055 (Agent-2 #5) — on Unix, the function rejects the
-/// passphrase file when its mode allows ANY group or world access
-/// (`mode & 0o077 != 0`). Pre-#1055 the function accepted
-/// world-readable / group-readable files even though CLAUDE.md and
-/// the doc comment at `src/storage/connection.rs:139-141` promise the
-/// passphrase file is mode 0400. Any local user with read access to
-/// the configured path could read the `SQLCipher` passphrase and
-/// decrypt the on-disk DB offline. Operators with a legitimate need
-/// for the legacy permissive posture (shared-container deploys where
-/// the secret is already gated upstream by the orchestrator) can opt
-/// back in via `AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS=1`. The
-/// unsafe override is logged at WARN on every fire.
-///
-/// # Errors
-///
-/// - The file cannot be read (e.g. missing, permission denied).
-/// - The passphrase, after stripping the trailing newline, is empty.
-/// - (Unix only, post-#1055) the file's mode allows group or world
-///   access without the env-var escape hatch.
-pub fn passphrase_from_file(path: &Path) -> Result<String> {
-    // #1790 finding 2 (parity) — open the file ONCE and perform the #1055
-    // permission check on THAT handle (`f.metadata()` = fstat), then read the
-    // bytes from the SAME handle. The pre-fix form did `fs::metadata(path)`
-    // then `fs::read_to_string(path)` — two path lookups, so a local attacker
-    // could swap a 0400 decoy past the gate and have the real, lax-mode
-    // passphrase file read instead (TOCTOU): the fail-closed gate no longer
-    // bound the bytes actually read. `identity::keypair::load_keypair_from_disk`
-    // (.priv), `encryption` (master KEK) and `governance::capability`
-    // (.caproot) were all fixed to the single-handle form by #1790; this
-    // secret-file loader was the one that was missed.
-    let mut f = std::fs::File::open(path)
-        .with_context(|| format!("reading passphrase file {}", path.display()))?;
-    // v0.7.0 #1055 — Unix permission check. We use the `mode & 0o077`
-    // bitmask which fires on any group or world rwx bit. Windows
-    // has no equivalent file-mode ACL primitive; the check is
-    // compile-conditional so the function still works on cross-
-    // platform builds.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let meta = f.metadata().with_context(|| {
-            format!(
-                "stat passphrase file {} for permission check (#1055)",
-                path.display()
-            )
-        })?;
-        let mode = meta.permissions().mode();
-        let lax_bits = mode & 0o077;
-        if lax_bits != 0 {
-            let fail_open = std::env::var("AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS")
-                .map(|v| crate::security_profile::is_truthy(&v))
-                .unwrap_or(false);
-            if fail_open {
-                tracing::warn!(
-                    target: "ai_memory::daemon_runtime",
-                    path = %path.display(),
-                    mode = format!("{:o}", mode & 0o777),
-                    "passphrase_from_file: file is group/world-readable; \
-                     AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS=1 — accepting \
-                     (UNSAFE, legacy posture). Tighten with `chmod 0400 <path>` \
-                     and clear the env var."
-                );
-            } else {
-                anyhow::bail!(
-                    "passphrase file {} has lax permissions (mode {:o}, group/world bits set); \
-                     tighten with `chmod 0400 {}` OR set \
-                     AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS=1 to opt out (#1055)",
-                    path.display(),
-                    mode & 0o777,
-                    path.display(),
-                );
-            }
-        }
-    }
-    let mut raw = String::new();
-    {
-        use std::io::Read as _;
-        f.read_to_string(&mut raw)
-            .with_context(|| format!("reading passphrase file {}", path.display()))?;
-    }
-    let passphrase = raw.trim_end_matches(['\n', '\r']).to_string();
-    // #1258 — zeroize the intermediate `raw` buffer so the secret bytes
-    // do not linger on the heap after we hand the trimmed copy to the
-    // caller. The returned String is moved into process-private `OnceLock`
-    // state (`storage::set_db_passphrase`) and is not zeroized — it lives
-    // for the process lifetime by design (#3213).
-    {
-        use zeroize::Zeroize;
-        raw.zeroize();
-    }
-    if passphrase.is_empty() {
-        anyhow::bail!("passphrase file {} is empty", path.display());
-    }
-    Ok(passphrase)
-}
-
 /// Store-URL helpers live in [`crate::store_url`] (QUAL-10 extraction, #2679).
 /// Re-exported here so historical `daemon_runtime::…` and `migrate::…` paths
 /// stay stable for callers and for the #2444 hoist contract.
@@ -3493,664 +2838,6 @@ pub fn apply_startup_env(cli: &Cli, app_config: &AppConfig) -> Result<()> {
     Ok(())
 }
 
-/// #976 (2026-05-20) — resolve the admin-allowlist with env-var
-/// precedence over the config-file `[admin].agent_ids` block.
-///
-/// `AI_MEMORY_ADMIN_AGENT_IDS` is a comma-separated list of agent_ids.
-/// The wildcard `*` is honoured (every authenticated caller becomes
-/// admin — appropriate for test daemons + container deploys that
-/// receive the admin allowlist from orchestration secrets instead of a
-/// shipped config.toml). Same `validate_agent_id` filter as the config
-/// path; malformed entries are dropped with a `warn` log so a single
-/// typo cannot lock the operator out.
-///
-/// Returns the config-file allowlist when the env var is absent or
-/// empty; returns an empty Vec when neither source provides agent_ids
-/// (closes every admin-class endpoint by default — the secure
-/// posture per the post-#946 NHI contract).
-#[must_use]
-pub fn resolve_admin_agent_ids(admin_cfg: Option<&crate::config::AdminConfig>) -> Vec<String> {
-    if let Ok(raw) = std::env::var("AI_MEMORY_ADMIN_AGENT_IDS")
-        && !raw.trim().is_empty()
-    {
-        let mut out = Vec::new();
-        for entry in raw.split(',') {
-            let id = entry.trim();
-            if id.is_empty() {
-                continue;
-            }
-            // #980 (2026-05-20) — the `AI_MEMORY_ADMIN_AGENT_IDS=*`
-            // wildcard carve-out is REMOVED. Pre-#980 the env var
-            // accepted `"*"` as an explicit "admit every caller"
-            // sentinel; combined with the `is_admin_caller` wildcard
-            // arm (also closed in #980), an operator who set the
-            // env var (intentionally or via a copy-paste mishap)
-            // opened every admin endpoint. Operators wanting a
-            // permissive admin posture must now enumerate the agent
-            // ids explicitly (e.g. comma-separated list of NHI
-            // principals); the wildcard entry is rejected by
-            // `validate_agent_id` (shape: `*` is not in the allowed
-            // char class) and dropped with a WARN. The previous
-            // explicit-test-only path lives behind `#[cfg(test)]` in
-            // `is_admin_caller`; production deployments cannot reach
-            // it regardless of how the allowlist is populated.
-            match crate::validate::validate_agent_id(id) {
-                Ok(()) => out.push(id.to_string()),
-                Err(e) => {
-                    tracing::warn!(
-                        "AI_MEMORY_ADMIN_AGENT_IDS entry '{id}' rejected: {e}; dropping"
-                    );
-                }
-            }
-        }
-        return out;
-    }
-    admin_cfg
-        .map(crate::config::AdminConfig::validated_agent_ids)
-        .unwrap_or_default()
-}
-
-// ---------------------------------------------------------------------------
-// Embedder / vector-index canonical builders
-// ---------------------------------------------------------------------------
-/// v1.0.0 #2972 — the outcome of the boot embedder-model resolution: the
-/// model to thread into [`crate::embeddings::Embedder::from_resolved`], plus
-/// the raw operator-configured id when one was set and could NOT be honoured.
-///
-/// Splitting the two out is what lets the CORPUS-REWRITING `ai-memory reembed`
-/// verb fail closed on a silent fallback while the daemon keeps its
-/// warn-and-degrade boot posture (a daemon that refuses to boot on an
-/// unsupported model id would be a far worse failure mode than degrading to
-/// the tier preset).
-pub(crate) struct BootEmbedderModel {
-    /// The tier model argument for `Embedder::from_resolved`.
-    pub(crate) model: Option<crate::config::EmbeddingModel>,
-    /// `Some(raw)` when `[embeddings].model` (or the legacy flat
-    /// `embedding_model`) named a model this binary cannot construct, so the
-    /// tier preset was substituted. `None` when the configured model was
-    /// honoured, none was configured, or the backend is an API backend (where
-    /// the operator's id is wired VERBATIM by `Embedder::from_resolved` and
-    /// the tier preset only gates Some-vs-None).
-    pub(crate) unhonoured_config_model: Option<String>,
-}
-
-/// v1.0.0 #2972 — the SINGLE resolver of the `tier_model` argument threaded
-/// into [`crate::embeddings::Embedder::from_resolved`].
-///
-/// Pre-#2972 this two-branch decision (`tier_config.embedding_model` for API
-/// backends, [`resolve_embedder_model_reported`] otherwise) was DUPLICATED in
-/// [`build_embedder`] and in `cli::commands::reembed::cmd_reembed`. Two copies
-/// of the rule that decides which vector space a write lands in is exactly the
-/// drift #322 was: if they ever disagree, `reembed` REPLACES the whole corpus
-/// with vectors of a model/dim the daemon will not score. One resolver, one
-/// SSOT, structurally un-driftable.
-pub(crate) fn resolve_boot_embedder_model(
-    tier_config: &crate::config::TierConfig,
-    app_config: &AppConfig,
-) -> BootEmbedderModel {
-    let resolved = app_config.resolve_embeddings();
-    if crate::config::is_api_embed_backend(&resolved.backend) {
-        // API backends: `Embedder::from_resolved` wires `resolved.model` (and
-        // `resolved.embedding_dim`) verbatim and IGNORES this value beyond its
-        // Some-vs-None gate, so there is nothing to un-honour here.
-        return BootEmbedderModel {
-            model: tier_config.embedding_model,
-            unhonoured_config_model: None,
-        };
-    }
-    let (model, unhonoured_config_model) = resolve_embedder_model_reported(tier_config, app_config);
-    if let Some(ref raw) = unhonoured_config_model {
-        tracing::warn!(
-            configured_model = %raw,
-            preset = ?model,
-            "#2972: [embeddings].model is not constructible in this binary; \
-             substituting the tier preset. daemon/mcp will not honour the \
-             configured id (doctor and reembed already surface this; this \
-             WARN is the boot-path copy so a silent substitution cannot \
-             hide behind those CLIs)"
-        );
-    }
-    BootEmbedderModel {
-        model,
-        unhonoured_config_model,
-    }
-}
-
-/// #1521 — resolve the daemon embedder model under the canonical
-/// precedence ladder, mirroring the [`AppConfig::resolve_embeddings`]
-/// layering for the model dimension:
-///
-///   1. `[embeddings].model` (sectioned v2 config, #1146)
-///   2. legacy flat `embedding_model` (deprecated)
-///   3. tier-preset `embedding_model`
-///   4. `None` (keyword-only / embeddings disabled)
-///
-/// The model is read from the explicit section/flat fields rather than
-/// `ResolvedEmbeddings.model` (which defaults to nomic whenever ANY
-/// `[embeddings]` key is present), so a url-only section on the semantic
-/// tier still keeps the tier-preset MiniLM model. A configured id the
-/// 2-model daemon embedder cannot construct (or an unparseable one)
-/// degrades to the tier preset — the operator picked a pin, not
-/// keyword-only. Pure: no network I/O, so the precedence is unit-testable
-/// without an HF-Hub fetch (`build_embedder` does the construction).
-///
-/// #2972 — returns the resolved model PLUS the raw operator-configured id
-/// it could not honour, so a corpus-rewriting caller can refuse. The
-/// boot-facing entry point is [`resolve_boot_embedder_model`], which adds the
-/// API-backend branch on top of this precedence ladder.
-#[allow(deprecated)]
-pub(crate) fn resolve_embedder_model_reported(
-    tier_config: &crate::config::TierConfig,
-    app_config: &AppConfig,
-) -> (Option<crate::config::EmbeddingModel>, Option<String>) {
-    let preset = tier_config.embedding_model;
-    let preset_label = preset
-        .map(|m| m.hf_model_id().to_string())
-        .unwrap_or_else(|| "none".to_string());
-
-    let configured = app_config
-        .embeddings
-        .as_ref()
-        .and_then(|section| section.model.clone())
-        .filter(|raw| !raw.trim().is_empty())
-        .map(|raw| (raw, "[embeddings].model"))
-        .or_else(|| {
-            app_config
-                .embedding_model
-                .clone()
-                .filter(|raw| !raw.trim().is_empty())
-                .map(|raw| (raw, "legacy embedding_model"))
-        });
-
-    let Some((raw, origin)) = configured else {
-        return (preset, None);
-    };
-    match crate::config::EmbeddingModel::from_canonical_id(&raw) {
-        Some(model) => {
-            tracing::info!(
-                "embedder: using configured model {} from {origin} (tier-preset would have been {})",
-                model.hf_model_id(),
-                preset_label
-            );
-            (Some(model), None)
-        }
-        None => {
-            tracing::warn!(
-                "embedder: configured model {raw:?} (from {origin}) is not constructible by the \
-                 daemon embedder (supported: nomic-embed-text-v1.5, all-MiniLM-L6-v2); \
-                 falling back to tier-preset {preset_label}"
-            );
-            // #2972 — report the un-honoured id so a CORPUS-REWRITING caller
-            // can refuse rather than replacing every vector under a model the
-            // operator never asked for.
-            (preset, Some(raw))
-        }
-    }
-}
-
-/// Construct the [`Embedder`] for a given tier. Returns `None` for the
-/// keyword tier (no embedder requested) and on load failure (caller
-/// degrades to keyword fallback). On failure the diagnostic is emitted
-/// via `tracing::error!` so operators see it in `journalctl`.
-///
-/// This is the single canonical embedder builder used by both `serve()`
-/// (HTTP daemon) and `cli::recall::run` (offline recall). Prior to W6
-/// each call site had its own copy, with subtly different fallback
-/// shapes — the bug at issue #322 was a direct consequence.
-#[allow(deprecated)]
-pub async fn build_embedder(
-    feature_tier: FeatureTier,
-    app_config: &AppConfig,
-    db_path: &std::path::Path,
-) -> Option<Embedder> {
-    let tier_config = feature_tier.config();
-    // #1521: consume the canonical embeddings resolver so the sectioned
-    // `[embeddings]` block (#1146) drives the daemon embedder, not just
-    // the deprecated flat fields.
-    //
-    // #1598 — construction is delegated to the single shared boot
-    // entry `Embedder::from_resolved` (also used by the MCP stdio
-    // init). For the local/ollama backend the model is resolved by
-    // the pure `resolve_embedder_model_reported` helper (precedence:
-    // `[embeddings].model` section > legacy flat `embedding_model` >
-    // tier preset); for API backends the operator's `model` id is
-    // wired verbatim by the resolver and the tier preset only gates
-    // whether embeddings are enabled at all (Some vs None).
-    let resolved_embeddings = app_config.resolve_embeddings();
-    // #2972 — ONE resolver, shared with `ai-memory reembed`, so the CLI can
-    // never land vectors in a different space than this daemon scores.
-    let tier_model = resolve_boot_embedder_model(&tier_config, app_config).model;
-    let Some(emb_model) = tier_model else {
-        tracing::info!(
-            "embedder disabled — tier={} keyword-only (FTS5); semantic recall not wired",
-            feature_tier.as_str()
-        );
-        return None;
-    };
-    // v1.0.0 #1963 (R68/D14) + #3933 — inference-plane egress gate for EGRESSING
-    // embed lanes (every API backend + the ollama+Nomic lane open a socket; the
-    // local candle embedder never egresses, NOT gated). Default `allow` → no-op;
-    // ENFORCED here (no embedder → keyword recall, #1593); audit best-effort.
-    // #3822 resolve-then-pins the egressing lane; #3933 gates transport not name.
-    let egress_pin =
-        if crate::config::embed_lane_egresses(&resolved_embeddings.backend, Some(emb_model)) {
-            use crate::egress::{
-                EgressClass, EgressDecision, InferenceEgressMode, admit_inference_target,
-            };
-            let mode = InferenceEgressMode::resolve();
-            match admit_inference_target(
-                mode,
-                EgressClass::InferenceEmbedding,
-                &resolved_embeddings.url,
-            ) {
-                Ok(pin) => pin,
-                Err(EgressDecision::Refuse {
-                    class,
-                    target,
-                    reason,
-                }) => {
-                    tracing::warn!(
-                        "embedder DISABLED by inference-plane egress gate \
-                     (tier={} backend={} target={} mode={}); {reason} \
-                     — semantic recall degrades to keyword (#1963/#3822)",
-                        feature_tier.as_str(),
-                        resolved_embeddings.backend,
-                        crate::url_display::url_origin(&target),
-                        mode.as_str()
-                    );
-                    // #1991 — audit against the operator-resolved `db_path`.
-                    crate::egress::refuse_inference_egress_audited(
-                        db_path, class, &target, &reason,
-                    );
-                    return None;
-                }
-                Err(EgressDecision::Allow) => None,
-            }
-        } else {
-            None
-        };
-    // The HF-Hub sync API and candle model-load are blocking CPU work that
-    // internally spin their own tokio runtime. Running them directly in this
-    // async context panics with "Cannot drop a runtime in a context where
-    // blocking is not allowed." Move the whole construction onto the blocking
-    // pool so the inner runtime is owned by a dedicated thread.
-    let resolved_for_build = resolved_embeddings.clone();
-    let build = match tokio::task::spawn_blocking(move || {
-        embeddings::Embedder::from_resolved_pinned(
-            &resolved_for_build,
-            Some(emb_model),
-            egress_pin.as_ref(),
-        )
-    })
-    .await
-    {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::error!("embedder spawn_blocking join failed: {e}");
-            return None;
-        }
-    };
-    match build {
-        Ok(Some(emb)) => {
-            // v1.0.0 #2626 — the resolved dim AND ITS SOURCE. One model id
-            // resolves to two widths depending on the configuration path
-            // (compiled table = the model's NATIVE dim; `[embeddings].dim` /
-            // AI_MEMORY_EMBED_DIM = the fleet's deliberate pin), and pre-fix
-            // both nodes logged an identical successful load. Naming the
-            // source makes a fleet divergence visible on one line at boot
-            // instead of surfacing later as a stored blob length or a
-            // postgres re-type-and-NULL.
-            tracing::info!(
-                dim_source = resolved_embeddings.dim_source.as_str(),
-                "embedder loaded ({}, dim={}, dim source: {}) — tier={} semantic recall enabled",
-                emb.model_description(),
-                emb.dim(),
-                resolved_embeddings.dim_source.as_str(),
-                feature_tier.as_str()
-            );
-            Some(emb)
-        }
-        // Unreachable with `Some(emb_model)` threaded above; kept
-        // explicit so the keyword-tier contract of `from_resolved`
-        // stays loud here (#1598).
-        Ok(None) => None,
-        Err(e) => {
-            // v0.6.2 (#327): make embedder load failures loud. The
-            // prior WARN level was easy to miss in DO droplet logs,
-            // which led to scenario-18 black-holing (semantic recall
-            // falling back to keyword-only without the operator
-            // noticing). An ERROR-level log with an obvious marker
-            // surfaces this immediately in `journalctl -u ai-memory`
-            // or tail -f /var/log/ai-memory-serve.log.
-            tracing::error!(
-                "EMBEDDER LOAD FAILED — tier={} requested semantic features, \
-                 but embedder init errored: {e:#}. Semantic recall DEGRADED to \
-                 keyword (#1593/#1598 fail-closed; the chat LLM client is NEVER \
-                 reused for embeddings). Semantic recall, sync_push embedding \
-                 refresh (#322), and HNSW index will be NO-OPS. For local \
-                 backends check network egress to HuggingFace Hub + available \
-                 memory for model weights; for API backends check the resolved \
-                 base URL / API key (`ai-memory doctor`). To force keyword-only \
-                 explicitly (silences this error), set `tier = \"keyword\"` in \
-                 config.toml.",
-                feature_tier.as_str()
-            );
-            None
-        }
-    }
-}
-
-/// v0.7.0 L5 — construct the LLM [`OllamaClient`] for autonomy-hook
-/// capable feature tiers (`smart` / `autonomous`). Returns `None` for
-/// the `keyword` / `semantic` tiers (no `llm_model` declared in the
-/// [`TierConfig`]) and on Ollama unreachability (caller degrades to
-/// non-LLM behaviour). On failure the diagnostic is emitted via
-/// `tracing::warn!` so operators see it in `journalctl` without
-/// killing the daemon — autonomy hooks are best-effort and the
-/// store path must keep working when Ollama is offline.
-///
-/// **FX-D1 (v0.7.0, 2026-05-27).** Pre-FX-D1 this function wrapped
-/// the sync [`llm::OllamaClient::build_from_resolved`] in
-/// `tokio::task::spawn_blocking`. The sync constructor went through
-/// the sync↔async bridge (`block_on_local`, retired in favour of
-/// `block_on_local_bounded` by #3140), whose FX-C1 design panicked on the
-/// current-thread arm. Production tests that defaulted to `#[tokio::test]`
-/// (current-thread) hit the panic — `spawn_blocking`'s blocking-pool
-/// thread inherits the outer runtime handle, so `Handle::try_current()`
-/// resolved to a `CurrentThread` flavor and tripped the panic. The
-/// log line was: `task 294 panicked with message "OllamaClient sync
-/// wrapper called from inside a current-thread tokio runtime."`.
-///
-/// The surgical fix is to call the async constructor
-/// [`llm::OllamaClient::build_from_resolved_async`] directly — no
-/// `spawn_blocking`, no bridge call, no sync→async bridge — so
-/// the construction runs on whichever tokio runtime the caller
-/// brought. The defensive fix in the bridge (replace the panic
-/// with a fresh-OS-thread bridge) catches every other unknown
-/// callsite that might hit the same shape; this surgical fix is the
-/// optimal path at this known callsite.
-pub async fn build_llm_client(
-    feature_tier: FeatureTier,
-    app_config: &AppConfig,
-    db_path: &std::path::Path,
-) -> Option<llm::OllamaClient> {
-    // v0.7.x (#1146) — single canonical entry through the resolver.
-    // The resolver folds CLI flags (none here — `ai-memory serve`
-    // exposes no CLI LLM override), AI_MEMORY_LLM_* env vars, the
-    // [llm] config section, the legacy llm_model/ollama_url flat
-    // fields, and the compiled tier preset. The provenance fields
-    // surface via the tracing log line so RUST_LOG=ai_memory=debug
-    // shows which precedence layer won.
-    let resolved = app_config.resolve_llm(None, None, None);
-
-    // No-preset-tier short-circuit: when the tier has no compiled
-    // `llm_model` preset (Keyword + Semantic at v0.7.0) AND there is
-    // no explicit operator intent (resolver `source == CompiledDefault`),
-    // the resolver's Ollama-default-fallback should NOT pull a client
-    // into existence. This matches pre-#1146 v0.6.x behaviour and
-    // avoids paying a blocking reqwest call to a (likely-absent)
-    // Ollama under tokio test contexts. Operators who explicitly
-    // want an LLM on Keyword/Semantic set AI_MEMORY_LLM_BACKEND or
-    // write a [llm] section, which moves `source` off the
-    // CompiledDefault arm.
-    if feature_tier.config().llm_model.is_none()
-        && matches!(
-            resolved.source,
-            crate::config::ConfigSource::CompiledDefault
-        )
-    {
-        tracing::debug!(
-            "L5: llm client disabled — tier={} has no llm_model preset AND no \
-             operator LLM config; set AI_MEMORY_LLM_BACKEND or [llm] section to enable",
-            feature_tier.as_str()
-        );
-        return None;
-    }
-
-    let backend = resolved.backend.clone();
-    let model = resolved.model.clone();
-    let source = resolved.source.as_str().to_string();
-    let key_source = resolved.api_key_source.as_str().to_string();
-    let tier_str = feature_tier.as_str().to_string();
-
-    // v1.0.0 #1963 (R68/D14) — inference-plane egress gate. When the
-    // operator has selected AI_MEMORY_INFERENCE_EGRESS=deny (or
-    // loopback-only against an external vendor), refuse to construct the
-    // outbound LLM client so no memory content can be POSTed to the vendor,
-    // and emit a best-effort signed refusal. Default `allow` → no-op
-    // (byte-identical legacy). ENFORCED here (no client → no egress);
-    // the signed-refusal audit is best-effort (opens a fresh conn).
-    // #3822 (5-agent vote 4d3ea1c5) — resolve-then-pin. Under `internal-only`
-    // the target is resolved and its addresses pinned into the client
-    // (`Some(pin)`); other postures return `None` (no pin). A refusal DISABLES
-    // the client (the enforcement is the absence of the egress path).
-    let egress_pin = {
-        use crate::egress::{
-            EgressClass, EgressDecision, InferenceEgressMode, admit_inference_target,
-        };
-        let mode = InferenceEgressMode::resolve();
-        match admit_inference_target(mode, EgressClass::InferenceLlm, &resolved.base_url) {
-            Ok(pin) => pin,
-            Err(EgressDecision::Refuse {
-                class,
-                target,
-                reason,
-            }) => {
-                tracing::warn!(
-                    "L5: LLM client DISABLED by inference-plane egress gate \
-                     (tier={tier_str} backend={backend} target={} mode={}); {reason} (#1963/#3822)",
-                    crate::url_display::url_origin(&target),
-                    mode.as_str()
-                );
-                // #1991 — audit against the operator-resolved `db_path` threaded
-                // from boot (honours `--db` / `AI_MEMORY_DB`).
-                crate::egress::refuse_inference_egress_audited(db_path, class, &target, &reason);
-                return None;
-            }
-            Err(EgressDecision::Allow) => None,
-        }
-    };
-
-    // FX-D1 (2026-05-27): call the async constructor directly. The
-    // pre-FX-D1 `spawn_blocking` wrapper drove the sync constructor
-    // through the sync↔async bridge, which panicked on the current-thread
-    // tokio arm (the default `#[tokio::test]` flavor). The async
-    // path skips the sync→async bridge entirely so the construction
-    // runs on whichever tokio runtime the caller brought, with no
-    // re-entry hazard.
-    let build =
-        llm::OllamaClient::build_from_resolved_async_pinned(&resolved, egress_pin.as_ref()).await;
-
-    match build {
-        Ok(Some(client)) => {
-            tracing::info!(
-                "L5: llm client ready — tier={tier_str} backend={backend} \
-                 model={model} source={source} key_source={key_source} \
-                 — auto_tag/expand_query/contradiction-detection/reflection \
-                 hooks armed (#1146 resolver path)"
-            );
-            Some(client)
-        }
-        Ok(None) => {
-            tracing::warn!(
-                "L5: llm client disabled — resolver returned no client \
-                 (tier={tier_str} backend={backend} source={source}); \
-                 LLM-powered hooks are no-ops"
-            );
-            None
-        }
-        Err(e) => {
-            tracing::warn!(
-                "L5: llm client init failed (tier={tier_str} backend={backend} \
-                 source={source}); LLM-powered hooks are no-ops: {e}"
-            );
-            None
-        }
-    }
-}
-
-/// Build the in-memory [`VectorIndex`] from `conn`. When `embedder_present`
-/// is false, returns `None` (the keyword-only path doesn't need an index).
-/// When the embedder is present but the DB is empty (or query errors),
-/// returns `Some(VectorIndex::empty())` so write paths can populate it
-/// in-place.
-///
-/// v1.0.0 #2167 §3.3 layer 1 — `active_space` is the live embedder's
-/// space fingerprint; `None` means no embedder (keyword-only) → no
-/// index. `Some(fp)` filters the seed set to the active space in SQL so
-/// a foreign-fingerprint vector never enters the ANN graph.
-///
-/// v1.0.0 #2606 — `active_dim` is the live embedder's vector width. The
-/// fingerprint deliberately omits the dim, so the space filter alone admitted
-/// two dim populations of the SAME model id (a config-only `dim` change mints
-/// them silently); both filters together are what make the claim above true.
-/// See [`db::get_all_embeddings`].
-#[must_use]
-pub fn build_vector_index(
-    conn: &Connection,
-    active_space: Option<&str>,
-    active_dim: usize,
-) -> Option<VectorIndex> {
-    let active = active_space?;
-    match db::get_all_embeddings(conn, active, active_dim) {
-        Ok(entries) if !entries.is_empty() => Some(hnsw::VectorIndex::build(entries)),
-        _ => Some(hnsw::VectorIndex::empty()),
-    }
-}
-
-/// #1579 B3 — read the boot warm-up entry set (every stored
-/// embedding) over a private connection. Opened fresh so the boot
-/// loader thread never touches the request-serving connection;
-/// failures degrade to "no warm-up" with a WARN (the daemon keeps
-/// serving keyword/FTS recall — the pre-#1579 failure posture).
-pub(crate) fn load_boot_index_entries(
-    db_path: &Path,
-    // v1.0.0 #2167 §3.3 layer 1 — the active embedder fingerprint; the
-    // boot seed set is filtered to it in SQL.
-    active_space: &str,
-    // v1.0.0 #2606 — the active embedder's vector width. The fingerprint
-    // omits the dim, so without this a config-only dim change seeds the ANN
-    // graph with two dim populations under one fingerprint.
-    active_dim: usize,
-) -> Option<Vec<(String, Vec<f32>)>> {
-    let conn = match db::open(db_path) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(
-                db_path = %db_path_display(db_path),
-                err = %e,
-                "HNSW boot warm-up: could not open DB; semantic index stays cold (#1579 B3)"
-            );
-            return None;
-        }
-    };
-    match db::get_all_embeddings(&conn, active_space, active_dim) {
-        Ok(entries) => Some(entries),
-        Err(e) => {
-            tracing::warn!(
-                err = %e,
-                "HNSW boot warm-up: get_all_embeddings failed; semantic index stays cold (#1579 B3)"
-            );
-            None
-        }
-    }
-}
-
-/// #1579 B3 — async boot HNSW warm-up for `serve`.
-///
-/// Pre-#1579 the daemon built the HNSW graph SYNCHRONOUSLY at boot
-/// (`get_all_embeddings` + `VectorIndex::build` on the startup path):
-/// P1 measured spawn→initialize at 40 s for a 10k-vector corpus and
-/// >28 min at 100k. This loader moves the whole load+build off the
-/// startup path onto a background thread, reusing the #968
-/// double-buffer rebuild machinery: the daemon binds and answers
-/// immediately with an EMPTY index; semantic recall degrades to its
-/// keyword/FTS blend until the warmed graph swaps in (the #519
-/// proactive conflict check routes to its bounded-scan fallback for
-/// the same window via [`hnsw::VectorIndex::is_fully_searchable`]).
-///
-/// Locking discipline: the `AppState.vector_index` outer mutex is
-/// held only for microsecond-scale steps (seed-extend, schedule,
-/// swap) — NEVER across the graph build, which runs detached on the
-/// #968 rebuild thread. Request handlers therefore keep making
-/// progress throughout the warm-up.
-///
-/// Emits one INFO line when the swap lands so operators can see
-/// time-to-semantic-ready in the daemon log.
-pub fn spawn_vector_index_boot_load(
-    db_path: std::path::PathBuf,
-    // v1.0.0 #2167 §3.3 layer 1 — the active embedder space fingerprint,
-    // owned so it can move into the boot thread; filters the seed set.
-    active_space: String,
-    // v1.0.0 #2606 — the active embedder's vector width; narrows the seed set
-    // to ONE dim population (the fingerprint omits the dim).
-    active_dim: usize,
-    // v0.9 #1005 — the shared seam type: boxed [`crate::hnsw::VectorSearchIndex`]
-    // (today always the default HNSW backend) behind the AppState mutex.
-    vector_index: Arc<tokio::sync::Mutex<Option<Box<dyn crate::hnsw::VectorSearchIndex>>>>,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let started = std::time::Instant::now();
-        let Some(entries) = load_boot_index_entries(&db_path, &active_space, active_dim) else {
-            return;
-        };
-        if entries.is_empty() {
-            tracing::info!(
-                "HNSW boot warm-up: no stored embeddings — index starts empty (#1579 B3)"
-            );
-            return;
-        }
-        let total = entries.len();
-        // Step 1 — seed + schedule the background build under a BRIEF
-        // outer lock. The returned handle is detached from the borrow
-        // (the rebuild thread captures Arc'd internals, not `&self`),
-        // so we can join it after dropping the guard.
-        let build_handle = {
-            let guard = vector_index.blocking_lock();
-            let Some(idx) = guard.as_ref() else {
-                return;
-            };
-            idx.seed_and_rebuild_async(entries)
-        };
-        let _ = build_handle.join();
-        // Step 2 — swap the warmed graph in; loop covers the
-        // rebuild-CAS race with any routine 200-overflow rebuild that
-        // was scheduled by boot-window writes (see
-        // `VectorIndex::warm_boot` for the same contract).
-        loop {
-            let pending = {
-                let guard = vector_index.blocking_lock();
-                let Some(idx) = guard.as_ref() else {
-                    return;
-                };
-                if idx.is_fully_searchable() {
-                    None
-                } else {
-                    Some(idx.rebuild_async())
-                }
-            };
-            match pending {
-                None => break,
-                Some(handle) => {
-                    let _ = handle.join();
-                    // A no-op handle (rebuild CAS busy) joins
-                    // instantly — pace the retry so the loop doesn't
-                    // spin while the in-flight build finishes.
-                    std::thread::sleep(crate::hnsw::REBUILD_WAIT_POLL_INTERVAL);
-                }
-            }
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        let elapsed_ms = started.elapsed().as_millis() as u64;
-        tracing::info!(
-            entries = total,
-            elapsed_ms,
-            "HNSW index warm (#1579 B3): async boot build swapped in; \
-             semantic recall is now index-backed"
-        );
-    })
-}
-
 // ---------------------------------------------------------------------------
 // v0.7 Track H — H2 active keypair loading
 // ---------------------------------------------------------------------------
@@ -4221,112 +2908,6 @@ fn ensure_and_load_daemon_keypair() -> Result<(
 // Background tasks (GC, WAL checkpoint)
 // ---------------------------------------------------------------------------
 
-struct BlockingTaskGuard(Arc<AtomicUsize>);
-
-impl Drop for BlockingTaskGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-fn spawn_tracked_blocking<F, R>(tracker: &Arc<AtomicUsize>, task: F) -> JoinHandle<R>
-where
-    F: FnOnce() -> R + Send + 'static,
-    R: Send + 'static,
-{
-    tracker.fetch_add(1, Ordering::SeqCst);
-    let tracker = Arc::clone(tracker);
-    tokio::task::spawn_blocking(move || {
-        let _guard = BlockingTaskGuard(tracker);
-        task()
-    })
-}
-
-/// Spawn the periodic GC loop. Sleeps `interval`, then runs `db::gc`,
-/// `db::auto_purge_archive`, and (Cluster G, #767) the shadow-
-/// observation retention sweep against the daemon's shared connection.
-/// The returned [`JoinHandle`] is owned by the caller; `serve()` aborts
-/// it on shutdown.
-///
-/// `shadow_retention_days` honors the operator-tunable
-/// `[confidence] shadow_retention_days` from `config.toml`, falling
-/// back to [`crate::confidence::shadow::DEFAULT_SHADOW_RETENTION_DAYS`]
-/// (30) when unset. `<= 0` disables the sweep (matches the
-/// `archive_max_days` convention).
-#[must_use]
-pub fn spawn_gc_loop(
-    state: Db,
-    archive_max_days: Option<crate::validate::RetentionDays>,
-    interval: Duration,
-) -> JoinHandle<()> {
-    spawn_gc_loop_with_shadow_retention(
-        state,
-        archive_max_days,
-        crate::confidence::shadow::DEFAULT_SHADOW_RETENTION_DAYS,
-        interval,
-    )
-}
-
-/// v0.9.0 P0-1 (#1869) — spawn the dedicated sqlite-ledger recall-access
-/// FOLD loop onto `task_handles`, unless
-/// `AI_MEMORY_ACCESS_FOLD_INTERVAL_SECS=0` disables it (the fold then
-/// rides the gc tick in [`spawn_gc_loop_with_shadow_retention`], so count
-/// freshness degrades to the gc cadence rather than stopping). Split out
-/// of `bootstrap_serve` so both arms are unit-tested without a full boot.
-fn spawn_sqlite_fold_loop_if_enabled(
-    task_handles: &mut Vec<JoinHandle<()>>,
-    db_state: &Db,
-    fold_interval_secs: u64,
-) {
-    if fold_interval_secs > 0 {
-        task_handles.push(crate::background::access_fold::spawn(
-            db_state.clone(),
-            Duration::from_secs(fold_interval_secs),
-        ));
-    } else {
-        tracing::info!(
-            "recall-access fold: dedicated loop disabled \
-             (AI_MEMORY_ACCESS_FOLD_INTERVAL_SECS=0); folding rides the gc tick \
-             every {GC_INTERVAL_SECS}s"
-        );
-    }
-}
-
-/// v0.9.0 P0-1 (#1869) — a postgres-backed daemon records recalls through
-/// the SAL trait, so its fold (and the `recall_observation_gc` ledger
-/// pruner) run through the trait via
-/// [`crate::background::access_fold::spawn_sal`]; the sqlite loop above
-/// only folds the local sqlite ledger. Spawns onto `task_handles` only
-/// when `backend` is [`crate::handlers::StorageBackend::Postgres`]. Split
-/// out of `bootstrap_serve` so the backend/interval decision is unit-
-/// tested (with any `MemoryStore`) without a live-PG boot.
-#[cfg(feature = "sal")]
-fn spawn_postgres_fold_loop_if_enabled(
-    task_handles: &mut Vec<JoinHandle<()>>,
-    backend: crate::handlers::StorageBackend,
-    store: &std::sync::Arc<dyn crate::store::MemoryStore>,
-    fold_interval_secs: u64,
-) {
-    if matches!(backend, crate::handlers::StorageBackend::Postgres) {
-        let interval = Duration::from_secs(if fold_interval_secs == 0 {
-            GC_INTERVAL_SECS
-        } else {
-            fold_interval_secs
-        });
-        task_handles.push(crate::background::access_fold::spawn_sal(
-            store.clone(),
-            interval,
-            crate::observations::gc::ttl_days(),
-        ));
-    }
-}
-
-#[path = "daemon_runtime_maintenance_tick_10009.rs"]
-mod maintenance_tick_10009;
-#[cfg(feature = "sal")]
-pub use maintenance_tick_10009::pg_maintenance_tick;
-pub use maintenance_tick_10009::sqlite_gc_tick;
-
 /// FBL-22 (v1.0.0) — postgres-backed `serve` had NO periodic maintenance: the
 /// gc / archive-purge / lease-sweep loops spawned by `bootstrap_serve` all bind
 /// the local sqlite `Db` mutex and call rusqlite free-functions, so on a
@@ -4352,7 +2933,7 @@ pub use maintenance_tick_10009::sqlite_gc_tick;
 /// backend/gate decision is split out of `bootstrap_serve` (mirroring
 /// `spawn_postgres_fold_loop_if_enabled`) so it is unit-testable with any
 /// `MemoryStore` without a live-PG boot.
-#[cfg(feature = "sal")]
+#[cfg(all(test, feature = "sal"))]
 fn spawn_postgres_maintenance_loop_if_enabled(
     task_handles: &mut Vec<JoinHandle<()>>,
     backend: crate::handlers::StorageBackend,
@@ -4360,563 +2941,22 @@ fn spawn_postgres_maintenance_loop_if_enabled(
     archive_on_gc: bool,
     archive_max_days: Option<crate::validate::RetentionDays>,
 ) {
-    if !matches!(backend, crate::handlers::StorageBackend::Postgres) {
-        return;
-    }
-    // Clone the whole `AppState` (cheap — every field is an `Arc`) so the loop
-    // can both drive the SAL trait (`app.store`) AND fan out the K2
-    // pending-timeout event through the existing `dispatch_event_postgres`
-    // subscriber walk, which needs `app.store` (subscription-mirror prefix scan)
-    // + `app.db` (the sqlite scratch audit path).
-    let app = app.clone();
-    task_handles.push(tokio::spawn(async move {
-        let interval = Duration::from_secs(GC_INTERVAL_SECS);
-        // Admin/bypass context so archive-purge covers every owner's stale
-        // archives (mirrors the unscoped sqlite `db::auto_purge_archive`).
-        let admin =
-            crate::store::CallerContext::for_admin(crate::identity::sentinels::DAEMON_PRINCIPAL);
-        loop {
-            tokio::time::sleep(interval).await;
-            pg_maintenance_tick(&app, &admin, archive_on_gc, archive_max_days).await;
-        }
-    }));
-}
-
-/// v1.0.0 #2167 (S5/S6) — open a private boot connection and run the sqlite
-/// embedding-space adoption/census (`db::embedding_space_boot_maintenance`).
-/// Split out of `bootstrap_serve` (mirrors `spawn_postgres_fold_loop_if_enabled`)
-/// so the db-open FAILURE arm — a read-only / locked / unopenable DB at boot —
-/// is unit-tested. Best-effort by design: a failed open degrades to a skipped
-/// WARN, NEVER an error (recall then treats legacy NULL-space rows as excluded
-/// — safe, degraded — until `reembed` heals them). The active-space is seeded
-/// separately at the call site so archive-RESTORE classification works even
-/// when this open fails.
-fn run_sqlite_embedding_space_boot_maintenance(
-    db_path: &std::path::Path,
-    active_fp: &str,
-    active_dim: usize,
-) {
-    match db::open(db_path) {
-        Ok(boot_conn) => {
-            db::embedding_space_boot_maintenance(&boot_conn, active_fp, active_dim);
-        }
-        Err(e) => {
-            tracing::warn!(
-                err = %e,
-                "#2167: could not open DB for embedding-space adoption/census at boot; \
-                 legacy NULL-space rows stay excluded until reembed"
-            );
-        }
-    }
-}
-
-/// The B3 family-descriptor embedding cache shape (`Arc<RwLock<Option<…>>>`)
-/// threaded through `bootstrap_serve` + `AppState`.
-type FamilyEmbeddingsCache =
-    Arc<tokio::sync::RwLock<Option<Vec<(crate::profile::Family, Vec<f32>)>>>>;
-
-/// v0.7.0 B3-fix2 — spawn the family-descriptor embedding precompute onto
-/// `task_handles` when the operator opted in (`enabled` resolves from
-/// `AI_MEMORY_PRECOMPUTE_FAMILY_EMBEDDINGS=1` at the call site). Split out of
-/// `bootstrap_serve` (mirrors `spawn_postgres_fold_loop_if_enabled` /
-/// `run_sqlite_embedding_space_boot_maintenance`) so the async precompute body
-/// — the two-phase "compute outside, commit inside" lock discipline (H1) — is
-/// unit-tested WITHOUT a full serve boot. Taking `enabled: bool` (not reading
-/// the env internally) keeps the test env-var-free + deterministic. The
-/// disabled arm is the default and a no-op beyond a debug log.
-fn spawn_family_embedding_precompute_if_enabled(
-    task_handles: &mut Vec<JoinHandle<()>>,
-    blocking_tasks: &Arc<AtomicUsize>,
-    enabled: bool,
-    family_embeddings: &FamilyEmbeddingsCache,
-    embedder_arc: &Arc<Option<Embedder>>,
-) {
-    if enabled {
-        let cache = family_embeddings.clone();
-        let embedder_for_task = embedder_arc.clone();
-        let blocking_tasks = Arc::clone(blocking_tasks);
-        task_handles.push(tokio::spawn(async move {
-            // H1 (v0.7.0 round-2) lock-discipline: the slow embed calls run in
-            // a `spawn_blocking` closure holding NO lock; only after the whole
-            // batch is computed do we take the write lock ONCE to swap in the
-            // populated `Some(Vec)` — readers see `None` or the full vector,
-            // never a half-built one.
-            let computed = spawn_tracked_blocking(&blocking_tasks, move || {
-                AppState::precompute_family_embeddings(
-                    embedder_for_task
-                        .as_ref()
-                        .as_ref()
-                        .map(|e| e as &dyn crate::embeddings::Embed),
-                )
-            })
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(
-                    error = %e,
-                    "B3: family-descriptor precompute task panicked; \
-                     family_embeddings will stay empty",
-                );
-                Vec::new()
-            });
-            if !computed.is_empty() {
-                tracing::info!(
-                    "B3: pre-computed {} family-descriptor embeddings (async)",
-                    computed.len(),
-                );
-            }
-            // Single-shot commit: the write lock is acquired ONCE here.
-            *cache.write().await = Some(computed);
-        }));
-    } else {
-        tracing::debug!(
-            "B3: family-descriptor precompute disabled \
-             (AI_MEMORY_PRECOMPUTE_FAMILY_EMBEDDINGS != 1); \
-             best_family_match will return None until B2 wires \
-             the smart loader and the gate is flipped on"
-        );
-    }
-}
-
-/// Cluster G (#767) — `spawn_gc_loop` variant that takes an explicit
-/// shadow-observation retention window. Used by `bootstrap_serve` so
-/// the operator-tunable `[confidence] shadow_retention_days` from
-/// `config.toml` flows through. `spawn_gc_loop` is the no-arg wrapper
-/// that picks the compiled default for legacy call sites (tests).
-#[must_use]
-pub fn spawn_gc_loop_with_shadow_retention(
-    state: Db,
-    archive_max_days: Option<crate::validate::RetentionDays>,
-    shadow_retention_days: i64,
-    interval: Duration,
-) -> JoinHandle<()> {
-    spawn_gc_loop_with_shadow_retention_tracked(
-        state,
+    let admin =
+        crate::store::CallerContext::for_admin(crate::identity::sentinels::DAEMON_PRINCIPAL);
+    spawn_postgres_maintenance_loop_with_ctx(
+        task_handles,
+        backend,
+        app,
+        admin,
+        archive_on_gc,
         archive_max_days,
-        shadow_retention_days,
-        interval,
-        Arc::new(AtomicUsize::new(0)),
-    )
-}
-
-fn spawn_gc_loop_with_shadow_retention_tracked(
-    state: Db,
-    archive_max_days: Option<crate::validate::RetentionDays>,
-    shadow_retention_days: i64,
-    interval: Duration,
-    blocking_tasks: Arc<AtomicUsize>,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        // #2064 pre-ship concurrency fix — snapshot the immutable DB path
-        // ONCE so the erasure cold-tier sweep can run on a DEDICATED
-        // connection OFF the shared handler mutex (see the erasure arms
-        // below). The tuple's `PathBuf` never changes for the daemon
-        // lifetime; non-file-backed databases stay on the legacy
-        // under-lock tick (`is_in_memory_db_path`).
-        let erasure_db_path = { state.lock().await.1.clone() };
-        let erasure_detached =
-            !crate::erasure::archive_sync::is_in_memory_db_path(&erasure_db_path);
-        loop {
-            tokio::time::sleep(interval).await;
-            let lock = state.lock().await;
-            // #10009 — fold, gc and the archive retention purge are one
-            // tick function the cells drive directly; same order as before.
-            sqlite_gc_tick(&lock.0, &lock.2, lock.3, archive_max_days);
-            // #2064 — erasure cold-tier sweep: bundle committed archived
-            // rows into (k, m) Reed-Solomon shard bundles, paced at
-            // SWEEP_LIMIT_PER_TICK oldest-first per tick. No-op unless
-            // AI_MEMORY_ERASURE_COLD_TIER is enabled.
-            //
-            // Pre-ship 3x7 concurrency fix: on a FILE-BACKED database the
-            // sweep runs AFTER this lock is dropped, on a DEDICATED
-            // connection inside `spawn_blocking` (see below), so its
-            // Reed-Solomon encodes + per-shard fsyncs (up to
-            // SWEEP_LIMIT_PER_TICK rows when a backlog drains) never stall
-            // the HTTP handlers that serialize on this mutex. This
-            // under-lock arm survives ONLY for non-file-backed databases,
-            // where a fresh connection would open a DIFFERENT (empty)
-            // database and the detached reconciler would mis-classify every
-            // live bundle as rowless (quarantining them) — fail-closed:
-            // fall back to the legacy serialized tick rather than degrade
-            // into wrong reconciliation.
-            if !erasure_detached {
-                log_erasure_gc_report(crate::erasure::archive_sync::gc_tick(&lock.0));
-            }
-            // Cluster G (#767, PERF-4) — shadow-mode observation
-            // retention sweep. `<= 0` is a no-op (operator opt-out).
-            match crate::confidence::shadow::gc_observations(&lock.0, shadow_retention_days) {
-                Ok(n) if n > 0 => tracing::info!(
-                    "gc: purged {n} shadow observations older than {shadow_retention_days}d"
-                ),
-                Ok(_) => {}
-                Err(e) => tracing::warn!("shadow observation gc failed: {e}"),
-            }
-            // #1690 — recall_observations retention sweep. The pruner
-            // (observations::gc::prune, honouring AI_MEMORY_OBSERVATIONS_TTL_DAYS
-            // — ARCHITECTURE_REFERENCE.md env #42) previously had NO production caller, so the
-            // recall-observation ledger grew unbounded with recall traffic.
-            match crate::observations::gc::prune(&lock.0) {
-                Ok(n) if n > 0 => {
-                    tracing::info!("gc: pruned {n} expired recall_observations");
-                }
-                Ok(_) => {}
-                Err(e) => tracing::warn!("recall_observations gc failed: {e}"),
-            }
-            // Pre-ship 3x7 concurrency fix (#2064) — release the handler
-            // mutex BEFORE the erasure cold-tier sweep. The sweep is
-            // DB-READ-ONLY (bundle files are its only writes) and
-            // cross-connection concurrency with the purge/restore funnels
-            // is the already-supported regime (a CLI purge runs on its own
-            // connection against a live daemon; the reconciler's
-            // grace-window + stale-intent age gates reason about exactly
-            // that), so a dedicated connection is sound. `spawn_blocking`
-            // keeps the encode/fsync work off the async workers, and the
-            // join is AWAITED (never detached-and-forgotten) so two sweeps
-            // of one store can never overlap — the keyset frontier and the
-            // rotating reconcile cursor are single-sweeper state.
-            drop(lock);
-            if erasure_detached && crate::erasure::erasure_cold_tier_enabled() {
-                let path = erasure_db_path.clone();
-                match spawn_tracked_blocking(&blocking_tasks, move || {
-                    crate::erasure::archive_sync::gc_tick_detached(&path)
-                })
-                .await
-                {
-                    Ok(result) => log_erasure_gc_report(result),
-                    Err(e) => {
-                        tracing::warn!("erasure cold-tier sweep task failed to join: {e}");
-                    }
-                }
-            }
-        }
-    })
-}
-
-/// Shared per-tick log rendering for the #2064 erasure cold-tier sweep
-/// report — one site for the info/warn lines whether the sweep ran on the
-/// legacy under-lock arm (non-file-backed databases) or the detached
-/// dedicated-connection arm (pre-ship 3x7 concurrency fix).
-fn log_erasure_gc_report(result: anyhow::Result<crate::erasure::archive_sync::SweepReport>) {
-    match result {
-        Ok(r) if r.bundled > 0 || r.failed > 0 => tracing::info!(
-            "gc: erasure cold tier bundled {} archived rows ({} failed, retried next tick)",
-            r.bundled,
-            r.failed
-        ),
-        Ok(_) => {}
-        Err(e) => tracing::warn!("erasure cold-tier sweep failed: {e:#}"),
-    }
-}
-
-/// v0.7.0 K2 — spawn the periodic `pending_actions` timeout sweeper.
-///
-/// Sleeps `interval`, then calls [`db::sweep_pending_action_timeouts`]
-/// against the daemon's shared connection. Per-row
-/// `default_timeout_seconds` overrides the global `default_secs` when
-/// non-NULL. A non-positive `default_secs` disables the sweeper.
-///
-/// Returned [`JoinHandle`] is owned by the caller; `serve()` aborts it
-/// on shutdown — same lifecycle as [`spawn_gc_loop`].
-///
-/// Closes the v0.6.3.1 honest-Capabilities-v2 disclosure that the
-/// `default_timeout_seconds` field was advertised but unused.
-#[must_use]
-pub fn spawn_pending_timeout_sweep_loop(
-    state: Db,
-    db_path: PathBuf,
-    default_secs: i64,
-    interval: Duration,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(interval).await;
-            // Hold the lock just long enough for the sweep call. The
-            // expired ids returned by the sweeper are dispatched to
-            // subscribers AFTER the lock drops so a slow webhook can
-            // never starve write traffic.
-            let expired = {
-                let lock = state.lock().await;
-                match db::sweep_pending_action_timeouts(&lock.0, default_secs) {
-                    Ok(rows) => rows,
-                    Err(e) => {
-                        tracing::warn!("pending_actions sweep failed: {e}");
-                        Vec::new()
-                    }
-                }
-            };
-            if expired.is_empty() {
-                continue;
-            }
-            tracing::info!(
-                "pending_actions sweep: marked {} row(s) expired",
-                expired.len()
-            );
-            // Best-effort fan-out via the existing subscription
-            // dispatcher. K2 piggybacks on the lifecycle event
-            // shape — the namespace + id are enough for downstream
-            // webhook consumers to look the row up. The full
-            // approval-event surface (typed payloads, retry, DLQ)
-            // arrives in K4 / K7.
-            for (id, namespace) in expired {
-                let lock = state.lock().await;
-                crate::subscriptions::dispatch_event(
-                    &lock.0,
-                    "pending_action_expired",
-                    &id,
-                    &namespace,
-                    None,
-                    &db_path,
-                );
-            }
-        }
-    })
-}
-
-/// v0.7.0 I3 — spawn the periodic transcript archive→prune sweeper.
-///
-/// Sleeps `interval`, then calls
-/// [`crate::transcripts::sweep_transcript_lifecycle`] against the
-/// daemon's shared connection. The per-namespace TTL configuration
-/// is captured by `cfg` once at spawn time (operators editing
-/// `[transcripts]` in `config.toml` after boot must restart the
-/// daemon — same model as the K2 pending sweeper).
-///
-/// The returned [`JoinHandle`] is owned by the caller; `serve()`
-/// aborts it on shutdown — same lifecycle as
-/// [`spawn_pending_timeout_sweep_loop`].
-#[must_use]
-pub fn spawn_transcript_lifecycle_sweep_loop(
-    state: Db,
-    cfg: crate::config::TranscriptsConfig,
-    interval: Duration,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(interval).await;
-            // Hold the connection lock for the whole sweep: the
-            // archive + prune phases share one `now` and the
-            // archive-then-prune semantics require sequential
-            // execution against the same view of the table. A 10-
-            // minute cadence means the lock window is at most a few
-            // ms even on busy databases.
-            let report = {
-                let lock = state.lock().await;
-                match crate::transcripts::sweep_transcript_lifecycle(&lock.0, &cfg) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        tracing::warn!("transcript lifecycle sweep failed: {e}");
-                        continue;
-                    }
-                }
-            };
-            if report.archived > 0 || report.pruned > 0 || report.errors > 0 {
-                tracing::info!(
-                    "transcript lifecycle sweep: archived={} pruned={} errors={}",
-                    report.archived,
-                    report.pruned,
-                    report.errors,
-                );
-            }
-        }
-    })
-}
-
-/// v0.7.0 K8 — spawn the periodic agent-quota daily-counter reset
-/// sweeper.
-///
-/// Sleeps `interval`, then calls [`crate::quotas::reset_daily`] against
-/// the daemon's shared connection. The SQL statement zeros
-/// `current_memories_today` + `current_links_today` for every row
-/// whose `day_started_at` is not the current UTC date — touched rows
-/// equal "agents that crossed midnight since the last sweep tick"
-/// which is at most one row per registered agent per 24h.
-///
-/// The returned [`JoinHandle`] is owned by the caller; `serve()`
-/// aborts it on shutdown — same lifecycle as
-/// [`spawn_pending_timeout_sweep_loop`].
-#[must_use]
-pub fn spawn_agent_quota_reset_loop(state: Db, interval: Duration) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(interval).await;
-            let reset_count = {
-                let lock = state.lock().await;
-                match crate::quotas::reset_daily(&lock.0) {
-                    Ok(n) => n,
-                    Err(e) => {
-                        tracing::warn!("agent_quotas daily reset failed: {e}");
-                        continue;
-                    }
-                }
-            };
-            if reset_count > 0 {
-                tracing::info!("agent_quotas daily reset: {reset_count} row(s) zeroed");
-            }
-        }
-    })
-}
-
-/// Spawn the periodic WAL checkpoint loop. First checkpoint runs
-/// `interval / 2` after start (staggered from the GC loop to avoid
-/// lock-contention bursts on cold start), then on a fixed cadence.
-#[must_use]
-pub fn spawn_wal_checkpoint_loop(state: Db, interval: Duration) -> JoinHandle<()> {
-    let half = interval / 2;
-    tokio::spawn(async move {
-        // First checkpoint runs halfway through the interval so the two
-        // long-running maintenance tasks never overlap on cold start.
-        tokio::time::sleep(half).await;
-        loop {
-            {
-                let lock = state.lock().await;
-                match db::checkpoint(&lock.0) {
-                    Ok(()) => tracing::debug!("wal checkpoint: ok"),
-                    Err(e) => tracing::warn!("wal checkpoint failed: {e}"),
-                }
-            }
-            tokio::time::sleep(interval).await;
-        }
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Router composition
-// ---------------------------------------------------------------------------
-
-/// Compose the production HTTP router. Thin wrapper around
-/// [`crate::build_router`] (the W3-vintage source of truth for the
-/// route table). `daemon_runtime::build_router` exists so test code in
-/// this module can build the router without naming `crate::build_router`
-/// directly, and so future router-composition logic (e.g. middleware
-/// reorder, custom layers) lives in one place.
-#[must_use]
-pub fn build_router(app_state: AppState, api_key_state: ApiKeyState) -> Router {
-    crate::build_router(api_key_state, app_state)
+    );
 }
 
 // ---------------------------------------------------------------------------
 // serve() — the HTTP daemon body, post-W6 split.
 // ---------------------------------------------------------------------------
 
-/// Aggregated state produced by [`bootstrap_serve`].
-pub struct ServeBootstrap {
-    /// v1.0.0 #3705/#3709 — the TLS material the listener MUST use: the
-    /// operator's `--tls-cert/--tls-key` pair, or the local CA-issued
-    /// certificate generated into the key directory on first boot
-    /// (`managed = true`, renewed automatically). Never `None`: a listener
-    /// without TLS is refused before this struct exists.
-    pub tls_material: TlsMaterial,
-    pub app_state: AppState,
-    pub api_key_state: ApiKeyState,
-    pub db_state: Db,
-    pub archive_max_days: Option<crate::validate::RetentionDays>,
-    pub task_handles: Vec<JoinHandle<()>>,
-    /// Round-3 F12 — lifecycle outcome of the daemon's signing-keypair
-    /// auto-gen path, captured by [`ensure_and_load_daemon_keypair`].
-    /// Read by [`serve`] when composing the F8/F12 startup banner so
-    /// operators see whether a fresh key was created on first boot.
-    pub daemon_keypair_outcome: Option<crate::identity::keypair::EnsureOutcome>,
-    /// v0.7.0 H7 (round-2) — resolved per-request HTTP timeout. The
-    /// `serve` path passes this to [`crate::build_router_with_timeout`]
-    /// so the timeout middleware is wired with the operator's
-    /// `request_timeout_secs` (default 60 s).
-    pub request_timeout: std::time::Duration,
-    /// v0.7.0 Policy-Engine Item 3 — shared atomic metrics handle for the
-    /// deferred-audit drainer. `serve` polls these on the shutdown path
-    /// (after the HTTP server has quiesced) to wait for every submitted
-    /// refusal to flush into `signed_events` before the WAL checkpoint +
-    /// process exit. The producer-side queue itself lives on `AppState`
-    /// and inside the process-wide governance-hook `OnceLock`s, so this
-    /// metrics handle is the only drain-observability surface `serve`
-    /// retains after the queue is moved into `AppState`.
-    pub deferred_audit_metrics: crate::governance::deferred_audit::DeferredAuditMetrics,
-    /// Receiver-owned shutdown barrier for the deferred-audit supervisor.
-    pub(crate) deferred_audit_shutdown: crate::governance::deferred_audit::DeferredAuditShutdown,
-    pub(crate) blocking_tasks: Arc<AtomicUsize>,
-}
-
-/// v0.7.0 Wave-3 — resolve a [`MemoryStore`] handle from the operator's
-/// `--store-url` (when set) or fall back to a [`SqliteStore`] wrapping
-/// the on-disk database `--db` already opened.
-///
-/// Returns the resolved [`StorageBackend`] tag plus the polymorphic
-/// `Arc<dyn MemoryStore>` so the caller can wire both fields onto
-/// `AppState` and have downstream handlers branch on the tag without
-/// dynamic-dispatch probes.
-///
-/// URL precedence:
-///
-/// - `Some("postgres://...")` or `Some("postgresql://...")` →
-///   [`PostgresStore::connect`]; resolves to
-///   [`StorageBackend::Postgres`]. Requires `--features sal-postgres`
-///   at build time; the URL is rejected at runtime under a sal-only
-///   build with a clear error.
-/// - `Some("sqlite:///path")` → [`SqliteStore::open`]; resolves to
-///   [`StorageBackend::Sqlite`]. The on-disk path may or may not be
-///   the same file `--db` already opened — both views see the same
-///   rows when they coincide; the SQLite file-locking layer arbitrates
-///   any cross-connection contention.
-/// - `None` → [`SqliteStore::open`] against `db_path`; resolves to
-///   [`StorageBackend::Sqlite`]. The default behaviour preserved
-///   for every operator who has not opted in to `--store-url`.
-///
-/// Anything else exits non-zero with the same "unrecognised store URL"
-/// diagnostic [`crate::migrate::open_store`] returns, keeping the
-/// surface area consistent across `serve`, `migrate`, and
-/// `schema-init`.
-///
-/// [`MemoryStore`]: crate::store::MemoryStore
-/// [`SqliteStore`]: crate::store::sqlite::SqliteStore
-/// [`PostgresStore::connect`]: crate::store::postgres::PostgresStore::connect
-/// [`SqliteStore::open`]: crate::store::sqlite::SqliteStore::open
-/// [`StorageBackend`]: crate::handlers::StorageBackend
-/// [`StorageBackend::Postgres`]: crate::handlers::StorageBackend::Postgres
-/// [`StorageBackend::Sqlite`]: crate::handlers::StorageBackend::Sqlite
-#[cfg(feature = "sal")]
-/// Resolve the dim of the embedder that will ACTUALLY produce vectors —
-/// the single source of truth for both the postgres-schema bootstrap
-/// (via [`build_store_handle`]) and the `schema-init` CLI default
-/// (`cli::schema_init::run`), so the two never disagree on a default
-/// deploy.
-///
-/// This mirrors [`build_embedder`] / [`crate::embeddings::Embedder::from_resolved`]
-/// EXACTLY, because the schema column dim must match what the live
-/// embedder writes:
-///
-/// - **API backend** ([`crate::config::is_api_embed_backend`]): enablement
-///   is gated on the tier preset (`tier_config.embedding_model` Some/None,
-///   the same gate `build_embedder` applies for API backends), and the
-///   produced vector dim is `resolved.embedding_dim` (the explicit
-///   `[embeddings].dim` override or the [`crate::config::canonical_embedding_dim`]
-///   table — `from_resolved` bails without a known dim). Keyword tier → `None`.
-/// - **Ollama backend** (the only non-API backend): `from_resolved`
-///   constructs from the resolved [`crate::config::EmbeddingModel`] enum
-///   ONLY — the `resolved.model` id is not honored beyond the two
-///   compiled families — so the produced dim is exactly what
-///   [`resolve_boot_embedder_model`] resolves (precedence: `[embeddings].model`
-///   > legacy flat `embedding_model` > tier preset). Keyword tier (no
-///   preset, no constructible model) → `None`.
-///
-/// Returns `None` when no embedder is active (keyword tier); the postgres
-/// bootstrap then uses `connect_with_dim` (no auto-migrate). #9933/#9952 —
-/// the dim carries its source: `Configured` for an operator pin (API:
-/// `[embeddings].dim` / env; local: an honoured configured model), else
-/// `Defaulted`; never `Explicit`, which only the schema-init argv makes.
-///
-/// # \#1882 — root-cause fix
-///
-/// The pre-fix ladder took `resolved.embedding_dim` as its first arm.
-/// That field defaults to `DEFAULT_EMBED_MODEL` (nomic → 768) inside
-/// [`crate::config::AppConfig::resolve_embeddings`] REGARDLESS of tier,
-/// so a fresh semantic (MiniLM/384) or keyword (no-embedder) deploy
-/// resolved the schema to 768 — diverging both from the live embedder's
-/// dim AND from `schema-init`'s hardcoded 384 default. The #877
-/// auto-migrate then fired an `ALTER TABLE ... embedding TYPE vector(N)`
-/// on EVERY boot, and a separately-running `schema-init` re-flipping the
-/// column invalidated a serving daemon's pooled cached plans across
-/// processes → the transient `cached plan must not change result type`
-/// 503 (#1881/#1882). Deriving the dim from the active embedder here
-/// makes `schema-init` and `serve` agree by default, so no boot-time
-/// ALTER fires and the cross-process invalidation is impossible.
 #[cfg(feature = "sal")]
 #[must_use]
 fn resolve_configured_embedding_dim(
@@ -5118,124 +3158,6 @@ async fn build_store_handle(
             Ok((StorageBackend::Sqlite, Arc::new(store)))
         }
     }
-}
-
-/// v1.0.0 pg-parity PR-B — dispatch `verify-audit-trail`, routing the
-/// audit-chain verification to the POSTGRES twin
-/// ([`crate::store::postgres::PostgresStore::verify_audit_trail`]) when
-/// `--store-url` (or the #1927 non-argv `AI_MEMORY_STORE_URL_FILE` /
-/// `AI_MEMORY_STORE_URL` channel) resolves to a `postgres://` DSN, else
-/// to the local sqlite path ([`crate::cli::verify_audit_trail::run`]).
-/// A `sqlite:///path` store-url opens THAT file rather than `--db`; any
-/// other scheme is refused — the same URL-scheme dispatch
-/// [`build_store_handle`] performs. The exit-code + verdict contract is
-/// rendered once via [`crate::cli::verify_audit_trail::render`], so both
-/// backends behave identically (GATE K3 parity).
-///
-/// # Errors
-///
-/// Propagates a store-url resolution error, a postgres connect / verify
-/// error, an unrecognised scheme, or the sqlite open / verify error.
-async fn run_verify_audit_trail(
-    db_path: &Path,
-    a: &crate::cli::verify_audit_trail::VerifyAuditTrailArgs,
-    app_config: &AppConfig,
-    audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
-) -> Result<i32> {
-    let stdout = std::io::stdout();
-    let stderr = std::io::stderr();
-    let mut so = stdout;
-    let mut se = stderr;
-    let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-
-    // #1927 — prefer the non-argv credential channel over the
-    // world-readable `--store-url` argv, exactly as `build_store_handle`
-    // does for `serve` / `curator`.
-    let resolved = resolve_store_url(a.store_url.as_deref())?;
-
-    match resolved.as_deref() {
-        Some(url) if is_postgres_url(url) => {
-            verify_audit_trail_postgres(url, a, app_config, audit_pubkey, &mut out).await
-        }
-        Some(url) => {
-            let path = sqlite_store_url_to_path(url).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "unrecognised --store-url: {} (expected postgres://... or sqlite:///path)",
-                    crate::url_display::store_url_display(url)
-                )
-            })?;
-            crate::cli::verify_audit_trail::run(Path::new(path), a, audit_pubkey, &mut out)
-        }
-        None => crate::cli::verify_audit_trail::run(db_path, a, audit_pubkey, &mut out),
-    }
-}
-
-/// Mirror [`build_store_handle`]'s `sqlite://` scheme handling so a
-/// `--store-url sqlite:///path` on `verify-audit-trail` opens the SAME
-/// file the daemon would. Returns `None` for a non-sqlite scheme.
-fn sqlite_store_url_to_path(url: &str) -> Option<&str> {
-    let path = url
-        .strip_prefix("sqlite://")
-        .or_else(|| url.strip_prefix("SQLITE://"))?;
-    Some(
-        path.strip_prefix('/')
-            .map_or(path, |p| if p.starts_with('/') { p } else { path }),
-    )
-}
-
-/// Postgres arm of [`run_verify_audit_trail`] — reuses the SAME
-/// no-embedder connect precedent [`build_store_handle`] uses (a verify
-/// touches only the append-only audit chain, never a vector, so the
-/// legacy `DEFAULT_EMBEDDING_DIM` path applies and no auto-migrate is
-/// needed), then dispatches to the postgres `verify_audit_trail` twin
-/// and renders identically to the sqlite path.
-#[cfg(feature = "sal-postgres")]
-async fn verify_audit_trail_postgres(
-    url: &str,
-    a: &crate::cli::verify_audit_trail::VerifyAuditTrailArgs,
-    app_config: &AppConfig,
-    audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
-    out: &mut cli::CliOutput<'_>,
-) -> Result<i32> {
-    let timeout = app_config
-        .postgres_statement_timeout_secs
-        .unwrap_or(crate::store::postgres::DEFAULT_STATEMENT_TIMEOUT_SECS);
-    // #1579 A3 (SECURITY) — never echo the credential.
-    let display_url = crate::url_display::store_url_display(url);
-    tracing::info!("verify-audit-trail: opening Postgres SAL store at {display_url}");
-    let store = crate::store::postgres::PostgresStore::connect_with_dim_and_timeout(
-        url,
-        crate::store::postgres::DEFAULT_EMBEDDING_DIM,
-        timeout,
-        app_config.resolve_pg_pool(),
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("connect postgres adapter for verify-audit-trail: {e}"))?;
-    let report = store
-        .verify_audit_trail(a.since.as_deref(), audit_pubkey)
-        .await
-        .map_err(|e| anyhow::anyhow!("verify_audit_trail over postgres signed_events: {e}"))?;
-    crate::cli::verify_audit_trail::render(&report, a.json, out)
-}
-
-/// Fail-closed stub for a binary built WITHOUT `--features sal-postgres`:
-/// the store-url resolved to postgres but this binary cannot open it, so
-/// refuse loudly rather than silently verifying the wrong (sqlite) store
-/// — mirrors [`crate::store_url::refuse_postgres_store_url_without_feature`].
-#[cfg(not(feature = "sal-postgres"))]
-#[allow(clippy::unused_async)]
-async fn verify_audit_trail_postgres(
-    url: &str,
-    _a: &crate::cli::verify_audit_trail::VerifyAuditTrailArgs,
-    _app_config: &AppConfig,
-    _audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
-    _out: &mut cli::CliOutput<'_>,
-) -> Result<i32> {
-    anyhow::bail!(
-        "--store-url postgres:// requires the binary to be built with \
-         --features sal-postgres; this binary was built without it (verifying {})",
-        crate::url_display::store_url_display(url)
-    )
 }
 
 /// v0.7.0 #1455 — `true` when the operator opted into the legacy
@@ -5818,427 +3740,6 @@ fn governance_consultation_unavailable_inner(
     }
 }
 
-/// #1458 (SEC, MED) — operator opt-in: when `AI_MEMORY_REQUIRE_API_KEY`
-/// is truthy, the daemon hard-refuses to start without an `api_key` on
-/// ANY bind host (including loopback). This is the hardened posture for
-/// deployments that front the daemon with a reverse proxy /
-/// `--network=host` container / `socat` forward — the loopback host
-/// string the daemon sees does not reflect off-host reachability, so the
-/// string-match loopback guard alone cannot protect them.
-fn require_api_key_strict() -> bool {
-    require_api_key_strict_value(std::env::var("AI_MEMORY_REQUIRE_API_KEY").ok().as_deref())
-}
-
-/// Pure parser for the [`require_api_key_strict`] env value — truthy on
-/// `"1"` / `"true"` (case-insensitive), false otherwise (including absent).
-///
-/// Factored out so the parse behaviour is unit-testable WITHOUT mutating the
-/// process-global `AI_MEMORY_REQUIRE_API_KEY`. The pre-#2567 test set/removed
-/// that var directly, which under the DEFAULT multi-threaded test harness (the
-/// SAL-only feature gate — the `--test-threads=1` coverage/postgres gates
-/// serialise and so never saw it) RACED any concurrently-running test that
-/// reads it through the boot path (`serve` → [`api_key_bind_guard`] →
-/// `require_api_key_strict`), causing a spurious #1458 API-key refusal in
-/// `serve_bootstrap_failure_returns_typed_fatal_shutdown`.
-fn require_api_key_strict_value(value: Option<&str>) -> bool {
-    value
-        .map(|v| crate::security_profile::is_truthy(v))
-        .unwrap_or(false)
-}
-
-/// #2032 M2 (class-a, 5-agent vote `4d3ea1c5`) — env name for the
-/// "TLS terminated upstream" acknowledgement escape hatch. When truthy the
-/// operator asserts a reverse proxy / service-mesh sidecar terminates TLS in
-/// front of the daemon, so a non-loopback bind without in-process TLS is an
-/// accepted posture.
-///
-/// #3705 removed this hatch: a truthy value now refuses boot as a downgrade
-/// path ([`allow_plaintext_nonloopback_enabled`]); it never permits a
-/// plaintext bind (#4006).
-pub const ENV_ALLOW_PLAINTEXT_NONLOOPBACK: &str = "AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK";
-
-/// #2032 M2 (class-a, 5-agent vote `4d3ea1c5`) — env name for the
-/// fail-closed-now TLS opt-in. When truthy the operator demands in-process
-/// TLS on every bind; a plaintext bind is refused.
-///
-/// Since #3705 the floor is always in force ([`require_tls_enabled`]); a
-/// falsy or unrecognised value refuses boot rather than making TLS optional
-/// (#4006).
-pub const ENV_REQUIRE_TLS: &str = "AI_MEMORY_REQUIRE_TLS";
-
-/// #2032 M2 → #3705 — the `AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK` hatch is a
-/// REMOVED downgrade path: it can never open a plaintext bind again. A
-/// truthy value refuses boot
-/// ([`crate::transit_encryption::enforce_no_downgrade_paths`]); this
-/// resolver therefore always answers `false`.
-#[must_use]
-pub fn allow_plaintext_nonloopback_enabled() -> bool {
-    false
-}
-
-/// #2032 M2 → #3705 — in-process TLS is a FLOOR on every bind, so the
-/// requirement is always in force. The `AI_MEMORY_REQUIRE_TLS` token is
-/// validated through the ONE truthy grammar by
-/// [`crate::transit_encryption::enforce_require_tls_token`]: unset and every
-/// canonical truthy token affirm the floor; a falsy or unrecognised token
-/// refuses boot instead of silently leaving TLS optional.
-#[must_use]
-pub fn require_tls_enabled() -> bool {
-    true
-}
-
-/// #1458 (SEC, MED) — decide whether the daemon may bind given the
-/// configured api_key, the bind `host`, and the `strict` opt-in.
-///
-/// Returns:
-///   - `Ok(None)` — safe to bind silently (api_key is set);
-///   - `Ok(Some(warning))` — bind permitted but emit `warning` (keyless
-///     loopback, default single-tenant posture);
-///   - `Err(reason)` — refuse to bind (keyless non-loopback, or keyless
-///     under the `strict` opt-in).
-///
-/// Pulled out of `bootstrap_serve` so all three outcomes are unit
-/// testable without standing up a daemon.
-fn api_key_bind_guard(
-    api_key_present: bool,
-    host: &str,
-    strict: bool,
-) -> std::result::Result<Option<String>, String> {
-    if api_key_present {
-        return Ok(None);
-    }
-    if strict {
-        return Err(format!(
-            "refusing to start without an API key: AI_MEMORY_REQUIRE_API_KEY is set, which \
-             mandates `api_key` on every bind (requested host {host:?}). A reverse proxy, \
-             --network=host container, or socat forward can present loopback to the daemon \
-             while exposing it off-host, so the loopback guard alone is insufficient. \
-             Set top-level `api_key = \"...\"` in config (or --api-key on the CLI), or unset \
-             AI_MEMORY_REQUIRE_API_KEY to fall back to the loopback-only default. (#1458)"
-        ));
-    }
-    if !host_is_loopback(host) {
-        return Err(format!(
-            "refusing to bind to non-loopback address {host:?} without an API key: \
-             the daemon's api_key is unset (default-off auth would expose every \
-             privileged endpoint to any caller that can reach the bind address). \
-             Either set top-level `api_key = \"...\"` in config (or --api-key on the CLI) and rebind, \
-             or rebind to 127.0.0.1 / ::1 / localhost for a single-tenant deployment. \
-             (v0.7.0 fix campaign S5-C1, 2026-05-13. Note: api_key is a TOP-LEVEL \
-             AppConfig field per src/config.rs:2283; [api] subsection is silently ignored by serde.)"
-        ));
-    }
-    Ok(Some(format!(
-        "API key NOT configured — daemon bound to loopback {host:?}. \
-         Privileged endpoints (POST /memories, /links, /agents, /subscriptions) \
-         accept any caller that reaches this listener. #1458: a reverse proxy, \
-         --network=host container, or socat forward presents loopback to the daemon \
-         while exposing it off-host, re-opening this keyless write surface — set \
-         top-level `api_key = \"...\"` (or AI_MEMORY_REQUIRE_API_KEY=1 to hard-require it) \
-         for any deployment that is not strictly single-tenant on this host. \
-         /approve and /reject remain HMAC-gated regardless."
-    )))
-}
-
-/// Same loopback host set [`api_key_bind_guard`] recognises. Factored so the
-/// posture-warning matrix below shares one definition with the bind guard.
-/// #2477 — delegates to the shared SSOT in [`crate::tls::host_is_loopback`]
-/// so the inbound bind guard and the outbound federation peer-scheme guard
-/// can never drift apart on what "loopback" means.
-fn host_is_loopback(host: &str) -> bool {
-    crate::tls::host_is_loopback(host)
-}
-
-/// R-04 / R-12 (#1798 full-spectrum review) — boot-time security-posture
-/// warnings for a NON-LOOPBACK bind. Mirrors the [`api_key_bind_guard`]
-/// precedent: pure + unit-testable, returning the warning strings (the caller
-/// emits each via `tracing::warn!`). Loopback binds (the single-tenant default
-/// posture) return an empty vec — these are off-host-reachability concerns.
-///
-/// - **R-04** — permissions mode resolves to `Enforce` but ZERO permission
-///   rules are configured: the operator opted into enforcement, yet with no
-///   rules the pipeline gates nothing (allow-on-silence default), so writes
-///   are effectively ungated. Surfacing this prevents a false sense of
-///   protection.
-/// - **R-12** — agent attestation is permissive (the default): writes land
-///   `attest_level = claimed` with unverified caller identity — a notable
-///   posture for an off-host / multi-tenant listener.
-fn boot_security_posture_warnings(
-    host: &str,
-    permissions_mode: crate::config::PermissionsMode,
-    permission_rule_count: usize,
-    attestation_required: bool,
-) -> Vec<String> {
-    if host_is_loopback(host) {
-        return Vec::new();
-    }
-    let mut warnings = Vec::new();
-    if permissions_mode == crate::config::PermissionsMode::Enforce && permission_rule_count == 0 {
-        warnings.push(format!(
-            "SECURITY POSTURE (#1798 R-04): daemon bound to non-loopback {host:?} with \
-             permissions mode=enforce but ZERO permission rules configured — the permissions \
-             pipeline then gates nothing (allow-on-silence default), so privileged writes are \
-             effectively UNGATED despite enforce mode. Add `[[permissions.rules]]` (or attach a \
-             namespace standard) to actually gate writes; otherwise enforce mode is a false \
-             sense of protection."
-        ));
-    }
-    if !attestation_required {
-        warnings.push(format!(
-            "SECURITY POSTURE (#1798 R-12): daemon bound to non-loopback {host:?} with agent \
-             attestation PERMISSIVE (explicit AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0 opt-out; \
-             required is the v0.9 default, #1751) — writes from any reachable caller land \
-             attest_level=claimed with unverified identity. For off-host / multi-tenant \
-             deployments remove the opt-out so unsigned writes are rejected."
-        ));
-    }
-    warnings
-}
-
-/// #2032 M2 → #3705 — decide whether a bind may proceed. Since the
-/// "only encrypted data in transit" mandate the decision has ONE input:
-/// in-process TLS (`--tls-cert` + `--tls-key` both set) is present, or the
-/// bind is refused. There is no loopback exemption (loopback is shared by
-/// every local process on a multi-agent host — *peer is loopback* is not
-/// *peer is trusted*, the #2502 ruling), no upstream-termination
-/// acknowledgement, and no opt-in: the pre-#3705 `AI_MEMORY_REQUIRE_TLS`
-/// opt-in that defaulted OFF was fail-OPEN with respect to the mandate.
-///
-/// Pulled out of `bootstrap_serve` (the [`api_key_bind_guard`] precedent) so
-/// the outcome is unit-testable without standing up a daemon. The refusal
-/// names the plaintext path being refused.
-///
-/// # Errors
-///
-/// No in-process TLS material for the bind (the QUAL-7 shape: a typed
-/// `anyhow` refusal the caller propagates, not a stringly-typed unit result).
-fn tls_bind_guard(tls_present: bool, host: &str, port: u16) -> anyhow::Result<()> {
-    if tls_present {
-        return Ok(());
-    }
-    anyhow::bail!(crate::transit_encryption::plaintext_listener_refusal(
-        host, port,
-    ))
-}
-
-/// #2045 L6 — boot-time posture warnings for the mTLS cert↔X-Peer-Id
-/// cross-check. Returns the operator-facing WARN lines (empty ⇒ silent) so
-/// the logic is unit-testable independent of the tracing sink (the
-/// [`tls_bind_guard`] pattern).
-///
-/// Two silent-footgun states are surfaced:
-/// - **INERT posture** — `enforce`/`warn` is selected but nothing feeds the
-///   check (mTLS not configured, or no binding map), so the operator BELIEVES
-///   the control is on while it is a no-op.
-/// - **OPEN L6 WINDOW** — `AI_MEMORY_FED_REQUIRE_SIG=0` (the permissive
-///   opt-out this control compensates for) while the cross-check is not
-///   `enforce`: the exact still-spoofable state #2032 L6 described.
-fn cert_peer_binding_boot_warnings(
-    mode: tls::CertPeerBindingMode,
-    mtls_configured: bool,
-    binding_map_present: bool,
-    fed_require_sig: bool,
-) -> Vec<String> {
-    let mut out = Vec::new();
-    if mode != tls::CertPeerBindingMode::Off {
-        if !mtls_configured {
-            out.push(
-                "AI_MEMORY_FED_CERT_PEER_BINDING is set but mTLS is not configured (no \
-                 --mtls-allowlist) — the cert↔x-peer-id cross-check is INERT (peer certs exist \
-                 only under mTLS). (#2045 L6)"
-                    .to_string(),
-            );
-        } else if !binding_map_present {
-            out.push(
-                "AI_MEMORY_FED_CERT_PEER_BINDING is set but AI_MEMORY_FED_CERT_PEER_BINDING_MAP \
-                 provides no fingerprint→peer-id bindings — the cross-check is INERT. Point it at \
-                 a `<sha256-hex> <peer-id>` file. (#2045 L6)"
-                    .to_string(),
-            );
-        }
-    }
-    if !fed_require_sig && mode != tls::CertPeerBindingMode::Enforce {
-        out.push(
-            "AI_MEMORY_FED_REQUIRE_SIG=0 with cert↔x-peer-id binding NOT enforcing \
-             (AI_MEMORY_FED_CERT_PEER_BINDING != enforce) — the #2032 L6 peer-id spoof window is \
-             OPEN on the mTLS /sync path: any holder of an allowlisted client cert can assert any \
-             x-peer-id. Set AI_MEMORY_FED_CERT_PEER_BINDING=enforce (with a binding map) to close \
-             it. (#2045 L6)"
-                .to_string(),
-        );
-    }
-    out
-}
-
-/// v1.0.0 #3705/#3709 — the certificate + key a listener serves with.
-#[derive(Clone, Debug)]
-pub struct TlsMaterial {
-    pub cert_path: PathBuf,
-    pub key_path: PathBuf,
-    /// `true` when the material is the installation's own local CA-issued
-    /// certificate (zero-config first boot): the daemon renews it.
-    pub managed: bool,
-    /// The local CA certificate path when `managed` (for operators and the
-    /// bundled clients); `None` for operator-supplied material.
-    pub ca_cert_path: Option<PathBuf>,
-}
-
-/// v1.0.0 #3709 item 1 — resolve the listener's TLS material: the operator's
-/// pair when both flags are given; otherwise the local CA-issued certificate
-/// in the key directory, generated on first boot and renewed inside the
-/// window. A half-configured pair, or any generation/renewal failure, is a
-/// refusal that names its fix — never a plaintext fallback.
-///
-/// # Errors
-/// A half-configured `--tls-cert`/`--tls-key` pair, or the key directory /
-/// generation / renewal failing.
-pub fn resolve_tls_material(
-    tls_cert: Option<&Path>,
-    tls_key: Option<&Path>,
-    bind_host: &str,
-    port: u16,
-    declared: crate::config::shape::DeploymentShape,
-) -> Result<TlsMaterial> {
-    // #3709 (3x7 audit ruling, #3700 ruling): the local CA is for the
-    // DECLARED singleton shape only. Every other declared shape (team,
-    // production, federated, hive) without operator material is refused with
-    // the bring-your-own-certificate flow; nothing is minted. The shape is
-    // the operator's declaration (`[deployment] shape`), never something the
-    // node observed at runtime — promotion is an operator act.
-    // #3709 item 2 (review F1/F2/F6) — with no flags the decision is the
-    // ONE listener verdict (`tls_bootstrap::listener_verdict`, the predicate
-    // `tls status` and `doctor` render): operator material installed by
-    // `ai-memory tls import` under `<key_dir>/tls/` IS enterprise PKI and
-    // satisfies every shape; a fleet shape without it refuses; a corrupt
-    // installed leaf is its own typed refusal, never folded into "absent".
-    if tls_cert.is_none() && tls_key.is_none() {
-        let key_dir = crate::identity::keypair::default_key_dir().with_context(|| {
-            format!(
-                "{}: no --tls-cert/--tls-key given and the key directory for the local \
-                 certificate is unusable. Fix: {}",
-                crate::transit_encryption::ISSUE_TAG,
-                crate::transit_encryption::REMEDY_SUPPLY_TLS
-            )
-        })?;
-        let status = crate::tls_bootstrap::leaf_status(&key_dir).with_context(|| {
-            format!(
-                "{}: the installed certificate under {} cannot be read — refusing to bind \
-                 rather than guess what it is. Fix: re-install it with `ai-memory tls import \
-                 --cert <fullchain.pem> --key <key.pem>` or remove the file",
-                crate::transit_encryption::ISSUE_TAG,
-                key_dir.join(crate::tls_bootstrap::TLS_SUBDIR).display()
-            )
-        })?;
-        match crate::tls_bootstrap::listener_verdict(&status, declared) {
-            crate::tls_bootstrap::ListenerVerdict::RefusesFleetNeedsPki { .. } => {
-                anyhow::bail!(
-                    crate::transit_encryption::fleet_needs_enterprise_pki_refusal(
-                        bind_host, port, declared
-                    )
-                );
-            }
-            // #3709 F7 — a broken installed pair (cert without key, or key
-            // without cert) REFUSES here rather than falling through to
-            // `resolve_local_material`, which would mint a local certificate
-            // OVER the installed one and serve it `managed` while the verdict
-            // attests the installed certificate is served (a false attestation).
-            verdict @ (crate::tls_bootstrap::ListenerVerdict::RefusesOperatorExpired { .. }
-            | crate::tls_bootstrap::ListenerVerdict::RefusesCertWithoutKey
-            | crate::tls_bootstrap::ListenerVerdict::RefusesKeyWithoutCert) => {
-                anyhow::bail!(
-                    "{}: refusing to bind {bind_host}:{port}: {}",
-                    crate::transit_encryption::ISSUE_TAG,
-                    verdict.render(declared)
-                );
-            }
-            _ => {}
-        }
-        return resolve_local_material(&key_dir, bind_host);
-    }
-    match (tls_cert, tls_key) {
-        (Some(cert), Some(key)) => Ok(TlsMaterial {
-            cert_path: cert.to_path_buf(),
-            key_path: key.to_path_buf(),
-            managed: false,
-            ca_cert_path: None,
-        }),
-        _ => anyhow::bail!(
-            "{}: refusing to bind on {bind_host}: only one of --tls-cert/--tls-key was given \
-             (both are needed). Fix: {}",
-            crate::transit_encryption::ISSUE_TAG,
-            crate::transit_encryption::REMEDY_SUPPLY_TLS
-        ),
-    }
-}
-
-/// The no-flags arm of [`resolve_tls_material`] after the listener verdict
-/// admitted the boot: mint / renew / reuse the local leaf, or hand back the
-/// operator-supplied pair as unmanaged.
-fn resolve_local_material(key_dir: &Path, bind_host: &str) -> Result<TlsMaterial> {
-    let (local, report) = crate::tls_bootstrap::ensure_local_tls_reported(key_dir, bind_host)
-        .with_context(|| {
-            format!(
-                "{}: could not generate or renew the local TLS certificate in {} — \
-                         refusing to bind rather than serve plaintext. Fix: {}",
-                crate::transit_encryption::ISSUE_TAG,
-                key_dir.join(crate::tls_bootstrap::TLS_SUBDIR).display(),
-                crate::transit_encryption::REMEDY_SUPPLY_TLS
-            )
-        })?;
-    // #10292 — the material is complete on disk; serve it and say it is not
-    // confirmed durable (no control is disabled by serving it).
-    if !report.is_empty() {
-        tracing::warn!(
-            target: crate::transit_encryption::TRACING_TARGET,
-            "#3709: the local TLS material is written but not confirmed durable: {report}; \
-             serving it (#10214)"
-        );
-    }
-    match &local.outcome {
-        crate::tls_bootstrap::Outcome::OperatorSupplied => {
-            tracing::info!(
-                target: crate::transit_encryption::TRACING_TARGET,
-                cert = %local.cert_path.display(),
-                days_remaining = local.leaf_days_remaining,
-                "#3709: using the operator-supplied certificate installed by `ai-memory \
-                 tls import` (not renewed by the daemon)"
-            );
-            return Ok(TlsMaterial {
-                cert_path: local.cert_path,
-                key_path: local.key_path,
-                managed: false,
-                ca_cert_path: local.ca_cert_path.exists().then_some(local.ca_cert_path),
-            });
-        }
-        crate::tls_bootstrap::Outcome::Generated => tracing::warn!(
-            target: crate::transit_encryption::TRACING_TARGET,
-            ca = %local.ca_cert_path.display(),
-            cert = %local.cert_path.display(),
-            days_valid = local.leaf_days_remaining,
-            "#3709: first boot — generated a local CA and server certificate; \
-             the bundled clients trust this CA; federation peers never do (peer \
-             trust is explicit)"
-        ),
-        crate::tls_bootstrap::Outcome::Renewed { reason } => tracing::warn!(
-            target: crate::transit_encryption::TRACING_TARGET,
-            reason = %reason,
-            days_valid = local.leaf_days_remaining,
-            "#3709: renewed the local server certificate"
-        ),
-        crate::tls_bootstrap::Outcome::Reused => tracing::info!(
-            target: crate::transit_encryption::TRACING_TARGET,
-            days_remaining = local.leaf_days_remaining,
-            "#3709: using the local CA-issued server certificate"
-        ),
-    }
-    Ok(TlsMaterial {
-        cert_path: local.cert_path,
-        key_path: local.key_path,
-        managed: true,
-        ca_cert_path: Some(local.ca_cert_path),
-    })
-}
-
 /// Build all daemon state and spawn background tasks. Returns the
 /// aggregated state without binding any sockets — testable in isolation.
 /// The peer-posture gate also protects library callers; CLI serve already ran
@@ -6265,380 +3766,29 @@ pub async fn bootstrap_serve(
         !args.quorum_peers.is_empty(),
         args.mtls_allowlist.as_deref(),
     )?;
-    // v1.0.0 #3700 — SECOND: the deployment-shape detector. Uses the
-    // pre-runtime assessment when the process booted through the binary; a
-    // direct library caller is assessed here. Configuration that looks like
-    // a stricter shape than declared is warned and recorded, never
-    // re-postured; the registry signal is folded in after the store opens.
-    let shape_assessment = crate::config::shape::detector::enforce_pre_open(
-        Some(app_config),
-        Some((
-            !args.quorum_peers.is_empty(),
-            args.mtls_allowlist.as_deref(),
-        )),
-    )?;
-    tracing::info!(
-        target: crate::config::shape::detector::TRACING_TARGET,
-        declared = shape_assessment.declared.as_str(),
-        observed_floor = shape_assessment.observed.observed_floor.as_str(),
-        undeclared_promotion = shape_assessment.undeclared_promotion,
-        posture = %shape_assessment.posture,
-        origin = shape_assessment.origin.as_str(),
-        "deployment shape assessed (#3700)"
-    );
-    // v1.0.0 #3705 — every configured peer URL meets the encrypted-transit
-    // floor HERE, before anything else uses it and regardless of
-    // `--quorum-writes`: `FederationConfig::build` is skipped at 0, so a
-    // plaintext peer would otherwise ride along unrefused (loopback included).
-    for peer in &args.quorum_peers {
-        crate::tls::validate_peer_url_scheme(peer).map_err(|e| anyhow::anyhow!("{e}"))?;
-    }
-    // #10059 — under the posture the peers and scopes are the shared source's.
-    let peer_set = federation::shared_source::resolve_peers(
-        federation::shared_source::SERVE_PEERS_FLAG,
-        &args.quorum_peers,
-    )?;
-    if let Some(scopes) = &app_config.monitoring
-        && !scopes.peer_ids.is_empty()
-    {
-        let bindings = tls::cert_peer_binding_map_from_env()?;
-        anyhow::ensure!(
-            args.tls_cert.is_some()
-                && args.tls_key.is_some()
-                && args.mtls_allowlist.is_some()
-                && bindings.as_ref().is_some_and(|map| scopes
-                    .peer_ids
-                    .iter()
-                    .all(|id| map.values().any(|v| v == id))),
-            "monitoring peer scopes require TLS, the mTLS allowlist, and an existing certificate binding for every scoped peer"
-        );
-    }
-    // S5-C1 (v0.7.0 fix campaign 2026-05-13): refuse default-off auth
-    // on non-loopback binds. When `api_key` is unset, the `api_key_auth`
-    // middleware is a pass-through — every privileged endpoint (write,
-    // approve, reject, governance state) is reachable by any caller
-    // that can open a TCP connection. The K10 SSE/approval path is
-    // HMAC-gated and the legacy /approve + /reject paths are now also
-    // HMAC-gated (see `handlers::approve_pending` and
-    // `handlers::reject_pending`), but the broader write surface
-    // (POST /api/v1/memories, /links, /agents, /subscriptions, …)
-    // still rides on `api_key_auth`. Refusing to bind to a routable
-    // address with no API key configured is the safe default;
-    // operators who *intentionally* run a public daemon must set
-    // `[api] api_key` (or `--api-key` on the CLI) explicitly.
-    // #1903 — normalize the configured api_key so an EMPTY / whitespace-only
-    // value (e.g. an unset templated/env-substituted `api_key = ""`) is treated
-    // as UNCONFIGURED, not as a present-but-trivially-guessable secret. Without
-    // this, `api_key = ""` made `is_some()` true: the bind guard returned Ok
-    // (silent public 0.0.0.0 bind, no keyless-bind refusal) while the auth
-    // middleware then "required" a match against the empty string, which any
-    // caller supplies (`x-api-key:` / `?api_key=`). The retained value is the
-    // ORIGINAL string when it carries any non-whitespace content (secrets are
-    // compared verbatim); only empty/blank collapses to `None`. Constructed
-    // once here and fed to BOTH the bind guard and `ApiKeyState` below.
-    // #2679 — fail closed on a postgres:// store URL from ANY channel
-    // (AI_MEMORY_STORE_URL_FILE > AI_MEMORY_STORE_URL > --store-url) BEFORE
-    // `db::open` creates a local SQLite file and the daemon reports healthy.
-    // Ungated: the default build must refuse, not silently wrong-store-write.
-    // `ServeArgs::store_url` exists only under `feature = "sal"`; env/file
-    // channels are still resolved when the CLI flag is absent.
-    #[cfg(feature = "sal")]
-    refuse_postgres_store_url_without_feature(args.store_url.as_deref())?;
-    #[cfg(not(feature = "sal"))]
-    refuse_postgres_store_url_without_feature(None)?;
-
-    let normalized_api_key: Option<String> =
-        crate::handlers::transport::boot_shared_key(app_config.api_key.as_deref());
-    let keyless_loopback_boot = match api_key_bind_guard(
-        normalized_api_key.is_some(),
-        args.host.as_str(),
-        require_api_key_strict(),
-    ) {
-        Ok(None) => false,
-        Ok(Some(warning)) => {
-            tracing::warn!("{warning}");
-            true
-        }
-        Err(reason) => anyhow::bail!("{reason}"),
+    let params = bootstrap::ServeBootstrapParams {
+        host: args.host.as_str(),
+        port: args.port,
+        tls_cert: args.tls_cert.as_deref(),
+        tls_key: args.tls_key.as_deref(),
+        mtls_allowlist: args.mtls_allowlist.as_deref(),
+        quorum_writes: args.quorum_writes,
+        quorum_peers: &args.quorum_peers,
+        quorum_timeout_ms: args.quorum_timeout_ms,
+        quorum_client_cert: args.quorum_client_cert.as_deref(),
+        quorum_client_key: args.quorum_client_key.as_deref(),
+        quorum_ca_cert: args.quorum_ca_cert.as_deref(),
+        federation_identity: args.federation_identity.as_deref(),
+        catchup_interval_secs: args.catchup_interval_secs,
+        #[cfg(feature = "sal")]
+        store_url: args.store_url.as_deref(),
     };
+    let mut sqlite_ctx = Some(bootstrap::preflight_and_open_sqlite(
+        db_path, &params, app_config,
+    )?);
 
-    // R-04 / R-12 (#1798 full-spectrum review) — loud non-loopback
-    // security-posture WARNs. Resolved from `app_config` (ordering-safe) so
-    // the matrix reflects the operator's configured posture, not a process
-    // global that bootstrap may not have populated yet.
-    {
-        let (effective_mode, _) = crate::governance::resolve_v07_default_mode(
-            app_config.permissions.as_ref().and_then(|p| p.mode),
-        );
-        let permission_rule_count = app_config.permissions.as_ref().map_or(0, |p| p.rules.len());
-        for warning in boot_security_posture_warnings(
-            args.host.as_str(),
-            effective_mode,
-            permission_rule_count,
-            // #1985 — the HTTP daemon's write surface is `HttpDirect`; report
-            // that surface's attestation posture in the boot WARN matrix.
-            crate::identity::attest::require_agent_attestation_for(
-                crate::identity::attest::WriteSurface::HttpDirect,
-            ),
-        ) {
-            tracing::warn!("{warning}");
-        }
-    }
-
-    // v1.0.0 #3705 — "only encrypted data in transit": the selector token
-    // and the removed downgrade paths (read-only; the binary already ran
-    // this pre-runtime, library callers get it here), then the bind
-    // decision itself — in-process TLS or no listener, loopback included.
-    crate::transit_encryption::enforce_process_floor()?;
-    crate::transit_encryption::enforce_config_urls(app_config)?;
-    // v1.0.0 #3709 item 1 — zero-config TLS: with no flags the listener
-    // serves the local CA-issued certificate generated into the key
-    // directory. Any failure here is a refusal that names its fix.
-    let tls_material = resolve_tls_material(
-        args.tls_cert.as_deref(),
-        args.tls_key.as_deref(),
-        args.host.as_str(),
-        args.port,
-        shape_assessment.declared,
-    )?;
-    tls_bind_guard(true, args.host.as_str(), args.port)?;
-
-    // #7251 — prerequisite for #2046 (v1.1.0 auth-on-by-default):
-    // on first keyless loopback boot, atomically mint a `0600` key into
-    // `<key_dir>/loopback-api-key`, print it ONCE, and emit a WARN announcing
-    // the v1.1.0 default flip (never re-logged). Runs AFTER `#3705`/`#3709`
-    // TLS material resolution so an unwritable key directory refuses with the
-    // transit-encryption error before minting a one-time key for a doomed boot.
-    if keyless_loopback_boot {
-        match crate::identity::keypair::default_key_dir() {
-            Ok(key_dir) => {
-                let _outcome = crate::loopback_key_bootstrap::bootstrap_keyless_loopback_api_key(
-                    &key_dir,
-                    &mut std::io::stderr(),
-                )
-                .context("keyless loopback bootstrap API key failed (#7251)")?;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "#7251: could not resolve key directory for keyless loopback \
-                     bootstrap API key; in v1.1.0 (#2046) API-key authentication \
-                     flips ON by default even on loopback"
-                );
-            }
-        }
-    }
-
-    // v1.0.0 #3474 — record whether THIS listener may carry a freshly minted
-    // bearer credential. (Before #3705 the #2032 M2 guard only WARNed on a
-    // plaintext non-loopback bind; the guard above now refuses every
-    // plaintext bind, #4006.) The
-    // mint route consults this marker and refuses; the REVOKE route does not,
-    // because refusing a revocation is strictly worse than performing one over
-    // a channel the operator already accepted. Default is `false` (refuse), so
-    // a router built outside this bootstrap never mints.
-    // #3705/#3709 — a listener exists only with in-process TLS (operator
-    // material or the local certificate), so the transport is confidential;
-    // loopback no longer counts on its own.
-    crate::handlers::agent_api_key::mark_credential_transport_confidential(true);
-
-    // #2032 LM3 (v1.0.0) — WARN-carrier for the `[verify] require_nonce`
-    // secure-default flip. Fires only when the knob is still at the
-    // permissive default; announces the v1.1.0 flip to fail-closed.
-    crate::handlers::warn_verify_require_nonce_default_once(
-        app_config.verify.as_ref().is_some_and(|v| v.require_nonce),
-    );
-
-    // v0.10.0 Gate-1' WARN carrier (#1972): the federation secure-default
-    // -flip boot WARN. One-shot that self-suppresses unless its condition
-    // holds — fires only when the write-sig / signal-sig knobs are UNSET
-    // (#1954). Does not flip any default this release. (The sibling
-    // RECALL_TOUCH_SYNC deprecation WARN this comment used to describe was
-    // removed at v1.0.0 along with the knob itself, #1953 — recall is now
-    // unconditionally pure.)
-    crate::federation::receive_auth::warn_fed_sig_default_flip_once();
-
-    let resolved_ttl = app_config.effective_ttl();
-    let archive_on_gc = app_config.effective_archive_on_gc();
-    let conn = db::open(db_path)?;
-    db::boot_warn_corrupt_governance_standards(&conn); // #4285
-    // v1.0.0 #3700 — read the sqlite agent registry while the connection is
-    // still ours (it moves into the shared `Db` state below); the shape gate
-    // consumes it after the SAL handle is built. A registry that cannot be
-    // read refuses (fail closed: an unobserved fleet is not a singleton).
-    let sqlite_registered_agents = db::list_agents(&conn)
-        .context("#3700: agent registry could not be read")?
-        .len();
-
-    // v0.7.0 SEC-2 (Cluster D, issue #767) — fail-OPEN diagnostic + the
-    // operator-opt-in fail-CLOSED knob. When `governance_rules` has any
-    // `enabled = 1` row AND no operator pubkey is resolved, the L1-6
-    // loader honours every enabled row without signature verification
-    // (pre-L1-6 compat mode). A SQL-write gadget that mutates
-    // `governance_rules` can therefore install / flip rules without
-    // operator consent.
-    //
-    // Default: surface a once-per-process `tracing::error!` so the
-    // operator sees the fail-OPEN posture on every daemon start.
-    //
-    // Operator opt-in: `[governance] require_operator_pubkey = true`
-    // promotes the diagnostic to a hard refusal — `bootstrap_serve`
-    // returns an `anyhow::Error` and the daemon does NOT start. This
-    // is the right posture for hardened deployments that want strict
-    // enforcement BEFORE the pubkey lands.
-    let enabled_rule_count =
-        crate::governance::rules_store::count_enabled_rules(&conn).unwrap_or(0);
-    let pubkey_resolved = crate::governance::rules_store::resolve_operator_pubkey().is_some();
-    if enabled_rule_count > 0 && !pubkey_resolved {
-        crate::governance::rules_store::log_missing_operator_pubkey_once(enabled_rule_count);
-        // v1.0.0 #1961 (R23/R7) — the `asi-hard` posture forces this
-        // config-backed governance knob to `true` (it is not env-backed, so
-        // the boot pin-set cannot carry it — the posture bridges it here).
-        let require_operator_pubkey = app_config
-            .governance
-            .as_ref()
-            .is_some_and(|g| g.require_operator_pubkey)
-            || crate::security_profile::is_asi_hard();
-        if require_operator_pubkey {
-            anyhow::bail!(
-                "SEC-2 fail-closed: `[governance] require_operator_pubkey = true` is set but \
-                 `governance_rules` contains {enabled_rule_count} enabled row(s) AND no \
-                 operator pubkey is resolved (AI_MEMORY_OPERATOR_PUBKEY unset AND \
-                 ~/.config/ai-memory/operator.key.pub absent). Refusing to start: a fail-OPEN \
-                 L1-6 loader would honour every enabled rule without signature verification. \
-                 Run `ai-memory rules keygen` + `ai-memory rules sign-seed` to activate L1-6, \
-                 or unset `require_operator_pubkey` to accept the pre-L1-6 posture."
-            );
-        }
-    }
-
-    // v1.0.0 #3430 — the OTHER half of the SEC-2 story: a pubkey IS
-    // resolved, rules ARE enabled, and yet the L1-6 load gate drops
-    // every one of them (unsigned rows, or — the #3430 shape — signed
-    // rows whose `enabled` was flipped beneath the signature by a raw
-    // `UPDATE`). The block above stays silent there because a pubkey is
-    // present, so the daemon used to boot with a ruleset the operator
-    // believes is live while it enforces NOTHING. Name it at boot.
-    // Diagnostic only: a dead rule is a degraded posture, not a reason
-    // to refuse to start, and `ai-memory doctor` carries the same facts.
-    if enabled_rule_count > 0 && pubkey_resolved {
-        let operator_pubkey = crate::governance::rules_store::resolve_operator_pubkey();
-        match crate::governance::rules_store::list(&conn) {
-            Ok(rules) => {
-                let inert: Vec<String> = rules
-                    .into_iter()
-                    .filter(|r| r.enabled)
-                    .filter_map(|r| {
-                        let state = crate::governance::rules_store::enforcement_state(
-                            &r,
-                            operator_pubkey.as_ref(),
-                        );
-                        (!state.is_enforced()).then(|| format!("{}({})", r.id, state.as_str()))
-                    })
-                    .collect();
-                if !inert.is_empty() {
-                    tracing::warn!(
-                        inert_rules = %inert.join(","),
-                        enabled_rule_count,
-                        "L1-6 #3430: enabled governance rule(s) are DROPPED by the load gate \
-                         and enforce nothing. Re-sign with `ai-memory rules sign-seed --key \
-                         <path>` (or re-run `ai-memory governance install-defaults`, which \
-                         re-signs the post-state) using the key whose public half this node \
-                         resolves. `ai-memory doctor` reports the same posture."
-                    );
-                }
-            }
-            // Never swallow the read failure: a silent `unwrap_or_default`
-            // here would report "no inert rules" for a table we could not
-            // read, which is the exact class of lie #3430 is about.
-            Err(e) => tracing::warn!(
-                error = %e,
-                "L1-6 #3430: could not audit rule enforcement posture at boot; run \
-                 `ai-memory doctor` to check whether any enabled rule is inert"
-            ),
-        }
-    }
-
-    // v0.7.0 L1-6 Deliverable E (issue #691) — install the substrate
-    // governance pre-write hook BEFORE any write paths come live. The
-    // hook consults the operator-signed `governance_rules` table for
-    // a refusal verdict at every `storage::insert*` callsite; a
-    // refusal short-circuits the SQL `INSERT` cleanly (no row
-    // written, MemoryError::RefusedByGovernance bubbled).
-    //
-    // Layering: the hook is a `OnceLock<Box<Fn>>` in `src/storage/mod.rs`
-    // — installation is one-shot for the process lifetime. CLI
-    // one-shot binaries (`ai-memory store`, `ai-memory mine`, …)
-    // never reach this codepath and so leave the hook empty by
-    // design (operator standing directive: rules gate AGENT writes,
-    // not the operator's direct CLI ops).
-    //
-    // The closure opens a fresh `Connection` per call (via
-    // `db::open` against the same db_path) so it does NOT contend
-    // with the substrate writer's lock held during `storage::insert`.
-    // SQLite WAL mode allows the rule-read to proceed in parallel.
-    // Failure to open the rule-consultation connection defaults to a
-    // fail-closed synthetic refusal. The explicit consultation-only
-    // fail-open override can permit it only after that refusal is durably
-    // admitted to the deferred audit path.
-    //
-    // v0.7.0 Policy-Engine Item 3 (2026-05-14) — the hook now also
-    // submits every refusal to the process-wide deferred-audit
-    // queue via `check_agent_action_deferred`. The queue's
-    // background drainer task chain-logs each refusal as a
-    // `governance.refusal` row in `signed_events` AFTER the
-    // in-flight `storage::insert` transaction has released its
-    // lock. This closes the cryptographic-log gap that the prior
-    // `_no_audit` variant left open (refusals were typed but not
-    // chain-logged; the deadlock-avoidance came at the cost of
-    // breaking the bypass-impossibility audit story for storage
-    // writes).
-    // v0.8.0 PE-4 (#1732) — crash-durable journal variant: boot recovery
-    // (replay pre-crash refusals into signed_events) runs first, then the
-    // queue is built with the journal so every submit is durable before
-    // the mpsc send. Runs BEFORE the governance hooks install below
-    // (replay-all-then-go-live).
-    let (deferred_audit_queue, deferred_audit_shutdown) =
-        crate::governance::deferred_audit::install_deferred_audit_drainer_with_shutdown(db_path);
-    // Capture the shared atomic metrics handle BEFORE the queue is cloned
-    // into the governance hooks + moved onto `AppState`. `serve` polls
-    // these on shutdown to drain the queue before the WAL checkpoint.
-    let deferred_audit_metrics = deferred_audit_queue.metrics();
-    tracing::info!(
-        "policy-engine item 3: deferred-audit drainer spawned (chain-logs \
-         storage refusals as `governance.refusal` rows in signed_events)"
-    );
-
-    // v0.7.0 #991 — per-instance rule cache shared by the substrate
-    // `GOVERNANCE_PRE_WRITE` storage hook (below), the
-    // `wire_check::GOVERNANCE_PRE_ACTION` action hook (below), and the
-    // `AppState.rule_cache` field (HTTP handler call sites). Cloning
-    // the `Arc<RuleCache>` into each captures-by-reference; the cache
-    // is dropped when the last reference (AppState + the two hooks)
-    // goes away on daemon shutdown. Per-instance means multi-daemon
-    // test fixtures don't cross-pollute (the contract that the #990
-    // revert restored after #983 shipped a process-wide singleton).
-    let rule_cache: Arc<crate::governance::rule_cache::RuleCache> =
-        Arc::new(crate::governance::rule_cache::RuleCache::new());
-
-    // v0.7.0 #1017 (Agent-1 #3) — long-lived consultation connection
-    // shared between the storage `GOVERNANCE_PRE_WRITE` hook and the
-    // `wire_check::GOVERNANCE_PRE_ACTION` action hook. Pre-#1017 each
-    // hook invocation called `db::open(&rules_db_path)` which runs
-    // 4 PRAGMAs + SCHEMA execute_batch + migrate() + trigger probe —
-    // ~1-2ms per write that paid the cost unconditionally even on
-    // RuleCache hits. The #991 rule cache made the OPEN overhead the
-    // dominant remaining hot-path cost; #1017 closes the gap by
-    // opening the connection ONCE at install time and reusing it
-    // across all hook invocations. The connection is wrapped in
-    // `std::sync::Mutex` because hooks fire from both sync paths
-    // (`storage::insert` is sync; wire-check is consulted from sync
-    // `governance::wire_check::check` regardless of caller context).
-    //
-    // If `db::open` fails at install time, the installed hooks default to a
-    // fail-closed synthetic refusal. An explicit consultation-only fail-open
-    // override can allow only after durable audit admission; otherwise the
-    // action remains blocked and the operator sees the diagnostic.
+    // v0.7.0 #1017 — long-lived consultation connection shared between both
+    // governance hooks (pinned by `tests/rules_store_isolation_pin.rs`).
     let hook_consultation_conn: Option<Arc<std::sync::Mutex<rusqlite::Connection>>> =
         match db::open(db_path) {
             Ok(c) => Some(Arc::new(std::sync::Mutex::new(c))),
@@ -6654,382 +3804,36 @@ pub async fn bootstrap_serve(
                 None
             }
         };
-
-    // #1582/#1583 (SEC) — the substrate pre-write gate is installed via
-    // the shared helper so EVERY long-lived write surface installs the
-    // SAME closure. `serve` (here) and `mcp` (`run_mcp_server`) both call
-    // it; CLI one-shot binaries intentionally do NOT (the L1-6 E
-    // operator-as-actor exemption — see the helper's doc).
-    install_governance_pre_write_hook(
-        db_path,
-        &deferred_audit_queue,
-        &rule_cache,
-        hook_consultation_conn.clone(),
-    );
-
-    // v0.7.0 (issue #691 fold-1) — install the universal AgentAction
-    // wire-point hook BEFORE any daemon-side write/network/spawn paths
-    // come live. Mirrors the L1-6 E pattern above but covers the FOUR
-    // agent-EXTERNAL action variants (Bash, FilesystemWrite,
-    // NetworkRequest, ProcessSpawn) consulted by skill_export,
-    // federation::sync, hooks::executor, and the LLM client. CLI
-    // one-shot binaries never reach this path so the hook stays empty
-    // for direct operator ops (L1-6 E operator-as-actor exemption).
-    //
-    // v0.7.0 #1034 (Agent-6 #2) — wire-check refusals now flow into the
-    // SAME deferred-audit queue the substrate pre-write hook uses, so
-    // every refusal — storage AND wire — chain-logs a `governance.refusal`
-    // row in `signed_events`. Pre-#1034 the wire-check refusals only
-    // emitted to the forensic JSONL log; the cryptographic-audit chain
-    // missed them, breaking the bypass-impossibility audit story for the
-    // four agent-EXTERNAL action variants. The closure uses the stable
-    // `daemon:wire_action` tag for `agent_id` attribution because the
-    // wire-check fires inside daemon-internal subsystems (federation,
-    // hooks, LLM, skill_export) where there is no per-request agent
-    // identity bound to the action; the storage hook's
-    // `substrate:pre_write_hook` fallback uses the same shape.
-    // #1685 — wire-action egress gate, via the shared installer (also called
-    // by run_mcp_server, so the MCP surface is no longer fail-open).
-    install_governance_pre_action_hook(
-        db_path,
-        &deferred_audit_queue,
-        &rule_cache,
-        hook_consultation_conn.clone(),
-    );
-
-    // Issue #219: build the embedder + HNSW index up front so HTTP write
-    // paths can populate them. Previously the daemon never constructed an
-    // embedder, silently excluding every HTTP-authored memory from semantic
-    // recall. Build only when the configured feature tier enables it —
-    // keyword-only deployments keep their zero-dep, zero-RAM profile.
-    // Daemon has no per-invocation tier override; honour the config tier.
-    let feature_tier = app_config.effective_tier(None);
-    let tier_config = feature_tier.config();
-    let embedder = build_embedder(feature_tier, app_config, db_path).await;
-    // #1579 B3 — async boot HNSW. The daemon binds with an EMPTY
-    // index and becomes ready immediately; a background loader
-    // (`spawn_vector_index_boot_load`) reads the stored embeddings
-    // over its own connection, builds the graph on the #968 rebuild
-    // thread, and swaps it in (INFO line on swap). Until then,
-    // semantic recall serves its keyword/FTS blend and the #519
-    // proactive conflict check uses its bounded-scan fallback. The
-    // pre-#1579 synchronous build held boot for 40 s at 10k vectors
-    // and >28 min at 100k (P1 audit).
-    // v0.9 #1005 (G2) — the index is constructed with the
-    // operator-resolved `[limits].vector_index_capacity` /
-    // AI_MEMORY_VECTOR_INDEX_CAPACITY cap + the opt-in
-    // hard-fail-at-cap mode, wiring the knob the eviction-rate ERROR
-    // has named since v0.7.0 M8. Defaults preserve the legacy
-    // 100k-evict-oldest behavior byte-identically.
-    let index_limits = app_config.resolve_limits();
-    // v1.0.0 #1860 — resolved through the backend-selecting funnel
-    // (default backend unless the opt-in `vectorlite` feature + env
-    // knob select the extension backend; fails closed to default).
-    let vector_index_state: Arc<Mutex<Option<Box<dyn hnsw::VectorSearchIndex>>>> =
-        Arc::new(Mutex::new(embedder.is_some().then(|| {
-            hnsw::boxed_configured_index(
-                index_limits.vector_index_capacity,
-                index_limits.vector_index_hard_fail_at_cap,
-            )
-        })));
-    if let Some(emb) = embedder.as_ref() {
-        // v1.0.0 #2167 — boot ORDER is load-bearing (§3.3): embedder →
-        // §5 adoption → §6 census → vector-index seed. Adoption stamps
-        // legacy NULL-space rows so the seed filter (`AND embedding_space
-        // = active`) does not drop them; the census WARNs on any residual
-        // foreign/NULL space. Best-effort over a private connection — a
-        // read-only / locked DB degrades to a skipped WARN, never an error
-        // (recall then treats those rows as excluded — safe, degraded).
-        let active_fp = emb.space_fingerprint();
-        // v1.0.0 #2167 (S8) — seed the process-wide active-space so the
-        // archive-RESTORE heal can classify a restored row's carried space
-        // (active → keep vector; foreign/NULL → NULL the trio → backfill
-        // re-embeds). Seeded here (not only at census) so restore works
-        // even when the boot-maintenance DB open below fails.
-        crate::embeddings::set_active_embedding_space(Some(active_fp.clone()));
-        run_sqlite_embedding_space_boot_maintenance(db_path, &active_fp, emb.dim());
-        let _boot_index_loader = spawn_vector_index_boot_load(
-            db_path.to_path_buf(),
-            active_fp,
-            // v1.0.0 #2606 — the space fingerprint omits the dim, so the seed
-            // filter needs the live embedder's width alongside it.
-            emb.dim(),
-            Arc::clone(&vector_index_state),
+    if let Some(sq) = sqlite_ctx.as_ref() {
+        install_governance_pre_write_hook(
+            db_path,
+            &sq.deferred_audit_queue,
+            &sq.rule_cache,
+            hook_consultation_conn.clone(),
+        );
+        install_governance_pre_action_hook(
+            db_path,
+            &sq.deferred_audit_queue,
+            &sq.rule_cache,
+            hook_consultation_conn,
         );
     }
 
-    // v0.7.0 L5 — build the LLM client for autonomy-hook capable tiers
-    // (smart/autonomous). The HTTP `create_memory` handler reaches for
-    // `app.llm` to call `auto_tag` (mirroring MCP `handle_store` at
-    // `crate::mcp::handle_store` (auto-tag block)). When the configured tier has no
-    // `llm_model` (keyword/semantic) or the Ollama endpoint is
-    // unreachable, the client stays `None` and the hook silently
-    // degrades to operator-supplied tags only.
-    let llm = build_llm_client(feature_tier, app_config, db_path).await;
-
-    let db_state: Db = Arc::new(Mutex::new((
-        conn,
-        db_path.to_path_buf(),
-        resolved_ttl,
-        archive_on_gc,
-    )));
-
-    // Federation: parsed from --quorum-writes / --quorum-peers. Disabled
-    // entirely when either is absent — daemon behaves exactly like
-    // v0.6.0 in that case.
-    let mut federation = federation::FederationConfig::build(
-        args.quorum_writes,
-        peer_set.peers(),
-        std::time::Duration::from_millis(args.quorum_timeout_ms),
-        args.quorum_client_cert.as_deref(),
-        args.quorum_client_key.as_deref(),
-        args.quorum_ca_cert.as_deref(),
-        // v0.7.0 epic (ADR-001) — federation identity is resolved, not
-        // hardcoded. Precedence: AI_MEMORY_FED_IDENTITY env >
-        // `--federation-identity` operator config > the historical
-        // `host:<hostname>` default. A blank flag is skipped by the
-        // resolver, so it can never collapse the identity to empty.
-        federation::identity::resolve_federation_identity(args.federation_identity.as_deref()),
-        // v0.7.0 fold-A2A1.4 (#702) — thread the operator-configured
-        // `[api] api_key` into federation outbound so peer POSTs carry
-        // `x-api-key`. Without this, cross-host federation BREAKS when
-        // any peer runs with api-key auth (peer returns 401 → quorum
-        // never converges). `None` keeps the prior behaviour unchanged.
-        app_config.api_key.clone(),
-    )
-    .context("federation config")?;
-    // #9996 — peers are deny-scoped unless AI_MEMORY_FED_PEER_OUTBOUND_SCOPE
-    // opens them (a malformed value refuses boot); one WARN per unscoped peer.
-    federation = federation::shared_source::install_for_serve(federation, &peer_set)
-        .context("federation outbound scope")?;
-
-    // v1.0.0 TRACT G16 (#1830) — durability-model boot disclosure: the first
-    // production consumer of `resolve_durability_model` (the #2213 audit's F6
-    // no-consumer note). Reports the DOMINANT durability posture computed from
-    // the REAL resolved config (synchronous PRAGMA level, quorum wiring, the
-    // #2064 erasure cold tier) so operators see the durability they actually
-    // have, not the durability they assume. `federation.is_some()` is the
-    // peers-configured signal: `FederationConfig::build` returns `Some` only
-    // when `--quorum-writes > 0` AND peers are configured.
-    let durability_model = crate::durability::resolve_durability_model(
-        crate::storage::connection::db_synchronous(),
-        args.quorum_writes,
-        federation.is_some(),
-        crate::erasure::erasure_cold_tier_enabled(),
-    );
-    tracing::info!(
-        "durability model: {} (multi-node: {})",
-        durability_model.label(),
-        durability_model.is_multi_node(),
-    );
-
-    let mut task_handles: Vec<JoinHandle<()>> = Vec::new();
-    let blocking_tasks = Arc::new(AtomicUsize::new(0));
-
-    if let Some(ref fed) = federation {
-        tracing::info!(
-            "federation enabled: W={} over {} peer(s), timeout {}ms",
-            fed.policy.w,
-            fed.peer_count(),
-            args.quorum_timeout_ms,
-        );
-        // v0.6.0.1 (#320) — post-partition catchup poller. Closes the gap
-        // where a rejoining node only sees post-resume writes.
-        //
-        // v0.7.0 M3 — the catchup loop now plumbs the SAL store handle
-        // through (instead of `db::insert_if_newer`) so postgres-backed
-        // daemons route peer pushes to postgres. The actual spawn is
-        // deferred until after `build_store_handle` resolves the
-        // `Arc<dyn MemoryStore>` — see the post-store-build block below.
-        if args.catchup_interval_secs > 0 {
-            tracing::info!(
-                "catchup loop enabled: polling {} peer(s) every {}s",
-                fed.peer_count(),
-                args.catchup_interval_secs,
-            );
-        } else {
-            tracing::info!("catchup loop disabled (--catchup-interval-secs=0)");
-        }
-    }
-
-    // v0.7.0 A5 — resolve the effective MCP tool profile for the HTTP
-    // path so `/capabilities` v3 reports honest loaded/total counts.
-    // Mirrors the MCP-mode resolution at src/daemon_runtime.rs:501;
-    // unresolvable profile (e.g., bad config.toml) falls back to
-    // Profile::core() rather than blocking HTTP boot.
-    let resolved_profile = app_config
-        .effective_profile(None)
-        .unwrap_or_else(|_| crate::profile::Profile::core());
-    let mcp_config_for_http = app_config.mcp.clone();
-    // v0.7 Track H — H2 + Round-3 F12: ensure-and-load the daemon's
-    // outbound-link signing keypair. The helper auto-generates the
-    // well-known `daemon` keypair under `~/.config/ai-memory/keys/` on
-    // first start (idempotent — a restart never overwrites an existing
-    // keypair) and returns it for the AppState. The lifecycle outcome
-    // is captured separately so the startup banner can surface the
-    // auto-gen path. Failure at any step degrades to unsigned-link
-    // mode without aborting startup.
+    let compute_ctx =
+        bootstrap::init_embedder_llm_and_federation(db_path, &params, app_config, &mut sqlite_ctx)
+            .await?;
     let (active_keypair, daemon_keypair_outcome) = ensure_and_load_daemon_keypair()?;
 
-    // v0.7.0 B3-fix2 — gate the family-descriptor embedding precompute
-    // behind `AI_MEMORY_PRECOMPUTE_FAMILY_EMBEDDINGS=1`, default OFF.
-    //
-    // ## Why default-OFF
-    //
-    // The B3 precompute is forward-infrastructure for B2's
-    // `memory_smart_load(intent)`, which is not yet wired into any HTTP
-    // or MCP handler — `best_family_match` is dead code in production
-    // today (only one unit test calls it). Running 8 detached embeds at
-    // boot therefore buys nothing for current callers but does compete
-    // for the embedder's `std::sync::Mutex<BertModel>` against every
-    // request that needs to embed (notify content, sync_push row
-    // refresh, recall query, single-row create_memory).
-    //
-    // Under heavy parallel `cargo test` load (every integration test
-    // spawns its own `ai-memory serve` subprocess, saturating CPU),
-    // that contention pushes federation-quorum windows over the 5 s
-    // ack budget — observed locally as `http_notify_fans_out_…` 503s
-    // and `test_serve_mtls_…` POST timeouts that did not occur on
-    // `origin/main` and disappear when the precompute is gated off.
-    // Even the prior B3-fix's "detached spawn_blocking" form does not
-    // help: the contention is on the embedder mutex inside `embed()`,
-    // not on the tokio scheduler.
-    //
-    // ## Cell semantics preserved
-    //
-    // `AppState::family_embeddings` stays `Arc<RwLock<Option<…>>>` so
-    // B2 can flip the env var on (or remove the gate entirely) the
-    // day the smart loader actually consumes the cache, without an
-    // `AppState` field-shape change. `None` continues to mean "not
-    // yet populated" and `best_family_match` already short-circuits
-    // to its non-embedding fallback in that state.
-    let family_embeddings: Arc<
-        tokio::sync::RwLock<Option<Vec<(crate::profile::Family, Vec<f32>)>>>,
-    > = Arc::new(tokio::sync::RwLock::new(None));
-    let embedder_arc = Arc::new(embedder);
-
-    // #1691 — build + install the cross-encoder reranker for the HTTP
-    // daemon so the HTTP recall surface applies the SAME neural rerank
-    // stage the MCP/CLI recall paths run (the prior n23 NOTE in
-    // handlers/recall.rs documented the gap). Gated on the resolved tier
-    // enabling the cross-encoder, mirroring the MCP boot path
-    // (`run_mcp_server`). Installed into the process-global
-    // RuntimeContext (interior `OnceLock`) so no AppState field-shape
-    // change is needed; the recall handler reads it via
-    // `app.runtime.reranker()`. Keyword/semantic/smart tiers leave the
-    // slot empty and recall runs without the rerank stage, exactly as
-    // before.
-    // v1.0.0 #2576 — ALSO gate on a live embedder. `maybe_apply_rerank`
-    // only fires when the recall reached `mode == "hybrid"`, and recall can
-    // only reach hybrid when a query embedding was produced. With no
-    // embedder (construction failed per #1593, or
-    // `AI_MEMORY_INFERENCE_EGRESS=deny`/`loopback-only` refused the API
-    // backend per env #131) every recall returns `mode:keyword` and the
-    // cross-encoder is UNREACHABLE — yet pre-#2576 the tier alone decided,
-    // so a degraded-embedder deployment still paid the model load and its
-    // resident memory for a stage that can never run. Gate on the RESOLVED
-    // embedder, never on the tier: the tier still says "autonomous" when
-    // the embedder failed, which is precisely the bug.
-    if crate::reranker::should_build_cross_encoder(
-        tier_config.cross_encoder,
-        embedder_arc.is_some(),
-    ) {
-        tracing::info!("serve: loading neural cross-encoder (#1691 HTTP recall rerank)");
-        let ce = crate::reranker::CrossEncoder::new_neural();
-        if ce.is_neural() {
-            tracing::info!("serve: neural cross-encoder ready (batched)");
-        } else {
-            tracing::warn!("serve: neural cross-encoder unavailable, using lexical fallback");
-        }
-        // #1691/n14 — apply the operator-configured score floor
-        // (env > [reranker].score_floor > Off) on the HTTP recall reranker
-        // too, matching the MCP build site.
-        let reranker = Arc::new(crate::reranker::BatchedReranker::with_score_floor(
-            ce,
-            app_config.resolve_reranker_score_floor(),
-        ));
-        // v1.0.0 #2576 — warm the forward path OFF the request thread so
-        // the first user recall does not pay the cold-start cliff. Detached:
-        // it must never gate the listener coming up.
-        let warm = Arc::clone(&reranker);
-        std::thread::spawn(move || warm.encoder().warm_up());
-        crate::runtime_context::RuntimeContext::global().install_reranker(reranker);
-    } else if tier_config.cross_encoder {
-        tracing::warn!(
-            "serve: tier enables the cross-encoder but no embedder is available — \
-             skipping cross-encoder load (#2576). Recall degrades to keyword, so the \
-             rerank stage is unreachable and its model load + resident memory would \
-             be paid for nothing. Restore the embedder (`ai-memory doctor`) to \
-             re-enable neural reranking."
-        );
-    }
-
-    let precompute_family_embeddings_enabled =
-        std::env::var("AI_MEMORY_PRECOMPUTE_FAMILY_EMBEDDINGS")
-            .ok()
-            .as_deref()
-            == Some("1");
-    spawn_family_embedding_precompute_if_enabled(
-        &mut task_handles,
-        &blocking_tasks,
-        precompute_family_embeddings_enabled,
-        &family_embeddings,
-        &embedder_arc,
-    );
-
-    // v0.7.0 Wave-3 — resolve the polymorphic `MemoryStore` handle from
-    // the operator's `--store-url` (when set) or build a `SqliteStore`
-    // wrapping the same on-disk database `--db` already opened. Both
-    // branches end with a populated `Arc<dyn MemoryStore>` so handlers
-    // can dispatch through the SAL unconditionally on `--features sal`
-    // builds. The `storage_backend` flag below records which adapter
-    // resolved so handlers can branch + the `/capabilities` payload can
-    // surface it for operators.
-    //
-    // Standard builds (no `--features sal`) skip the trait wiring
-    // entirely — the daemon stays a pure SQLite-on-disk deployment with
-    // zero behavioural drift versus pre-Wave-3.
-    // Issue #877: resolve the configured embedder dim from the same
-    // resolution ladder `build_embedder` uses — app_config override wins,
-    // then tier preset, then None. We re-derive it here (instead of
-    // pulling from the materialised `embedder` handle) because the
-    // embedder load itself can fail (network egress to HF Hub, OOM,
-    // etc.) and we still need the *configured* dim to inform the
-    // postgres bootstrap, otherwise a transient embedder load failure
-    // would leave the schema mis-dimensioned silently. Falls back to
-    // `None` only when no embedder model is configured at all
-    // (keyword-only).
-    //
-    // v0.7.x (issue #1169): the resolution ladder now prefers the
-    // resolver-side canonical dim lookup
-    // ([`crate::config::canonical_embedding_dim`]) so an operator
-    // pick of `[embeddings].model = "bge-large-en"` (or any other
-    // model id outside the 2-family [`EmbeddingModel`] enum) bootstraps
-    // the postgres schema at the live 1024-dim instead of silently
-    // dropping to the tier-preset's 768-dim. The enum-parse arm
-    // remains as the back-compat path for legacy flat-field configs
-    // (`embedding_model = "nomic_embed_v15"`), and the tier preset is
-    // the last-resort fallback. The pre-#1169 path lost the resolver
-    // signal entirely — schema dim wrong on every non-enum operator
-    // pick, with no log signal because the parse arm silently fell
-    // through to the preset.
     #[cfg(feature = "sal")]
-    let configured_embedding_dim = resolve_configured_embedding_dim(app_config, &tier_config);
+    let configured_embedding_dim =
+        resolve_configured_embedding_dim(app_config, &compute_ctx.tier_config);
     #[cfg(feature = "sal")]
     let (storage_backend, store_handle) = build_store_handle(
         args.store_url.as_deref(),
         db_path,
         app_config.postgres_statement_timeout_secs,
         configured_embedding_dim,
-        // #2567 — the TRUTHFUL runtime embedder-availability signal. The
-        // embedder was constructed at `build_embedder` above (`None` on
-        // keyword tier / egress-deny / build failure), so `.is_some()`
-        // gates whether the postgres #877 auto-migrate may destructively
-        // NULL stored embeddings: only when a live embedder can regenerate
-        // them from the durable text. Do NOT substitute
-        // `configured_embedding_dim.is_some()` — that config proxy is
-        // `Some` even under egress-deny, which is the #2567 defect.
-        embedder_arc.is_some(),
+        compute_ctx.embedder_arc.is_some(),
         app_config.resolve_pg_pool(),
     )
     .await
@@ -7037,865 +3841,46 @@ pub async fn bootstrap_serve(
     #[cfg(not(feature = "sal"))]
     let storage_backend = crate::handlers::StorageBackend::Sqlite;
 
-    // v1.0.0 #3700 — the store-derived shape signal: a registry of
-    // `FLEET_REGISTRY_MIN_AGENTS` or more agents is multi-agent by
-    // declaration. Read from the REAL store of this deployment (the SAL
-    // handle on postgres, the local connection on sqlite). A registry that
-    // cannot be read refuses (fail closed: an unobserved fleet is not a
-    // singleton).
-    {
-        #[cfg(feature = "sal")]
-        let registered_agents =
-            if matches!(storage_backend, crate::handlers::StorageBackend::Sqlite) {
-                sqlite_registered_agents
-            } else {
-                crate::store::MemoryStore::list_agents(&*store_handle)
-                    .await
-                    .context("#3700: agent registry could not be read from the store")?
-                    .len()
-            };
-        #[cfg(not(feature = "sal"))]
-        let registered_agents = sqlite_registered_agents;
-        // A registry-raised observed floor is a WARN and a recorded mismatch —
-        // never a refusal and never a re-posture (promotion is an operator act).
-        let _ = crate::config::shape::detector::assess_post_open(registered_agents);
-    }
-
-    // v1.0.0 #2167 §5/§6 pg twin — on a POSTGRES-backed daemon the sqlite
-    // boot-maintenance above ran against the LOCAL (empty) sqlite file, so
-    // the postgres corpus was never adopted/censused: every pre-v84 legacy
-    // row is `embedding_space NULL` and the S4 recall predicate excludes it
-    // PERMANENTLY with no signal and no heal (#2179). Run the postgres twins
-    // here — now that `build_store_handle` has returned the typed store —
-    // against the actual pg corpus, in the same load-bearing adopt→census
-    // order, [G1]/[G2]-guarded identically to the sqlite path. Synchronous
-    // (awaited before the router serves) so the first post-upgrade recall is
-    // identical to pre-v84 (the §5 no-nuke proof obligation), on BOTH
-    // backends. The serve-boot backfill sweep (spawned below) heals any
-    // [G1]/[G2]-blocked NULL-space rows by re-embedding from durable text.
-    #[cfg(feature = "sal-postgres")]
-    if matches!(storage_backend, crate::handlers::StorageBackend::Postgres)
-        && let Some(emb) = embedder_arc.as_ref()
-        && let Some(pg) = store_handle
-            .as_any()
-            .downcast_ref::<crate::store::postgres::PostgresStore>()
-    {
-        let active_fp = emb.space_fingerprint();
-        pg.embedding_space_boot_maintenance(&active_fp, emb.dim())
-            .await;
-    }
-
-    // v0.7.0 Track D #933 — federation push DLQ sink. Resolved here
-    // (after `build_store_handle` returns the typed store) so the
-    // `broadcast_store_quorum` fanout can land DLQ rows on per-peer
-    // failure. Sqlite-backed daemons get the shared `Db` mutex sink;
-    // postgres-backed daemons get the pool-backed sink. The chosen
-    // sink is also handed to the `replay_federation_push_dlq` worker
-    // spawned below so the same DLQ rows the broadcast wrote are the
-    // ones the worker drains.
-    //
-    // #2678 — wire the federation push DLQ on EVERY build. Pre-fix this
-    // was `#[cfg(feature = "sal")]`, so the default shipped binary dropped
-    // failed fanouts while the table + depth gauge still advertised a
-    // healthy empty DLQ. SqliteDlqSink is not postgres-gated; only the
-    // PostgresDlqSink arm needs sal-postgres.
-    if let Some(ref mut fed) = federation {
-        #[cfg(feature = "sal")]
-        let sink: std::sync::Arc<dyn federation::FederationDlqSink> = match storage_backend {
-            #[cfg(feature = "sal-postgres")]
-            crate::handlers::StorageBackend::Postgres => {
-                if let Some(pg) = store_handle
-                    .as_any()
-                    .downcast_ref::<crate::store::postgres::PostgresStore>()
-                {
-                    std::sync::Arc::new(federation::push_dlq::PostgresDlqSink::new(
-                        std::sync::Arc::new(pg.clone()),
-                    ))
-                } else {
-                    // err-lowercase-msg / obs-structured-fields: single format
-                    // string (adjacent literals are NOT valid inside tracing! args).
-                    tracing::warn!(
-                        "federation push DLQ: PostgresStore downcast failed;                          falling back to sqlite sink (DLQ writes WILL error on                          postgres-backed daemons until the cast is restored)"
-                    );
-                    std::sync::Arc::new(
-                        federation::push_dlq::SqliteDlqSink::new(db_state.clone())
-                            .await
-                            .map_err(|e| anyhow::anyhow!(e))?,
-                    )
-                }
-            }
-            // #1580 / F5.11 — dedicated connection so the replay worker
-            // never contends the shared HTTP writer mutex.
-            _ => std::sync::Arc::new(
-                federation::push_dlq::SqliteDlqSink::new(db_state.clone())
-                    .await
-                    .map_err(|e| anyhow::anyhow!(e))?,
-            ),
-        };
-        #[cfg(not(feature = "sal"))]
-        let sink: std::sync::Arc<dyn federation::FederationDlqSink> = std::sync::Arc::new(
-            federation::push_dlq::SqliteDlqSink::new(db_state.clone())
-                .await
-                .map_err(|e| anyhow::anyhow!(e))?,
-        );
-        fed.dlq_sink = Some(sink);
-    }
-
-    // v1.0.0 #2446 — erasure-outbox drainability marker. The MCP / CLI
-    // erasure funnels queue a federated erasure ONLY when this marker is
-    // present, so the marker is what BOUNDS the outbox: a deployment
-    // nothing will drain accumulates ZERO rows, forever.
-    //
-    // Stamped only when ALL THREE hold: federation is configured, the
-    // build carries `--features sal` (the whole push-DLQ surface is gated
-    // on it, so a default-features binary has no replay worker), and the
-    // resolved sink is the SQLITE one — i.e. the worker drains the SAME
-    // file the MCP / CLI processes write to. A postgres-backed `serve`
-    // drains the POSTGRES table and never this sqlite file, so promising
-    // propagation there would be a lie (and MCP stdio is sqlite-only by
-    // construction anyway, CLAUDE.md #1675/n24). Every other boot CLEARS
-    // it, so turning federation off self-heals on the next start.
-    {
-        #[cfg(feature = "sal")]
-        let drainable_peers: Option<usize> = federation.as_ref().and_then(|fed| {
-            matches!(storage_backend, crate::handlers::StorageBackend::Sqlite)
-                .then(|| fed.peer_count())
-        });
-        #[cfg(not(feature = "sal"))]
-        let drainable_peers: Option<usize> = None;
-        let guard = db_state.lock().await;
-        federation::erasure_outbox::apply_drainability(&guard.0, drainable_peers);
-    }
-
-    // v0.7.0 M3 — spawn the federation catchup loop now that the SAL
-    // store handle has resolved. The loop dispatches each peer-pulled
-    // memory through `store.apply_remote_memory` (postgres-aware) on
-    // `--features sal` builds; legacy builds fall back to the
-    // `db::insert_if_newer` sqlite path.
-    if let Some(ref fed) = federation
-        && args.catchup_interval_secs > 0
-    {
-        let interval = std::time::Duration::from_secs(args.catchup_interval_secs);
-        // #1580 — dedicated connection for the catchup/replication loop so
-        // its sync-state reads (`sync_state_load`) and writes
-        // (`sync_state_observe`, the legacy `insert_if_newer` fallback)
-        // never contend the shared HTTP writer mutex. The loop only ever
-        // reads tuple field `.0` (the connection), so the resolved-TTL /
-        // archive flag carried alongside are inert here but kept so the
-        // `Db` tuple shape matches.
-        let catchup_db: Db = {
-            let conn = db::open(db_path)?;
-            let (resolved_ttl, archive_on_gc) = {
-                let guard = db_state.lock().await;
-                (guard.2.clone(), guard.3)
-            };
-            Arc::new(Mutex::new((
-                conn,
-                db_path.to_path_buf(),
-                resolved_ttl,
-                archive_on_gc,
-            )))
-        };
-        #[cfg(feature = "sal")]
-        {
-            task_handles.push(federation::spawn_catchup_loop_with_store(
-                fed.clone(),
-                catchup_db,
-                Some(store_handle.clone()),
-                interval,
-            ));
-        }
-        #[cfg(not(feature = "sal"))]
-        {
-            task_handles.push(federation::spawn_catchup_loop(
-                fed.clone(),
-                catchup_db,
-                interval,
-            ));
-        }
-
-        // v0.7.0 Track D #933 — federation push DLQ replay worker.
-        // Polls the DLQ at the same cadence as the catchup loop and
-        // re-attempts `post_once` against each peer until the row
-        // Acks. The worker maintains the
-        // `ai_memory_federation_push_dlq_depth` Prometheus gauge.
-        // #2678 — replay worker follows the sink, not the sal feature.
-        if let Some(sink) = fed.dlq_sink.clone() {
-            task_handles.push(federation::spawn_replay_federation_push_dlq(
-                fed.clone(),
-                sink,
-                interval,
-            ));
-            tracing::info!(
-                "federation push DLQ replay worker enabled: polling every {}s",
-                args.catchup_interval_secs,
-            );
-        }
-    }
-
-    // #1735 (Pillar-4 4.C) — spawn the cold-path AGE-projection drainer on a
-    // postgres backend. Independent of federation: deferred link writes enqueue
-    // to `kg_projection_outbox` in the same tx as the relational row, and this
-    // worker projects them into `memory_graph` out-of-band (drain-once
-    // boot-recovery + periodic tick, supervised).
-    //
-    // v1.0.0 batch-2 (cross-backend parity) — spawned in SYNC mode too. Sync
-    // mode used to enqueue nothing, so the drainer was pointless there; it now
-    // RECORDS an unreconciled item whenever an AGE runtime failure prevents the
-    // inline projection (link insert) or unprojection (hard delete), instead of
-    // swallowing the failure and leaving the graph permanently divergent from
-    // the relational source of truth. Those records need the same self-heal.
-    // On a healthy sync deployment the queue is empty and each tick is one
-    // indexed no-op count — the cost of the always-on drainer is negligible
-    // against a silent, permanent relational-vs-graph divergence.
-    #[cfg(feature = "sal-postgres")]
-    {
-        let deferred = matches!(
-            crate::config::age_projection_mode(),
-            crate::config::AgeProjectionMode::Deferred
-        );
-        if let Some(pg) = store_handle
-            .as_any()
-            .downcast_ref::<crate::store::postgres::PostgresStore>()
-        {
-            let interval = std::time::Duration::from_secs(if args.catchup_interval_secs > 0 {
-                args.catchup_interval_secs
-            } else {
-                30
-            });
-            task_handles.push(std::sync::Arc::new(pg.clone()).spawn_drainer(interval));
-            tracing::info!(
-                "kg_projection drainer enabled (age_projection_mode={}): draining \
-                 kg_projection_outbox every {}s",
-                if deferred { "deferred" } else { "sync" },
-                interval.as_secs()
-            );
-        } else if deferred {
-            tracing::warn!(
-                "AI_MEMORY_AGE_PROJECTION_MODE=deferred but store is not PostgresStore; \
-                 deferred AGE projection has no drainer — falling back to inline-equivalent \
-                 (links still commit; AGE graph will lag). Use sync mode on non-postgres."
-            );
-        }
-    }
-
-    // #1579 A4 — serve-boot embedding-backfill sweep over the SAL
-    // store. The legacy backfill (`crate::mcp::run_embedding_backfill*`)
-    // is rusqlite-`Connection`-bound and runs ONLY at MCP stdio boot,
-    // so postgres-backed daemons (which exist exclusively behind
-    // `serve --store-url postgres://…`) never re-embedded the rows the
-    // v29 embedding-dim migration NULLed — fleet semantic recall was
-    // dead (P3 audit: 37/7,994 rows embedded, 0 backfill journal
-    // lines). This sweep drains `MemoryStore::list_unembedded` in
-    // bounded `[embeddings].backfill_batch` chunks through the daemon
-    // embedder. v1.0.0 #2639 — SQLite-backed serve daemons are NO LONGER a
-    // structural no-op here: `SqliteStore` now implements `list_unembedded`,
-    // so an HTTP-only `ai-memory serve --db x.db` (which never runs the MCP
-    // stdio boot backfill) finally repairs its own unembedded rows instead of
-    // leaving them permanently invisible to semantic / hybrid recall. Detached
-    // task: boot readiness never blocks on the sweep.
     #[cfg(feature = "sal")]
-    if embedder_arc.is_some() {
-        let backfill_store = store_handle.clone();
-        let backfill_embedder = embedder_arc.clone();
-        let backfill_batch = usize::try_from(app_config.resolve_embeddings().backfill_batch)
-            .unwrap_or(crate::mcp::DEFAULT_EMBED_BACKFILL_BATCH_SIZE);
-        task_handles.push(tokio::spawn(async move {
-            let Some(emb) = backfill_embedder.as_ref() else {
-                return;
-            };
-            // Operator-level maintenance path: must see (and re-embed)
-            // every row regardless of metadata.scope — same posture as
-            // the federation catchup loop. Sentinel principal, not a
-            // literal, per the #1558 identity-sentinel SSOT.
-            let ctx = crate::store::CallerContext::for_admin(
-                crate::identity::sentinels::EMBEDDING_BACKFILL,
-            );
-            let written = crate::store::run_embedding_backfill_on_store(
-                backfill_store.as_ref(),
-                &ctx,
-                emb,
-                backfill_batch,
-            )
-            .await;
-            if written > 0 {
-                tracing::info!(
-                    "embedding backfill (serve boot, #1579 A4): {written} row(s) embedded"
-                );
-            }
-        }));
-    }
+    let backfill_admin_ctx =
+        crate::store::CallerContext::for_admin(crate::identity::sentinels::EMBEDDING_BACKFILL);
+    #[cfg(feature = "sal")]
+    let pg_maint_admin_ctx =
+        crate::store::CallerContext::for_admin(crate::identity::sentinels::DAEMON_PRINCIPAL);
 
-    // FED-P3b — outbound credential renewal worker. When this node holds a
-    // CA-issued credential file (`AI_MEMORY_FED_CRED_PATH`), keep it fresh:
-    // an external issuer rewrites the short-lived credential on renewal and
-    // this worker swaps it into the live send path without a daemon
-    // restart. Independent of the catchup interval; a no-op (not spawned)
-    // when no credential path is configured.
-    if federation.is_some()
-        && std::env::var(federation::identity::credential::FED_CREDENTIAL_PATH_ENV).is_ok()
-    {
-        let renewal_interval = Duration::from_secs(
-            federation::identity::renewal::DEFAULT_RENEWAL_INTERVAL_SECS.unsigned_abs(),
-        );
-        task_handles.push(
-            federation::identity::renewal::spawn_refresh_outbound_credential(
-                db_state.clone(),
-                renewal_interval,
-            ),
-        );
-        tracing::info!(
-            "federation outbound credential renewal worker enabled: refreshing every {}s",
-            renewal_interval.as_secs(),
-        );
-    }
-
-    if matches!(storage_backend, crate::handlers::StorageBackend::Postgres) {
-        tracing::warn!(
-            "v0.7.0 Wave-3: postgres-backed daemon — handlers that have not \
-             yet migrated to the SAL trait surface 501 Not Implemented. See \
-             docs/postgres-age-guide.md for the supported endpoint inventory."
-        );
-    }
-
-    // #2044 (v1.0.0, #2032-A / H1 IDOR + M1 admin spoof) — boot-seed the
-    // per-agent api-key principal map ONCE + resolve the identity-binding
-    // posture. ONE `Arc` is shared (cloned) into BOTH `AppState` (the gates
-    // re-derive the caller's AuthLevel from it) and `ApiKeyState` (the
-    // middleware accepts + binds per-agent keys), so both surfaces observe the
-    // same enrolled set. Pure in-memory afterwards — no per-request DB hit on
-    // the hot path (respects the #2032 M3/L2 expensive-verify DoS layering).
-    let http_identity_mode = crate::config::http_attested_identity_mode();
-    let enrolled_agent_keys: crate::handlers::identity_binding::EnrolledAgentKeys = {
+    let sqlite_ctx =
+        sqlite_ctx.ok_or_else(|| anyhow::anyhow!("internal error: sqlite boot context missing"))?;
+    let (bootstrap, mtls_enforced) = bootstrap::wire_store_and_spawn_workers(
+        db_path,
+        &params,
+        app_config,
+        sqlite_ctx,
+        compute_ctx,
+        active_keypair,
+        daemon_keypair_outcome,
+        storage_backend,
         #[cfg(feature = "sal")]
-        {
-            match store_handle.list_agent_api_keys().await {
-                Ok(rows) => crate::handlers::identity_binding::EnrolledAgentKeys::from_map(
-                    rows.into_iter().collect(),
-                ),
-                Err(e) => {
-                    tracing::warn!(
-                        target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
-                        "#2044/#8588: failed to load agent_api_keys ({e}); per-agent-key \
-                         registry starts in LoadFailed (credential-route header-trust \
-                         bootstrap refused fail-closed until the #3418 refresh loop succeeds)"
-                    );
-                    crate::handlers::identity_binding::EnrolledAgentKeys::load_failed()
-                }
-            }
-        }
-        #[cfg(not(feature = "sal"))]
-        {
-            let guard = db_state.lock().await;
-            match crate::db::list_agent_api_keys(&guard.0) {
-                Ok(rows) => crate::handlers::identity_binding::EnrolledAgentKeys::from_map(
-                    rows.into_iter().collect(),
-                ),
-                Err(e) => {
-                    tracing::warn!(
-                        target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
-                        "#2044/#8588: failed to load agent_api_keys ({e}); per-agent-key \
-                         registry starts in LoadFailed (credential-route header-trust \
-                         bootstrap refused fail-closed until the #3418 refresh loop succeeds)"
-                    );
-                    crate::handlers::identity_binding::EnrolledAgentKeys::load_failed()
-                }
-            }
-        }
-    };
-
-    let enrolled_agent_keys = Arc::new(enrolled_agent_keys.with_monitoring(
-        app_config.monitoring.clone().unwrap_or_default(),
-        args.tls_cert.is_some() && args.tls_key.is_some(),
-    ));
-
-    // #3065 (Wave-2 Cluster B, cert-core) — the ADMIN_HEADER_TRUST identity
-    // boot-gate. Header-asserted identity (AI_MEMORY_ADMIN_HEADER_TRUST=1 +
-    // X-Agent-Id) is sound ONLY behind a SINGLE-fingerprint mTLS proxy: one
-    // client cert ⇒ one asserted identity. Under the certified / asi-hard
-    // posture the daemon REFUSES to boot when header-trust is on AND per-agent
-    // binding is inactive AND the inbound mTLS allowlist does not admit exactly
-    // one fingerprint. Decided ONCE here at boot (never a per-request
-    // cardinality flip — that would split-brain a mid-rollout mesh). The
-    // input-resolution + refusal wiring is factored into
-    // `enforce_admin_header_trust_boot_gate` so it is unit-testable end-to-end.
-    enforce_admin_header_trust_boot_gate(
-        http_identity_mode,
-        enrolled_agent_keys.len(),
-        args.mtls_allowlist.as_deref(),
+        store_handle,
+        #[cfg(feature = "sal")]
+        backfill_admin_ctx,
+        #[cfg(feature = "sal")]
+        pg_maint_admin_ctx,
     )
     .await?;
 
-    // #7707 — admin elevation is key-attested once keys are enrolled; say so at
-    // boot for every allowlisted admin id that has no enrolled key (REFUSE under
-    // the certified / asi-hard posture, as #3065 does).
-    enforce_unattested_admin_boot_gate(
-        http_identity_mode,
-        enrolled_agent_keys.snapshot().as_ref(),
-        &resolve_admin_agent_ids(app_config.admin.as_ref()),
-    )?;
-
-    // v1.0.0 #3418 — LIVE refresh of the per-agent api-key registry.
-    //
-    // The enrolled set above is a boot snapshot; without this loop an
-    // enrollment needs a daemon restart to be honoured and — the security
-    // half — a REVOKED key keeps authenticating until that restart. The loop
-    // re-reads the CONFIGURED backend (so it works on the certified postgres
-    // tier, not just sqlite) and installs a whole new snapshot; readers see
-    // either the old map or the new one, never a partial one.
-    //
-    // Degrade, never corrupt: a failed read KEEPS the last known good
-    // snapshot and WARNs. Dropping to empty on a transient store blip would
-    // silently disarm the identity gate (`enforce_for_request` is inert on an
-    // empty map), which is the one outcome worse than staleness.
-    //
-    // Detached + interval-paced, so a slow store can never add latency to the
-    // request auth path (the #2032 M3/L2 expensive-verify layering).
-    let agent_key_refresh = crate::handlers::identity_binding::resolve_agent_key_refresh_interval();
-    tracing::info!(
-        target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
-        "{}",
-        crate::handlers::identity_binding::refresh_posture_note(agent_key_refresh)
-    );
-    if let Some(interval) = agent_key_refresh {
-        let registry = enrolled_agent_keys.clone();
-        #[cfg(feature = "sal")]
-        let refresh_store = store_handle.clone();
-        #[cfg(not(feature = "sal"))]
-        let refresh_db = db_state.clone();
-        task_handles.push(tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(interval);
-            // A missed tick must not burst-replay: one refresh per window.
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // The first tick fires immediately; skip it (we just loaded at boot).
-            ticker.tick().await;
-            loop {
-                ticker.tick().await;
-                // Both backends normalise errors to a string so ONE funnel
-                // (`identity_binding::refresh_agent_keys`) owns ticket → read
-                // → install-or-keep; a read a revoke overtook is discarded,
-                // never re-arming the revoked key (#4066).
-                #[cfg(feature = "sal")]
-                let load = || async {
-                    refresh_store
-                        .list_agent_api_keys()
-                        .await
-                        .map_err(|e| e.to_string())
-                };
-                #[cfg(not(feature = "sal"))]
-                let load = || async {
-                    let guard = refresh_db.lock().await;
-                    crate::db::list_agent_api_keys(&guard.0).map_err(|e| e.to_string())
-                };
-                crate::handlers::identity_binding::refresh_agent_keys(&registry, load).await;
-            }
-        }));
-    }
-
-    // #3155 — an operator who deliberately set
-    // `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY=enforce` with ZERO enrolled
-    // per-agent keys used to get no signal at all about that posture. Since
-    // #9341 B-1 the funnel refuses every unproven named caller in it, so only
-    // the anonymous principal and certificate-mapped callers are served. Boot
-    // says so — WARN under
-    // the default posture (never a silently-tightened default), REFUSE under
-    // `asi-hard`, which does not permit a security control to be disabled.
-    // Same shape as the #1570 admin-gate boot WARN below and the #3065 gate
-    // above. The verdict itself is the pure
-    // `identity_binding::inert_enforce_boot_reason`.
-    if let Some(reason) = crate::handlers::identity_binding::inert_enforce_boot_reason(
-        http_identity_mode,
-        enrolled_agent_keys.len(),
-    ) {
-        if crate::security_profile::is_asi_hard() {
-            anyhow::bail!(reason);
-        }
-        tracing::warn!(target: crate::handlers::HTTP_AUTH_TRACE_TARGET, "{reason}");
-    }
-
-    // v1.0.0 #2579 — the cached FTS5 integrity verdict `/health` renders.
-    // Built BEFORE the router so the handler and the background checker
-    // share one `Arc`; the checker itself is spawned below, on its own
-    // connection, so its multi-second O(corpus) pass can never block the
-    // O(1) probe (which would silently re-create the probe-timeout kill
-    // this change exists to remove).
-    //
-    // SQLITE ONLY, and that is a correctness gate rather than an
-    // optimisation: `db_path` names the local sqlite file, which on a
-    // `--store-url postgres://…` daemon is a near-empty sidecar, NOT the
-    // corpus being served. Checking it there and rendering the verdict at
-    // `/health` would assert integrity over a database nobody reads — the
-    // #2444 "reports success while doing nothing" shape, manufactured by
-    // the very change that removes it. A postgres daemon leaves the status
-    // at its `Default` (interval `0`), so `/health` renders
-    // `fts_integrity: disabled` next to `checks.fts_index: not_applicable`
-    // (postgres has no FTS5 index — it uses a stored `tsvector` + GIN).
-    let fts_integrity_enabled =
-        !matches!(storage_backend, crate::handlers::StorageBackend::Postgres);
-    let fts_integrity_interval = if fts_integrity_enabled {
-        crate::background::fts_integrity::resolve_interval()
-    } else {
-        Duration::from_secs(0)
-    };
-    let fts_integrity_status =
-        Arc::clone(&crate::runtime_context::RuntimeContext::global_arc().fts_integrity);
-    fts_integrity_status.set_interval_secs(fts_integrity_interval.as_secs());
-
-    // v1.0.0 #2630 — adopt a DURABLY-recorded failed verdict before the router
-    // is built, so the very first `/health` scrape of this process already
-    // answers 503. Without this, an orchestrator's response to a failing
-    // liveness probe (restart the container) CLEARED the fail-closed verdict:
-    // the new process started `Pending` → 200 → served keyword recall over a
-    // corrupt index for the whole startup-spread window → re-failed → restart,
-    // a flap driven by the very signal meant to take the node out of rotation.
-    // Gated on the same sqlite-only predicate as the checker itself: on a
-    // postgres-backed daemon the local sqlite file is a near-empty sidecar, not
-    // the served corpus, so a verdict about it must not fence the node. Gated
-    // AGAIN on a non-zero cadence inside the helper: an adopted failure is
-    // cleared only by a fresh passing check, so adopting one on a node whose
-    // checker is DISABLED would fence it at 503 with no in-band way back.
-    if fts_integrity_enabled {
-        crate::background::fts_integrity::adopt_persisted_verdict_if_enforceable(
-            db_path,
-            &fts_integrity_status,
-            fts_integrity_interval,
-        );
-    }
-
-    let mut app_state = AppState {
-        db: db_state.clone(),
-        embedder: embedder_arc,
-        vector_index: vector_index_state,
-        federation: Arc::new(federation),
-        tier_config: Arc::new(tier_config),
-        scoring: Arc::new(app_config.effective_scoring()),
-        profile: Arc::new(resolved_profile),
-        mcp_config: Arc::new(mcp_config_for_http),
-        active_keypair: Arc::new(active_keypair),
-        family_embeddings,
-        storage_backend,
-        #[cfg(feature = "sal")]
-        store: store_handle.clone(),
-        llm: Arc::new(crate::reload::SwappableLlm::new(llm)),
-        // v0.7.0 L15 — dedicated auto_tag model from config.toml. #3819: use
-        // the effective resolver so `[llm.auto_tag].model` (the #1146
-        // replacement `config migrate` writes) is honoured, not silently
-        // dropped in favour of the legacy flat `auto_tag_model` alone.
-        auto_tag_model: Arc::new(app_config.effective_auto_tag_model()),
-        // v0.7.0 H8 (round-2) — per-LLM-call timeout (default 30s).
-        llm_call_timeout: Duration::from_secs(app_config.effective_llm_call_timeout_secs()),
-        // v0.7.0 H5 (round-2) — fresh per-process replay cache + the
-        // resolved `[verify] require_nonce` toggle. Default `false`
-        // preserves verify-anytime semantics for unmigrated clients;
-        // operators opt into strict mode via `config.toml`.
-        replay_cache: Arc::new(crate::identity::replay::ReplayCache::new()),
-        verify_require_nonce: app_config.verify.as_ref().is_some_and(|v| v.require_nonce),
-        // #9192 — a bounded hit cache only. The durable claim runs at each
-        // call site against the store the request uses (`app.store` on
-        // PostgreSQL, `app.db` on sqlite), so a nonce is admitted at most once
-        // per store; a store failure is 503 `nonce_store_unavailable`.
-        federation_nonce_cache: Arc::new(crate::identity::replay::FederationNonceCache::new()),
-        // v0.7.0 (issue #519) — resolved autonomous_hooks flag for the
-        // HTTP create_memory path's proactive conflict-detection
-        // helper. Falls back to false when unset (preserves v0.6.x
-        // post-hoc-only contradiction surface).
-        autonomous_hooks: app_config.effective_autonomous_hooks(),
-        // #2587 — placeholder; the real `Sender` is wired below via
-        // `auto_tag_worker::spawn`, which itself needs `app_state.clone()`
-        // (a chicken-and-egg the placeholder-then-assign shape resolves:
-        // the worker's OWN clone of `AppState` never sends to itself, so
-        // its `auto_tag_queue` field being `None` at spawn time is
-        // irrelevant).
-        auto_tag_queue: None,
-        // #2984/#2986 — placeholder; the real handle is wired below (and
-        // only on a SQLITE-backed daemon — see the spawn site).
-        atomise_queue: None,
-        // v0.7.0 (issue #518) — resolved recall_scope defaults from
-        // `[agents.defaults.recall_scope]`. None preserves v0.6.x
-        // recall semantics (no splice on session_default=true).
-        recall_scope: Arc::new(app_config.effective_recall_scope().cloned()),
-        // v0.7.0 Policy-Engine Item 3 — deferred-audit producer handle.
-        // Always Some on bootstrap_serve (the drainer was spawned
-        // above before the storage hook installed). Wrapped in
-        // Arc<Option<...>> per the AppState clone-cheap idiom.
-        deferred_audit_queue: Arc::new(Some(deferred_audit_queue)),
-        // v0.7.0 SHIP cluster (#946 / #957 / #960 / #961, 2026-05-20)
-        // — operator-configured `[admin] agent_ids = [...]` allowlist.
-        // `validated_agent_ids()` drops malformed entries with a
-        // `warn` log so a single typo cannot lock the operator out;
-        // an absent `[admin]` block resolves to an empty Vec which
-        // closes every admin-class endpoint by default.
-        //
-        // #976 (2026-05-20): `AI_MEMORY_ADMIN_AGENT_IDS` env var
-        // overrides the config-file allowlist. Comma-separated list of
-        // agent_ids; `*` is the wildcard (everyone is admin —
-        // appropriate for test daemons + container deploys where the
-        // allowlist comes from orchestration secrets, not config.toml).
-        // Same `validate_agent_id` filter applies; malformed entries
-        // warn + drop. Precedence: env var > `[admin]` config block.
-        admin_agent_ids: Arc::new(resolve_admin_agent_ids(app_config.admin.as_ref())),
-        // v0.7.0 #991 — share the per-instance rule cache constructed
-        // above (and already wired into both hook closures) with the
-        // HTTP handler entry points. One cache per daemon lifetime.
-        rule_cache: Arc::clone(&rule_cache),
-        // v0.7.x (issue #1168) — operator-resolved LLM / embeddings /
-        // reranker triple. Threaded into the HTTP `/api/v1/capabilities`
-        // handler so the wire-reported `models.*` block mirrors the
-        // running daemon's actual model wiring (matching the boot
-        // banner + the live LLM client), NOT the compiled tier preset.
-        // The resolver folds CLI / env / `[llm]` / legacy / compiled-
-        // default precedence and the resulting triple is process-stable.
-        resolved_models: Arc::new(crate::reload::Swappable::new(app_config.resolve_models())),
-        runtime: crate::runtime_context::RuntimeContext::global_arc(),
-        // Operator-resolved `[limits].max_page_size` (env
-        // `AI_MEMORY_MAX_PAGE_SIZE`) — per-request page / bulk
-        // materialization bound for list / search / bulk-create /
-        // federation-sync handlers. Falls back to the compiled
-        // `MAX_BULK_SIZE` default when unset.
-        max_page_size: app_config.resolve_limits().max_page_size,
-        enrolled_agent_keys: enrolled_agent_keys.clone(),
-        http_identity_mode,
-    };
-
-    // #2587 — spawn the bounded async auto_tag worker unconditionally
-    // (mirrors the `deferred_audit_queue` "always present, cheap when
-    // idle" shape: an idle worker is one parked task awaiting an empty
-    // channel). Spawned with a clone of `app_state` whose OWN
-    // `auto_tag_queue` field is still the `None` placeholder above — the
-    // worker never enqueues to itself, so that is inert. The `Sender`
-    // half is assigned onto the real `app_state` immediately after, and
-    // the `JoinHandle` joins `task_handles` for the same abort+join
-    // shutdown discipline every other background loop in this function
-    // follows (see the comment at the shutdown sequence: "Dropping a
-    // Tokio JoinHandle would detach the task and permit a late write
-    // after the final checkpoint").
-    // v1.0.0 #3469 (EPIC #3466) — attach the daemon-side wake-hub forwarder,
-    // if and only if `[wake_hub].sink_socket` is set. Placed HERE, after the
-    // store handle and `app_state` exist, because the sink must not be on the
-    // `agent_notified` bus before the surface that publishes on it is up. The
-    // whole decision (including every refusal and its remediation) lives in
-    // `wake_sink::boot`; unset is the fail-closed default and starts nothing.
-    crate::wake_sink::boot::install_from_config_logged(app_config);
-
-    let (auto_tag_tx, auto_tag_handle) =
-        crate::background::auto_tag_worker::spawn(app_state.clone());
-    app_state.auto_tag_queue = Some(auto_tag_tx);
-    task_handles.push(auto_tag_handle);
-
-    // #2984/#2986 — spawn the bounded, SINGLE-CONSUMER auto-atomise
-    // worker. SQLITE ONLY: the atomiser is `rusqlite::Connection`-bound,
-    // so a postgres-backed daemon deliberately leaves the handle `None`
-    // and the enqueue site reports `skipped_backend_unsupported` rather
-    // than ever falling through to a sqlite handle (atoms landing in a
-    // different store than their source is mixed-state corruption).
-    //
-    // The provider closure resolves the atomiser at DRAIN time from the
-    // live `SwappableLlm`, so an `[llm]` / egress reload between enqueue
-    // and drain is honoured — a boot-pinned client would keep egressing
-    // to a revoked vendor and sign `atomisation_complete` payloads naming
-    // a model that never ran (#2172). It deliberately captures ONLY the
-    // swappable handle + tier + keypair, never `app_state`: capturing the
-    // state would keep the queue's own `SyncSender` alive and the worker
-    // thread would never exit at shutdown.
-    if matches!(
-        app_state.storage_backend,
-        crate::handlers::StorageBackend::Sqlite
-    ) {
-        let provider_llm = Arc::clone(&app_state.llm);
-        let provider_tier = Arc::clone(&app_state.tier_config);
-        let provider_keypair = Arc::clone(&app_state.active_keypair);
-        app_state.atomise_queue = crate::background::atomise_worker::spawn(Arc::new(move || {
-            crate::atomisation::build_atomiser_from_swappable(
-                &provider_llm,
-                provider_tier.tier,
-                provider_keypair.as_ref().as_ref(),
-            )
-        }));
-    }
-
-    // Automatic GC. Cluster G (#767) — pass through the operator-
-    // tunable `[confidence] shadow_retention_days` so the periodic
-    // sweep on `confidence_shadow_observations` runs at the configured
-    // window (default 30 days).
-    let shadow_retention_days = app_config.confidence.as_ref().map_or(
-        crate::confidence::shadow::DEFAULT_SHADOW_RETENTION_DAYS,
-        crate::config::ConfidenceConfig::effective_shadow_retention_days,
-    );
-    task_handles.push(spawn_gc_loop_with_shadow_retention_tracked(
-        db_state.clone(),
-        app_config.archive_retention(),
-        shadow_retention_days,
-        Duration::from_secs(GC_INTERVAL_SECS),
-        Arc::clone(&blocking_tasks),
-    ));
-
-    // #1690 — offloaded_blobs TTL sweep. `offload_ttl_sweep::spawn` existed but
-    // was never pushed into the bootstrap spawn list, so offloaded blobs grew
-    // unbounded (the module doc-comment claiming it was "spawned by
-    // bootstrap_serve" was false until this wiring). Daily cadence.
-    task_handles.push(crate::background::offload_ttl_sweep::spawn(
-        db_state.clone(),
-        crate::background::offload_ttl_sweep::DEFAULT_INTERVAL,
-    ));
-
-    // #1709 Pillar-1 — reclaim expired action leases.
-    task_handles.push(crate::background::lease_sweep::spawn(
-        db_state.clone(),
-        crate::background::lease_sweep::DEFAULT_INTERVAL,
-    ));
-
-    // v1.0.0 #2579 — the paced FTS5 integrity checker whose CACHED verdict
-    // `/health` renders. It runs on its OWN connection (the db PATH, not the
-    // shared `Db` handle) because the FTS5 `'integrity-check'` command is
-    // prepared as a WRITER: under the daemon's single mutex it would block
-    // every reader — `/health` included — for its whole O(corpus) duration.
-    // Jittered so a fleet restarting together does not check in lockstep.
-    // A zero interval (postgres backend, or an operator opt-out) makes the
-    // spawned task return immediately; the handle is still pushed so the
-    // spawn list stays uniform.
-    task_handles.push(crate::background::fts_integrity::spawn(
-        db_path.to_path_buf(),
-        Arc::clone(&fts_integrity_status),
-        fts_integrity_interval,
-    ));
-
-    // v1.0.0 #2583 — the paced corpus-size gauge refresher, so a Prometheus
-    // scrape renders a pre-computed number instead of running `db::stats`
-    // (eight statements, of which the scrape used one) per request while
-    // holding the DB mutex.
-    //
-    // v1.0.0 #2621 — the refresher DISPATCHES ON THE ACTIVE BACKEND. `db_state`
-    // is the local sqlite handle, which on a postgres-backed daemon is the
-    // SIDECAR, not the served corpus — pacing a count off it published `0`
-    // for a populated pg corpus (#2621). Postgres routes through the SAL trait
-    // (`app_state.store`, the same store the scrape-path cold prime now uses),
-    // mirroring the `access_fold::spawn_sal` postgres-loop precedent; sqlite
-    // keeps the cheap single-`COUNT` `read_total` loop.
-    #[cfg(feature = "sal")]
-    if matches!(storage_backend, crate::handlers::StorageBackend::Postgres) {
-        task_handles.push(crate::background::memories_gauge::spawn_sal(
-            app_state.store.clone(),
-            crate::background::memories_gauge::resolve_interval(),
-        ));
-    } else {
-        task_handles.push(crate::background::memories_gauge::spawn(
-            db_state.clone(),
-            crate::background::memories_gauge::resolve_interval(),
-        ));
-    }
-    #[cfg(not(feature = "sal"))]
-    task_handles.push(crate::background::memories_gauge::spawn(
-        db_state.clone(),
-        crate::background::memories_gauge::resolve_interval(),
-    ));
-
-    // v0.9.0 P0-1 (#1869) — recall-access FOLD loops. The dedicated
-    // sqlite-ledger loop (default 60 s) + the postgres SAL loop each live
-    // behind a small `*_if_enabled` helper so the interval/backend
-    // decisions are unit-tested without a full daemon boot (the spawn-
-    // then-abort tests below); the loop bodies live in
-    // `background::access_fold`.
-    let fold_interval_secs = crate::config::access_fold_interval_secs();
-    spawn_sqlite_fold_loop_if_enabled(&mut task_handles, &db_state, fold_interval_secs);
-    #[cfg(feature = "sal")]
-    spawn_postgres_fold_loop_if_enabled(
-        &mut task_handles,
-        app_state.storage_backend,
-        &app_state.store,
-        fold_interval_secs,
-    );
-
-    // FBL-22 (v1.0.0) — postgres serve maintenance loop (gc + archive-purge +
-    // lease-sweep). The sqlite gc/lease/pending loops above all bind the local
-    // sqlite `Db` mutex, so a `--store-url postgres://…` daemon never reaped
-    // expired rows / stale archives / expired leases on its pg corpus (the
-    // ARCHITECTURE_REFERENCE.md GC contract was silently false on postgres). This drives the
-    // existing SAL trait methods on the pg backend at the same GC cadence.
-    #[cfg(feature = "sal")]
-    {
-        let pg_archive_on_gc = { db_state.lock().await.3 };
-        spawn_postgres_maintenance_loop_if_enabled(
-            &mut task_handles,
-            app_state.storage_backend,
-            &app_state,
-            pg_archive_on_gc,
-            app_config.archive_retention(),
-        );
-    }
-
-    // v0.6.0 GA: periodic WAL checkpoint. Under continuous writes the WAL
-    // file grows until SQLite's auto-checkpoint fires (every 1000 pages by
-    // default) — which is inconsistent timing and can leave the file at
-    // hundreds of MB between auto-checkpoints. A dedicated task running on
-    // a fixed cadence keeps the WAL bounded and makes operational storage
-    // behaviour predictable. We stagger from GC to avoid lock-contention
-    // bursts. See docs/ARCHITECTURAL_LIMITS.md for why this workaround is
-    // necessary in a single-connection daemon.
-    task_handles.push(spawn_wal_checkpoint_loop(
-        db_state.clone(),
-        Duration::from_secs(WAL_CHECKPOINT_INTERVAL_SECS),
-    ));
-
-    // v0.7.0 K2: pending_actions timeout sweeper. Closes the v0.6.3.1
-    // honest-Capabilities-v2 disclosure that `default_timeout_seconds`
-    // was advertised in v1 but unused. 60-second cadence; per-row
-    // override via the `default_timeout_seconds` column. The global
-    // default below is the fall-through when the per-row column is
-    // NULL — matches the `doctor_oldest_pending_age_secs` 24h CRIT
-    // window so a row that would already be flagged red also expires.
-    task_handles.push(spawn_pending_timeout_sweep_loop(
-        db_state.clone(),
-        db_path.to_path_buf(),
-        PENDING_TIMEOUT_DEFAULT_SECS,
-        Duration::from_secs(PENDING_TIMEOUT_SWEEP_INTERVAL_SECS),
-    ));
-
-    // v0.7.0 I3: transcript archive→prune lifecycle sweeper. Resolves
-    // per-namespace TTL + grace from `[transcripts]` in config.toml
-    // (compiled defaults: 30-day TTL, 7-day grace) and runs every 10
-    // minutes — heavier than K2's 60s scan because phase 1 walks the
-    // I2 join table per candidate. Companion to the K2 sweeper above:
-    // both follow the same spawn-per-interval shape so shutdown +
-    // observability behave identically.
-    task_handles.push(spawn_transcript_lifecycle_sweep_loop(
-        db_state.clone(),
-        app_config.effective_transcripts(),
-        Duration::from_secs(TRANSCRIPT_LIFECYCLE_SWEEP_INTERVAL_SECS),
-    ));
-
-    // v0.7.0 K8: agent-quota daily-counter reset sweeper. Resets
-    // `current_memories_today` + `current_links_today` for every row
-    // whose `day_started_at` predates the current UTC date. 60-second
-    // cadence — same shape as the K2 pending sweeper above. The
-    // inline-roll branch in `crate::quotas::check_quota` /
-    // `crate::quotas::record_op` is the per-write fallback so the
-    // substrate stays honest even if this sweep is delayed.
-    task_handles.push(spawn_agent_quota_reset_loop(
-        db_state.clone(),
-        Duration::from_secs(AGENT_QUOTA_RESET_INTERVAL_SECS),
-    ));
-
-    // v0.7.0 fold-A2A1.4 (#702) — mtls_enforced is true when the
-    // operator configured the full TLS+mTLS stack (cert+key+allowlist).
-    // The api_key_auth middleware uses this to bypass the `x-api-key`
-    // requirement on `/api/v1/sync/*` paths, because rustls has already
-    // verified the client cert against the operator-pinned allowlist
-    // — adding a shared-secret check on top is redundant and breaks
-    // cross-host federation when the peer doesn't carry the secret.
-    let mtls_enforced =
-        args.tls_cert.is_some() && args.tls_key.is_some() && args.mtls_allowlist.is_some();
-    let api_key_state = ApiKeyState {
-        // #1903 — reuse the normalized key: an empty/whitespace-only `api_key`
-        // is rejected as unconfigured (loopback-only auth-off posture) rather
-        // than installed as a known-empty, attacker-suppliable shared secret.
-        key: normalized_api_key,
+    log_api_key_posture_and_admin_header(
+        &bootstrap.api_key_state,
         mtls_enforced,
-        // #2044 — SAME shared `Arc` + posture as `AppState` (loaded above).
-        enrolled_agent_keys: enrolled_agent_keys.clone(),
-        identity_mode: http_identity_mode,
-        // #2502 — production backoff policy (bounded LRU, constants only).
-        auth_backoff: crate::handlers::auth_backoff::AuthFailurePolicy::new(),
-    };
+        &bootstrap.app_state,
+    );
+    Ok(bootstrap)
+}
+
+fn log_api_key_posture_and_admin_header(
+    api_key_state: &ApiKeyState,
+    mtls_enforced: bool,
+    app_state: &AppState,
+) {
     if api_key_state.key.is_some() {
         if mtls_enforced {
             tracing::info!(
@@ -7945,26 +3930,6 @@ pub async fn bootstrap_serve(
             crate::handlers::admin_role::ENV_ADMIN_HEADER_TRUST,
         );
     }
-
-    // #1775 — boot WARN when archive_on_gc is explicitly false (the GC
-    // sweep + memory_forget become permanent hard-delete). One-shot via
-    // an internal `std::sync::Once`; safe to call on both serve + mcp boot.
-    app_config.warn_if_archive_on_gc_disabled();
-
-    Ok(ServeBootstrap {
-        tls_material,
-        app_state,
-        api_key_state,
-        db_state,
-        archive_max_days: app_config.archive_retention(),
-        task_handles,
-        daemon_keypair_outcome,
-        // H7 (v0.7.0 round-2) — per-request HTTP timeout (default 60s).
-        request_timeout: Duration::from_secs(app_config.effective_request_timeout_secs()),
-        deferred_audit_metrics,
-        deferred_audit_shutdown,
-        blocking_tasks,
-    })
 }
 
 /// v1.0.0 #2908 — does `cmd` dispatch to a body that installs the console
@@ -8012,68 +3977,6 @@ fn init_tracing() {
     crate::logging::init_console_tracing(&["tower_http=info"]);
 }
 
-/// Marker returned when daemon shutdown cannot prove that every writer has
-/// stopped. The binary boundary maps this to `EX_TEMPFAIL` before dropping the
-/// Tokio runtime, so an uncancellable synchronous writer cannot stall runtime
-/// destruction or race a final witness/checkpoint.
-#[derive(Debug)]
-pub struct FatalShutdownError {
-    reason: &'static str,
-    detail: Option<String>,
-}
-
-impl FatalShutdownError {
-    const fn new(reason: &'static str) -> Self {
-        Self {
-            reason,
-            detail: None,
-        }
-    }
-
-    fn with_detail(reason: &'static str, detail: String) -> Self {
-        Self {
-            reason,
-            detail: Some(detail),
-        }
-    }
-}
-
-impl std::fmt::Display for FatalShutdownError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "fatal daemon shutdown: {}", self.reason)?;
-        if let Some(detail) = &self.detail {
-            write!(formatter, ": {detail}")?;
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for FatalShutdownError {}
-
-const FINAL_CERTIFICATION_TIMEOUT: Duration = Duration::from_secs(5);
-const SERVER_AUX_TASK_REGISTRY_POISONED: &str = "server auxiliary task registry poisoned";
-
-fn fatal_shutdown(reason: &'static str) -> anyhow::Error {
-    tracing::error!(
-        reason,
-        "fatal daemon shutdown; final witness/checkpoint skipped"
-    );
-    eprintln!(
-        "ai-memory: fatal daemon shutdown: {reason}; final witness/checkpoint skipped (exit 75)"
-    );
-    anyhow::Error::new(FatalShutdownError::new(reason))
-}
-
-fn classify_server_failure(error: anyhow::Error) -> anyhow::Error {
-    let detail = format!("{error:#}");
-    tracing::error!(%error, "daemon server setup failed; operator correction required");
-    eprintln!("ai-memory: fatal daemon server setup failure: {detail} (exit 75)");
-    anyhow::Error::new(FatalShutdownError::with_detail(
-        "daemon server setup failed",
-        detail,
-    ))
-}
-
 /// Run the HTTP memory daemon. Loads TLS state, builds `AppState`, spawns
 /// lifecycle-owned workers, and binds a TLS listener (never plain HTTP; #3705,
 /// #4006). On every
@@ -8088,7 +3991,6 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
-    // #9637: a hooks file that exists but cannot be honoured refuses boot.
     let startup_hooks = crate::hooks::config::HookConfig::load_for_boot()?;
 
     let mut bootstrap = match bootstrap_serve(&db_path, &args, app_config).await {
@@ -8104,155 +4006,20 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
         }
     };
 
-    // #10733 (PERF-4B): pre-warm the process-wide `cl100k_base` BPE table once
-    // during `ai-memory serve` boot on a blocking thread so the first write
-    // does not suffer a +60-75 ms cold-start P99 spike on SQLite or PostgreSQL.
     let _warm_handle = tokio::task::spawn_blocking(crate::storage::warm_token_counter);
-
-    // Round-2 F8 + Round-3 F12 — startup banner. Surfaces the effective
-    // permissions mode (and the v0.7.0 enforce-default migration warning
-    // when the operator has no `[permissions]` block in config) plus the
-    // F12 keypair-autogen result captured by `ensure_and_load_daemon_keypair`
-    // earlier in this fn.
-    let banner_inputs = crate::cli::serve_banner::BannerInputs {
-        // B4 (S5-M3) — `.and_then` (not `.map`) so a partial
-        // `[permissions]` block without `mode = ` collapses to `None`
-        // and the banner's migration WARN fires, matching
-        // `AppConfig::effective_permissions_mode` semantics.
-        configured_permissions_mode: app_config.permissions.as_ref().and_then(|p| p.mode),
-        auto_generated_keypair_path: bootstrap.daemon_keypair_outcome.as_ref().and_then(
-            |o| match o {
-                crate::identity::keypair::EnsureOutcome::Generated { pub_path } => {
-                    Some(pub_path.display().to_string())
-                }
-                _ => None,
-            },
-        ),
-        identity_disabled: matches!(
-            bootstrap.daemon_keypair_outcome,
-            Some(crate::identity::keypair::EnsureOutcome::SkippedDisabled)
-        ),
-    };
-    for line in crate::cli::serve_banner::compose_banner(&banner_inputs) {
-        if line.is_warn() {
-            tracing::warn!("{}", line.message());
-        } else {
-            tracing::info!("{}", line.message());
-        }
-    }
-
-    // #1734 PE-1 — surface the mandatory-hook enforcement posture at boot, in
-    // the same unconditional one-line style as the `permissions: <mode>` line
-    // above. The per-required-event pre-flight ("PreStore: REQUIRED but NO
-    // enabled hook → WILL DENY") lives in `ai-memory doctor --hooks`.
-    tracing::info!(
-        "hooks enforcement: {} ({} required event(s))",
-        app_config.resolve_hooks_enforce_mode().as_str(),
-        app_config.resolve_required_events().len()
+    let addr = format!("{}:{}", args.host, args.port);
+    serve::init_banner_hooks_and_reload(
+        &db_path,
+        app_config,
+        startup_hooks,
+        args.tls_cert.is_some() && args.tls_key.is_some(),
+        &addr,
+        &mut bootstrap,
     );
 
-    // #1924 (CWE-288) — INSTALL the process pre-event enforcement gate on the
-    // HTTP daemon, mirroring `run_mcp_server`'s MCP install. Pre-#1924 ONLY the
-    // MCP stdio path installed + consulted the gate; the HTTP write handlers
-    // (POST /api/v1/memories, delete/promote/link/consolidate/reflect) are a
-    // SEPARATE implementation that never routed through `handle_store`, so
-    // `[hooks].enforce_mode = enforce` + a `required_events` entry printed the
-    // banner above and `doctor --hooks` said "WILL DENY" while every
-    // HTTP-routed write silently committed with NO hook running — the exact
-    // silent bypass #1885 closed for MCP, still open for HTTP. Installing here
-    // makes `crate::handlers::create::http_pre_event_gate` (consulted at the top
-    // of each HTTP write handler) actually DENY. Installed ONLY when enforce is
-    // active AND a required event is declared → default (off) deployments never
-    // install it (byte-identical to pre-#1924). Idempotent OnceLock: harmless if
-    // an MCP server on the same process already installed it.
-    {
-        use crate::hooks::HookEnforceMode;
-        let mode = app_config.resolve_hooks_enforce_mode();
-        let required = app_config.resolve_required_events();
-        if mode != HookEnforceMode::Off && !required.is_empty() {
-            let all_hooks = startup_hooks;
-            // `install_pre_event_enforce_gate_for_tests` is the ONLY public
-            // installer for the process-global `PRE_EVENT_ENFORCE_GATE`
-            // (`set_pre_event_enforce_gate` and the gate itself are private to
-            // `src/mcp/mod.rs`). It builds the executor registry from `all_hooks`
-            // and installs the gate exactly as `run_mcp_server` does — the
-            // `_for_tests` suffix names how it was first introduced, not a
-            // test-only guard (it carries no `#[cfg(test)]`). Reused here so the
-            // HTTP daemon shares the identical install path without editing the
-            // MCP module.
-            crate::mcp::install_pre_event_enforce_gate_for_tests(all_hooks, mode, required);
-            tracing::info!(
-                "#1924 — HTTP pre-event enforcement gate installed on the network write surface"
-            );
-        }
-    }
-
-    let addr = format!("{}:{}", args.host, args.port);
-    // #8444 r2: the Agent Card URL is configured or daemon-derived, never from headers.
-    crate::a2a::init_card_base_url(args.tls_cert.is_some() && args.tls_key.is_some(), &addr);
-    tracing::info!("database: {}", db_path_display(&db_path));
-
-    // v1.0.0 #2166 — SIGHUP live `[llm]` reload. On unix, install a SIGHUP
-    // handler that re-resolves + rebuilds the `[llm]` client and atomically
-    // hot-swaps it (plus the `memory_capabilities` model surface) into the
-    // shared AppState — a `[llm]` model/provider change WITHOUT a daemon
-    // restart. NOTE: SIGHUP's default disposition TERMINATES the process;
-    // installing this handler DELIBERATELY converts kill→reload (the
-    // conventional daemon-reload pattern — a CHANGELOG-worthy behavior
-    // change). Validate-before-swap: a broken/typo'd config KEEPS the
-    // current working client (see `crate::reload::reload_http_llm`). The
-    // rebuild re-runs the #1963 inference-egress gate, so a reload can
-    // legitimately DISABLE the client. The `Arc` handles are cloned BEFORE
-    // `bootstrap.app_state` is moved into the router below.
-    #[cfg(unix)]
-    {
-        let reload_llm = Arc::clone(&bootstrap.app_state.llm);
-        let reload_models = Arc::clone(&bootstrap.app_state.resolved_models);
-        let reload_tier = app_config.effective_tier(None);
-        let reload_db = db_path.clone();
-        bootstrap.task_handles.push(tokio::spawn(async move {
-            let mut hup =
-                match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
-                    Ok(sig) => sig,
-                    Err(e) => {
-                        tracing::warn!("SIGHUP [llm] reload listener unavailable: {e} (#2166)");
-                        return;
-                    }
-                };
-            tracing::info!(
-                "SIGHUP [llm] hot-reload armed — send SIGHUP to reload config.toml [llm] (#2166)"
-            );
-            while hup.recv().await.is_some() {
-                crate::reload::reload_http_llm(
-                    &reload_llm,
-                    &reload_models,
-                    reload_tier,
-                    &reload_db,
-                )
-                .await;
-            }
-        }));
-    }
-
-    // Graceful shutdown. The signal future only waits for ctrl_c and
-    // then resolves, which tells axum to begin graceful shutdown of
-    // in-flight requests. The deferred-audit drain + WAL checkpoint run
-    // AFTER the server has fully quiesced (below `serve`), so:
-    //   1. no refusal submitted by an in-flight request is lost, and
-    //   2. the final checkpoint captures every write — including the
-    //      drainer's `signed_events` appends, which share the same WAL
-    //      file even though the drainer holds its own connection.
-    // v0.7.0 Policy-Engine Item 3 (audit-log-loss-on-shutdown fix): the
-    // checkpoint used to live inside this future, firing at signal time
-    // before in-flight requests (and the audit drainer) had quiesced —
-    // so refusal rows submitted during graceful shutdown could be lost.
     let checkpoint_state = bootstrap.db_state.clone();
     let drain_metrics = bootstrap.deferred_audit_metrics.clone();
-    // #8193: SIGINT and SIGTERM (unix) share one graceful path; a failed
-    // registration is logged and parked, never read as a received stop.
     let mut stop = crate::stop_signal::StopListener::install();
-    // #8193 N2: remember when the stop signal arrived, so the log after the
-    // server returns can tell a real drain from a cut at the grace budget.
     let signalled_at = Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
     let signalled_at_for_shutdown = Arc::clone(&signalled_at);
     let shutdown_grace_secs = args.shutdown_grace_secs;
@@ -8268,161 +4035,50 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
     let server_aux_tasks = Arc::new(std::sync::Mutex::new(Vec::<JoinHandle<()>>::new()));
     let server_aux_tasks_for_run = Arc::clone(&server_aux_tasks);
 
-    // v1.0.0 #3705/#3709 — TLS always: the operator's pair, or the local
-    // CA-issued certificate `bootstrap_serve` resolved (generated on first
-    // boot, renewed by the task below). The plaintext branch is unreachable.
     let server_result: Result<()> = async move {
-        let material = tls_material;
-        let cert = &material.cert_path;
-        let key = &material.key_path;
-        {
-            // rustls 0.23 needs an explicit CryptoProvider; install ring
-            // before any TLS setup. Idempotent — second install is a
-            // harmless no-op via ignore.
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            // Load TLS / mTLS config BEFORE printing the "listening" log
-            // so a misconfigured cert / key / allowlist surfaces the error
-            // first (red-team #248).
-            let tls_config = if let Some(allowlist_path) = &args.mtls_allowlist {
-                tracing::info!(
-                    "mTLS enabled — client certs required. Allowlist: {}",
-                    allowlist_path.display()
-                );
-                tls::load_mtls_rustls_config(cert, key, allowlist_path).await?
-            } else {
-                tracing::warn!(
-                    "TLS enabled but mTLS NOT configured — no client certificate \
-                 is requested, so the TLS transport admits any client; the sync \
-                 endpoints (/api/v1/sync/push, /api/v1/sync/since) still refuse a \
-                 peer that is not enrolled (AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS=1 \
-                 lifts that). Set --mtls-allowlist for production peer-mesh \
-                 deployments (red-team #231)."
-                );
-                tls::load_rustls_config(cert, key).await?
-            };
-            // #8357 — certificate-to-agent binding; refuses boot on a bad map
-            // or a map without a client-certificate allowlist.
-            let agent_table =
-                crate::mtls_agent_binding::boot_from_env(args.mtls_allowlist.as_deref()).await?;
-            let app = crate::build_router_with_timeout(api_key_state, app_state, request_timeout);
-            tracing::info!("ai-memory listening on https://{addr}");
-            let socket_addr: std::net::SocketAddr = addr.parse()?;
-            // axum-server doesn't have a direct graceful-shutdown on the
-            // TLS builder yet; spawn the signal listener on the Handle
-            // instead so SIGINT and SIGTERM (unix) trigger a graceful shutdown. Window is
-            // operator-configurable via --shutdown-grace-secs (default 30,
-            // bumped from 10 in v0.6.0 — red-team #233).
-            let grace = std::time::Duration::from_secs(args.shutdown_grace_secs);
-            let handle = axum_server::Handle::new();
-            let handle_clone = handle.clone();
-            let signal_task = tokio::spawn(async move {
-                shutdown.await;
-                handle_clone.graceful_shutdown(Some(grace));
-            });
-            server_aux_tasks_for_run
-                .lock()
-                .expect(SERVER_AUX_TASK_REGISTRY_POISONED)
-                .push(signal_task);
-            // v0.7.0 #1581 — bind with the NoDelayAcceptor-wrapped rustls
-            // acceptor instead of `bind_rustls` (whose DefaultAcceptor never
-            // sets TCP_NODELAY). Without it, Nagle + the client's delayed-ACK
-            // timer added a fixed ~40 ms to the FIRST request of every fresh
-            // (m)TLS connection — the #1579 P3 fleet finding. Verifier chain
-            // and accept/reject semantics are unchanged; see
-            // `tls::serve_rustls_acceptor` + tests/mtls_nodelay_acceptor.rs.
-            //
-            // #2045 L6 — when the operator configures a cert-peer-binding map
-            // (`AI_MEMORY_FED_CERT_PEER_BINDING_MAP`), swap in the peer-binding
-            // acceptor so the presenting client cert's operator-bound peer-id is
-            // injected into request extensions for the `/sync/*` cross-check.
-            // Only meaningful under mTLS (peer certs exist only there); with no
-            // map the byte-identical `serve_rustls_acceptor` path is kept.
-            // v1.0.0 #3709 — renewal automation for the managed certificate:
-            // a daily tick re-checks the leaf, re-issues it inside the
-            // renewal window and hot-reloads the listener. A failed renewal
-            // is loud and leaves the current certificate serving — it never
-            // downgrades — and names the command that fixes it.
-            if material.managed {
-                let reload = tls_config.clone();
-                let host = args.host.clone();
-                let renewal_task = tokio::spawn(async move {
-                    loop {
-                        tokio::time::sleep(Duration::from_secs(
-                            crate::tls_bootstrap::RENEWAL_CHECK_INTERVAL_SECS,
-                        ))
-                        .await;
-                        let key_dir = match crate::identity::keypair::default_key_dir() {
-                            Ok(d) => d,
-                            Err(e) => {
-                                tracing::error!(
-                                    target: crate::transit_encryption::TRACING_TARGET,
-                                    error = %e,
-                                    "#3709: certificate renewal check FAILED (key directory); \
-                                     the listener keeps its current certificate — fix before it \
-                                     expires: {}",
-                                    crate::transit_encryption::REMEDY_TLS_RENEW
-                                );
-                                continue;
-                            }
-                        };
-                        // #10292 — a renewal not confirmed durable reloads
-                        // the listener and is logged as such, never FAILED.
-                        let _tick =
-                            crate::tls_bootstrap::renewal_tick(&reload, &key_dir, &host).await;
-                    }
-                });
-                server_aux_tasks_for_run
-                    .lock()
-                    .expect(SERVER_AUX_TASK_REGISTRY_POISONED)
-                    .push(renewal_task);
-            }
-            let cert_peer_bindings = if args.mtls_allowlist.is_some() {
-                tls::cert_peer_binding_map_from_env()?
-            } else {
-                None
-            };
-            // #2045 L6 — surface the inert-posture + open-L6-window footguns at
-            // boot so a set-but-ineffective control (or the still-vulnerable
-            // FED_REQUIRE_SIG=0 state) is loud, not silent.
-            for warning in cert_peer_binding_boot_warnings(
-                tls::cert_peer_binding_mode(),
-                args.mtls_allowlist.is_some(),
-                cert_peer_bindings.as_ref().is_some_and(|m| !m.is_empty()),
-                crate::federation::signing::require_sig(),
-            ) {
-                tracing::warn!(target: "federation::attestation", "{warning}");
-            }
-            if let Some(bindings) = &cert_peer_bindings {
-                tracing::info!(
-                    bound_fingerprints = bindings.len(),
-                    "mTLS cert↔x-peer-id binding active (#2045 L6); posture: {:?}",
-                    tls::cert_peer_binding_mode()
-                );
-            }
-            if cert_peer_bindings.is_some() || agent_table.is_some() {
-                axum_server::bind(socket_addr)
-                    .acceptor(tls::serve_rustls_acceptor_with_bindings(
-                        &tls_config,
-                        cert_peer_bindings,
-                        agent_table,
-                    ))
-                    .handle(handle)
-                    .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-                    .await?;
-            } else {
-                axum_server::bind(socket_addr)
-                    .acceptor(tls::serve_rustls_acceptor(&tls_config))
-                    .handle(handle)
-                    .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-                    .await?;
-            }
+        let prepared = serve::prepare_tls_listener(
+            &tls_material,
+            &args.host,
+            &addr,
+            args.mtls_allowlist.as_deref(),
+            &server_aux_tasks_for_run,
+        )
+        .await?;
+        let app = crate::build_router_with_timeout(api_key_state, app_state, request_timeout);
+        let grace = std::time::Duration::from_secs(args.shutdown_grace_secs);
+        let handle = axum_server::Handle::new();
+        let handle_clone = handle.clone();
+        let signal_task = tokio::spawn(async move {
+            shutdown.await;
+            handle_clone.graceful_shutdown(Some(grace));
+        });
+        server_aux_tasks_for_run
+            .lock()
+            .expect(SERVER_AUX_TASK_REGISTRY_POISONED)
+            .push(signal_task);
+
+        if prepared.cert_peer_bindings.is_some() || prepared.agent_table.is_some() {
+            axum_server::bind(prepared.socket_addr)
+                .acceptor(tls::serve_rustls_acceptor_with_bindings(
+                    &prepared.tls_config,
+                    prepared.cert_peer_bindings,
+                    prepared.agent_table,
+                ))
+                .handle(handle)
+                .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                .await?;
+        } else {
+            axum_server::bind(prepared.socket_addr)
+                .acceptor(tls::serve_rustls_acceptor(&prepared.tls_config))
+                .handle(handle)
+                .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                .await?;
         }
         Ok(())
     }
     .await;
+
     if server_result.is_ok() {
-        // #8193 N2: axum-server returns Ok after a drain AND after a cut at
-        // the grace budget, so the elapsed time picks the text.
         let elapsed = signalled_at.get().map_or(Duration::ZERO, |at| at.elapsed());
         let outcome =
             crate::stop_signal::drain_outcome(elapsed, Duration::from_secs(shutdown_grace_secs));
@@ -8439,82 +4095,14 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
             .expect(SERVER_AUX_TASK_REGISTRY_POISONED)
             .drain(..),
     );
-
-    // Stop and join every periodic/background writer before establishing the
-    // deferred-audit receiver-close barrier. Dropping a Tokio JoinHandle would
-    // detach the task and permit a late write after the final checkpoint.
-    for task in &bootstrap.task_handles {
-        task.abort();
-    }
-    let task_join_deadline = tokio::time::Instant::now()
-        + crate::governance::deferred_audit::DEFAULT_SHUTDOWN_DRAIN_TIMEOUT;
-    for task in bootstrap.task_handles {
-        match tokio::time::timeout_at(task_join_deadline, task).await {
-            Err(_) => {
-                return Err(fatal_shutdown(
-                    "background writer shutdown deadline exceeded",
-                ));
-            }
-            Ok(Err(error)) if !error.is_cancelled() => {
-                tracing::error!(%error, "background writer task failed before shutdown");
-                return Err(fatal_shutdown("background writer task failed"));
-            }
-            Ok(Ok(())) | Ok(Err(_)) => {}
-        }
-    }
-    while bootstrap.blocking_tasks.load(Ordering::SeqCst) != 0 {
-        if tokio::time::Instant::now() >= task_join_deadline {
-            return Err(fatal_shutdown("blocking writer shutdown deadline exceeded"));
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    // #3403 — the SHARED drain, also run by the one-shot CLI epilogue. FATAL
-    // here: a late worker could write after the final audit checkpoint. #3979:
-    // a miss first DLQ-records every delivery not yet started, and logs counts.
-    let drain = crate::subscriptions::drain_dispatches_with_report(
-        crate::subscriptions::shutdown_drain_timeout(),
+    serve::quiesce_and_drain_before_certification(
+        bootstrap.task_handles,
+        bootstrap.blocking_tasks,
+        bootstrap.deferred_audit_shutdown,
+        drain_metrics,
     )
-    .await;
-    drain.log_miss("daemon");
-    if !drain.drained {
-        return Err(fatal_shutdown(
-            "subscription dispatch shutdown deadline exceeded",
-        ));
-    }
+    .await?;
 
-    // Process-global governance hooks retain sender clones forever. Ask the
-    // supervisor to close its receiver instead: sends linearized before close
-    // are drained, while later journal-backed sends fail closed and retain
-    // durable boot-recovery evidence. Awaiting the supervisor also proves the
-    // audit writer has stopped before the witness and WAL checkpoint.
-    match bootstrap
-        .deferred_audit_shutdown
-        .close_and_flush(crate::governance::deferred_audit::DEFAULT_SHUTDOWN_DRAIN_TIMEOUT)
-        .await
-    {
-        Ok(true) => {
-            tracing::info!(
-                "deferred-audit queue drained ({} refusals accounted) — checkpointing WAL",
-                drain_metrics.submitted_count()
-            );
-        }
-        Ok(false) => {
-            return Err(fatal_shutdown(
-                "deferred-audit shutdown deadline exceeded; durable spool retained for boot recovery",
-            ));
-        }
-        Err(error) => {
-            tracing::error!(%error, "deferred-audit supervisor failed during shutdown");
-            return Err(fatal_shutdown(
-                "deferred-audit supervisor failed; durable spool retained for boot recovery",
-            ));
-        }
-    }
-
-    // Final witness flush + WAL checkpoint now that every writer (HTTP
-    // handlers + the deferred-audit drainer) has quiesced. The drainer's
-    // appends share this database's WAL file, so this single checkpoint
-    // folds them in even though the drainer holds its own connection.
     let certification_state = checkpoint_state.clone();
     let mut certification_task =
         tokio::spawn(
@@ -8580,7 +4168,7 @@ fn cmd_bench(args: &BenchArgs) -> Result<()> {
     // that reports ranking quality (precision@k / nDCG@k / contamination),
     // not latency, so it short-circuits before the latency workload runs.
     if args.relevance {
-        return cmd_bench_relevance(args);
+        return serve::cmd_bench_relevance(args.k, args.scale, args.json);
     }
     let iterations = args.iterations.clamp(1, crate::bench::MAX_ITERATIONS);
     let warmup = args.warmup.min(crate::bench::MAX_WARMUP);
@@ -8677,173 +4265,10 @@ fn cmd_bench(args: &BenchArgs) -> Result<()> {
 /// L10 (Wave-2) — the relevance-at-scale sub-mode of `ai-memory bench`.
 ///
 /// Seeds a synthetic labeled corpus at each requested scale (a fresh
-/// disposable `:memory:` DB per scale), runs the real recall pipeline per
-/// probe, and reports `precision@k` / `nDCG@k` / frecency-noise
-/// contamination. `--scale` pins a single scale; otherwise the default
-/// ladder runs (10^6 is opt-in via `--scale 1000000`).
-fn cmd_bench_relevance(args: &BenchArgs) -> Result<()> {
-    let k = args.k.max(1);
-    let scales: Vec<usize> = match args.scale {
-        Some(s) => vec![s.clamp(1, crate::bench::MAX_SCALE)],
-        None => bench_relevance::DEFAULT_RELEVANCE_SCALES.to_vec(),
-    };
-    let results = bench_relevance::run(&scales, k)?;
-    if args.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "mode": "relevance-at-scale",
-                "k": k,
-                "results": results,
-            }))?
-        );
-    } else {
-        print!("{}", bench_relevance::render_table(&results));
-    }
-    Ok(())
-}
-
-#[cfg(feature = "sal")]
-async fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
-    // v1.0.0 #3435 — the SOURCE is opened through the read-only,
-    // never-creating funnel: a mistyped `--from` is a typed refusal, not a
-    // freshly-created empty store reported as a `memories_read: 0` success.
-    // #4600 — each endpoint comes from its plain flag or its `*-url-file`
-    // twin (5-agent vote (4d3ea1c5)); neither store-url env channel is read.
-    let from_url = migrate::resolve_endpoint(
-        "--from",
-        "--from-url-file",
-        args.from.as_deref(),
-        args.from_url_file.as_deref(),
-    )?;
-    let to_url = migrate::resolve_endpoint(
-        "--to",
-        "--to-url-file",
-        args.to.as_deref(),
-        args.to_url_file.as_deref(),
-    )?;
-    let src = migrate::open_source_store(&from_url)
-        .await
-        .context("open source store")?;
-    let report = if args.dry_run {
-        // v1.0.0 #3435 — a dry run has NO destination in scope at all.
-        // `open_store` would `Connection::open` (CREATE) a missing `--to`
-        // path and replay the schema ladder over it; sizing a migration must
-        // leave the filesystem exactly as it found it.
-        migrate::plan(src.as_ref(), args.batch, args.namespace.clone()).await
-    } else {
-        let dst = migrate::open_store(&to_url)
-            .await
-            .context("open destination store")?;
-        migrate::migrate(
-            src.as_ref(),
-            dst.as_ref(),
-            args.batch,
-            args.namespace.clone(),
-            false,
-        )
-        .await
-    };
-    // #1579 A3 (SECURITY) — the migrate report echoes both store URLs;
-    // mask the userinfo password so credentials never land in stdout /
-    // captured CI logs.
-    let from_display = crate::url_display::store_url_display(&from_url);
-    let to_display = crate::url_display::store_url_display(&to_url);
-    if args.json {
-        let value = migrate::render_report_json(&report, &from_display, &to_display);
-        println!("{}", serde_json::to_string_pretty(&value)?);
-    } else {
-        print!(
-            "{}",
-            migrate::render_report_text(&report, &from_display, &to_display)
-        );
-    }
-    if !report.errors.is_empty() {
-        anyhow::bail!("migration completed with {} error(s)", report.errors.len());
-    }
-    Ok(())
-}
 
 // ---------------------------------------------------------------------------
 // Pre-W6 helpers — in-process HTTP harness, sync-daemon body, curator-daemon body.
 // ---------------------------------------------------------------------------
-
-/// Run the HTTP daemon (plain HTTP, no TLS) with a programmable shutdown.
-///
-/// #3705 — TEST HARNESS ONLY. The product never binds a plaintext listener
-/// ("only encrypted data in transit"); this and its two variants exist for
-/// in-process tests of the router and are compiled out of the production
-/// library (`cfg(any(test, feature = "test-support"))`).
-///
-/// Mirrors the `else` branch of `serve()` in pre-W6 `main.rs` (the non-TLS
-/// path). Builds the production `Router` via `build_router`, binds a
-/// `TcpListener` to `addr`, and runs `axum::serve` with a graceful-shutdown
-/// future that resolves when `shutdown.notify_one()` is called.
-///
-/// Tests pass a known port (pick one via `free_port()` and pass
-/// `127.0.0.1:<port>`). The function returns when shutdown completes;
-/// callers can `tokio::spawn` it and `notify` to stop.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn serve_http_with_shutdown(
-    addr: &str,
-    api_key_state: ApiKeyState,
-    app_state: AppState,
-    shutdown: Arc<Notify>,
-) -> Result<()> {
-    serve_http_with_shutdown_future(addr, api_key_state, app_state, async move {
-        shutdown.notified().await;
-    })
-    .await
-}
-
-/// Variant of [`serve_http_with_shutdown`] that takes an arbitrary shutdown
-/// future. This is an in-process harness surface; production [`serve`] uses
-/// `axum_server::Handle` for a bounded grace period and performs writer drains
-/// plus final certification only after the listener has quiesced.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn serve_http_with_shutdown_future<F>(
-    addr: &str,
-    api_key_state: ApiKeyState,
-    app_state: AppState,
-    shutdown: F,
-) -> Result<()>
-where
-    F: std::future::Future<Output = ()> + Send + 'static,
-{
-    serve_http_with_shutdown_future_and_timeout(
-        addr,
-        api_key_state,
-        app_state,
-        Duration::from_secs(crate::config::DEFAULT_REQUEST_TIMEOUT_SECS),
-        shutdown,
-    )
-    .await
-}
-
-/// v0.7.0 H7 (round-2) — variant of [`serve_http_with_shutdown_future`]
-/// that accepts an explicit per-request timeout. Used by tests to
-/// drive the slow-POST edge directly.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn serve_http_with_shutdown_future_and_timeout<F>(
-    addr: &str,
-    api_key_state: ApiKeyState,
-    app_state: AppState,
-    request_timeout: Duration,
-    shutdown: F,
-) -> Result<()>
-where
-    F: std::future::Future<Output = ()> + Send + 'static,
-{
-    let app = crate::build_router_with_timeout(api_key_state, app_state, request_timeout);
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("bind {addr}"))?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await
-        .context("axum::serve")?;
-    Ok(())
-}
 
 /// v1.0.0 #2718 / CB-14 — the pull-cursor skew bound and validator. #8743
 /// moved both into [`crate::federation::pull_cursor`], which bounds the
@@ -8853,11 +4278,6 @@ pub(crate) use crate::federation::pull_cursor::PULL_CURSOR_FUTURE_SKEW_SECS;
 pub(crate) use crate::federation::pull_cursor::validate_pull_cursor;
 
 /// Run a single sync cycle against one peer — pull then push.
-///
-/// Lifted verbatim (modulo path-of-Path-vs-PathBuf) from the pre-W6
-/// `main.rs::sync_cycle_once` so the integration sync-daemon test can
-/// drive it without subprocess. The signature matches the private
-/// main.rs helper 1:1 to keep call sites identical.
 pub async fn sync_cycle_once(
     client: &reqwest::Client,
     db_path: &Path,
@@ -8881,8 +4301,7 @@ pub async fn sync_cycle_once(
 }
 
 /// #8743 — [`sync_cycle_once`], returning the pull window's
-/// [`crate::federation::PullOutcome`] so a caller (and the #8743 tests) can
-/// see rows that were deferred or refused instead of a bare `Ok(())`.
+/// [`crate::federation::PullOutcome`] so a caller can see deferred/refused rows.
 pub async fn sync_cycle_once_reporting(
     client: &reqwest::Client,
     db_path: &Path,
@@ -8892,61 +4311,9 @@ pub async fn sync_cycle_once_reporting(
     batch_size: usize,
     outbound_scope: &crate::federation::outbound_scope::PeerOutboundScope,
 ) -> Result<crate::federation::PullOutcome> {
-    let peer_url = peer_url.trim_end_matches('/');
-    // #3675 / #3687 / #3711 — the peer's DURABLE identity (the `sync_state`
-    // key) and its LOG label are the allowlist rendering `scheme://host
-    // [:port]/path`: never the userinfo or the query string a `--peers` URL
-    // may carry (reqwest turns `user:pass@` into a Basic auth header, so an
-    // operator has a working reason to write one). The raw URL is used ONLY
-    // to build the request. Keying the cursor by the rendering means a
-    // credential rotation keeps the cursor and a credential never lands in
-    // `sync_state.peer_id`, every backup or every `VACUUM INTO` snapshot.
-    let peer_key = crate::url_display::url_origin_and_path(peer_url);
-    let peer_key = peer_key.as_str();
-    if let Some(why) = crate::url_display::durable_key_refusal(peer_url) {
-        // #6101: a redacted / unparseable URL is a non-unique key; refuse rather than share a cursor.
-        anyhow::bail!("peer {peer_key} refused: no unique sync key; {why}");
-    }
-
-    // --- PULL --------------------------------------------------------
-    let (since, seq_cursor) = {
-        let conn = db::open(db_path)?;
-        // #3675 — a row a pre-#3675 daemon keyed by the raw URL is moved
-        // onto the rendered key (cursors folded, raw row deleted) so the
-        // credential leaves the at-rest copy on the first cycle after the
-        // upgrade and the peer keeps its watermarks.
-        if db::sync_state_rekey::rekey_peer(&conn, local_agent_id, peer_url, peer_key)? {
-            tracing::info!(
-                "sync-daemon: moved the sync_state cursor for peer {peer_key} off its raw \
-                 URL key (#3675)"
-            );
-        }
-        let since = db::sync_state_load(&conn, local_agent_id)?
-            .entries
-            .get(peer_key)
-            .cloned();
-        // #9082 — the sequence cursor rides beside it (never seeded from it).
-        (
-            since,
-            crate::federation::pull_seq::load_cursor(&conn, local_agent_id, peer_key),
-        )
-    };
-
-    let mut pull_url = format!(
-        "{peer_url}/api/v1/sync/since?limit={batch_size}&peer={}&{}={}",
-        urlencoding_minimal(local_agent_id),
-        crate::federation::pull_seq::AFTER_SEQ,
-        seq_cursor.after_seq()
-    );
-    if let Some(ref s) = since {
-        pull_url.push_str("&since=");
-        pull_url.push_str(&urlencoding_minimal(s));
-    }
-
-    // v0.7.0 #238/#239 — attach `x-peer-id` so the peer's
-    // attestation + scope-allowlist substrate sees our self-claim.
+    let prepared = sync_daemon::prepare_sync_pull(db_path, local_agent_id, peer_url, batch_size)?;
     let mut req = client
-        .get(&pull_url)
+        .get(&prepared.pull_url)
         .header(crate::HEADER_AGENT_ID, local_agent_id)
         .header(
             crate::federation::peer_attestation::PEER_ID_HEADER,
@@ -8955,146 +4322,30 @@ pub async fn sync_cycle_once_reporting(
     if let Some(key) = api_key {
         req = req.header(crate::HEADER_API_KEY, key);
     }
-    // #2290 — sign the outbound /sync/since pull GET with the daemon signing
-    // key (loaded from local_agent_id's on-disk keypair) so an ENROLLED peer
-    // accepts the catch-up pull under the default AI_MEMORY_FED_REQUIRE_SIG=1
-    // posture — the receiver's verify_get_signature_or_reject gate otherwise
-    // refuses an enrolled peer's unsigned GET with 401 x_memory_sig_missing.
-    // Mirrors the /sync/push client signing (canonical GET bytes + nonce).
-    // Unsigned when no key is on disk (preserves the permissive posture).
     let pull_signing_key = crate::governance::audit::load_daemon_signing_key(local_agent_id)
         .ok()
         .flatten();
     if let Some((sig, nonce)) =
-        crate::federation::signing::sign_get_url(pull_signing_key.as_ref(), &pull_url)
+        crate::federation::signing::sign_get_url(pull_signing_key.as_ref(), &prepared.pull_url)
     {
         req = req
             .header(crate::federation::signing::SIGNATURE_HEADER, sig)
             .header(crate::federation::signing::NONCE_HEADER, nonce);
     }
-    // #10687 — attach this node's CA-issued credential (and intermediate chain
-    // when present) so zero-touch CA receivers can verify our /sync/since GET
-    // signature against their trust bundle without static peer `.pub` files
-    // (mirroring outbound /sync/push in `federation::sync`).
-    if let Some(cred) = crate::federation::identity::outbound::current() {
-        match cred.to_header_value() {
-            Ok(value) => {
-                req = req.header(
-                    crate::federation::identity::credential::CREDENTIAL_HEADER,
-                    value,
-                );
-            }
-            Err(e) => {
-                tracing::warn!(
-                    target: crate::federation::SIGNING_TRACE_TARGET,
-                    error = %e,
-                    "sync-daemon: failed to encode outbound federation credential header; omitting"
-                );
-            }
-        }
-        let intermediates = crate::federation::identity::outbound::current_intermediates();
-        match crate::federation::identity::chain::intermediates_to_header_value(&intermediates) {
-            Ok(Some(value)) => {
-                req = req.header(crate::federation::identity::chain::CHAIN_HEADER, value);
-            }
-            Ok(None) => {}
-            Err(e) => {
-                tracing::warn!(
-                    target: crate::federation::SIGNING_TRACE_TARGET,
-                    error = %e,
-                    "sync-daemon: failed to encode outbound federation chain header; omitting"
-                );
-            }
-        }
-    }
-    // #3710 — a `reqwest::Error` names the full request URL in its
-    // Display; it is classified at the origin and never rendered.
-    let resp = req.send().await.map_err(|e| {
-        anyhow::anyhow!(
-            "sync-daemon: pull {}",
-            crate::url_display::network_failure(&e)
-        )
-    })?;
-    if !resp.status().is_success() {
-        anyhow::bail!("sync-daemon: pull status {}", resp.status());
-    }
-    // #4033 — through the ONE capped reader, never an unbounded `resp.json()`.
-    let pulled: SyncSinceResponse = crate::federation::capped_body::read_sync_page(resp)
-        .await
-        .map_err(|e| anyhow::anyhow!("sync-daemon: pull body {e}"))?;
-    // #3655 — CONTACT is recorded the moment the peer answered, before and
-    // apart from the data watermark below: an empty window is a successful
-    // exchange with a reachable peer, and `sync_state_observe` (which moves
-    // `last_pulled_at`) will not run for it. The cadence rides along so the
-    // offline doctor applies the same reachability window as #3654's live
-    // registry; when no loop published one it is stored as NULL, not guessed.
-    {
-        let conn = db::open(db_path)?;
-        let cadence = crate::federation::freshness::catchup_interval().map(|d| d.as_secs());
-        db::sync_peer_record_contact(&conn, local_agent_id, peer_url, cadence)?;
-    }
-    let pull_count = pulled.memories.len();
-    // #2441 / #2718 / #2714 / #3233 / #8743 — the cursor is resolved by
-    // `PullCursorTracker` from this node's clock and the rows durably
-    // applied, never from a value the peer controls: `next_since` is honoured
-    // only when it is not ahead of this node's clock and not at or past a
-    // delivered row that was not applied (#2441's examined-watermark keeps
-    // working for in-bound answers); a row stamped beyond now + skew is
-    // DEFERRED (not applied, counted, logged) and holds the cursor below it.
-    let page_limit = batch_size.min(pulled.limit);
-    // #9082 — a malformed sequence answer applies nothing, moves no cursor.
-    let seq = crate::federation::pull_seq::classify(
-        &serde_json::Value::Object(pulled.rest),
-        seq_cursor,
-        peer_key,
-    )
-    .ok_or_else(|| anyhow::anyhow!("sync-daemon: malformed sequence answer"))?;
-    let mut tracker = crate::federation::pull_seq::tracker_for(&seq, since, page_limit);
-    {
-        let conn = db::open(db_path)?;
-        crate::federation::pull_cursor::apply_sync_cycle_window(
-            &conn,
-            &pulled.memories,
-            &mut tracker,
-            peer_key,
-        );
-        crate::federation::pull_seq::persist_cursor(
-            &conn,
-            &mut tracker,
-            &seq,
-            pulled.next_since.as_deref(),
-            pull_count,
-            local_agent_id,
-            peer_key,
-        )?;
-    }
-    let outcome = tracker.outcome();
-    crate::federation::pull_cursor::log_pull_outcome("sync-daemon", peer_key, &outcome);
-
-    // --- PUSH (#9996: cut to the peer's outbound scope) ---------------
-    let push_count = crate::federation::sync_daemon_push::push_window(
+    sync_daemon::execute_sync_pull_and_push(
         client,
+        req,
+        prepared,
         db_path,
         local_agent_id,
-        peer_url,
-        peer_key,
         api_key,
         batch_size,
         outbound_scope,
     )
-    .await?;
-
-    tracing::info!("sync-daemon: peer={peer_key} pulled={pull_count} pushed={push_count}");
-    Ok(outcome)
+    .await
 }
 
 /// Run the sync-daemon main loop with a programmable shutdown.
-///
-/// Mirrors the body of the pre-W6 `cmd_sync_daemon()` in `main.rs`: for
-/// each cycle, fan out a `JoinSet` across `peers`, then race a sleep
-/// against the shutdown notify. Returns when the notify fires. The
-/// integration test can build a one-cycle test by setting `interval_secs=1`
-/// and notifying after a short tokio sleep.
 pub async fn run_sync_daemon_with_shutdown(
     db_path: PathBuf,
     local_agent_id: String,
@@ -9120,12 +4371,7 @@ pub async fn run_sync_daemon_with_shutdown(
     .await
 }
 
-/// Variant of [`run_sync_daemon_with_shutdown`] that takes a caller-built
-/// `reqwest::Client`. The production `cmd_sync_daemon()` constructs an
-/// mTLS-aware client (via `build_rustls_client_config`) and threads it
-/// in here so the helper drives the same loop body the test version
-/// drives — keeping `daemon_runtime` as the single source of truth for
-/// the sync-daemon loop while preserving the production TLS contract.
+/// Variant of [`run_sync_daemon_with_shutdown`] that takes a caller-built `reqwest::Client`.
 pub async fn run_sync_daemon_with_shutdown_using_client(
     client: reqwest::Client,
     db_path: PathBuf,
@@ -9137,133 +4383,51 @@ pub async fn run_sync_daemon_with_shutdown_using_client(
     shutdown: Arc<Notify>,
 ) -> Result<()> {
     crate::federation::peer_posture::enforce_at_boot(!peers.is_empty(), None)?;
-    // v1.0.0 #3700 — the sync daemon is federation by construction when it
-    // has peers: same shape-vs-posture gate as `bootstrap_serve`.
-    crate::config::shape::detector::enforce_pre_open(None, Some((!peers.is_empty(), None)))?;
-    // v1.0.0 #3705 — the library entry validates peer schemes too (the CLI
-    // did already): no plaintext peer, loopback included, on any path.
-    for peer in &peers {
-        crate::tls::validate_peer_url_scheme(peer).map_err(|e| anyhow::anyhow!("{e}"))?;
-    }
-    // #10059; #10065: a refusal names this entry point's own flag.
-    let peer_set = crate::federation::shared_source::resolve_peers(
-        crate::federation::shared_source::SYNC_DAEMON_PEERS_FLAG,
-        &peers,
-    )?;
-    let peers = peer_set.peers().to_vec();
-    let interval = interval_secs.max(1);
-    let batch_size = batch_size.max(1);
-    // #3655 — publish this loop's cadence (the #3654 guard: the series and
-    // the in-process value live exactly as long as the loop) so every
-    // contact stamp written by `sync_cycle_once` carries it.
-    let _cadence =
-        crate::federation::freshness::publish_catchup_interval(Duration::from_secs(interval));
-
-    let db_path_owned: Arc<Path> = Arc::from(db_path.as_path());
-    let local_agent_id_arc: Arc<str> = Arc::from(local_agent_id.as_str());
-    let api_key_arc: Option<Arc<str>> = api_key.as_deref().map(Arc::from);
-    let peers_arc: Vec<Arc<str>> = peers.iter().map(|s| Arc::from(s.as_str())).collect();
-    // #9996 — each peer's outbound scope (deny unless opened), one WARN per
-    // unscoped peer; a malformed value or unknown key refuses to start.
-    let scopes = crate::federation::shared_source::sync_daemon_scopes(&peer_set)
-        .context("sync-daemon outbound scope")?;
-    loop {
-        let mut set: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
-        for (peer_url, scope) in peers_arc.iter().zip(&scopes) {
-            let scope = Arc::clone(scope);
-            let client = client.clone();
-            let db_path = db_path_owned.clone();
-            let local_agent_id = local_agent_id_arc.clone();
-            let peer_url = peer_url.clone();
-            let api_key = api_key_arc.clone();
-            set.spawn(async move {
-                if let Err(e) = sync_cycle_once(
-                    &client,
-                    &db_path,
-                    &local_agent_id,
-                    &peer_url,
-                    api_key.as_deref(),
-                    batch_size,
-                    &scope,
-                )
-                .await
-                {
-                    // #3687 — the label is the allowlist rendering; `e` is
-                    // already URL-free (every transport error in
-                    // `sync_cycle_once` is classified at its origin, #3710).
-                    tracing::warn!(
-                        "sync-daemon: peer {} cycle failed: {e}",
-                        crate::url_display::url_origin_and_path(&peer_url)
-                    );
-                }
-            });
-        }
-        while set.join_next().await.is_some() {}
-
-        tokio::select! {
-            () = tokio::time::sleep(Duration::from_secs(interval)) => {}
-            () = shutdown.notified() => {
-                tracing::info!("sync-daemon: shutdown signal received");
-                return Ok(());
-            }
-        }
-    }
+    sync_daemon::run_sync_daemon_loop(
+        client,
+        db_path,
+        local_agent_id,
+        peers,
+        api_key,
+        interval_secs,
+        batch_size,
+        shutdown,
+        |client, db_path, local_agent_id, peer_url, api_key, batch_size, scope| async move {
+            sync_cycle_once(
+                &client,
+                &db_path,
+                &local_agent_id,
+                &peer_url,
+                api_key.as_deref(),
+                batch_size,
+                &scope,
+            )
+            .await
+        },
+    )
+    .await
 }
 
 /// Run the curator daemon with a programmable shutdown.
-///
-/// Mirrors the daemon arm of the pre-W6 `cmd_curator()`. The inner work is
-/// `curator::run_daemon` (a blocking, tight-loop-with-`AtomicBool` already
-/// in lib code), which we drive from a `spawn_blocking`. Tests fire the
-/// `Notify` to set the shutdown bool and the blocking task observes it
-/// within ~500ms (`run_daemon`'s sleep tick).
 pub async fn run_curator_daemon_with_shutdown(
     db_path: PathBuf,
     cfg: crate::curator::CuratorConfig,
     shutdown: Arc<Notify>,
 ) -> Result<()> {
-    let shutdown_flag = Arc::new(AtomicBool::new(false));
-    let shutdown_flag_for_signal = shutdown_flag.clone();
-    tokio::spawn(async move {
-        shutdown.notified().await;
-        shutdown_flag_for_signal.store(true, Ordering::Relaxed);
-    });
-
-    let llm_arc: Option<Arc<crate::llm::OllamaClient>> = None;
-    // Issue #816 — load the daemon signing keypair so the curator's
-    // auto-persona sweep can produce signed persona rows. `None`
-    // (no key on disk + auto-gen disabled) leaves the sweep no-op,
-    // matching the pre-#816 behaviour.
     let (kp_opt, _outcome) = ensure_and_load_daemon_keypair()?;
     let active_keypair = kp_opt.map(Arc::new);
-    let db_owned = db_path;
-    tokio::task::spawn_blocking(move || {
-        // #3345 — this typed-config entry point carries no `AppConfig`; it
-        // takes the DOCUMENTED DEFAULT of `[storage].archive_on_gc`
-        // (`AppConfig::effective_archive_on_gc` = true), i.e. archive before
-        // deletion. The operator-resolved value flows through the primitive
-        // entry point below, which is what the `ai-memory curator --daemon`
-        // CLI uses.
-        crate::curator::run_daemon(
-            db_owned,
-            llm_arc,
-            cfg,
-            shutdown_flag,
-            active_keypair,
-            crate::config::AppConfig::default().effective_archive_on_gc(),
-        );
-    })
+    sync_daemon::run_curator_daemon_blocking(
+        db_path,
+        None,
+        cfg,
+        active_keypair,
+        crate::config::AppConfig::default().effective_archive_on_gc(),
+        shutdown,
+    )
     .await
-    .map_err(|e| anyhow::anyhow!("curator daemon join: {e}"))?;
-    Ok(())
 }
 
 /// Curator-daemon loop body, primitive-arg flavour for the binary.
-///
-/// The caller supplies the already-resolved LLM client (built via
-/// `build_curator_llm` so the `--daemon` path shares the identical
-/// #1146-resolver result with the `--once` path — see #1440). `None`
-/// disables the LLM, leaving keyword-only curation.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_curator_daemon_with_primitives(
     db_path: PathBuf,
@@ -9272,13 +4436,7 @@ pub async fn run_curator_daemon_with_primitives(
     dry_run: bool,
     include_namespaces: Vec<String>,
     exclude_namespaces: Vec<String>,
-    // #1749 — Pillar-2.5 consolidation gate, resolved by the caller (which has
-    // the `AppConfig` this daemon body lacks). Default-false at every caller.
     compaction_enabled: bool,
-    // v1.0.0 #3345 — the operator's resolved `[storage].archive_on_gc`, same
-    // primitive-threading pattern as `compaction_enabled`. The curator daemon
-    // is now the reaper on a curator-only host, and it must honour an explicit
-    // erasure posture rather than assume the safe-looking default.
     archive_on_gc: bool,
     llm: Option<Arc<crate::llm::OllamaClient>>,
     shutdown: Arc<Notify>,
@@ -9294,83 +4452,17 @@ pub async fn run_curator_daemon_with_primitives(
             ..Default::default()
         },
     };
-
-    let shutdown_flag = Arc::new(AtomicBool::new(false));
-    let shutdown_flag_for_signal = shutdown_flag.clone();
-    tokio::spawn(async move {
-        shutdown.notified().await;
-        shutdown_flag_for_signal.store(true, Ordering::Relaxed);
-    });
-
-    // Issue #816 — load the daemon signing keypair for the auto-persona
-    // sweep. Mirrors the load in `run_curator_daemon_with_shutdown`;
-    // both daemon entry-points need the same keypair resolution so the
-    // CLI (`ai-memory curator --daemon`) and the test-driven shutdown
-    // flow both honour the same on-disk state.
     let (kp_opt, _outcome) = ensure_and_load_daemon_keypair()?;
     let active_keypair = kp_opt.map(Arc::new);
-
-    tokio::task::spawn_blocking(move || {
-        crate::curator::run_daemon(
-            db_path,
-            llm,
-            cfg,
-            shutdown_flag,
-            active_keypair,
-            archive_on_gc,
-        );
-    })
+    sync_daemon::run_curator_daemon_blocking(
+        db_path,
+        llm,
+        cfg,
+        active_keypair,
+        archive_on_gc,
+        shutdown,
+    )
     .await
-    .map_err(|e| anyhow::anyhow!("curator daemon join: {e}"))?;
-    Ok(())
-}
-
-// -----------------------------------------------------------------------
-// helpers
-// -----------------------------------------------------------------------
-
-/// Minimal URL-component encoder — only the characters the sync-daemon
-/// queries actually emit (RFC3339 timestamps with `:` and `+`, and
-/// agent ids with `:`/`@`/`/`). Mirror of the pre-W6
-/// `main.rs::urlencoding_minimal`.
-fn urlencoding_minimal(s: &str) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            _ => {
-                let _ = write!(out, "%{b:02X}");
-            }
-        }
-    }
-    out
-}
-
-/// Mirrors the pre-W6 `main.rs::SyncSinceResponse` — the fields we
-/// deserialize from the peer's `/api/v1/sync/since` body. `count` is
-/// present in the wire payload but unused on the receive side; `limit` is
-/// the page size the peer applied (#8743 page-full test).
-#[derive(serde::Deserialize)]
-struct SyncSinceResponse {
-    #[allow(dead_code)]
-    count: usize,
-    limit: usize,
-    memories: Vec<crate::models::Memory>,
-    /// #2441 — the peer's PULL CURSOR, derived from the rows it
-    /// EXAMINED rather than the rows it projected. Absent on a
-    /// pre-#2441 peer (`#[serde(default)]` → `None`), in which case
-    /// [`sync_cycle_once`] falls back to the legacy
-    /// `memories.last().updated_at` so a mixed-version mesh keeps
-    /// working exactly as before.
-    #[serde(default)]
-    next_since: Option<String>,
-    /// #9082 — every other field; the sequence walk's answer
-    /// (`next_seq` / `after_seq` / `seq_epoch`) is read from it by name.
-    #[serde(flatten)]
-    rest: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Re-export the `Instant`/`Duration` types so test crate use sites stay
@@ -9393,10 +4485,71 @@ mod daemon_runtime_1579_tests;
 #[cfg(test)]
 #[path = "daemon_runtime_10292_tests.rs"]
 mod daemon_runtime_10292_tests;
+#[cfg(test)]
+mod unit_tests;
 
 #[cfg(test)]
 #[allow(deprecated)] // DOC-6: tests intentionally exercise legacy AppConfig flat fields
 mod tests {
+    use super::unit_tests::{
+        args_with_db, fp_allowlist, keyword_app_state, prb_args, write_passphrase_strict,
+    };
+
+    /// Keyless loopback bind is permitted but MUST warn about the
+    /// reverse-proxy/host-network re-exposure hazard.
+    #[test]
+    fn api_key_bind_guard_keyless_loopback_warns_1458() {
+        for host in ["127.0.0.1", "::1", "localhost", "[::1]", "0:0:0:0:0:0:0:1"] {
+            let warning = api_key_bind_guard(false, host, false)
+                .unwrap()
+                .unwrap_or_else(|| panic!("keyless loopback {host} must warn, not bind silently"));
+            assert!(
+                warning.contains("reverse proxy") && warning.contains("off-host"),
+                "warning must name the proxy hazard for {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn cert_peer_binding_boot_warnings_flag_inert_posture() {
+        // Posture set but mTLS not configured ⇒ INERT warning.
+        let w = cert_peer_binding_boot_warnings(tls::CertPeerBindingMode::Warn, false, false, true);
+        assert!(
+            w.iter().any(|s| s.contains("INERT") && s.contains("mTLS")),
+            "must warn mTLS-not-configured inert"
+        );
+        // mTLS on but no binding map ⇒ INERT warning.
+        let w =
+            cert_peer_binding_boot_warnings(tls::CertPeerBindingMode::Enforce, true, false, true);
+        assert!(
+            w.iter()
+                .any(|s| s.contains("INERT") && s.contains("BINDING_MAP")),
+            "must warn no-binding-map inert"
+        );
+    }
+
+    #[test]
+    fn cert_peer_binding_boot_warnings_flag_open_l6_window() {
+        // require_sig=0 with binding not enforcing ⇒ the OPEN L6 window WARN.
+        for mode in [
+            tls::CertPeerBindingMode::Off,
+            tls::CertPeerBindingMode::Warn,
+        ] {
+            let w = cert_peer_binding_boot_warnings(mode, true, true, false);
+            assert!(
+                w.iter().any(|s| s.contains("spoof window is OPEN")),
+                "require_sig=0 + non-enforce must warn open window (mode {mode:?})"
+            );
+        }
+        // require_sig=0 but ENFORCE closes it ⇒ no open-window warning.
+        let w =
+            cert_peer_binding_boot_warnings(tls::CertPeerBindingMode::Enforce, true, true, false);
+        assert!(
+            !w.iter().any(|s| s.contains("spoof window is OPEN")),
+            "enforce must NOT warn open window"
+        );
+    }
+
     use super::*;
     use crate::cli::test_utils::TestEnv;
     use crate::config::ResolvedTtl;
@@ -9405,56 +4558,6 @@ mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt as _;
-
-    /// #3142 — the `--db` / `AI_MEMORY_DB` URL-scheme guard refuses any
-    /// value carrying a `://` scheme separator, redacts a credential, and
-    /// lets plain filesystem paths through. This is the logic behind the
-    /// fail-closed refusal that stops the silent wrong-backend run where
-    /// `--db postgres://…` created a SQLite file literally named
-    /// `postgres://…` while the operator believed it was Postgres.
-    #[test]
-    fn reject_url_shaped_db_path_3142() {
-        // A postgres URL mis-pasted into --db is refused with an actionable
-        // message that names the correct flag.
-        let err = reject_url_shaped_db_path(Path::new("postgres://x"))
-            .expect_err("postgres:// db path must be refused")
-            .to_string();
-        assert!(
-            err.contains("filesystem path") && err.contains("--store-url"),
-            "refusal must be actionable, got: {err}"
-        );
-
-        // Every URL scheme is refused the same way — the guard keys on the
-        // `://` separator, not a specific scheme allow-list.
-        for url in [
-            "postgresql://h/db",
-            "http://example/db",
-            "sqlite:///tmp/x.db",
-        ] {
-            assert!(
-                reject_url_shaped_db_path(Path::new(url)).is_err(),
-                "{url} must be refused"
-            );
-        }
-
-        // A credential-bearing URL is refused WITHOUT echoing the password
-        // (#1579 A3): the refusal redacts the userinfo secret.
-        let leaky = reject_url_shaped_db_path(Path::new("postgres://u:secretpw@h/db"))
-            .expect_err("credential URL must be refused")
-            .to_string();
-        assert!(
-            !leaky.contains("secretpw"),
-            "password must be redacted from the refusal"
-        );
-
-        // Plain filesystem paths pass through untouched.
-        for ok in ["ai-memory.db", "/var/lib/ai-memory/mem.db", ":memory:"] {
-            assert!(
-                reject_url_shaped_db_path(Path::new(ok)).is_ok(),
-                "{ok} is a valid path and must pass"
-            );
-        }
-    }
 
     /// #3142 (wiring) — the guard is live in the `run` dispatch funnel: a
     /// URL-shaped `--db` refuses BEFORE any store is opened, so no SQLite
@@ -9488,18 +4591,6 @@ mod tests {
     // fingerprint count → input assembly → refusal → boot error), covering the
     // daemon-side path `run()` calls. They run in an ISOLATED CHILD (#2905)
     // because they set the process-global posture / header-trust env.
-
-    /// Write a temp mTLS allowlist file with `n` distinct 64-hex fingerprints.
-    fn fp_allowlist(n: usize) -> crate::test_tmp_retain::SidecarTempFile {
-        use std::io::Write as _;
-        let mut f = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
-        for i in 0..n {
-            // Distinct 64-hex lines: (i as hex) left-padded into 64 chars.
-            writeln!(f, "{:064x}", i + 1).expect("write fp");
-        }
-        f.flush().expect("flush");
-        f
-    }
 
     #[tokio::test]
     async fn admin_header_trust_boot_gate_refuses_dangerous_topologies_3065() {
@@ -9653,261 +4744,7 @@ mod tests {
         }
     }
 
-    /// #9947 — exhaustive pure truth-table over
-    /// `(posture_engaged x header_trust x mode x allowlist_len {0,1,2,16} x key_count {0,1,100})`,
-    /// proving that under an engaged posture with header trust on, boot is
-    /// permitted ONLY when `mode == Enforce` OR `allowlist_len == 1`, and
-    /// `key_count` is strictly invariant.
-    #[test]
-    fn admin_header_trust_boot_refusal_truth_table_9947() {
-        use crate::config::HttpIdentityMode;
-        use crate::handlers::admin_role::{
-            AdminHeaderTrustBootInputs, admin_header_trust_boot_refusal,
-        };
-
-        for posture_engaged in [false, true] {
-            for header_trust_enabled in [false, true] {
-                for mode in [
-                    HttpIdentityMode::Off,
-                    HttpIdentityMode::Advisory,
-                    HttpIdentityMode::Enforce,
-                ] {
-                    for mtls_allowlist_len in [0usize, 1, 2, 16] {
-                        for agent_api_key_count in [0usize, 1, 100] {
-                            let attested_identity_enforced = mode == HttpIdentityMode::Enforce;
-                            let expected_refuse = posture_engaged
-                                && header_trust_enabled
-                                && !attested_identity_enforced
-                                && mtls_allowlist_len != 1;
-                            let verdict =
-                                admin_header_trust_boot_refusal(AdminHeaderTrustBootInputs {
-                                    posture_engaged,
-                                    header_trust_enabled,
-                                    mtls_allowlist_len,
-                                    attested_identity_enforced,
-                                    agent_api_key_count,
-                                });
-                            assert_eq!(
-                                verdict.is_some(),
-                                expected_refuse,
-                                "mismatch for posture={posture_engaged} trust={header_trust_enabled} \
-                                 mode={mode:?} allowlist={mtls_allowlist_len} keys={agent_api_key_count}: {verdict:?}"
-                            );
-                            if let Some(msg) = verdict {
-                                assert!(
-                                    !msg.contains("agent_api_keys")
-                                        && !msg.contains("enroll per-agent"),
-                                    "refusal must never suggest enrolling keys"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     // ---- #2718 / CB-14 (B-5) — pull-cursor validation --------------------
-
-    /// A far-future peer-advertised cursor (the "9999" poison) is REFUSED,
-    /// so the monotonic sync_state upsert can never be pinned by it.
-    #[test]
-    fn pull_cursor_rejects_far_future_poison_2718() {
-        let err = validate_pull_cursor("9999-12-31T23:59:59+00:00", Some("2026-06-01T00:00:00Z"))
-            .expect_err("far-future cursor must be refused");
-        assert!(
-            err.contains("skew"),
-            "reason should name the skew bound: {err}"
-        );
-    }
-
-    /// An unparseable cursor is REFUSED (never honored on peer data).
-    #[test]
-    fn pull_cursor_rejects_unparseable_2718() {
-        assert!(validate_pull_cursor("not-a-timestamp", None).is_err());
-        assert!(validate_pull_cursor("", Some("2026-06-01T00:00:00Z")).is_err());
-    }
-
-    /// A cursor that does not STRICTLY advance the current one is REFUSED
-    /// (equal or older never advances the watermark).
-    #[test]
-    fn pull_cursor_rejects_non_advancing_2718() {
-        let cur = "2026-06-01T00:00:00Z";
-        assert!(
-            validate_pull_cursor(cur, Some(cur)).is_err(),
-            "equal cursor must not advance"
-        );
-        assert!(
-            validate_pull_cursor("2026-05-01T00:00:00Z", Some(cur)).is_err(),
-            "older cursor must not advance"
-        );
-    }
-
-    /// A well-formed, near-now, strictly-greater cursor is ACCEPTED — the
-    /// normal advance path must not regress.
-    #[test]
-    fn pull_cursor_accepts_valid_forward_step_2718() {
-        // A value comfortably in the past but strictly after the current
-        // cursor is a legitimate advance.
-        assert!(validate_pull_cursor("2026-06-02T00:00:00Z", Some("2026-06-01T00:00:00Z")).is_ok());
-        // First-ever pull (no current cursor) accepts any well-formed,
-        // non-far-future value.
-        let now = chrono::Utc::now().to_rfc3339();
-        assert!(validate_pull_cursor(&now, None).is_ok());
-    }
-
-    /// A value within the bounded skew window (slightly ahead of now) is
-    /// ACCEPTED — real NTP drift must not stall the cursor.
-    #[test]
-    fn pull_cursor_accepts_within_skew_window_2718() {
-        let slightly_ahead = (chrono::Utc::now()
-            + chrono::Duration::seconds(PULL_CURSOR_FUTURE_SKEW_SECS - 30))
-        .to_rfc3339();
-        assert!(validate_pull_cursor(&slightly_ahead, None).is_ok());
-    }
-
-    /// #1693 — `dispatch_recover_previous_session` routes a `None` /
-    /// non-postgres store-url through the local sqlite `--db` path and returns
-    /// exit 0 on a clean (empty-transcript) recovery. Covers the stdout-lock +
-    /// report-emit wrapper that the postgres branch shares, so the routing
-    /// extraction does not regress `daemon_runtime.rs` line coverage.
-    #[tokio::test]
-    async fn dispatch_recover_previous_session_sqlite_path_1693() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = dir.path().join("mem.db");
-        // Explicit empty-transcript override → resolver bypassed, deterministic
-        // (no dependency on host transcript dirs in the test environment).
-        let transcript = dir.path().join("empty.jsonl");
-        std::fs::write(&transcript, b"").expect("write empty transcript");
-        let args = cli::commands::recover_previous_session::RecoverPreviousSessionArgs {
-            host: "auto".to_string(),
-            transcript: Some(transcript),
-            since: None,
-            namespace: None,
-            limit: 100,
-            dry_run: false,
-            quiet: true,
-            json: false,
-            store_url: None,
-        };
-        let cfg = AppConfig::default();
-        let code = dispatch_recover_previous_session(&args, &db, &cfg)
-            .await
-            .expect("dispatch ok");
-        assert_eq!(code, 0, "empty-transcript recover exits 0 via sqlite path");
-    }
-
-    /// #1455 (SEC, MED) — when a governance hook's rule-consultation
-    /// connection could not be opened at install time, the gate MUST
-    /// fail CLOSED by default (return `Err`), and only degrade to ALLOW
-    /// when the operator explicitly opts into the legacy permissive
-    /// posture. The pre-#1455 behaviour silently degraded to ALLOW,
-    /// disabling the entire substrate write-gate whenever `db::open`
-    /// failed at boot.
-    #[test]
-    fn governance_consultation_posture_pins_closed_open_and_admission_failure() {
-        let reason = "governance:consultation_failed: injected";
-
-        assert_eq!(
-            governance_consultation_refusal_reason(false, true, reason),
-            Some(reason.to_string()),
-            "secure default must fail closed after durable audit admission"
-        );
-        assert_eq!(
-            governance_consultation_refusal_reason(true, true, reason),
-            None,
-            "explicit override may allow only after durable audit admission"
-        );
-        assert_eq!(
-            governance_consultation_refusal_reason(true, false, reason),
-            Some(crate::governance::deferred_audit::AUDIT_ADMISSION_FAILED.to_string()),
-            "audit admission failure must override the fail-open setting"
-        );
-        assert_eq!(
-            governance_consultation_refusal_reason(false, false, reason),
-            Some(crate::governance::deferred_audit::AUDIT_ADMISSION_FAILED.to_string()),
-            "audit admission failure must remain fail closed"
-        );
-    }
-
-    #[test]
-    fn governance_consultation_unavailable_fails_closed_by_default_1455() {
-        use crate::governance::agent_action::AgentAction;
-        use crate::governance::deferred_audit::DeferredAuditQueue;
-
-        // Keep the receiver alive so the audit submit doesn't trip the
-        // closed-receiver WARN path (cosmetic; not under test here).
-        let (queue, _rx) = DeferredAuditQueue::new();
-        let action = AgentAction::Custom {
-            custom_kind: "memory_write".to_string(),
-            payload: serde_json::json!({ "namespace": "ns", "tier": "long" }),
-        };
-        let path = Path::new("/nonexistent/rules.db");
-
-        // Secure default: no operator override ⇒ fail CLOSED.
-        let closed = governance_consultation_unavailable_inner(
-            &queue,
-            "agent:test",
-            &action,
-            path,
-            "test-surface",
-            false,
-        );
-        let reason = closed.expect_err("missing consultation conn MUST fail CLOSED");
-        assert!(
-            reason.contains("consultation_unavailable"),
-            "fail-closed reason must name the cause: {reason}"
-        );
-
-        // Operator override ⇒ legacy permissive ALLOW.
-        let opened = governance_consultation_unavailable_inner(
-            &queue,
-            "agent:test",
-            &action,
-            path,
-            "test-surface",
-            true,
-        );
-        assert!(
-            opened.is_ok(),
-            "fail_open override MUST degrade to ALLOW (legacy posture)"
-        );
-    }
-
-    /// #1455 — exercise the env-reading wrapper `governance_consultation_unavailable`
-    /// itself (it resolves `governance_fail_open_on_error()` and delegates to
-    /// the pure `_inner`). The fail-open/fail-closed SEMANTICS are pinned by
-    /// the `_inner` test above and the env-parse test below; this pins the
-    /// wrapper's delegation path. The verdict depends on the ambient
-    /// `AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR`, so accept either arm (no env
-    /// mutation here → no cross-test env race).
-    #[test]
-    fn governance_consultation_unavailable_wrapper_delegates_1455() {
-        use crate::governance::agent_action::AgentAction;
-        use crate::governance::deferred_audit::DeferredAuditQueue;
-
-        let (queue, _rx) = DeferredAuditQueue::new();
-        let action = AgentAction::Custom {
-            custom_kind: "memory_write".to_string(),
-            payload: serde_json::json!({ "namespace": "ns", "tier": "long" }),
-        };
-        let path = Path::new("/nonexistent/rules.db");
-        match governance_consultation_unavailable(
-            &queue,
-            "agent:test",
-            &action,
-            path,
-            "wrap-surface",
-        ) {
-            // fail-open override (operator opted in) → permissive ALLOW.
-            Ok(()) => {}
-            // secure default → fail CLOSED, naming the cause.
-            Err(reason) => assert!(
-                reason.contains("consultation_unavailable"),
-                "fail-closed reason must name the cause: {reason}"
-            ),
-        }
-    }
 
     /// #1455 — the env-reading wrapper honours the documented
     /// `AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR` truthy values and
@@ -9929,36 +4766,6 @@ mod tests {
     }
 
     // ---- #1458 (SEC, MED): api_key bind guard ------------------------------
-
-    /// With an api_key configured the guard permits any bind silently.
-    #[test]
-    fn api_key_bind_guard_present_binds_silently_1458() {
-        assert_eq!(api_key_bind_guard(true, "0.0.0.0", false).unwrap(), None);
-        assert_eq!(api_key_bind_guard(true, "127.0.0.1", true).unwrap(), None);
-    }
-
-    /// Keyless loopback bind is permitted but MUST warn about the
-    /// reverse-proxy/host-network re-exposure hazard.
-    #[test]
-    fn api_key_bind_guard_keyless_loopback_warns_1458() {
-        for host in ["127.0.0.1", "::1", "localhost", "[::1]", "0:0:0:0:0:0:0:1"] {
-            let warning = api_key_bind_guard(false, host, false)
-                .unwrap()
-                .unwrap_or_else(|| panic!("keyless loopback {host} must warn, not bind silently"));
-            assert!(
-                warning.contains("reverse proxy") && warning.contains("off-host"),
-                "warning must name the proxy hazard for {host}"
-            );
-        }
-    }
-
-    /// Keyless non-loopback bind is refused outright.
-    #[test]
-    fn api_key_bind_guard_keyless_non_loopback_refuses_1458() {
-        let err = api_key_bind_guard(false, "0.0.0.0", false)
-            .expect_err("keyless non-loopback bind MUST be refused");
-        assert!(err.contains("refusing to bind to non-loopback"), "{err}");
-    }
 
     // ----- #2032 M2 → #3705 tls_bind_guard (transit encryption floor) -----
 
@@ -9999,284 +4806,13 @@ mod tests {
         }
     }
 
-    /// The former opt-in / hatch resolvers are pinned to the floor.
-    #[test]
-    fn require_tls_is_a_floor_and_the_hatch_is_closed_3705() {
-        assert!(require_tls_enabled());
-        assert!(!allow_plaintext_nonloopback_enabled());
-    }
-
     // ----- #2045 L6 cert-peer-binding boot posture warnings --------------
-
-    #[test]
-    fn cert_peer_binding_boot_warnings_silent_when_off() {
-        // Posture off + require_sig on ⇒ nothing to warn about.
-        assert!(
-            cert_peer_binding_boot_warnings(tls::CertPeerBindingMode::Off, true, true, true)
-                .is_empty()
-        );
-        // Fully-configured enforce with sig on ⇒ silent.
-        assert!(
-            cert_peer_binding_boot_warnings(tls::CertPeerBindingMode::Enforce, true, true, true)
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn cert_peer_binding_boot_warnings_flag_inert_posture() {
-        // Posture set but mTLS not configured ⇒ INERT warning.
-        let w = cert_peer_binding_boot_warnings(tls::CertPeerBindingMode::Warn, false, false, true);
-        assert!(
-            w.iter().any(|s| s.contains("INERT") && s.contains("mTLS")),
-            "must warn mTLS-not-configured inert"
-        );
-        // mTLS on but no binding map ⇒ INERT warning.
-        let w =
-            cert_peer_binding_boot_warnings(tls::CertPeerBindingMode::Enforce, true, false, true);
-        assert!(
-            w.iter()
-                .any(|s| s.contains("INERT") && s.contains("BINDING_MAP")),
-            "must warn no-binding-map inert"
-        );
-    }
-
-    #[test]
-    fn cert_peer_binding_boot_warnings_flag_open_l6_window() {
-        // require_sig=0 with binding not enforcing ⇒ the OPEN L6 window WARN.
-        for mode in [
-            tls::CertPeerBindingMode::Off,
-            tls::CertPeerBindingMode::Warn,
-        ] {
-            let w = cert_peer_binding_boot_warnings(mode, true, true, false);
-            assert!(
-                w.iter().any(|s| s.contains("spoof window is OPEN")),
-                "require_sig=0 + non-enforce must warn open window (mode {mode:?})"
-            );
-        }
-        // require_sig=0 but ENFORCE closes it ⇒ no open-window warning.
-        let w =
-            cert_peer_binding_boot_warnings(tls::CertPeerBindingMode::Enforce, true, true, false);
-        assert!(
-            !w.iter().any(|s| s.contains("spoof window is OPEN")),
-            "enforce must NOT warn open window"
-        );
-    }
 
     // ----- R-04 / R-12 boot security-posture warnings (#1798) ------------
 
     use crate::config::PermissionsMode;
 
-    /// A loopback bind never emits posture warnings, even with the worst
-    /// posture (enforce + 0 rules + permissive attestation).
-    #[test]
-    fn boot_posture_loopback_emits_nothing_r04_r12() {
-        for host in ["127.0.0.1", "::1", "localhost", "[::1]", "0:0:0:0:0:0:0:1"] {
-            let w = boot_security_posture_warnings(host, PermissionsMode::Enforce, 0, false);
-            assert!(
-                w.is_empty(),
-                "loopback {host} must emit no posture warnings"
-            );
-        }
-    }
-
-    /// Non-loopback + enforce + ZERO permission rules → the R-04 false-sense
-    /// warning fires.
-    #[test]
-    fn boot_posture_enforce_zero_rules_warns_r04() {
-        let w = boot_security_posture_warnings("0.0.0.0", PermissionsMode::Enforce, 0, true);
-        assert_eq!(w.len(), 1, "only R-04 expected (attestation required)");
-        assert!(
-            w[0].contains("R-04") && w[0].contains("UNGATED"),
-            "{}",
-            w[0]
-        );
-    }
-
-    /// Enforce WITH at least one rule → no R-04.
-    #[test]
-    fn boot_posture_enforce_with_rules_no_r04() {
-        let w = boot_security_posture_warnings("0.0.0.0", PermissionsMode::Enforce, 1, true);
-        assert!(
-            w.is_empty(),
-            "enforce + rules + attestation required → no warnings"
-        );
-    }
-
-    /// A non-enforce mode (advisory/off) does not trip R-04 (R-04 is
-    /// specifically the enforce-but-no-rules false-sense trap).
-    #[test]
-    fn boot_posture_advisory_mode_no_r04() {
-        let w = boot_security_posture_warnings("0.0.0.0", PermissionsMode::Advisory, 0, true);
-        assert!(w.is_empty(), "advisory mode does not trip R-04");
-    }
-
-    /// Non-loopback + permissive attestation (the explicit `=0` opt-out —
-    /// required is the v0.9 default, #1751) → the R-12 warning fires;
-    /// required attestation silences it.
-    #[test]
-    fn boot_posture_permissive_attestation_warns_r12() {
-        let permissive =
-            boot_security_posture_warnings("0.0.0.0", PermissionsMode::Advisory, 1, false);
-        assert_eq!(
-            permissive.len(),
-            1,
-            "only R-12 expected, got {permissive:?}"
-        );
-        assert!(permissive[0].contains("R-12") && permissive[0].contains("attestation"));
-
-        let strict = boot_security_posture_warnings("0.0.0.0", PermissionsMode::Advisory, 1, true);
-        assert!(
-            strict.is_empty(),
-            "required attestation silences R-12, got {strict:?}"
-        );
-    }
-
-    /// Worst posture on a non-loopback bind surfaces BOTH warnings.
-    #[test]
-    fn boot_posture_worst_case_emits_both_r04_r12() {
-        let w = boot_security_posture_warnings("0.0.0.0", PermissionsMode::Enforce, 0, false);
-        assert_eq!(w.len(), 2, "expected both R-04 and R-12");
-        assert!(w.iter().any(|s| s.contains("R-04")));
-        assert!(w.iter().any(|s| s.contains("R-12")));
-    }
-
-    /// The strict opt-in refuses a keyless start even on loopback,
-    /// because the loopback host string cannot see a fronting proxy.
-    #[test]
-    fn api_key_bind_guard_strict_refuses_keyless_loopback_1458() {
-        let err = api_key_bind_guard(false, "127.0.0.1", true)
-            .expect_err("strict mode MUST refuse keyless loopback bind");
-        assert!(
-            err.contains("AI_MEMORY_REQUIRE_API_KEY"),
-            "strict refusal must name the knob: {err}"
-        );
-        // Strict is moot when a key IS present.
-        assert_eq!(api_key_bind_guard(true, "127.0.0.1", true).unwrap(), None);
-    }
-
-    /// The strict-mode env parser honours truthy forms and defaults off.
-    ///
-    /// \#2567 CI-fix — this test previously mutated the PROCESS-GLOBAL
-    /// `AI_MEMORY_REQUIRE_API_KEY` via `set_var` / `remove_var`, which under
-    /// the DEFAULT multi-threaded harness (the SAL-only feature gate; the
-    /// `--test-threads=1` coverage/postgres gates serialise and never saw it)
-    /// RACED `serve_bootstrap_failure_returns_typed_fatal_shutdown` — running
-    /// concurrently, that test read the transient `"1"` through the boot path
-    /// and hit the #1458 API-key refusal instead of its expected DB-path
-    /// failure. The parse logic now lives in the pure
-    /// `require_api_key_strict_value`, exercised here with literal values and
-    /// ZERO global-env mutation, so no concurrent reader can ever observe a
-    /// transient value (this was the SOLE writer of that var in the crate).
-    #[test]
-    fn require_api_key_strict_env_parse_1458() {
-        // #3200 — REQUIRE_API_KEY is a HARDENING knob: the house truthy grammar
-        // (1/true/yes/on, trimmed, case-insensitive) applies, so `=yes`/`=on`
-        // now REQUIRE the key (more secure), no longer silently inert.
-        assert!(!require_api_key_strict_value(None));
-        assert!(require_api_key_strict_value(Some("1")));
-        assert!(require_api_key_strict_value(Some("TRUE")));
-        assert!(require_api_key_strict_value(Some("true")));
-        assert!(require_api_key_strict_value(Some("yes")));
-        assert!(require_api_key_strict_value(Some("on")));
-        assert!(require_api_key_strict_value(Some("  true  ")));
-        assert!(!require_api_key_strict_value(Some("0")));
-        assert!(!require_api_key_strict_value(Some("no")));
-        assert!(!require_api_key_strict_value(Some("")));
-    }
-
     // ----- helpers -------------------------------------------------------
-
-    fn args_with_db(_db: &Path) -> ServeArgs {
-        // #3705 — a listener without in-process TLS is refused, loopback
-        // included; the checked-in fixture pair satisfies the bind guard
-        // (these tests never bind a socket, so the leaf's SAN is moot).
-        let (tls_cert, tls_key) = crate::test_support::tls_fixture_paths();
-        ServeArgs {
-            host: "127.0.0.1".to_string(),
-            port: 0,
-            tls_cert: Some(tls_cert),
-            tls_key: Some(tls_key),
-            mtls_allowlist: None,
-            shutdown_grace_secs: 30,
-            quorum_writes: 0,
-            quorum_peers: vec![],
-            quorum_timeout_ms: 2000,
-            quorum_client_cert: None,
-            quorum_client_key: None,
-            quorum_ca_cert: None,
-            catchup_interval_secs: 0,
-            federation_identity: None,
-            check: false,
-            #[cfg(feature = "sal")]
-            store_url: None,
-        }
-    }
-
-    fn keyword_app_state(db_path: &Path) -> AppState {
-        // #3539 — hold the crate passphrase window across this plain-store open so
-        // a concurrent b11-style passphrase seeder (which holds the same env mutex)
-        // cannot poison it: the sqlcipher gate is an OPEN-TIME check, so once the
-        // connection is open the guard can drop. Every caller of this helper opens
-        // WITHOUT holding the window itself, so a lib-parallel seeder would otherwise
-        // race this open (the #3539 mtls-router flake). Safe from self-deadlock: no
-        // caller holds `env_lock` before calling this helper (env_lock is a
-        // non-reentrant Mutex).
-        let conn = {
-            let _no_pass = crate::test_support::no_passphrase_guard();
-            db::open(db_path).unwrap()
-        };
-        let db_state: Db = Arc::new(Mutex::new((
-            conn,
-            db_path.to_path_buf(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        AppState {
-            db: db_state,
-            embedder: Arc::new(None),
-            vector_index: Arc::new(Mutex::new(None)),
-            federation: Arc::new(None),
-            tier_config: Arc::new(FeatureTier::Keyword.config()),
-            scoring: Arc::new(crate::config::ResolvedScoring::default()),
-            profile: Arc::new(crate::profile::Profile::core()),
-            mcp_config: Arc::new(None),
-            active_keypair: Arc::new(None),
-            family_embeddings: Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
-            storage_backend: crate::handlers::StorageBackend::Sqlite,
-            #[cfg(feature = "sal")]
-            store: {
-                let s = crate::store::sqlite::SqliteStore::open(db_path)
-                    .expect("open SqliteStore for keyword_app_state");
-                Arc::new(s)
-            },
-            llm: Arc::new(crate::reload::SwappableLlm::new(None)),
-            auto_tag_model: Arc::new(None),
-            llm_call_timeout: Duration::from_secs(crate::config::DEFAULT_LLM_CALL_TIMEOUT_SECS),
-            replay_cache: Arc::new(crate::identity::replay::ReplayCache::new()),
-            verify_require_nonce: false,
-            federation_nonce_cache: Arc::new(crate::identity::replay::FederationNonceCache::new()),
-            autonomous_hooks: false,
-            auto_tag_queue: None,
-            atomise_queue: None,
-            recall_scope: Arc::new(None),
-            deferred_audit_queue: Arc::new(None),
-            admin_agent_ids: Arc::new(Vec::new()),
-            // v0.7.0 #991 — fresh per-test cache. No invalidation
-            // required: tests don't share this AppState across rule
-            // writes (each test that mutates rules opens its own
-            // `fresh_conn()`).
-            rule_cache: Arc::new(crate::governance::rule_cache::RuleCache::new()),
-            resolved_models: Arc::new(crate::reload::Swappable::new(
-                crate::config::ResolvedModels::default(),
-            )),
-            runtime: crate::runtime_context::RuntimeContext::global_arc(),
-            max_page_size: crate::handlers::MAX_BULK_SIZE,
-            enrolled_agent_keys: std::sync::Arc::new(
-                crate::handlers::identity_binding::EnrolledAgentKeys::empty(),
-            ),
-            http_identity_mode: crate::config::HttpIdentityMode::default(),
-        }
-    }
 
     /// Mutex env-var guard. Tests that flip env vars must serialize to
     /// avoid clobbering each other; `cargo test --test-threads=2` is the
@@ -10435,780 +4971,15 @@ mod tests {
 
     // ----- build_router via lib::build_router ---------------------------
 
-    #[tokio::test]
-    async fn test_router_has_health_endpoint() {
-        let env = TestEnv::fresh();
-        let app_state = keyword_app_state(&env.db_path);
-        let api_key_state = ApiKeyState {
-            key: None,
-            mtls_enforced: false,
-            ..Default::default()
-        };
-        let router = build_router(app_state, api_key_state);
-        let resp = router
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/api/v1/health")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn test_router_has_metrics_at_both_paths() {
-        let env = TestEnv::fresh();
-        let app_state = keyword_app_state(&env.db_path);
-        let api_key_state = ApiKeyState {
-            key: None,
-            mtls_enforced: false,
-            ..Default::default()
-        };
-        // /metrics
-        let r1 = build_router(app_state.clone(), api_key_state.clone())
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/metrics")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r1.status(), StatusCode::OK);
-        // /api/v1/metrics
-        let r2 = build_router(app_state, api_key_state)
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/api/v1/metrics")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r2.status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn test_router_lists_all_v1_memory_routes() {
-        let env = TestEnv::fresh();
-        let app_state = keyword_app_state(&env.db_path);
-        let api_key_state = ApiKeyState {
-            key: None,
-            mtls_enforced: false,
-            ..Default::default()
-        };
-        let router = build_router(app_state, api_key_state);
-        let resp = router
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/api/v1/memories")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        // Empty DB returns 200 with an empty list — anything non-error
-        // proves the route is wired in.
-        assert!(resp.status().is_success(), "got {}", resp.status());
-    }
-
-    #[tokio::test]
-    async fn test_router_applies_api_key_middleware_when_key_set() {
-        let env = TestEnv::fresh();
-        let app_state = keyword_app_state(&env.db_path);
-        let api_key_state = ApiKeyState {
-            key: Some("s3cret".to_string()),
-            mtls_enforced: false,
-            ..Default::default()
-        };
-        let router = build_router(app_state, api_key_state);
-        let resp = router
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/api/v1/memories")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn test_router_skips_api_key_middleware_when_key_none() {
-        let env = TestEnv::fresh();
-        let app_state = keyword_app_state(&env.db_path);
-        let api_key_state = ApiKeyState {
-            key: None,
-            mtls_enforced: false,
-            ..Default::default()
-        };
-        let router = build_router(app_state, api_key_state);
-        let resp = router
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/api/v1/memories")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-    }
-
     // ----- build_embedder ------------------------------------------------
-
-    #[tokio::test]
-    async fn test_build_embedder_keyword_tier_returns_none() {
-        let cfg = AppConfig::default();
-        let emb =
-            build_embedder(FeatureTier::Keyword, &cfg, std::path::Path::new(DEFAULT_DB)).await;
-        assert!(emb.is_none());
-    }
-
-    #[tokio::test]
-    async fn test_build_embedder_load_failure_returns_none() {
-        // Can't easily induce a load failure without network — skip here.
-        // Keyword tier covers the None branch; the ERROR-level fallback
-        // path requires a live HF-hub-style mock, which is out of scope
-        // for a unit test. The semantic-tier success/failure path is
-        // exercised under `feature = "test-with-models"` in the
-        // recall integration tests.
-        // This test stays as a smoke check — it doesn't attempt to load.
-    }
-
-    /// Issue #840 coverage — exercise the `app_config.embedding_model`
-    /// override branch in `build_embedder` (daemon_runtime.rs L1504-1523).
-    /// The keyword tier has no tier-preset model, so when the override is
-    /// unparseable the resolution ladder falls through to `None` without
-    /// attempting an HF-hub fetch. This pins the parse-failure log path
-    /// and the `None` fallback that the L2 comment documents.
-    #[tokio::test]
-    async fn test_build_embedder_invalid_override_falls_back_to_preset() {
-        let mut cfg = AppConfig::default();
-        cfg.embedding_model = Some("not-a-real-embedding-model-2026".to_string());
-        // Keyword tier preset is None; override parse fails → falls back
-        // to preset None → returns None without touching HF-hub.
-        let emb =
-            build_embedder(FeatureTier::Keyword, &cfg, std::path::Path::new(DEFAULT_DB)).await;
-        assert!(
-            emb.is_none(),
-            "unparseable override + keyword tier must return None"
-        );
-    }
 
     // ----- resolve_embedder_model_reported (#1521 precedence) -----------
 
-    /// #1521 — the sectioned `[embeddings].model` block must beat the
-    /// tier preset. Semantic tier presets MiniLM; a section pinning nomic
-    /// must win. This is the core regression the issue describes (the
-    /// section was silently dropped in favour of the preset).
-    #[test]
-    fn resolve_embedder_model_section_beats_tier_preset() {
-        let mut cfg = AppConfig::default();
-        cfg.embeddings = Some(crate::config::EmbeddingsSection {
-            model: Some("nomic_embed_v15".to_string()),
-            ..crate::config::EmbeddingsSection::default()
-        });
-        let tier = FeatureTier::Semantic.config();
-        assert_eq!(
-            resolve_embedder_model_reported(&tier, &cfg).0,
-            Some(crate::config::EmbeddingModel::NomicEmbedV15),
-            "[embeddings].model must override the Semantic tier MiniLM preset"
-        );
-    }
-
-    /// v1.0.0 #2972 — ONE resolver decides the `tier_model` argument for
-    /// BOTH the daemon boot (`build_embedder`) and `ai-memory reembed`.
-    ///
-    /// `reembed` REPLACES every vector in the corpus, so a drifted second
-    /// copy of this rule would rewrite the whole corpus into a space the
-    /// daemon refuses to score (the #2167 gate). The reporter's case is the
-    /// third assertion: a `[embeddings].model` this binary cannot construct
-    /// used to be swapped for the tier preset with only a `tracing::warn!`,
-    /// which a CLI one-shot renders nowhere.
-    #[test]
-    fn resolve_boot_embedder_model_is_the_shared_ssot_2972() {
-        let tier = FeatureTier::Semantic.config();
-
-        // Local/ollama backend + a SUPPORTED model id → honoured, nothing to
-        // report.
-        let mut cfg = AppConfig::default();
-        cfg.embeddings = Some(crate::config::EmbeddingsSection {
-            backend: Some(crate::llm::BACKEND_OLLAMA.to_string()),
-            model: Some("nomic_embed_v15".to_string()),
-            ..crate::config::EmbeddingsSection::default()
-        });
-        let got = resolve_boot_embedder_model(&tier, &cfg);
-        assert_eq!(
-            got.model,
-            Some(crate::config::EmbeddingModel::NomicEmbedV15)
-        );
-        assert!(got.unhonoured_config_model.is_none());
-
-        // No configured model → the tier preset, nothing to report.
-        let mut cfg = AppConfig::default();
-        cfg.embeddings = Some(crate::config::EmbeddingsSection {
-            backend: Some(crate::llm::BACKEND_OLLAMA.to_string()),
-            ..crate::config::EmbeddingsSection::default()
-        });
-        let got = resolve_boot_embedder_model(&tier, &cfg);
-        assert_eq!(got.model, tier.embedding_model);
-        assert!(got.unhonoured_config_model.is_none());
-
-        // #2972 repro — an UNCONSTRUCTIBLE configured id must be REPORTED,
-        // not silently swapped for the preset.
-        let mut cfg = AppConfig::default();
-        cfg.embeddings = Some(crate::config::EmbeddingsSection {
-            backend: Some(crate::llm::BACKEND_OLLAMA.to_string()),
-            model: Some("unlisted-embedder:4b".to_string()),
-            ..crate::config::EmbeddingsSection::default()
-        });
-        let got = resolve_boot_embedder_model(&tier, &cfg);
-        assert_eq!(
-            got.model, tier.embedding_model,
-            "the daemon still degrades to the tier preset (refusing to BOOT would be worse)"
-        );
-        assert_eq!(
-            got.unhonoured_config_model.as_deref(),
-            Some("unlisted-embedder:4b"),
-            "#2972: the un-honoured id must be REPORTED so `reembed` can refuse before \
-             replacing every vector under a model the operator never asked for"
-        );
-
-        // The pure precedence ladder underneath keeps its historical result
-        // (the #1521 contract) — only the un-honoured id is NEW information.
-        assert_eq!(
-            resolve_embedder_model_reported(&tier, &cfg).0,
-            tier.embedding_model
-        );
-    }
-
-    /// #1521 — the deprecated flat `embedding_model` field must still be
-    /// honored when no section is present (backward compat).
-    #[test]
-    fn resolve_embedder_model_legacy_flat_still_honored() {
-        let mut cfg = AppConfig::default();
-        cfg.embedding_model = Some("nomic_embed_v15".to_string());
-        let tier = FeatureTier::Semantic.config();
-        assert_eq!(
-            resolve_embedder_model_reported(&tier, &cfg).0,
-            Some(crate::config::EmbeddingModel::NomicEmbedV15),
-            "legacy flat embedding_model must still override the preset"
-        );
-    }
-
-    /// #1521 — when BOTH are set the section wins over the legacy flat
-    /// field (precedence ladder ordering).
-    #[test]
-    fn resolve_embedder_model_section_beats_legacy_flat() {
-        let mut cfg = AppConfig::default();
-        cfg.embedding_model = Some("nomic_embed_v15".to_string());
-        cfg.embeddings = Some(crate::config::EmbeddingsSection {
-            model: Some("mini_lm_l6_v2".to_string()),
-            ..crate::config::EmbeddingsSection::default()
-        });
-        let tier = FeatureTier::Semantic.config();
-        assert_eq!(
-            resolve_embedder_model_reported(&tier, &cfg).0,
-            Some(crate::config::EmbeddingModel::MiniLmL6V2),
-            "[embeddings].model must win over legacy flat embedding_model"
-        );
-    }
-
-    /// #1521 — a url-only section (no model key) must NOT force a model;
-    /// the tier preset is kept. Guards against keying the model decision
-    /// off `ResolvedEmbeddings.model` (which defaults to nomic whenever
-    /// any `[embeddings]` key is present).
-    #[test]
-    fn resolve_embedder_model_url_only_section_keeps_preset() {
-        let mut cfg = AppConfig::default();
-        cfg.embeddings = Some(crate::config::EmbeddingsSection {
-            url: Some("http://127.0.0.1:11435".to_string()),
-            ..crate::config::EmbeddingsSection::default()
-        });
-        let tier = FeatureTier::Semantic.config();
-        assert_eq!(
-            resolve_embedder_model_reported(&tier, &cfg).0,
-            Some(crate::config::EmbeddingModel::MiniLmL6V2),
-            "url-only section must keep the Semantic MiniLM preset"
-        );
-    }
-
-    /// #1521 — a configured model the 2-model daemon embedder cannot
-    /// construct degrades to the tier preset rather than disabling.
-    #[test]
-    fn resolve_embedder_model_unsupported_id_falls_back_to_preset() {
-        let mut cfg = AppConfig::default();
-        cfg.embeddings = Some(crate::config::EmbeddingsSection {
-            model: Some("bge-large-en".to_string()),
-            ..crate::config::EmbeddingsSection::default()
-        });
-        let tier = FeatureTier::Semantic.config();
-        assert_eq!(
-            resolve_embedder_model_reported(&tier, &cfg).0,
-            Some(crate::config::EmbeddingModel::MiniLmL6V2),
-            "unsupported model id must fall back to the tier preset"
-        );
-    }
-
-    /// #1521 — nothing configured at any layer: keyword tier (no preset)
-    /// yields None; semantic tier yields its MiniLM preset.
-    #[test]
-    fn resolve_embedder_model_unconfigured_uses_tier_preset() {
-        let cfg = AppConfig::default();
-        assert_eq!(
-            resolve_embedder_model_reported(&FeatureTier::Keyword.config(), &cfg).0,
-            None,
-            "keyword tier has no preset → None"
-        );
-        assert_eq!(
-            resolve_embedder_model_reported(&FeatureTier::Semantic.config(), &cfg).0,
-            Some(crate::config::EmbeddingModel::MiniLmL6V2),
-            "semantic tier preset is MiniLM"
-        );
-    }
-
     // ----- build_vector_index -------------------------------------------
-
-    #[test]
-    fn test_build_vector_index_no_embedder_returns_none() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        assert!(build_vector_index(&conn, None, 3).is_none());
-    }
-
-    #[test]
-    fn test_build_vector_index_empty_db_returns_empty_index() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        let idx = build_vector_index(
-            &conn,
-            Some(&crate::embeddings::embedding_space_fingerprint(
-                "test-space",
-            )),
-            3,
-        );
-        assert!(
-            idx.is_some(),
-            "empty DB with embedder must yield empty index"
-        );
-        assert_eq!(idx.unwrap().len(), 0);
-    }
-
-    // #2167 (S5/S6) — the extracted sqlite embedding-space boot-maintenance
-    // helper degrades a db-open FAILURE to a skipped WARN (never an error /
-    // panic) so a read-only / locked / unopenable DB at boot cannot brick the
-    // daemon; legacy NULL-space rows stay excluded until reembed. Exercises
-    // BOTH the Ok (opens + runs adoption/census) and Err (open fails) arms.
-    #[test]
-    fn run_sqlite_embedding_space_boot_maintenance_covers_both_open_arms() {
-        let fp = crate::embeddings::embedding_space_fingerprint("test-space");
-        // Ok arm: a fresh temp DB opens cleanly, boot-maintenance runs. The
-        // db::open here also CREATES the file at `env.db_path`.
-        let env = TestEnv::fresh();
-        run_sqlite_embedding_space_boot_maintenance(&env.db_path, &fp, 768);
-        // Err arm: a path whose parent component is now a FILE (`env.db_path`)
-        // fails to open (ENOTDIR); the helper must swallow it into a WARN and
-        // return normally — the #2167 fail-safe posture.
-        let unopenable = env.db_path.join("nested-under-a-file.db");
-        run_sqlite_embedding_space_boot_maintenance(&unopenable, &fp, 768);
-    }
-
-    // B3 (#1691 sibling) — the family-descriptor precompute helper spawns the
-    // async "compute outside, commit inside" body only when enabled. A `None`
-    // embedder makes `precompute_family_embeddings` return empty FAST (no
-    // network / no model load) while still driving the full async body, so
-    // both the enabled (spawn + commit) and disabled (no-op) arms are covered
-    // deterministically without a serve boot.
-    #[tokio::test]
-    async fn spawn_family_embedding_precompute_if_enabled_runs_async_body_and_commits() {
-        let cache: FamilyEmbeddingsCache = Arc::new(tokio::sync::RwLock::new(None));
-        let embedder: Arc<Option<Embedder>> = Arc::new(None);
-        let mut handles: Vec<JoinHandle<()>> = Vec::new();
-        spawn_family_embedding_precompute_if_enabled(
-            &mut handles,
-            &Arc::new(AtomicUsize::new(0)),
-            true,
-            &cache,
-            &embedder,
-        );
-        assert_eq!(
-            handles.len(),
-            1,
-            "enabled=true spawns exactly one precompute task"
-        );
-        // Await the spawned task so the async body fully executes, then confirm
-        // the single-shot commit landed (Some(empty) for a None embedder).
-        handles
-            .pop()
-            .unwrap()
-            .await
-            .expect("precompute task joins cleanly");
-        assert!(
-            cache.read().await.is_some(),
-            "the async body commits Some(_) into the family-embeddings cache"
-        );
-
-        // disabled=false: the else arm (debug log) — no task spawned.
-        let mut none_handles: Vec<JoinHandle<()>> = Vec::new();
-        spawn_family_embedding_precompute_if_enabled(
-            &mut none_handles,
-            &Arc::new(AtomicUsize::new(0)),
-            false,
-            &cache,
-            &embedder,
-        );
-        assert!(none_handles.is_empty(), "disabled path spawns no task");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn tracked_blocking_child_survives_outer_abort_until_work_finishes() {
-        let tracker = Arc::new(AtomicUsize::new(0));
-        let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-        let entered = Arc::new(AtomicBool::new(false));
-        let outer_tracker = Arc::clone(&tracker);
-        let outer_release = Arc::clone(&release);
-        let outer_entered = Arc::clone(&entered);
-        let outer = tokio::spawn(async move {
-            let child = spawn_tracked_blocking(&outer_tracker, move || {
-                outer_entered.store(true, Ordering::SeqCst);
-                let (lock, condition) = &*outer_release;
-                let mut released = lock.lock().unwrap();
-                while !*released {
-                    released = condition.wait(released).unwrap();
-                }
-            });
-            let _ = child.await;
-        });
-        while !entered.load(Ordering::SeqCst) {
-            tokio::task::yield_now().await;
-        }
-        outer.abort();
-        let _ = outer.await;
-        assert_eq!(tracker.load(Ordering::SeqCst), 1);
-
-        let (lock, condition) = &*release;
-        *lock.lock().unwrap() = true;
-        condition.notify_all();
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while tracker.load(Ordering::SeqCst) != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("tracked blocking child must release its guard");
-    }
-
-    #[test]
-    fn shipped_systemd_units_preserve_graceful_shutdown_budget() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let unit = std::fs::read_to_string(root.join("packaging/systemd/ai-memory.service"))
-            .expect("read packaged systemd unit");
-        assert!(unit.contains("KillSignal=SIGINT"));
-        assert!(unit.contains("TimeoutStopSec=90"));
-        assert!(unit.contains("RestartPreventExitStatus=75"));
-
-        let hive =
-            std::fs::read_to_string(root.join("deploy/hive-1461/provision/50_federation.sh"))
-                .expect("read hive provisioning script");
-        assert!(hive.contains("KillSignal=SIGINT"));
-        assert!(hive.contains("TimeoutStopSec=90"));
-        assert!(hive.contains("RestartPreventExitStatus=75"));
-
-        let digital_ocean =
-            std::fs::read_to_string(root.join("deploy/do-1461/provision/50_federation.sh"))
-                .expect("read DigitalOcean provisioning script");
-        assert!(digital_ocean.contains("KillSignal=SIGINT"));
-        assert!(digital_ocean.contains("TimeoutStopSec=90"));
-        assert!(digital_ocean.contains("RestartPreventExitStatus=75"));
-
-        let default_shutdown_budget = Duration::from_secs(30)
-            + crate::governance::deferred_audit::DEFAULT_SHUTDOWN_DRAIN_TIMEOUT
-            + crate::subscriptions::SHUTDOWN_DRAIN_TIMEOUT
-            + crate::governance::deferred_audit::DEFAULT_SHUTDOWN_DRAIN_TIMEOUT
-            + FINAL_CERTIFICATION_TIMEOUT;
-        assert!(default_shutdown_budget < Duration::from_secs(90));
-    }
-
-    #[test]
-    fn server_failures_map_to_non_restarting_fatal_status() {
-        let error = classify_server_failure(anyhow::anyhow!("listener failed"));
-        let fatal = error
-            .downcast_ref::<FatalShutdownError>()
-            .expect("server failure must become a fatal shutdown error");
-        assert_eq!(fatal.reason, "daemon server setup failed");
-        assert_eq!(fatal.detail.as_deref(), Some("listener failed"));
-        assert_eq!(
-            fatal.to_string(),
-            "fatal daemon shutdown: daemon server setup failed: listener failed"
-        );
-    }
-
-    #[test]
-    fn fatal_shutdown_without_detail_preserves_exit_reason() {
-        let error = fatal_shutdown("background writer task failed");
-        let fatal = error
-            .downcast_ref::<FatalShutdownError>()
-            .expect("shutdown failure must retain its typed marker");
-        assert_eq!(fatal.reason, "background writer task failed");
-        assert!(fatal.detail.is_none());
-        assert_eq!(
-            fatal.to_string(),
-            "fatal daemon shutdown: background writer task failed"
-        );
-    }
-
-    #[test]
-    fn blocking_task_guard_decrements_tracker_on_every_exit_path() {
-        let tracker = Arc::new(AtomicUsize::new(2));
-        {
-            let _first = BlockingTaskGuard(Arc::clone(&tracker));
-            assert_eq!(tracker.load(Ordering::SeqCst), 2);
-        }
-        assert_eq!(tracker.load(Ordering::SeqCst), 1);
-        drop(BlockingTaskGuard(Arc::clone(&tracker)));
-        assert_eq!(tracker.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn serve_bootstrap_failure_returns_typed_fatal_shutdown() {
-        let env = TestEnv::fresh();
-        std::fs::write(&env.db_path, b"not a directory").expect("create parent file");
-        let unopenable = env.db_path.join("daemon.db");
-        let error = serve(
-            unopenable,
-            args_with_db(&env.db_path),
-            &AppConfig::default(),
-        )
-        .await
-        .expect_err("an unopenable database path must stop daemon bootstrap");
-        let fatal = error
-            .downcast_ref::<FatalShutdownError>()
-            .expect("bootstrap failure must retain the service-manager marker");
-        assert_eq!(fatal.reason, "daemon bootstrap failed");
-        assert!(
-            fatal
-                .detail
-                .as_deref()
-                .is_some_and(|detail| detail.contains("daemon.db")),
-            "fatal detail must preserve the failing database path: {fatal}"
-        );
-    }
 
     // ----- spawn_gc_loop / spawn_wal_checkpoint_loop --------------------
 
-    #[tokio::test(start_paused = true)]
-    async fn test_spawn_gc_loop_runs_and_can_be_aborted() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        let state: Db = Arc::new(Mutex::new((
-            conn,
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        let h = spawn_gc_loop(state, None, Duration::from_secs(60));
-        // Advance past the first sleep — the loop should now have ticked at
-        // least once (its sleep arm has resolved). We can't easily observe
-        // a side effect on an empty DB, so just abort and confirm the
-        // handle is well-behaved.
-        tokio::time::advance(Duration::from_secs(61)).await;
-        // Yield once so the background task can see the tick.
-        tokio::task::yield_now().await;
-        h.abort();
-        // Joining an aborted handle returns `JoinError` with cancelled() == true.
-        let err = h.await.unwrap_err();
-        assert!(err.is_cancelled());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn test_spawn_wal_checkpoint_loop_runs_and_can_be_aborted() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        let state: Db = Arc::new(Mutex::new((
-            conn,
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        let h = spawn_wal_checkpoint_loop(state, Duration::from_secs(60));
-        // First sleep is interval/2 = 30s. Advance past that + one full
-        // interval to ensure at least one checkpoint cycle ran.
-        tokio::time::advance(Duration::from_secs(31)).await;
-        tokio::task::yield_now().await;
-        tokio::time::advance(Duration::from_secs(60)).await;
-        tokio::task::yield_now().await;
-        h.abort();
-        let err = h.await.unwrap_err();
-        assert!(err.is_cancelled());
-    }
-
-    // v0.7.0 K2 — pending_actions timeout sweeper integration test.
-    //
-    // Pre-seed a stale `pending_actions` row, spawn the sweep loop with
-    // a very short interval, await long enough for at least one tick to
-    // run on the real runtime, and assert the row was transitioned to
-    // `status='expired'`. This is the daemon-side end-to-end check that
-    // complements the per-function unit tests in `db::tests`. We use a
-    // real (non-paused) runtime here because the SQL sweep query
-    // (`julianday('now')`) consults the OS wall clock, not tokio's
-    // virtual time — a `start_paused=true` test never observes ticks
-    // against a back-dated row.
-    #[tokio::test]
-    async fn test_spawn_pending_timeout_sweep_loop_marks_stale_expired() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        // Seed a 2-hour-old pending row.
-        let two_h_ago = (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
-        conn.execute(
-            "INSERT INTO pending_actions
-             (id, action_type, namespace, payload, requested_by, requested_at,
-              status)
-             VALUES ('sweeper-1', 'store', 'ns/a', '{}', 'tester', ?1, 'pending')",
-            rusqlite::params![two_h_ago],
-        )
-        .unwrap();
-        let state: Db = Arc::new(Mutex::new((
-            conn,
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        // 1-hour global default; the seeded 2h-old row is stale.
-        // Tick every 50ms so the test wraps in well under a second.
-        let h = spawn_pending_timeout_sweep_loop(
-            state.clone(),
-            env.db_path.clone(),
-            crate::SECS_PER_HOUR,
-            Duration::from_millis(50),
-        );
-        // Poll the row up to 2s; succeed as soon as the sweep flips it.
-        let mut flipped = false;
-        for _ in 0..40 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let lock = state.lock().await;
-            let status: String = lock
-                .0
-                .query_row(
-                    "SELECT status FROM pending_actions WHERE id = 'sweeper-1'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            if status == "expired" {
-                flipped = true;
-                break;
-            }
-        }
-        h.abort();
-        let _ = h.await;
-        assert!(
-            flipped,
-            "sweeper must transition the stale row to 'expired' within 2s"
-        );
-    }
-
     // ----- passphrase_from_file -----------------------------------------
-
-    /// v0.7.0 #1055 helper — write a passphrase file with mode 0400
-    /// so the post-#1055 permission check accepts it. Tests calling
-    /// the unhardened `std::fs::write` would inherit the OS default
-    /// umask (typically 0644 on macOS, group/world-readable) which
-    /// the production gate now rejects.
-    #[cfg(unix)]
-    fn write_passphrase_strict(path: &std::path::Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, body).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400)).unwrap();
-    }
-    #[cfg(not(unix))]
-    fn write_passphrase_strict(path: &std::path::Path, body: &str) {
-        std::fs::write(path, body).unwrap();
-    }
-
-    #[test]
-    fn test_passphrase_strips_trailing_newline() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("pass");
-        write_passphrase_strict(&p, "secret\n");
-        assert_eq!(passphrase_from_file(&p).unwrap(), "secret");
-    }
-
-    #[test]
-    fn test_passphrase_strips_trailing_crlf() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("pass");
-        write_passphrase_strict(&p, "secret\r\n");
-        assert_eq!(passphrase_from_file(&p).unwrap(), "secret");
-    }
-
-    /// #1790 parity — the loader now opens the file ONCE and fstats that
-    /// handle, so a missing path fails at the open with the read context
-    /// (previously it failed at the separate `fs::metadata` stat call).
-    #[test]
-    fn test_passphrase_missing_file_errors() {
-        let dir = tempfile::tempdir().unwrap();
-        let err = passphrase_from_file(&dir.path().join("nope")).unwrap_err();
-        assert!(
-            err.to_string().contains("passphrase file"),
-            "expected a contextualised error, got: {err}"
-        );
-    }
-
-    #[test]
-    fn test_passphrase_empty_file_errors() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("empty");
-        write_passphrase_strict(&p, "");
-        let err = passphrase_from_file(&p).unwrap_err();
-        assert!(
-            err.to_string().contains("empty"),
-            "expected 'empty' error, got: {err}"
-        );
-    }
-
-    #[test]
-    fn test_passphrase_empty_after_trim_errors() {
-        // File contains only whitespace lines — after trim_end_matches
-        // it remains "  \t" (internal whitespace preserved). Only "\n"
-        // / "\r" alone would trigger the empty-after-strip case.
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("nl-only");
-        write_passphrase_strict(&p, "\n");
-        let err = passphrase_from_file(&p).unwrap_err();
-        assert!(err.to_string().contains("empty"));
-    }
-
-    #[test]
-    fn test_passphrase_nonexistent_file_errors() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("does-not-exist");
-        let err = passphrase_from_file(&p).unwrap_err();
-        assert!(
-            err.to_string().contains("reading passphrase file")
-                || err.to_string().contains("stat passphrase file")
-                || err.chain().any(|e| e.to_string().contains("No such file"))
-                || err.chain().any(|e| e.to_string().contains("cannot find")),
-            "got: {err:#}"
-        );
-    }
-
-    #[test]
-    fn test_passphrase_preserves_internal_whitespace() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("pass");
-        write_passphrase_strict(&p, "my pass phrase\n");
-        assert_eq!(passphrase_from_file(&p).unwrap(), "my pass phrase");
-    }
 
     #[cfg(unix)]
     #[test]
@@ -11386,146 +5157,6 @@ mod tests {
     // first interval elapses, so no background pass ever runs.
 
     #[tokio::test]
-    async fn spawn_sqlite_fold_loop_if_enabled_spawns_when_interval_positive() {
-        let env = TestEnv::fresh();
-        let db_state: Db = Arc::new(Mutex::new((
-            db::open(&env.db_path).unwrap(),
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        let mut handles: Vec<JoinHandle<()>> = Vec::new();
-        spawn_sqlite_fold_loop_if_enabled(&mut handles, &db_state, 60);
-        assert_eq!(handles.len(), 1, "positive interval spawns the loop");
-        for h in handles {
-            h.abort();
-        }
-    }
-
-    #[tokio::test]
-    async fn spawn_sqlite_fold_loop_if_enabled_skips_when_interval_zero() {
-        let env = TestEnv::fresh();
-        let db_state: Db = Arc::new(Mutex::new((
-            db::open(&env.db_path).unwrap(),
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        let mut handles: Vec<JoinHandle<()>> = Vec::new();
-        spawn_sqlite_fold_loop_if_enabled(&mut handles, &db_state, 0);
-        assert!(
-            handles.is_empty(),
-            "INTERVAL=0 disables the dedicated loop (fold rides the gc tick)"
-        );
-    }
-
-    #[cfg(feature = "sal")]
-    #[tokio::test]
-    async fn spawn_postgres_fold_loop_if_enabled_spawns_for_postgres_backend() {
-        // The backend TAG is independent of the store type, so a cheap
-        // real sqlite store stands in — no postgres connection, no
-        // schema mutation. The loop is aborted before its first tick.
-        let env = TestEnv::fresh();
-        let store: std::sync::Arc<dyn crate::store::MemoryStore> = std::sync::Arc::new(
-            crate::store::sqlite::SqliteStore::open(&env.db_path).expect("open sqlite store"),
-        );
-        let mut handles: Vec<JoinHandle<()>> = Vec::new();
-        spawn_postgres_fold_loop_if_enabled(
-            &mut handles,
-            crate::handlers::StorageBackend::Postgres,
-            &store,
-            60,
-        );
-        assert_eq!(
-            handles.len(),
-            1,
-            "postgres backend spawns the SAL fold loop"
-        );
-        // Also exercise the INTERVAL=0 → gc-cadence interval branch.
-        spawn_postgres_fold_loop_if_enabled(
-            &mut handles,
-            crate::handlers::StorageBackend::Postgres,
-            &store,
-            0,
-        );
-        assert_eq!(
-            handles.len(),
-            2,
-            "INTERVAL=0 still spawns on the gc cadence"
-        );
-        for h in handles {
-            h.abort();
-        }
-    }
-
-    #[cfg(feature = "sal")]
-    #[tokio::test]
-    async fn spawn_postgres_fold_loop_if_enabled_skips_for_sqlite_backend() {
-        let env = TestEnv::fresh();
-        let store: std::sync::Arc<dyn crate::store::MemoryStore> = std::sync::Arc::new(
-            crate::store::sqlite::SqliteStore::open(&env.db_path).expect("open sqlite store"),
-        );
-        let mut handles: Vec<JoinHandle<()>> = Vec::new();
-        spawn_postgres_fold_loop_if_enabled(
-            &mut handles,
-            crate::handlers::StorageBackend::Sqlite,
-            &store,
-            60,
-        );
-        assert!(
-            handles.is_empty(),
-            "the sqlite backend does not spawn the SAL fold loop"
-        );
-    }
-
-    #[cfg(feature = "sal")]
-    #[tokio::test]
-    async fn spawn_postgres_maintenance_loop_if_enabled_spawns_for_postgres_backend() {
-        // FBL-22 — the backend TAG is independent of the store type, so a cheap
-        // real sqlite-backed `AppState` stands in (no postgres connection). The
-        // loop is aborted before its first GC_INTERVAL_SECS tick.
-        let env = TestEnv::fresh();
-        let app = keyword_app_state(&env.db_path);
-        let mut handles: Vec<JoinHandle<()>> = Vec::new();
-        spawn_postgres_maintenance_loop_if_enabled(
-            &mut handles,
-            crate::handlers::StorageBackend::Postgres,
-            &app,
-            true,
-            90_i64.try_into().ok(),
-        );
-        assert_eq!(
-            handles.len(),
-            1,
-            "postgres backend spawns the SAL maintenance loop"
-        );
-        for h in handles {
-            h.abort();
-        }
-    }
-
-    #[cfg(feature = "sal")]
-    #[tokio::test]
-    async fn spawn_postgres_maintenance_loop_if_enabled_skips_for_sqlite_backend() {
-        // FBL-22 — sqlite already has the under-lock gc/archive/lease loops, so
-        // the SAL maintenance loop must NOT double-spawn on the sqlite backend.
-        let env = TestEnv::fresh();
-        let app = keyword_app_state(&env.db_path);
-        let mut handles: Vec<JoinHandle<()>> = Vec::new();
-        spawn_postgres_maintenance_loop_if_enabled(
-            &mut handles,
-            crate::handlers::StorageBackend::Sqlite,
-            &app,
-            true,
-            None,
-        );
-        assert!(
-            handles.is_empty(),
-            "the sqlite backend does not spawn the SAL maintenance loop"
-        );
-    }
-
-    #[tokio::test]
     async fn test_bootstrap_serve_with_api_key_logs_enabled() {
         // #3539 — plain-sqlite boot: hold the passphrase window (see
         // `test_bootstrap_serve_keyword_tier_no_embedder`).
@@ -11537,22 +5168,6 @@ mod tests {
         let args = args_with_db(&env.db_path);
         let bs = bootstrap_serve(&env.db_path, &args, &cfg).await.unwrap();
         assert_eq!(bs.api_key_state.key.as_deref(), Some("test-key"));
-        for h in bs.task_handles {
-            h.abort();
-        }
-    }
-
-    #[tokio::test]
-    async fn test_bootstrap_serve_federation_disabled_when_quorum_zero() {
-        // #3539 — plain-sqlite boot: hold the passphrase window (see
-        // `test_bootstrap_serve_keyword_tier_no_embedder`).
-        let _no_pass = crate::test_support::no_passphrase_guard();
-        let env = TestEnv::fresh();
-        let mut cfg = AppConfig::default();
-        cfg.tier = Some("keyword".to_string());
-        let args = args_with_db(&env.db_path);
-        let bs = bootstrap_serve(&env.db_path, &args, &cfg).await.unwrap();
-        assert!(bs.app_state.federation.is_none());
         for h in bs.task_handles {
             h.abort();
         }
@@ -11694,170 +5309,7 @@ mod tests {
 
     // ----- build_vector_index populated DB ------------------------------
 
-    #[test]
-    fn test_build_vector_index_populated_db_returns_built_index() {
-        // When the DB has stored embeddings AND the embedder is present,
-        // `build_vector_index` should return Some(VectorIndex) populated
-        // with those embeddings rather than an empty one.
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        // Insert one memory + an embedding via the public db helpers.
-        let now = chrono::Utc::now().to_rfc3339();
-        let mem = crate::models::Memory {
-            cid: None,
-            valid_from: None,
-            valid_until: None,
-            id: uuid::Uuid::new_v4().to_string(),
-            tier: crate::models::Tier::Mid,
-            namespace: "ns".to_string(),
-            title: "t".to_string(),
-            content: "c".to_string(),
-            tags: vec![],
-            priority: 5,
-            confidence: 1.0,
-            source: "test".to_string(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now,
-            last_accessed_at: None,
-            expires_at: None,
-            metadata: crate::models::default_metadata(),
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: crate::models::ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-        };
-        let id = db::insert(&conn, &mem).unwrap();
-        db::set_embedding(
-            &conn,
-            &id,
-            &[1.0, 0.0, 0.0],
-            &crate::embeddings::embedding_space_fingerprint("test-space"),
-        )
-        .unwrap();
-        let idx = build_vector_index(
-            &conn,
-            Some(&crate::embeddings::embedding_space_fingerprint(
-                "test-space",
-            )),
-            3,
-        )
-        .expect("populated index");
-        assert!(
-            idx.len() >= 1,
-            "expected non-empty index, got len={}",
-            idx.len()
-        );
-    }
-
     // ----- #1579 B3: async boot HNSW loader ------------------------------
-
-    /// Boot-readiness contract: `spawn_vector_index_boot_load` returns
-    /// immediately (the daemon can serve requests with the EMPTY
-    /// index), the outer mutex stays responsive throughout the warm-up,
-    /// and after the loader finishes the index covers every stored
-    /// embedding and reports fully-searchable.
-    #[tokio::test]
-    async fn b3_1579_boot_loader_warms_index_off_the_startup_path() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        let now = chrono::Utc::now().to_rfc3339();
-        let mut expected_ids = Vec::new();
-        for i in 0..3 {
-            let mem = crate::models::Memory {
-                cid: None,
-                valid_from: None,
-                valid_until: None,
-                id: uuid::Uuid::new_v4().to_string(),
-                tier: crate::models::Tier::Long,
-                namespace: "ns-b3".to_string(),
-                title: format!("warm-{i}"),
-                content: format!("warm body {i}"),
-                tags: vec![],
-                priority: 5,
-                confidence: 1.0,
-                source: "test".to_string(),
-                access_count: 0,
-                created_at: now.clone(),
-                updated_at: now.clone(),
-                last_accessed_at: None,
-                expires_at: None,
-                metadata: crate::models::default_metadata(),
-                reflection_depth: 0,
-                memory_kind: crate::models::MemoryKind::Observation,
-                entity_id: None,
-                persona_version: None,
-                citations: Vec::new(),
-                source_uri: None,
-                source_span: None,
-                confidence_source: crate::models::ConfidenceSource::CallerProvided,
-                confidence_signals: None,
-                confidence_decayed_at: None,
-                version: 1,
-                lifecycle_state: crate::models::LifecycleState::Open,
-            };
-            let id = db::insert(&conn, &mem).unwrap();
-            let mut v = [0.0_f32; 3];
-            v[i] = 1.0;
-            db::set_embedding(
-                &conn,
-                &id,
-                &v,
-                &crate::embeddings::embedding_space_fingerprint("test-space"),
-            )
-            .unwrap();
-            expected_ids.push(id);
-        }
-        drop(conn);
-
-        // The daemon-shaped state: empty index behind the AppState
-        // mutex — exactly what `serve` now constructs before binding.
-        let state: Arc<Mutex<Option<Box<dyn hnsw::VectorSearchIndex>>>> =
-            Arc::new(Mutex::new(Some(Box::new(hnsw::VectorIndex::empty()) as _)));
-        let handle = spawn_vector_index_boot_load(
-            env.db_path.clone(),
-            crate::embeddings::embedding_space_fingerprint("test-space"),
-            3,
-            Arc::clone(&state),
-        );
-
-        // Readiness: the state is immediately lockable (no long-held
-        // guard) — a request-path access during warm-up must not
-        // deadlock or block on the graph build.
-        {
-            let guard = state.lock().await;
-            assert!(
-                guard.is_some(),
-                "index present (possibly cold) during warm-up"
-            );
-        }
-
-        tokio::task::spawn_blocking(move || handle.join().expect("loader thread"))
-            .await
-            .expect("join task");
-
-        let guard = state.lock().await;
-        let idx = guard.as_ref().expect("index");
-        assert_eq!(idx.len(), 3, "every stored embedding seeded");
-        assert!(
-            idx.is_fully_searchable(),
-            "loader must drive the #968 rebuild to a swapped-in graph"
-        );
-        let hits = idx.search(&[1.0, 0.0, 0.0], 1, None);
-        assert_eq!(
-            hits.first().map(|h| h.id.as_str()),
-            Some(expected_ids[0].as_str()),
-            "warmed index serves the seeded rows"
-        );
-    }
 
     // ----- gc loop with non-empty side effect ---------------------------
     //
@@ -11866,112 +5318,9 @@ mod tests {
     // memory and pointing the gc loop at it lets the `Ok(n) if n > 0`
     // arm fire.
 
-    #[tokio::test(start_paused = true)]
-    async fn test_spawn_gc_loop_purges_expired_memories() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        // Insert an expired memory (expires_at in the past).
-        let past = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
-        let now = chrono::Utc::now().to_rfc3339();
-        let mem = crate::models::Memory {
-            cid: None,
-            valid_from: None,
-            valid_until: None,
-            id: uuid::Uuid::new_v4().to_string(),
-            tier: crate::models::Tier::Short,
-            namespace: "ns-gc".to_string(),
-            title: "stale".to_string(),
-            content: "stale".to_string(),
-            tags: vec![],
-            priority: 1,
-            confidence: 1.0,
-            source: "test".to_string(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now,
-            last_accessed_at: None,
-            expires_at: Some(past),
-            metadata: crate::models::default_metadata(),
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: crate::models::ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-        };
-        db::insert(&conn, &mem).unwrap();
-        drop(conn);
-
-        let conn = db::open(&env.db_path).unwrap();
-        let state: Db = Arc::new(Mutex::new((
-            conn,
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        // A one-day archive bound also runs the auto_purge_archive arm.
-        let one_day = 1_i64.try_into().ok();
-        let h = spawn_gc_loop(state.clone(), one_day, Duration::from_secs(60));
-        // Advance past two full intervals to give both branches multiple
-        // chances to log under paused time.
-        tokio::time::advance(Duration::from_secs(61)).await;
-        tokio::task::yield_now().await;
-        tokio::time::advance(Duration::from_secs(61)).await;
-        tokio::task::yield_now().await;
-        h.abort();
-        let _ = h.await;
-    }
-
     // ----- WAL checkpoint loop with measurable cycle --------------------
 
-    #[tokio::test(start_paused = true)]
-    async fn test_spawn_wal_checkpoint_loop_runs_multiple_cycles() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        let state: Db = Arc::new(Mutex::new((
-            conn,
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        let h = spawn_wal_checkpoint_loop(state, Duration::from_secs(2));
-        // First sleep is 1s (interval/2), then 2s per cycle. Advance
-        // past three cycles.
-        for _ in 0..4 {
-            tokio::time::advance(Duration::from_secs(2)).await;
-            tokio::task::yield_now().await;
-        }
-        h.abort();
-        let _ = h.await;
-    }
-
     // ----- urlencoding_minimal -----------------------------------------
-
-    #[test]
-    fn test_urlencoding_minimal_round_trip() {
-        // Unreserved characters pass through unchanged.
-        assert_eq!(urlencoding_minimal("abcXYZ-_.~"), "abcXYZ-_.~");
-        assert_eq!(urlencoding_minimal("0123456789"), "0123456789");
-        // Reserved / unsafe characters are percent-encoded.
-        assert_eq!(urlencoding_minimal("a:b"), "a%3Ab");
-        assert_eq!(urlencoding_minimal("a/b"), "a%2Fb");
-        assert_eq!(urlencoding_minimal("a@b"), "a%40b");
-        assert_eq!(urlencoding_minimal("a+b"), "a%2Bb");
-        assert_eq!(urlencoding_minimal(" "), "%20");
-        // Empty string is empty.
-        assert_eq!(urlencoding_minimal(""), "");
-        // RFC3339 timestamp shape (sync-daemon real input).
-        assert_eq!(
-            urlencoding_minimal("2024-01-02T03:04:05+00:00"),
-            "2024-01-02T03%3A04%3A05%2B00%3A00"
-        );
-    }
 
     // ----- run() dispatch for read-only commands ------------------------
     //
@@ -12633,32 +5982,6 @@ mod tests {
 
     // ----- bind error surfacing ----------------------------------------
 
-    #[tokio::test]
-    async fn test_serve_http_with_shutdown_future_bind_failure_errors() {
-        // An unbindable address (port 1 on Linux/macOS without root)
-        // should return an Err with the bind context. This covers the
-        // `with_context` path on the TcpListener::bind line.
-        let env = TestEnv::fresh();
-        let app_state = keyword_app_state(&env.db_path);
-        let api_key_state = ApiKeyState {
-            key: None,
-            mtls_enforced: false,
-            ..Default::default()
-        };
-        // 0.0.0.0:0 succeeds; we want a guaranteed failure. Bind to
-        // port 1 which requires privileged perms — except on macOS in
-        // some configs that may succeed. Use a clearly invalid address
-        // form instead to force a bind-time error.
-        let res = serve_http_with_shutdown_future(
-            "definitely-not-an-address:99999",
-            api_key_state,
-            app_state,
-            async {},
-        )
-        .await;
-        assert!(res.is_err(), "expected a bind error");
-    }
-
     // ----- v0.7.0 coverage close: dispatch arms for identity/rules/governance ---
     //
     // The grand-slam integration cascade lifted coverage uniformly except
@@ -13055,178 +6378,12 @@ decision = "allow"
         }
     }
 
-    #[tokio::test]
-    async fn test_build_router_with_mtls_enforced_still_requires_key_on_non_sync() {
-        let env = TestEnv::fresh();
-        let app_state = keyword_app_state(&env.db_path);
-        let api_key_state = ApiKeyState {
-            key: Some("s3cret".to_string()),
-            mtls_enforced: true,
-            ..Default::default()
-        };
-        let router = build_router(app_state, api_key_state);
-        // GET /api/v1/memories without x-api-key — bypass is scoped to
-        // /api/v1/sync/*, so this should still 401.
-        let resp = router
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/api/v1/memories")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::UNAUTHORIZED,
-            "non-/sync/ path must still demand x-api-key even with mtls_enforced"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_build_router_with_mtls_off_does_not_bypass_sync() {
-        // Pins the negative: mtls_enforced=false → /sync/* WITHOUT the
-        // header still gets 401. This is the v0.6.x backward-compatible
-        // posture (api-key required on every path when set, no bypass).
-        let env = TestEnv::fresh();
-        let app_state = keyword_app_state(&env.db_path);
-        let api_key_state = ApiKeyState {
-            key: Some("s3cret".to_string()),
-            mtls_enforced: false,
-            ..Default::default()
-        };
-        let router = build_router(app_state, api_key_state);
-        let resp = router
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/sync/push")
-                    .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::UNAUTHORIZED,
-            "without mtls_enforced, /sync/* must still demand x-api-key"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_build_router_with_mtls_enforced_accepts_valid_key_on_non_sync() {
-        // Defense-in-depth: even with mtls_enforced=true, supplying the
-        // correct key on a non-/sync/ path still succeeds. Pins that
-        // the bypass branch does not steal requests that legitimately
-        // carry the header.
-        let env = TestEnv::fresh();
-        let app_state = keyword_app_state(&env.db_path);
-        let api_key_state = ApiKeyState {
-            key: Some("s3cret".to_string()),
-            mtls_enforced: true,
-            ..Default::default()
-        };
-        let router = build_router(app_state, api_key_state);
-        let resp = router
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/api/v1/memories")
-                    .header("x-api-key", "s3cret")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert!(
-            resp.status().is_success(),
-            "valid api-key on non-/sync/ path should succeed, got {}",
-            resp.status()
-        );
-    }
-
     // -----------------------------------------------------------------
     // v0.7-polish coverage recovery (issue #767) — Cluster D + G wires:
     // spawn_gc_loop_with_shadow_retention, spawn_transcript_lifecycle_
     // sweep_loop, spawn_agent_quota_reset_loop. Smoke-tests that prove
     // the loops spawn, abort cleanly, and tolerate a clean state.
     // -----------------------------------------------------------------
-
-    #[tokio::test]
-    async fn test_spawn_gc_loop_with_shadow_retention_runs_and_can_be_aborted() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        let state: Db = Arc::new(Mutex::new((
-            conn,
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        let days = 30_i64.try_into().ok(); // long interval: spawn + abort only
-        let h = spawn_gc_loop_with_shadow_retention(state, days, 7, Duration::from_secs(60));
-        // Give it a brief moment to enter the loop body.
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        h.abort();
-        let _ = h.await;
-    }
-
-    #[tokio::test]
-    async fn test_spawn_gc_loop_with_shadow_retention_zero_days_is_opt_out() {
-        // shadow_retention_days <= 0 should be tolerated — the shadow
-        // gc helper short-circuits without touching the table.
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        let state: Db = Arc::new(Mutex::new((
-            conn,
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        let h = spawn_gc_loop_with_shadow_retention(
-            state,
-            None,
-            0, // operator opt-out
-            Duration::from_secs(60),
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        h.abort();
-        let _ = h.await;
-    }
-
-    #[tokio::test]
-    async fn test_spawn_transcript_lifecycle_sweep_loop_runs_and_can_be_aborted() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        let state: Db = Arc::new(Mutex::new((
-            conn,
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        let cfg = crate::config::TranscriptsConfig::default();
-        let h = spawn_transcript_lifecycle_sweep_loop(state, cfg, Duration::from_secs(60));
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        h.abort();
-        let _ = h.await;
-    }
-
-    #[tokio::test]
-    async fn test_spawn_agent_quota_reset_loop_runs_and_can_be_aborted() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        let state: Db = Arc::new(Mutex::new((
-            conn,
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        let h = spawn_agent_quota_reset_loop(state, Duration::from_secs(60));
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        h.abort();
-        let _ = h.await;
-    }
 
     #[tokio::test]
     async fn test_bootstrap_serve_sec2_fail_closed_when_pubkey_missing_and_rules_enabled() {
@@ -13337,67 +6494,6 @@ decision = "allow"
         let _ = res;
     }
 
-    #[test]
-    fn test_build_vector_index_returns_some_when_embedder_present_and_db_empty() {
-        // The else-branch of build_vector_index — when the embedder is
-        // present and no rows exist, the helper still returns Some
-        // (empty index). Already pinned by an existing test; this one
-        // pins the explicit "some-non-empty" path by inserting a memory
-        // with an embedding first.
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        let mem = crate::models::Memory {
-            cid: None,
-            valid_from: None,
-            valid_until: None,
-            id: "vi-1".to_string(),
-            tier: crate::models::Tier::Mid,
-            namespace: "test".to_string(),
-            title: "t".to_string(),
-            content: "c".to_string(),
-            tags: vec![],
-            priority: 5,
-            confidence: 1.0,
-            source: "test".to_string(),
-            access_count: 0,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            updated_at: chrono::Utc::now().to_rfc3339(),
-            last_accessed_at: None,
-            expires_at: None,
-            metadata: crate::models::default_metadata(),
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: crate::models::ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-        };
-        let inserted_id = db::insert(&conn, &mem).unwrap();
-        // Write a real-length embedding (384 dims of f32).
-        let vec_data: Vec<f32> = (0..384).map(|i| i as f32 * 0.001).collect();
-        db::set_embedding(
-            &conn,
-            &inserted_id,
-            &vec_data,
-            &crate::embeddings::embedding_space_fingerprint("test-space"),
-        )
-        .unwrap();
-        let idx = build_vector_index(
-            &conn,
-            Some(&crate::embeddings::embedding_space_fingerprint(
-                "test-space",
-            )),
-            vec_data.len(),
-        );
-        assert!(idx.is_some());
-    }
-
     // ===========================================================================
     // Issue #1169 — resolve_configured_embedding_dim resolution ladder
     // ===========================================================================
@@ -13481,30 +6577,6 @@ decision = "allow"
         // Autonomous tier preset NomicEmbedV15 (768); either arm gives
         // 768 for the no-config case. #9933: a preset is Defaulted.
         assert_eq!(dim, Some(Edi::Defaulted(768)));
-    }
-
-    /// \#1882 — keyword tier has no embedder, so the resolver returns
-    /// `None` and the daemon SKIPS the #877 auto-migrate entirely
-    /// (`build_store_handle` takes the `connect_with_dim` arm at
-    /// `DEFAULT_EMBEDDING_DIM`, not the auto-migrate arm). A keyword
-    /// daemon writes zero embeddings, so it must never ALTER the
-    /// embedding column.
-    #[cfg(feature = "sal")]
-    #[test]
-    fn resolve_configured_embedding_dim_returns_none_for_keyword_tier() {
-        use crate::config::{AppConfig, FeatureTier};
-
-        let cfg = AppConfig::default();
-        let tier_config = FeatureTier::Keyword.config();
-        let dim = resolve_configured_embedding_dim(&cfg, &tier_config);
-        // Pre-#1882 this returned `Some(768)` because the buggy first
-        // arm read `resolve_embeddings().embedding_dim`, which defaults
-        // to nomic-768 regardless of tier — so a keyword daemon ALTERed
-        // the column to 768 (never writing a single vector) and thrashed
-        // against `schema-init`'s 384 across processes. The embedder-
-        // truthful resolver returns `None`: keyword loads no embedder,
-        // so there is no dim to align and no migrate to run.
-        assert_eq!(dim, None);
     }
 
     /// v0.7.x (#1169) — operator picks a model that's NOT in
@@ -13978,36 +7050,6 @@ decision = "allow"
         );
     }
 
-    /// #2963 L10 — `cmd_bench` short-circuits into the private
-    /// `cmd_bench_relevance` sub-mode when `args.relevance` is set, and
-    /// that hermetic (`:memory:`, no embedder/network) harness returns
-    /// `Ok` for BOTH the table and `--json` render arms. Only an
-    /// in-module test can reach these private fns, so this pins the
-    /// `if args.relevance` branch + the whole `cmd_bench_relevance` body.
-    #[test]
-    fn cmd_bench_relevance_dispatch_both_render_arms_ok() {
-        let base = BenchArgs {
-            iterations: 1,
-            warmup: 0,
-            json: false,
-            baseline: None,
-            regression_threshold: 0.0,
-            history: None,
-            // Small corpus keeps the four-scenario harness fast; the signal
-            // floor (NUM_PROBE_CLUSTERS * SIGNAL_ROWS_PER_CLUSTER) applies.
-            scale: Some(100),
-            verified: false,
-            relevance: true,
-            k: 5,
-            report_only: false,
-        };
-        // Table render arm.
-        cmd_bench(&base).expect("cmd_bench relevance (table) must return Ok");
-        // JSON render arm — covers the other side of the `if args.json`.
-        let json = BenchArgs { json: true, ..base };
-        cmd_bench(&json).expect("cmd_bench relevance (json) must return Ok");
-    }
-
     // ===========================================================================
     // FX-F2 (coverage, #1432) — close the daemon_runtime.rs floor regression
     // observed on the Per-Module Coverage Thresholds CI gate after the
@@ -14019,64 +7061,6 @@ decision = "allow"
     // branch in both helpers is exercised under `cfg(feature = "sal")` test
     // builds with no live Postgres needed.
     // ===========================================================================
-
-    /// FX-F2 — `build_store_handle` accepts a `sqlite:///path` URL and
-    /// routes through the SqliteStore adapter (not the `--db` fallback).
-    /// Pins the `strip_prefix("sqlite://")` arm + the SqliteStore
-    /// `Ok(...)` tail at lines 2691-2701.
-    #[cfg(feature = "sal")]
-    #[tokio::test]
-    async fn fx_f2_build_store_handle_sqlite_url_scheme() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("scheme.db");
-        let url = format!("sqlite:///{}", db.display());
-        let (backend, store) = build_store_handle(
-            Some(&url),
-            &db,
-            None,
-            None,
-            false,
-            crate::store::PoolConfig::default(),
-        )
-        .await
-        .expect("sqlite:// URL must dispatch to SqliteStore");
-        // Backend tag must reflect the SQLite path.
-        assert!(
-            matches!(backend, crate::handlers::StorageBackend::Sqlite),
-            "sqlite:// URL MUST resolve to StorageBackend::Sqlite"
-        );
-        // Smoke-check that the store is usable (the SAL trait `Arc` is live).
-        drop(store);
-    }
-
-    /// FX-F2 — `build_store_handle` rejects an unrecognised URL scheme
-    /// with the canonical bail message. Pins the `else { bail!(...) }`
-    /// arm at lines 2702-2706 — the lone uncovered Err path on the
-    /// sal-feature build.
-    #[cfg(feature = "sal")]
-    #[tokio::test]
-    async fn fx_f2_build_store_handle_unknown_scheme_errors() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("ignored.db");
-        let result = build_store_handle(
-            Some("mysql://host/db"),
-            &db,
-            None,
-            None,
-            false,
-            crate::store::PoolConfig::default(),
-        )
-        .await;
-        let err = match result {
-            Ok(_) => panic!("unrecognised scheme MUST bail; got Ok"),
-            Err(e) => e,
-        };
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("unrecognised --store-url"),
-            "bail message MUST include the canonical prefix; got: {msg}"
-        );
-    }
 
     /// FX-F2 — `build_store_handle` defaults to SqliteStore at the
     /// `--db` path when `--store-url` is absent. Pins the `None` arm
@@ -14219,149 +7203,7 @@ decision = "allow"
     // 1ms interval against seeded state so the body runs at least once.
     // -----------------------------------------------------------------
 
-    /// `spawn_gc_loop` body actually runs and archives an expired memory
-    /// (the `Ok(n) if n > 0` info-log arm fires).
-    #[tokio::test]
-    async fn fupc_spawn_gc_loop_body_archives_expired() {
-        use crate::models::{Memory, MemoryKind, Tier};
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        // Seed a memory already past its expiry so the gc sweep archives it.
-        let mem = Memory {
-            id: uuid::Uuid::new_v4().to_string(),
-            tier: Tier::Short,
-            namespace: "gc-ns".to_string(),
-            title: "expired".to_string(),
-            content: "stale".to_string(),
-            priority: 5,
-            confidence: 1.0,
-            source: "test".to_string(),
-            created_at: "2000-01-01T00:00:00Z".to_string(),
-            updated_at: "2000-01-01T00:00:00Z".to_string(),
-            expires_at: Some("2000-01-01T01:00:00Z".to_string()),
-            memory_kind: MemoryKind::Observation,
-            ..Memory::default()
-        };
-        db::insert(&conn, &mem).unwrap();
-        let state: Db = Arc::new(Mutex::new((
-            conn,
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true, // archive_on_gc
-        )));
-        let days = 30_i64.try_into().ok(); // 30-day bound; several sweep ticks fire
-        let h = spawn_gc_loop(state.clone(), days, Duration::from_millis(1));
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        h.abort();
-        let _ = h.await;
-        // The expired row must be gone from `memories` (archived + deleted).
-        let lock = state.lock().await;
-        let remaining: i64 = lock
-            .0
-            .query_row(
-                "SELECT COUNT(*) FROM memories WHERE namespace = 'gc-ns'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            remaining, 0,
-            "gc loop body must have archived the expired row"
-        );
-    }
-
-    /// `spawn_wal_checkpoint_loop` body actually runs (no panic, clean
-    /// abort) against a live WAL-mode db.
-    #[tokio::test]
-    async fn fupc_spawn_wal_checkpoint_loop_body_runs() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        let state: Db = Arc::new(Mutex::new((
-            conn,
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        let h = spawn_wal_checkpoint_loop(state, Duration::from_millis(1));
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        h.abort();
-        let _ = h.await;
-    }
-
-    /// `spawn_transcript_lifecycle_sweep_loop` body runs at a 1ms cadence
-    /// against a clean db (the `Ok(r)` arm with a zero-count report — no
-    /// info-log, no panic, clean abort).
-    #[tokio::test]
-    async fn fupc_spawn_transcript_lifecycle_sweep_body_runs_clean() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        let state: Db = Arc::new(Mutex::new((
-            conn,
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        let h = spawn_transcript_lifecycle_sweep_loop(
-            state,
-            crate::config::TranscriptsConfig::default(),
-            Duration::from_millis(1),
-        );
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        h.abort();
-        let _ = h.await;
-    }
-
-    /// `spawn_agent_quota_reset_loop` body runs at a 1ms cadence against
-    /// a clean db (the reset SQL touches zero rows, no panic, clean
-    /// abort).
-    #[tokio::test]
-    async fn fupc_spawn_agent_quota_reset_body_runs_clean() {
-        let env = TestEnv::fresh();
-        let conn = db::open(&env.db_path).unwrap();
-        let state: Db = Arc::new(Mutex::new((
-            conn,
-            env.db_path.clone(),
-            ResolvedTtl::default(),
-            true,
-        )));
-        let h = spawn_agent_quota_reset_loop(state, Duration::from_millis(1));
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        h.abort();
-        let _ = h.await;
-    }
-
     // ── v1.0.0 pg-parity PR-B — verify-audit-trail --store-url dispatch ──
-
-    fn prb_args(store_url: Option<&str>) -> crate::cli::verify_audit_trail::VerifyAuditTrailArgs {
-        crate::cli::verify_audit_trail::VerifyAuditTrailArgs {
-            since: None,
-            json: true,
-            store_url: store_url.map(str::to_string),
-            audit_pubkey: None,
-        }
-    }
-
-    #[test]
-    fn prb_sqlite_store_url_to_path_variants() {
-        // A postgres / non-sqlite scheme is not a sqlite path (routed to the
-        // pg arm / the unrecognised-scheme refusal instead).
-        assert!(sqlite_store_url_to_path("postgres://h/db").is_none());
-        assert!(sqlite_store_url_to_path("mysql://h/db").is_none());
-        // `sqlite:///abs` → the absolute path; upper-case scheme honored.
-        assert_eq!(
-            sqlite_store_url_to_path("sqlite:///var/x.db"),
-            Some("/var/x.db")
-        );
-        assert_eq!(
-            sqlite_store_url_to_path("SQLITE:///var/x.db"),
-            Some("/var/x.db")
-        );
-        // `sqlite://relative.db` → the relative path (no leading slash).
-        assert_eq!(
-            sqlite_store_url_to_path("sqlite://relative.db"),
-            Some("relative.db")
-        );
-    }
 
     #[tokio::test]
     async fn prb_run_verify_audit_trail_sqlite_paths() {
@@ -14405,31 +7247,6 @@ decision = "allow"
         let res =
             run_verify_audit_trail(&env.db_path, &prb_args(Some("mysql://h/db")), &cfg, None).await;
         assert!(res.is_err(), "an unrecognised store-url scheme is refused");
-    }
-
-    #[cfg(feature = "sal-postgres")]
-    #[tokio::test]
-    async fn prb_verify_audit_trail_postgres_bad_url_errs() {
-        let cfg = crate::config::AppConfig::default();
-        let stdout = std::io::stdout();
-        let stderr = std::io::stderr();
-        let mut so = stdout;
-        let mut se = stderr;
-        let mut out = crate::cli::CliOutput::from_std(&mut so, &mut se);
-        // An unreachable postgres endpoint fails at connect → Err (covers the
-        // pg redact + connect + map_err arm without a live DB).
-        let res = verify_audit_trail_postgres(
-            "postgres://prb:prb@127.0.0.1:1/nodb",
-            &prb_args(Some("postgres://prb:prb@127.0.0.1:1/nodb")),
-            &cfg,
-            None,
-            &mut out,
-        )
-        .await;
-        assert!(
-            res.is_err(),
-            "an unreachable postgres endpoint is a connect error"
-        );
     }
 
     /// The postgres DISPATCH arm of `run_verify_audit_trail`
