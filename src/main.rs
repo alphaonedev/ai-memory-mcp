@@ -281,7 +281,9 @@ fn main() -> Result<()> {
     } else {
         ai_memory::effective_policy::EffectivePolicy::resolve_for_doctor(&app_config, &boot_env)?
     };
-    let _ = ai_memory::effective_policy::EffectivePolicy::install_global(effective_policy);
+    ai_memory::effective_policy::EffectivePolicy::install_global(effective_policy).map_err(
+        |_| anyhow::anyhow!("EffectivePolicy already installed before pre-runtime boot"),
+    )?;
     ai_memory::security_profile::enforce_at_boot_pre_runtime()?;
 
     // v1.0.0 #3124 — the unstamped-row mutation posture is a mandate-class

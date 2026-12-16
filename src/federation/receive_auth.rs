@@ -396,8 +396,12 @@ pub fn require_checkpoint_sig_enabled() -> bool {
 /// `AI_MEMORY_FED_REQUIRE_SIG=false` silently stayed ON — an operator footgun.
 #[must_use]
 pub fn env_flag_default_on(name: &str) -> bool {
-    if let Some(v) = crate::effective_policy::EffectivePolicy::with_current(|p| {
-        p.effective_env(name).is_none_or(flag_value_default_on)
+    if let Some(Some(v)) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        match p.lookup_retained_env(name) {
+            crate::effective_policy::RetainedEnv::Present(val) => Some(flag_value_default_on(val)),
+            crate::effective_policy::RetainedEnv::Unset => Some(true),
+            crate::effective_policy::RetainedEnv::NotRetained => None,
+        }
     }) {
         return v;
     }

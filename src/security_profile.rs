@@ -186,7 +186,11 @@ impl SecurityPosture {
         }
         match std::env::var(ENV_SECURITY_PROFILE) {
             Ok(v) => Self::parse(&v),
-            Err(_) => Ok(Self::Standard),
+            Err(std::env::VarError::NotPresent) => Ok(Self::Standard),
+            Err(std::env::VarError::NotUnicode(_)) => bail!(
+                "{ENV_SECURITY_PROFILE} is not valid UTF-8 \
+                 (expected \"standard\" or \"asi-hard\")"
+            ),
         }
     }
 }
@@ -746,43 +750,66 @@ pub(crate) fn loosening_refusal(knob: &KnobSpec, current: &str) -> anyhow::Error
 /// environment-mutating enforcement on the live runtime (#2386).
 static BOOT_ENFORCEMENT: OnceLock<(SecurityPosture, Vec<PinReport>)> = OnceLock::new();
 
-/// Pre-runtime entry point for the posture enforcement (#2386).
+/// Pre-runtime entry point for posture enforcement (#2386 / #10749).
 ///
-/// MUST be called from the synchronous, still-single-threaded phase of the
-/// binary's `fn main()` — before the tracing appender worker or the tokio
-/// runtime is built — because [`enforce_at_boot`]'s knob pinning writes
-/// the process environment (`std::env::set_var`), which is a data race the
-/// moment any other thread exists (the closed-#1889 class). Stashes the
-/// report for [`runtime_boot_report`] to log later. Idempotent — first
-/// writer wins, mirroring the other boot-seeded process-wide knobs.
+/// Validates the resolved posture and stashes the boot report for
+/// [`runtime_boot_report`]. Pure with respect to the process environment (never
+/// calls `std::env::set_var`).
+///
+/// **Fail-closed contract (#2386 / #10749):** under [`SecurityPosture::AsiHard`],
+/// if any knob in [`KNOBS`] is unset in the process environment, this function
+/// REFUSES unless an `AsiHard` [`crate::effective_policy::EffectivePolicy`] has
+/// already been installed via `EffectivePolicy::resolve` +
+/// `EffectivePolicy::install_global` (which holds the virtual pin overlay). A
+/// direct caller that invokes `enforce_at_boot_pre_runtime()` without installing
+/// `EffectivePolicy` can therefore never bypass the #2386 fail-closed guard.
 ///
 /// # Errors
-/// Propagates every [`enforce_at_boot`] refusal: an unrecognised posture
-/// token, or (under `asi-hard`) a pinned knob set below its hard floor.
+/// - Unrecognised or non-UTF-8 posture token.
+/// - Under `asi-hard`, any pinned knob set below its hard floor.
+/// - Under `asi-hard`, any pinned knob unset without an installed `AsiHard`
+///   [`crate::effective_policy::EffectivePolicy`].
 pub fn enforce_at_boot_pre_runtime() -> Result<()> {
+    if let Some(report) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        (p.posture, p.pin_reports.clone())
+    }) {
+        let _ = BOOT_ENFORCEMENT.set(report);
+        return Ok(());
+    }
     let report = enforce_at_boot()?;
+    if report.0 == SecurityPosture::AsiHard
+        && let Some(unset_knob) = report
+            .1
+            .iter()
+            .find(|r| r.action == PinAction::PinnedFromUnset)
+    {
+        bail!(
+            "{ASI_HARD_REFUSAL_PREFIX} requires {knob} to be pinned via \
+             EffectivePolicy::resolve + EffectivePolicy::install_global before \
+             enforce_at_boot_pre_runtime() runs, or set {knob}={hard:?} explicitly \
+             in the environment (#2386 / #10749).",
+            knob = unset_knob.env,
+            hard = unset_knob.effective,
+        );
+    }
     let _ = BOOT_ENFORCEMENT.set(report);
     Ok(())
 }
 
-/// READ-ONLY posture report for the async dispatch body (#2386).
+/// READ-ONLY posture report for the async dispatch body (#2386 / #10749).
 ///
-/// Returns the report stashed by [`enforce_at_boot_pre_runtime`] when the
-/// process booted through the binary's `fn main()`. For a direct library
-/// caller of `daemon_runtime::run` (where no pre-runtime phase ran) it
-/// re-derives the report WITHOUT touching the environment — every knob is
-/// only READ, so this is safe on a live multi-threaded runtime. In that
-/// fallback, fail CLOSED: under `asi-hard` a knob that is still UNSET here
-/// means the pre-runtime pin never ran and cannot be applied safely from
-/// async context, so refuse to boot rather than silently run with a
-/// weakened posture (degrade loudly, never a silent security downgrade).
+/// Returns the posture + pin reports from the installed
+/// [`crate::effective_policy::EffectivePolicy`] when booted through `fn main()`.
+/// When no `EffectivePolicy` is active, only accepts a stashed
+/// `BOOT_ENFORCEMENT` report if it requires no virtual pins (i.e. `Standard`, or
+/// every `asi-hard` knob was `AlreadyCompliant` in the process environment);
+/// otherwise re-derives read-only and fails CLOSED on any unset `asi-hard` knob.
 ///
 /// # Errors
-/// - The posture token is unrecognised (fail-loud).
+/// - The posture token is unrecognised or non-UTF-8 (fail-loud).
 /// - Under `asi-hard`, a pinned knob is set below its hard floor.
-/// - Under `asi-hard`, a pinned knob is UNSET and the pre-runtime
-///   enforcement did not run (pinning from async context is the #1889
-///   data-race class, so it is refused instead).
+/// - Under `asi-hard`, a pinned knob is UNSET and no `EffectivePolicy` was
+///   installed to pin it.
 pub fn runtime_boot_report() -> Result<(SecurityPosture, Vec<PinReport>)> {
     if let Some(report) = crate::effective_policy::EffectivePolicy::with_current(|p| {
         (p.posture, p.pin_reports.clone())
@@ -790,7 +817,11 @@ pub fn runtime_boot_report() -> Result<(SecurityPosture, Vec<PinReport>)> {
         return Ok(report);
     }
     if let Some((posture, pins)) = BOOT_ENFORCEMENT.get() {
-        return Ok((*posture, pins.clone()));
+        let has_unbacked_pin = *posture == SecurityPosture::AsiHard
+            && pins.iter().any(|r| r.action == PinAction::PinnedFromUnset);
+        if !has_unbacked_pin {
+            return Ok((*posture, pins.clone()));
+        }
     }
     let posture = SecurityPosture::resolve()?;
     if posture == SecurityPosture::Standard {
@@ -1714,5 +1745,36 @@ mod tests {
         // Read-only: the call itself must never engage/pin the posture.
         assert!(std::env::var(ENV_SECURITY_PROFILE).is_err());
         assert!(!is_asi_hard());
+    }
+
+    #[test]
+    fn enforce_at_boot_pre_runtime_fails_closed_without_effective_policy_10749() {
+        if crate::config::run_env_isolated_child_or_spawn(
+            "security_profile::tests::enforce_at_boot_pre_runtime_fails_closed_without_effective_policy_10749",
+        ) {
+            return;
+        }
+        let _g = env_lock();
+        unsafe {
+            clear_all();
+        }
+        let _cleanup = KnobsGuard;
+        unsafe {
+            std::env::set_var(ENV_SECURITY_PROFILE, "asi-hard");
+        }
+        // Without EffectivePolicy installed, enforce_at_boot_pre_runtime() MUST refuse
+        // fail-closed instead of stashing unbacked PinnedFromUnset entries into
+        // BOOT_ENFORCEMENT, and runtime_boot_report() MUST also refuse fail-closed.
+        let pre_err = enforce_at_boot_pre_runtime()
+            .expect_err("asi-hard with unset knobs and no EffectivePolicy must refuse fail-closed")
+            .to_string();
+        assert!(
+            pre_err.contains("asi-hard") && pre_err.contains("EffectivePolicy"),
+            "{pre_err}"
+        );
+        let rt_err = runtime_boot_report()
+            .expect_err("runtime_boot_report must stay fail-closed when unpinned")
+            .to_string();
+        assert!(rt_err.contains("asi-hard"), "{rt_err}");
     }
 }

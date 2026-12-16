@@ -3500,6 +3500,11 @@ pub fn apply_startup_env(cli: &Cli, app_config: &AppConfig) -> Result<()> {
 /// posture per the post-#946 NHI contract).
 #[must_use]
 pub fn resolve_admin_agent_ids(admin_cfg: Option<&crate::config::AdminConfig>) -> Vec<String> {
+    if let Some(ids) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.admin_agent_ids.to_vec())
+    {
+        return ids;
+    }
     let raw = std::env::var("AI_MEMORY_ADMIN_AGENT_IDS").ok();
     resolve_admin_agent_ids_from_raw(raw.as_deref(), admin_cfg)
 }

@@ -232,6 +232,32 @@ impl EnvSnapshot {
     pub fn is_non_utf8(&self, key: &str) -> bool {
         self.non_utf8.contains(key)
     }
+
+    /// Test-only helper: mark `key` as present with a non-UTF-8 value so unit
+    /// tests can exercise fail-closed non-UTF-8 gates without mutating `std::env`.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_non_utf8(mut self, key: impl Into<String>) -> Self {
+        let key = key.into();
+        self.vars.remove(&key);
+        self.non_utf8.insert(key);
+        self
+    }
+}
+
+/// Three-way lookup outcome distinguishing an explicitly retained policy key
+/// that was unset at boot from a key outside [`RETAINED_POLICY_ENV_KEYS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RetainedEnv<'a> {
+    /// The key is retained and has an explicit or overlay-pinned value.
+    Present(&'a str),
+    /// The key is retained in [`RETAINED_POLICY_ENV_KEYS`] and was unset at boot
+    /// (and not pinned by the overlay). Callers MUST NOT fall through to
+    /// `std::env::var`.
+    Unset,
+    /// The key is not managed by [`EffectivePolicy`]; callers may fall through
+    /// to `std::env::var`.
+    NotRetained,
 }
 
 /// Immutable boot-resolved policy installed once into [`RuntimeContext::policy`]
@@ -414,24 +440,36 @@ impl EffectivePolicy {
         env: &EnvSnapshot,
         enforce_shape: bool,
     ) -> Result<Arc<Self>> {
+        if env.is_non_utf8(ENV_SECURITY_PROFILE) {
+            anyhow::bail!(
+                "{ENV_SECURITY_PROFILE} is not valid UTF-8 \
+                 (expected \"standard\" or \"asi-hard\")"
+            );
+        }
+
         let mut overlay: BTreeMap<&'static str, &'static str> = BTreeMap::new();
 
         // Stage 1 — DeploymentShape -> virtual overlay (NO set_var).
-        let shape_report = match evaluate_boot(app_config, env.get(ENV_SECURITY_PROFILE)) {
-            Ok((report, posture_pin)) => {
+        // Atomic: evaluate BOTH `evaluate_boot` and `evaluate_quarantine_unattributed`
+        // before mutating `overlay`, so `resolve_for_doctor` (`enforce_shape == false`)
+        // never partially pins `ENV_SECURITY_PROFILE="asi-hard"` when the quarantine
+        // floor fails (which would otherwise abort Stage 2 and crash `ai-memory doctor`).
+        let stage1 = evaluate_boot(app_config, env.get(ENV_SECURITY_PROFILE)).and_then(
+            |(report, posture_pin)| {
+                let quarantine_pin = evaluate_quarantine_unattributed(
+                    report.shape,
+                    env.get(FED_QUARANTINE_UNATTRIBUTED_ENV),
+                )?;
+                Ok((report, posture_pin, quarantine_pin))
+            },
+        );
+        let shape_report = match stage1 {
+            Ok((report, posture_pin, quarantine_pin)) => {
                 if let Some(value) = posture_pin {
                     overlay.insert(ENV_SECURITY_PROFILE, value);
                 }
-                match evaluate_quarantine_unattributed(
-                    report.shape,
-                    env.get(FED_QUARANTINE_UNATTRIBUTED_ENV),
-                ) {
-                    Ok(Some(value)) => {
-                        overlay.insert(FED_QUARANTINE_UNATTRIBUTED_ENV, value);
-                    }
-                    Ok(None) => {}
-                    Err(e) if enforce_shape => return Err(e),
-                    Err(_) => {}
+                if let Some(value) = quarantine_pin {
+                    overlay.insert(FED_QUARANTINE_UNATTRIBUTED_ENV, value);
                 }
                 report
             }
@@ -746,6 +784,21 @@ impl EffectivePolicy {
             .or_else(|| self.overlay.get(key).copied())
     }
 
+    /// Three-way lookup distinguishing a retained key that was unset at boot
+    /// ([`RetainedEnv::Unset`]) from a key outside [`RETAINED_POLICY_ENV_KEYS`]
+    /// ([`RetainedEnv::NotRetained`]).
+    #[must_use]
+    pub(crate) fn lookup_retained_env(&self, key: &str) -> RetainedEnv<'_> {
+        if let Some(val) = self.effective_env(key) {
+            return RetainedEnv::Present(val);
+        }
+        if RETAINED_POLICY_ENV_KEYS.contains(&key) {
+            RetainedEnv::Unset
+        } else {
+            RetainedEnv::NotRetained
+        }
+    }
+
     /// Returns `true` when `key` was present in the boot snapshot with a
     /// non-UTF-8 value.
     #[must_use]
@@ -1030,17 +1083,26 @@ mod tests {
                 Some("1")
             );
 
-            // Explicit standard override refuses boot.
+            // Explicit standard override refuses boot naming the floor + posture.
             let bad = EnvSnapshot::from_pairs([(ENV_SECURITY_PROFILE, "standard")]);
+            let std_err = EffectivePolicy::resolve(&cfg, &bad)
+                .expect_err(&format!("{shape} must refuse standard override"))
+                .to_string();
             assert!(
-                EffectivePolicy::resolve(&cfg, &bad).is_err(),
-                "{shape} must refuse standard override"
+                std_err.contains("FLOOR") && std_err.contains("asi-hard"),
+                "{shape} refusal must name FLOOR and asi-hard: {std_err}"
             );
-            // Explicit quarantine=0 refuses boot (either shape floor or asi-hard floor).
+            // Explicit quarantine=0 refuses boot naming the quarantine knob.
             let no_q = EnvSnapshot::from_pairs([(FED_QUARANTINE_UNATTRIBUTED_ENV, "0")]);
+            let q_err = EffectivePolicy::resolve(&cfg, &no_q)
+                .expect_err(&format!(
+                    "{shape} must refuse FED_QUARANTINE_UNATTRIBUTED=0"
+                ))
+                .to_string();
             assert!(
-                EffectivePolicy::resolve(&cfg, &no_q).is_err(),
-                "{shape} must refuse FED_QUARANTINE_UNATTRIBUTED=0"
+                q_err.contains(FED_QUARANTINE_UNATTRIBUTED_ENV)
+                    && (q_err.contains("FLOOR") || q_err.contains("asi-hard")),
+                "{shape} quarantine refusal must name knob and floor/posture: {q_err}"
             );
         }
 
@@ -1215,6 +1277,10 @@ mod tests {
                 crate::identity::admin_agent_ids(),
                 vec!["alice".to_string(), "bob".to_string()]
             );
+            assert_eq!(
+                crate::daemon_runtime::resolve_admin_agent_ids(None),
+                vec!["alice".to_string(), "bob".to_string()]
+            );
         });
 
         // Nested override + panic unwind restores cleanly.
@@ -1264,5 +1330,153 @@ mod tests {
         );
         assert!(hard_checks[0].pass, "asi-hard must pass check #1");
         assert!(hard_checks[1].pass, "asi-hard pins must pass check #2");
+    }
+
+    #[test]
+    fn resolve_for_doctor_stays_runnable_on_shape_and_quarantine_refusals() {
+        // Case 1: shape=production + explicit AI_MEMORY_SECURITY_PROFILE=standard
+        let prod_cfg = cfg_with_shape(DeploymentShape::Production);
+        let std_env = EnvSnapshot::from_pairs([(ENV_SECURITY_PROFILE, "standard")]);
+        let doc_prod = EffectivePolicy::resolve_for_doctor(&prod_cfg, &std_env)
+            .expect("resolve_for_doctor must succeed on production+standard so doctor can report");
+        assert_eq!(doc_prod.shape(), DeploymentShape::Production);
+        assert_eq!(doc_prod.posture, SecurityPosture::Standard);
+        assert!(!doc_prod.shape_report.posture_pinned);
+
+        // Case 2: shape=federated / hive + AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED=0
+        // Stage 1 must be atomic and MUST NOT pin asi-hard before rejecting quarantine=0,
+        // otherwise Stage 2 would abort `ai-memory doctor` with a loosening refusal.
+        for shape in [DeploymentShape::Federated, DeploymentShape::Hive] {
+            let cfg = cfg_with_shape(shape);
+            let bad_q = EnvSnapshot::from_pairs([(FED_QUARANTINE_UNATTRIBUTED_ENV, "0")]);
+            let doc_policy = EffectivePolicy::resolve_for_doctor(&cfg, &bad_q).expect(
+                "resolve_for_doctor must remain runnable under hardened shape + quarantine=0",
+            );
+            assert_eq!(doc_policy.shape(), shape);
+            assert_eq!(doc_policy.posture, SecurityPosture::Standard);
+            assert!(!doc_policy.shape_report.posture_pinned);
+            assert!(!doc_policy.fed_quarantine_unattributed);
+        }
+    }
+
+    #[test]
+    fn non_utf8_security_profile_and_policy_gates_fail_closed() {
+        // Non-UTF-8 AI_MEMORY_SECURITY_PROFILE refuses resolution fail-closed.
+        let bad_profile = EnvSnapshot::default().with_non_utf8(ENV_SECURITY_PROFILE);
+        let err = EffectivePolicy::resolve(&AppConfig::default(), &bad_profile)
+            .expect_err("non-UTF-8 AI_MEMORY_SECURITY_PROFILE must fail closed")
+            .to_string();
+        assert!(
+            err.contains(ENV_SECURITY_PROFILE) && err.contains("UTF-8"),
+            "unexpected non-UTF-8 posture refusal: {err}"
+        );
+
+        // Non-UTF-8 ENV_UNSTAMPED_MUTATION & ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE
+        // fail closed through EffectivePolicy.
+        let bad_gates = EnvSnapshot::default()
+            .with_non_utf8(ENV_UNSTAMPED_MUTATION)
+            .with_non_utf8(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE);
+        let policy = EffectivePolicy::resolve(&AppConfig::default(), &bad_gates).unwrap();
+        assert!(policy.is_env_non_utf8(ENV_UNSTAMPED_MUTATION));
+        assert!(policy.is_env_non_utf8(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE));
+        with_effective_policy(policy, || {
+            let stamp_err = crate::identity::owner_stamp::validate_boot_token()
+                .expect_err("non-UTF-8 ENV_UNSTAMPED_MUTATION must fail closed")
+                .to_string();
+            assert!(
+                stamp_err.contains(ENV_UNSTAMPED_MUTATION) && stamp_err.contains("UTF-8"),
+                "{stamp_err}"
+            );
+            let ef_err =
+                crate::enterprise_federation_posture::resolve_enterprise_federation_posture_required()
+                    .expect_err("non-UTF-8 ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE must fail closed")
+                    .to_string();
+            assert!(
+                ef_err.contains(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE)
+                    && ef_err.contains("UTF-8"),
+                "{ef_err}"
+            );
+        });
+    }
+
+    #[test]
+    fn retained_env_distinguishes_unset_retained_keys_from_unretained_keys() {
+        let policy =
+            EffectivePolicy::resolve(&AppConfig::default(), &EnvSnapshot::default()).unwrap();
+        assert_eq!(
+            policy.lookup_retained_env(REQUIRE_SIG_ENV),
+            RetainedEnv::Unset
+        );
+        assert_eq!(
+            policy.lookup_retained_env(REQUIRE_WITNESS_ENV),
+            RetainedEnv::Unset
+        );
+        assert_eq!(
+            policy.lookup_retained_env("AI_MEMORY_UNRETAINED_TEST_KEY_10749"),
+            RetainedEnv::NotRetained
+        );
+
+        let present_policy = EffectivePolicy::resolve(
+            &AppConfig::default(),
+            &EnvSnapshot::from_pairs([(REQUIRE_SIG_ENV, "0"), (REQUIRE_WITNESS_ENV, "1")]),
+        )
+        .unwrap();
+        assert_eq!(
+            present_policy.lookup_retained_env(REQUIRE_SIG_ENV),
+            RetainedEnv::Present("0")
+        );
+        assert_eq!(
+            present_policy.lookup_retained_env(REQUIRE_WITNESS_ENV),
+            RetainedEnv::Present("1")
+        );
+
+        // Under scoped standard policy, retained-and-unset keys honour the policy's
+        // unset state (default-ON true for env_flag_default_on, false for env_flag_enabled),
+        // while unretained keys fall through cleanly.
+        with_effective_policy(Arc::clone(&policy), || {
+            assert!(crate::federation::receive_auth::env_flag_default_on(
+                REQUIRE_SIG_ENV
+            ));
+            assert!(!crate::governance::audit::env_flag_enabled(
+                REQUIRE_WITNESS_ENV
+            ));
+            // Unretained key unset in process env uses each helper's normal default.
+            assert!(crate::federation::receive_auth::env_flag_default_on(
+                "AI_MEMORY_UNRETAINED_TEST_KEY_10749"
+            ));
+            assert!(!crate::governance::audit::env_flag_enabled(
+                "AI_MEMORY_UNRETAINED_TEST_KEY_10749"
+            ));
+        });
+        with_effective_policy(present_policy, || {
+            assert!(!crate::federation::receive_auth::env_flag_default_on(
+                REQUIRE_SIG_ENV
+            ));
+            assert!(crate::governance::audit::env_flag_enabled(
+                REQUIRE_WITNESS_ENV
+            ));
+        });
+    }
+
+    #[test]
+    fn install_global_is_first_writer_wins_in_isolated_process() {
+        if crate::config::run_env_isolated_child_or_spawn(
+            "effective_policy::tests::install_global_is_first_writer_wins_in_isolated_process",
+        ) {
+            return;
+        }
+        assert!(EffectivePolicy::installed().is_none());
+        let first = EffectivePolicy::resolve(
+            &AppConfig::default(),
+            &EnvSnapshot::from_pairs([(ENV_SECURITY_PROFILE, "asi-hard")]),
+        )
+        .unwrap();
+        let second =
+            EffectivePolicy::resolve(&AppConfig::default(), &EnvSnapshot::default()).unwrap();
+        assert!(EffectivePolicy::install_global(Arc::clone(&first)).is_ok());
+        assert!(EffectivePolicy::install_global(second).is_err());
+        let installed = EffectivePolicy::installed().expect("installed policy");
+        assert_eq!(installed.posture, SecurityPosture::AsiHard);
+        assert!(crate::security_profile::is_asi_hard());
     }
 }

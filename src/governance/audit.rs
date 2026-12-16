@@ -4135,17 +4135,20 @@ static LAST_WITNESSED_SEQ: AtomicI64 = AtomicI64::new(0);
 /// require_immutable_authorship_enabled}`) reuse the SAME truthy grammar
 /// instead of re-implementing a third copy.
 pub(crate) fn env_flag_enabled(name: &str) -> bool {
-    if let Some(enabled) = crate::effective_policy::EffectivePolicy::with_current(|p| match name {
+    if let Some(Some(v)) = crate::effective_policy::EffectivePolicy::with_current(|p| match name {
         REQUIRE_WITNESS_ENV => Some(p.require_witness),
         REQUIRE_CAUSE_BINDING_ENV => Some(p.require_cause_binding),
         REQUIRE_ROLE_SEPARATION_ENV => Some(p.require_role_separation),
         REQUIRE_ROLLBACK_CHECK_ENV => Some(p.require_rollback_check),
         crate::config::ENV_MIGRATION_REQUIRE_CORE_TABLES => Some(p.migration_require_core_tables),
-        _ => p
-            .effective_env(name)
-            .map(crate::security_profile::is_truthy),
-    }) && let Some(v) = enabled
-    {
+        _ => match p.lookup_retained_env(name) {
+            crate::effective_policy::RetainedEnv::Present(val) => {
+                Some(crate::security_profile::is_truthy(val))
+            }
+            crate::effective_policy::RetainedEnv::Unset => Some(false),
+            crate::effective_policy::RetainedEnv::NotRetained => None,
+        },
+    }) {
         return v;
     }
     std::env::var(name)
