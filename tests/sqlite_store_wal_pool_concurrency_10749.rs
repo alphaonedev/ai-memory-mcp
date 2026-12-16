@@ -17,7 +17,7 @@ mod tmp_retain;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -161,91 +161,133 @@ async fn sqlite_store_concurrent_ops_do_not_stall_tokio_worker_threads_10749() {
         seeded_ids.push(stored);
     }
 
-    // Independent Tokio timer task running alongside concurrent SQLite load.
-    let done = Arc::new(AtomicBool::new(false));
-    let ticks = Arc::new(AtomicUsize::new(0));
-    let done_clone = Arc::clone(&done);
-    let ticks_clone = Arc::clone(&ticks);
-    let ticker = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(5));
-        while !done_clone.load(Ordering::Relaxed) {
-            interval.tick().await;
-            ticks_clone.fetch_add(1, Ordering::Relaxed);
-        }
+    // Non-vacuous worker-non-starvation proof (CONCURRENCY-22 / TEST-02):
+    // Hold an active `BEGIN IMMEDIATE` write lock on an external SQLite
+    // connection (on its own OS thread) so 4 concurrent `SqliteStore::store`
+    // tasks (> `worker_threads = 2`) are genuinely blocked inside SQLite's
+    // `busy_timeout`. While those writes are actively blocked:
+    //   1. An independent 5 ms Tokio timer task MUST reach >= 5 ticks BEFORE
+    //      the external write lock is released (impossible if `SqliteStore`
+    //      blocked the 2 Tokio worker threads).
+    //   2. Concurrent WAL reads (`get`, `list`, `search`, `recall_hybrid`)
+    //      MUST complete cleanly BEFORE the external write lock is released
+    //      (proves WAL read-pool parallelism alongside a blocked writer).
+    let (locked_tx, locked_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let lock_path = f.path().to_path_buf();
+    let blocker_thread = std::thread::spawn(move || {
+        let ext = ai_memory::db::open(&lock_path).expect("open external writer");
+        ext.execute_batch("BEGIN IMMEDIATE")
+            .expect("external BEGIN IMMEDIATE");
+        locked_tx.send(()).expect("signal write lock held");
+        let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        ext.execute_batch("COMMIT").expect("external commit");
     });
+    locked_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("external writer acquired BEGIN IMMEDIATE");
 
-    // Fire mixed concurrent reads (WAL read pool) and writes (writer mutex),
-    // all offloaded via `spawn_blocking`.
-    let mut handles = Vec::new();
-    for worker in 0..12usize {
+    // Spawn 4 concurrent writes (> worker_threads = 2) that will block inside
+    // SQLite `busy_timeout` until `release_tx` releases `blocker_thread`.
+    let mut write_handles = Vec::new();
+    for w in 0..4usize {
         let store = Arc::clone(&store);
         let ctx = ctx.clone();
-        let target_id = seeded_ids[worker % seeded_ids.len()].clone();
-        handles.push(tokio::spawn(async move {
-            for iter in 0..4usize {
-                if worker % 3 == 0 {
-                    let id = format!("wal-concurrent-{worker}-{iter}");
-                    let mem = sample_memory(
-                        &id,
-                        "wal-pool",
-                        &format!("concurrent-title-{worker}-{iter}"),
-                        "concurrent write walnut payload",
-                        "ai:wal-pool-test",
-                    );
-                    let written = store.store(&ctx, &mem).await.expect("concurrent store");
-                    // Read-your-writes immediately through the WAL read pool.
-                    let fetched = store
-                        .get(&ctx, &written)
-                        .await
-                        .expect("read-your-writes get");
-                    assert_eq!(fetched.id, written);
-                    store
-                        .update(
-                            &ctx,
-                            &written,
-                            UpdatePatch {
-                                content: Some("updated walnut payload".to_string()),
-                                ..UpdatePatch::default()
-                            },
-                        )
-                        .await
-                        .expect("concurrent update");
-                } else {
-                    let got = store.get(&ctx, &target_id).await.expect("concurrent get");
-                    assert_eq!(got.id, target_id);
-                    let mut filter = Filter::default();
-                    filter.namespace = Some("wal-pool".to_string());
-                    filter.limit = 10;
-                    filter.skip_access_ledger = true;
-                    let listed = store.list(&ctx, &filter).await.expect("concurrent list");
-                    assert!(!listed.is_empty());
-                    let searched = store
-                        .search(&ctx, "walnut", &filter)
-                        .await
-                        .expect("concurrent search");
-                    assert!(!searched.is_empty());
-                    let recalled = store
-                        .recall_hybrid(&ctx, "walnut", None, &filter)
-                        .await
-                        .expect("concurrent recall_hybrid");
-                    assert!(!recalled.is_empty());
-                }
-            }
+        write_handles.push(tokio::spawn(async move {
+            let id = format!("wal-blocked-write-{w}");
+            let mem = sample_memory(
+                &id,
+                "wal-pool",
+                &format!("blocked-title-{w}"),
+                "concurrent blocked write walnut payload",
+                "ai:wal-pool-test",
+            );
+            let written = store.store(&ctx, &mem).await.expect("queued store");
+            let updated = store
+                .update(
+                    &ctx,
+                    &written,
+                    UpdatePatch {
+                        content: Some("updated walnut payload".to_string()),
+                        ..UpdatePatch::default()
+                    },
+                )
+                .await;
+            updated.expect("queued update");
+            written
         }));
     }
 
-    for h in handles {
-        h.await.expect("worker task joined cleanly");
-    }
-    // Give the ticker a small window if the DB burst completed super quickly.
-    tokio::time::sleep(Duration::from_millis(25)).await;
-    done.store(true, Ordering::Relaxed);
-    ticker.await.expect("ticker joined");
+    // Give the 4 write tasks a brief moment to enter `spawn_blocking` and hit
+    // SQLite's write lock before measuring timer progress.
+    tokio::time::sleep(Duration::from_millis(15)).await;
 
-    assert!(
-        ticks.load(Ordering::Relaxed) >= 3,
-        "independent Tokio timer task must make steady progress during SQLite load"
-    );
+    // Independent Tokio timer task: MUST hit >= 5 ticks WHILE the 4 writes are
+    // actively blocked in SQLite (zero post-completion sleep!).
+    let ticks_while_blocked = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut interval = tokio::time::interval(Duration::from_millis(5));
+        // Skip the immediate first tick so all 5 ticks require real reactor turns.
+        interval.tick().await;
+        let mut count = 0usize;
+        for _ in 0..5 {
+            interval.tick().await;
+            count += 1;
+        }
+        count
+    })
+    .await
+    .expect("independent Tokio timer stalled while SqliteStore writes were blocked");
+    assert_eq!(ticks_while_blocked, 5);
+
+    // Concurrent WAL reads MUST also complete while the writer is still held!
+    let mut read_handles = Vec::new();
+    for worker in 0..8usize {
+        let store = Arc::clone(&store);
+        let ctx = ctx.clone();
+        let target_id = seeded_ids[worker % seeded_ids.len()].clone();
+        read_handles.push(tokio::spawn(async move {
+            let got = store.get(&ctx, &target_id).await.expect("concurrent get");
+            assert_eq!(got.id, target_id);
+            let mut filter = Filter::default();
+            filter.namespace = Some("wal-pool".to_string());
+            filter.limit = 10;
+            filter.skip_access_ledger = true;
+            let listed = store.list(&ctx, &filter).await.expect("concurrent list");
+            assert!(!listed.is_empty());
+            let searched = store
+                .search(&ctx, "walnut", &filter)
+                .await
+                .expect("concurrent search");
+            assert!(!searched.is_empty());
+            let recalled = store
+                .recall_hybrid(&ctx, "walnut", None, &filter)
+                .await
+                .expect("concurrent recall_hybrid");
+            assert!(!recalled.is_empty());
+        }));
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        for h in read_handles {
+            h.await.expect("WAL read task joined cleanly");
+        }
+    })
+    .await
+    .expect("WAL pool reads stalled while external writer held BEGIN IMMEDIATE");
+
+    // Verify all 4 writes were still blocked (or at least release the external
+    // writer now and verify every queued write lands and is immediately readable).
+    release_tx.send(()).expect("release external writer");
+    blocker_thread.join().expect("blocker thread joined");
+
+    for h in write_handles {
+        let written = h.await.expect("queued write task joined cleanly");
+        let fetched = store
+            .get(&ctx, &written)
+            .await
+            .expect("read-your-writes get");
+        assert_eq!(fetched.id, written);
+        assert_eq!(fetched.content, "updated walnut payload");
+    }
 
     // Also verify `open_existing_read_only` still works cleanly off Tokio workers.
     let ro = SqliteStore::open_existing_read_only(f.path()).expect("open_existing_read_only");
@@ -395,6 +437,104 @@ async fn sqlite_store_recall_hybrid_uses_wired_vector_index_10749() {
     );
 }
 
+/// #10749 (TEST-01 security pin) — When `SqliteStore::recall_hybrid` consults
+/// a wired `SharedVectorIndex` for a non-admin caller, ANN hits pointing to
+/// another agent's `scope=private` memory or a `LifecycleState::Quarantined`
+/// memory MUST be withheld fail-closed while the caller-visible row is returned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sqlite_store_recall_hybrid_wired_vector_index_withholds_private_and_quarantined_10749() {
+    let tdir = fresh_dir();
+    let f = SidecarTempFile::new_in(tdir.path()).expect("tempfile");
+
+    let emb = vec![1.0_f32, 0.0, 0.0, 0.0];
+    let space = "test-space-sec-4d";
+    let admin_ctx = CallerContext::for_admin("ai:vi-sec-seed");
+    let seed_store = SqliteStore::open(f.path()).expect("open seed store");
+
+    let mut public_mem = sample_memory(
+        "vi-sec-public",
+        "vi-sec-ns",
+        "collective visible item",
+        "collective body visible to bob",
+        "alice",
+    );
+    public_mem.metadata = serde_json::json!({ "agent_id": "alice", "scope": "collective" });
+
+    let mut private_mem = sample_memory(
+        "vi-sec-private",
+        "vi-sec-ns",
+        "alice private secret",
+        "private body bob must never see",
+        "alice",
+    );
+    private_mem.metadata = serde_json::json!({ "agent_id": "alice", "scope": "private" });
+
+    let mut quarantined_mem = sample_memory(
+        "vi-sec-quarantined",
+        "vi-sec-ns",
+        "quarantined tainted item",
+        "quarantined body bob must never see",
+        "alice",
+    );
+    quarantined_mem.metadata = serde_json::json!({ "agent_id": "alice", "scope": "collective" });
+    quarantined_mem.lifecycle_state = ai_memory::models::LifecycleState::Quarantined;
+
+    for mem in [&public_mem, &private_mem, &quarantined_mem] {
+        seed_store
+            .store_with_embedding_no_overwrite(&admin_ctx, mem, Some(&emb), Some(space))
+            .await
+            .expect("seed sec memory");
+    }
+
+    // Populate ANN index with ALL THREE identical vectors so `search()` returns
+    // all 3 at cosine similarity 1.0 before SQLite/visibility filtering.
+    let search_calls = Arc::new(AtomicUsize::new(0));
+    let inner = VectorIndex::build(vec![
+        ("vi-sec-public".to_string(), emb.clone()),
+        ("vi-sec-private".to_string(), emb.clone()),
+        ("vi-sec-quarantined".to_string(), emb.clone()),
+    ]);
+    let spy = CountingVectorIndex {
+        inner,
+        search_calls: Arc::clone(&search_calls),
+    };
+    let shared_vi: SharedVectorIndex = Arc::new(tokio::sync::Mutex::new(Some(Box::new(spy))));
+    let wired_store = SqliteStore::open(f.path())
+        .expect("open wired sec store")
+        .with_vector_index(shared_vi);
+
+    let bob_ctx = CallerContext::for_agent("bob");
+    let mut filter = Filter::default();
+    filter.namespace = Some("vi-sec-ns".to_string());
+    filter.limit = 10;
+    filter.active_embedding_space = Some(space.to_string());
+    filter.skip_access_ledger = true;
+
+    let hits = wired_store
+        .recall_hybrid(&bob_ctx, "unrelated-fts-term", Some(&emb), &filter)
+        .await
+        .expect("non-admin recall_hybrid");
+
+    assert_eq!(
+        search_calls.load(Ordering::SeqCst),
+        1,
+        "wired vector_index must be consulted for non-admin recall_hybrid"
+    );
+    let ids: Vec<&str> = hits.iter().map(|(m, _)| m.id.as_str()).collect();
+    assert!(
+        ids.contains(&"vi-sec-public"),
+        "caller-visible collective ANN hit must be returned, got: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"vi-sec-private"),
+        "other agent's scope=private ANN hit MUST be withheld fail-closed, got: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"vi-sec-quarantined"),
+        "quarantined ANN hit MUST be withheld fail-closed, got: {ids:?}"
+    );
+}
+
 const TEST_API_KEY: &str = "wal-pool-concurrency-test-key";
 
 fn build_http_test_router() -> (axum::Router, SidecarTempFile, TempDir) {
@@ -477,7 +617,7 @@ fn build_http_test_router() -> (axum::Router, SidecarTempFile, TempDir) {
 /// no Tokio worker starvation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn handlers_create_and_verbose_recall_do_not_starve_tokio_workers_10749() {
-    let (router, _f, _tdir) = build_http_test_router();
+    let (router, f, _tdir) = build_http_test_router();
 
     // Seed one memory via POST /api/v1/memories (exercises create.rs offload).
     let create_req = Request::builder()
@@ -512,22 +652,96 @@ async fn handlers_create_and_verbose_recall_do_not_starve_tokio_workers_10749() 
         String::from_utf8_lossy(&body_bytes)
     );
 
-    let done = Arc::new(AtomicBool::new(false));
-    let ticks = Arc::new(AtomicUsize::new(0));
-    let done_clone = Arc::clone(&done);
-    let ticks_clone = Arc::clone(&ticks);
-    let ticker = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(5));
-        while !done_clone.load(Ordering::Relaxed) {
-            interval.tick().await;
-            ticks_clone.fetch_add(1, Ordering::Relaxed);
-        }
-    });
+    // Warm up the lazy HTTP `ReadPool` once before locking the writer so
+    // `pool_for(&app.db)` takes its lock-free fast path during the blocked-writer
+    // phase below (see `src/handlers/read_pool.rs::pool_for`).
+    let warmup_a2a = Request::builder()
+        .method("POST")
+        .uri("/api/v1/a2a")
+        .header("content-type", "application/json")
+        .header("x-api-key", TEST_API_KEY)
+        .header("x-agent-id", "http-conc-test")
+        .body(Body::from(
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": "warmup",
+                "method": "ListTasks",
+                "params": {}
+            })
+            .to_string(),
+        ))
+        .expect("build warmup a2a request");
+    let warmup_resp = router
+        .clone()
+        .oneshot(warmup_a2a)
+        .await
+        .expect("warmup a2a resp");
+    assert_eq!(warmup_resp.status(), StatusCode::OK);
 
-    let mut handles = Vec::new();
-    for i in 0..10usize {
+    // Non-vacuous HTTP worker-non-starvation proof (CONCURRENCY-22 / TEST-02):
+    // Hold `BEGIN IMMEDIATE` on an external writer so 3 concurrent HTTP creates
+    // (> worker_threads = 2) are actively blocked in SQLite `busy_timeout`.
+    // While those creates are blocked:
+    //   1. An independent 5 ms Tokio timer MUST advance 5 ticks BEFORE release.
+    //   2. Concurrent verbose `GET /api/v1/recall` (Stage (d) `db_read_op`) and
+    //      `POST /api/v1/a2a` `ListTasks` (`db_read_op`) MUST return 200 OK
+    //      BEFORE the external write lock is released.
+    let (locked_tx, locked_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let lock_path = f.path().to_path_buf();
+    let blocker_thread = std::thread::spawn(move || {
+        let ext = ai_memory::db::open(&lock_path).expect("open external writer");
+        ext.execute_batch("BEGIN IMMEDIATE")
+            .expect("external BEGIN IMMEDIATE");
+        locked_tx.send(()).expect("signal write lock held");
+        let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        ext.execute_batch("COMMIT").expect("external commit");
+    });
+    locked_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("external writer acquired BEGIN IMMEDIATE");
+
+    let mut create_handles = Vec::new();
+    for i in 0..3usize {
         let r = router.clone();
-        handles.push(tokio::spawn(async move {
+        create_handles.push(tokio::spawn(async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/v1/memories")
+                .header("content-type", "application/json")
+                .header("x-api-key", TEST_API_KEY)
+                .header("x-agent-id", "http-conc-test")
+                .body(Body::from(
+                    serde_json::json!({
+                        "tier": "long",
+                        "namespace": "http-conc",
+                        "title": format!("concurrent-http-blocked-{i}"),
+                        "content": format!("queued create walnut payload {i}")
+                    })
+                    .to_string(),
+                ))
+                .expect("build queued create request");
+            let resp = r.oneshot(req).await.expect("queued create resp");
+            let st = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .expect("read queued create body");
+            assert_eq!(
+                st,
+                StatusCode::CREATED,
+                "queued create #{i} failed: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+        }));
+    }
+
+    // Spawn 4 concurrent verbose recalls (`Accept-Provenance: verbose`, which
+    // runs Phase 1 + Stage (d) `decorate_memory_many` via `db_read_op` and
+    // Phase 2 observation ledger via `db_op`) alongside the 3 blocked creates.
+    let mut recall_handles = Vec::new();
+    for i in 0..4usize {
+        let r = router.clone();
+        recall_handles.push(tokio::spawn(async move {
             let req = Request::builder()
                 .method("GET")
                 .uri("/api/v1/recall?context=walnut&namespace=http-conc")
@@ -536,14 +750,39 @@ async fn handlers_create_and_verbose_recall_do_not_starve_tokio_workers_10749() 
                 .header("accept-provenance", "verbose")
                 .body(Body::empty())
                 .expect("build recall request");
-            let resp = r.clone().oneshot(req).await.expect("recall resp");
+            let resp = r.oneshot(req).await.expect("recall resp");
             assert_eq!(
                 resp.status(),
                 StatusCode::OK,
                 "verbose recall #{i} must return 200 OK"
             );
+        }));
+    }
 
-            // Also hit A2A JSON-RPC `ListTasks` (exercises handlers/a2a.rs db_read_op).
+    // Give the HTTP creates + recalls a brief window to enter `db_op` / SQLite wait.
+    tokio::time::sleep(Duration::from_millis(15)).await;
+
+    // 1. Timer MUST tick 5 times strictly WHILE the creates + recalls are blocked.
+    let ticks_while_blocked = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut interval = tokio::time::interval(Duration::from_millis(5));
+        interval.tick().await;
+        let mut count = 0usize;
+        for _ in 0..5 {
+            interval.tick().await;
+            count += 1;
+        }
+        count
+    })
+    .await
+    .expect("Tokio timer stalled while HTTP create/recall handlers were blocked in SQLite");
+    assert_eq!(ticks_while_blocked, 5);
+
+    // 2. Pure-read A2A `ListTasks` (`db_read_op` on WAL read pool) MUST return
+    //    200 OK WHILE the external writer lock is STILL held.
+    let mut a2a_handles = Vec::new();
+    for i in 0..6usize {
+        let r = router.clone();
+        a2a_handles.push(tokio::spawn(async move {
             let a2a_req = Request::builder()
                 .method("POST")
                 .uri("/api/v1/a2a")
@@ -568,16 +807,22 @@ async fn handlers_create_and_verbose_recall_do_not_starve_tokio_workers_10749() 
             );
         }));
     }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        for h in a2a_handles {
+            h.await.expect("A2A read task joined");
+        }
+    })
+    .await
+    .expect("A2A ListTasks stalled while external writer held BEGIN IMMEDIATE");
 
-    for h in handles {
-        h.await.expect("recall task joined");
+    // Release external writer and verify all queued creates + verbose recalls finish cleanly.
+    release_tx.send(()).expect("release external writer");
+    blocker_thread.join().expect("blocker thread joined");
+
+    for h in create_handles {
+        h.await.expect("queued create task joined");
     }
-    tokio::time::sleep(Duration::from_millis(25)).await;
-    done.store(true, Ordering::Relaxed);
-    ticker.await.expect("ticker joined");
-
-    assert!(
-        ticks.load(Ordering::Relaxed) >= 3,
-        "independent Tokio timer task must make steady progress during concurrent HTTP recall"
-    );
+    for h in recall_handles {
+        h.await.expect("verbose recall task joined");
+    }
 }

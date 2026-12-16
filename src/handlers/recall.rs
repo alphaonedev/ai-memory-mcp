@@ -1275,11 +1275,7 @@ async fn recall_response(
                             error = %e,
                             "recall (sqlite): decorate_memory_many dispatch failed"
                         );
-                        return (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(json!({ "error": format!("database error: {e}") })),
-                        )
-                            .into_response();
+                        return crate::handlers::errors::handler_error_500(&e);
                     }
                 }
             } else {

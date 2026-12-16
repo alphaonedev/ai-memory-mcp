@@ -1160,29 +1160,35 @@ async fn create_memory_postgres(
     // the `app.db` mutex tuple (populated on BOTH backends); read
     // `ttl_for_tier` in a tight scope with no `await` held so the shared
     // writer lock is never pinned across the network work below.
-    let expires_at = {
+    let (tier_default, mid_ttl_secs) = {
         let tier_for_ttl = body.tier.clone();
-        let tier_default = super::transport::db_op(app.db.clone(), move |lock| {
-            lock.2.ttl_for_tier(&tier_for_ttl)
+        match super::transport::db_op(app.db.clone(), move |lock| {
+            (
+                lock.2.ttl_for_tier(&tier_for_ttl),
+                lock.2.ttl_for_tier(&crate::models::Tier::Mid),
+            )
         })
         .await
-        .unwrap_or_else(|e| {
-            tracing::warn!(
-                target: super::transport::DB_OP_TRACE_TARGET,
-                error = %e,
-                "create_memory_postgres: ttl_for_tier lookup failed; falling back to default"
-            );
-            crate::config::ResolvedTtl::default().ttl_for_tier(&body.tier)
-        });
-        crate::handlers::parity::resolve_create_expires_at(
-            now,
-            // v1.0.0 #2399 — the long-tier permanence gate lives in the SSOT.
-            &body.tier,
-            body.expires_at.clone(),
-            body.ttl_secs,
-            tier_default,
-        )
+        {
+            Ok(ttls) => ttls,
+            Err(e) => {
+                tracing::error!(
+                    target: super::transport::DB_OP_TRACE_TARGET,
+                    error = %e,
+                    "create_memory_postgres: ttl_for_tier lookup failed"
+                );
+                return crate::handlers::errors::handler_error_500(&e);
+            }
+        }
     };
+    let expires_at = crate::handlers::parity::resolve_create_expires_at(
+        now,
+        // v1.0.0 #2399 — the long-tier permanence gate lives in the SSOT.
+        &body.tier,
+        body.expires_at.clone(),
+        body.ttl_secs,
+        tier_default,
+    );
     // #2743 — honour the request `on_conflict` disposition on the postgres
     // SINGLE-create path, closing the backend-parity asymmetry: this arm
     // ALWAYS upserted via `store_with_embedding`, while the sqlite
@@ -1269,12 +1275,7 @@ async fn create_memory_postgres(
         &now,
     );
     // #10646 G-03b — non-operator write caps & initial `asserted` corroboration stamp.
-    let mid_ttl_secs = app
-        .db
-        .lock()
-        .await
-        .2
-        .ttl_for_tier(&crate::models::Tier::Mid);
+    // `mid_ttl_secs` was fetched fail-closed above in the single `db_op` TTL lookup.
     let is_operator = crate::handlers::admin_role::is_admin_caller_trusted(app, headers, agent_id);
     let _ = crate::corroboration::apply_create_corroboration_policy(
         &mut mem,

@@ -56,18 +56,36 @@ impl SqliteReadPool {
     }
 
     /// Execute `op` against an available read-only connection.
+    ///
+    /// Poisoned slot mutexes are recovered cleanly in BOTH the `try_lock` ring
+    /// scan and the blocking fallback (`clear_poison()` + `ensure_autocommit`
+    /// sweep) so a panicking reader closure neither permanently sidelines a
+    /// pool slot nor leaves an open read snapshot behind.
     pub(super) fn with_conn<T>(&self, op: impl FnOnce(&rusqlite::Connection) -> T) -> T {
         let n = self.slots.len();
         let start = self.rr.fetch_add(1, Ordering::Relaxed) % n;
         for offset in 0..n {
             let idx = (start + offset) % n;
-            if let Ok(guard) = self.slots[idx].try_lock() {
-                return op(&guard);
+            match self.slots[idx].try_lock() {
+                Ok(guard) => return op(&guard),
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                    let guard = poisoned.into_inner();
+                    self.slots[idx].clear_poison();
+                    let _ = crate::storage::connection::ensure_autocommit(&guard);
+                    return op(&guard);
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {}
             }
         }
-        let guard = self.slots[start]
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = match self.slots[start].lock() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                let g = poisoned.into_inner();
+                self.slots[start].clear_poison();
+                let _ = crate::storage::connection::ensure_autocommit(&g);
+                g
+            }
+        };
         op(&guard)
     }
 
@@ -108,8 +126,12 @@ mod tests {
             )
         });
         assert!(
-            write_refused.is_err(),
-            "WAL pool reader must refuse writes (query_only = ON)"
+            matches!(
+                write_refused,
+                Err(rusqlite::Error::SqliteFailure(err, _))
+                    if err.code == rusqlite::ErrorCode::ReadOnly
+            ),
+            "WAL pool reader must refuse writes with ErrorCode::ReadOnly, got: {write_refused:?}"
         );
 
         // Hold an active write transaction on the writer connection while two
@@ -144,5 +166,46 @@ mod tests {
         assert_eq!(t1.join().expect("reader 1"), 0);
         assert_eq!(t2.join().expect("reader 2"), 0);
         txn.commit().expect("commit txn");
+    }
+
+    #[test]
+    fn wal_read_pool_recovers_and_clears_poisoned_slot_10749() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("temp db");
+        let _writer = crate::db::open(tmp.path()).expect("open writer");
+        let pool = SqliteReadPool::open(tmp.path(), 1).expect("open 1-slot wal read pool");
+
+        // Poison the single slot while holding an open read transaction.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.with_conn(|conn| {
+                conn.execute_batch("BEGIN DEFERRED")
+                    .expect("begin read txn");
+                assert!(!conn.is_autocommit(), "read txn must be open before panic");
+                panic!("simulated reader panic");
+            });
+        }));
+        assert!(panicked.is_err(), "closure must panic to poison the slot");
+        assert!(
+            pool.slots[0].is_poisoned(),
+            "slot mutex must be poisoned after panic"
+        );
+
+        // Next `with_conn` must recover via the `try_lock` ring scan, clear
+        // poison, roll back the lingering read transaction, and succeed.
+        let (autocommit, count) = pool.with_conn(|conn| {
+            let ac = conn.is_autocommit();
+            let n: i64 = conn
+                .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                .expect("count after recovery");
+            (ac, n)
+        });
+        assert!(
+            autocommit,
+            "recovered reader slot must be swept back to autocommit"
+        );
+        assert_eq!(count, 0);
+        assert!(
+            !pool.slots[0].is_poisoned(),
+            "slot poison must be cleared after recovery"
+        );
     }
 }
