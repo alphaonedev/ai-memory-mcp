@@ -55,11 +55,14 @@ total-inconsistent file is a failure, never a pass (fail closed). Standard
 library only, Python 3.9+.
 """
 import argparse
+import json
+import os
 import re
+import stat
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 
 def _load_workflow_annotation():
@@ -110,6 +113,12 @@ BIN_PREFIX = 'bin/'
 EXAMPLE_PREFIX = 'example/'
 EXAMPLE_SRC_PREFIX = 'examples/'
 DEFAULT_MAX_LIST = 40
+CONSOLIDATION_MAP_VERSION = 1
+MAX_CONSOLIDATION_MAP_BYTES = 10_000_000
+_CONSOLIDATION_TOP_KEYS = frozenset(('version', 'mappings', '_comment'))
+_CONSOLIDATION_ENTRY_KEYS = frozenset(('new_bin', 'mod_prefix'))
+_BIN_NAME_RE = re.compile(r'\A[A-Za-z_][A-Za-z0-9_-]*\Z')
+_MOD_PREFIX_RE = re.compile(r'\A[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*\Z')
 
 # ESC, or the two characters ^[ that `gh run view --log` prints in its place.
 _ANSI_RE = re.compile(r'(?:\x1b|\^\[)\[[0-9;]*[A-Za-z]')
@@ -214,6 +223,16 @@ def _classify(status: str, attempt: bool) -> Optional[str]:
 
 Key = Tuple[str, str]
 Outcomes = Dict[Key, str]
+ConsolidationTarget = Tuple[str, str]  # (normalized new_bin, mod_prefix)
+ConsolidationMap = Dict[str, ConsolidationTarget]  # normalized old_bin -> (new_bin, mod_prefix)
+
+
+class RemapResult(NamedTuple):
+    """Outcome of remapping baseline keys through a consolidation parity map."""
+    outcomes: Outcomes
+    remapped_tests: int
+    matched_bins: List[str]
+    unused_bins: List[str]
 
 
 class ParseError(Exception):
@@ -471,6 +490,163 @@ def parse_junit(text: str) -> Outcomes:
     return out
 
 
+def _reject_duplicate_json_keys(pairs: List[Tuple[str, object]]) -> Dict[str, object]:
+    """json.loads object_pairs_hook that fails closed on any duplicate key in a JSON object."""
+    obj: Dict[str, object] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError('duplicate JSON key %r' % key)
+        obj[key] = value
+    return obj
+
+
+def _read_regular_file_bounded(path: str, label: str, max_bytes: int) -> str:
+    """Read a regular UTF-8 file without following symlinks and within a byte cap."""
+    if not path or not path.strip():
+        raise ParseError('%s path must be non-empty' % label)
+    raw_path = os.path.abspath(path)
+    parent_real = os.path.realpath(os.path.dirname(raw_path))
+    target_real = os.path.realpath(raw_path)
+    try:
+        inside_parent = os.path.commonpath([parent_real, target_real]) == parent_real
+    except ValueError:
+        inside_parent = False
+    if os.path.islink(raw_path) and not inside_parent:
+        raise ParseError('%s %s: symlink escapes its parent directory' % (label, path))
+    if os.path.islink(raw_path):
+        raise ParseError('%s %s: refused symlink (regular file required)' % (label, path))
+    flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(raw_path, flags)
+    except OSError as exc:
+        raise ParseError('cannot read %s %s: %s' % (label, path, exc))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ParseError('%s %s: not a regular file' % (label, path))
+        if st.st_size > max_bytes:
+            raise ParseError('%s %s: exceeds maximum size of %d bytes' % (label, path, max_bytes))
+        chunks = []
+        total_read = 0
+        while total_read <= max_bytes:
+            chunk = os.read(fd, min(65536, max_bytes + 1 - total_read))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total_read += len(chunk)
+        data = b''.join(chunks)
+    except OSError as exc:
+        raise ParseError('cannot read %s %s: %s' % (label, path, exc))
+    finally:
+        os.close(fd)
+    if len(data) > max_bytes:
+        raise ParseError('%s %s: exceeds maximum size of %d bytes' % (label, path, max_bytes))
+    try:
+        return data.decode('utf-8')
+    except UnicodeDecodeError as exc:
+        raise ParseError('%s %s: invalid UTF-8: %s' % (label, path, exc))
+
+
+def parse_consolidation_map(text: str, source: str = '<consolidation-map>') -> ConsolidationMap:
+    """Parse and validate a consolidation parity map JSON document (fail closed)."""
+    try:
+        data = json.loads(text, object_pairs_hook=_reject_duplicate_json_keys)
+    except (ValueError, TypeError) as exc:
+        raise ParseError('consolidation map %s: malformed JSON: %s' % (source, exc))
+    if not isinstance(data, dict):
+        raise ParseError('consolidation map %s: root must be a JSON object' % source)
+    unknown_top = sorted(set(data) - _CONSOLIDATION_TOP_KEYS)
+    if unknown_top:
+        raise ParseError('consolidation map %s: unexpected top-level key(s): %s' % (source, ', '.join(unknown_top)))
+    if '_comment' in data and not isinstance(data['_comment'], str):
+        raise ParseError('consolidation map %s: optional "_comment" field must be a string' % source)
+    if 'version' not in data:
+        raise ParseError('consolidation map %s: missing required "version" field' % source)
+    version = data['version']
+    if type(version) is not int or version != CONSOLIDATION_MAP_VERSION:
+        raise ParseError('consolidation map %s: unsupported version %r (expected %d)'
+                         % (source, version, CONSOLIDATION_MAP_VERSION))
+    if 'mappings' not in data or not isinstance(data['mappings'], dict):
+        raise ParseError('consolidation map %s: "mappings" must be a JSON object' % source)
+    parsed: ConsolidationMap = {}
+    raw_by_norm: Dict[str, str] = {}
+    targets: Dict[ConsolidationTarget, str] = {}
+    for old_bin, entry in data['mappings'].items():
+        if not isinstance(old_bin, str) or not old_bin or not _BIN_NAME_RE.fullmatch(old_bin):
+            raise ParseError('consolidation map %s: invalid old_bin %r' % (source, old_bin))
+        old_key = _norm(old_bin)
+        if old_key == LIB_KEY:
+            raise ParseError('consolidation map %s: old_bin %r is reserved (%s)' % (source, old_bin, LIB_KEY))
+        if old_key in raw_by_norm:
+            raise ParseError('consolidation map %s: duplicate old_bin after normalization: %r and %r'
+                             % (source, raw_by_norm[old_key], old_bin))
+        raw_by_norm[old_key] = old_bin
+        if not isinstance(entry, dict):
+            raise ParseError('consolidation map %s: entry for %r must be a JSON object' % (source, old_bin))
+        if set(entry) != _CONSOLIDATION_ENTRY_KEYS:
+            raise ParseError('consolidation map %s: entry for %r must have exact keys "new_bin" and "mod_prefix"'
+                             % (source, old_bin))
+        new_bin = entry['new_bin']
+        mod_prefix = entry['mod_prefix']
+        if not isinstance(new_bin, str) or not new_bin or not _BIN_NAME_RE.fullmatch(new_bin):
+            raise ParseError('consolidation map %s: entry for %r has invalid new_bin %r'
+                             % (source, old_bin, new_bin))
+        new_key = _norm(new_bin)
+        if new_key == LIB_KEY:
+            raise ParseError('consolidation map %s: entry for %r targets reserved binary %r'
+                             % (source, old_bin, LIB_KEY))
+        if not isinstance(mod_prefix, str) or not mod_prefix or not _MOD_PREFIX_RE.fullmatch(mod_prefix):
+            raise ParseError('consolidation map %s: entry for %r has invalid mod_prefix %r'
+                             % (source, old_bin, mod_prefix))
+        target = (new_key, mod_prefix)
+        if target in targets:
+            raise ParseError('consolidation map %s: duplicate target (%s, %s) claimed by both %r and %r'
+                             % (source, new_key, mod_prefix, targets[target], old_bin))
+        targets[target] = old_bin
+        parsed[old_key] = target
+    return parsed
+
+
+def load_consolidation_map(path: str) -> ConsolidationMap:
+    """Load and validate a consolidation parity map JSON file from disk."""
+    text = _read_regular_file_bounded(path, 'consolidation map', MAX_CONSOLIDATION_MAP_BYTES)
+    return parse_consolidation_map(text, source=path)
+
+
+def apply_consolidation_map(baseline: Outcomes, mapping: ConsolidationMap,
+                            strict: bool = False) -> RemapResult:
+    """Remap baseline ``(old_bin, test_name)`` keys to ``(new_bin, mod_prefix::test_name)`` bijectively.
+
+    Fail closed on any collision where two distinct baseline tests map to the same canonical target key,
+    and (when ``strict`` is True) on any map entry that matched zero baseline tests.
+    """
+    remapped: Outcomes = {}
+    origin: Dict[Key, Key] = {}
+    matched_bins: Set[str] = set()
+    remapped_tests = 0
+    for key, outcome in baseline.items():
+        binary, test_name = key
+        if binary in mapping:
+            new_bin, mod_prefix = mapping[binary]
+            target_key = (new_bin, '%s::%s' % (mod_prefix, test_name))
+            matched_bins.add(binary)
+            remapped_tests += 1
+        else:
+            target_key = key
+        if target_key in origin:
+            raise ParseError('consolidation map collision: baseline tests %r and %r both map to %r'
+                             % (origin[target_key], key, target_key))
+        origin[target_key] = key
+        remapped[target_key] = outcome
+    unused_bins = sorted(set(mapping) - matched_bins)
+    if strict and unused_bins:
+        preview = ', '.join(unused_bins[:10])
+        suffix = ' (+%d more)' % (len(unused_bins) - 10) if len(unused_bins) > 10 else ''
+        raise ParseError('consolidation map has %d unused entr%s not present in baseline: %s%s'
+                         % (len(unused_bins), 'y' if len(unused_bins) == 1 else 'ies', preview, suffix))
+    return RemapResult(remapped, remapped_tests, sorted(matched_bins), unused_bins)
+
+
 def compare(baseline: Outcomes, candidate: Outcomes) -> Report:
     """Set and outcome difference; an empty side is refused."""
     if not baseline or not candidate:
@@ -542,6 +718,10 @@ def build_parser() -> argparse.ArgumentParser:
                         'matched at the end of the line, and a marker with no such predecessor exits 2, as does a marker on the '
                         'same line as a status word and text after the marker), SETUP script lines are not tests')
     parser.add_argument('--nextest-junit', nargs='+', default=[], metavar='FILE', help='candidate: nextest JUnit XML')
+    parser.add_argument('--consolidation-map', default=None, metavar='JSON',
+                        help='optional JSON map remapping baseline old_bin -> {new_bin, mod_prefix} for test binary consolidation parity')
+    parser.add_argument('--strict-consolidation-map', action='store_true',
+                        help='with --consolidation-map, exit 2 if any mapped old_bin is absent from the baseline')
     parser.add_argument('--max-list', type=int, default=DEFAULT_MAX_LIST, help='rows printed per difference list')
     return parser
 
@@ -554,12 +734,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         if not (args.nextest_log or args.nextest_junit):
             raise ParseError('a candidate is required: --nextest-log and/or --nextest-junit')
+        if args.strict_consolidation_map and args.consolidation_map is None:
+            raise ParseError('--strict-consolidation-map requires --consolidation-map')
+        consolidation_map = (load_consolidation_map(args.consolidation_map)
+                             if args.consolidation_map is not None else None)
         base_scan = _load(scan_cargo_log, args.cargo_log)
         cand_scan = _load(scan_nextest_log, args.nextest_log)
         check_totals('cargo', base_scan)
         if args.nextest_log:
             check_totals('nextest', cand_scan)
         baseline, candidate = base_scan.outcomes, cand_scan.outcomes
+        remap_result: Optional[RemapResult] = None
+        if consolidation_map is not None:
+            remap_result = apply_consolidation_map(baseline, consolidation_map, strict=args.strict_consolidation_map)
+            baseline = remap_result.outcomes
         for text in _read(args.nextest_junit):
             for key, outcome in parse_junit(text).items():
                 _merge(candidate, key, outcome)
@@ -568,6 +756,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         wa.err('compare_test_sets: %s' % exc)
         return EXIT_UNUSABLE
     wa.out(render(report, max(args.max_list, 0)))
+    if remap_result is not None:
+        wa.out('consolidation map: %d baseline tests remapped across %d of %d mapped binaries (%d unused)'
+               % (remap_result.remapped_tests, len(remap_result.matched_bins),
+                  len(remap_result.matched_bins) + len(remap_result.unused_bins), len(remap_result.unused_bins)))
     wa.out('totals: cargo %d of %d, nextest %s (parsed per-test lines of the runners\' own totals)'
            % (base_scan.parsed, base_scan.total,
               ('%d of %d' % (cand_scan.parsed, cand_scan.total)) if args.nextest_log else 'junit only, no totals'))

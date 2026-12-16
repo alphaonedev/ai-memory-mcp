@@ -291,7 +291,6 @@
   "test:envelope_column_type_fail_closed_4133": 66.49,
   "test:epoch_apply_s5": 11.09,
   "test:epoch_apply_s5_pg": 2.84,
-  "test:epoch_contract_conformance": 0.0,
   "test:equivocation_proof_golden": 0.0,
   "test:erasure_cold_tier_2064": 131.89,
   "test:erasure_fanout_g30": 13.34,

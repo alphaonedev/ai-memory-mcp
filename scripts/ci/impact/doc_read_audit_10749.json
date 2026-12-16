@@ -1,0 +1,2675 @@
+{
+  "version": 1,
+  "issue": "#10749",
+  "base_sha": "913f27eccc1f7b418b72d2ae618fbe3ea13141e1",
+  "summary": {
+    "total_rust_files_audited": 200,
+    "tests_rs_in_read_set_at_base": 98,
+    "tests_rs_doc_mention_only_at_base": 81,
+    "src_rs_in_read_set_at_base": 18,
+    "other_rs_in_read_set_at_base": 3,
+    "migrated_count": 8,
+    "migrated_rust_tests_ported": 48,
+    "kept_rust_coupled_count": 192,
+    "removed_test_read_globs_count": 11
+  },
+  "removed_test_read_globs": [
+    {
+      "glob": "docs/reference/ARCHITECTURE_REFERENCE.md",
+      "reason": "migrated_to_c8_precheck",
+      "migrated_from": [
+        "tests/identity_docs_pins_8504_8510.rs",
+        "tests/wake_hub_verifier_wording_7786.rs",
+        "tests/wake_sink_scope_wording_7790.rs"
+      ]
+    },
+    {
+      "glob": "docs/contracts/**",
+      "reason": "migrated_to_c8_precheck",
+      "migrated_from": [
+        "tests/epoch_contract_conformance.rs"
+      ]
+    },
+    {
+      "glob": "docs/governance/**",
+      "reason": "migrated_to_c8_precheck",
+      "migrated_from": [
+        "tests/signed_rule_pack_template_1980.rs"
+      ]
+    },
+    {
+      "glob": "docs/security/audit-trail-coverage.md",
+      "reason": "migrated_to_c8_precheck",
+      "migrated_from": [
+        "tests/fit_docs_b_false_claims_4000_4009.rs"
+      ]
+    },
+    {
+      "glob": "docs/rationale/academic-context.md",
+      "reason": "already_unreferenced_stale_glob",
+      "migrated_from": []
+    },
+    {
+      "glob": "docs/reviews/branch-hygiene-3x7-2026-09-18.*",
+      "reason": "already_unreferenced_stale_glob",
+      "migrated_from": []
+    },
+    {
+      "glob": "docs/reviews/issue-audit-3x7-r2-2026-09-18.md",
+      "reason": "already_unreferenced_stale_glob",
+      "migrated_from": []
+    },
+    {
+      "glob": "docs/reviews/opus5-1x3-baml-paw-20260919-evidence/assessor-*.md",
+      "reason": "already_unreferenced_stale_glob",
+      "migrated_from": []
+    },
+    {
+      "glob": "docs/v0.7.0/mtp-bench-2026-05-17.md",
+      "reason": "already_unreferenced_stale_glob",
+      "migrated_from": []
+    },
+    {
+      "glob": "docs/v070-changelog.html",
+      "reason": "already_unreferenced_stale_glob",
+      "migrated_from": []
+    },
+    {
+      "glob": "docs/whats-new-v08.html",
+      "reason": "already_unreferenced_stale_glob",
+      "migrated_from": []
+    }
+  ],
+  "migrated": [
+    {
+      "rust_file": "tests/claude_md_vote_shape_8604.rs",
+      "status": "migrated",
+      "target_script": "scripts/ci/check_migrated_doc_gates.py",
+      "check_id": "claude_md_vote_shape_8604",
+      "rust_tests_ported": 30,
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "CLAUDE.md"
+      ],
+      "freed_globs": [],
+      "note": "CLAUDE.md is still read by tests/claude_md_kind_vocab_1589.rs (links ai_memory::models::MemoryKind) and tests/issue_3627_retired_llm_alias.rs."
+    },
+    {
+      "rust_file": "tests/epoch_contract_conformance.rs",
+      "status": "migrated",
+      "target_script": "scripts/ci/check_migrated_doc_gates.py",
+      "check_id": "epoch_contract_conformance_1853",
+      "rust_tests_ported": 3,
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "docs/contracts/epoch_manifest.schema.json"
+      ],
+      "freed_globs": [
+        "docs/contracts/**"
+      ],
+      "note": "Sole Rust reader of docs/contracts/epoch_manifest.schema.json."
+    },
+    {
+      "rust_file": "tests/fit_docs_b_false_claims_4000_4009.rs",
+      "status": "migrated",
+      "target_script": "scripts/ci/check_migrated_doc_gates.py",
+      "check_id": "fit_docs_b_false_claims_4000_4009",
+      "rust_tests_ported": 5,
+      "docs_read_count": 11,
+      "docs_read_sample": [
+        "SECURITY.md",
+        "clients/anthropic-shim-py/README.md",
+        "clients/anthropic-shim-ts/README.md",
+        "clients/host-adapter-shim/README.md",
+        "clients/openai-shim-py/README.md",
+        "clients/openai-shim-ts/README.md",
+        "docs/CLI_REFERENCE.md",
+        "docs/SECURITY.md",
+        "docs/compliance/honest-limitations.md",
+        "docs/compliance/nsa-csi-mcp-security-mapping.md"
+      ],
+      "freed_globs": [
+        "docs/security/audit-trail-coverage.md"
+      ],
+      "note": "Pure text doc-claim check with static premise anchors (zero ai_memory imports); frees docs/security/audit-trail-coverage.md and removes binary from pg_isolate_serial_residual.txt."
+    },
+    {
+      "rust_file": "tests/identity_docs_pins_8504_8510.rs",
+      "status": "migrated",
+      "target_script": "scripts/ci/check_migrated_doc_gates.py",
+      "check_id": "identity_docs_pins_8504_8510",
+      "rust_tests_ported": 2,
+      "docs_read_count": 2,
+      "docs_read_sample": [
+        "docs/ADMIN_GUIDE.md",
+        "docs/reference/ARCHITECTURE_REFERENCE.md"
+      ],
+      "freed_globs": [
+        "docs/reference/ARCHITECTURE_REFERENCE.md"
+      ],
+      "note": "docs/ADMIN_GUIDE.md is still read by tests/serve_integration.rs (#6236); ARCHITECTURE_REFERENCE.md is now freed alongside #7786 and #7790."
+    },
+    {
+      "rust_file": "tests/qual_changelog_no_duplicate_bullets.rs",
+      "status": "migrated",
+      "target_script": "scripts/ci/check_migrated_doc_gates.py",
+      "check_id": "changelog_no_duplicate_bullets_8583",
+      "rust_tests_ported": 1,
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "CHANGELOG.md"
+      ],
+      "freed_globs": [],
+      "note": "CHANGELOG.md still has a string literal in tests/key_dir_bind_guard_9730.rs, so CHANGELOG.md remains in test_read_globs."
+    },
+    {
+      "rust_file": "tests/signed_rule_pack_template_1980.rs",
+      "status": "migrated",
+      "target_script": "scripts/ci/check_migrated_doc_gates.py",
+      "check_id": "signed_rule_pack_template_1980",
+      "rust_tests_ported": 2,
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "docs/governance/refuse-by-default-rules.template.json"
+      ],
+      "freed_globs": [
+        "docs/governance/**"
+      ],
+      "note": "Sole Rust reader of docs/governance/refuse-by-default-rules.template.json."
+    },
+    {
+      "rust_file": "tests/wake_hub_verifier_wording_7786.rs",
+      "status": "migrated",
+      "target_script": "scripts/ci/check_migrated_doc_gates.py",
+      "check_id": "wake_hub_verifier_wording_7786",
+      "rust_tests_ported": 3,
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "docs/reference/ARCHITECTURE_REFERENCE.md"
+      ],
+      "freed_globs": [
+        "docs/reference/ARCHITECTURE_REFERENCE.md"
+      ],
+      "note": "Pure text doc/comment wording check (zero ai_memory imports); frees ARCHITECTURE_REFERENCE.md together with #8504/#8510 and #7790."
+    },
+    {
+      "rust_file": "tests/wake_sink_scope_wording_7790.rs",
+      "status": "migrated",
+      "target_script": "scripts/ci/check_migrated_doc_gates.py",
+      "check_id": "wake_sink_scope_wording_7790",
+      "rust_tests_ported": 2,
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "docs/reference/ARCHITECTURE_REFERENCE.md"
+      ],
+      "freed_globs": [
+        "docs/reference/ARCHITECTURE_REFERENCE.md"
+      ],
+      "note": "Pure text doc/comment wording check (zero ai_memory imports); frees ARCHITECTURE_REFERENCE.md together with #8504/#8510 and #7786."
+    }
+  ],
+  "kept_rust_coupled": [
+    {
+      "rust_file": "benches/longmemeval_reflection.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_other",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "docs/benchmarks/longmemeval-reflection.md"
+      ],
+      "reasons": [
+        "bench_or_example_target"
+      ]
+    },
+    {
+      "rust_file": "examples/atomise_roundtrip.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_other",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "cookbook/atomisation/README.md"
+      ],
+      "reasons": [
+        "bench_or_example_target",
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "examples/gen_tls_fixtures.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_other",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "tests/fixtures/tls/README.md"
+      ],
+      "reasons": [
+        "bench_or_example_target"
+      ]
+    },
+    {
+      "rust_file": "src/cli/commands/export_reflections/private_file/tests.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "governance/control-plane/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src"
+      ]
+    },
+    {
+      "rust_file": "src/cli/doctor.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 2,
+      "docs_read_sample": [
+        "tools/auto-link-detector/README.md",
+        "tools/transcript-extractor/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "src/config.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "governance/control-plane/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "src/daemon_runtime.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 2,
+      "docs_read_sample": [
+        "PERFORMANCE.md",
+        "governance/control-plane/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src",
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "src/daemon_runtime_shutdown_tests.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "tests/fixtures/tls/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src"
+      ]
+    },
+    {
+      "rust_file": "src/encryption/mod.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "product_or_inline_unit_source_under_src",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store",
+        "covered_by_rules_json_walk_guard",
+        "docs_reads_guarded_by_walk_guard"
+      ]
+    },
+    {
+      "rust_file": "src/governance/audit.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 67,
+      "docs_read_sample": [
+        "README.md",
+        "benchmarks/competitive-benchmarks/README.md",
+        "benchmarks/longmemeval/README.md",
+        "benchmarks/swarm_bench/README.md",
+        "clients/anthropic-shim-py/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src",
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "src/logging.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src",
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "src/mcp/tools/store/forward_key_9367_tests.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src"
+      ]
+    },
+    {
+      "rust_file": "src/mcp/tools/store/legacy_classifier_9213_tests.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src"
+      ]
+    },
+    {
+      "rust_file": "src/security_profile.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "PERFORMANCE.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src"
+      ]
+    },
+    {
+      "rust_file": "src/signed_events.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "src/storage/connection.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src",
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "src/storage/reflect_seal_txn_10408_tests.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "src/storage/row_attest/tests.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 5,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "src/storage/snapshot_nofollow_8950_tests.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 5,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src"
+      ]
+    },
+    {
+      "rust_file": "src/test_support.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "tests/fixtures/tls/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src"
+      ]
+    },
+    {
+      "rust_file": "src/yaml_frontmatter.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_src",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "product_or_inline_unit_source_under_src"
+      ]
+    },
+    {
+      "rust_file": "tests/accept_provenance_http.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/acceptance/acceptance_nhi_sqlite.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/agent_id_env_lock_gate_3517.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/agent_id_refusal_9616.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/agent_id_refusal_9616/ratchet.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 8,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "spawns_subprocess_or_cli_binary"
+      ]
+    },
+    {
+      "rust_file": "tests/agent_id_seam_structural_3523.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/agent_projection_write_sites_8341.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 5,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/api_reference_http_sweep_3416.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "docs/API_REFERENCE.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/api_reference_memory_graph_sweep_3428.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 3,
+      "docs_read_sample": [
+        "docs/API_REFERENCE.md",
+        "docs/CLI_REFERENCE.md",
+        "docs/USER_GUIDE.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/append_only_spine_guard_g6.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 5,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/archive_purge_all_callers_allowlist_9945.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 7,
+      "docs_read_sample": [
+        "changelog.d/9945.fixed.md",
+        "docs/ci/PG-ISOLATION.md",
+        "docs/kg-backend-fallback.md",
+        "docs/reviews/gpt6-astra-20260905-evidence/issues-coverage.csv",
+        "docs/superpowers/handoff/2026-09-03-codex-conductor-handoff.md"
+      ],
+      "reasons": [
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/atomise_async_http_write_2984.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "governance/control-plane/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/attest_level_stamp_values_3548.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "docs/API_REFERENCE.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/attest_level_string_invariant.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/authority_boundary_structural_3549.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 5,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/b3_precompute_doesnt_block_serve.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/batman_atomise_wiring_2983.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "governance/control-plane/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/batman_memory_kind_count_7274.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "docs/batman-active-mode.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/bias_displacement_invariants_2_6.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/boot_exit_code_contract_9645.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/boot_primitive_contract.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/calibration_t0.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/capture_layers_perf_budget.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/capture_turn_security_integrity.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/cert_3607_posture_ladder_5036.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 174,
+      "docs_read_sample": [
+        "docs/compliance/BALLOT-PROCEDURE.md",
+        "docs/compliance/CERT-AMENDMENT-LEDGER-RULES.md",
+        "docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md",
+        "docs/compliance/MISSION-CRITICAL-CERTIFICATION-STANDARD-v1.md",
+        "docs/compliance/PROCUREMENT-APPENDIX-v1.0.0.md"
+      ],
+      "reasons": [
+        "spawns_subprocess_or_cli_binary"
+      ]
+    },
+    {
+      "rust_file": "tests/checkpoint_cas_2396.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/child_stdin_write_report_8734.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 4,
+      "docs_read_sample": [
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary"
+      ]
+    },
+    {
+      "rust_file": "tests/claude_md_kind_vocab_1589.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "CLAUDE.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/cli/export_reflections.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/cli_serve_help_text.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 2,
+      "docs_read_sample": [
+        "SECURITY.md",
+        "docs/SECURITY.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary"
+      ]
+    },
+    {
+      "rust_file": "tests/cli_subcommand_count_invariant.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/cli_write_verb_pg_refuse_ceiling_2572.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/common/mcp_wait.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/common/mod.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/config_precedence.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/conformance_corpus.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 4,
+      "docs_read_sample": [
+        "conformance/README.md",
+        "conformance/ROSETTA.md",
+        "docs/spec/PORTABILITY-V2.md",
+        "docs/v1.0.0/format-decisions/SIGNABLE-WRITE-V2-AND-VERIFIER-SPEC-DRAFT.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/conformance_export_roundtrip_2030.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/conformance_readers.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 2,
+      "docs_read_sample": [
+        "conformance/README.md",
+        "conformance/ROSETTA.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary"
+      ]
+    },
+    {
+      "rust_file": "tests/cov_17_skills_federation_roundtrip.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/cov_ga2_pg_federation.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/credential_to_sink_3711.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/daemon_signer_ratchet_10074.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 3,
+      "docs_read_sample": [
+        "docs/v0.7.0/audit/sections/05-governance-policy-audit.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary"
+      ]
+    },
+    {
+      "rust_file": "tests/db_open_funnel_ceiling_2445.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/deploy_templates.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 71,
+      "docs_read_sample": [
+        "README.md",
+        "benchmarks/competitive-benchmarks/README.md",
+        "benchmarks/longmemeval/README.md",
+        "benchmarks/swarm_bench/README.md",
+        "clients/anthropic-shim-py/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/discovery_gate_t1_t3.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/doc_6_deprecation_attrs.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/doc_claims_integrity.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 70,
+      "docs_read_sample": [
+        "PERFORMANCE.md",
+        "README.md",
+        "ROADMAP.md",
+        "benchmarks/competitive-benchmarks/README.md",
+        "benchmarks/longmemeval/README.md"
+      ],
+      "reasons": [
+        "intentional_cargo_test_twin_of_c8_precheck_and_src_ssots"
+      ]
+    },
+    {
+      "rust_file": "tests/dockerfile_manifest_targets_3488.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 4,
+      "docs_read_sample": [
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/doctor_shared_source_10059.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/e1_orchestration_dry_run.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "spawns_subprocess_or_cli_binary",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/e2_post_ship_dry_run.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "spawns_subprocess_or_cli_binary",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/ec1_reference_configs_resolve.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "deploy/reference-configs/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/embed_budget_funnel_ceiling_2577.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/embedding_follows_content_8907.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/env_lock_singleton_gate_3523.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/export_id_containment_8598.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/export_privacy_fixture/mod.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/export_reflections_sealed_10061.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/feature_flag_audit_arch_11.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 5,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/fed_require_server_verify_2448.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "tests/fixtures/tls/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/federation_erasure_replication_2446.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/federation_pull_read_sites_10037.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "vendor/paste/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/federation_reserved_anchor_l5.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/form_4_provenance.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/form_7_agent_external_wiring.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/g11_auto_link_detector.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "spawns_subprocess_or_cli_binary",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/gc_if_needed_discard_guard_7776.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/governance_metadata_no_silent_truncation.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/governance_policy_wire_compat.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/governance_storage_insert_hook.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/governance_wire_check_fail_closed.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/governance_wire_points.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/harness_integration.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/http_create_memory_form4_provenance_round_trips.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/http_if_match_concurrency.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/inference_client_class_guard_4193.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/integration.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/issue_1257_recall_cli_session_id.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/issue_1327_skill_register_docstring_example.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/issue_2059_2060_covenant_write_gates.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/issue_3627_retired_llm_alias.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 37,
+      "docs_read_sample": [
+        "CLAUDE.md",
+        "CONTRIBUTING.md",
+        "README.md",
+        "ROADMAP.md",
+        "benchmarks/competitive-benchmarks/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "covered_by_rules_json_walk_guard"
+      ]
+    },
+    {
+      "rust_file": "tests/key_dir_bind_guard_9730.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 3,
+      "docs_read_sample": [
+        "CHANGELOG.md",
+        "README.md",
+        "sdk/python/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/keygen_race_3772.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/link_restore_10388.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/mcp_foreign_err_site_labels_6894.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/mcp_governance_pre_action_1685.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/mcp_handler_params_subset_of_schema.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 3,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tools/auto-link-detector/README.md",
+        "tools/transcript-extractor/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/mcp_param_names_invariant.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/mcp_protocol_revision_ssot_6157.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "vendor/paste/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "covered_by_rules_json_walk_guard"
+      ]
+    },
+    {
+      "rust_file": "tests/mcp_stdio_session_signer_9926.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "governance/control-plane/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/mcp_store_form4_provenance_round_trips.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/mcp_tools_list_snapshots.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/mcp_tools_own_refusals_have_typed_roots_3713.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/mcp_write_seals_10012.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 2,
+      "docs_read_sample": [
+        "tools/auto-link-detector/README.md",
+        "tools/transcript-extractor/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/memories_au_trigger_column_scoped_v53.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/memory_field_count_invariant.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/memory_link_relation_count_invariant.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/migrate_v064_to_v070_lossless.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/mobile/harness.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/mobile_runtime.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/monitoring_api_3646.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "tests/fixtures/tls/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/mtls_agent_binding_8357.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "tests/fixtures/tls/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/mtls_nodelay_acceptor.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "tests/fixtures/tls/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/no_insecure_tls_guard_8179.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 5,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/no_truncating_write_ratchet_10257.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 15,
+      "docs_read_sample": [
+        "benchmarks/competitive-benchmarks/README.md",
+        "benchmarks/competitive-benchmarks/expected_output.md",
+        "benchmarks/longmemeval/README.md",
+        "benchmarks/longmemeval/methodology.md",
+        "benchmarks/longmemeval/results.md"
+      ],
+      "reasons": [
+        "mixed_source_and_doc_static_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/packaging_exec_lines_parse_3971.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "packaging/systemd/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/pathpin_helper_7260.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/pending_replay_recheck_4419.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "governance/control-plane/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/persona/acceptance.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/persona_export_8592.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/pg_dsn_screen_3674.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/pg_native_backup_restore_10021.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/pg_shared_schema_stamp_guard_3528.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/pg_wire_shape_kg_query_3424.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/portability_export_completeness_2571.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/postgres_ladder_replay.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/postgres_schema_parity.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/posture_control15_pg_resolution_3106.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 12,
+      "docs_read_sample": [
+        "docs/compliance/evidence/cert-246fec10e/peer-fingerprints.txt",
+        "docs/compliance/evidence/cert-3607/peer-fingerprints.txt",
+        "docs/compliance/evidence/cert-385da3a05/peer-fingerprints.txt",
+        "docs/compliance/evidence/cert-529425785/peer-fingerprints.txt",
+        "docs/compliance/evidence/cert-54/peer-fingerprints.txt"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/process_start_census_10176.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "changelog.d/10176.fixed.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/provenance_read_error_surfaces_9435.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/provisioning_pgvector_pin_parity.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/qual_10_module_size_ceiling.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/qual_12_todo_tracker_discipline.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/qual_6_7_legacy_error_type_ceiling.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/qual_expiry_floor_local_write_funnel_2515.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/qual_fed_broadcast_reachability.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/qual_wake_hub_zero_authority_3578.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/recall_observability.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/recall_observations.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/recall_purity_caller_guard_p01.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/recall_purity_p01.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/recipe_contract.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 91,
+      "docs_read_sample": [
+        "README.md",
+        "benchmarks/competitive-benchmarks/README.md",
+        "benchmarks/longmemeval/README.md",
+        "benchmarks/swarm_bench/README.md",
+        "clients/anthropic-shim-py/README.md"
+      ],
+      "reasons": [
+        "spawns_subprocess_or_cli_binary"
+      ]
+    },
+    {
+      "rust_file": "tests/record_stop_structural_b7.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/reembed_egress_admission_4122.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/reflection_export_screen_9606.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "governance/control-plane/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/repair_text_cli_parse_9557.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 6,
+      "docs_read_sample": [
+        "docs/CLI_REFERENCE.md",
+        "src/mcp/tools/README.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/restore_fidelity_9944.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/restore_fidelity_9944_pg.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/role_grounding_prompt_guard_8443.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/role_grounding_r6_8443.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/route_count_invariant.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/schema_downgrade_guard_2445.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/serve_integration.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "docs/ADMIN_GUIDE.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/serve_spawn_boot_wait_4166.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 4,
+      "docs_read_sample": [
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "spawns_subprocess_or_cli_binary"
+      ]
+    },
+    {
+      "rust_file": "tests/shared_key_nonblank_9354.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/ship_gate/grand_slam_skills.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/signable_write_v2_golden.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/skill_cli_http_parity.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/skill_promote_test.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/skill_scope_integrity_8832_8834.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/skills_fail_closed_on_postgres_3183.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/skills_jail_caller_text_3762.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/source_uri_column.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/spawn_audit_gate_1937.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 5,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/sqlite_integrity_call_site_gate_3510.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/stdio_lock_never_held_in_dispatch_8779.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/stop_signal_8193.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary"
+      ]
+    },
+    {
+      "rust_file": "tests/store_parity_gaps.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/store_url_env_guard_8168.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 5,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/sync_seq_record_stop_9176.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/test_child_spawner_isolation_10176.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 4,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tools/auto-link-detector/README.md",
+        "tools/transcript-extractor/README.md",
+        "vendor/paste/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/title_slot_conflict_targets_3690.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/tls_integration.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "tests/fixtures/tls/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/tracing_capture_isolation_4090.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "rust_source_or_test_tree_structural_ratchet"
+      ]
+    },
+    {
+      "rust_file": "tests/transcript_extractor.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/v49_archive_roundtrip_1025.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/verify_audit_trail_store_url_prb.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    },
+    {
+      "rust_file": "tests/verify_chain_genesis_exit_code_9505.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "docs/forensic-export.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/wake_dial_census_9638.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 1,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
+      "rust_file": "tests/witness_key_dir_isolation_10421.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 5,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate",
+        "spawns_subprocess_or_cli_binary",
+        "uses_sqlite_or_postgres_store"
+      ]
+    },
+    {
+      "rust_file": "tests/wt_1_a_schema_migration.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "doc_mention_only_tests",
+      "docs_read_count": 0,
+      "docs_read_sample": [],
+      "reasons": [
+        "links_ai_memory_crate",
+        "uses_sqlite_or_postgres_store",
+        "doc_path_string_mention_only_not_in_read_set"
+      ]
+    }
+  ]
+}
