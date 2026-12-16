@@ -3216,7 +3216,7 @@ def write_baseline(
             try:
                 tmp_path.unlink()
             except OSError:
-                pass
+                pass  # best-effort cleanup of temp baseline file
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

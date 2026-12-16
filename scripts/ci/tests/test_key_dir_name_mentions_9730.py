@@ -42,12 +42,27 @@ RUST_GUARD = REPO / "tests" / "it_pg_residual" / "key_dir_bind_guard_9730.rs"
 GIT_TIMEOUT_S = 120
 GUARD = "#9730 guard: "
 
-# The judged domain: the cargo_skip globs `**/*.md`, `docs/**` and
-# `scripts/ci/tests/**`, minus a file Rust compiles (the Rust guard scans it).
+# The judged domain: the cargo_skip globs `**/*.md`, the narrowed static-asset
+# `docs/**/*.<ext>` globs (#10751), and `scripts/ci/tests/**`, minus a file
+# Rust compiles (the Rust guard scans it).
 JUDGED_SUFFIX = ".md"
 JUDGED_PREFIXES = ("docs/", "scripts/ci/tests/")
 RUST_SUFFIX = ".rs"
-SKIP_GLOBS = ("**/*.md", "docs/**", "scripts/ci/tests/**")
+SKIP_GLOBS = (
+    "**/*.md",
+    "docs/**/*.css",
+    "docs/**/*.html",
+    "docs/**/*.ico",
+    "docs/**/*.jpg",
+    "docs/**/*.md",
+    "docs/**/*.png",
+    "docs/**/*.svg",
+    "docs/**/*.txt",
+    "docs/**/*.webp",
+    "docs/**/*.woff2",
+    "docs/**/*.xml",
+    "scripts/ci/tests/**",
+)
 
 # The three names, built from parts.
 VAR_NAME = "_".join(("AI", "MEMORY", "KEY", "DIR"))

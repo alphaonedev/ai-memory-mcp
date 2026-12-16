@@ -71,7 +71,7 @@ STAGE_RUN_LINE = "run: python3 -I scripts/ci/stage_hf_cache.py --models all" + S
 KNOWN_LIB_JOBS = frozenset({
     ("ci.yml", "check"),
     ("ci.yml", "sal-feature"),
-    ("coverage.yml", "per-module-thresholds"),
+    ("coverage.yml", "coverage-shard"),
 })
 LARGE_JOBS = 400
 LARGE_RUN_BYTES = 120_000
@@ -81,7 +81,7 @@ SELECTORS = ("--test", "--bin", "--bins", "--example", "--examples", "--doc", "-
 VALUE_FLAGS = frozenset({
     "--features", "-F", "--target", "--test-threads", "--skip", "--format", "-p", "--package",
     "--message-format", "--output-path", "--log-dir", "-j", "--jobs", "--color", "--exclude",
-    "--profile", "--config-file",
+    "--profile", "--config-file", "--partition",
 })
 OPS = frozenset({"||", "&&", ";", "|", "&", "(", ")", "|&", ";;"})
 

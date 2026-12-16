@@ -2198,12 +2198,19 @@ CARGO_CONFIG_DENIED = ("env", "runner", "rustc-wrapper", "rustc-workspace-wrappe
                        "linker", "include", "patch", "source")
 NEXTEST_HEADERS = frozenset({("profile", "default"), ("profile", "default", "junit"), ("profile", "macos"),
                              ("profile", "ci"), ("profile", "ci", "junit"),
+                             ("profile", "ci-pg-pool"), ("profile", "ci-pg-pool-macos"),
                              ("test-groups",)})
 NEXTEST_KEYS = frozenset({"retries", "fail-fast", "slow-timeout", "status-level", "final-status-level",
                           "test-threads", "path", "period", "terminate-after",
-                          "pg-lib-serial", "max-threads"})
-# Exact pinned [[profile.ci.overrides]] blocks in .config/nextest.toml (#7259 serialisation only; never skip/filter out census).
+                          "pg-lib-serial", "pg-pool", "pg-pool-macos", "max-threads"})
+# Exact pinned override/wrapper blocks in .config/nextest.toml (#7259 serialisation, #10749 PgTestPool; never skip/filter out census).
 NEXTEST_PINNED_OVERRIDES = (
+    'experimental = ["wrapper-scripts"]',
+    (
+        '[scripts.wrapper.pg-pool-slot]\n'
+        'command = ["python3", "-I", "scripts/ci/pg_pool_slot_exec.py", "--reset"]\n'
+        'relative-to = "workspace-root"'
+    ),
     (
         "[[profile.ci.overrides]]\n"
         "filter = 'kind(lib) & (test(~store::postgres) | test(~store::update_atomicity_3152_tests) | "
@@ -2220,6 +2227,26 @@ NEXTEST_PINNED_OVERRIDES = (
         "[[profile.ci.overrides]]\n"
         "filter = 'binary(it_timing_exclusive)'\n"
         "threads-required = 'num-cpus'"
+    ),
+    (
+        "[[profile.ci-pg-pool.overrides]]\n"
+        "filter = 'all()'\n"
+        "test-group = 'pg-pool'"
+    ),
+    (
+        "[[profile.ci-pg-pool.scripts]]\n"
+        "filter = 'all()'\n"
+        "run-wrapper = 'pg-pool-slot'"
+    ),
+    (
+        "[[profile.ci-pg-pool-macos.overrides]]\n"
+        "filter = 'all()'\n"
+        "test-group = 'pg-pool-macos'"
+    ),
+    (
+        "[[profile.ci-pg-pool-macos.scripts]]\n"
+        "filter = 'all()'\n"
+        "run-wrapper = 'pg-pool-slot'"
     ),
 )
 
@@ -2982,9 +3009,12 @@ TARGET_MODULES = {
     "src/test_support.rs": ("#[cfg(test)]modtests{",),
     SCOPE_SRC: ("pubmodstore;", "#[cfg(test)]modtests;"),
 }
-# Exact pinned #[path] mod declarations in a use-target file (unrelated to the imported names, e.g. #10176).
+# Exact pinned #[path] mod declarations in a use-target file (unrelated to the imported names, e.g. #10176, #10749).
 TARGET_ALLOWED_PATH_DECLS = {
-    "src/test_support.rs": ('#[path = "../tests/common/proptest_guard.rs"]\npub(crate) mod proptest_guard;',),
+    "src/test_support.rs": (
+        '#[path = "../tests/common/proptest_guard.rs"]\npub(crate) mod proptest_guard;',
+        '#[cfg(feature = "sal-postgres")]\n#[path = "../tests/common/pg_test_pool.rs"]\npub(crate) mod pg_test_pool;',
+    ),
 }
 # The only traits and top-level macro invocations below src/encryption: pinned per file, none anywhere else.
 TREE_TRAITS = {"src/encryption/scope/store.rs": ("ScopeKeyStore",)}
