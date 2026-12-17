@@ -368,38 +368,46 @@ impl SqliteStore {
     {
         let (req_tx, mut req_rx) =
             tokio::sync::mpsc::unbounded_channel::<(String, std::sync::mpsc::SyncSender<bool>)>();
-        let state = Arc::clone(&self.state);
+        // Acquire the async writer lock BEFORE spawning the blocking task so
+        // cancelling a queued future never spawns a detached writer that runs
+        // later, and propagate the caller's tracing dispatch + span across
+        // the `spawn_blocking` boundary.
+        let mut conn = Arc::clone(&self.state).lock_owned().await;
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let span = tracing::Span::current();
         let handle = tokio::task::spawn_blocking(move || {
-            let mut conn = state.blocking_lock();
-            if let Err(e) = crate::storage::connection::ensure_autocommit(&conn) {
-                return Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite writer transaction unclearable: {e}"
-                ))));
-            }
-            let auth = move |ns: &str| -> bool {
-                let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
-                if req_tx.send((ns.to_string(), reply_tx)).is_err() {
-                    return false;
+            tracing::dispatcher::with_default(&dispatch, || {
+                let _span_guard = span.enter();
+                if let Err(e) = crate::storage::connection::ensure_autocommit(&conn) {
+                    return Err(StoreError::Backend(BoxBackendError::new(format!(
+                        "sqlite writer transaction unclearable: {e}"
+                    ))));
                 }
-                reply_rx.recv().unwrap_or(false)
-            };
-            let outcome =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(&mut conn, &auth)));
-            let swept = crate::storage::connection::ensure_autocommit(&conn);
-            drop(conn);
-            match (outcome, swept) {
-                (Err(payload), _) => Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite write task panicked: {}",
-                    panic_payload_detail(payload.as_ref())
-                )))),
-                (Ok(_), Err(e)) => Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite writer transaction unclearable after op: {e}"
-                )))),
-                (Ok(_), Ok(true)) => Err(StoreError::Backend(BoxBackendError::new(
-                    "sqlite write task left an open transaction; rolled back",
-                ))),
-                (Ok(res), Ok(false)) => res,
-            }
+                let auth = move |ns: &str| -> bool {
+                    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+                    if req_tx.send((ns.to_string(), reply_tx)).is_err() {
+                        return false;
+                    }
+                    reply_rx.recv().unwrap_or(false)
+                };
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(&mut conn, &auth)));
+                let swept = crate::storage::connection::ensure_autocommit(&conn);
+                drop(conn);
+                match (outcome, swept) {
+                    (Err(payload), _) => Err(StoreError::Backend(BoxBackendError::new(format!(
+                        "sqlite write task panicked: {}",
+                        panic_payload_detail(payload.as_ref())
+                    )))),
+                    (Ok(_), Err(e)) => Err(StoreError::Backend(BoxBackendError::new(format!(
+                        "sqlite writer transaction unclearable after op: {e}"
+                    )))),
+                    (Ok(_), Ok(true)) => Err(StoreError::Backend(BoxBackendError::new(
+                        "sqlite write task left an open transaction; rolled back",
+                    ))),
+                    (Ok(res), Ok(false)) => res,
+                }
+            })
         });
         while let Some((ns, reply_tx)) = req_rx.recv().await {
             let _ = reply_tx.send(authorize_stored(&ns));
@@ -433,41 +441,45 @@ impl SqliteStore {
             String,
             std::sync::mpsc::SyncSender<bool>,
         )>();
-        let state = Arc::clone(&self.state);
+        let mut conn = Arc::clone(&self.state).lock_owned().await;
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let span = tracing::Span::current();
         let handle = tokio::task::spawn_blocking(move || {
-            let mut conn = state.blocking_lock();
-            if let Err(e) = crate::storage::connection::ensure_autocommit(&conn) {
-                return Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite writer transaction unclearable: {e}"
-                ))));
-            }
-            let auth = move |id: &str, ns: &str| -> bool {
-                let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
-                if req_tx
-                    .send((id.to_string(), ns.to_string(), reply_tx))
-                    .is_err()
-                {
-                    return false;
+            tracing::dispatcher::with_default(&dispatch, || {
+                let _span_guard = span.enter();
+                if let Err(e) = crate::storage::connection::ensure_autocommit(&conn) {
+                    return Err(StoreError::Backend(BoxBackendError::new(format!(
+                        "sqlite writer transaction unclearable: {e}"
+                    ))));
                 }
-                reply_rx.recv().unwrap_or(false)
-            };
-            let outcome =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(&mut conn, &auth)));
-            let swept = crate::storage::connection::ensure_autocommit(&conn);
-            drop(conn);
-            match (outcome, swept) {
-                (Err(payload), _) => Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite write task panicked: {}",
-                    panic_payload_detail(payload.as_ref())
-                )))),
-                (Ok(_), Err(e)) => Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite writer transaction unclearable after op: {e}"
-                )))),
-                (Ok(_), Ok(true)) => Err(StoreError::Backend(BoxBackendError::new(
-                    "sqlite write task left an open transaction; rolled back",
-                ))),
-                (Ok(res), Ok(false)) => res,
-            }
+                let auth = move |id: &str, ns: &str| -> bool {
+                    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+                    if req_tx
+                        .send((id.to_string(), ns.to_string(), reply_tx))
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    reply_rx.recv().unwrap_or(false)
+                };
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(&mut conn, &auth)));
+                let swept = crate::storage::connection::ensure_autocommit(&conn);
+                drop(conn);
+                match (outcome, swept) {
+                    (Err(payload), _) => Err(StoreError::Backend(BoxBackendError::new(format!(
+                        "sqlite write task panicked: {}",
+                        panic_payload_detail(payload.as_ref())
+                    )))),
+                    (Ok(_), Err(e)) => Err(StoreError::Backend(BoxBackendError::new(format!(
+                        "sqlite writer transaction unclearable after op: {e}"
+                    )))),
+                    (Ok(_), Ok(true)) => Err(StoreError::Backend(BoxBackendError::new(
+                        "sqlite write task left an open transaction; rolled back",
+                    ))),
+                    (Ok(res), Ok(false)) => res,
+                }
+            })
         });
         while let Some((id, ns, reply_tx)) = req_rx.recv().await {
             let _ = reply_tx.send(authorize_stored(&id, &ns));
@@ -3698,10 +3710,9 @@ impl MemoryStore for SqliteStore {
                     }
                     _ => None,
                 };
-                let vi_arc = Arc::clone(vi_arc);
+                let guard = Arc::clone(vi_arc).lock_owned().await;
                 let qe_owned = qe.to_vec();
                 tokio::task::spawn_blocking(move || {
-                    let guard = vi_arc.blocking_lock();
                     guard
                         .as_ref()
                         .map(|idx| idx.search(&qe_owned, ann_limit, allowlist_ids.as_deref()))

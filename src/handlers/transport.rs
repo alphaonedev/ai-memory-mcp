@@ -43,10 +43,10 @@ pub type Db = Arc<Mutex<(rusqlite::Connection, std::path::PathBuf, ResolvedTtl, 
 ///   so callers can access every field the existing pattern reads
 ///   (`lock.0` = Connection, `lock.1` = DB path, `lock.2` = `ResolvedTtl`,
 ///   `lock.3` = SAL-enabled flag).
-/// - Uses `Mutex::blocking_lock` inside `spawn_blocking` — the
-///   `tokio::sync::Mutex` API explicitly supports this from a
-///   spawn_blocking worker; the worker is OFF the tokio runtime threads
-///   so no await-deadlock risk.
+/// - Acquires `Mutex::lock_owned().await` BEFORE `spawn_blocking` so a
+///   cancelled queued caller never spawns a detached writer, then moves
+///   the guard onto a blocking worker off the Tokio runtime threads while
+///   propagating the caller's tracing dispatch and current span.
 /// - Returns `Result<T, DbOpError>`. v1.0.0 #3164: this used to return `T`
 ///   and `.expect()` the `JoinError`, so a panic anywhere in the closure —
 ///   or a `spawn_blocking` cancelled during graceful shutdown — RE-PANICKED
@@ -88,12 +88,12 @@ where
         + Send
         + 'static,
 {
+    let mut guard = db.lock_owned().await;
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     let span = tracing::Span::current();
     tokio::task::spawn_blocking(move || {
         tracing::dispatcher::with_default(&dispatch, || {
             let _span_guard = span.enter();
-            let mut guard = db.blocking_lock();
 
             // v1.0.0 #3163 PRE-SWEEP — the writer is a SINGLE connection behind a
             // NON-poisoning `tokio::sync::Mutex`, so acquiring the guard proves
