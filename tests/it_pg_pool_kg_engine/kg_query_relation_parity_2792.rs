@@ -48,8 +48,7 @@
 
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, MemoryLinkRelation, Tier};
 
-fn seed_mem(conn: &rusqlite::Connection, id: &str, title: &str) {
-    let now = chrono::Utc::now().to_rfc3339();
+fn seed_mem_at(conn: &rusqlite::Connection, id: &str, title: &str, created_at: &str) {
     let mem = Memory {
         id: id.to_string(),
         tier: Tier::Long,
@@ -61,8 +60,8 @@ fn seed_mem(conn: &rusqlite::Connection, id: &str, title: &str) {
         confidence: 1.0,
         source: "test-2792".to_string(),
         access_count: 0,
-        created_at: now.clone(),
-        updated_at: now,
+        created_at: created_at.to_string(),
+        updated_at: created_at.to_string(),
         last_accessed_at: None,
         expires_at: None,
         metadata: serde_json::json!({"agent_id": "ai:test-2792"}),
@@ -85,8 +84,13 @@ fn seed_mem(conn: &rusqlite::Connection, id: &str, title: &str) {
 #[test]
 fn sqlite_kg_query_traverses_supersedes_edge_2792() {
     let conn = ai_memory::db::open(std::path::Path::new(":memory:")).expect("open");
-    seed_mem(&conn, "src", "source");
-    seed_mem(&conn, "dst", "target");
+    let now = chrono::Utc::now();
+    let older = (now - chrono::Duration::seconds(10)).to_rfc3339();
+    let newer = now.to_rfc3339();
+    // Seed target older than source (newer -> older, matching #3577) so Pass 0
+    // admits the edge regardless of process-wide LINEAGE_DAG state.
+    seed_mem_at(&conn, "dst", "target", &older);
+    seed_mem_at(&conn, "src", "source", &newer);
     ai_memory::db::create_link(&conn, "src", "dst", "supersedes").expect("link");
 
     let rows = ai_memory::db::kg_query(&conn, "src", 3, None, None, None, false).expect("kg_query");
@@ -98,10 +102,19 @@ fn sqlite_kg_query_traverses_supersedes_edge_2792() {
 #[test]
 fn sqlite_kg_query_traverses_all_nine_relations_2792() {
     let conn = ai_memory::db::open(std::path::Path::new(":memory:")).expect("open");
-    seed_mem(&conn, "src", "source");
+    let now = chrono::Utc::now();
+    let older = (now - chrono::Duration::seconds(10)).to_rfc3339();
+    let newer = now.to_rfc3339();
+    // Seed all `dst-*` targets BEFORE `src` with strictly older `created_at`
+    // (newer -> older, matching #3577) so Pass 0 admits all 9 relations
+    // regardless of process-wide LINEAGE_DAG state.
     for rel in MemoryLinkRelation::all() {
         let tgt = format!("dst-{}", rel.as_str());
-        seed_mem(&conn, &tgt, rel.as_str());
+        seed_mem_at(&conn, &tgt, rel.as_str(), &older);
+    }
+    seed_mem_at(&conn, "src", "source", &newer);
+    for rel in MemoryLinkRelation::all() {
+        let tgt = format!("dst-{}", rel.as_str());
         ai_memory::db::create_link(&conn, "src", &tgt, rel.as_str()).expect("link");
     }
 
@@ -141,8 +154,7 @@ mod pg {
         ctx
     }
 
-    fn pg_mem(id: &str, ns: &str) -> Memory {
-        let now = chrono::Utc::now().to_rfc3339();
+    fn pg_mem_at(id: &str, ns: &str, created_at: &str) -> Memory {
         Memory {
             id: id.to_string(),
             tier: Tier::Long,
@@ -154,8 +166,8 @@ mod pg {
             confidence: 1.0,
             source: "test-2792".to_string(),
             access_count: 0,
-            created_at: now.clone(),
-            updated_at: now,
+            created_at: created_at.to_string(),
+            updated_at: created_at.to_string(),
             last_accessed_at: None,
             expires_at: None,
             metadata: serde_json::json!({"agent_id": "ai:test-2792-pg"}),
@@ -202,20 +214,30 @@ mod pg {
         // Namespace-isolate this run so a shared test DB does not cross-talk.
         let ns = uniq("kg2792");
         let src = uniq("src");
+        let now = chrono::Utc::now();
+        let older = (now - chrono::Duration::seconds(10)).to_rfc3339();
+        let newer = now.to_rfc3339();
+
+        // Seed all `dst-*` targets BEFORE `src` (newer -> older, matching #3577)
+        // so Pass 0 admits all 9 relations regardless of LINEAGE_DAG state.
+        let mut targets: Vec<(MemoryLinkRelation, String)> = Vec::new();
+        for &rel in MemoryLinkRelation::all() {
+            let tgt = uniq(&format!("dst-{}", rel.as_str()));
+            store
+                .store(&ctx, &pg_mem_at(&tgt, &ns, &older))
+                .await
+                .expect("store tgt");
+            targets.push((rel, tgt));
+        }
         store
-            .store(&ctx, &pg_mem(&src, &ns))
+            .store(&ctx, &pg_mem_at(&src, &ns, &newer))
             .await
             .expect("store src");
 
         let mut expected: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for rel in MemoryLinkRelation::all() {
-            let tgt = uniq(&format!("dst-{}", rel.as_str()));
+        for (rel, tgt) in &targets {
             store
-                .store(&ctx, &pg_mem(&tgt, &ns))
-                .await
-                .expect("store tgt");
-            store
-                .link(&ctx, &pg_link(&src, &tgt, rel.as_str()))
+                .link(&ctx, &pg_link(&src, tgt, rel.as_str()))
                 .await
                 .expect("link");
             expected.insert(rel.as_str().to_string());
@@ -261,14 +283,17 @@ mod pg {
         let ns = uniq("kg2792inv");
         let src = uniq("src");
         let tgt = uniq("dst");
+        let now = chrono::Utc::now();
+        let older = (now - chrono::Duration::seconds(10)).to_rfc3339();
+        let newer = now.to_rfc3339();
         store
-            .store(&ctx, &pg_mem(&src, &ns))
-            .await
-            .expect("store src");
-        store
-            .store(&ctx, &pg_mem(&tgt, &ns))
+            .store(&ctx, &pg_mem_at(&tgt, &ns, &older))
             .await
             .expect("store tgt");
+        store
+            .store(&ctx, &pg_mem_at(&src, &ns, &newer))
+            .await
+            .expect("store src");
         store
             .link(&ctx, &pg_link(&src, &tgt, "supersedes"))
             .await
@@ -327,14 +352,17 @@ mod pg {
         let ns = uniq("kg2792tl");
         let src = uniq("src");
         let tgt = uniq("dst");
+        let now = chrono::Utc::now();
+        let older = (now - chrono::Duration::seconds(10)).to_rfc3339();
+        let newer = now.to_rfc3339();
         store
-            .store(&ctx, &pg_mem(&src, &ns))
-            .await
-            .expect("store src");
-        store
-            .store(&ctx, &pg_mem(&tgt, &ns))
+            .store(&ctx, &pg_mem_at(&tgt, &ns, &older))
             .await
             .expect("store tgt");
+        store
+            .store(&ctx, &pg_mem_at(&src, &ns, &newer))
+            .await
+            .expect("store src");
         store
             .link(&ctx, &pg_link(&src, &tgt, "supersedes"))
             .await

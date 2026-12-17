@@ -533,6 +533,13 @@ async fn pg_promote_refused_cycle_leaves_target_unchanged_p05_8890() {
         return;
     };
     let (store, pool) = (Arc::clone(&pg.store), pg.pool.clone());
+    struct LineageDagGuard(bool);
+    impl Drop for LineageDagGuard {
+        fn drop(&mut self) {
+            ai_memory::config::set_lineage_dag(self.0);
+        }
+    }
+    let _lineage_guard = LineageDagGuard(ai_memory::config::lineage_dag_enabled());
     ai_memory::config::set_lineage_dag(true);
     let parent_ns = format!("ns8890c{}", suffix());
     let child_ns = format!("{parent_ns}/team");
@@ -850,6 +857,13 @@ async fn pg_promote_lineage_dag_enabled_stamps_tx_cids_8890() {
         return;
     };
     let (store, pool) = (Arc::clone(&pg.store), pg.pool.clone());
+    struct LineageDagGuard(bool);
+    impl Drop for LineageDagGuard {
+        fn drop(&mut self) {
+            ai_memory::config::set_lineage_dag(self.0);
+        }
+    }
+    let _lineage_guard = LineageDagGuard(ai_memory::config::lineage_dag_enabled());
     ai_memory::config::set_lineage_dag(true);
     let parent_ns = format!("ns8890dag{}", suffix());
     let child_ns = format!("{parent_ns}/team");

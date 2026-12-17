@@ -157,13 +157,7 @@ pub(crate) const DB_OP_TRACE_TARGET: &str = "ai_memory::handlers::db_op";
 /// Render a caught panic payload as a log-safe string. `panic!` payloads are
 /// `&'static str` or `String` in practice; anything else is reported by shape.
 pub(crate) fn panic_payload_detail(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&'static str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "non-string panic payload".to_string()
-    }
+    crate::runtime_context::panic_payload_detail(payload)
 }
 
 /// v1.0.0 #3163/#3164 — why a `db_op` / `db_read_op` dispatch did not deliver

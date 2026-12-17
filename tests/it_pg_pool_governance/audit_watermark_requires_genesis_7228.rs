@@ -23,18 +23,15 @@
 // consolidated: promoted inner attribute to parent module
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::Ordering;
 
+use crate::common::WATERMARK_PROCESS_HIGH_WATER as HIGH_WATER;
 use ai_memory::governance::audit as forensic;
 use ai_memory::signed_events::{SignedEvent, append_signed_event, genesis_db_id, payload_hash};
 use rusqlite::Connection;
 
 /// Serialises every cell (the forensic sink and the throttle are process-global).
 static CELL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Highest chain head any cell has driven: an upper bound for the process-wide
-/// throttle's last-anchored sequence.
-static HIGH_WATER: AtomicI64 = AtomicI64::new(0);
 
 /// Rows appended before the genesis row is removed (genesis + one successor).
 const ROWS_BEFORE_GENESIS_REMOVAL: i64 = 2;

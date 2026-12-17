@@ -59,6 +59,9 @@ use crate::security_profile::SecurityPosture;
 /// shape with knobs below the floor refuses naming every knob).
 pub mod detector;
 
+/// Canonical field name for the derived/effective `permissions_mode` knob.
+pub(crate) const FIELD_PERMISSIONS_MODE: &str = "permissions_mode";
+
 /// `[deployment]` block of `config.toml` — the only top-level setting
 /// the #3714 programme adds.
 ///
@@ -421,7 +424,7 @@ impl ShapeDerived {
                 ENFORCED_BY_GOVERNANCE,
             ),
             row(
-                "permissions_mode",
+                FIELD_PERMISSIONS_MODE,
                 self.permissions_mode,
                 |v| format!("{v:?}").to_ascii_lowercase(),
                 ENFORCED_BY_GOVERNANCE,

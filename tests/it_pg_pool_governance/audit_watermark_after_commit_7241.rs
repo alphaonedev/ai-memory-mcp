@@ -133,12 +133,15 @@ fn row_event(label: &str) -> SignedEvent {
 }
 
 fn head(conn: &Connection) -> i64 {
-    conn.query_row(
-        "SELECT COALESCE(MAX(sequence), 0) FROM signed_events",
-        [],
-        |r| r.get(0),
-    )
-    .expect("read head")
+    let seq: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(sequence), 0) FROM signed_events",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read head");
+    crate::common::record_watermark_high_water(seq);
+    seq
 }
 
 /// Commit rows until the NEXT append is due for a watermark.
@@ -158,7 +161,9 @@ fn sqlite_db_id(conn: &Connection) -> String {
 
 /// Highest anchored sequence for `db_id` in the live sink (0 when none).
 fn anchored_seq(db_id: &str) -> i64 {
-    forensic::last_audit_watermark(Some(db_id)).map_or(0, |(seq, _)| seq)
+    let seq = forensic::last_audit_watermark(Some(db_id)).map_or(0, |(seq, _)| seq);
+    crate::common::record_watermark_high_water(seq);
+    seq
 }
 
 #[test]
@@ -484,10 +489,12 @@ mod postgres_twin {
          FOR EACH ROW EXECUTE FUNCTION public.fail_7241_check()";
 
     async fn pg_head(pg: &PostgresStore) -> i64 {
-        sqlx::query_scalar("SELECT COALESCE(MAX(sequence), 0) FROM signed_events")
+        let seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(sequence), 0) FROM signed_events")
             .fetch_one(pg.pool())
             .await
-            .expect("read pg head")
+            .expect("read pg head");
+        crate::common::record_watermark_high_water(seq);
+        seq
     }
 
     /// Commit spawn-audit rows until the NEXT append is due for a watermark.

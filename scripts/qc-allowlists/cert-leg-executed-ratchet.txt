@@ -14,5 +14,9 @@
 # cert-postgres-age raised 152 -> 166 (#7130 / #7324 review LOW-2): run
 # 39012008175 executed 164 with the #7130 cell, plus the cell's two
 # preload-parser unit tests.
-cert-postgres-age 166
+# cert-postgres-age lowered 166 -> 105 (#10749 / PR #10758): consolidating the
+# 20 standalone cert integration binaries into 5 `it_pg_pool_*` harnesses
+# eliminated 65 duplicate helper self-test re-executions (63 `common::*` +
+# 2 `pg_sources::*`) while preserving 105/105 (100%) of all unique cert tests.
+cert-postgres-age 105
 postgres-ignored 154

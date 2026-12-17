@@ -70,7 +70,7 @@ pub const DEFAULT_MAX_TRACKED_SESSIONS: usize = 4_096;
 /// Sessions untouched for at least this duration expire lazily on lookup
 /// and eagerly from the LRU tail during inserts, ensuring idle ephemeral
 /// sessions do not retain memory indefinitely.
-pub const DEFAULT_SESSION_TTL: Duration = Duration::from_secs(3_600);
+pub const DEFAULT_SESSION_TTL: Duration = Duration::from_secs(crate::SECS_PER_HOUR as u64);
 
 /// Maximum accepted byte length for a `session_id` key in [`SessionRecallTracker`].
 ///

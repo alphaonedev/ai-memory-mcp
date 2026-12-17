@@ -808,8 +808,16 @@ mod postgres_parity {
         // #7115: derive the scoped genesis DB identity with GENESIS_ROW_SQL and
         // db_id_from_genesis_parts so `last_audit_watermark` matches the stamped
         // watermark instead of filtering it out under `None`.
+        // #10749 — when consolidated into `it_pg_pool_governance`, sibling
+        // watermark tests earlier in the same OS process may have advanced the
+        // monotonic process-global `LAST_WATERMARKED_SEQ` beyond 300. Scale the
+        // append bound from the shared high-water mark so this test still fires
+        // a real watermark regardless of execution order.
+        let prior_high_water = crate::common::watermark_high_water().max(0);
+        let needed_above_base = (prior_high_water - base_seq).max(0);
+        let max_appends = (needed_above_base + 3 * witness::WATERMARK_INTERVAL + 32).max(300);
         let mut anchored: Option<i64> = None;
-        for i in 0..300 {
+        for i in 0..max_appends {
             pg.emit_spawn_audit(&format!("argv0-{i}"), "1822-f2-headhash")
                 .await;
             let genesis: Option<(String, String, Vec<u8>)> =
@@ -828,10 +836,11 @@ mod postgres_parity {
         let anchored = anchored.unwrap_or_else(|| {
             witness::shutdown();
             panic!(
-                "#7115: no db_id-scoped audit watermark fired within 300 pg appends \
+                "#7115: no db_id-scoped audit watermark fired within {max_appends} pg appends \
                  (refusing to silently pass without running head-hash assertions)"
             );
         });
+        crate::common::record_watermark_high_water(anchored);
 
         // CLEAN chain: the anchored row survives intact → the micros-readback
         // recompute MATCHES the anchor (also micros, post-#2203) → NotDetected.

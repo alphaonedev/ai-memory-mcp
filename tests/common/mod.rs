@@ -114,6 +114,28 @@ pub mod tmp_retain;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+/// Process-wide upper bound on `signed_events.sequence` driven by audit
+/// watermark tests sharing a consolidated integration binary (#10749).
+///
+/// The production watermark throttle (`LAST_WATERMARKED_SEQ`) is intentionally
+/// monotonic and cannot be reset; tests across `audit_watermark_after_commit_7241`,
+/// `audit_watermark_requires_genesis_7228`, and `audit_witness_truncation_1822`
+/// record their observed heads here so later cells in the same OS process always
+/// drive past the current throttle watermark.
+pub static WATERMARK_PROCESS_HIGH_WATER: AtomicI64 = AtomicI64::new(0);
+
+/// Record an observed `signed_events.sequence` into [`WATERMARK_PROCESS_HIGH_WATER`].
+pub fn record_watermark_high_water(seq: i64) {
+    WATERMARK_PROCESS_HIGH_WATER.fetch_max(seq, Ordering::SeqCst);
+}
+
+/// Read the highest `signed_events.sequence` recorded by sibling watermark tests.
+#[must_use]
+pub fn watermark_high_water() -> i64 {
+    WATERMARK_PROCESS_HIGH_WATER.load(Ordering::SeqCst)
+}
 
 use ai_memory::governance::rules_store::{self, Rule};
 use base64::Engine;

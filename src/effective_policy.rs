@@ -393,7 +393,10 @@ impl std::fmt::Debug for EffectivePolicy {
             .field("overlay_count", &self.overlay.len())
             .field("secret_screen_mode", &self.secret_screen_mode)
             .field("encryption_at_rest", &self.encryption_at_rest)
-            .field("permissions_mode", &self.permissions_mode)
+            .field(
+                crate::config::shape::FIELD_PERMISSIONS_MODE,
+                &self.permissions_mode,
+            )
             .field("anonymize_default", &self.anonymize_default)
             .field("unstamped_mutation_mode", &self.unstamped_mutation_mode)
             .finish_non_exhaustive()

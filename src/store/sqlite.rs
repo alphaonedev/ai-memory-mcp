@@ -35,15 +35,50 @@ pub type SharedVectorIndex = Arc<Mutex<Option<Box<dyn crate::hnsw::VectorSearchI
 
 // pm-v3.1 hardcoded-literal ratchet: a string spelled 2+ times in this file is named once.
 
-/// Render a caught panic payload as a log-safe string for `spawn_blocking`
-/// error envelopes.
-fn panic_payload_detail(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&'static str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "non-string panic payload".to_string()
+fn map_worker_join<T>(
+    res: Result<StoreResult<T>, tokio::task::JoinError>,
+    role: &str,
+) -> StoreResult<T> {
+    res.map_err(|e| {
+        StoreError::Backend(BoxBackendError::new(format!(
+            "sqlite {role} worker join error: {e}"
+        )))
+    })?
+}
+
+fn run_write_op<T>(
+    conn: &mut rusqlite::Connection,
+    op: impl FnOnce(&mut rusqlite::Connection) -> StoreResult<T>,
+) -> StoreResult<T> {
+    if let Err(e) = crate::storage::connection::ensure_autocommit(conn) {
+        return Err(StoreError::Backend(BoxBackendError::new(format!(
+            "sqlite writer transaction unclearable: {e}"
+        ))));
+    }
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(conn)));
+    let swept = crate::storage::connection::ensure_autocommit(conn);
+    match (outcome, swept) {
+        (Err(payload), _) => Err(StoreError::Backend(BoxBackendError::new(format!(
+            "sqlite write task panicked: {}",
+            crate::runtime_context::panic_payload_detail(payload.as_ref())
+        )))),
+        (Ok(_), Err(e)) => Err(StoreError::Backend(BoxBackendError::new(format!(
+            "sqlite writer transaction unclearable after op: {e}"
+        )))),
+        (Ok(_), Ok(true)) => Err(StoreError::Backend(BoxBackendError::new(
+            "sqlite write task left an open transaction; rolled back",
+        ))),
+        (Ok(res), Ok(false)) => res,
+    }
+}
+
+fn run_read_op<T>(op: impl FnOnce() -> StoreResult<T>) -> StoreResult<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(op)) {
+        Ok(res) => res,
+        Err(payload) => Err(StoreError::Backend(BoxBackendError::new(format!(
+            "sqlite read task panicked: {}",
+            crate::runtime_context::panic_payload_detail(payload.as_ref())
+        )))),
     }
 }
 
@@ -248,35 +283,13 @@ impl SqliteStore {
         // #3426 / #7596 — propagate the caller's tracing dispatcher and active
         // span across the `spawn_blocking` thread boundary so scoped
         // subscribers (`tracing::subscriber::with_default`) observe events.
-        crate::runtime_context::spawn_blocking_with_tracing(move || {
-            if let Err(e) = crate::storage::connection::ensure_autocommit(&conn) {
-                return Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite writer transaction unclearable: {e}"
-                ))));
-            }
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(&mut conn)));
-            let swept = crate::storage::connection::ensure_autocommit(&conn);
+        let res = crate::runtime_context::spawn_blocking_with_tracing(move || {
+            let outcome = run_write_op(&mut conn, op);
             drop(conn);
-            match (outcome, swept) {
-                (Err(payload), _) => Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite write task panicked: {}",
-                    panic_payload_detail(payload.as_ref())
-                )))),
-                (Ok(_), Err(e)) => Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite writer transaction unclearable after op: {e}"
-                )))),
-                (Ok(_), Ok(true)) => Err(StoreError::Backend(BoxBackendError::new(
-                    "sqlite write task left an open transaction; rolled back",
-                ))),
-                (Ok(res), Ok(false)) => res,
-            }
+            outcome
         })
-        .await
-        .map_err(|e| {
-            StoreError::Backend(BoxBackendError::new(format!(
-                "sqlite write worker join error: {e}"
-            )))
-        })?
+        .await;
+        map_worker_join(res, "write")
     }
 
     /// #10749 — execute a synchronous read-only `rusqlite` closure off the
@@ -288,50 +301,26 @@ impl SqliteStore {
         T: Send + 'static,
         F: FnOnce(&rusqlite::Connection) -> StoreResult<T> + Send + 'static,
     {
-        if let Some(pool) = self.read_pool.as_ref().map(Arc::clone) {
+        let res = if let Some(pool) = self.read_pool.as_ref().map(Arc::clone) {
             crate::runtime_context::spawn_blocking_with_tracing(move || {
-                let outcome =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.with_conn(op)));
-                match outcome {
-                    Ok(res) => res,
-                    Err(payload) => Err(StoreError::Backend(BoxBackendError::new(format!(
-                        "sqlite read task panicked: {}",
-                        panic_payload_detail(payload.as_ref())
-                    )))),
-                }
+                run_read_op(|| pool.with_conn(op))
             })
             .await
-            .map_err(|e| {
-                StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite read worker join error: {e}"
-                )))
-            })?
         } else {
             let conn = Arc::clone(&self.state).lock_owned().await;
             crate::runtime_context::spawn_blocking_with_tracing(move || {
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_read_op(|| {
                     if let Err(e) = crate::storage::connection::ensure_autocommit(&conn) {
                         return Err(StoreError::Backend(BoxBackendError::new(format!(
                             "sqlite reader fallback transaction unclearable: {e}"
                         ))));
                     }
                     op(&conn)
-                }));
-                match outcome {
-                    Ok(res) => res,
-                    Err(payload) => Err(StoreError::Backend(BoxBackendError::new(format!(
-                        "sqlite read task panicked: {}",
-                        panic_payload_detail(payload.as_ref())
-                    )))),
-                }
+                })
             })
             .await
-            .map_err(|e| {
-                StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite read worker join error: {e}"
-                )))
-            })?
-        }
+        };
+        map_worker_join(res, "read")
     }
 
     /// #10749 — `spawn_blocking` write bridge for `#4023` in-transaction
@@ -359,11 +348,6 @@ impl SqliteStore {
         // the `spawn_blocking` boundary.
         let mut conn = Arc::clone(&self.state).lock_owned().await;
         let handle = crate::runtime_context::spawn_blocking_with_tracing(move || {
-            if let Err(e) = crate::storage::connection::ensure_autocommit(&conn) {
-                return Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite writer transaction unclearable: {e}"
-                ))));
-            }
             let auth = move |ns: &str| -> bool {
                 let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
                 if req_tx.send((ns.to_string(), reply_tx)).is_err() {
@@ -371,32 +355,14 @@ impl SqliteStore {
                 }
                 reply_rx.recv().unwrap_or(false)
             };
-            let outcome =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(&mut conn, &auth)));
-            let swept = crate::storage::connection::ensure_autocommit(&conn);
+            let outcome = run_write_op(&mut conn, |c| op(c, &auth));
             drop(conn);
-            match (outcome, swept) {
-                (Err(payload), _) => Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite write task panicked: {}",
-                    panic_payload_detail(payload.as_ref())
-                )))),
-                (Ok(_), Err(e)) => Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite writer transaction unclearable after op: {e}"
-                )))),
-                (Ok(_), Ok(true)) => Err(StoreError::Backend(BoxBackendError::new(
-                    "sqlite write task left an open transaction; rolled back",
-                ))),
-                (Ok(res), Ok(false)) => res,
-            }
+            outcome
         });
         while let Some((ns, reply_tx)) = req_rx.recv().await {
             let _ = reply_tx.send(authorize_stored(&ns));
         }
-        handle.await.map_err(|e| {
-            StoreError::Backend(BoxBackendError::new(format!(
-                "sqlite write worker join error: {e}"
-            )))
-        })?
+        map_worker_join(handle.await, "write")
     }
 
     /// #10749 — `spawn_blocking` write bridge for `#4447` in-transaction
@@ -423,11 +389,6 @@ impl SqliteStore {
         )>();
         let mut conn = Arc::clone(&self.state).lock_owned().await;
         let handle = crate::runtime_context::spawn_blocking_with_tracing(move || {
-            if let Err(e) = crate::storage::connection::ensure_autocommit(&conn) {
-                return Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite writer transaction unclearable: {e}"
-                ))));
-            }
             let auth = move |id: &str, ns: &str| -> bool {
                 let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
                 if req_tx
@@ -438,32 +399,14 @@ impl SqliteStore {
                 }
                 reply_rx.recv().unwrap_or(false)
             };
-            let outcome =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(&mut conn, &auth)));
-            let swept = crate::storage::connection::ensure_autocommit(&conn);
+            let outcome = run_write_op(&mut conn, |c| op(c, &auth));
             drop(conn);
-            match (outcome, swept) {
-                (Err(payload), _) => Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite write task panicked: {}",
-                    panic_payload_detail(payload.as_ref())
-                )))),
-                (Ok(_), Err(e)) => Err(StoreError::Backend(BoxBackendError::new(format!(
-                    "sqlite writer transaction unclearable after op: {e}"
-                )))),
-                (Ok(_), Ok(true)) => Err(StoreError::Backend(BoxBackendError::new(
-                    "sqlite write task left an open transaction; rolled back",
-                ))),
-                (Ok(res), Ok(false)) => res,
-            }
+            outcome
         });
         while let Some((id, ns, reply_tx)) = req_rx.recv().await {
             let _ = reply_tx.send(authorize_stored(&id, &ns));
         }
-        handle.await.map_err(|e| {
-            StoreError::Backend(BoxBackendError::new(format!(
-                "sqlite write worker join error: {e}"
-            )))
-        })?
+        map_worker_join(handle.await, "write")
     }
 
     /// Path the adapter opened. Useful for diagnostics and for
@@ -3687,17 +3630,13 @@ impl MemoryStore for SqliteStore {
                 };
                 let guard = Arc::clone(vi_arc).lock_owned().await;
                 let qe_owned = qe.to_vec();
-                tokio::task::spawn_blocking(move || {
-                    guard
+                let res = tokio::task::spawn_blocking(move || {
+                    Ok(guard
                         .as_ref()
-                        .map(|idx| idx.search(&qe_owned, ann_limit, allowlist_ids.as_deref()))
+                        .map(|idx| idx.search(&qe_owned, ann_limit, allowlist_ids.as_deref())))
                 })
-                .await
-                .map_err(|e| {
-                    StoreError::Backend(BoxBackendError::new(format!(
-                        "sqlite recall_hybrid vector_index worker join error: {e}"
-                    )))
-                })?
+                .await;
+                map_worker_join(res, "recall_hybrid vector_index")?
             } else {
                 None
             };
@@ -10456,5 +10395,461 @@ mod tests {
         );
         let global = store.list_archived(None, 100, 0).await.expect("list all");
         assert_eq!(global.len(), 2, "global list must surface both tenants");
+    }
+
+    #[test]
+    fn phase2_run_write_op_ok_err_panic_and_open_tx_rollback() {
+        let mut conn = crate::db::open(std::path::Path::new(":memory:")).expect("open mem");
+        let val = run_write_op(&mut conn, |_| Ok(7_u32)).expect("ok write");
+        assert_eq!(val, 7);
+
+        let err = run_write_op::<()>(&mut conn, |_| {
+            Err(StoreError::NotFound {
+                id: "missing".to_string(),
+            })
+        })
+        .unwrap_err();
+        assert!(matches!(err, StoreError::NotFound { .. }));
+
+        let str_panic = run_write_op::<()>(&mut conn, |_| panic!("boom-str")).unwrap_err();
+        assert!(str_panic.to_string().contains("boom-str"), "{str_panic}");
+        assert!(conn.is_autocommit());
+
+        let owned_panic =
+            run_write_op::<()>(&mut conn, |_| panic!("{}", "boom-owned")).unwrap_err();
+        assert!(
+            owned_panic.to_string().contains("boom-owned"),
+            "{owned_panic}"
+        );
+
+        let non_str_panic =
+            run_write_op::<()>(&mut conn, |_| std::panic::panic_any(42_usize)).unwrap_err();
+        assert!(
+            non_str_panic.to_string().contains("non-string panic"),
+            "{non_str_panic}"
+        );
+
+        let leaked_tx = run_write_op(&mut conn, |c| {
+            c.execute_batch("BEGIN IMMEDIATE").map_err(box_err)?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(
+            leaked_tx.to_string().contains("open transaction"),
+            "{leaked_tx}"
+        );
+        assert!(
+            conn.is_autocommit(),
+            "run_write_op must sweep open transaction back to autocommit"
+        );
+    }
+
+    #[test]
+    fn phase2_run_read_op_ok_err_and_panics() {
+        assert_eq!(run_read_op(|| Ok(9_u32)).expect("ok read"), 9);
+        assert!(matches!(
+            run_read_op::<()>(|| Err(StoreError::NotFound {
+                id: "missing".to_string(),
+            })),
+            Err(StoreError::NotFound { .. })
+        ));
+        let p1 = run_read_op::<()>(|| panic!("read-boom")).unwrap_err();
+        assert!(p1.to_string().contains("read-boom"), "{p1}");
+        let p2 = run_read_op::<()>(|| panic!("{}", "read-owned")).unwrap_err();
+        assert!(p2.to_string().contains("read-owned"), "{p2}");
+        let p3 = run_read_op::<()>(|| std::panic::panic_any(7_u32)).unwrap_err();
+        assert!(p3.to_string().contains("non-string panic"), "{p3}");
+    }
+
+    #[tokio::test]
+    async fn phase2_map_worker_join_covers_ok_err_panic_and_abort() {
+        let ok = map_worker_join(Ok(Ok(11_u32)), "write").expect("ok");
+        assert_eq!(ok, 11);
+        assert!(matches!(
+            map_worker_join::<()>(
+                Ok(Err(StoreError::NotFound {
+                    id: "missing".to_string(),
+                })),
+                "read",
+            ),
+            Err(StoreError::NotFound { .. })
+        ));
+
+        let panicked: Result<StoreResult<()>, tokio::task::JoinError> = tokio::spawn(async {
+            panic!("join-boom");
+        })
+        .await;
+        let err = map_worker_join(panicked, "write").unwrap_err();
+        assert!(
+            err.to_string().contains("sqlite write worker join error"),
+            "{err}"
+        );
+
+        let handle = tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            Ok::<(), StoreError>(())
+        });
+        handle.abort();
+        let aborted = handle.await;
+        let abort_err = map_worker_join(aborted, "read").unwrap_err();
+        assert!(
+            abort_err
+                .to_string()
+                .contains("sqlite read worker join error"),
+            "{abort_err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn phase2_sqlite_store_pool_helpers_and_read_only_open() {
+        assert!(SqliteStore::is_in_memory(std::path::Path::new("")));
+        assert!(SqliteStore::is_in_memory(std::path::Path::new(":memory:")));
+        assert!(SqliteStore::is_in_memory(std::path::Path::new(
+            "file:memdb1?mode=memory"
+        )));
+        assert!(SqliteStore::is_in_memory(std::path::Path::new(
+            "file::memory:?cache=shared"
+        )));
+        assert!(!SqliteStore::is_in_memory(std::path::Path::new(
+            "regular.db"
+        )));
+
+        assert!(SqliteStore::open_read_pool(std::path::Path::new(":memory:")).is_none());
+        let missing = std::path::PathBuf::from("nonexistent-dir-10749/missing.db");
+        assert!(SqliteStore::open_read_pool(&missing).is_none());
+        assert!(SqliteStore::open_existing_read_only(&missing).is_err());
+
+        let mem_store = SqliteStore::open(":memory:").expect("open mem");
+        assert_eq!(mem_store.read_pool_size(), 0);
+        assert_eq!(mem_store.path(), std::path::Path::new(":memory:"));
+
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+        let store = SqliteStore::open(tmp.path()).expect("open file store");
+        assert!(
+            store.read_pool_size() > 0,
+            "file-backed store must open WAL read pool"
+        );
+        assert_eq!(store.path(), tmp.path());
+
+        let ctx = CallerContext::for_agent("alice");
+        let id = store
+            .store(&ctx, &test_memory("ro-title", "ro-body"))
+            .await
+            .expect("store row");
+
+        let ro = SqliteStore::open_existing_read_only(tmp.path()).expect("open read-only");
+        assert_eq!(ro.read_pool_size(), 0);
+        assert_eq!(ro.path(), tmp.path());
+        let fetched = ro.get(&ctx, &id).await.expect("ro get");
+        assert_eq!(fetched.title, "ro-title");
+    }
+
+    #[tokio::test]
+    async fn phase2_with_write_and_with_read_cover_wal_pool_and_memory_fallback() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+        let file_store = SqliteStore::open(tmp.path()).expect("open file");
+        let mem_store = SqliteStore::open(":memory:").expect("open mem");
+
+        for store in [&file_store, &mem_store] {
+            let v = store.with_write(|_| Ok(1_u32)).await.expect("write ok");
+            assert_eq!(v, 1);
+            assert!(matches!(
+                store
+                    .with_write::<(), _>(|_| Err(StoreError::NotFound {
+                        id: "missing".to_string(),
+                    }))
+                    .await,
+                Err(StoreError::NotFound { .. })
+            ));
+            let wp = store
+                .with_write::<(), _>(|_| panic!("with-write-panic"))
+                .await
+                .unwrap_err();
+            assert!(wp.to_string().contains("with-write-panic"), "{wp}");
+            let wl = store
+                .with_write(|c| {
+                    c.execute_batch("BEGIN IMMEDIATE").map_err(box_err)?;
+                    Ok(())
+                })
+                .await
+                .unwrap_err();
+            assert!(wl.to_string().contains("open transaction"), "{wl}");
+            // Subsequent write still succeeds cleanly after panic and rollback.
+            assert_eq!(store.with_write(|_| Ok(2_u32)).await.expect("post-heal"), 2);
+
+            let rv = store.with_read(|_| Ok(3_u32)).await.expect("read ok");
+            assert_eq!(rv, 3);
+            assert!(matches!(
+                store
+                    .with_read::<(), _>(|_| Err(StoreError::NotFound {
+                        id: "missing".to_string(),
+                    }))
+                    .await,
+                Err(StoreError::NotFound { .. })
+            ));
+            let rp = store
+                .with_read::<(), _>(|_| panic!("with-read-panic"))
+                .await
+                .unwrap_err();
+            assert!(rp.to_string().contains("with-read-panic"), "{rp}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase2_with_write_auth_bridges_allow_deny_and_contain_panics() {
+        let store = SqliteStore::open(":memory:").expect("open mem");
+
+        let allowed = store
+            .with_write_ns_auth(&|ns| ns == "allowed-ns", |_conn, auth| {
+                Ok(auth("allowed-ns"))
+            })
+            .await
+            .expect("ns auth allow");
+        assert!(allowed);
+
+        let denied = store
+            .with_write_ns_auth(&|ns| ns == "allowed-ns", |_conn, auth| Ok(auth("other-ns")))
+            .await
+            .expect("ns auth deny");
+        assert!(!denied);
+
+        let ns_panic = store
+            .with_write_ns_auth::<(), _>(&|_| true, |_conn, _auth| panic!("ns-auth-panic"))
+            .await
+            .unwrap_err();
+        assert!(ns_panic.to_string().contains("ns-auth-panic"), "{ns_panic}");
+
+        let by_id_ok = store
+            .with_write_by_id_auth(&|id, ns| id == "m-1" && ns == "ns-1", |_conn, auth| {
+                Ok((auth("m-1", "ns-1"), auth("m-2", "ns-1")))
+            })
+            .await
+            .expect("by-id auth");
+        assert_eq!(by_id_ok, (true, false));
+
+        let by_id_panic = store
+            .with_write_by_id_auth::<(), _>(&|_, _| true, |_conn, _auth| panic!("by-id-auth-panic"))
+            .await
+            .unwrap_err();
+        assert!(
+            by_id_panic.to_string().contains("by-id-auth-panic"),
+            "{by_id_panic}"
+        );
+    }
+
+    #[tokio::test]
+    async fn phase2_with_vector_index_recall_hybrid_covers_allowlist_unfiltered_and_none() {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+        let base_store = SqliteStore::open(tmp.path()).expect("open file");
+        let ctx = CallerContext::for_agent("alice");
+        let mut m = test_memory("vec-title", "vector searchable content");
+        m.namespace = "vec-ns".to_string();
+        let emb = vec![1.0_f32, 0.0, 0.0, 0.0];
+        let id = base_store.store(&ctx, &m).await.expect("store row");
+        base_store
+            .update_embedding(&ctx, &id, Some(&emb), "test-space:4")
+            .await
+            .expect("update_embedding");
+
+        // SharedVectorIndex(None) falls back to linear scan cleanly.
+        let none_vi: SharedVectorIndex = Arc::new(Mutex::new(None));
+        let none_store = SqliteStore::open(tmp.path())
+            .expect("reopen")
+            .with_vector_index(none_vi);
+        let filter_ns = Filter {
+            namespace: Some("vec-ns".to_string()),
+            limit: 5,
+            ..Filter::default()
+        };
+        let hits_none = none_store
+            .recall_hybrid(&ctx, "unrelated-fts-query", Some(&emb), &filter_ns)
+            .await
+            .expect("recall with None vi");
+        assert!(hits_none.iter().any(|(row, _)| row.id == id));
+
+        // SharedVectorIndex(Some(idx)) with namespace allowlist + unfiltered + bypass.
+        let idx = crate::hnsw::VectorIndex::build(vec![(id.clone(), emb.clone())]);
+        let some_vi: SharedVectorIndex = Arc::new(Mutex::new(Some(Box::new(idx))));
+        let wired = SqliteStore::open(tmp.path())
+            .expect("reopen wired")
+            .with_vector_index(some_vi);
+        let hits_ns = wired
+            .recall_hybrid(&ctx, "unrelated-fts-query", Some(&emb), &filter_ns)
+            .await
+            .expect("recall wired ns");
+        assert!(hits_ns.iter().any(|(row, _)| row.id == id));
+
+        let mut bypass_ctx = CallerContext::for_agent("admin");
+        bypass_ctx.bypass_visibility = true;
+        let filter_all = Filter {
+            namespace: None,
+            limit: 0,
+            ..Filter::default()
+        };
+        let hits_all = wired
+            .recall_hybrid(&bypass_ctx, "unrelated-fts-query", Some(&emb), &filter_all)
+            .await
+            .expect("recall wired unfiltered");
+        assert!(hits_all.iter().any(|(row, _)| row.id == id));
+
+        // Capabilities + get_any sanity on file-backed WAL pool.
+        let caps = wired.capabilities();
+        assert!(caps.contains(Capabilities::FULLTEXT));
+        let fetched_any = wired.get_any(&id).await.expect("get_any");
+        assert!(fetched_any.is_some());
+    }
+
+    #[tokio::test]
+    async fn phase2_sqlite_store_sal_read_and_write_wrappers() {
+        let store = SqliteStore::open(":memory:").expect("open mem");
+        let ctx = CallerContext::for_agent("alice");
+        let older = (chrono::Utc::now() - chrono::Duration::seconds(10)).to_rfc3339();
+        let newer = chrono::Utc::now().to_rfc3339();
+
+        let mut src = test_memory("sal-src", "source memory body");
+        src.created_at = newer.clone();
+        src.updated_at = newer;
+        let mut dst = test_memory("sal-dst", "target memory body");
+        dst.metadata = serde_json::json!({"agent_id": "alice", "scope": "collective"});
+        dst.created_at = older.clone();
+        dst.updated_at = older;
+        let dst_id = store.store(&ctx, &dst).await.expect("store dst");
+        let src_id = store.store(&ctx, &src).await.expect("store src");
+
+        let link = MemoryLink {
+            source_id: src_id.clone(),
+            target_id: dst_id.clone(),
+            relation: crate::models::MemoryLinkRelation::ReflectsOn,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            signature: None,
+            observed_by: Some("alice".to_string()),
+            valid_from: None,
+            valid_until: None,
+            attest_level: None,
+            source_cid: None,
+            target_cid: None,
+        };
+        store.link(&ctx, &link).await.expect("link reflects_on");
+        let outbound = store
+            .list_outbound_reflects_on(&src_id)
+            .await
+            .expect("list_outbound_reflects_on");
+        assert_eq!(outbound.len(), 1);
+        assert_eq!(outbound[0].target_id, dst_id);
+
+        assert!(
+            store
+                .fetch_transcript_content("missing-transcript-id")
+                .await
+                .expect("fetch_transcript_content")
+                .is_none()
+        );
+
+        let nonce_key =
+            crate::identity::replay::NonceClaimKey::for_unverified_peer("peer-a", "nonce-10749")
+                .expect("nonce key");
+        let first_claim = store
+            .federation_nonce_claim(&nonce_key)
+            .await
+            .expect("first nonce claim");
+        assert_eq!(first_claim, crate::identity::replay::NonceClaim::Claimed);
+        let dup_claim = store
+            .federation_nonce_claim(&nonce_key)
+            .await
+            .expect("dup nonce claim");
+        assert_eq!(
+            dup_claim,
+            crate::identity::replay::NonceClaim::AlreadyClaimed
+        );
+
+        assert!(matches!(
+            store.list_memories_after_seq(-1, 10).await,
+            Err(StoreError::InvalidInput { .. })
+        ));
+        let page = store
+            .list_memories_after_seq(0, 10)
+            .await
+            .expect("list_memories_after_seq");
+        assert!(page.memories.len() >= 2);
+
+        let _anc = store
+            .namespace_governing_ancestor("sal-test/child")
+            .await
+            .expect("namespace_governing_ancestor");
+
+        let nss = store
+            .forget_distinct_namespaces(Some("sal"), Some(&Tier::Mid))
+            .await
+            .expect("forget_distinct_namespaces");
+        assert!(nss.contains(&"sal-test".to_string()));
+
+        assert!(
+            store
+                .action_list(&ctx, Some("sal-test"), None, 10)
+                .await
+                .expect("action_list")
+                .is_empty()
+        );
+        assert!(
+            store
+                .signal_thread(&ctx, "corr-none")
+                .await
+                .expect("signal_thread")
+                .is_empty()
+        );
+        assert!(
+            store
+                .checkpoint_list(&ctx, "sal-test", None, 10)
+                .await
+                .expect("checkpoint_list")
+                .is_empty()
+        );
+        assert!(
+            store
+                .checkpoint_query(&ctx, "sal-test", None, None, 10)
+                .await
+                .expect("checkpoint_query")
+                .is_empty()
+        );
+        assert!(
+            store
+                .routine_run_get(&ctx, "run-none")
+                .await
+                .expect("routine_run_get")
+                .is_none()
+        );
+        assert!(
+            store
+                .routine_runs_for(&ctx, "routine-none", 10)
+                .await
+                .expect("routine_runs_for")
+                .is_empty()
+        );
+
+        let _decontam = store
+            .decontaminate_subtree(&ctx, &src_id, 4, true, None)
+            .await
+            .expect("decontaminate_subtree dry-run");
+        let _rewind = store
+            .swarm_rewind_with_auto_freeze(&ctx, &src_id, 4, "all", &[], false, true)
+            .await
+            .expect("swarm_rewind_with_auto_freeze dry-run");
+
+        let corr = store
+            .corroborate_memory(
+                &ctx,
+                &crate::corroboration::CorroborateInput {
+                    memory_id: dst_id.clone(),
+                    writer_id: "bob".to_string(),
+                    model_family: Some("claude".to_string()),
+                    evidence: Some("verified".to_string()),
+                    source_memory_id: None,
+                    operator_endorsed: false,
+                },
+                crate::corroboration::ResolvedCorroborationConfig::default(),
+            )
+            .await
+            .expect("corroborate_memory");
+        assert_eq!(corr.memory_id, dst_id);
     }
 }
