@@ -76,7 +76,7 @@ const CANONICAL_MODULE: &str = "src/storage/sqlite_integrity.rs";
 /// pass still passes, and it cannot do that through the helper (which is the
 /// thing under test). It is a `#[cfg(test)]` site, so it never ships.
 const ALLOWLISTED_SITES: [(&str, &str); 1] = [(
-    "src/cli/backup.rs",
+    "src/cli/backup/tests/restore_tests.rs",
     "stage_and_verify_refuses_pages_integrity_check_no_longer_reports_3508",
 )];
 

@@ -53,6 +53,24 @@ const SCANNED_FILES: &[&str] = &[
     "src/handlers/agent_api_key.rs",
     "src/cli/capability.rs",
     "src/cli/rules.rs",
+    concat!("src", "/cli/agents/types.rs"),
+    concat!("src", "/cli/agents/manage.rs"),
+    concat!("src", "/cli/agents/pending.rs"),
+    concat!("src", "/cli/agents/manage_tests.rs"),
+    concat!("src", "/cli/agents/pending_tests.rs"),
+    concat!("src", "/cli/agents/api_key_tests.rs"),
+    concat!("src", "/cli/install/types.rs"),
+    concat!("src", "/cli/install/snippets.rs"),
+    concat!("src", "/cli/install/targets.rs"),
+    concat!("src", "/cli/install/apply_tests.rs"),
+    concat!("src", "/cli/install/targets_snippet_tests.rs"),
+    concat!("src", "/cli/install/hooks_tests.rs"),
+    concat!("src", "/cli/rules/types.rs"),
+    concat!("src", "/cli/rules/keys.rs"),
+    concat!("src", "/cli/rules/format.rs"),
+    concat!("src", "/cli/rules/commands_tests.rs"),
+    concat!("src", "/cli/rules/signing_tests.rs"),
+    concat!("src", "/cli/rules/keygen_tests.rs"),
 ];
 
 /// Roots (directories or files) over which the class rule holds. Widening
@@ -1294,8 +1312,12 @@ struct Site {
     min_hits: usize,
 }
 
-/// The text of the file from its first `#[cfg(test)]` module onward.
+/// The text of the file from its first `#[cfg(test)]` module onward (or the
+/// entire file for an out-of-line `*_tests.rs` test module).
 fn test_module(rel: &str, src: &str) -> String {
+    if rel.ends_with("_tests.rs") {
+        return src.to_string();
+    }
     let mut search_from = 0;
     while let Some(off) = src[search_from..].find("#[cfg(test)]") {
         let at = search_from + off;
@@ -1348,7 +1370,7 @@ fn assert_clean(rel: &str, sites: &[Site]) {
 #[test]
 fn cleartext_msgs_6581_cli_agents() {
     assert_clean(
-        "src/cli/agents.rs",
+        "src/cli/agents/pending_tests.rs",
         &[Site {
             anchor: "a met signed quorum must approve on the CLI",
             forbidden: &["{res:?}", "{res}", "{res:#?}"],
@@ -1573,7 +1595,7 @@ fn cleartext_msgs_class_secret_bindings_scanned_files() {
 }
 
 macro_rules! sibling_cell {
-    ($name:ident, $rel:literal) => {
+    ($name:ident, $rel:expr) => {
         /// Per-file sibling cell: the full check on one scanned file, so a
         /// red names the file.
         #[test]
@@ -1637,6 +1659,78 @@ sibling_cell!(
     "src/cli/capability.rs"
 );
 sibling_cell!(cleartext_msgs_sibling_cli_rules, "src/cli/rules.rs");
+sibling_cell!(
+    cleartext_msgs_sibling_cli_agents_types,
+    concat!("src", "/cli/agents/types.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_agents_manage,
+    concat!("src", "/cli/agents/manage.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_agents_pending,
+    concat!("src", "/cli/agents/pending.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_agents_manage_tests,
+    concat!("src", "/cli/agents/manage_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_agents_pending_tests,
+    concat!("src", "/cli/agents/pending_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_agents_api_key_tests,
+    concat!("src", "/cli/agents/api_key_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_install_types,
+    concat!("src", "/cli/install/types.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_install_snippets,
+    concat!("src", "/cli/install/snippets.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_install_targets,
+    concat!("src", "/cli/install/targets.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_install_apply_tests,
+    concat!("src", "/cli/install/apply_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_install_targets_snippet_tests,
+    concat!("src", "/cli/install/targets_snippet_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_install_hooks_tests,
+    concat!("src", "/cli/install/hooks_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_rules_types,
+    concat!("src", "/cli/rules/types.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_rules_keys,
+    concat!("src", "/cli/rules/keys.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_rules_format,
+    concat!("src", "/cli/rules/format.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_rules_commands_tests,
+    concat!("src", "/cli/rules/commands_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_rules_signing_tests,
+    concat!("src", "/cli/rules/signing_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_rules_keygen_tests,
+    concat!("src", "/cli/rules/keygen_tests.rs")
+);
 
 /// Leaky forms: each must yield at least one finding.
 const LEAKY_FORMS: &[(&str, &str)] = &[

@@ -22,7 +22,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use super::{BACKUP_TS_FMT, BackupArgs, BackupPolicy, RestoreArgs, RestorePolicy};
+use super::selection::backup_signing_key;
+use super::types::{
+    BACKUP_TS_FMT, BackupArgs, BackupPolicy, RESTORE_JSON_REQUIRES_YES,
+    RESTORE_NON_INTERACTIVE_REQUIRES_YES, RestoreArgs, RestorePolicy, confirm_restore,
+    restore_requires_confirmation, unambiguous_store_url,
+};
 use crate::cli::CliOutput;
 use crate::store::native_backup as nb;
 
@@ -59,7 +64,7 @@ pub const PG_RESTORE_NEEDS_SNAPSHOT: &str = "restore: a PostgreSQL restore from 
 /// # Errors
 /// An argv/env store-URL disagreement, or an unreadable env channel.
 pub(super) fn configured_pg_url(store_url_arg: Option<&str>, verb: &str) -> Result<Option<String>> {
-    let url = super::unambiguous_store_url(store_url_arg, verb)?;
+    let url = unambiguous_store_url(store_url_arg, verb)?;
     Ok(url.filter(|u| crate::daemon_runtime::is_postgres_url(u)))
 }
 
@@ -153,7 +158,7 @@ pub(super) fn run_pg_backup(
     policy: &BackupPolicy,
 ) -> Result<()> {
     // Decided before anything is created or connected.
-    let Some(key) = super::backup_signing_key(policy, out)? else {
+    let Some(key) = backup_signing_key(policy, out)? else {
         anyhow::bail!(PG_BACKUP_NEEDS_SIGNING_KEY);
     };
     use crate::store::MemoryStore;
@@ -320,12 +325,12 @@ pub(super) fn run_pg_restore(
     // Signature and every digest, before any connection or write.
     let verified = nb::verify_pg_backup(&manifest_bytes, data, &anchor)
         .with_context(|| format!("backup {}", manifest_path.display()))?;
-    if super::restore_requires_confirmation(args) {
+    if restore_requires_confirmation(args) {
         if json_out {
-            anyhow::bail!(super::RESTORE_JSON_REQUIRES_YES);
+            anyhow::bail!(RESTORE_JSON_REQUIRES_YES);
         }
         if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-            anyhow::bail!(super::RESTORE_NON_INTERACTIVE_REQUIRES_YES);
+            anyhow::bail!(RESTORE_NON_INTERACTIVE_REQUIRES_YES);
         }
         writeln!(
             out.stdout,
@@ -335,7 +340,7 @@ pub(super) fn run_pg_restore(
             verified.body().tables.len(),
             crate::url_display::store_url_display(url)
         )?;
-        if !super::confirm_restore(out)? {
+        if !confirm_restore(out)? {
             anyhow::bail!("restore: not confirmed; nothing was written (#10021)");
         }
     }

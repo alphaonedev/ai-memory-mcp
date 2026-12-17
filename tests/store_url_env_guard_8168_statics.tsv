@@ -41,12 +41,12 @@ src/cli/governance_migrate.rs	BEFORE_BACKUP_READ	thread-local: thread-local stat
 src/cli/governance_migrate.rs	BEFORE_REPLACE	thread-local: thread-local state; orders nothing across threads
 src/cli/helpers.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide cwd guard.)
 src/cli/identity/succession_txn_10141_tests.rs	RACE_BARRIERS	lock: thread-local RefCell holding test-only race Barriers; orders nothing across unrelated tests
-src/cli/install.rs	DIR	once: value computed once; no lock is held after init (`cfg(test)`-only:)
-src/cli/install.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialise env-var mutation across snippet tests.)
-src/cli/install.rs	PATH_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
+src/cli/install/hooks_tests.rs	PATH_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
+src/cli/install/snippets.rs	DIR	once: value computed once; no lock is held after init (`cfg(test)`-only:)
+src/cli/install/targets_snippet_tests.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialise env-var mutation across snippet tests.)
 src/cli/logs.rs	NO_INODE_FOR_TEST	thread-local: thread-local state; orders nothing across threads (Test hook:)
 src/cli/logs.rs	OPEN_FOLLOWED_CALLS	thread-local: thread-local state; orders nothing across threads (Test hook:)
-src/cli/logs.rs	PROD	once: value computed once; no lock is held after init (The production text of this file (every line outside its test modules, from the ONE resolver, #9367), for the ...)
+src/cli/logs/tail_tests.rs	PROD	once: value computed once; no lock is held after init (The production text of this file (every line outside its test modules, from the ONE resolver, #9367), for the ...)
 src/cli/shell.rs	STDIN_LOCK	lock: lib serialisation lock in a file that writes no env variable (Pipe-driven stdin redirect for unit-testing `run()`.)
 src/cli/test_utils.rs	INIT	once: value computed once; no lock is held after init (TEST-5 — Pin `AI_MEMORY_NO_CONFIG=1` for the lifetime of the test process before any test calls ...)
 src/color.rs	COLOR_ENABLED	once: value computed once; no lock is held after init (One-shot snapshot of the boot-time `stdout` is-a-terminal probe.)
