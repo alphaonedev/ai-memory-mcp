@@ -406,23 +406,39 @@ async fn federation_receive_link_action_dequarantine_cas_refused_under_stop_b5()
 /// funnel added without going through that gate fails this pin.
 #[test]
 fn sync_push_write_dispatch_has_record_stop_chokepoint_b5() {
-    let src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/handlers/federation_receive.rs"),
-    )
-    .expect("read federation_receive.rs");
-    let after_lock = src
+    let recv_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/handlers/federation_receive");
+    assert!(recv_dir.is_dir(), "federation_receive dir must exist");
+    let push_src =
+        std::fs::read_to_string(recv_dir.with_extension("rs")).expect("read federation_receive.rs");
+    let after_lock = push_src
         .split("let lock = state.lock().await")
         .nth(1)
         .expect("sqlite sync_push must take the db lock");
     let gate_at = after_lock
         .find("refuse_if_record_stopped(&lock.0)")
         .expect("sqlite sync_push must call refuse_if_record_stopped at the write-dispatch");
-    let merge_at = after_lock
-        .find("db::merge_inbound")
-        .expect("sqlite sync_push still reaches merge_inbound");
+    let apply_at = after_lock
+        .find("apply_inbound_memories(")
+        .expect("sqlite sync_push must dispatch to apply_inbound_memories");
     assert!(
-        gate_at < merge_at,
-        "record-stop chokepoint must sit after the lock and before the first db:: write"
+        gate_at < apply_at,
+        "record-stop chokepoint must sit after the lock and before apply_inbound_memories"
+    );
+    let mut src = push_src;
+    for stage in [
+        "push_memories.rs",
+        "push_mutations.rs",
+        "push_coordination.rs",
+    ] {
+        src.push_str(
+            &std::fs::read_to_string(recv_dir.join(stage))
+                .unwrap_or_else(|e| panic!("read federation_receive/{stage}: {e}")),
+        );
+    }
+    assert!(
+        src.contains("db::merge_inbound"),
+        "sqlite sync_push stages still reach merge_inbound"
     );
     for funnel in [
         "create_link_inbound",

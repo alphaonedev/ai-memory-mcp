@@ -145,7 +145,7 @@ fn store_funnels_still_cross_the_attestation_gate_3014() {
         ("src/mcp/tools/store/mod.rs", "stamp_attestation_sync"),
         ("src/cli/store.rs", "stamp_attestation_sync"),
         ("src/handlers/create.rs", "stamp_attestation_async"),
-        ("src/handlers/bulk.rs", "stamp_attestation_sync"),
+        ("src/handlers/bulk/sqlite.rs", "stamp_attestation_sync"),
     ] {
         let src = read(file);
         assert!(

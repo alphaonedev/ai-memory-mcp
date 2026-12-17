@@ -166,18 +166,18 @@ src/governance/wire_check.rs	GOVERNANCE_PRE_ACTION	once: value computed once; no
 src/handlers/admin_role.rs	REQUEST_AUTHN_CONFIGURED	atomic: atomic value; single atomic operations, not a lock over the environment (#1570 — process-wide marker:)
 src/handlers/advisory_identity_report.rs	ADVISORY_UNPROVEN_SEEN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/handlers/advisory_identity_report.rs	ADVISORY_UNPROVEN_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment
-src/handlers/agent_api_key.rs	CREDENTIAL_TRANSPORT_CONFIDENTIAL	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide marker:)
-src/handlers/agent_api_key.rs	MINT_LIMITER	lock: value computed once that holds a lock; guards data, not the process environment (The process-wide mint limiter.)
+src/handlers/agent_api_key/types.rs	CREDENTIAL_TRANSPORT_CONFIDENTIAL	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide marker:)
+src/handlers/agent_api_key/types.rs	MINT_LIMITER	lock: value computed once that holds a lock; guards data, not the process environment (The process-wide mint limiter.)
 src/handlers/approvals.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment (Process-wide replay cache for verified K10 HMAC signatures.)
-src/handlers/federation_receive.rs	QUARANTINE_METRIC_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (#2966 — serializes the two tests that observe the process-global ...)
+src/handlers/federation_receive/tests/mod.rs	QUARANTINE_METRIC_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (#2966 — serializes the two tests that observe the process-global ...)
 src/handlers/federation_signing_check.rs	BUNDLE	once: value computed once; no lock is held after init (v0.7.0 FED-P2d — process-wide federation trust bundle, loaded once from the environment on first verify and ...)
 src/handlers/identity_binding.rs	CERT_PROVEN_PRINCIPAL	lock: shared state or crate type; guards data or test serialisation, not the store-url environment
-src/handlers/links.rs	WARN_ONCE	once: value computed once; no lock is held after init (#2032 LM3 (v1.0.0, 5-agent vote `4d3ea1c5`) — WARN-carrier for the `[verify] require_nonce` secure-default ...)
+src/handlers/links/verify.rs	WARN_ONCE	once: value computed once; no lock is held after init (#2032 LM3 (v1.0.0, 5-agent vote `4d3ea1c5`) — WARN-carrier for the `[verify] require_nonce` secure-default ...)
 src/handlers/mod.rs	LOCK	lock: lib serialisation lock in a file that writes no env variable (#1789 — ONE shared test lock serialising every test that mutates the federation peer-enrollment env vars ...)
 src/handlers/read_pool.rs	REGISTRY	lock: shared state behind a lock; guards data, not the process environment (Process-global registry:)
-src/handlers/tests.rs	APPROVE_HMAC_TEST_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (S5-C1 fix campaign (2026-05-13):)
-src/handlers/tests.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
-src/handlers/tests.rs	SECURITY_BYPASS_INIT	once: value computed once; no lock is held after init (v0.7.0 #238/#239 (security hardening):)
+src/handlers/tests/harness.rs	APPROVE_HMAC_TEST_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (S5-C1 fix campaign (2026-05-13):)
+src/handlers/tests/harness.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
+src/handlers/tests/harness.rs	SECURITY_BYPASS_INIT	once: value computed once; no lock is held after init (v0.7.0 #238/#239 (security hardening):)
 src/handlers/transport.rs	QUERY_KEY_REJECT_WARN_ONCE	once: value computed once; no lock is held after init
 src/hnsw.rs	EVICTION_RATE_RING	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1093 — eviction-rate ring buffer.)
 src/hnsw.rs	STRICT_DIM_STATE	atomic: atomic value; single atomic operations, not a lock over the environment (G4 strict-dim mode cache.)

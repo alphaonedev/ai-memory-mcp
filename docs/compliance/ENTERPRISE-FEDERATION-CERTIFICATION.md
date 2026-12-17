@@ -2348,3 +2348,18 @@ ruling, ratified under adversarial review.
 - path: src/federation/peer_attestation.rs
 - path: src/federation/push_dlq.rs
 - path: src/federation/sync_daemon_push.rs
+
+### Amendment 2026-12-17
+
+- path: src/handlers/federation_receive.rs
+- path: src/handlers/federation_receive/attestation.rs
+- path: src/handlers/federation_receive/auth_gates.rs
+- path: src/handlers/federation_receive/pending_scope.rs
+- path: src/handlers/federation_receive/push_coordination.rs
+- path: src/handlers/federation_receive/push_memories.rs
+- path: src/handlers/federation_receive/push_mutations.rs
+- path: src/handlers/federation_receive/push_types.rs
+- path: src/handlers/federation_receive/tests/attribution_tests.rs
+- path: src/handlers/federation_receive/tests/helpers.rs
+- path: src/handlers/federation_receive/tests/mod.rs
+- path: src/handlers/federation_receive/wire_types.rs

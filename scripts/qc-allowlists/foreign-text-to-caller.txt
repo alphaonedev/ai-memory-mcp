@@ -54,23 +54,23 @@ src/handlers/hook_subscribers.rs:get_inbox:http-body:db=pending:#3707
 src/handlers/hook_subscribers.rs:get_namespace_standard_qs:http-body:db=pending:#3707
 src/handlers/hook_subscribers.rs:session_start:http-body:db=pending:#3707
 src/handlers/hook_subscribers.rs:set_namespace_standard_inner:http-body:db=pending:#3707
-src/handlers/kg.rs:entity_register:http-body:db=pending:#3707
-src/handlers/kg.rs:kg_find_paths:http-body:db=pending:#3707
-src/handlers/kg.rs:kg_query:http-body:db=pending:#3707
-src/handlers/memories.rs:delete_memory:http-body:db=pending:#3707
-src/handlers/memories.rs:promote_memory:http-body:db=pending:#3707
-src/handlers/memories.rs:update_memory_write:http-body:db=pending:#3707
-src/handlers/route_1111.rs:handle_calibrate_confidence_http:http-body:db=pending:#3707
-src/handlers/route_1111.rs:handle_check_agent_action_http:http-body:db=pending:#3707
-src/handlers/route_1111.rs:handle_dependents_of_invalidated_http:http-body:db=pending:#3707
-src/handlers/route_1111.rs:handle_recall_observations_http:http-body:db=pending:#3707
-src/handlers/route_1111.rs:handle_reflect_http:http-body:db=pending:#3707
-src/handlers/route_1111.rs:handle_reflection_origin_http:http-body:db=pending:#3707
-src/handlers/route_1111.rs:handle_replay_http:http-body:db=pending:#3707
-src/handlers/route_1111.rs:handle_rule_list_http:http-body:db=pending:#3707
-src/handlers/route_1111.rs:handle_subscription_dlq_list_http:http-body:db=pending:#3707
-src/handlers/route_1111.rs:handle_subscription_replay_http:http-body:db=pending:#3707
-src/handlers/route_1111.rs:handle_verify_http:http-body:db=pending:#3707
+src/handlers/kg/entities.rs:entity_register:http-body:db=pending:#3707
+src/handlers/kg/query.rs:kg_find_paths:http-body:db=pending:#3707
+src/handlers/kg/query.rs:kg_query:http-body:db=pending:#3707
+src/handlers/memories/delete.rs:delete_memory:http-body:db=pending:#3707
+src/handlers/memories/promote.rs:promote_memory:http-body:db=pending:#3707
+src/handlers/memories/update.rs:update_memory_write:http-body:db=pending:#3707
+src/handlers/route_1111/governance.rs:handle_calibrate_confidence_http:http-body:db=pending:#3707
+src/handlers/route_1111/governance.rs:handle_check_agent_action_http:http-body:db=pending:#3707
+src/handlers/route_1111/observations.rs:handle_dependents_of_invalidated_http:http-body:db=pending:#3707
+src/handlers/route_1111/observations.rs:handle_recall_observations_http:http-body:db=pending:#3707
+src/handlers/route_1111/reflect.rs:handle_reflect_http:http-body:db=pending:#3707
+src/handlers/route_1111/observations.rs:handle_reflection_origin_http:http-body:db=pending:#3707
+src/handlers/route_1111/replay.rs:handle_replay_http:http-body:db=pending:#3707
+src/handlers/route_1111/governance.rs:handle_rule_list_http:http-body:db=pending:#3707
+src/handlers/route_1111/replay.rs:handle_subscription_dlq_list_http:http-body:db=pending:#3707
+src/handlers/route_1111/replay.rs:handle_subscription_replay_http:http-body:db=pending:#3707
+src/handlers/route_1111/governance.rs:handle_verify_http:http-body:db=pending:#3707
 src/handlers/share.rs:share_memory:http-body:db=pending:#3707
 # (#8832 round 1c) skill_compose_route:http-body:db DROPPED: the route renders through the typed skill read
 # classifier now (stale NOTICE).
@@ -84,9 +84,9 @@ src/cli/governance_check_action.rs:run_from_pretool_stdin:deny-reason:db=pending
 src/hooks/chain.rs:fire_scoped:deny-reason:proc=pending:#3708
 
 # ---- #3674 — store_err_to_response schema arms carrying a path / DSN label (funnel-arm) (3 keys) ----
-src/handlers/postgres_gate.rs:store_err_to_response:funnel-arm:StoreError::SchemaAheadOfBinary.detail=pending:#3674
-src/handlers/postgres_gate.rs:store_err_to_response:funnel-arm:StoreError::SchemaStampInvalid.detail=pending:#3674
-src/handlers/postgres_gate.rs:store_err_to_response:funnel-arm:StoreError::SchemaVersionPoisoned.detail=pending:#3674
+src/handlers/postgres_gate/store_err.rs:store_err_to_response:funnel-arm:StoreError::SchemaAheadOfBinary.detail=pending:#3674
+src/handlers/postgres_gate/store_err.rs:store_err_to_response:funnel-arm:StoreError::SchemaStampInvalid.detail=pending:#3674
+src/handlers/postgres_gate/store_err.rs:store_err_to_response:funnel-arm:StoreError::SchemaVersionPoisoned.detail=pending:#3674
 
 # ---- #3698 — forward_to_http: peer body AND federation URL in MCP error text (one key covers both taints) (1 keys) ----
 mapper=mcp_foreign_err
@@ -99,7 +99,7 @@ mapper=conflict_or_string
 # derivation surfaced on 8b56f33e6, each held under its issue:
 #   #3760  the import envelope's `"errors": [..]` array carrying a StoreError Display (the class that proved
 #          the enumeration was blind)                                                                2 keys
-src/handlers/admin.rs:import_memories:http-body:db=pending:#3760
+src/handlers/admin/import.rs:import_memories:http-body:db=pending:#3760
 #   #3761  driver text reaching MCP callers through a `?`-propagated Result<_, String> helper OUTSIDE
 #          src/mcp (actions::create_guarded*) and through match-arm `.map_err(|e| e.to_string())` values
 #          (forget / archive / lineage) — CLOSED by 12d96160e on the tip; its six lines are dropped

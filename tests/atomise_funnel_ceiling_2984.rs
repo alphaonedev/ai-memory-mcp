@@ -72,7 +72,7 @@ const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
          NEVER a fall-through to a sqlite handle.",
     ),
     (
-        "src/handlers/bulk.rs",
+        "src/handlers/bulk/write.rs",
         "pub async fn bulk_create(",
         "NOT WIRED, deliberately. A bulk import is an operator-scale batch; \
          enqueuing one curator round trip per row would convert a single request \

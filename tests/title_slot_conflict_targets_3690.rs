@@ -287,7 +287,10 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             "maps `StoreError::Conflict` from the routed pg `store` funnel to a 409",
         ),
         (
-            ("src/handlers/postgres_gate.rs", "store_err_to_response"),
+            (
+                "src/handlers/postgres_gate/store_err.rs",
+                "store_err_to_response",
+            ),
             "generic StoreError → HTTP mapper; the value comes from a routed funnel",
         ),
         (
@@ -365,7 +368,7 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             "#8487 maps the typed notify idempotency conflict from the store to HTTP 409 with the original id; not a `memories` title collision",
         ),
         (
-            ("src/handlers/links.rs", "raise_link_attest_handler"),
+            ("src/handlers/links/mutate.rs", "raise_link_attest_handler"),
             "#10410 link-attestation CAS conflict (concurrent raise or state mismatch on memory_links); not a `memories` title collision",
         ),
         (

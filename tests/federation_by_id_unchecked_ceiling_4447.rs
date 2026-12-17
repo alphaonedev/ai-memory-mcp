@@ -156,18 +156,18 @@ fn diff(token: &str, observed: &Observed, allowed: &[(&str, usize, &str)], out: 
 /// the unchecked free functions silently reopens #4447 on sqlite, and the
 /// ledger above (which pins the store-method names) cannot see that.
 const FILE_ZERO: &[(&str, &[&str])] = &[(
-    "src/handlers/federation_receive.rs",
+    "src/handlers/federation_receive/",
     &["delete", "archive_memory", "restore_archived"],
 )];
 
 fn zero_violations(sources: &[(String, String)]) -> Vec<String> {
     let mut out = Vec::new();
-    for (file, tokens) in FILE_ZERO {
+    for (prefix, tokens) in FILE_ZERO {
         for token in *tokens {
             for (rel, n) in scan_token(sources, token) {
-                if rel == *file {
+                if rel == *prefix || rel.starts_with(prefix) {
                     out.push(format!(
-                        "`{token}`: {file} names the unchecked sqlite writer {n} time(s); the \
+                        "`{token}`: {rel} names the unchecked sqlite writer {n} time(s); the \
                          receive funnel must call the `*_authorized` free function (#4447)"
                     ));
                 }
@@ -262,7 +262,7 @@ fn the_scanner_is_load_bearing_4447() {
         "fn f() { db::restore_archived(&c, id); }",
     ] {
         let funnel = vec![(
-            "src/handlers/federation_receive.rs".to_string(),
+            "src/handlers/federation_receive/push_mutations.rs".to_string(),
             body.to_string(),
         )];
         assert_eq!(zero_violations(&funnel).len(), 1, "must flag: {body}");
@@ -274,7 +274,7 @@ fn the_scanner_is_load_bearing_4447() {
         );
     }
     let ok = vec![(
-        "src/handlers/federation_receive.rs".to_string(),
+        "src/handlers/federation_receive/push_mutations.rs".to_string(),
         "fn f() { db::delete_authorized(&c, id, &v); let m = \"db::delete(\"; }".to_string(),
     )];
     assert!(

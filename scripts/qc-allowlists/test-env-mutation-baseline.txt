@@ -50,9 +50,9 @@
 0 6 src/federation/signing.rs
 0 9 src/governance/audit.rs
 0 17 src/governance/rules_store.rs
-0 3 src/handlers/federation_receive.rs
+0 3 src/handlers/federation_receive/tests/mod.rs
 0 45 src/handlers/federation_signing_check.rs
-0 5 src/handlers/tests.rs
+0 5 src/handlers/tests/harness.rs
 0 4 src/hnsw.rs
 0 2 src/hooks/post_reflect/auto_export.rs
 0 4 src/hooks/timeouts.rs
