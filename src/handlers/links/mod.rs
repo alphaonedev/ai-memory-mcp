@@ -12,9 +12,6 @@ mod mutate;
 mod query;
 mod verify;
 
-#[cfg(test)]
-mod lm3_require_nonce_carrier_tests;
-
 pub use create::create_link;
 pub use mutate::{RaiseLinkAttestHttpRequest, delete_link, raise_link_attest_handler};
 pub use query::{LineageQuery, get_lineage, get_links};
@@ -22,3 +19,6 @@ pub use verify::{
     VerifyLinkBody, verify_link_handler, verify_require_nonce_flip_notice,
     warn_verify_require_nonce_default_once,
 };
+
+#[cfg(test)]
+mod lm3_require_nonce_carrier_tests;

@@ -68,7 +68,6 @@ src/handlers/route_1111/reflect.rs:handle_reflect_http:http-body:db=pending:#370
 src/handlers/route_1111/observations.rs:handle_reflection_origin_http:http-body:db=pending:#3707
 src/handlers/route_1111/replay.rs:handle_replay_http:http-body:db=pending:#3707
 src/handlers/route_1111/governance.rs:handle_rule_list_http:http-body:db=pending:#3707
-src/handlers/route_1111/replay.rs:handle_subscription_dlq_list_http:http-body:db=pending:#3707
 src/handlers/route_1111/replay.rs:handle_subscription_replay_http:http-body:db=pending:#3707
 src/handlers/route_1111/governance.rs:handle_verify_http:http-body:db=pending:#3707
 src/handlers/share.rs:share_memory:http-body:db=pending:#3707

@@ -11,11 +11,6 @@ mod export;
 mod import;
 mod ops;
 
-#[cfg(test)]
-mod g28_export_screen_tests;
-#[cfg(test)]
-mod pubkey_bind_audit_tests;
-
 pub use agents::{
     BIND_AGENT_PUBKEY_ACTION, bind_agent_pubkey, bind_agent_pubkey_challenge, list_agents,
     register_agent,
@@ -23,3 +18,8 @@ pub use agents::{
 pub use export::{ExportQuery, export_memories};
 pub use import::{ImportBody, import_memories};
 pub use ops::{QuotaStatusBody, get_stats, quota_status_handler, run_gc, tools_list};
+
+#[cfg(test)]
+mod g28_export_screen_tests;
+#[cfg(test)]
+mod pubkey_bind_audit_tests;

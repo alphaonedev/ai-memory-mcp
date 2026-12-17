@@ -878,22 +878,6 @@ pub(crate) fn attest_inbound_pull_memory_with_policy(
     }
 }
 
-/// #3464 — storage-safe pull gate: remove transported identity-key claims
-/// before verifying/stamping the signed row.
-///
-/// Keeping the ordering inside one helper prevents catch-up callers from
-/// recreating the stamp-then-mutate defect where `agent_attested` described
-/// bytes different from those ultimately persisted.
-#[must_use]
-#[cfg(test)]
-pub(crate) fn sanitize_and_attest_inbound_pull_memory(
-    mem: &mut Memory,
-    resolved_pubkeys: Option<&crate::storage::AttestationPubkeyAt>,
-) -> bool {
-    sanitize_inbound_pull_memory(mem);
-    attest_inbound_pull_memory(mem, resolved_pubkeys)
-}
-
 /// Apply every signed-field mutation required at the federation pull boundary
 /// before a caller resolves timestamped key history.
 ///
@@ -1034,4 +1018,20 @@ pub(in crate::handlers) fn attest_dequarantine_target<'a>(
         return None;
     }
     Some(applied_id)
+}
+
+/// #3464 — storage-safe pull gate: remove transported identity-key claims
+/// before verifying/stamping the signed row.
+///
+/// Keeping the ordering inside one helper prevents catch-up callers from
+/// recreating the stamp-then-mutate defect where `agent_attested` described
+/// bytes different from those ultimately persisted.
+#[must_use]
+#[cfg(test)]
+pub(crate) fn sanitize_and_attest_inbound_pull_memory(
+    mem: &mut Memory,
+    resolved_pubkeys: Option<&crate::storage::AttestationPubkeyAt>,
+) -> bool {
+    sanitize_inbound_pull_memory(mem);
+    attest_inbound_pull_memory(mem, resolved_pubkeys)
 }

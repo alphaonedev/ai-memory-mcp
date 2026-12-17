@@ -1794,7 +1794,11 @@ fn qual_10_decomposed_handler_submodules_stay_bounded() {
     let mut violations = Vec::new();
     for (subdir, min_files, max_lines) in DECOMPOSED_HANDLER_DIR_CEILINGS {
         let dir = handlers_root.join(subdir);
-        let files = pathpin::pin_files(&dir, pathpin::RS_GLOB, *min_files);
+        let mut files = pathpin::pin_files(&dir, pathpin::RS_GLOB, *min_files);
+        let facade = dir.with_extension("rs");
+        if facade.is_file() {
+            files.push(pathpin::pin_file(facade));
+        }
         for file in files {
             let content = fs::read_to_string(&file)
                 .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));

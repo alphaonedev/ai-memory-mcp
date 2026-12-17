@@ -117,9 +117,9 @@ mod postgres;
 mod sqlite;
 mod write;
 
+pub use write::bulk_create;
+
 #[cfg(test)]
 mod log_bound_tests;
 #[cfg(test)]
 mod tests;
-
-pub use write::bulk_create;

@@ -18,11 +18,6 @@ mod push_mutations;
 mod push_types;
 mod wire_types;
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-pub(crate) use attestation::attest_inbound_pull_memory_with_policy;
 #[cfg(feature = "sal")]
 pub(crate) use attestation::{
     InboundAttestationRejection, normalise_inbound_node_local_overlay_or_warn,
@@ -751,3 +746,9 @@ async fn sync_push_write(
     )
         .into_response()
 }
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+pub(crate) use attestation::attest_inbound_pull_memory_with_policy;

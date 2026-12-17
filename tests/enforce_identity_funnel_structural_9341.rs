@@ -249,15 +249,24 @@ fn exempt_modules_reach_resolvers_only_at_accounted_sites_9341() {
                         .into_owned(),
                 );
             }
-            for de in fs::read_dir(&p).unwrap_or_else(|e| panic!("read_dir {}: {e}", p.display())) {
-                let fp = de.expect("dir entry").path();
-                if fp.extension().and_then(|e| e.to_str()) == Some("rs") {
-                    dir_files.push(
-                        fp.strip_prefix(root())
-                            .expect("strip")
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
+            let mut stack = vec![p];
+            while let Some(dir) = stack.pop() {
+                for de in
+                    fs::read_dir(&dir).unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display()))
+                {
+                    let fp = de.expect("dir entry").path();
+                    if fp.is_dir() {
+                        if fp.file_name().and_then(|n| n.to_str()) != Some("tests") {
+                            stack.push(fp);
+                        }
+                    } else if fp.extension().and_then(|e| e.to_str()) == Some("rs") {
+                        dir_files.push(
+                            fp.strip_prefix(root())
+                                .expect("strip")
+                                .to_string_lossy()
+                                .into_owned(),
+                        );
+                    }
                 }
             }
             dir_files.sort();

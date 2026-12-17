@@ -156,16 +156,18 @@ fn diff(token: &str, observed: &Observed, allowed: &[(&str, usize, &str)], out: 
 /// the unchecked free functions silently reopens #4447 on sqlite, and the
 /// ledger above (which pins the store-method names) cannot see that.
 const FILE_ZERO: &[(&str, &[&str])] = &[(
-    "src/handlers/federation_receive/",
+    "src/handlers/federation_receive",
     &["delete", "archive_memory", "restore_archived"],
 )];
 
 fn zero_violations(sources: &[(String, String)]) -> Vec<String> {
     let mut out = Vec::new();
     for (prefix, tokens) in FILE_ZERO {
+        let root_file = format!("{prefix}.rs");
+        let dir_prefix = format!("{prefix}/");
         for token in *tokens {
             for (rel, n) in scan_token(sources, token) {
-                if rel == *prefix || rel.starts_with(prefix) {
+                if rel == *prefix || rel == root_file || rel.starts_with(&dir_prefix) {
                     out.push(format!(
                         "`{token}`: {rel} names the unchecked sqlite writer {n} time(s); the \
                          receive funnel must call the `*_authorized` free function (#4447)"
@@ -255,17 +257,29 @@ fn the_scanner_is_load_bearing_4447() {
             "must NOT count `{token}` in: {body}"
         );
     }
-    // The sqlite receive funnel reverting to an unchecked free function is red.
+    // The sqlite receive funnel reverting to an unchecked free function is red,
+    // whether in the root facade (`federation_receive.rs`) or a submodule.
+    let facade_path = format!("{}.rs", FILE_ZERO[0].0);
+    assert!(
+        facade_path.ends_with("/federation_receive.rs"),
+        "unexpected facade path: {facade_path}"
+    );
     for body in [
         "fn f() { db::delete(&c, id); }",
         "fn f() { db::archive_memory(&c, id, None); }",
         "fn f() { db::restore_archived(&c, id); }",
     ] {
-        let funnel = vec![(
-            "src/handlers/federation_receive/push_mutations.rs".to_string(),
-            body.to_string(),
-        )];
-        assert_eq!(zero_violations(&funnel).len(), 1, "must flag: {body}");
+        for funnel_path in [
+            facade_path.as_str(),
+            "src/handlers/federation_receive/push_mutations.rs",
+        ] {
+            let funnel = vec![(funnel_path.to_string(), body.to_string())];
+            assert_eq!(
+                zero_violations(&funnel).len(),
+                1,
+                "must flag `{body}` in {funnel_path}"
+            );
+        }
         // The same call in another file is out of this pin's scope.
         let other = vec![("src/cli/local.rs".to_string(), body.to_string())];
         assert!(
@@ -273,10 +287,16 @@ fn the_scanner_is_load_bearing_4447() {
             "scoped to the funnel: {body}"
         );
     }
-    let ok = vec![(
-        "src/handlers/federation_receive/push_mutations.rs".to_string(),
-        "fn f() { db::delete_authorized(&c, id, &v); let m = \"db::delete(\"; }".to_string(),
-    )];
+    let ok = vec![
+        (
+            facade_path,
+            "fn f() { db::delete_authorized(&c, id, &v); let m = \"db::delete(\"; }".to_string(),
+        ),
+        (
+            "src/handlers/federation_receive/push_mutations.rs".to_string(),
+            "fn f() { db::delete_authorized(&c, id, &v); let m = \"db::delete(\"; }".to_string(),
+        ),
+    ];
     assert!(
         zero_violations(&ok).is_empty(),
         "authorized names and strings are fine"

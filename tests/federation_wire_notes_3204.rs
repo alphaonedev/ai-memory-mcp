@@ -245,15 +245,22 @@ fn federation_handler_wire_notes_name_no_knob_3204() {
             .into_owned(),
         recv_root,
     ));
-    for entry in std::fs::read_dir(&recv_dir).expect("read federation_receive dir") {
-        let path = entry.expect("dir entry").path();
-        if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            let rel = path
-                .strip_prefix(root)
-                .expect("strip")
-                .to_string_lossy()
-                .into_owned();
-            paths.push((rel, path));
+    let mut stack = vec![recv_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read federation_receive dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                if path.file_name().and_then(|n| n.to_str()) != Some("tests") {
+                    stack.push(path);
+                }
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                let rel = path
+                    .strip_prefix(root)
+                    .expect("strip")
+                    .to_string_lossy()
+                    .into_owned();
+                paths.push((rel, path));
+            }
         }
     }
     paths.sort();

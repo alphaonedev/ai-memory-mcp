@@ -188,9 +188,6 @@ mod handlers;
 mod store;
 mod types;
 
-#[cfg(test)]
-mod tests;
-
 pub use handlers::{mint_agent_api_key, revoke_agent_api_key};
 pub(crate) use store::load_enrolled;
 pub use types::{
@@ -208,3 +205,6 @@ pub use types::{
     level_requires_approval, mark_credential_transport_confidential, revoke_requires_approval,
     revoke_would_empty_registry, supplied_token_meets_minimum,
 };
+
+#[cfg(test)]
+mod tests;
