@@ -347,6 +347,11 @@ pub const REQUIRE_TRANSITION_SIG_ENV: &str = "AI_MEMORY_FED_REQUIRE_TRANSITION_S
 /// unconditionally regardless of this knob (see [`authorize_remote_transition`]).
 #[must_use]
 pub fn require_transition_sig_enabled() -> bool {
+    if let Some(v) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_require_transition_sig)
+    {
+        return v;
+    }
     env_flag_default_on(REQUIRE_TRANSITION_SIG_ENV)
 }
 
@@ -373,6 +378,11 @@ pub const REQUIRE_CHECKPOINT_SIG_ENV: &str = "AI_MEMORY_FED_REQUIRE_CHECKPOINT_S
 /// (head-entanglement rides checkpoint resolutions over this transport).
 #[must_use]
 pub fn require_checkpoint_sig_enabled() -> bool {
+    if let Some(v) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_require_checkpoint_sig)
+    {
+        return v;
+    }
     env_flag_default_on(REQUIRE_CHECKPOINT_SIG_ENV)
 }
 
@@ -386,6 +396,15 @@ pub fn require_checkpoint_sig_enabled() -> bool {
 /// `AI_MEMORY_FED_REQUIRE_SIG=false` silently stayed ON — an operator footgun.
 #[must_use]
 pub fn env_flag_default_on(name: &str) -> bool {
+    if let Some(Some(v)) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        match p.lookup_retained_env(name) {
+            crate::effective_policy::RetainedEnv::Present(val) => Some(flag_value_default_on(val)),
+            crate::effective_policy::RetainedEnv::Unset => Some(true),
+            crate::effective_policy::RetainedEnv::NotRetained => None,
+        }
+    }) {
+        return v;
+    }
     std::env::var(name)
         .ok()
         .is_none_or(|v| flag_value_default_on(&v))
@@ -491,15 +510,23 @@ pub const CAUSE_NO_ELIGIBLE_KEY_AT_CREATED_AT: &str = "no_eligible_key_at_create
 ///
 /// Explicit env always wins over the default (precedence intact, item 6);
 /// under the v1.0.0 flip `default_on = true`, so unset ⇒ required.
-fn resolve_fed_sig_flag(name: &str, default_on: bool) -> bool {
-    match std::env::var(name) {
-        Ok(v) => match v.trim() {
+/// Pure value-level helper shared by [`resolve_fed_sig_flag`] and
+/// [`crate::effective_policy::EffectivePolicy::resolve`].
+#[must_use]
+pub(crate) fn resolve_fed_sig_flag_value(raw: Option<&str>, default_on: bool) -> bool {
+    match raw {
+        Some(v) => match v.trim() {
             "0" | "false" | "no" | "off" => false,
             "1" | "true" | "yes" | "on" => true,
             _ => default_on,
         },
-        Err(_) => default_on,
+        None => default_on,
     }
+}
+
+fn resolve_fed_sig_flag(name: &str, default_on: bool) -> bool {
+    let raw = std::env::var(name).ok();
+    resolve_fed_sig_flag_value(raw.as_deref(), default_on)
 }
 
 /// Env knob gating the inbound per-write CONTENT-signature requirement on
@@ -528,6 +555,11 @@ pub const REQUIRE_WRITE_SIG_ENV: &str = "AI_MEMORY_FED_REQUIRE_WRITE_SIG";
 /// [`require_signal_sig_enabled`].
 #[must_use]
 pub fn require_write_sig_enabled() -> bool {
+    if let Some(v) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_require_write_sig)
+    {
+        return v;
+    }
     resolve_fed_sig_flag(REQUIRE_WRITE_SIG_ENV, FED_REQUIRE_WRITE_SIG_DEFAULT)
 }
 
@@ -559,6 +591,11 @@ pub const REQUIRE_SIGNAL_SIG_ENV: &str = "AI_MEMORY_FED_REQUIRE_SIGNAL_SIG";
 /// secure-opt-in shape of [`require_write_sig_enabled`] (#1464).
 #[must_use]
 pub fn require_signal_sig_enabled() -> bool {
+    if let Some(v) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_require_signal_sig)
+    {
+        return v;
+    }
     resolve_fed_sig_flag(REQUIRE_SIGNAL_SIG_ENV, FED_REQUIRE_SIGNAL_SIG_DEFAULT)
 }
 
@@ -592,6 +629,11 @@ pub const FED_REQUIRE_SIGNAL_SIG_FLIP_WARNING: &str = "AI_MEMORY_FED_REQUIRE_SIG
 /// one-shot latch (#1972 E).
 #[must_use]
 pub fn write_sig_flip_notice() -> Option<&'static str> {
+    if let Some(unset) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.effective_env(REQUIRE_WRITE_SIG_ENV).is_none()
+    }) {
+        return unset.then_some(FED_REQUIRE_WRITE_SIG_FLIP_WARNING);
+    }
     std::env::var(REQUIRE_WRITE_SIG_ENV)
         .is_err()
         .then_some(FED_REQUIRE_WRITE_SIG_FLIP_WARNING)
@@ -601,6 +643,11 @@ pub fn write_sig_flip_notice() -> Option<&'static str> {
 /// knob is UNSET (see [`write_sig_flip_notice`]).
 #[must_use]
 pub fn signal_sig_flip_notice() -> Option<&'static str> {
+    if let Some(unset) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.effective_env(REQUIRE_SIGNAL_SIG_ENV).is_none()
+    }) {
+        return unset.then_some(FED_REQUIRE_SIGNAL_SIG_FLIP_WARNING);
+    }
     std::env::var(REQUIRE_SIGNAL_SIG_ENV)
         .is_err()
         .then_some(FED_REQUIRE_SIGNAL_SIG_FLIP_WARNING)
@@ -650,6 +697,11 @@ pub const FED_QUARANTINE_UNATTRIBUTED_ENV: &str = "AI_MEMORY_FED_QUARANTINE_UNAT
 /// dequarantine via the route-out attest / operator paths).
 #[must_use]
 pub fn quarantine_unattributed_enabled() -> bool {
+    if let Some(v) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_quarantine_unattributed)
+    {
+        return v;
+    }
     std::env::var(FED_QUARANTINE_UNATTRIBUTED_ENV)
         .ok()
         .is_some_and(|v| crate::security_profile::is_truthy(&v))
@@ -706,6 +758,11 @@ pub const REQUIRE_POLICY_CURRENT_ENV: &str = "AI_MEMORY_FED_REQUIRE_POLICY_CURRE
 /// escape-hatch shape of [`require_checkpoint_sig_enabled`] (#1936).
 #[must_use]
 pub fn require_policy_current_enabled() -> bool {
+    if let Some(v) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_require_policy_current)
+    {
+        return v;
+    }
     env_flag_default_on(REQUIRE_POLICY_CURRENT_ENV)
 }
 
@@ -912,6 +969,11 @@ pub const REQUIRE_PUSH_NAMESPACE_SCOPE_ENV: &str = "AI_MEMORY_FED_REQUIRE_PUSH_N
 /// config that already confines reads and deletes.
 #[must_use]
 pub fn require_push_namespace_scope_enabled() -> bool {
+    if let Some(v) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.fed_require_push_namespace_scope
+    }) {
+        return v;
+    }
     env_flag_default_on(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV)
 }
 

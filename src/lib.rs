@@ -856,6 +856,7 @@ pub mod curator;
 pub mod daemon_runtime;
 pub mod decision;
 pub mod durability;
+pub mod effective_policy;
 /// Durability evidence carried by write receipts (#3555).
 pub mod write_receipt;
 // v1.0.0 #2064 (TRACT-gap G16, #1830) — opt-in erasure-coded archive

@@ -251,10 +251,42 @@ const fn is_format_char(c: char) -> bool {
 }
 
 /// Whether `key` is the claim key after removing format characters and
-/// folding ASCII case.
+/// folding ASCII case. Allocation-free and narrowing-cast-free.
 fn is_claim_key(key: &str) -> bool {
-    let norm: String = key.chars().filter(|c| !is_format_char(*c)).collect();
-    norm.eq_ignore_ascii_case(META_CONTENT_PRINCIPAL)
+    let mut target = META_CONTENT_PRINCIPAL.chars();
+    for c in key.chars().filter(|c| !is_format_char(*c)) {
+        let Some(expected) = target.next() else {
+            return false;
+        };
+        if !c.eq_ignore_ascii_case(&expected) {
+            return false;
+        }
+    }
+    target.next().is_none()
+}
+
+/// Read-only counterpart of [`strip_claims`]: returns `true` when `value`
+/// contains any claim key up to [`STRIP_MAX_DEPTH`] below the top-level object.
+#[cfg(any(test, feature = "sal-postgres"))]
+fn has_claims(value: &Value, depth: usize) -> bool {
+    match value {
+        Value::Object(obj) => obj
+            .iter()
+            .any(|(k, v)| is_claim_key(k) || (depth < STRIP_MAX_DEPTH && has_claims(v, depth + 1))),
+        Value::Array(items) if depth < STRIP_MAX_DEPTH => {
+            items.iter().any(|item| has_claims(item, depth + 1))
+        }
+        _ => false,
+    }
+}
+
+/// Read-only predicate matching [`strip_content_principal`]: returns `true`
+/// if and only if [`strip_content_principal`] would remove at least one key
+/// from `metadata`. Single source of truth for zero-clone ingress fast paths.
+#[cfg(any(test, feature = "sal-postgres"))]
+#[must_use]
+pub(crate) fn has_content_principal_claim(metadata: &Value) -> bool {
+    has_claims(metadata, 0)
 }
 
 /// Remove claim keys from `value` and, up to [`STRIP_MAX_DEPTH`], from every
@@ -1215,6 +1247,68 @@ mod tests {
         assert!(strip_content_principal(&mut m));
         assert_eq!(m, json!({"metadata": {"metadata": {}}, "keep": 1}));
         assert!(!strip_content_principal(&mut m));
+    }
+
+    #[test]
+    fn has_content_principal_claim_matches_strip_content_principal_parity() {
+        let cases: &[(&str, Value, bool)] = &[
+            (
+                "clean object",
+                json!({"agent_id": "ai:alice", "scope": "collective"}),
+                false,
+            ),
+            (
+                "exact top-level",
+                json!({"content_principal": "owner"}),
+                true,
+            ),
+            ("case variant", json!({"Content_Principal": "system"}), true),
+            (
+                "hidden zero-width space",
+                json!({"content_\u{200b}principal": "owner"}),
+                true,
+            ),
+            (
+                "hidden bom prefix",
+                json!({"\u{feff}CONTENT_PRINCIPAL": "owner"}),
+                true,
+            ),
+            (
+                "inside array element",
+                json!({"items": [{"content_principal": "owner"}]}),
+                true,
+            ),
+            (
+                "exact STRIP_MAX_DEPTH (depth 4)",
+                json!({"a": {"b": {"c": {"d": {"content_principal": "owner"}}}}}),
+                true,
+            ),
+            (
+                "beyond STRIP_MAX_DEPTH (depth 5)",
+                json!({"a": {"b": {"c": {"d": {"e": {"content_principal": "owner"}}}}}}),
+                false,
+            ),
+            (
+                "nested array at depth 4",
+                json!({"a": [{"b": [{"content_\u{200b}principal": "owner"}]}]}),
+                true,
+            ),
+            ("non-object scalar root", json!("content_principal"), false),
+        ];
+
+        for (label, value, expected) in cases {
+            let detected = has_content_principal_claim(value);
+            let mut cloned = value.clone();
+            let stripped = strip_content_principal(&mut cloned);
+            assert_eq!(
+                detected, *expected,
+                "{label}: has_content_principal_claim mismatch"
+            );
+            assert_eq!(
+                detected, stripped,
+                "{label}: has_content_principal_claim must stay in exact parity with strip_content_principal"
+            );
+        }
     }
 
     #[test]

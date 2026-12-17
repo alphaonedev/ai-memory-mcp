@@ -197,9 +197,17 @@ impl<'lock> PostureEnv<'lock> {
             crate::security_profile::ENV_SECURITY_PROFILE,
             Some("asi-hard".as_ref()),
         );
-        // Pins the asi-hard knobs via the REAL enforcement fn (a product fn
-        // that writes env; called only here, under `lock`).
-        crate::security_profile::enforce_at_boot().expect("asi-hard pins cleanly from a clean env");
+        // Validates the asi-hard pins via the real enforcement fn (pure since
+        // #10749) and materialises the pinned-from-unset knobs into the test
+        // fixture's guarded environment so legacy env-reading posture tests
+        // observe the identical hardened baseline (restored on Drop).
+        let (_posture, reports) = crate::security_profile::enforce_at_boot()
+            .expect("asi-hard pins cleanly from a clean env");
+        for report in reports {
+            if report.action == crate::security_profile::PinAction::PinnedFromUnset {
+                apply(lock, report.env, Some(report.effective.as_ref()));
+            }
+        }
 
         let fp_file = tempfile::NamedTempFile::new().expect("fingerprints file");
         std::fs::write(fp_file.path(), crate::tls::pin_file_cases::valid_pin_line())

@@ -222,7 +222,7 @@ struct QueryEmbedKey {
 }
 
 struct QueryEmbedCacheEntry {
-    vector: Arc<Vec<f32>>,
+    vector: Arc<[f32]>,
     inserted: std::time::Instant,
     last_used: u64,
 }
@@ -276,8 +276,14 @@ pub fn clear_query_embed_cache() {
     }
 }
 
-/// #2577 — the ONE funnel every recall surface crosses to turn a query
-/// string into a query vector.
+/// #2577 / #10749 — zero-copy variant of [`recall_query_embedding`] returning
+/// a shared `Arc<[f32]>` directly from [`QueryEmbedCache`].
+///
+/// Cache hits perform a single O(1) atomic refcount increment (`Arc::clone`)
+/// with zero heap allocation or slice copy. Cache misses wrap the freshly
+/// embedded vector once into `Arc<[f32]>` and store a refcount clone in the
+/// cache, eliminating double indirection (`Arc<Vec<f32>>`) and per-hit deep
+/// clones.
 ///
 /// Applies, in order: the bounded cache ([`ENV_QUERY_EMBED_CACHE_ENTRIES`])
 /// and the wall-clock budget ([`ENV_RECALL_EMBED_BUDGET_MS`]). Returns
@@ -285,11 +291,11 @@ pub fn clear_query_embed_cache() {
 /// runs keyword-only and reports `mode:keyword`, which is the #1593 degrade
 /// posture applied to slowness.
 ///
-/// Callers MUST route through this rather than calling
-/// [`Embed::embed_query`] directly on a read path; the funnel is pinned by
-/// `tests/embed_budget_funnel_ceiling_2577.rs`.
+/// Callers MUST route through this (or [`recall_query_embedding`]) rather than
+/// calling [`Embed::embed_query`] directly on a read path; the funnel is
+/// pinned by `tests/embed_budget_funnel_ceiling_2577.rs`.
 #[must_use]
-pub fn recall_query_embedding(embedder: &dyn Embed, text: &str) -> Option<Vec<f32>> {
+pub fn recall_query_embedding_shared(embedder: &dyn Embed, text: &str) -> Option<Arc<[f32]>> {
     let capacity = query_embed_cache_capacity();
     // #2577 — cache ONLY when the embedder declares a space that is a
     // faithful identifier of its vectors. `None` (the trait default) opts
@@ -318,7 +324,7 @@ pub fn recall_query_embedding(embedder: &dyn Embed, text: &str) -> Option<Vec<f3
                 cache.hits = cache.hits.saturating_add(1);
                 drop(cache);
                 crate::metrics::inc_query_embed_cache_hit();
-                return Some((*hit).clone());
+                return Some(hit);
             }
         } else {
             // Expired entries are evicted on observation so a stale vector
@@ -349,31 +355,44 @@ pub fn recall_query_embedding(embedder: &dyn Embed, text: &str) -> Option<Vec<f3
         }
     };
 
+    let shared: Arc<[f32]> = Arc::from(vector);
     if let Some(k) = key
         && let Ok(mut cache) = query_embed_cache().lock()
     {
         cache.tick = cache.tick.wrapping_add(1);
         let tick = cache.tick;
-        if cache.entries.len() >= capacity
-            && !cache.entries.contains_key(&k)
-            && let Some(victim) = cache
+        while cache.entries.len() >= capacity && !cache.entries.contains_key(&k) {
+            let Some(victim) = cache
                 .entries
                 .iter()
                 .min_by_key(|(_, e)| e.last_used)
                 .map(|(k, _)| k.clone())
-        {
+            else {
+                break;
+            };
             cache.entries.remove(&victim);
         }
         cache.entries.insert(
             k,
             QueryEmbedCacheEntry {
-                vector: Arc::new(vector.clone()),
+                vector: Arc::clone(&shared),
                 inserted: std::time::Instant::now(),
                 last_used: tick,
             },
         );
     }
-    Some(vector)
+    Some(shared)
+}
+
+/// #2577 — the ONE funnel every recall surface crosses to turn a query
+/// string into a query vector.
+///
+/// SemVer-preserving owned-`Vec<f32>` wrapper around
+/// [`recall_query_embedding_shared`]. Internal hot-path callers should prefer
+/// [`recall_query_embedding_shared`] to avoid cloning the cached slice on hits.
+#[must_use]
+pub fn recall_query_embedding(embedder: &dyn Embed, text: &str) -> Option<Vec<f32>> {
+    recall_query_embedding_shared(embedder, text).map(|v| v.to_vec())
 }
 
 pub(crate) const MINILM_MODEL_ID: &str = "sentence-transformers/all-MiniLM-L6-v2";
@@ -4049,5 +4068,171 @@ mod c5_ollama_variant_tests {
         .expect("fast closure must pass through");
         assert_eq!(res.0, std::path::PathBuf::from("config.json"));
         assert_eq!(res.2, std::path::PathBuf::from("model.safetensors"));
+    }
+}
+
+#[cfg(test)]
+mod query_embed_cache_shared_tests {
+    use super::{
+        Embed, clear_query_embed_cache, query_embed_cache_stats, recall_query_embedding,
+        recall_query_embedding_shared, set_query_embed_cache_capacity_for_test,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::thread;
+
+    static CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    struct CacheResetGuard {
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl CacheResetGuard {
+        fn acquire(capacity: Option<usize>) -> Self {
+            let lock = CACHE_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            clear_query_embed_cache();
+            set_query_embed_cache_capacity_for_test(capacity);
+            Self { _lock: lock }
+        }
+    }
+
+    impl Drop for CacheResetGuard {
+        fn drop(&mut self) {
+            set_query_embed_cache_capacity_for_test(None);
+            clear_query_embed_cache();
+        }
+    }
+
+    struct StubCacheEmbedder {
+        calls: Arc<AtomicUsize>,
+        space: String,
+    }
+
+    impl Embed for StubCacheEmbedder {
+        fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            #[allow(clippy::cast_precision_loss)]
+            let seed = text.bytes().map(usize::from).sum::<usize>() as f32;
+            Ok(vec![seed, seed + 1.0, seed + 2.0, seed + 3.0])
+        }
+
+        fn space_fingerprint(&self) -> String {
+            self.space.clone()
+        }
+
+        fn query_cache_space(&self) -> Option<String> {
+            Some(self.space.clone())
+        }
+    }
+
+    #[test]
+    fn query_embed_cache_hit_returns_same_arc_pointer_zero_copy() {
+        let _guard = CacheResetGuard::acquire(None);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let emb = StubCacheEmbedder {
+            calls: Arc::clone(&calls),
+            space: "zero-copy-space#none".to_string(),
+        };
+
+        let first = recall_query_embedding_shared(&emb, "zero copy query")
+            .expect("initial miss must embed");
+        let second = recall_query_embedding_shared(&emb, "zero copy query")
+            .expect("second lookup must hit cache");
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "repeat query must be served from QueryEmbedCache"
+        );
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "cache hit must return Arc::clone pointing to the exact same Arc<[f32]> allocation"
+        );
+        assert!(
+            std::ptr::eq(first.as_ptr(), second.as_ptr()),
+            "cache hit slice pointer must be identical (zero copy / zero reallocation)"
+        );
+        assert!(
+            Arc::strong_count(&first) >= 3,
+            "cache entry + first + second must share one Arc allocation"
+        );
+        assert_eq!(first.as_ref(), second.as_ref());
+
+        // SemVer-preserving Vec<f32> wrapper shares the same cache entry.
+        let owned = recall_query_embedding(&emb, "zero copy query").expect("compat hit");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(owned.as_slice(), first.as_ref());
+    }
+
+    #[test]
+    fn query_embed_cache_shared_lru_eviction_and_zero_capacity() {
+        let _guard = CacheResetGuard::acquire(Some(2));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let emb = StubCacheEmbedder {
+            calls: Arc::clone(&calls),
+            space: "lru-space#none".to_string(),
+        };
+
+        let q1 = recall_query_embedding_shared(&emb, "q1").expect("q1");
+        let _q2 = recall_query_embedding_shared(&emb, "q2").expect("q2");
+        // Touch q1 so q2 becomes the LRU victim.
+        let q1_hit = recall_query_embedding_shared(&emb, "q1").expect("q1 hit");
+        assert!(Arc::ptr_eq(&q1, &q1_hit));
+
+        // Insert q3 -> evicts q2, preserves q1.
+        let _q3 = recall_query_embedding_shared(&emb, "q3").expect("q3");
+        let (_, _, live) = query_embed_cache_stats();
+        assert_eq!(live, 2);
+
+        let q1_after = recall_query_embedding_shared(&emb, "q1").expect("q1 still cached");
+        assert!(
+            Arc::ptr_eq(&q1, &q1_after),
+            "q1 must remain cached with identical Arc allocation after q2 eviction"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        // Zero capacity disables caching: every call re-embeds a distinct allocation.
+        set_query_embed_cache_capacity_for_test(Some(0));
+        let a = recall_query_embedding_shared(&emb, "uncached").expect("uncached 1");
+        let b = recall_query_embedding_shared(&emb, "uncached").expect("uncached 2");
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        assert!(
+            !Arc::ptr_eq(&a, &b),
+            "capacity=0 must bypass the cache and allocate fresh vectors"
+        );
+    }
+
+    #[test]
+    fn query_embed_cache_shared_concurrent_hits_share_single_allocation() {
+        let _guard = CacheResetGuard::acquire(None);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let emb = Arc::new(StubCacheEmbedder {
+            calls: Arc::clone(&calls),
+            space: "concurrent-space#none".to_string(),
+        });
+
+        let baseline =
+            recall_query_embedding_shared(emb.as_ref(), "shared hot query").expect("warm");
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let e = Arc::clone(&emb);
+            let base = Arc::clone(&baseline);
+            handles.push(thread::spawn(move || {
+                for _ in 0..64 {
+                    let hit = recall_query_embedding_shared(e.as_ref(), "shared hot query")
+                        .expect("concurrent cache hit");
+                    assert!(
+                        Arc::ptr_eq(&base, &hit),
+                        "all concurrent hits must share the exact cached Arc<[f32]>"
+                    );
+                }
+            }));
+        }
+        for handle in handles {
+            assert!(handle.join().is_ok(), "worker thread must not panic");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

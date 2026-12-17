@@ -396,6 +396,10 @@ pub fn evaluate(
     // (an unrecognised token must never widen — the #131 FBL-14 rule).
     let raw = if observed < 0 {
         String::new()
+    } else if let Some(val) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.allow_schema_ahead.clone().unwrap_or_default()
+    }) {
+        val
     } else {
         std::env::var(ENV_ALLOW_SCHEMA_AHEAD).unwrap_or_default()
     };
@@ -507,7 +511,10 @@ pub fn live_write_verdict(
             detail: SchemaVersionPoisoned::new(observed, backend, target).detail,
         });
     }
-    let raw = std::env::var(ENV_ALLOW_SCHEMA_AHEAD).unwrap_or_default();
+    let raw = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.allow_schema_ahead.clone().unwrap_or_default()
+    })
+    .unwrap_or_else(|| std::env::var(ENV_ALLOW_SCHEMA_AHEAD).unwrap_or_default());
     let trimmed = raw.trim();
     if !trimmed.is_empty() && trimmed.parse::<i64>() == Ok(observed) {
         if LIVE_HATCH_WARNED.swap(observed, Ordering::AcqRel) != observed {

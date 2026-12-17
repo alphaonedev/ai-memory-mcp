@@ -341,15 +341,32 @@ pub mod test_agent_id {
 /// the downstream resolution stays env-only.
 pub const ENV_ANONYMIZE: &str = "AI_MEMORY_ANONYMIZE";
 
+/// Process-private fallback for `[identity].anonymize_default = true` when
+/// [`crate::effective_policy::EffectivePolicy`] is not installed (#10749).
+static CONFIG_ANONYMIZE_DEFAULT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Seed the process-private `anonymize_default` fallback without mutating the
+/// process environment (#10749).
+pub(crate) fn set_config_anonymize_default(enabled: bool) {
+    CONFIG_ANONYMIZE_DEFAULT.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Returns true when the hostname-revealing default should be suppressed.
-fn anonymize_default_enabled() -> bool {
-    let Ok(v) = std::env::var(ENV_ANONYMIZE) else {
-        return false;
-    };
-    matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
+#[must_use]
+pub fn anonymize_default_enabled() -> bool {
+    if let Some(enabled) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.anonymize_default)
+    {
+        return enabled;
+    }
+    if let Ok(v) = std::env::var(ENV_ANONYMIZE) {
+        return matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        );
+    }
+    CONFIG_ANONYMIZE_DEFAULT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Returns a stable-for-this-process discriminator of the form
@@ -719,6 +736,11 @@ pub fn set_admin_agent_ids(ids: Vec<String>) {
 /// SECURE default: no caller is an admin (the post-#946 posture).
 #[must_use]
 pub fn admin_agent_ids() -> Vec<String> {
+    if let Some(ids) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.admin_agent_ids.to_vec())
+    {
+        return ids;
+    }
     match ADMIN_AGENT_IDS.get() {
         Some(ids) => ids.clone(),
         None => crate::daemon_runtime::resolve_admin_agent_ids(None),
@@ -767,6 +789,11 @@ pub const ENV_REQUIRE_OWNED_ROWS: &str = "AI_MEMORY_REQUIRE_OWNED_ROWS";
 /// Returns true when [`ENV_REQUIRE_OWNED_ROWS`] is truthy.
 #[must_use]
 pub fn require_owned_rows_enabled() -> bool {
+    if let Some(enabled) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.require_owned_rows)
+    {
+        return enabled;
+    }
     let Ok(v) = std::env::var(ENV_REQUIRE_OWNED_ROWS) else {
         return false;
     };

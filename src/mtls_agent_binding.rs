@@ -695,7 +695,10 @@ fn map_path_from_env() -> Option<PathBuf> {
 }
 
 async fn resolve_boot_from_env(mtls_allowlist: Option<&Path>) -> Result<BootOutcome> {
-    let mode_raw = std::env::var(MTLS_AGENT_BINDING_ENV).ok();
+    let mode_raw = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.mtls_agent_binding_raw.clone()
+    })
+    .unwrap_or_else(|| std::env::var(MTLS_AGENT_BINDING_ENV).ok());
     let map = map_path_from_env()
         .map(|p| load_agent_binding_map(&p))
         .transpose()?;

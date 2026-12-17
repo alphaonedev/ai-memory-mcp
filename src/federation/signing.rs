@@ -242,12 +242,19 @@ pub fn verify_header_with_nonce(
 /// Whether the receiver enforces signature verification.
 #[must_use]
 pub fn require_sig() -> bool {
+    if let Some(v) = crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_require_sig) {
+        return v;
+    }
     crate::federation::receive_auth::env_flag_default_on(REQUIRE_SIG_ENV)
 }
 
 /// v0.7.0 #922 — whether the receiver enforces per-message nonce freshness.
 #[must_use]
 pub fn require_nonce() -> bool {
+    if let Some(v) = crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_require_nonce)
+    {
+        return v;
+    }
     crate::federation::receive_auth::env_flag_default_on(REQUIRE_NONCE_ENV)
 }
 

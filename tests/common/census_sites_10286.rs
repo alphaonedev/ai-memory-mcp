@@ -505,6 +505,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/config/shape.rs", &[
         "9f4170faade4945d947116fb813984cf",
         "21724847ad969f5bd0154ff3e433071c",
+        "a54e608957f50ff89d00a127d59d6fee",
     ]),
     ("src/daemon_runtime.rs", &[
         "d23512dc36414c85b7c07fbdab729874",
@@ -755,6 +756,9 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "c410a919b168064880a52a6b2aeeebce",
         "7578cbac85b1a089716479a0579741d2",
     ]),
+    ("src/enterprise_federation_posture/source.rs", &[
+        "540a060d54e79aa688c922284cf3f0f1",
+    ]),
     ("src/erasure/archive_sync.rs", &[
         "7a4e6cb38770fda874e23d49d19ce2c6",
         "f8aa11ae577de715ad91ae63129738d3",
@@ -781,7 +785,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ]),
     ("src/federation/receive_auth.rs", &[
         "0a633fb06134cf7fa0bf2f520f3b8506",
-        "f8bc4e10ef665155e6e3bda06b188d67",
+        "7dacaf18abaacd3b8a52ae842d956caa",
     ]),
     ("src/federation/shared_source.rs", &[
         "d7307c0cf7f95e3156f3d20a4cac8865",
@@ -1174,13 +1178,12 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "5c78c8612245111eb6acb250f69f1d56",
     ]),
     ("src/security_profile.rs", &[
-        "da68f057f424ec453bc0468a74ce6e20",
+        "5aeebf9c5a37aef23a1fa475cb176b42",
         "6e6b87c5df4ab53e9a8141da726edf77",
-        "f0850ccff41c9044d05ed3453d0947bc",
         "6e6b87c5df4ab53e9a8141da726edf77",
         "21724847ad969f5bd0154ff3e433071c",
         "31d50fa9372b257eb469c2e34df53490",
-        "cf999edd58545dedfd3afd584f925b8e",
+        "3471a37791f91c441068cb60ea3f1262",
         "2446a94c0d767aaccd70aa134d43ab5a",
         "2446a94c0d767aaccd70aa134d43ab5a",
         "2446a94c0d767aaccd70aa134d43ab5a",
@@ -1238,7 +1241,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ]),
     ("src/storage/schema_guard.rs", &[
         "5a2b196065d1b345724867628e2762a8",
-        "f703cca1f3341138697aafe0cdee24c9",
+        "ceabe664c43fefbf899ffa4843d0d68f",
         "2a1623f748fa98057d854d9296c93d2c",
         "2a1623f748fa98057d854d9296c93d2c",
         "56f1504e5da97bba74c9837114eb1501",
