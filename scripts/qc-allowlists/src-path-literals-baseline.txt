@@ -537,7 +537,7 @@
 2 tests/it_sqlite_auth_identity/test_key_dir_isolated_temp_root_3859.rs
 29 tests/it_sqlite_kg_engine/title_slot_conflict_targets_3690.rs
 2 tests/it_sqlite_governance/token_budget_guard.rs
-12 tests/it_sqlite_core/tracing_capture_isolation_4090.rs
+13 tests/it_sqlite_core/tracing_capture_isolation_4090.rs
 2 tests/it_sqlite_kg_engine/transcript_extractor.rs
 2 tests/it_sqlite_kg_engine/transcripts/replay_test.rs
 4 tests/it_pg_residual/transit_encryption_3705.rs

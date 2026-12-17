@@ -89,69 +89,63 @@ where
         + 'static,
 {
     let mut guard = db.lock_owned().await;
-    let dispatch = tracing::dispatcher::get_default(Clone::clone);
-    let span = tracing::Span::current();
-    tokio::task::spawn_blocking(move || {
-        tracing::dispatcher::with_default(&dispatch, || {
-            let _span_guard = span.enter();
+    crate::runtime_context::spawn_blocking_with_tracing(move || {
+        // v1.0.0 #3163 PRE-SWEEP — the writer is a SINGLE connection behind a
+        // NON-poisoning `tokio::sync::Mutex`, so acquiring the guard proves
+        // nothing about the connection's transaction state. Before running any
+        // statement, prove the connection is in autocommit. If it is not and
+        // it cannot be cleared, REFUSE: running new writes inside a foreign,
+        // unowned transaction is exactly the mixed-state outcome the prime
+        // directive forbids. Because the check is on ACQUISITION, a transient
+        // failure self-heals on the next request without any poison flag,
+        // reopen, or extra state on the `Db` tuple.
+        if let Err(e) = crate::storage::connection::ensure_autocommit(&guard.0) {
+            return Err(DbOpError::WriterTransactionUnclearable(e.to_string()));
+        }
 
-            // v1.0.0 #3163 PRE-SWEEP — the writer is a SINGLE connection behind a
-            // NON-poisoning `tokio::sync::Mutex`, so acquiring the guard proves
-            // nothing about the connection's transaction state. Before running any
-            // statement, prove the connection is in autocommit. If it is not and
-            // it cannot be cleared, REFUSE: running new writes inside a foreign,
-            // unowned transaction is exactly the mixed-state outcome the prime
-            // directive forbids. Because the check is on ACQUISITION, a transient
-            // failure self-heals on the next request without any poison flag,
-            // reopen, or extra state on the `Db` tuple.
-            if let Err(e) = crate::storage::connection::ensure_autocommit(&guard.0) {
-                return Err(DbOpError::WriterTransactionUnclearable(e.to_string()));
+        // Contain an unwind out of `op` so the guard below always runs and the
+        // mutex is never released with a half-finished transaction on it.
+        // `AssertUnwindSafe` is required because `&mut guard` is not
+        // `UnwindSafe`; it is justified precisely because the ONE shared
+        // invariant that an unwind could break — the connection's transaction
+        // state — is re-established immediately afterwards rather than
+        // assumed.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(&mut guard)));
+
+        // v1.0.0 #3163 POST-SWEEP — runs on EVERY exit: a clean return, a
+        // closure that returned an `Err`-shaped `T` with the transaction still
+        // open, and a panic unwind. `WriteTxn` already makes the substrate's
+        // own BEGIN sites unwind-safe; this is the defense-in-depth layer that
+        // holds even for a transaction this crate did not open.
+        let swept = crate::storage::connection::ensure_autocommit(&guard.0);
+        drop(guard);
+
+        match (outcome, swept) {
+            (Err(payload), _) => {
+                let detail = panic_payload_detail(payload.as_ref());
+                tracing::error!(
+                    target: DB_OP_TRACE_TARGET,
+                    detail = %detail,
+                    "#3164: db_op closure panicked; the writer transaction was swept and the \
+                     request fails with 500 instead of re-panicking the connection task"
+                );
+                Err(DbOpError::ClosurePanicked(detail))
             }
-
-            // Contain an unwind out of `op` so the guard below always runs and the
-            // mutex is never released with a half-finished transaction on it.
-            // `AssertUnwindSafe` is required because `&mut guard` is not
-            // `UnwindSafe`; it is justified precisely because the ONE shared
-            // invariant that an unwind could break — the connection's transaction
-            // state — is re-established immediately afterwards rather than
-            // assumed.
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(&mut guard)));
-
-            // v1.0.0 #3163 POST-SWEEP — runs on EVERY exit: a clean return, a
-            // closure that returned an `Err`-shaped `T` with the transaction still
-            // open, and a panic unwind. `WriteTxn` already makes the substrate's
-            // own BEGIN sites unwind-safe; this is the defense-in-depth layer that
-            // holds even for a transaction this crate did not open.
-            let swept = crate::storage::connection::ensure_autocommit(&guard.0);
-            drop(guard);
-
-            match (outcome, swept) {
-                (Err(payload), _) => {
-                    let detail = panic_payload_detail(payload.as_ref());
-                    tracing::error!(
-                        target: DB_OP_TRACE_TARGET,
-                        detail = %detail,
-                        "#3164: db_op closure panicked; the writer transaction was swept and the \
-                         request fails with 500 instead of re-panicking the connection task"
-                    );
-                    Err(DbOpError::ClosurePanicked(detail))
-                }
-                (Ok(_), Err(e)) => Err(DbOpError::WriterTransactionUnclearable(e.to_string())),
-                (Ok(_), Ok(true)) => {
-                    // The closure returned normally but left a transaction open,
-                    // which the sweep has just ROLLED BACK. Its writes are gone, so
-                    // reporting success would be a wrong result — fail closed.
-                    tracing::error!(
-                        target: DB_OP_TRACE_TARGET,
-                        "#3163: db_op closure returned with an OPEN write transaction; it has been \
-                         rolled back and the request fails closed rather than reporting a write \
-                         that no longer exists"
-                    );
-                    Err(DbOpError::OrphanedTransaction)
-                }
-                (Ok(value), Ok(false)) => Ok(value),
+            (Ok(_), Err(e)) => Err(DbOpError::WriterTransactionUnclearable(e.to_string())),
+            (Ok(_), Ok(true)) => {
+                // The closure returned normally but left a transaction open,
+                // which the sweep has just ROLLED BACK. Its writes are gone, so
+                // reporting success would be a wrong result — fail closed.
+                tracing::error!(
+                    target: DB_OP_TRACE_TARGET,
+                    "#3163: db_op closure returned with an OPEN write transaction; it has been \
+                     rolled back and the request fails closed rather than reporting a write \
+                     that no longer exists"
+                );
+                Err(DbOpError::OrphanedTransaction)
             }
-        })
+            (Ok(value), Ok(false)) => Ok(value),
+        }
     })
     .await
     .map_err(|e| DbOpError::WorkerJoin(e.to_string()))?

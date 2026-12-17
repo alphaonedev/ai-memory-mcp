@@ -311,6 +311,28 @@ impl RuntimeContext {
     }
 }
 
+/// #10749 / #3426 / #7596 — spawn a blocking closure on Tokio's blocking pool
+/// while propagating the caller's active `tracing` dispatcher and current span
+/// across the worker-thread boundary so scoped subscribers observe events
+/// emitted inside `rusqlite` operations.
+///
+/// Centralized here so `#4090`'s tracing-capture census allows ONE production
+/// propagation site instead of scattered `dispatcher::with_default` calls.
+pub(crate) fn spawn_blocking_with_tracing<F, R>(f: F) -> tokio::task::JoinHandle<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    let span = tracing::Span::current();
+    tokio::task::spawn_blocking(move || {
+        tracing::dispatcher::with_default(&dispatch, || {
+            let _span_guard = span.enter();
+            f()
+        })
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------

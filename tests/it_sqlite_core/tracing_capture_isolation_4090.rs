@@ -112,6 +112,14 @@ const IMMUNE: &[(&str, &str, &str)] = &[
         "#3650 census: writer is io::sink; asserts dispatch.enabled() on \
          synthetic metadata (f2r, #4088 review)",
     ),
+    (
+        "src/runtime_context.rs",
+        "spawn_blocking_with_tracing",
+        "production helper, not a test: propagates the caller's existing \
+         dispatcher and current span onto Tokio's blocking pool so scoped \
+         subscribers observe events across spawn_blocking without installing \
+         or reading a test capture (#10749, #3426, #7596, #4090)",
+    ),
 ];
 
 fn walk_rs(root: &Path, out: &mut Vec<PathBuf>) {
