@@ -26,10 +26,10 @@ FIXTURE = {
     "src/run.rs": "fn f() {\n    let _ = std::process::Command::new(\"sh\");\n}\n",
     "src/clean.rs": "fn g() -> u8 {\n    1\n}\n",
     # The scanner reads which files start a process from the census START_ROWS.
-    "tests/process_start_census_10176.rs":
+    "tests/it_pg_residual/process_start_census_10176.rs":
         "// START_ROWS_BEGIN\nconst START_ROWS: &[(&str, usize)] = &[(\"src/run.rs\", 1)];\n// START_ROWS_END\n",
 }
-CENSUS = Path("tests/process_start_census_10176.rs")
+CENSUS = Path("tests/it_pg_residual/process_start_census_10176.rs")
 # #10311: `--write` keeps the reasons of the committed rows file and never adds a
 # row, so the fixture starts from a committed file that rows src/run.rs (count 0:
 # the first write sets it).
@@ -971,7 +971,7 @@ class ExternArm10311(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="census-extern-10311-", dir=SCRATCH) as tmp:
             root = Path(tmp)
             (root / "src").mkdir()
-            (root / "tests").mkdir()
+            (root / CENSUS).parent.mkdir(parents=True, exist_ok=True)
             (root / CENSUS).write_text(FIXTURE[str(CENSUS)], encoding="utf-8")
             (root / "src/x.rs").write_text('fn a() {}\nextern "C" {\n    fn fork() -> i32;\n}\n', encoding="utf-8")
             r = run("--check", "--root", str(root))
@@ -1086,6 +1086,7 @@ class ParentWalk10345(unittest.TestCase):
 
     def test_the_census_read_refuses_a_parent_swapped_after_the_rows_read_10345(self) -> None:
         # load_rows walks `tests` first; the swap lands on the census read's walk.
+        (self.root / CENSUS).parent.mkdir(parents=True, exist_ok=True)
         (self.root / CENSUS).write_text(FIXTURE[str(CENSUS)], encoding="utf-8")
         (self.outside / CENSUS.name).write_text(FIXTURE[str(CENSUS)], encoding="utf-8")
         seen = []

@@ -58,7 +58,6 @@ _H, _S = "hosted", "self-hosted"
 _LTO = DEBUG_WORKFLOW_VALUE
 EXPECTED_CARGO_DEBUG: dict = {
     ("batman-mode-acceptance.yml", "rust-integration", ""): (_H, "", ""),
-    ("batman-mode-acceptance.yml", "bash-integration", ""): (_H, "", ""),
     ("bench.yml", "bench", ""): (_H, "", ""),
     ("bench.yml", "regenerate-baseline", ""): (_H, "", ""),
     ("cert-postgres-age.yml", "cert-postgres-age", ""): (_S, "0", "0"),
@@ -74,7 +73,8 @@ EXPECTED_CARGO_DEBUG: dict = {
     ("ci.yml", "mobile-cross-compile", "aarch64-linux-android"): (_H, _LTO, _LTO),
     ("ci.yml", "sal-feature", ""): (_H, _LTO, _LTO),
     ("ci.yml", "vectorlite-feature", ""): (_H, _LTO, _LTO),
-    ("coverage.yml", "per-module-thresholds", ""): (_S, "0", "0"),
+    ("coverage.yml", "coverage-shard", "1"): (_S, "0", "0"),
+    ("coverage.yml", "coverage-shard", "2"): (_S, "0", "0"),
     ("fuzz.yml", "fuzz", ""): (_H, "", ""),
     ("mobile-runtime.yml", "ios-simulator", ""): (_H, "", ""),
     ("mobile-runtime.yml", "android-emulator", ""): (_H, "", ""),
@@ -115,9 +115,9 @@ ALLOWED_SETTING_SITES = (
     ("ci.yml", "check", 12, 'echo "%s=0"' % _DD),
     ("ci.yml", "check", 12, 'echo "%s=0"' % _DT),
     ("ci.yml", "check", 12, 'echo "RUSTFLAGS=-C debuginfo=0"'),
-    ("coverage.yml", "per-module-thresholds", 6, 'RUSTFLAGS: "-C link-arg=-fuse-ld=mold"'),
-    ("coverage.yml", "per-module-thresholds", 6, _DD + ': "0"'),
-    ("coverage.yml", "per-module-thresholds", 6, _DT + ': "0"'),
+    ("coverage.yml", "coverage-shard", 6, 'RUSTFLAGS: "-C link-arg=-fuse-ld=mold"'),
+    ("coverage.yml", "coverage-shard", 6, _DD + ': "0"'),
+    ("coverage.yml", "coverage-shard", 6, _DT + ': "0"'),
     ("postgres-ignored.yml", "", 2, _DD + ': "0"'),
     ("postgres-ignored.yml", "", 2, _DT + ': "0"'),
     ("rust-cache-warm.yml", "check-hosted-sqlite", 6, _DD + ": line-tables-only"),
@@ -137,21 +137,38 @@ ALLOWED_SETTING_SITES = (
 # none can name a debuginfo variable: the loop is over the two passphrase names, and the helpers
 # are scripts/ci/shared_cargo_target.py, scripts/ci/sccache_env.py and
 # scripts/test/pg_isolated_binary.py, none of which mentions debuginfo.
+_SETUP_MOLD_RUN = 'run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"'
 ALLOWED_DYNAMIC_ENV_WRITERS = frozenset({
+    ("batman-mode-acceptance.yml", "rust-integration", _SETUP_MOLD_RUN),
+    ("ci.yml", "lint", _SETUP_MOLD_RUN),
     ("ci.yml", "check", "printf '%s=\\n' \"$name\" >> \"$GITHUB_ENV\""),
     ("ci.yml", "check", ('run: python3 -I scripts/ci/shared_cargo_target.py --github-env "$GITHUB_ENV" '
                          '--runner-name "$RUNNER_NAME_ARG"')),
     ("ci.yml", "check", 'run: python3 -I scripts/ci/sccache_env.py --github-env "$GITHUB_ENV"'),
+    ("ci.yml", "check", _SETUP_MOLD_RUN),
     ("ci.yml", "check", ('AI_MEMORY_TEST_POSTGRES_URL="$new_url" python3 -I scripts/test/pg_isolated_binary.py '
                          'setup --db "$CI_FED_DB" --jobs 8 --emit-env >> "$GITHUB_ENV"')),
+    ("ci.yml", "check", ('if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup '
+                         '--run-id "$pg_pool_run_id" --slots "$pg_pool_slots" '
+                         '--url-file "$url_file" --env-file "$GITHUB_ENV"; then')),
     ("ci.yml", "check", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                          '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
+    ("ci.yml", "postgres-feature", _SETUP_MOLD_RUN),
+    ("ci.yml", "mobile-cross-compile", _SETUP_MOLD_RUN),
+    ("ci.yml", "sal-feature", _SETUP_MOLD_RUN),
     ("ci.yml", "sal-feature", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                                '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
-    ("coverage.yml", "per-module-thresholds", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
-                                               '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
+    ("ci.yml", "vectorlite-feature", _SETUP_MOLD_RUN),
+    ("coverage.yml", "coverage-shard", ('run: python3 -I scripts/ci/pg_pool_bootstrap.py setup '
+                                        '--run-id "cov_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_s${COV_SHARD}" '
+                                        '--slots 6 --prefix "ai_memory" --env-file "$GITHUB_ENV"')),
+    ("coverage.yml", "coverage-shard", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
+                                        '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
+    ("postgres-ignored.yml", "postgres-ignored", _SETUP_MOLD_RUN),
+    ("rust-cache-warm.yml", "check-hosted-sqlite", _SETUP_MOLD_RUN),
     ("rust-cache-warm.yml", "coverage", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                                          '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
+    ("rust-cache-warm.yml", "mobile-android-audit-release", _SETUP_MOLD_RUN),
 })
 # What can set a debuginfo level: the cargo profile variables, rustc's -C debuginfo, RUSTFLAGS in any
 # spelling, a cargo --config profile key.

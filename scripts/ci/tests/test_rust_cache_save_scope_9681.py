@@ -65,8 +65,8 @@ KEY_INDENT = 8
 RUST_CACHE_SITES: dict[str, dict[str, int]] = {
     "ci.yml": {"lint": 1, "check": 1, "postgres-feature": 1, "mobile-cross-compile": 1,
                "sal-feature": 1, "vectorlite-feature": 1},
-    "coverage.yml": {"per-module-thresholds": 1},
-    "batman-mode-acceptance.yml": {"rust-integration": 1, "bash-integration": 1},
+    "coverage.yml": {"coverage-shard": 1},
+    "batman-mode-acceptance.yml": {"rust-integration": 1},
     "bench.yml": {"bench": 1, "regenerate-baseline": 1},
     "cert-postgres-age.yml": {"cert-postgres-age": 1},
     "mobile-runtime.yml": {"ios-simulator": 1, "android-emulator": 1},
@@ -112,6 +112,7 @@ JOBS: dict[str, dict[str, str]] = {
     },
     "coverage.yml": {
         "classify": "Coverage classify (docs-only short-circuit)",
+        "coverage-shard": "Coverage shard (${{ matrix.shard }}/2)",
         "per-module-thresholds": "Per-Module Coverage Thresholds",
     },
     "batman-mode-acceptance.yml": {
@@ -172,7 +173,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                      "Target sweep unit tests (#7160)",
                      "Patch applier and generator tests (#9965/#9982/#9983)",
                      "Decide the Check tiers (#8174)"),
-        "lint": ("Check formatting", "Clippy",
+        "lint": ("Configure mold linker (Linux)", "Check formatting", "Clippy",
                  "Clippy (all targets, sal — cfg-stripped doc-lint class)"),
         "build-script-vetting": ("Verify every custom-build package is ledgered",
                                  "Self-test (prove the gate is load-bearing)",
@@ -192,6 +193,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   "Prebuild t0 orchestrator (macOS e1 anti-flake,",
                   "Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)",
                   "Run the pg_isolated_binary live cells (enterprise-fed legs only)",
+                  "Configure mold linker (Linux)",
                   "Install cargo-nextest (#7259)",
                   "Private HF home (#9509)",
                   "Stage HF model cache (#9509)",
@@ -211,18 +213,19 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   "Sweep target/debug to the size cap (self-hosted)",
                   "Sweep per-runner cargo target to the size cap (self-hosted,",
                   "Purge runner TMPDIR leftovers (#7748) (post-job)"),
-        "postgres-feature": ("Clippy (sal-postgres feature, lib + tests)",),
+        "postgres-feature": ("Configure mold linker (Linux)", "Clippy (sal-postgres feature, lib + tests)"),
         # #9680 moved `Security audit` and the release smoke from `check` to the android entry.
         "mobile-cross-compile": ("cargo check (--lib --features sqlite-bundled)",
+                                 "Configure mold linker (Linux)",
                                  "Security audit",
                                  "Build release (once leg — release-profile smoke)",
                                  "Wake-hub publish hand-off as real root (two uids, #3971)"),
-        "sal-feature": ("Clippy (sal feature)", "Build release (sal feature)",
+        "sal-feature": ("Configure mold linker (Linux)", "Clippy (sal feature)", "Build release (sal feature)",
                         "Install cargo-nextest (#7259)",
                         "Private HF home (#9509)",
                         "Stage HF model cache (#9509)",
                         "Run lib tests (sal feature)", "Red cause summary (#9709)"),
-        "vectorlite-feature": ("Clippy (vectorlite feature, all targets)",
+        "vectorlite-feature": ("Configure mold linker (Linux)", "Clippy (vectorlite feature, all targets)",
                                "Install cargo-nextest (#7259)",
                                "Run vectorlite no-native-lib seam tests (#1860)",
                                "Run config-precedence under vectorlite (#2256 feature-gated pin)",
@@ -236,20 +239,27 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "coverage.yml": {
         "classify": ("run: # LOAD-BEARING (#2496): on `pull_request` this base is the PR",),
+        "coverage-shard": ("Purge runner TMPDIR leftovers (#7748)",
+                           "Private HF home (#9509)",
+                           "Stage HF model cache (#9509)",
+                           "PostgreSQL package repair + preflight (#9235)",
+                           "Bootstrap PgTestPool (N=6 slots, issue 10749)",
+                           "Run sharded llvm-cov nextest sweep (#10749)",
+                           "Red cause summary (#9709)",
+                           "Cleanup shard PG container and target (#10749)",
+                           "Purge runner TMPDIR leftovers (#7748) (post-job)"),
         "per-module-thresholds": ("Purge runner TMPDIR leftovers (#7748)",
-                                  "Private HF home (#9509)",
-                                  "Stage HF model cache (#9509)",
-                                  "PostgreSQL package repair + preflight (#9235)",
-                                  "Generate coverage JSON", "Red cause summary (#9709)",
+                                  "Generate coverage JSON",
+                                  "Record the coverage sweep end (#9263)",
                                   "Purge runner TMPDIR leftovers (#7748) (post-job)"),
     },
     "batman-mode-acceptance.yml": {
-        "rust-integration": ("Build release binary", "Compose stack boot smoke (#3838)",
+        "rust-integration": ("Configure mold linker (Linux)", "Build release binary",
+                             "Compose stack boot smoke (#3838)",
                              "init-batman api_key rewrite fixtures (#4291)",
                              "Run Batman Mode regression tests",
                              "Run Form 7 agent-EXTERNAL wiring tests (regression cordon)"),
-        "bash-integration": ("Build release binary + install to PATH",
-                             "Run Batman Mode bash integration suite (quick mode)"),
+        "bash-integration": ("Run Batman Mode bash integration suite (quick mode)",),
         "surface-stability": (),
     },
     "bench.yml": {
@@ -296,7 +306,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
 # (PR workflow, PR job, warm job, shared-key): the warm job writes the key the PR job restores.
 PAIRS = (
     ("ci.yml", "check", "check-hosted-sqlite", "ci-check-hosted-sqlite"),
-    ("coverage.yml", "per-module-thresholds", "coverage", "coverage-per-module"),
+    ("coverage.yml", "coverage-shard", "coverage", "coverage-per-module"),
 )
 
 # #9732: one hosted matrix leg of a PR job whose other legs stay unpaired. Site key (workflow, job,
@@ -317,7 +327,7 @@ LEG_SHARED_KEY_TEMPLATES: dict[tuple[str, str], str] = {
 PRE_CACHE_ENV_STEPS: dict[tuple[str, str], tuple[str, ...]] = {
     ("ci.yml", "check"): ("Record job start (#6795)", "Per-runner cargo target (#7188)",
                           "sccache build cache (#7199)"),
-    ("coverage.yml", "per-module-thresholds"): (),
+    ("coverage.yml", "coverage-shard"): (),
 }
 MIRRORED_STEPS: dict[tuple[str, str], tuple[str, ...]] = {
     ("ci.yml", "check"): (
@@ -326,8 +336,9 @@ MIRRORED_STEPS: dict[tuple[str, str], tuple[str, ...]] = {
         "actions/setup-node",
         "Install Rust 1.99.1 (matches rust-toolchain.toml pin)",
         "Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)",
+        "Configure mold linker (Linux)",
     ),
-    ("coverage.yml", "per-module-thresholds"): (
+    ("coverage.yml", "coverage-shard"): (
         "Free disk + add swap (#1148 belt-and-suspenders, aggressive)",
         "Install Rust 1.99.1",
         "Install mold linker (#1148, pinned+bounded",
@@ -342,8 +353,8 @@ MIRRORED_STEPS: dict[tuple[str, str], tuple[str, ...]] = {
 
 # HuggingFace model cache of coverage.yml: restore on every event, save on push only.
 HF_CACHE_SITES = {
-    ("coverage.yml", "per-module-thresholds"): ("Restore HuggingFace models (#9509)",
-                                                "Save HuggingFace models (#9509)"),
+    ("coverage.yml", "coverage-shard"): ("Restore HuggingFace models (#9509)",
+                                         "Save HuggingFace models (#9509)"),
     (WARM, "coverage"): ("Restore HuggingFace models (#9509)",
                          "Save HuggingFace models (#9509)"),
 }
@@ -1546,7 +1557,19 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
         "doctests link the library the prebuild built; rustdoc's doctest binaries are not in target/"),
     ("ci.yml", "check", 'cargo test --locked --no-run --message-format=json-render-diagnostics $FEAT "$@"'): (
         None, "run_sharded: enterprise-fed tier only, never the hosted sqlite leg"),
-    ("coverage.yml", "per-module-thresholds",
+    ("ci.yml", "check", 'cargo nextest run --locked --profile ci-pg-pool-macos --no-fail-fast "$@"'): (
+        None, "run_pg_pool_tests: enterprise-fed PgTestPool macOS leg only, never the hosted sqlite leg"),
+    ("ci.yml", "check", 'cargo nextest run --locked --profile ci-pg-pool --no-fail-fast "$@"'): (
+        None, "run_pg_pool_tests: enterprise-fed PgTestPool Linux leg only, never the hosted sqlite leg"),
+    ("coverage.yml", "coverage-shard",
+     ('cargo llvm-cov nextest --locked --no-report --config-file coverage/nextest-cov.toml '
+      '--features sal,sal-postgres --lib --tests --workspace --no-tests=pass '
+      '--partition "count:${{ matrix.shard }}/2"')): (
+        ("cargo llvm-cov nextest --locked --no-report --config-file coverage/nextest-cov.toml --features "
+         "sal,sal-postgres --lib --tests --workspace --no-tests=pass"),
+        ("sharded nextest run: --partition selects a subset of tests from the exact same instrumented "
+         "build that the warm job produces")),
+    ("coverage.yml", "coverage-shard",
      ("cargo llvm-cov --locked --no-clean --features sal,sal-postgres --lib --workspace --json --output-path "
      "coverage/current.json -- schema_init_postgres_embedding_dim_conversion --ignored "
      "--test-threads=1")): (
@@ -1554,6 +1577,10 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
         "sal,sal-postgres --lib --tests --workspace --no-tests=pass"),
         ("report call: --no-clean reuses the first call's instrumented build, and --lib with the "
         "same features is a subset of --lib --tests")),
+    ("coverage.yml", "coverage-shard",
+     'cargo llvm-cov report --locked --json --output-path "coverage/cov-shard-${{ matrix.shard }}.json"'): (
+        None,
+        "report-only: exports JSON from profraw + already-compiled instrumented binaries; builds nothing"),
 }
 # Test-runner arguments (after `--`) a warm command may append: they reach the test binary, not
 # the compiler, so the build is the PR command's build.
@@ -1913,8 +1940,12 @@ def _hosted_legs(job: Job) -> list[dict[str, object]]:
 
 
 def _pair_legs(job: Job) -> list[dict[str, object]]:
-    """The paired legs of a PR job: hosted legs when matrix-driven, or the single leg otherwise."""
-    return _hosted_legs(job) if _matrix_include(job) else [{}]
+    """The paired legs of a PR job: hosted legs when mixed-runner matrix, else one representative leg."""
+    legs = _matrix_include(job)
+    if not legs:
+        return [{}]
+    hosted = _hosted_legs(job)
+    return hosted if hosted else [legs[0]]
 
 
 def _pr_leg_commands(name: str, job_id: str) -> tuple[list[str], list[str]]:
@@ -2081,6 +2112,7 @@ NON_WRITER_ACTIONS: dict[str, str] = {
     "actions/checkout": "fetches the repository",
     CACHE_RESTORE: "restore half of the split cache action: it has no post step",
     "actions/upload-artifact": "uploads a run artifact, not an Actions cache entry",
+    "actions/download-artifact": "downloads a run artifact, not an Actions cache entry",
     "dtolnay/rust-toolchain": "runs rustup; no cache input",
     "taiki-e/install-action": "downloads a pinned binary release; no cache input",
     "marocchino/sticky-pull-request-comment": "writes a PR comment",
@@ -2335,7 +2367,6 @@ UNPAIRED_RUST_CACHE_SITES: dict[tuple[str, str, str], UnpairedSite] = {
     ("ci.yml", "sal-feature", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("ci.yml", "vectorlite-feature", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("batman-mode-acceptance.yml", "rust-integration", ""): UnpairedSite(V12_ISSUES, V12_COLD),
-    ("batman-mode-acceptance.yml", "bash-integration", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("bench.yml", "bench", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("mobile-runtime.yml", "ios-simulator", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("mobile-runtime.yml", "android-emulator", ""): UnpairedSite(V12_ISSUES, V12_COLD),
@@ -3647,6 +3678,9 @@ CI_IF_HOSTED = ("needs.classify.outputs.cargo_skip != 'true' && runner.environme
 CI_IF_LOW_MEM = ("needs.classify.outputs.cargo_skip != 'true' && matrix.leg == "
                  "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true' "
                  "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
+CI_IF_LINUX = ("needs.classify.outputs.cargo_skip != 'true' && runner.os == 'Linux' "
+               "&& env.LEG_SKIP != 'true' "
+               "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
 WARM_IF_CACHE_MISS = "steps.rust-cache.outputs.cache-hit != 'true'"
 WARM_CACHE_ID = "rust-cache"
 WARM_CACHE_NAME = "Rust cache (write the key the PR job restores)"
@@ -3687,6 +3721,9 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             Row("Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)",
                 "Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)",
                 {"if": (CI_IF_LOW_MEM, None)}),
+            Row("Configure mold linker (Linux)",
+                "Configure mold linker (Linux)",
+                {"if": (CI_IF_LINUX, None)}),
             Row("Run tests (impact-aware)", "Build the test targets (no run)", {
                 "name": (ANY, ANY), "run": (ANY, ANY), "shell": ("bash", None),
                 "id": ("run-tests", None),
@@ -3740,7 +3777,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
                        "LOAD_GATE_SELF_HOSTED": ONE_SIDED_PR,
                        "LOAD_GATE_MIN_SUITE_SECS": ONE_SIDED_PR},
     ),
-    ("coverage.yml", "per-module-thresholds"): PairTable(
+    ("coverage.yml", "coverage-shard"): PairTable(
         rows=(
             Row("actions/checkout", "actions/checkout"),
             Row("Prune stale runner TMPDIR (#8634)", "Prune stale runner TMPDIR (#8634)"),
@@ -3757,10 +3794,10 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             Row("Save HuggingFace models (#9509)", "Save HuggingFace models (#9509)"),
             Row("Install cargo-llvm-cov", "Install cargo-llvm-cov",
                 {"if": (None, WARM_IF_CACHE_MISS)}),
-            Row("Generate coverage JSON",
+            Row("Run sharded llvm-cov nextest sweep (#10749)",
                 "Build the instrumented coverage targets (no test runs)", {
                     "name": (ANY, ANY), "run": (ANY, ANY), "if": (None, WARM_IF_CACHE_MISS),
-                    "env": (None, None), "id": ("sweep", None)}),
+                    "env": (None, None)}),
             Row("Purge runner TMPDIR leftovers (#7748) (post-job)",
                 "Purge runner TMPDIR leftovers (#7748) (post-job)"),
         ),
@@ -3769,21 +3806,17 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Start TLS PostgreSQL + AGE (#3705)",
             "Install pgvector + provision AGE/vector extensions",
             "PostgreSQL package repair + preflight (#9235)",
-            "Record the coverage sweep start (#9263)",
-            "Record the coverage sweep end (#9263)",
-            "Name the coverage sweep end (#9263)",
+            "Bootstrap PgTestPool (N=6 slots, issue 10749)",
             "Red cause summary (#9709)",
-            "Enforce per-module thresholds",
-            "Render coverage comment body (#1993)",
-            "Post coverage to PR (sticky) (#1993)",
-            "Upload coverage JSON",
+            "Upload shard coverage JSON artifact (#10749)",
+            "Cleanup shard PG container and target (#10749)",
         ),
         job_allowed={
             "name": (ANY, ANY), "needs": ("classify", None),
             "if": ("needs.classify.outputs.cargo_skip != 'true'", None),
-            "permissions": ("contents: read\npull-requests: write", None),
+            "strategy": (ANY, None),
         },
-        env_one_sided={},
+        env_one_sided={"COV_SHARD": ONE_SIDED_PR},
     ),
 }
 
@@ -3979,7 +4012,8 @@ PAIR_STEP_NAMES_9770 = {
     "ci.yml": ("Run tests (impact-aware)", "Build the test targets (no run)",
                "Free disk before tests (hosted image only,",
                "Install Rust 1.99.1 (matches rust-toolchain.toml pin)"),
-    "coverage.yml": ("Generate coverage JSON", "Build the instrumented coverage targets (no test runs)",
+    "coverage.yml": ("Run sharded llvm-cov nextest sweep (#10749)",
+                     "Build the instrumented coverage targets (no test runs)",
                      "Free disk + add swap (#1148 belt-and-suspenders, aggressive)",
                      "Install Rust 1.99.1"),
 }
@@ -3994,7 +4028,7 @@ SIDES_9770 = ("pr", "warm")
 # Hand-written per PR workflow: the "<workflow>:<job>" label of its PR side and of its warm side.
 SIDE_LABELS_9770 = {
     "ci.yml": ("ci.yml:check", "rust-cache-warm.yml:check-hosted-sqlite"),
-    "coverage.yml": ("coverage.yml:per-module-thresholds", "rust-cache-warm.yml:coverage"),
+    "coverage.yml": ("coverage.yml:coverage-shard", "rust-cache-warm.yml:coverage"),
 }
 # Hand-written: what `_runs_on` says when a runs-on reads `matrix.zz` that the leg does not set.
 # PR side (job id, leg id) and warm side (job id, leg ''), per PR workflow.
@@ -4002,7 +4036,7 @@ RUNS_ON_TAIL_9770 = {
     ("ci.yml", "pr"): "check: runs-on reads matrix.zz, which leg 'leg=ubuntu-latest,sqlite' "
                       "does not set",
     ("ci.yml", "warm"): "check-hosted-sqlite: runs-on reads matrix.zz, which leg '' does not set",
-    ("coverage.yml", "pr"): "per-module-thresholds: runs-on reads matrix.zz, which leg '' "
+    ("coverage.yml", "pr"): "coverage-shard: runs-on reads matrix.zz, which leg 'shard=1' "
                             "does not set",
     ("coverage.yml", "warm"): "coverage: runs-on reads matrix.zz, which leg '' does not set",
 }
@@ -4306,8 +4340,8 @@ class PairMirrorFixtures9770(unittest.TestCase):
             for side in SIDES_9770:
                 ident = pr_cargo if side == "pr" else warm_cargo
                 for key, value, seen in added:
-                    if key == "id" and pair[0] in ("ci.yml", "coverage.yml"):
-                        continue  # pinned by the hand table (ci.yml id: run-tests, #9592; coverage.yml id: sweep, #9263); see tests below
+                    if key == "id" and pair[0] == "ci.yml":
+                        continue  # pinned by the hand table (ci.yml id: run-tests, #9592); see test below
                     if PINNED_PR_STEP_KEY_9852.get(pair[0]) == key:
                         continue  # pinned on the PR cargo step (#9852); see the test below
                     with self.subTest(pair=pair[2], side=side, key=key):
@@ -4345,15 +4379,15 @@ class PairMirrorFixtures9770(unittest.TestCase):
                     pair, "warm", warm_cargo, "timeout-minutes", added, None)])
 
     def test_the_coverage_sweep_id_is_pinned_on_the_pr_cargo_step_9263(self) -> None:
-        """#9263 gave `Generate coverage JSON` the id `sweep` that its end-of-sweep step reads."""
+        """#10749: coverage-shard runs the warm-paired cargo step with no id, and COV_SHARD is PR-only."""
         pair = PAIRS[1]
         pr_cargo, warm_cargo = PAIR_STEP_NAMES_9770[pair[0]][:2]
-        renamed = _mutated_9770(pair, "pr", lambda wf, job: _on_step_9770(
-            wf, job, pr_cargo, _sub_in_lines_9770("id: sweep", "id: zz")))
-        self.assertEqual(renamed, [_table_9770(pair, "pr", pr_cargo, "id", "zz", "sweep")])
+        pr_added = _mutated_9770(pair, "pr", lambda wf, job: _on_step_9770(
+            wf, job, pr_cargo, _add_step_key_9770("id", "sweep")))
+        self.assertEqual(pr_added, [_differs_9770(pair, pr_cargo, warm_cargo, "id", "sweep", None)])
         warm_added = _mutated_9770(pair, "warm", lambda wf, job: _on_step_9770(
             wf, job, warm_cargo, _add_step_key_9770("id", "sweep")))
-        self.assertEqual(warm_added, [_table_9770(pair, "warm", warm_cargo, "id", "sweep", None)])
+        self.assertEqual(warm_added, [_differs_9770(pair, pr_cargo, warm_cargo, "id", None, "sweep")])
 
     def test_a_changed_uses_or_with_on_a_mirrored_step_on_either_side(self) -> None:
         for pair in PAIRS:
@@ -4455,15 +4489,14 @@ class PairMirrorFixtures9770(unittest.TestCase):
         self.assertEqual(ci.env_one_sided,
                          {"SELF_HOSTED_TARGET_CAP_BYTES": "pr", "LEG_SKIP": "pr",
                           "LOAD_GATE_SELF_HOSTED": "pr", "LOAD_GATE_MIN_SUITE_SECS": "pr"})
-        cov = PAIR_TABLES[("coverage.yml", "per-module-thresholds")]
+        cov = PAIR_TABLES[("coverage.yml", "coverage-shard")]
         self.assertEqual(cov.row_for("Install cargo-llvm-cov").allowed["if"],
                          (None, "steps.rust-cache.outputs.cache-hit != 'true'"))
-        self.assertEqual(cov.row_for("Generate coverage JSON").allowed["env"], (None, None))
+        self.assertEqual(cov.row_for("Run sharded llvm-cov nextest sweep (#10749)").allowed["env"],
+                         (None, None))
         self.assertEqual(cov.job_allowed["if"], ("needs.classify.outputs.cargo_skip != 'true'", None))
-        self.assertEqual(cov.row_for("Generate coverage JSON").allowed["id"], ("sweep", None))
-        self.assertEqual(cov.job_allowed["permissions"],
-                         ("contents: read\npull-requests: write", None))
-        self.assertEqual(cov.env_one_sided, {})
+        self.assertEqual(cov.job_allowed["needs"], ("classify", None))
+        self.assertEqual(cov.env_one_sided, {"COV_SHARD": "pr"})
         for table in PAIR_TABLES.values():
             self.assertNotIn("steps", table.job_allowed)
             self.assertNotIn("env", table.job_allowed)
@@ -4547,12 +4580,11 @@ class PairMirrorFixtures9770(unittest.TestCase):
                                             f"the hand table says {expected!r}"])
             with self.subTest(pair="coverage", side=side, key="permissions"):
                 problems = _mutated_9770(PAIRS[1], side, lambda wf, job: _on_job_9770(
-                    wf, job, _add_job_key_9770("permissions", "write-all") if side == "warm"
-                    else _set_perm_9770))
-                actual = "write-all"
-                expected = None if side == "warm" else "contents: read\npull-requests: write"
-                self.assertEqual(problems, [f"{wf_name}:{job_id}: job key 'permissions' is "
-                                            f"{actual!r}, the hand table says {expected!r}"])
+                    wf, job, _add_job_key_9770("permissions", "write-all")))
+                pr_value, warm_value = ("write-all", None) if side == "pr" else (None, "write-all")
+                self.assertEqual(problems, [
+                    f"coverage.yml:coverage-shard vs {WARM}:coverage: job key 'permissions' "
+                    f"differs: coverage.yml has {pr_value!r}, {WARM} has {warm_value!r}"])
 
     def test_a_workflow_or_job_env_var_on_either_side(self) -> None:
         for pair in PAIRS:

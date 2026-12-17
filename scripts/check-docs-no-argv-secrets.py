@@ -270,7 +270,6 @@ PENDING = (
     ("docs/CLI_REFERENCE.md", "ai-memory capability inspect --token", "#4864"),
     ("docs/CLI_REFERENCE.md", "ai-memory capability verify  --token", "#4864"),
     # Pre-existing live-tree CI / runbook / test-fixture lines tracked under #4577/#4869.
-    (".github/workflows/coverage.yml", "docker run -d --name pg-age -p 5432:5432", "#4577"),
     (".github/workflows/publish-ci-image.yml", "docker run -d --name ci-image-verify", "#4577"),
     (".github/workflows/publish-ci-image.yml", "docker exec -e PGPASSWORD=", "#4577"),
     (".github/workflows/release-shape.yml", "docker run -d --name release-shape-pg", "#4577"),

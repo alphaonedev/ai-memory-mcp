@@ -67,11 +67,12 @@ OPEN_RUNNER_LEG_ROWS = (
     OpenLegRow("cert-postgres-age.yml", "cert-postgres-age", '["self-hosted","fed"]', RUNNER_ISSUE),
     OpenLegRow("ci.yml", "check", '["self-hosted","linux-fed"]', RUNNER_ISSUE),
     OpenLegRow("ci.yml", "check", '["self-hosted","macos-fed"]', RUNNER_ISSUE),
+    OpenLegRow("coverage.yml", "coverage-shard", '["self-hosted","Linux","X64","fed"]', RUNNER_ISSUE),
     OpenLegRow("coverage.yml", "per-module-thresholds", '["self-hosted","Linux","X64","fed"]', RUNNER_ISSUE),
     OpenLegRow("postgres-ignored.yml", "postgres-ignored", '["self-hosted","fed"]', RUNNER_ISSUE),
     OpenLegRow("rust-cache-warm.yml", "coverage", '["self-hosted","Linux","X64","fed"]', RUNNER_ISSUE),
 )
-OPEN_RUNNER_LEG_PIN = 6
+OPEN_RUNNER_LEG_PIN = 7
 
 
 def leg_text(leg: tuple[str, ...]) -> str:

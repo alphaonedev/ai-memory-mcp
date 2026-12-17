@@ -20,7 +20,7 @@ GOOD_AUDIT_IF = "${{ !cancelled() && needs.classify.outputs.cargo_skip != 'true'
 
 def workflow(job_if=GOOD_JOB_IF, audit_if=GOOD_AUDIT_IF, needs="classify", runs_on="ubuntu-24.04",
              timeout="15", py=("'3.12'", "'3.x'"), suite=True, gate_in_check=False, gate=True,
-             gate_first=False, cancel_3x=True):
+             gate_first=False, cancel_3x=True, suite_pattern="'*_dependency_floors_8473.py'"):
     lines = ["name: ci", "jobs:", "  dependency-floors:"]
     if needs is not None:
         lines.append("    needs: " + needs)
@@ -32,6 +32,8 @@ def workflow(job_if=GOOD_JOB_IF, audit_if=GOOD_AUDIT_IF, needs="classify", runs_
     lines.append("    steps:")
     gate_lines = ["      - name: Dependency floor gate (OSV)",
                   "        run: python3 -I scripts/check-dependency-floors.py --lock Cargo.lock"]
+    suite_cmd = ("          python3 -I -m unittest discover -s scripts/ci/tests -p " + suite_pattern
+                 if suite_pattern is not None else "          python3 -I -m unittest discover -s scripts/ci/tests")
     if gate and gate_first:
         lines += gate_lines
     for ver in py or ():
@@ -44,11 +46,9 @@ def workflow(job_if=GOOD_JOB_IF, audit_if=GOOD_AUDIT_IF, needs="classify", runs_
             lines += ["      - name: Suite " + ver]
             if ver == "'3.x'" and cancel_3x:
                 lines.append("        if: ${{ !cancelled() }}")
-            lines += ["        run: |",
-                      "          python3 -I -m unittest discover -s scripts/ci/tests -p 'test_*.py'"]
+            lines += ["        run: |", suite_cmd]
     if suite and not py:
-        lines += ["      - name: Suite", "        run: |",
-                  "          python3 -I -m unittest discover -s scripts/ci/tests -p 'test_*.py'"]
+        lines += ["      - name: Suite", "        run: |", suite_cmd]
     lines += ["  mobile-cross-compile:", "    needs: classify", "    steps:"]
     if gate_in_check:
         lines += ["      - name: Dependency floor gate (OSV)", "        run: echo gate"]
@@ -104,7 +104,11 @@ class FloorGateJob(unittest.TestCase):
         self.flagged(workflow(py=None), "python-version 3.12")
         self.flagged(workflow(py=("'3.12'",)), "python-version 3.x")
         self.flagged(workflow(py=("'3.x'",)), "python-version 3.12")
-        self.flagged(workflow(suite=False), "scripts/ci/tests suite")
+        self.flagged(workflow(suite=False), "scripts/ci/tests unit suite")
+
+    def test_full_ci_suite_duplication_is_flagged(self):
+        self.flagged(workflow(suite_pattern="'test_*.py'"), "duplicates the full scripts/ci/tests suite")
+        self.flagged(workflow(suite_pattern=None), "duplicates the full scripts/ci/tests suite")
 
     def test_python_39_leg_is_flagged(self):
         self.flagged(workflow(py=("'3.12'", "'3.x'", "'3.9'")), "end of life")

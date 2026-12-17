@@ -978,7 +978,7 @@ class StepExec(unittest.TestCase):
                       r.stdout + r.stderr)
 
     def test_impact_path_is_gated_too(self):
-        r, _ = self.run_step(meta=metadata(), impact="recall_observability")
+        r, _ = self.run_step(meta=metadata(), impact="it_sqlite_core")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("::notice::[#9229 margin] 'cargo nextest --lib': margin held: wall 10s of the 2100s budget", r.stdout)
 

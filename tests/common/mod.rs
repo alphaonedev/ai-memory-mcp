@@ -75,6 +75,16 @@ pub mod postgres_env;
 #[cfg(feature = "sal-postgres")]
 pub mod pg_isolate;
 
+// #10749 Phase 2.3 — native Rust PgTestPool (pre-migrated slot pool with fast
+// TRUNCATE + AGE resets + on-demand DDL-isolated clones). Gated like
+// `postgres_env` / `pg_isolate` so sqlite-only targets never link sqlx.
+#[cfg(feature = "sal-postgres")]
+pub mod pg_test_pool;
+#[cfg(feature = "sal-postgres")]
+pub use pg_test_pool::{
+    PgPoolConfig, PgPoolError, PgSlotMode, PgTestPool, PgTestSlot, live_pg, live_pg_ddl_isolated,
+};
+
 // #6569 — the ONE declaration of `pg_barrier.rs` for every crate that has
 // `mod common;`. `pg_isolate` reaches it as `super::pg_barrier`, and a test file
 // that also needs it writes `use common::pg_barrier;`. A second `#[path]` load
@@ -509,10 +519,16 @@ pub fn sign_rule(mut rule: Rule, signing: &SigningKey) -> Rule {
 #[must_use]
 pub fn postgres_url() -> Option<String> {
     let _ = ensure_witness_key_dir_isolated();
-    // #6383: with `AI_MEMORY_TEST_PG_ISOLATE=1` this binary's own cloned
-    // database; flag off it is exactly the raw env value.
+    // #10749 Phase 2.3: when PgTestPool is active (AI_MEMORY_PG_POOL_PREFIX +
+    // nextest slot env), map to the exclusive pre-migrated slot DB with fast
+    // TRUNCATE + AGE reset. Falls straight through when unset.
     #[cfg(feature = "sal-postgres")]
     {
+        if let Some(slot_url) = pg_test_pool::resolve_slot_url() {
+            return Some(slot_url);
+        }
+        // #6383: with `AI_MEMORY_TEST_PG_ISOLATE=1` this binary's own cloned
+        // database; flag off it is exactly the raw env value.
         pg_isolate::isolated_url()
     }
     #[cfg(not(feature = "sal-postgres"))]
@@ -527,10 +543,28 @@ pub fn postgres_url() -> Option<String> {
 #[must_use]
 pub fn age_url() -> Option<String> {
     let _ = ensure_witness_key_dir_isolated();
-    // #6383: mint first so the AGE URL is rewritten to the same clone.
+    let raw_age = std::env::var("AI_MEMORY_TEST_AGE_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())?;
     #[cfg(feature = "sal-postgres")]
-    let _ = pg_isolate::isolated_url();
-    std::env::var("AI_MEMORY_TEST_AGE_URL").ok()
+    {
+        if let Some(slot_url) = pg_test_pool::resolve_slot_url() {
+            let slot_db = pg_test_pool::database_name(&slot_url);
+            if !slot_db.is_empty()
+                && let Ok(rewritten) = pg_test_pool::with_database(&raw_age, slot_db)
+            {
+                return Some(rewritten);
+            }
+            return Some(slot_url);
+        }
+        // #6383: mint first so the AGE URL is rewritten to the same clone.
+        let _ = pg_isolate::isolated_url();
+        std::env::var("AI_MEMORY_TEST_AGE_URL").ok()
+    }
+    #[cfg(not(feature = "sal-postgres"))]
+    {
+        Some(raw_age)
+    }
 }
 
 /// Pick an ephemeral 127.0.0.1 port by binding-and-dropping a

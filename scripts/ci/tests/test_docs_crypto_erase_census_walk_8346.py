@@ -2198,12 +2198,19 @@ CARGO_CONFIG_DENIED = ("env", "runner", "rustc-wrapper", "rustc-workspace-wrappe
                        "linker", "include", "patch", "source")
 NEXTEST_HEADERS = frozenset({("profile", "default"), ("profile", "default", "junit"), ("profile", "macos"),
                              ("profile", "ci"), ("profile", "ci", "junit"),
+                             ("profile", "ci-pg-pool"), ("profile", "ci-pg-pool-macos"),
                              ("test-groups",)})
 NEXTEST_KEYS = frozenset({"retries", "fail-fast", "slow-timeout", "status-level", "final-status-level",
                           "test-threads", "path", "period", "terminate-after",
-                          "pg-lib-serial", "max-threads"})
-# Exact pinned [[profile.ci.overrides]] blocks in .config/nextest.toml (#7259 serialisation only; never skip/filter out census).
+                          "pg-lib-serial", "pg-pool", "pg-pool-macos", "max-threads"})
+# Exact pinned override/wrapper blocks in .config/nextest.toml (#7259 serialisation, #10749 PgTestPool; never skip/filter out census).
 NEXTEST_PINNED_OVERRIDES = (
+    'experimental = ["wrapper-scripts"]',
+    (
+        '[scripts.wrapper.pg-pool-slot]\n'
+        'command = ["python3", "-I", "scripts/ci/pg_pool_slot_exec.py", "--reset"]\n'
+        'relative-to = "workspace-root"'
+    ),
     (
         "[[profile.ci.overrides]]\n"
         "filter = 'kind(lib) & (test(~store::postgres) | test(~store::update_atomicity_3152_tests) | "
@@ -2218,8 +2225,50 @@ NEXTEST_PINNED_OVERRIDES = (
     ),
     (
         "[[profile.ci.overrides]]\n"
-        "filter = 'binary(handlers_concurrent_http_no_block)'\n"
+        "filter = 'binary(it_timing_exclusive)'\n"
         "threads-required = 'num-cpus'"
+    ),
+    (
+        "[[profile.ci.overrides]]\n"
+        "filter = 'test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040) | "
+        "test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'\n"
+        "threads-required = 'num-cpus'"
+    ),
+    (
+        "[[profile.ci.overrides]]\n"
+        "filter = 'binary(it_pg_residual) & "
+        "test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'\n"
+        'slow-timeout = { period = "180s", terminate-after = 4 }'
+    ),
+    (
+        "[[profile.ci-pg-pool.overrides]]\n"
+        "filter = 'all()'\n"
+        "test-group = 'pg-pool'"
+    ),
+    (
+        "[[profile.ci-pg-pool.overrides]]\n"
+        "filter = 'test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'\n"
+        "threads-required = 'num-test-threads'"
+    ),
+    (
+        "[[profile.ci-pg-pool.scripts]]\n"
+        "filter = 'all()'\n"
+        "run-wrapper = 'pg-pool-slot'"
+    ),
+    (
+        "[[profile.ci-pg-pool-macos.overrides]]\n"
+        "filter = 'all()'\n"
+        "test-group = 'pg-pool-macos'"
+    ),
+    (
+        "[[profile.ci-pg-pool-macos.overrides]]\n"
+        "filter = 'test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'\n"
+        "threads-required = 'num-test-threads'"
+    ),
+    (
+        "[[profile.ci-pg-pool-macos.scripts]]\n"
+        "filter = 'all()'\n"
+        "run-wrapper = 'pg-pool-slot'"
     ),
 )
 
@@ -2982,9 +3031,12 @@ TARGET_MODULES = {
     "src/test_support.rs": ("#[cfg(test)]modtests{",),
     SCOPE_SRC: ("pubmodstore;", "#[cfg(test)]modtests;"),
 }
-# Exact pinned #[path] mod declarations in a use-target file (unrelated to the imported names, e.g. #10176).
+# Exact pinned #[path] mod declarations in a use-target file (unrelated to the imported names, e.g. #10176, #10749).
 TARGET_ALLOWED_PATH_DECLS = {
-    "src/test_support.rs": ('#[path = "../tests/common/proptest_guard.rs"]\npub(crate) mod proptest_guard;',),
+    "src/test_support.rs": (
+        '#[path = "../tests/common/proptest_guard.rs"]\npub(crate) mod proptest_guard;',
+        '#[cfg(feature = "sal-postgres")]\n#[path = "../tests/common/pg_test_pool.rs"]\npub(crate) mod pg_test_pool;',
+    ),
 }
 # The only traits and top-level macro invocations below src/encryption: pinned per file, none anywhere else.
 TREE_TRAITS = {"src/encryption/scope/store.rs": ("ScopeKeyStore",)}
@@ -4973,8 +5025,8 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
         self.refused(r"rust-toolchain\.toml has the key `toolchain\.channel` twice",
                      {TOOLCHAIN_FILE: '[toolchain]\nchannel = "1.99.1"\nchannel = "1.99.1"\n'})
         # array tables legitimately repeat their keys: the live manifest (several `[[test]]` / `[[bench]]`) still parses
-        names = [path for path, value in toml_entries(manifest, MANIFEST) if value is None and path[:1] == ("test",)]
-        self.assertGreater(len(names), 1, "the live manifest should hold several [[test]] tables")
+        names = [path for path, value in toml_entries(manifest, MANIFEST) if value is None and path[:1] in (("test",), ("bench",))]
+        self.assertGreater(len(names), 1, "the live manifest should hold several [[test]] / [[bench]] tables")
         census = Census(self.text)
         self.assertEqual(self.census_signature(census), self.census_signature(self.census))
 

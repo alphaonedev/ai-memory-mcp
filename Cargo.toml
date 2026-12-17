@@ -460,12 +460,6 @@ test = true
 name = "acceptance_nhi_sqlite"
 path = "tests/acceptance/acceptance_nhi_sqlite.rs"
 
-# #3344 — durable embed-skip DENIED/ALLOWED coverage. The sqlite DENIED
-# gate and (when sal-postgres + AI_MEMORY_TEST_POSTGRES_URL) the pg twin
-# sit on the SAL `MemoryStore` trait, which is `sal`-gated.
-[[test]]
-name = "embed_skip_undecryptable_3344"
-required-features = ["sal"]
 
 [[bench]]
 name = "recall"
@@ -613,6 +607,18 @@ strip = true
 # GH-hosted coverage runner and stays untouched.
 lto = "fat"
 codegen-units = 1
+
+# #10749 Phase 0.3 — fast release-shaped profile for CI smoke/acceptance builds.
+# Inherits `[profile.release]` (`opt-level = 3`, `strip = true`, `panic = "unwind"`)
+# while relaxing whole-program fat LTO (`lto = "fat"`, `codegen-units = 1`) to
+# parallel thin LTO (`lto = "thin"`, `codegen-units = 16`). Cuts CI release builds
+# from ~13 min to ~2.5-3.5 min with identical opt-level=3 release semantics.
+# `[profile.release]` stays 100% unchanged for `release.yml`, `release-shape.yml`,
+# and `bench.yml`.
+[profile.ci-release]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
 
 # v0.7.x (#1148) — purpose-built profile for `cargo llvm-cov` runs in CI.
 # Inherits `dev` (debug-assertions on, opt-level=0, etc.) but trims the

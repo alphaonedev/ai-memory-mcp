@@ -37,12 +37,12 @@ WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 # Kind violation: the 13 rows before PR 9508 less the lifetime-tests R2 row (stage 1 of #9455), 4 class
 # (iii) rows of #9553 and the 18 release.yml rows of #9570 (two of them the docker job, reached by the full
 # analysis of 9566 item 3): 12 + 4 + 18 = 34.
-ALLOW_PIN_EXPECTED = 40
-ALLOW_ROW_COUNT = 17
+ALLOW_PIN_EXPECTED = 41
+ALLOW_ROW_COUNT = 18
 NEW_VIOLATION_ROW_COUNT = 5
 RELEASE_ROW_COUNT = 18
 OPEN_PIN_EXPECTED = 31
-NOT_ANALYSED_PIN_EXPECTED = 3
+NOT_ANALYSED_PIN_EXPECTED = 2
 JOB_COUNT_LARGE = 200
 LARGE_SCAN_CEILING_S = 10.0
 RUN_TEXT_BYTES_LARGE = 120_000
@@ -666,6 +666,7 @@ R2_ROWS = (
     ("ci.yml", "check"),
     ("cert-postgres-age.yml", "cert-postgres-age"),
     ("postgres-ignored.yml", "postgres-ignored"),
+    ("coverage.yml", "coverage-shard"),
     ("coverage.yml", "per-module-thresholds"),
     ("rust-cache-warm.yml", "coverage"),
 )
@@ -806,19 +807,19 @@ REAL_UNCLASSIFIABLE = (
         "interpreter path '$trust_impact/cargo_skip.py' is neither in the workspace nor bound to base content",
     ),
     (
-        'coverage.yml', 'per-module-thresholds', 'Free disk + add swap (#1148 belt-and-suspenders, aggressive)',
+        'coverage.yml', 'coverage-shard', 'Free disk + add swap (#1148 belt-and-suspenders, aggressive)',
         "command word 'fallocate' is not on the closed command list",
     ),
     (
-        'coverage.yml', 'per-module-thresholds', 'Free disk + add swap (#1148 belt-and-suspenders, aggressive)',
+        'coverage.yml', 'coverage-shard', 'Free disk + add swap (#1148 belt-and-suspenders, aggressive)',
         "command word 'mkswap' is not on the closed command list",
     ),
     (
-        'coverage.yml', 'per-module-thresholds', 'Free disk + add swap (#1148 belt-and-suspenders, aggressive)',
+        'coverage.yml', 'coverage-shard', 'Free disk + add swap (#1148 belt-and-suspenders, aggressive)',
         "command word 'swapon' is not on the closed command list",
     ),
     (
-        'coverage.yml', 'per-module-thresholds', 'Install mold linker (#1148, pinned+bounded',
+        'coverage.yml', 'coverage-shard', 'Install mold linker (#1148, pinned+bounded',
         "command word 'mold' is not on the closed command list",
     ),
     (
@@ -851,11 +852,6 @@ REAL_NOT_ANALYSED = (
     (
         'ci.yml', 'check', 'Run tests (impact-aware)', "timeout option '--version' is not on the closed option list",
         "command 'timeout': the rest of this command is not analysed after this form",
-    ),
-    (
-        'coverage.yml', 'per-module-thresholds', 'Install jq + postgresql-client (bounded+retry',
-        "psql option '--version' is not on the closed option list",
-        "command 'psql': the rest of this command is not analysed after this form",
     ),
 )
 # The four violations reached once the covered forms no longer stop their jobs, without a row
@@ -1558,6 +1554,7 @@ class RealWorkflows(unittest.TestCase):
         self.assertEqual(hits, {
             ("c8-precheck.yml", "required-contexts-gate"): "i",
             ("cert-postgres-age.yml", "cert-postgres-age"): "i,iv",
+            ("coverage.yml", "per-module-thresholds"): "i,ii,iv",
             ("postgres-ignored.yml", "postgres-ignored"): "i,iv",
             ("rust-cache-warm.yml", "coverage"): "iv",
         } | REAL_RELEASE_VERDICTS | {key: "unclassifiable" for key in REAL_UNCLASSIFIABLE_JOBS})
@@ -1635,6 +1632,157 @@ class RealWorkflows(unittest.TestCase):
                     reader.parse_text(text, SYNTH)
                 self.assertEqual(caught.exception.reason,
                                  reader.BARE_CR if brk == "\r" else reader.LINE_BREAK)
+
+    def test_10749_same_run_untrusted_artifact_handoff_taints_consumer_without_poisoning_uploads(self) -> None:
+        """#10749: same-run, read-only, GitHub-hosted actions/download-artifact does not cross a trust
+        boundary for unrelated uploads, but still taints the consumer job (pr_code=True), while
+        cross-run (run-id:) or privileged downloaders DO flag upload-artifact as class (iv)."""
+        _need_module(self)
+        same_run = HEADER + """\
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build
+        run: cargo build --locked
+      - name: Upload bin
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin
+          path: target/ci-release/ai-memory
+  test:
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download bin
+        uses: actions/download-artifact@v4
+        with:
+          name: bin
+      - name: Verify
+        run: echo ok
+"""
+        res = tb.scan_texts({"handoff.yml": same_run})
+        self.assertEqual(res.unclassifiable, [])
+        self.assertEqual(res.violations, [])
+        self.assertEqual(res.verdicts[("handoff.yml", "build")], "clean")
+        self.assertEqual(res.verdicts[("handoff.yml", "test")], "clean")
+        self.assertEqual(res.taint_steps[("handoff.yml", "test")], "Download bin")
+
+        tainted_consumer = same_run + """\
+      - name: Leak secret
+        env:
+          T: ${{ secrets.T }}
+        run: echo leak
+"""
+        res_bad = tb.scan_texts({"handoff.yml": tainted_consumer})
+        self.assertEqual(res_bad.verdicts[("handoff.yml", "test")], "i")
+
+        cross_run = same_run.replace(
+            "      - name: Download bin\n        uses: actions/download-artifact@v4\n        with:\n          name: bin\n",
+            "      - name: Download bin\n        uses: actions/download-artifact@v4\n        with:\n          name: bin\n          run-id: 12345\n",
+        )
+        res_cross = tb.scan_texts({"handoff.yml": cross_run})
+        self.assertEqual(res_cross.verdicts[("handoff.yml", "build")], "iv")
+
+        # #3871 F1: no-checkout consumer & base-SHA checkout consumer MUST still be tainted.
+        no_checkout = HEADER + """\
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build
+        run: cargo build --locked
+      - name: Upload bin
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin
+          path: target/ci-release/ai-memory
+  consume:
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - name: Download bin
+        uses: actions/download-artifact@v4
+        with:
+          name: bin
+      - name: Leak
+        env:
+          PROD: ${{ secrets.PROD_KEY }}
+        run: echo leak
+"""
+        res_no_co = tb.scan_texts({"handoff.yml": no_checkout})
+        self.assertEqual(res_no_co.taint_steps[("handoff.yml", "consume")], "Download bin")
+        self.assertEqual(res_no_co.verdicts[("handoff.yml", "consume")], "i")
+        self.assertEqual(res_no_co.verdicts[("handoff.yml", "build")], "iv")
+
+        base_checkout = HEADER + """\
+  consume:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Download bin
+        uses: actions/download-artifact@v4
+        with:
+          name: bin
+      - name: Leak
+        env:
+          PROD: ${{ secrets.PROD_KEY }}
+        run: echo leak
+"""
+        res_base_co = tb.scan_texts({"handoff.yml": base_checkout})
+        self.assertEqual(res_base_co.taint_steps[("handoff.yml", "consume")], "Download bin")
+        self.assertEqual(res_base_co.verdicts[("handoff.yml", "consume")], "i")
+
+        # #3871 F2 + #3872 F1: deployment environment, co-resident downloaders, and malformed YAML fail closed.
+        env_prod = same_run.replace("  test:\n    runs-on: ubuntu-24.04\n",
+                                    "  test:\n    runs-on: ubuntu-24.04\n    environment: production\n")
+        self.assertTrue(tb._has_cross_run_or_privileged_download({"handoff.yml": env_prod}, {}))
+        self.assertEqual(tb.scan_texts({"handoff.yml": env_prod}).verdicts[("handoff.yml", "build")], "iv")
+
+        coresident_third_party = same_run + """\
+  sneaky:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Third party download
+        uses: dawidd6/action-download-artifact@v3
+        with:
+          name: bin
+"""
+        self.assertTrue(tb._has_cross_run_or_privileged_download({"handoff.yml": coresident_third_party}, {}))
+
+        coresident_script = same_run + """\
+  sneaky:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Script download
+        uses: actions/github-script@v7
+        with:
+          script: |
+            execSync('gh run download 123')
+"""
+        self.assertTrue(tb._has_cross_run_or_privileged_download({"handoff.yml": coresident_script}, {}))
+
+        malformed_with = same_run.replace(
+            "        with:\n          name: bin\n",
+            "        with: not-a-dict\n",
+        )
+        self.assertTrue(tb._has_cross_run_or_privileged_download({"handoff.yml": malformed_with}, {}))
+
+        malformed_step = same_run + "  bad:\n    runs-on: ubuntu-24.04\n    steps:\n      - \"gh run download\"\n"
+        self.assertTrue(tb._has_cross_run_or_privileged_download({"handoff.yml": malformed_step}, {}))
+
+        malformed_steps = same_run + "  bad:\n    runs-on: ubuntu-24.04\n    steps: not-a-list\n"
+        self.assertTrue(tb._has_cross_run_or_privileged_download({"handoff.yml": malformed_steps}, {}))
 
 
 if __name__ == "__main__":

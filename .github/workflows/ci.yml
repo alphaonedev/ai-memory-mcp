@@ -1069,6 +1069,8 @@ jobs:
         with:
           # #9681: a pull_request or merge_group run restores, never writes.
           save-if: ${{ github.event_name == 'push' }}
+      - name: Configure mold linker (Linux)
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
       - name: Check formatting
         run: cargo fmt --check
       - name: Clippy
@@ -1228,10 +1230,16 @@ jobs:
   # `needs.classify` chain) hid it: a step-level `!cancelled()` cannot rescue a
   # job-level skip. Python only, no Rust toolchain, hosted runner. It runs on
   # every change that classify did not skip, including docs-only ones, because
-  # a new advisory can land at any time. The second part runs the Python test
-  # suites of scripts/ci/tests on python 3.12 and the current stable 3.x. The
-  # runner is pinned to ubuntu-24.04 and the gate runs on setup-python 3.12,
-  # never on the runner's system python.
+  # a new advisory can land at any time.
+  #
+  # #10749 Phase 0.1: keep this job focused strictly on the OSV floor gate and
+  # its own unit tests (`*_dependency_floors_8473.py`, ~1.7s stdlib-only) on
+  # Python 3.12 and current stable 3.x (<1.5 min total). The full 204-file
+  # `scripts/ci/tests` suite already runs once in parallel in
+  # `build-script-vetting` (`python3 -I scripts/ci/run_unit_modules.py`); running
+  # the entire suite serially twice here exceeded `timeout-minutes: 15` and
+  # cancelled `ci-gate`. The runner is pinned to ubuntu-24.04 and the gate runs
+  # on setup-python 3.12, never on the runner's system python.
   dependency-floors:
     name: Dependency floors (OSV)
     needs: classify
@@ -1243,30 +1251,26 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          # full history: the cert-expiry corpus tests resolve a base ref and need real ancestry
-          fetch-depth: 0
       - name: Set up Python 3.12
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: Dependency floor gate (OSV)
         run: python3 -I scripts/check-dependency-floors.py --lock Cargo.lock --accepted scripts/ci/dependency-floors-accepted.toml
-      - name: Python 3.12 suite (scripts/ci/tests)
+      - name: Python 3.12 OSV floor gate unit tests (scripts/ci/tests)
         run: |
           python3 -I --version
-          python3 -I -m pip install pyyaml
-          python3 -I -m unittest discover -s scripts/ci/tests -p 'test_*.py'
+          python3 -I -m unittest discover -s scripts/ci/tests -p '*_dependency_floors_8473.py'
       - name: Set up Python current stable
         if: ${{ !cancelled() }}
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.x'
-      - name: Python current stable suite (scripts/ci/tests)
+      - name: Python current stable OSV floor gate unit tests (scripts/ci/tests)
         if: ${{ !cancelled() }}
         run: |
           python3 -I --version
-          python3 -I -m pip install pyyaml
-          python3 -I -m unittest discover -s scripts/ci/tests -p 'test_*.py'
+          python3 -I -m unittest discover -s scripts/ci/tests -p '*_dependency_floors_8473.py'
 
   # MSRV gate — ai-memory standardizes on Rust 1.98, declared in
   # Cargo.toml `rust-version`. CI's other jobs build on `@stable` (which
@@ -2095,6 +2099,20 @@ jobs:
           fi
           python3 -I scripts/ci/tier_credential.py github-env --url-file "$url_file" --database "$CI_FED_DB"
           echo "::notice::[enterprise-fed] created ephemeral db $CI_FED_DB on the native tier ($RUNNER_NAME) and pointed AI_MEMORY_TEST_POSTGRES_URL at it"
+          # #10749 Phase 2.3 — bootstrap native PgTestPool: 1 extension+AGE
+          # template DB (`ai_memory_tpl_<run_id>`) + N pre-cloned slot DBs
+          # (`N=10` Linux / `N=6` macOS). Exports ONLY non-secret
+          # `AI_MEMORY_PG_POOL_*` vars to $GITHUB_ENV; credentials stay in libpq env.
+          pg_pool_slots=10
+          if [ "${CI_NODE:-}" = "macos-fed" ]; then
+            pg_pool_slots=6
+          fi
+          pg_pool_run_id="$(python3 -I -c 'import sys; sys.stdout.buffer.write(sys.argv[1].encode("utf-8", "surrogateescape")[:24])' "${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_${leg_sanitized}")"
+          if ! python3 -I scripts/ci/pg_pool_bootstrap.py setup --run-id "$pg_pool_run_id" --slots "$pg_pool_slots" --url-file "$url_file" --env-file "$GITHUB_ENV"; then
+            echo "enterprise-fed leg on $RUNNER_NAME failed to bootstrap PgTestPool ($pg_pool_slots slots)"
+            echo "::error::enterprise-fed leg failed to bootstrap PgTestPool"
+            exit 1
+          fi
           # #6383 / #6386 / #9592 — per-binary Postgres isolation is STEP-SCOPED
           # (3-agent vote (71472661), decision A): AI_MEMORY_TEST_PG_ISOLATE is 1
           # in exactly one step's env, "Serial shard isolated binaries (linux-fed
@@ -2149,6 +2167,10 @@ jobs:
             echo "CARGO_PROFILE_TEST_DEBUG=0"
             echo "RUSTFLAGS=-C debuginfo=0"
           } >> "$GITHUB_ENV"
+
+      - name: Configure mold linker (Linux)
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.os == 'Linux' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
 
       # #3539 HYGIENE — NOT the fix. The `Check (macos-fed,sqlite)` failure
       # this addresses came from a process-global INSIDE the lib test binary
@@ -2812,6 +2834,27 @@ jobs:
             fi
             return "$rc"
           }
+          # #10749 Phase 2.3 — prebuild outside the #2657 watchdog window, then
+          # run poolable PG binaries under the nextest ci-pg-pool profile.
+          run_pg_pool_tests() {
+            local profile="$1" rc=0
+            shift
+            cargo test --locked --no-run "$@" || return "$?"
+            if [ "$profile" = "ci-pg-pool-macos" ]; then
+              if [ -n "$TIMEOUT_BIN" ]; then
+                "$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" cargo nextest run --locked --profile ci-pg-pool-macos --no-fail-fast "$@" || rc=$?
+              else
+                cargo nextest run --locked --profile ci-pg-pool-macos --no-fail-fast "$@" || rc=$?
+              fi
+            else
+              if [ -n "$TIMEOUT_BIN" ]; then
+                "$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" cargo nextest run --locked --profile ci-pg-pool --no-fail-fast "$@" || rc=$?
+              else
+                cargo nextest run --locked --profile ci-pg-pool --no-fail-fast "$@" || rc=$?
+              fi
+            fi
+            return "$rc"
+          }
           # run_shard <name> <shard-dir> <threads> <lib-mode: pg|skip> <with-doc: 0|1>
           run_shard() {
             local name="$1" sd="$2" threads="$3" libmode="$4" with_doc="$5"
@@ -2874,7 +2917,48 @@ jobs:
                 echo "::error::[#6344 shard] ${name}: ${SHARD_BUDGET}s shard budget exhausted before the binaries run"
                 return 124
               fi
-              WATCHDOG_SECS="$remaining" run_tests "[${name}] test binaries" $FEAT "${itargs[@]}" -- --test-threads="$threads" || rc=$?
+              if [ "$name" = "serial" ] && [ -n "${AI_MEMORY_PG_POOL_PREFIX:-}" ] && [ "${CI_PG_POOL_OFF:-}" != "1" ]; then
+                # #10749 Phase 2.3 — split serial-shard PG binaries into poolable (nextest
+                # pg-pool N=6 macOS / N=10 Linux) + cluster-global residual (--test-threads=1).
+                # Fail closed if the residual allowlist is missing or unreadable (#3887 F6).
+                if [ ! -r scripts/ci/pg_isolate_serial_residual.txt ]; then
+                  echo "::error::missing or unreadable scripts/ci/pg_isolate_serial_residual.txt"
+                  return 1
+                fi
+                local -a pool_itargs=() res_itargs=()
+                local idx=0 next_idx=0 pool_count=0 bin_flag bin_name
+                while [ "$idx" -lt "${#itargs[@]}" ]; do
+                  bin_flag="${itargs[$idx]}"
+                  next_idx=$((idx + 1))
+                  bin_name="${itargs[$next_idx]}"
+                  idx=$((idx + 2))
+                  if [ "$bin_flag" = "--test" ] && ! grep -Fxc "$bin_name" scripts/ci/pg_isolate_serial_residual.txt >/dev/null 2>&1; then
+                    pool_itargs+=("$bin_flag" "$bin_name")
+                    pool_count=$((pool_count + 1))
+                  else
+                    res_itargs+=("$bin_flag" "$bin_name")
+                  fi
+                done
+                if [ "$pool_count" -gt 0 ]; then
+                  local pool_profile="ci-pg-pool"
+                  if [ "${CI_NODE:-}" = "macos-fed" ]; then
+                    pool_profile="ci-pg-pool-macos"
+                  fi
+                  echo "[#10749 PgTestPool] running ${pool_count} poolable PG binaries across ${AI_MEMORY_PG_POOL_SLOTS:-6} slots (node=${CI_NODE:-unknown}, profile=${pool_profile})"
+                  WATCHDOG_SECS="$remaining" run_pg_pool_tests "$pool_profile" $FEAT "${pool_itargs[@]}" || rc=$?
+                fi
+                if [ "${#res_itargs[@]}" -gt 0 ]; then
+                  remaining=$(shard_left "$t0")
+                  if [ "$remaining" -lt 60 ]; then
+                    echo "[#6344 shard] ${name}: ${SHARD_BUDGET}s shard budget exhausted before the residual binaries run"
+                    echo "::error::[#6344 shard] shard budget exhausted before the residual binaries run"
+                    return 124
+                  fi
+                  AI_MEMORY_PG_POOL_PREFIX="" WATCHDOG_SECS="$remaining" run_tests "[${name}] residual binaries" $FEAT "${res_itargs[@]}" -- --test-threads="$threads" || rc=$?
+                fi
+              else
+                WATCHDOG_SECS="$remaining" run_tests "[${name}] test binaries" $FEAT "${itargs[@]}" -- --test-threads="$threads" || rc=$?
+              fi
             fi
             if [ "$with_doc" = "1" ]; then
               remaining=$(shard_left "$t0")
@@ -3219,7 +3303,7 @@ jobs:
             IFS=$' \t\n' read -r -d '' -a impact_words <<< "$TEST_IMPACT" || true
             set +f
             for impact_word in ${impact_words[@]+"${impact_words[@]}"}; do
-              if ! [[ "$impact_word" =~ ^[A-Za-z0-9_]+$ ]] || [ ! -f "tests/${impact_word}.rs" ]; then
+              if ! [[ "$impact_word" =~ ^[A-Za-z0-9_]+$ ]] || { [ ! -f "tests/${impact_word}.rs" ] && [ ! -f "tests/${impact_word}/main.rs" ]; }; then
                 impact_rejected=$((impact_rejected + 1))
               fi
             done
@@ -3454,6 +3538,9 @@ jobs:
           # the environment ($GITHUB_ENV), never argv.
           iso_rc=0
           python3 -I scripts/ci/pg_isolate_serial_step.py cleanup || iso_rc=$?
+          if [ -n "${AI_MEMORY_PG_POOL_RUN_ID:-}" ] && [ -f "$HOME/.ai-memory-ci-fed-url" ]; then
+            python3 -I scripts/ci/pg_pool_bootstrap.py teardown --force --url-file "$HOME/.ai-memory-ci-fed-url" || iso_rc=$?
+          fi
           if [ -z "${CI_FED_DB:-}" ]; then
             echo "::notice::no ephemeral db to drop (CI_FED_DB unset — sqlite leg or configure never ran)"
             exit "$iso_rc"
@@ -3602,6 +3689,9 @@ jobs:
           # PR + merge_group runs restore-only. See the `check` job for the
           # full rationale.
           save-if: ${{ github.event_name == 'push' }}
+
+      - name: Configure mold linker (Linux)
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
 
       - name: Clippy (sal-postgres feature, lib + tests)
         run: cargo clippy --locked --features sal-postgres --tests -- -D warnings -D clippy::all -D clippy::pedantic
@@ -3774,6 +3864,10 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Configure mold linker (Linux)
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.once
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
+
       # cargo-audit runs once (the advisory DB is platform-independent) — on
       # the android `once` entry so it does not multiply across the targets.
       # #9680 (ruling 7fd3cd38): it is still built from source with
@@ -3800,28 +3894,27 @@ jobs:
           # cargo-audit JSON and external stderr remain captured inside it.
           python3 -I scripts/ci/check_cargo_audit.py
 
-      # The release build is a release-PROFILE compile smoke (opt-level 3,
-      # fat LTO). The distributable per-OS artifacts are produced by
-      # release.yml on tag. It builds the host (x86_64) target with the
-      # default features: the NDK variables above are scoped to the android
-      # target only. #9680: it runs here at full parallelism, in parallel
-      # with the Check legs, instead of serialised behind the sqlite leg's
-      # low-memory link settings. No swapfile: the crate links one binary
-      # (ai-memory), the same fat-LTO link bench.yml, token-budget.yml and
-      # batman-mode-acceptance.yml run on ubuntu-latest without swap.
+      # The release build is a ci-release-PROFILE compile smoke (opt-level 3,
+      # thin LTO, codegen-units=16 — #10749 Phase 0.3). Full fat-LTO distributable
+      # artifacts remain on `[profile.release]` in release.yml on tag. It builds
+      # the host (x86_64) target with default features: the NDK variables above
+      # are scoped to the android target only. #9680: it runs here at full
+      # parallelism, in parallel with the Check legs, instead of serialised behind
+      # the sqlite leg's low-memory link settings. No swapfile: the crate links
+      # one binary (ai-memory).
       - name: Build release (once leg — release-profile smoke)
         if: needs.classify.outputs.cargo_skip != 'true' && matrix.once
-        run: cargo build --locked --release
+        run: cargo build --locked --profile ci-release
 
       # #3971 W-5 — the wake-hub snapshot hand-off runs as REAL root across
       # two uids, exactly as the packaged refresher unit runs it (`env -i`),
       # with a symlink swap, a stalled FIFO and a polluted environment. Only
-      # on the GitHub-hosted once leg (where target/release/ai-memory was
+      # on the GitHub-hosted once leg (where target/ci-release/ai-memory was
       # just built above): the runner VM is disposable and has passwordless
       # sudo; a self-hosted runner is never given root here.
       - name: "Wake-hub publish hand-off as real root (two uids, #3971)"
         if: ${{ needs.classify.outputs.cargo_skip != 'true' && matrix.once && runner.os == 'Linux' && runner.environment == 'github-hosted' }}
-        run: sudo --preserve-env=GITHUB_ACTIONS python3 -I scripts/wake_hub_publish_root_3971.py --bin target/release/ai-memory
+        run: sudo --preserve-env=GITHUB_ACTIONS python3 -I scripts/wake_hub_publish_root_3971.py --bin target/ci-release/ai-memory
 
   # v0.7.0 Phase D regression closeout — `sal`-only feature gate. The
   # `check` matrix above builds the default (sqlite-bundled only) and
@@ -3893,6 +3986,9 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
           cache-directories: ${{ runner.temp }}/cargo-nextest
 
+      - name: Configure mold linker (Linux)
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
+
       # shell: bash on every tee step below: the step status is cargo's own (PIPESTATUS[0]), so the tee (#9709)
       # can neither mask a red cargo command nor turn a green one red; the log directory is best effort.
       - name: Clippy (sal feature)
@@ -3910,7 +4006,7 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/red-cause" || true
           set +e
-          cargo build --locked --release --features sal 2>&1 | tee "${RUNNER_TEMP}/red-cause/sal-build.log"
+          cargo build --locked --profile ci-release --features sal 2>&1 | tee "${RUNNER_TEMP}/red-cause/sal-build.log"
           status="${PIPESTATUS[0]}"
           set -e
           exit "$status"
@@ -4026,6 +4122,9 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
           cache-directories: ${{ runner.temp }}/cargo-nextest
 
+      - name: Configure mold linker (Linux)
+        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"
+
       # shell: bash on every tee step below: the step status is cargo's own (PIPESTATUS[0]), so the tee (#9709)
       # can neither mask a red cargo command nor turn a green one red; the log directory is best effort.
       - name: Clippy (vectorlite feature, all targets)
@@ -4048,7 +4147,7 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/red-cause" || true
           set +e
-          cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test vectorlite_1860 2>&1 | tee "${RUNNER_TEMP}/red-cause/vectorlite-1860.log"
+          cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test it_sqlite_core vectorlite_1860:: 2>&1 | tee "${RUNNER_TEMP}/red-cause/vectorlite-1860.log"
           status="${PIPESTATUS[0]}"
           set -e
           exit "$status"
@@ -4060,7 +4159,7 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/red-cause" || true
           set +e
-          cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test config_precedence 2>&1 | tee "${RUNNER_TEMP}/red-cause/config-precedence.log"
+          cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test it_sqlite_http_cli config_precedence:: 2>&1 | tee "${RUNNER_TEMP}/red-cause/config-precedence.log"
           status="${PIPESTATUS[0]}"
           set -e
           exit "$status"

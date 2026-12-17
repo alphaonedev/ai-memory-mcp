@@ -536,6 +536,11 @@ RUNS_ON_EXEMPT = {
         "${{ matrix.os }}",
         frozenset({("ubuntu-latest",), ("ubuntu-24.04-arm",), ("macos-15-intel",), ("macos-latest",)}),
     ),
+    ("coverage.yml", "coverage-shard"): (
+        "sharded llvm-cov coverage execution job on self-hosted fed runner; no tier credential (#10749)",
+        ("self-hosted", "Linux", "X64", "fed"),
+        frozenset({("self-hosted", "Linux", "X64", "fed")}),
+    ),
     ("coverage.yml", "per-module-thresholds"): (
         "per-module llvm-cov coverage job on self-hosted fed runner; no tier credential (#10719)",
         ("self-hosted", "Linux", "X64", "fed"),

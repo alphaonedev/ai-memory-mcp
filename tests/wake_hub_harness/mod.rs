@@ -554,8 +554,7 @@ impl Client {
 // harness re-exports it so the wake-hub suites keep their spelling.
 // ---------------------------------------------------------------------------
 
-#[path = "../common/lane_db.rs"]
-mod lane_db;
+use crate::common::lane_db;
 // Each wake-hub binary includes this harness; the ones without a pg cell use
 // none of these names (the same reason the harness is `allow(dead_code)`).
 #[allow(unused_imports)]

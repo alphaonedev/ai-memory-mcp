@@ -41,6 +41,7 @@ Exit codes: 0 pass, 1 violations, 2 analysis-engine error (fails closed).
 
 import argparse
 import glob
+import json
 import os
 import re
 import shutil
@@ -185,9 +186,63 @@ def cited_file_exists(root, rel):
     return cur.is_file()
 
 
+def load_test_consolidation_map(root):
+    """Load ``(exact_old_to_new, stem_to_bin)`` from ``scripts/ci/tests_consolidation_map.json`` (fail closed).
+
+    Used only when a historical doc cites a pre-consolidation ``tests/<stem>.rs`` or
+    ``tests/<stem>/<subfile>`` path (#10749 Phase 2.2): the citation passes ONLY if the
+    mapped consolidated file actually exists at HEAD (verified via ``cited_file_exists``).
+    Symlinks and traversal are refused.
+    """
+    map_path = root / "scripts" / "ci" / "tests_consolidation_map.json"
+    if map_path.is_symlink() or not map_path.is_file():
+        return {}, {}
+    try:
+        data = json.loads(map_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, {}
+    if not isinstance(data, dict) or data.get("schema_version") != 1:
+        return {}, {}
+    files = data.get("files")
+    if not isinstance(files, dict):
+        return {}, {}
+    exact = {}
+    stem_to_bin = {}
+    for stem, entry in files.items():
+        if not isinstance(stem, str) or not isinstance(entry, dict):
+            continue
+        old_p = entry.get("old_path")
+        new_p = entry.get("new_path")
+        new_bin = entry.get("new_bin")
+        if (
+            isinstance(old_p, str)
+            and isinstance(new_p, str)
+            and old_p.startswith("tests/")
+            and new_p.startswith("tests/")
+            and ".." not in new_p.split("/")
+        ):
+            exact[old_p] = new_p
+            if isinstance(new_bin, str) and new_bin and "/" not in new_bin and ".." not in new_bin:
+                stem_to_bin[stem] = new_bin
+    return exact, stem_to_bin
+
+
+def resolve_consolidated_test_path(target, exact_map, stem_to_bin):
+    """Map a pre-consolidation ``tests/<stem>.rs`` or ``tests/<stem>/<subpath>`` to its consolidated path."""
+    if target in exact_map:
+        return exact_map[target]
+    parts = target.split("/")
+    if len(parts) >= 3 and parts[0] == "tests":
+        new_bin = stem_to_bin.get(parts[1])
+        if new_bin:
+            return "/".join(["tests", new_bin] + parts[1:])
+    return None
+
+
 def analyse(root):
     """Return a list of (rule, doc, line, token, context) tuples."""
     tip = ladder_tip(root)
+    test_exact_map, test_stem_to_bin = load_test_consolidation_map(root)
     if os.environ.get(ENV_FAULT):
         raise EngineError("injected analysis-engine fault (#2713)")
     per_file = {}
@@ -263,8 +318,12 @@ def analyse(root):
                     continue  # PATH / LINE / QUAL own src/*.rs
                 if not m.group(1):
                     target = resolve_cited(doc, m.group(2), f)
-                    if target is not None and cited_file_exists(root, target):
-                        continue
+                    if target is not None:
+                        if cited_file_exists(root, target):
+                            continue
+                        mapped = resolve_consolidated_test_path(target, test_exact_map, test_stem_to_bin)
+                        if mapped is not None and cited_file_exists(root, mapped):
+                            continue
                 if PLANNED_AFTER.match(line[m.end():]):
                     continue
                 out.append(("FILEPATH", doc, ln,

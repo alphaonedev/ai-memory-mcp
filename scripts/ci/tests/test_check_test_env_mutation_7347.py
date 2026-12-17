@@ -565,7 +565,7 @@ class PrecisionR3(Fixture):
 
 HOLDER = "struct Holder<T> { _g: T }\n"
 MARKER_REASON = "// env-mutation-gate: process-isolated -- one test per process\n"
-FILE_3761 = REPO / "tests" / "mcp_driver_text_closed_3761.rs"
+FILE_3761 = REPO / "tests" / "it_pg_pool_protocol" / "mcp_driver_text_closed_3761.rs"
 PG_LOCK_3761 = "    let _env = ENV_LOCK.lock().await;\n"
 
 
@@ -574,7 +574,10 @@ class Issue7361R4(Fixture):
 
     def test_3761_file_has_no_violating_fn(self):
         found = gate.scan_tree(REPO)
-        self.assertEqual([k for k in found if k.startswith("tests/mcp_driver_text_closed_3761.rs::")], [])
+        self.assertEqual(
+            [k for k in found if k.startswith("tests/it_pg_pool_protocol/mcp_driver_text_closed_3761.rs::")],
+            [],
+        )
 
     def test_3761_postgres_leg_without_the_file_lock_is_flagged(self):
         text = FILE_3761.read_text(encoding="utf-8")
@@ -4538,7 +4541,7 @@ class RealTree(unittest.TestCase):
         self.assertFalse([k for k in found if "federation_pending_resurrection_2529" in k])
 
     def test_base_shape_of_2529_is_flagged(self):
-        text = (REPO / "tests" / "federation_pending_resurrection_2529.rs").read_text()
+        text = (REPO / "tests" / "it_sqlite_federation" / "federation_pending_resurrection_2529.rs").read_text()
         unlocked = text.replace("    let _lock = ENV_LOCK.blocking_lock();\n", "")
         self.assertNotEqual(text, unlocked)
         scratch = REPO / ".local-runs" / "env-mutation-gate-7347-real"

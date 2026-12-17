@@ -92,7 +92,7 @@ sed_i() {
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CORPUS_ROOT="${REPO_ROOT}/conformance"
 MANIFEST="${CORPUS_ROOT}/manifest.json"
-HARNESS="${REPO_ROOT}/tests/conformance_readers.rs"
+HARNESS="${REPO_ROOT}/tests/it_sqlite_ratchets/conformance_readers.rs"
 WORKFLOW_DIR="${REPO_ROOT}/.github/workflows"
 SCRATCH_ROOT="${REPO_ROOT}/.local-runs/check-conformance-readers"
 

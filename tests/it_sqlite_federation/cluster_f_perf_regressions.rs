@@ -1,0 +1,556 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+// consolidated: promoted inner attribute to parent module
+
+//! v0.7.0 Cluster-F performance regression-pins (issue #767).
+//!
+//! Each test asserts a behavioural property the Cluster-F refactor
+//! introduced; a future change that re-introduces the per-row /
+//! per-store overhead will trip the corresponding assertion.
+//!
+//! Tests covered:
+//!
+//! * **PERF-2** — `recall_hybrid_loop_does_not_call_get_embedding_per_row`:
+//!   the FTS-branch loop pulls the embedding inline from the SELECT
+//!   list; a per-row `get_embedding` round-trip would surface as an
+//!   extra `SELECT embedding FROM memories WHERE id = …` in the trace
+//!   captured via `Connection::trace`. Asserts zero such queries fire.
+//!
+//! * **PERF-6** — `recall_touch_uses_single_transaction_per_call`:
+//!   recall is unconditionally pure (v1.0.0 #1953 removed the legacy
+//!   `AI_MEMORY_RECALL_TOUCH_SYNC` sync-touch opt-back-in this test
+//!   used to also exercise). Asserts recall issues ZERO write
+//!   transactions (no `BEGIN`/`COMMIT`) regardless of how many rows
+//!   the recall surfaces.
+//!
+//! * **PERF-1** — `pre_store_hooks_share_caller_connection`: the
+//!   synchronous `maybe_enqueue_auto_atomise` path no longer opens a
+//!   fresh DB connection. We exercise the hook via `db::open` plus
+//!   `maybe_enqueue_auto_atomise(&conn, …)`; the absence of a
+//!   redundant connection-open is encoded by the type signature
+//!   itself (the hook now consumes `&Connection`). The test asserts
+//!   the hook still functions on the caller-supplied connection.
+//!
+//! * **PERF-5** — `synchronous_atomise_default_max_retries_is_1`:
+//!   pins `AtomiserConfig::sync_curator_max_retries` to 1 so a future
+//!   change that bumps it back to the deferred-path default (3)
+//!   trips the assertion.
+//!
+//! * **PERF-5 (override)** — `auto_atomise_max_retries_policy_override_honored`:
+//!   the per-namespace `auto_atomise_max_retries` knob takes precedence
+//!   over the compiled `sync_curator_max_retries`. Set namespace policy
+//!   to 5, drive an always-failing mock curator, assert curator called
+//!   exactly 6 times (1 initial + 5 retries).
+
+// consolidated: promoted inner attribute to parent module
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+
+//
+#[allow(unused_imports)]
+use crate::common::tmp_retain;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use ai_memory::atomisation::curator::{Atom, Curator, CuratorError};
+use ai_memory::atomisation::{Atomiser, AtomiserConfig};
+use ai_memory::config::FeatureTier;
+use ai_memory::hooks::pre_store::auto_atomise::OUTCOME_SKIPPED_POLICY_DISABLED;
+use ai_memory::hooks::pre_store::{
+    AtomiseWiring, AutoAtomisationOutcome, maybe_enqueue_auto_atomise,
+};
+use ai_memory::models::{
+    ApproverType, AtomisationPolicy, AutoAtomiseMode, ConfidenceSource, CorePolicy,
+    GovernanceLevel, GovernancePolicy, Memory, Tier,
+};
+use ai_memory::storage as db;
+
+use chrono::Utc;
+use rusqlite::Connection;
+
+// ---------------------------------------------------------------------------
+// Shared fixtures
+// ---------------------------------------------------------------------------
+
+fn local_runs_root() -> PathBuf {
+    std::env::var("TMPDIR")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(".local-runs")
+                .join("tmp")
+        })
+}
+
+fn fresh_db_path(tag: &str) -> PathBuf {
+    let root = local_runs_root();
+    std::fs::create_dir_all(&root).ok();
+    let p = root.join(format!("cluster-f-{tag}-{}.db", uuid::Uuid::new_v4()));
+    tmp_retain::retain(tmp_retain::DbFiles::new(p.clone()));
+    p
+}
+
+fn open_db(tag: &str) -> (Connection, PathBuf) {
+    let path = fresh_db_path(tag);
+    let conn = db::open(&path).expect("open db");
+    (conn, path)
+}
+
+fn make_memory(ns: &str, title: &str, content: &str) -> Memory {
+    let now = Utc::now().to_rfc3339();
+    Memory {
+        id: uuid::Uuid::new_v4().to_string(),
+        tier: Tier::Mid,
+        namespace: ns.to_string(),
+        title: title.to_string(),
+        content: content.to_string(),
+        tags: vec![],
+        priority: 5,
+        confidence: 1.0,
+        source: "test".to_string(),
+        access_count: 0,
+        created_at: now.clone(),
+        updated_at: now,
+        last_accessed_at: None,
+        expires_at: None,
+        metadata: serde_json::json!({"agent_id": "ai:cluster-f"}),
+        reflection_depth: 0,
+        memory_kind: ai_memory::models::MemoryKind::Observation,
+        entity_id: None,
+        persona_version: None,
+        citations: Vec::new(),
+        source_uri: None,
+        source_span: None,
+        confidence_source: ConfidenceSource::CallerProvided,
+        confidence_signals: None,
+        confidence_decayed_at: None,
+        version: 1,
+        ..Memory::default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SQL trace capture — installed on the test connection so we can count
+// statements fired during recall. `Connection::trace` accepts only a
+// fn-pointer (no closures), so we route every traced statement into a
+// process-wide static `Mutex<Vec<String>>` and snapshot before each
+// test. The integration suite runs tests serially when they share the
+// trace sink (a per-test guard mutex enforces this).
+// ---------------------------------------------------------------------------
+
+static TRACE_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static TRACE_GUARD: Mutex<()> = Mutex::new(());
+
+fn trace_callback(stmt: &str) {
+    TRACE_LOG.lock().unwrap().push(stmt.to_string());
+}
+
+fn install_trace(conn: &mut Connection) {
+    TRACE_LOG.lock().unwrap().clear();
+    conn.trace(Some(trace_callback));
+}
+
+fn snapshot_trace() -> Vec<String> {
+    TRACE_LOG.lock().unwrap().clone()
+}
+
+fn count_matching(log: &[String], pred: impl Fn(&str) -> bool) -> usize {
+    log.iter().filter(|s| pred(s)).count()
+}
+
+// ---------------------------------------------------------------------------
+// PERF-2 — recall hybrid loop does NOT issue a per-row `get_embedding`
+// ---------------------------------------------------------------------------
+
+#[test]
+fn recall_hybrid_loop_does_not_call_get_embedding_per_row() {
+    let _g = TRACE_GUARD.lock().unwrap_or_else(|p| p.into_inner());
+    let (mut conn, _path) = open_db("perf2");
+    // Seed 5 memories so the FTS query returns multiple rows.
+    let ns = "perf2/ns".to_string();
+    for i in 0..5 {
+        let mut mem = make_memory(
+            &ns,
+            &format!("perf2-row-{i}"),
+            "shared keyword decompose deploy kubernetes pod readiness",
+        );
+        // Stamp a small embedding so the FTS row carries a non-NULL
+        // embedding column. Format follows the v17 magic-byte header
+        // (`decode_embedding_blob` tolerates legacy unheaded LE-f32).
+        let dummy: Vec<f32> = vec![0.1; 8];
+        mem.id = db::insert(&conn, &mem).unwrap();
+        let mut bytes: Vec<u8> = Vec::with_capacity(dummy.len() * 4);
+        for f in &dummy {
+            bytes.extend_from_slice(&f.to_le_bytes());
+        }
+        conn.execute(
+            "UPDATE memories SET embedding = ?1 WHERE id = ?2",
+            rusqlite::params![bytes, mem.id],
+        )
+        .unwrap();
+    }
+
+    install_trace(&mut conn);
+
+    let query_embedding: Vec<f32> = vec![0.1; 8];
+    let scoring = ai_memory::config::ResolvedScoring::default();
+    let (results, _outcome, _telemetry) = db::recall_hybrid_with_telemetry(
+        &conn,
+        "decompose deploy kubernetes",
+        &query_embedding,
+        Some(&ns),
+        10,
+        None,
+        None,
+        None,
+        None,
+        ai_memory::SECS_PER_HOUR,
+        ai_memory::SECS_PER_DAY,
+        None,
+        None,
+        &scoring,
+        false,
+        None,
+        None, // #1720 caller,
+        None,
+        None, // #1834 valid_at
+    )
+    .expect("recall_hybrid_with_telemetry ok");
+    assert!(!results.is_empty(), "expected non-empty recall results");
+
+    // Detach the trace before snapshotting so any post-test cleanup
+    // queries don't leak into the log.
+    conn.trace(None);
+    let log = snapshot_trace();
+
+    // Cluster-F PERF-2 — the FTS branch must NOT issue a per-row
+    // `SELECT embedding FROM memories WHERE id = …`. The bytes come
+    // inline from the FTS SELECT list now.
+    let per_row_embedding_queries = count_matching(&log, |stmt| {
+        let s = stmt.replace([' ', '\n', '\t'], "");
+        s.contains("SELECTembeddingFROMmemoriesWHEREid=")
+    });
+    assert_eq!(
+        per_row_embedding_queries, 0,
+        "PERF-2 regression: recall hybrid loop issued {per_row_embedding_queries} per-row `get_embedding` queries (expected 0). Log: {log:#?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// PERF-6 — recall touch collapses to a SINGLE transaction
+// ---------------------------------------------------------------------------
+
+/// v1.0.0 (#1953) — the deprecated `AI_MEMORY_RECALL_TOUCH_SYNC=1`
+/// legacy flag (and the PERF-6 single-transaction contract it used to
+/// gate) was removed: recall is now UNCONDITIONALLY pure and must
+/// issue ZERO write transactions, on every call, with no opt-back-in.
+/// This test used to also exercise the sync-mode single-BEGIN/COMMIT
+/// contract (pre-#1953); that half was removed along with the flag.
+/// Pinned alongside `tests/recall_purity_p01.rs`.
+#[test]
+fn recall_touch_uses_single_transaction_per_call() {
+    let _g = TRACE_GUARD.lock().unwrap_or_else(|p| p.into_inner());
+    let (mut conn, _path) = open_db("perf6");
+    let ns = "perf6/ns".to_string();
+    // Seed 4 memories so K > 1.
+    for i in 0..4 {
+        let mem = make_memory(
+            &ns,
+            &format!("perf6-row-{i}"),
+            "needle haystack alpha bravo charlie",
+        );
+        db::insert(&conn, &mem).unwrap();
+    }
+
+    install_trace(&mut conn);
+
+    let recall = |conn: &rusqlite::Connection| {
+        db::recall(
+            conn,
+            "needle haystack",
+            Some(&ns),
+            10,
+            None,
+            None,
+            None,
+            ai_memory::SECS_PER_HOUR,
+            ai_memory::SECS_PER_DAY,
+            None,
+            None,
+            false,
+            None,
+            None, // #1720 caller
+            None, // #1834 valid_at
+        )
+    };
+    let (results, _outcome) = recall(&conn).expect("recall ok");
+    assert!(
+        results.len() >= 2,
+        "expected ≥2 recall hits to stress the touch fan-out, got {}",
+        results.len()
+    );
+
+    // Detach the trace before snapshotting so any post-test cleanup
+    // queries don't leak into the log.
+    conn.trace(None);
+    let log = snapshot_trace();
+
+    let count_tx = |log: &[String]| {
+        (
+            count_matching(log, |stmt| stmt.trim_start().starts_with("BEGIN IMMEDIATE")),
+            count_matching(log, |stmt| stmt.trim_start().starts_with("COMMIT")),
+        )
+    };
+    let (begin_count, commit_count) = count_tx(&log);
+
+    // #1953 purity — recall issues ZERO write transactions (the
+    // internal touch was removed entirely, not merely flag-gated off).
+    assert_eq!(
+        (begin_count, commit_count),
+        (0, 0),
+        "#1953 purity regression: recall must issue zero write \
+         transactions. Log: {log:#?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// PERF-1 — pre_store synchronous hook reuses the caller's Connection
+// ---------------------------------------------------------------------------
+
+#[test]
+fn pre_store_hooks_share_caller_connection() {
+    // The PERF-1 fix is encoded in the type signature itself:
+    // `maybe_enqueue_auto_atomise` takes a `&Connection` now, so it
+    // CANNOT open a fresh one without a fresh DB path the caller
+    // never gave it. This test verifies the hook still resolves the
+    // namespace policy using the caller's connection (i.e. a
+    // committed namespace standard becomes visible to the hook
+    // immediately, no `db::open` round-trip required).
+    let (conn, path) = open_db("perf1");
+
+    // Seed a namespace standard whose policy DISABLES auto_atomise.
+    let ns = "perf1/disabled-ns".to_string();
+    let policy = GovernancePolicy {
+        core: CorePolicy {
+            write: GovernanceLevel::Any,
+            promote: GovernanceLevel::Any,
+            delete: GovernanceLevel::Owner,
+            approver: ApproverType::Human,
+            inherit: true,
+            ..CorePolicy::default()
+        },
+        atomisation: AtomisationPolicy {
+            auto_atomise: Some(false),
+            ..AtomisationPolicy::default()
+        },
+        ..GovernancePolicy::default()
+    };
+    let std_mem = Memory {
+        id: uuid::Uuid::new_v4().to_string(),
+        tier: Tier::Long,
+        namespace: ns.clone(),
+        title: format!("__standard_{ns}"),
+        content: "standard".to_string(),
+        metadata: serde_json::json!({
+            "agent_id": "ai:test",
+            "governance": serde_json::to_value(&policy).unwrap(),
+        }),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
+        ..Default::default()
+    };
+    let std_id = db::insert(&conn, &std_mem).unwrap();
+    db::set_namespace_standard(&conn, &ns, &std_id, None).unwrap();
+
+    // Build the in-flight Memory and invoke the hook. The hook MUST
+    // return `Skipped { policy_disabled }` WITHOUT issuing a `db::open`
+    // against any path — the type signature itself forbids the in-hook
+    // open.
+    //
+    // v1.0.0 #2983 — this assertion is now EXACT. It used to accept
+    // `dispatch_unset || policy_disabled` because the process-global
+    // dispatch slot was one-shot, so a sibling test could change which
+    // arm fired. With the wiring threaded explicitly there is exactly
+    // one correct answer and the hedge is gone.
+    let mem = make_memory(&ns, "perf1-mem", "any body large enough");
+    let outcome = maybe_enqueue_auto_atomise(
+        &conn,
+        &path,
+        &mem,
+        &mem.id,
+        "ai:test",
+        AtomiseWiring::default(),
+    );
+    match outcome {
+        AutoAtomisationOutcome::Skipped { reason } => {
+            assert_eq!(reason, OUTCOME_SKIPPED_POLICY_DISABLED);
+        }
+        other => panic!("expected Skipped outcome, got {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PERF-5 — Synchronous-mode default retry budget is 1
+// ---------------------------------------------------------------------------
+
+#[test]
+fn synchronous_atomise_default_max_retries_is_1() {
+    let cfg = AtomiserConfig::default();
+    assert_eq!(
+        cfg.sync_curator_max_retries, 1,
+        "PERF-5 regression: Synchronous-mode default retry budget bumped from 1 back to {}",
+        cfg.sync_curator_max_retries,
+    );
+    // The deferred path stays at 3.
+    assert_eq!(cfg.curator_max_retries, 3);
+}
+
+// ---------------------------------------------------------------------------
+// PERF-5 (override) — per-namespace `auto_atomise_max_retries` wins
+// ---------------------------------------------------------------------------
+
+/// Counting curator that ALWAYS returns a `MalformedResponse` so the
+/// retry loop exhausts. Counts total `decompose` calls so the test can
+/// pin the per-namespace override path.
+struct AlwaysFailCurator {
+    calls: Arc<Mutex<usize>>,
+}
+
+impl Curator for AlwaysFailCurator {
+    fn decompose(
+        &self,
+        _body: &str,
+        _max_atom_tokens: u32,
+        _max_retries: u32,
+    ) -> Result<Vec<Atom>, CuratorError> {
+        *self.calls.lock().unwrap() += 1;
+        Err(CuratorError::MalformedResponse("mock: always fail".into()))
+    }
+}
+
+/// Curator wrapper that observes how many top-level `decompose` calls
+/// it received. Used in addition to the Atomiser test path.
+#[test]
+fn auto_atomise_max_retries_policy_override_honored() {
+    // Test the Curator surface directly: `decompose(_, _, max_retries)`
+    // is what the substrate threads through, and the per-namespace
+    // override flows into that `max_retries` argument via
+    // `Atomiser::atomise_sync_with_retries`. Validate the Atomiser
+    // honours the explicit override (5) by counting curator calls.
+    let calls = Arc::new(Mutex::new(0_usize));
+    let curator: Box<dyn Curator> = Box::new(AlwaysFailCurator {
+        calls: Arc::clone(&calls),
+    });
+
+    // Build a Curator that emulates the substrate's retry loop —
+    // since `decompose` itself takes `max_retries`, the substrate's
+    // retry semantics live INSIDE the curator implementation (see
+    // `LlmCurator::decompose`). For this regression we assert that
+    // when the substrate threads `max_retries=5` into the curator
+    // call, the curator-side retry loop honors it.
+    //
+    // Re-using the production `LlmCurator` would require a full LLM
+    // stub. Instead, we use `RetryAwareCurator` below — a thin mock
+    // that runs `1 + max_retries` attempts internally, mirroring the
+    // production retry contract.
+    struct RetryAwareCurator {
+        inner: Box<dyn Curator>,
+    }
+    impl Curator for RetryAwareCurator {
+        fn decompose(
+            &self,
+            body: &str,
+            max_atom_tokens: u32,
+            max_retries: u32,
+        ) -> Result<Vec<Atom>, CuratorError> {
+            let mut last_err = CuratorError::MalformedResponse("no attempts".into());
+            for _ in 0..=max_retries {
+                match self.inner.decompose(body, max_atom_tokens, 0) {
+                    Ok(v) => return Ok(v),
+                    Err(e) => last_err = e,
+                }
+            }
+            Err(last_err)
+        }
+    }
+
+    let wrapped: Box<dyn Curator> = Box::new(RetryAwareCurator { inner: curator });
+    let atomiser = Arc::new(Atomiser::new(
+        wrapped,
+        None,
+        AtomiserConfig {
+            default_max_atom_tokens: 5,
+            min_atoms_per_source: 2,
+            max_atoms_per_source: 10,
+            curator_max_retries: 3,
+            sync_curator_max_retries: 1,
+        },
+        FeatureTier::Smart,
+    ));
+
+    // Seed a source memory whose body exceeds 5 cl100k tokens.
+    let (conn, db_path) = open_db("perf5-override");
+    let ns = "perf5/override".to_string();
+    let mem = make_memory(
+        &ns,
+        "perf5-source",
+        "kubernetes deploy probe canary rolling \
+         observability tail logs cluster ingress alpha bravo charlie delta",
+    );
+    let source_id = db::insert(&conn, &mem).unwrap();
+
+    // v1.0.0 #2983 — no dispatch install any more: this test asserts on
+    // the atomiser handle DIRECTLY, which is exactly what the abolished
+    // global was obscuring.
+    let _ = &db_path;
+
+    // Per-namespace policy with `auto_atomise_max_retries = Some(5)`.
+    // The substrate's Synchronous-mode hook MUST honour this and
+    // call the curator 1 + 5 = 6 times.
+    let policy_override: u32 = 5;
+    let _result =
+        atomiser.atomise_sync_with_retries(&conn, &source_id, 5, false, "ai:test", policy_override);
+    let total_calls = *calls.lock().unwrap();
+    assert_eq!(
+        total_calls, 6,
+        "PERF-5 override regression: expected 1 + 5 = 6 curator calls when policy override is 5, got {total_calls}"
+    );
+
+    // Sanity-check the `effective_auto_atomise_max_retries` accessor
+    // surfaces the override.
+    let policy = GovernancePolicy {
+        core: CorePolicy {
+            write: GovernanceLevel::Any,
+            promote: GovernanceLevel::Any,
+            delete: GovernanceLevel::Owner,
+            approver: ApproverType::Human,
+            inherit: true,
+            ..CorePolicy::default()
+        },
+        atomisation: AtomisationPolicy {
+            auto_atomise: Some(true),
+            auto_atomise_mode: Some(AutoAtomiseMode::Synchronous),
+            auto_atomise_max_retries: Some(5),
+            ..AtomisationPolicy::default()
+        },
+        ..GovernancePolicy::default()
+    };
+    assert_eq!(policy.effective_auto_atomise_max_retries(), Some(5));
+    // Compiled default falls through when None.
+    let no_override = GovernancePolicy::default();
+    assert_eq!(no_override.effective_auto_atomise_max_retries(), None);
+}

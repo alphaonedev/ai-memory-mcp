@@ -208,6 +208,7 @@ EXEMPT_SITES = {
     ('scripts/ci/check_test_env_lock_harness.py', 'main'): (1, 'runs the outer cargo test harness directly when invoked as a CLI'),
     ('scripts/ci/ensure-age-extension.py', 'supervise'): (1, 'supervises the child process with inherited stdio under bounded deadline'),
     ('scripts/ci/host_semaphore.py', 'run_child'): (1, 'executes the semaphore-guarded child command with inherited stdio'),
+    ('scripts/ci/pg_pool_slot_exec.py', 'main'): (1, 'hands off directly to the nextest test binary via os.execvpe with inherited stdio so raw bytes and signals pass through unbuffered (#10749)'),
     ('scripts/ci/prune_runner_tmp.py', '<module>'): (5, 'the Python floor refusal runs before any import but sys (ruling 598d069e): fixed text plus version_text(), byte-equal to annotation(), pinned by test_ci_annotation_escape_9365'),
     ('scripts/ci/prune_runner_tmp.py', 'default_streams'): (2, "resolves the caller's out/err (else the process streams) once per run; each write to them is a wa.emit_to call the walk sees"),
     ('scripts/ci/prune_runner_tmp.py', 'load_refused'): (3, 'the shared module failed to load: one fixed ::warning literal and one stderr line whose only variable is a fixed LOAD_* cause constant (ruling bcd0a15c)'),

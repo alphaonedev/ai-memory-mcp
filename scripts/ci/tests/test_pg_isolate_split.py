@@ -77,7 +77,7 @@ class Split(unittest.TestCase):
 
     def test_shipped_residual_file_loads(self):
         names = split_mod.load_static_residual(REPO / 'scripts' / 'ci' / 'pg_isolate_serial_residual.txt')
-        self.assertIn('a2a_campaign_round1', names)
+        self.assertIn('it_pg_residual', names)
 
 
 if __name__ == '__main__':

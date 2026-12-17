@@ -92,10 +92,13 @@ class ShardBudgetTests(unittest.TestCase):
     def test_shards_share_one_budget_each(self):
         body = function_body(ci_text(), 'run_shard')
         self.assertIn('remaining=$(shard_left "$t0")', body)
-        # Three shard runs (lib, binaries, doc tests). The isolated binaries
+        # Five watchdogged call sites in run_shard (#10749 Phase 2.3): lib,
+        # PgTestPool branch (poolable PG binaries + serial residual binaries),
+        # non-pool binaries fallback, and doc tests. The isolated binaries
         # left the shard for their own step in #9592 (3-agent vote (71472661)),
         # which takes its own watchdog from the job time left.
-        self.assertEqual(body.count('WATCHDOG_SECS="$remaining"'), 3)
+        self.assertEqual(body.count('WATCHDOG_SECS="$remaining"'), 5)
+        self.assertIn('WATCHDOG_SECS="$remaining" run_pg_pool_tests', body)
         self.assertNotIn('run_isolated_lane', ci_text())
 
     def test_7000_exhaustion_diagnostics_report_the_actual_shard_budget(self):
@@ -140,8 +143,16 @@ class ShardWiringTests(unittest.TestCase):
         # #7259: the timed run is cargo nextest run --locked --profile ci (the prebuild stays cargo test).
         self.assertIn('"$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" '
                       'cargo nextest run --locked --profile ci --no-fail-fast', run_tests)
+        run_pg_pool = function_body(text, 'run_pg_pool_tests')
+        self.assertIn('"$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" '
+                      'cargo nextest run --locked --profile ci-pg-pool --no-fail-fast', run_pg_pool)
+        self.assertIn('"$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" '
+                      'cargo nextest run --locked --profile ci-pg-pool-macos --no-fail-fast', run_pg_pool)
         shard = function_body(text, 'run_shard')
-        self.assertEqual(len(re.findall(r'run_(?:doc_)?tests "\[\$\{name\}\]', shard)), 3)
+        # lib + residual binaries + fallback test binaries + doc tests (4) plus
+        # run_pg_pool_tests (1) = all 5 WATCHDOG_SECS="$remaining" sites.
+        self.assertEqual(len(re.findall(r'run_(?:doc_)?tests "\[\$\{name\}\]', shard)), 4)
+        self.assertEqual(len(re.findall(r'WATCHDOG_SECS="\$remaining" run_pg_pool_tests\b', shard)), 1)
 
     def test_no_unquoted_array_expansion(self):
         text = ci_text()

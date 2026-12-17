@@ -59,7 +59,7 @@ IMPL_CAP = 512
 DIGEST_HEX = 32
 STMT_CAP = 2_048
 
-CENSUS = "tests/process_start_census_10176.rs"
+CENSUS = "tests/it_pg_residual/process_start_census_10176.rs"
 ROWS_OUT = "tests/common/census_rows_10176.rs"
 SITES_OUT = "tests/common/census_sites_10286.rs"
 

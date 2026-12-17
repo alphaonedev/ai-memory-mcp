@@ -33,8 +33,8 @@ POSTGRES_RS = REPO / 'src' / 'store' / 'postgres.rs'
 # Note: pg_health_probe_constant_cost_2617 now seeds its own SEED_CORPUS rows
 # in probe_pool() and was retired from the residual list.
 BY_DESIGN = {
-    'pg_record_stop_write_gate_ttl_3276': (
-        'tests/pg_record_stop_write_gate_ttl_3276.rs',
+    'it_pg_residual': (
+        'tests/it_pg_residual/pg_record_stop_write_gate_ttl_3276.rs',
         ('within the TTL window the write gate must ride the local cache',
          'PostgresStore::connect(url).await.expect("connect store_a")'),
     ),

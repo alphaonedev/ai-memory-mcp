@@ -173,8 +173,8 @@ jobs:
         env:
           AI_MEMORY_NO_CONFIG: "1"
         run: |
-          cargo test --locked --test budget_tokens \
-            full_profile_tools_list_under_post_859_ceiling \
+          cargo test --locked --test it_sqlite_governance \
+            budget_tokens::full_profile_tools_list_under_post_859_ceiling \
             -- --exact --ignored
       # Belt-and-braces: also drive the assertion through the operator-
       # facing `doctor --tokens --json` reporter so a regression in the

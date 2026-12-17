@@ -121,6 +121,7 @@ TRUSTED_ONLY_CHECKOUT_REFS = frozenset({
 })
 CHECKOUT_ACTION = "actions/checkout"
 UPLOAD_ACTION = "actions/upload-artifact"
+DOWNLOAD_ACTION = "actions/download-artifact"
 DOWNLOAD_MARKERS = ("actions/download-artifact", "gh run download", "download-artifact")
 
 # Every action a workflow may use, by name without ref. ``pr_code``: running the action
@@ -142,6 +143,7 @@ KNOWN_ACTIONS: dict[str, ActionFacts] = {
     "actions/cache/restore": ActionFacts(),
     "actions/cache/save": ActionFacts(),
     "actions/checkout": ActionFacts(),
+    "actions/download-artifact": ActionFacts(pr_code=True),
     "actions/setup-node": ActionFacts(),
     "actions/setup-python": ActionFacts(),
     "actions/upload-artifact": ActionFacts(),
@@ -212,6 +214,7 @@ TAINT_ALLOW: tuple[AllowRow, ...] = (
     AllowRow("ci.yml", "check", R2_STEP_LABEL, (CLASS_PERSISTENT_STATE,), 9455),
     AllowRow("cert-postgres-age.yml", "cert-postgres-age", R2_STEP_LABEL, (CLASS_PERSISTENT_STATE,), 9455),
     AllowRow("postgres-ignored.yml", "postgres-ignored", R2_STEP_LABEL, (CLASS_PERSISTENT_STATE,), 9455),
+    AllowRow("coverage.yml", "coverage-shard", R2_STEP_LABEL, (CLASS_PERSISTENT_STATE,), 9455),
     AllowRow("coverage.yml", "per-module-thresholds", R2_STEP_LABEL, (CLASS_PERSISTENT_STATE,), 9455),
     AllowRow("rust-cache-warm.yml", "coverage", R2_STEP_LABEL, (CLASS_PERSISTENT_STATE,), 9455),
     AllowRow("coverage.yml", "per-module-thresholds", "Post coverage to PR (sticky) (#1993)",
@@ -266,7 +269,7 @@ TAINT_ALLOW: tuple[AllowRow, ...] = (
     AllowRow(_RELEASE, 'docker', 'Attest build provenance (Docker image)', (CLASS_SECRET, CLASS_WRITE_TOKEN), 9570),
     AllowRow(_RELEASE, 'docker', 'Log in to GitHub Container Registry', (CLASS_SECRET,), 9570),
 )
-TAINT_ALLOW_PIN = 40
+TAINT_ALLOW_PIN = 41
 # The open fix issues a violation row may name (the fixed set of that kind); a row naming any
 # other value is a finding.
 FIX_ISSUES = frozenset({9454, 9455, 9456, 9471, 9553, 9570})
@@ -293,7 +296,7 @@ NO_OPERAND = "-"
 OPEN_ROW_LANDING_TREE_ISSUES = frozenset({9561})
 OPEN_ROW_ISSUES = (frozenset({9533}) | frozenset(range(9536, 9540)) | frozenset({9544, 9545, 9546, 9548, 9549})
                    | OPEN_ROW_LANDING_TREE_ISSUES)
-NOT_ANALYSED_ROW_ISSUES = frozenset({9550, 9551, 9552})
+NOT_ANALYSED_ROW_ISSUES = frozenset({9550, 9551})
 NOT_ANALYSED_MARKER = "rest-not-analysed"
 # Each pin only goes down; a pin above its ceiling is a failure.
 # Current values: unclassifiable 33 (33 rows), violation 34 (34 allow rows), not-analysed 3 (3 rows).
@@ -311,7 +314,10 @@ NOT_ANALYSED_MARKER = "rest-not-analysed"
 # cert-postgres-age.yml's 3 psql steps, tracked under #9455) and #8174 (Decide the Check tiers
 # output step in ci.yml/classify, tracked under #9553); unclassifiable ceiling lowered 33 -> 31
 # as the two #9535 $PSQL rows in cert-postgres-age.yml were eliminated by direct literal calls.
-PIN_CEILINGS = {KIND_UNCLASSIFIABLE: 31, KIND_VIOLATION: 40, KIND_NOT_ANALYSED: 3}
+# decision: violation pin and ceiling 40 -> 41 for #10749 Phase 2.4 (2-shard self-hosted
+# `coverage.yml/coverage-shard` R2 row under #9455; `per-module-thresholds` keeps its existing
+# self-hosted + pull-requests:write posture so no privileged `actions/download-artifact` is added).
+PIN_CEILINGS = {KIND_UNCLASSIFIABLE: 31, KIND_VIOLATION: 41, KIND_NOT_ANALYSED: 2}
 # Characters no workflow, job, step or operand of a row may hold: a row names one place.
 ROW_GLOB_CHARS = frozenset("*?[]{}")
 # A braced parameter reference of one plain name, the only brace an operand may hold: the shell
@@ -395,7 +401,7 @@ _CERT = "cert-postgres-age.yml"
 _CI = "ci.yml"
 _COV = "coverage.yml"
 _MOBILE = "mobile-runtime.yml"
-_PMT = "per-module-thresholds"
+_COV_SHARD = "coverage-shard"
 _CHECK_FREE = "Free disk before tests (hosted image only,"
 _CHECK_RUN = "Run tests (impact-aware)"
 # The operand of the array append SUITE_SECONDS+=("${elapsed}"$'\t'"${label}") as form_class reads it.
@@ -403,7 +409,6 @@ _ELAPSED = r"${elapsed}$\\t${label}"
 _GATE_MAT = "Materialise the base gate (#8240)"
 _SEL_MAT = "Materialise the base selector (#8240)"
 _COV_SWAP = "Free disk + add swap (#1148 belt-and-suspenders, aggressive)"
-_COV_JQ = "Install jq + postgresql-client (bounded+retry"
 _COV_MOLD = "Install mold linker (#1148, pinned+bounded"
 _IOS = "ios-simulator"
 _ANDROID = "android-emulator"
@@ -436,10 +441,10 @@ OPEN_ROWS: tuple[OpenRow, ...] = (
     _o(_CI, "select", "Select jobs", _IP, "$RUNNER_TEMP/impact-base/impact/select.py", 9537),
     _o(_CI, "select", "Select the full matrix (base selector unavailable)", _PY, "os", 9536),
     _o(_COV, "classify", "id:cls", _IP, "$trust_impact/cargo_skip.py", 9537),
-    _o(_COV, _PMT, _COV_SWAP, _NC, "fallocate", 9544),
-    _o(_COV, _PMT, _COV_SWAP, _NC, "mkswap", 9544),
-    _o(_COV, _PMT, _COV_SWAP, _NC, "swapon", 9544),
-    _o(_COV, _PMT, _COV_MOLD, _NC, "mold", 9545),
+    _o(_COV, _COV_SHARD, _COV_SWAP, _NC, "fallocate", 9544),
+    _o(_COV, _COV_SHARD, _COV_SWAP, _NC, "mkswap", 9544),
+    _o(_COV, _COV_SHARD, _COV_SWAP, _NC, "swapon", 9544),
+    _o(_COV, _COV_SHARD, _COV_MOLD, _NC, "mold", 9545),
     _o(_MOBILE, _ANDROID, "Boot Android emulator + run tests", _NC, "adb", 9546),
     _o(_MOBILE, _ANDROID, "Enable KVM", _NC, "udevadm", 9539),
     _o(_MOBILE, _IOS, "Boot iOS Simulator (best-available iPhone)", _NC, "xcrun", 9538),
@@ -455,11 +460,8 @@ NOT_ANALYSED_ROWS: tuple[NotAnalysedRow, ...] = (
     NotAnalysedRow(_CI, "check", _CHECK_RUN, FORM_NO_CLASS, "--version",
                    "timeout option '--version' is not on the closed option list",
                    REST_OF_COMMAND_NOTE.format(name="timeout"), 9551, True),
-    NotAnalysedRow(_COV, _PMT, _COV_JQ, FORM_NO_CLASS, "--version",
-                   "psql option '--version' is not on the closed option list",
-                   REST_OF_COMMAND_NOTE.format(name="psql"), 9552, False),
 )
-NOT_ANALYSED_PIN = 3
+NOT_ANALYSED_PIN = 2
 # A loader refusal travels as text with this marker; the parser reports its reason.
 REFUSED_MARKER = "\x00taint-boundary-refused:"
 
@@ -4104,6 +4106,10 @@ def _analyse_job_steps(wf: str, job_id: str, job: dict[str, object], doc: dict[s
             if with_.get("persist-credentials") is not False:
                 leaky_checkouts.append(step)
             continue
+        if isinstance(uses, str) and _action_name(uses) == DOWNLOAD_ACTION:
+            pr_tree = True
+            if taint is None:
+                taint = step
         if taint is None:
             event_text = facts.event_text and bool(job_events & (PR_EVENTS | {CALL_EVENT}))
             env_write = ENV_FILE_WRITE_RE.search(_dump([body.get("run"), body.get("with")])) is not None
@@ -4245,6 +4251,102 @@ def _analyse_workflow(name: str, text: str, workflows: dict[str, str], actions: 
             result.verdicts[key] = UNCLASSIFIABLE
 
 
+CROSS_RUN_DOWNLOAD_EVENTS = frozenset({"workflow_run", "pull_request_target", "repository_dispatch", CALL_EVENT})
+CROSS_RUN_DOWNLOAD_WITH_KEYS = frozenset({"run-id", "github-token", "repository"})
+
+
+def _step_has_default_token(step: dict[str, object]) -> bool:
+    uses = step.get("uses")
+    return (isinstance(uses, str) and not uses.startswith(LOCAL_PREFIX)
+            and KNOWN_ACTIONS.get(_action_name(uses), ActionFacts()).default_token)
+
+
+def _has_cross_run_or_privileged_download(workflows: dict[str, str], actions: dict[str, str]) -> bool:
+    """True when any workflow or action downloads an artifact into a cross-run or privileged context.
+
+    Same-run, read-only, GitHub-hosted ``actions/download-artifact`` handoffs (without
+    ``run-id``/``github-token``/``repository``, no secrets/default-token actions in the job,
+    no write scope, no deployment ``environment``, no gate output) stay within one untrusted run
+    and do not cross a trust boundary (the downloading step unconditionally sets ``pr_tree`` and
+    taints the consumer job). Any CLI download (``gh run download``), any composite action
+    download, any co-resident non-``actions/download-artifact`` step carrying a download marker,
+    any malformed ``steps``/step/``with`` structure, any cross-run download
+    (``workflow_run``/``pull_request_target``/``workflow_call``/``run-id``), any unexplained
+    download marker, or any unparseable workflow containing a download marker fails closed to
+    ``True``.
+    """
+    for text in actions.values():
+        low = text.lower()
+        if any(marker in low for marker in DOWNLOAD_MARKERS):
+            return True
+    for name, text in workflows.items():
+        low = text.lower()
+        if not any(marker in low for marker in DOWNLOAD_MARKERS):
+            continue
+        try:
+            doc = parse_yaml(text, name)
+            if not isinstance(doc, dict):
+                return True
+            events = _workflow_events(doc, name)
+            if events & CROSS_RUN_DOWNLOAD_EVENTS:
+                return True
+            for top_key, top_val in doc.items():
+                if top_key != "jobs" and any(m in _dump(top_val).lower() for m in DOWNLOAD_MARKERS):
+                    return True
+            jobs = doc.get("jobs")
+            if not isinstance(jobs, dict):
+                return True
+            explained_download = False
+            for job_id, job in jobs.items():
+                if not isinstance(job, dict):
+                    return True
+                for job_key, job_val in job.items():
+                    if job_key != "steps" and any(m in _dump(job_val).lower() for m in DOWNLOAD_MARKERS):
+                        return True
+                steps = job.get("steps")
+                if steps is None:
+                    continue
+                if not isinstance(steps, list):
+                    return True
+                for step in steps:
+                    if not isinstance(step, dict):
+                        return True
+                    uses = step.get("uses")
+                    is_download_action = (
+                        isinstance(uses, str) and _action_name(uses).lower() == DOWNLOAD_ACTION
+                    )
+                    if not is_download_action:
+                        if any(m in _dump(step).lower() for m in DOWNLOAD_MARKERS):
+                            return True
+                        continue
+                    if step.get("run") is not None:
+                        return True
+                    raw_with = step.get("with")
+                    if raw_with is not None and not isinstance(raw_with, dict):
+                        return True
+                    with_ = raw_with or {}
+                    if any(not isinstance(k, str) or k.lower() in CROSS_RUN_DOWNLOAD_WITH_KEYS for k in with_):
+                        return True
+                    if any(m in _dump(with_).lower() for m in DOWNLOAD_MARKERS):
+                        return True
+                    if job.get("environment") is not None or job.get("outputs"):
+                        return True
+                    perms = _permissions(job, doc, f"{name}/{job_id}")
+                    legs = _runs_on_legs(job, f"{name}/{job_id}")
+                    if _has_write(perms) or not all(_leg_hosted(leg) for leg in legs):
+                        return True
+                    if _has_secret_ref(_dump([doc.get("env"), job])):
+                        return True
+                    if any(isinstance(s, dict) and _step_has_default_token(s) for s in steps):
+                        return True
+                    explained_download = True
+            if not explained_download:
+                return True
+        except Unclassifiable as exc:
+            return bool(str(exc)) or True
+    return False
+
+
 def scan_texts(workflows: dict[str, str], actions: dict[str, str] | None = None,
                repo_files: frozenset[str] | set[str] | None = None) -> ScanResult:
     """Classify every job of every workflow given as text (name -> YAML); actions: dir -> YAML.
@@ -4255,7 +4357,7 @@ def scan_texts(workflows: dict[str, str], actions: dict[str, str] | None = None,
     actions = actions or {}
     del repo_files
     result = ScanResult()
-    downloads = any(marker in text for text in workflows.values() for marker in DOWNLOAD_MARKERS)
+    downloads = _has_cross_run_or_privileged_download(workflows, actions)
     for name in sorted(workflows):
         try:
             _analyse_workflow(name, workflows[name], workflows, actions, downloads, result)

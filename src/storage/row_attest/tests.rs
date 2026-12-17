@@ -2230,10 +2230,22 @@ const VERIFY_COLLECT_SITES_10116: &[(&str, [usize; 4])] = &[
     ("src/storage/row_attest/stream.rs", [0, 0, 3, 6]),
     // This file names the two readers in the ratchet itself.
     ("src/storage/row_attest/tests.rs", [1, 1, 2, 0]),
-    ("tests/agent_key_stale_refresh_4066.rs", [0, 6, 0, 0]),
-    ("tests/issue_1539_bind_pubkey_route.rs", [0, 0, 1, 0]),
-    ("tests/recovery_rebind_10112.rs", [3, 0, 0, 0]),
-    ("tests/row_attestations_10040.rs", [8, 2, 6, 0]),
+    (
+        "tests/it_pg_pool_governance/agent_key_stale_refresh_4066.rs",
+        [0, 6, 0, 0],
+    ),
+    (
+        "tests/it_pg_pool_governance/issue_1539_bind_pubkey_route.rs",
+        [0, 0, 1, 0],
+    ),
+    (
+        "tests/it_pg_residual/row_attestations_10040.rs",
+        [8, 2, 6, 0],
+    ),
+    (
+        "tests/it_sqlite_auth_identity/recovery_rebind_10112.rs",
+        [3, 0, 0, 0],
+    ),
 ];
 
 /// Directories never scanned by the #10116 ratchet (not source).

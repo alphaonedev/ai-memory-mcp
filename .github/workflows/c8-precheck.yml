@@ -105,6 +105,10 @@ jobs:
           persist-credentials: false
       - name: Run C8 precheck
         run: python3 -I scripts/qc-codegraph-precheck.py
+      - name: Run 6-layer module DAG layering lint gate (#7263)
+        run: python3 -I scripts/ci/layering_lint.py --check
+      - name: Test 6-layer module DAG layering lint gate (#7263)
+        run: python3 -I scripts/ci/tests/test_layering_lint_7263.py -v
 
   vendor-literal-gate:
     name: Vendor-monoculture + SECS_PER_* lint-gate (#1174 PR10)
@@ -272,6 +276,10 @@ jobs:
         run: python3 -I scripts/ci/check_no_cn_ai_vendor.py
       - name: Self-test the vendor-neutral wording gate
         run: python3 -I scripts/ci/tests/test_check_no_cn_ai_vendor.py
+      - name: Run migrated pure-doc gates (#10749)
+        run: python3 -I scripts/ci/check_migrated_doc_gates.py
+      - name: Self-test the migrated pure-doc gates (#10749)
+        run: python3 -I scripts/ci/tests/test_migrated_doc_gates_10749.py
       - name: Self-test the gate (regression evidence)
         # Mirrors the vendor-literal self-test discipline. The
         # --self-test mode stages a contrived stale-claim CLAUDE.md
