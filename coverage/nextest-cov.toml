@@ -25,6 +25,10 @@ pg-serial = { max-threads = 1 }
 command = ["python3", "-I", "scripts/ci/pg_pool_slot_exec.py", "--reset"]
 relative-to = "workspace-root"
 
+[scripts.wrapper.pg-serial-base]
+command = ["python3", "-I", "scripts/ci/pg_pool_slot_exec.py", "--serial-base"]
+relative-to = "workspace-root"
+
 [[profile.default.overrides]]
 filter = 'kind(lib) & (test(~store::postgres) | test(~store::update_atomicity_3152_tests) | test(~background::auto_tag_worker) | test(~cli::schema_init) | test(~curator::bench_6043_tests::bench_6043_postgres_default_threshold_shrinks_and_rolls_back) | test(~curator::compaction) | test(~daemon_runtime::cov_boot_degrade_arms_3521::curator_store_handle_connects_postgres_without_an_embedder) | test(~failure_hook_tests) | test(~mcp::store::transport::forward_key_daemon_9367_tests::postgres_daemon_keyed_forward_9367) | test(~test_support))'
 test-group = 'pg-pool'
@@ -34,13 +38,22 @@ filter = 'kind(lib) & (test(~store::postgres) | test(~store::update_atomicity_31
 run-wrapper = 'pg-pool-slot'
 
 [[profile.default.overrides]]
-filter = 'binary(it_timing_exclusive) | (binary(it_sqlite_core) & test(=integration::http_list_memories_cap_raised_to_max_bulk_size)) | (binary(it_pg_residual) & test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040))'
+filter = 'binary(it_timing_exclusive) | (kind(lib) & test(=logging::url_run_tests::whitespace_free_url_runs_are_linear_8674)) | (binary(it_sqlite_core) & test(=integration::http_list_memories_cap_raised_to_max_bulk_size)) | (binary(it_pg_residual) & test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040))'
 threads-required = 'num-cpus'
 
-# Residual / DDL-mutating PG binary stays serialized on the shard base DB.
+# 100k-row PG nonce-claim bound test needs extra headroom under llvm-cov instrumentation.
+[[profile.default.overrides]]
+filter = 'binary(it_pg_residual) & test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'
+slow-timeout = { period = "300s", terminate-after = 4 }
+
+# Residual / DDL-mutating PG binary stays serialized on the shard base DB (never slot 0).
 [[profile.default.overrides]]
 filter = 'binary(it_pg_residual)'
 test-group = 'pg-serial'
+
+[[profile.default.scripts]]
+filter = 'binary(it_pg_residual)'
+run-wrapper = 'pg-serial-base'
 
 # Poolable PG binaries execute concurrently across 6 PgTestPool slots per shard.
 [[profile.default.overrides]]

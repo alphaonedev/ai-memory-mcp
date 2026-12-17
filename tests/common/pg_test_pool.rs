@@ -85,6 +85,8 @@ const LOCAL_DDL_PREFIX: &str = "ai_memory_local";
 const DEFAULT_POOL_MAX_CONNECTIONS: u32 = 8;
 /// Bounded timeout for connect, reset, create, and drop operations.
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bounded timeout for isolated database cleanup under instrumented load.
+const DROP_IO_TIMEOUT: Duration = Duration::from_secs(90);
 /// Retry count for `CREATE DATABASE ... TEMPLATE` on transient `55006`.
 const CLONE_RETRY_ATTEMPTS: u32 = 4;
 /// Base backoff between template-clone retries.
@@ -835,7 +837,7 @@ async fn server_unix(admin: &PgPool) -> Result<u64, PgPoolError> {
 
 async fn drop_database_force_async(admin_url: &str, db_name: &str) -> Result<(), PgPoolError> {
     validate_managed_db_name(db_name, port_of(admin_url))?;
-    let mut conn = tokio::time::timeout(IO_TIMEOUT, sqlx::PgConnection::connect(admin_url))
+    let mut conn = tokio::time::timeout(DROP_IO_TIMEOUT, sqlx::PgConnection::connect(admin_url))
         .await
         .map_err(|_| PgPoolError::DropFailed(format!("connect timeout dropping {db_name}")))?
         .map_err(|e| PgPoolError::DropFailed(redact_text(&e.to_string())))?;
@@ -845,12 +847,11 @@ async fn drop_database_force_async(admin_url: &str, db_name: &str) -> Result<(),
     );
     let mut last_err = String::new();
     for attempt in 1..=DROP_RETRY_ATTEMPTS {
-        match tokio::time::timeout(IO_TIMEOUT, sqlx::query(&sql).execute(&mut conn)).await {
+        match tokio::time::timeout(DROP_IO_TIMEOUT, sqlx::query(&sql).execute(&mut conn)).await {
             Ok(Ok(_)) => return Ok(()),
             Ok(Err(e)) => last_err = redact_text(&e.to_string()),
             Err(_) => {
-                last_err = format!("timed out after {IO_TIMEOUT:?}");
-                break;
+                last_err = format!("timed out after {DROP_IO_TIMEOUT:?}");
             }
         }
         if attempt < DROP_RETRY_ATTEMPTS {

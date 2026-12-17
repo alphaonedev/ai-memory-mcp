@@ -1200,6 +1200,10 @@ def render_nextest_cov_toml(
         'command = ["python3", "-I", "scripts/ci/pg_pool_slot_exec.py", "--reset"]\n'
         'relative-to = "workspace-root"\n'
         "\n"
+        "[scripts.wrapper.pg-serial-base]\n"
+        'command = ["python3", "-I", "scripts/ci/pg_pool_slot_exec.py", "--serial-base"]\n'
+        'relative-to = "workspace-root"\n'
+        "\n"
         "[[profile.default.overrides]]\n"
         f"filter = '{lib_pg_filter}'\n"
         "test-group = 'pg-pool'\n"
@@ -1210,14 +1214,24 @@ def render_nextest_cov_toml(
         "\n"
         "[[profile.default.overrides]]\n"
         f"filter = 'binary(it_timing_exclusive) | "
+        "(kind(lib) & test(=logging::url_run_tests::whitespace_free_url_runs_are_linear_8674)) | "
         f"(binary({integ_bin}) & test(=integration::http_list_memories_cap_raised_to_max_bulk_size)) | "
         f"(binary({row_att_bin}) & test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040))'\n"
         "threads-required = 'num-cpus'\n"
         "\n"
-        "# Residual / DDL-mutating PG binary stays serialized on the shard base DB.\n"
+        "# 100k-row PG nonce-claim bound test needs extra headroom under llvm-cov instrumentation.\n"
+        "[[profile.default.overrides]]\n"
+        "filter = 'binary(it_pg_residual) & test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'\n"
+        'slow-timeout = { period = "300s", terminate-after = 4 }\n'
+        "\n"
+        "# Residual / DDL-mutating PG binary stays serialized on the shard base DB (never slot 0).\n"
         "[[profile.default.overrides]]\n"
         "filter = 'binary(it_pg_residual)'\n"
         "test-group = 'pg-serial'\n"
+        "\n"
+        "[[profile.default.scripts]]\n"
+        "filter = 'binary(it_pg_residual)'\n"
+        "run-wrapper = 'pg-serial-base'\n"
         "\n"
         "# Poolable PG binaries execute concurrently across 6 PgTestPool slots per shard.\n"
         "[[profile.default.overrides]]\n"

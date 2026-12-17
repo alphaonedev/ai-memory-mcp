@@ -151,9 +151,18 @@ ENV_POSTGRES_URL = "AI_MEMORY_TEST_POSTGRES_URL"
 ENV_AGE_URL = "AI_MEMORY_TEST_AGE_URL"
 ENV_POOL_PREFIX = "AI_MEMORY_PG_POOL_PREFIX"
 ENV_POOL_SLOTS = "AI_MEMORY_PG_POOL_SLOTS"
+ENV_POOL_TEMPLATE = "AI_MEMORY_PG_POOL_TEMPLATE"
+ENV_POOL_RUN_ID = "AI_MEMORY_PG_POOL_RUN_ID"
 ENV_NEXTEST_GROUP_SLOT = "NEXTEST_TEST_GROUP_SLOT"
 ENV_NEXTEST_GLOBAL_SLOT = "NEXTEST_TEST_GLOBAL_SLOT"
 ENV_PRE_RESET = "AI_MEMORY_PG_POOL_PRE_RESET"
+_POOL_DISABLE_VARS = (
+    ENV_POOL_PREFIX,
+    ENV_POOL_SLOTS,
+    ENV_POOL_TEMPLATE,
+    ENV_POOL_RUN_ID,
+    ENV_PRE_RESET,
+)
 
 OPERATOR_DB = "ai_memory"
 SHARED_LIVE_STORE_DB = "ai_memory_" + "test"
@@ -335,35 +344,50 @@ def resolve_slot_env(env: MutableMapping[str, str]) -> tuple[str, str] | None:
     return slot_db, slot_url
 
 
+def strip_pool_env(env: MutableMapping[str, str]) -> None:
+    """Disable PgTestPool slot routing in `env` so serial-residual binaries stay on the base DB."""
+    for key in _POOL_DISABLE_VARS:
+        env.pop(key, None)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     do_reset = False
+    serial_base = False
     while args and args[0].startswith("-"):
         flag = args.pop(0)
         if flag in ("-h", "--help"):
-            wa.out("usage: pg_pool_slot_exec.py [--reset] -- <cmd> [args...]")
+            wa.out("usage: pg_pool_slot_exec.py [--reset | --serial-base] -- <cmd> [args...]")
             return 0
         if flag == "--reset":
             do_reset = True
+        elif flag == "--serial-base":
+            serial_base = True
         elif flag == "--":
             break
         else:
             wa.err(f"pg_pool_slot_exec: unknown option {flag}")
             return EXIT_USAGE
+    if do_reset and serial_base:
+        wa.err("pg_pool_slot_exec: --reset and --serial-base are mutually exclusive")
+        return EXIT_USAGE
     if not args:
-        wa.err("pg_pool_slot_exec: usage: pg_pool_slot_exec.py [--reset] -- <cmd> [args...]")
+        wa.err("pg_pool_slot_exec: usage: pg_pool_slot_exec.py [--reset | --serial-base] -- <cmd> [args...]")
         return EXIT_USAGE
 
     child_env = dict(os.environ)
-    try:
-        resolved = resolve_slot_env(child_env)
-        if resolved is not None and do_reset:
-            slot_db, slot_url = resolved
-            _run_reset(slot_url, slot_db)
-            child_env[ENV_PRE_RESET] = "1"
-    except SlotExecError as exc:
-        wa.err(f"pg_pool_slot_exec: error: {redact_text(str(exc))}")
-        return exc.exit_code
+    if serial_base:
+        strip_pool_env(child_env)
+    else:
+        try:
+            resolved = resolve_slot_env(child_env)
+            if resolved is not None and do_reset:
+                slot_db, slot_url = resolved
+                _run_reset(slot_url, slot_db)
+                child_env[ENV_PRE_RESET] = "1"
+        except SlotExecError as exc:
+            wa.err(f"pg_pool_slot_exec: error: {redact_text(str(exc))}")
+            return exc.exit_code
 
     # Hand off execution directly without buffering or re-encoding test stdio so
     # nextest preserves raw bytes, live output, and direct SIGTERM/SIGINT (#3887 F3).

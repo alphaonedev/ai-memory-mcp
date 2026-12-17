@@ -250,19 +250,27 @@ async fn pg_pool_ddl_isolated_clones_and_drops_on_drop() {
         // Drop `slot` here — `Drop` must run `DROP DATABASE IF EXISTS ... WITH (FORCE)`.
     }
 
-    // Verify against `postgres` maintenance DB that the clone is GONE.
+    // Verify against `postgres` maintenance DB that the clone is GONE (bounded
+    // poll up to 5s to tolerate catalog lag under heavy instrumented load).
     let admin_url = with_database(&base_url, "postgres").expect("admin url");
     let admin = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect(&admin_url)
         .await
         .expect("connect maintenance db");
-    let still_present: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
-            .bind(&cloned_db_name)
-            .fetch_one(&admin)
-            .await
-            .expect("check pg_database");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let still_present: bool = loop {
+        let present: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
+                .bind(&cloned_db_name)
+                .fetch_one(&admin)
+                .await
+                .expect("check pg_database");
+        if !present || std::time::Instant::now() >= deadline {
+            break present;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
     admin.close().await;
     assert!(
         !still_present,

@@ -366,6 +366,107 @@ class SlotExecTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout, b"raw bytes \xff\xfe\n::error::literal\n")
 
+    def test_serial_base_strips_pool_env_and_keeps_base_url(self) -> None:
+        env = dict(os.environ)
+        env.update(
+            {
+                boot.ENV_POSTGRES_URL: SAMPLE_URL,
+                boot.ENV_POOL_PREFIX: "ai_memory",
+                boot.ENV_POOL_SLOTS: "6",
+                boot.ENV_POOL_TEMPLATE: "ai_memory_tpl_r1",
+                boot.ENV_POOL_RUN_ID: "r1",
+                slot_exec.ENV_PRE_RESET: "1",
+                slot_exec.ENV_NEXTEST_GROUP_SLOT: "0",
+            }
+        )
+        script = (
+            "import json, os; print(json.dumps({"
+            "'url': os.environ.get('AI_MEMORY_TEST_POSTGRES_URL'),"
+            "'prefix': os.environ.get('AI_MEMORY_PG_POOL_PREFIX'),"
+            "'slots': os.environ.get('AI_MEMORY_PG_POOL_SLOTS'),"
+            "'tpl': os.environ.get('AI_MEMORY_PG_POOL_TEMPLATE'),"
+            "'run_id': os.environ.get('AI_MEMORY_PG_POOL_RUN_ID'),"
+            "'pre': os.environ.get('AI_MEMORY_PG_POOL_PRE_RESET')"
+            "}))"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-I", str(REPO / "scripts" / "ci" / "pg_pool_slot_exec.py"), "--serial-base", "--", sys.executable, "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        import json as _json
+        payload = _json.loads(proc.stdout)
+        self.assertEqual(payload["url"], SAMPLE_URL)
+        self.assertIsNone(payload["prefix"])
+        self.assertIsNone(payload["slots"])
+        self.assertIsNone(payload["tpl"])
+        self.assertIsNone(payload["run_id"])
+        self.assertIsNone(payload["pre"])
+
+    def test_serial_base_and_reset_are_mutually_exclusive(self) -> None:
+        rc = slot_exec.main(["--reset", "--serial-base", "--", "true"])
+        self.assertEqual(rc, slot_exec.EXIT_USAGE)
+
+
+SPEC_STEP = importlib.util.spec_from_file_location(
+    "pg_isolate_serial_step_for_pool_test", REPO / "scripts" / "ci" / "pg_isolate_serial_step.py"
+)
+assert SPEC_STEP is not None and SPEC_STEP.loader is not None
+serial_step = importlib.util.module_from_spec(SPEC_STEP)
+sys.modules["pg_isolate_serial_step_for_pool_test"] = serial_step
+SPEC_STEP.loader.exec_module(serial_step)
+
+
+class SerialStepPgPoolSplitTests(unittest.TestCase):
+    def test_run_pg_pool_uses_static_residual_not_legacy_iso_residual(self) -> None:
+        recorded: list[tuple[list[str], dict[str, str]]] = []
+
+        class FakeHost:
+            def now(self) -> float:
+                return 100.0
+
+            def run(self, argv: list[str], env: dict[str, str]) -> int:
+                recorded.append((list(argv), dict(env)))
+                return 0
+
+        scratch_base = Path(os.environ.get("TMPDIR") or (REPO / ".local-runs" / "tmp"))
+        scratch_base.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch_base) as td:
+            temp = Path(td)
+            targets = ["it_pg_pool_core", "it_pg_pool_protocol", "it_pg_residual"]
+            # Legacy iso_residual.txt erroneously flagged all 3 via PORT_RE; _run_pg_pool must
+            # still pool it_pg_pool_* and serialize only static pg_isolate_serial_residual.txt.
+            legacy_residual = set(targets)
+            selection = [part for name in targets for part in ("--test", name)]
+            env = {
+                "AI_MEMORY_TEST_PG_ISOLATE": "1",
+                "AI_MEMORY_PG_POOL_PREFIX": "ai_memory_p_r9",
+                "AI_MEMORY_PG_POOL_SLOTS": "10",
+            }
+            rc = serial_step._run_pg_pool(
+                FakeHost(), env, temp, targets, legacy_residual, selection, ["timeout", "--signal=TERM", "--kill-after=60", "3600"]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(recorded), 3)  # prebuild + ci-pg-pool + residual
+            pool_argv, pool_env = recorded[1]
+            res_argv, res_env = recorded[2]
+            self.assertIn("ci-pg-pool", pool_argv)
+            self.assertIn("it_pg_pool_core", pool_argv)
+            self.assertIn("it_pg_pool_protocol", pool_argv)
+            self.assertNotIn("it_pg_residual", pool_argv)
+            self.assertEqual(pool_env["AI_MEMORY_PG_POOL_PREFIX"], "ai_memory_p_r9")
+            self.assertIn("--test-threads", res_argv)
+            self.assertIn("it_pg_residual", res_argv)
+            self.assertNotIn("it_pg_pool_core", res_argv)
+            self.assertNotIn("AI_MEMORY_PG_POOL_PREFIX", res_env)
+            ledger = (temp / serial_step.PG_POOL_LEDGER_FILE).read_text(encoding="utf-8")
+            self.assertIn("binary it_pg_pool_core mode=pg-pool", ledger)
+            self.assertIn("binary it_pg_residual mode=residual", ledger)
+            self.assertIn("complete binaries=3", ledger)
+
 
 if __name__ == "__main__":
     unittest.main()

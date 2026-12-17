@@ -625,15 +625,45 @@ def pg_pool_active(env: dict) -> bool:
     return env.get(PG_POOL_OFF_VAR, '').strip().lower() not in KILL_ON
 
 
+RESIDUAL_LIST_FILE = HERE / 'pg_isolate_serial_residual.txt'
+
+
+def _load_static_residual(path: Path) -> set[str]:
+    """Read the static serial-residual binary allowlist (fail closed on missing/unsafe entries)."""
+    try:
+        raw = path.read_text(encoding='utf-8')
+    except OSError as exc:
+        raise StepFail('cannot read %s (%s)' % (path.name, type(exc).__name__)) from None
+    names: set[str] = set()
+    for line in raw.splitlines():
+        word = line.strip()
+        if not word or word.startswith('#'):
+            continue
+        if not NAME_RE.fullmatch(word):
+            raise StepFail('unsafe name %r in %s' % (word[:40], path.name))
+        names.add(word)
+    return names
+
+
 def _run_pg_pool(host, env, temp, targets, residual, selection, watchdog):
     """Execute deferred serial-shard PG binaries via nextest `ci-pg-pool` (N slots) + serial residual."""
+    _ = residual
     started = host.now()
+    try:
+        static_residual = _load_static_residual(RESIDUAL_LIST_FILE)
+    except StepFail as exc:
+        fail(str(exc))
+        return 1
     rc = host.run(prebuild_argv(selection), env)
     if rc != 0:
         fail('pg-pool prebuild failed (exit %d)' % rc)
         return 1
-    poolable = [name for name in targets if name not in residual]
-    res_list = [name for name in targets if name in residual]
+    # #10749 Phase 2.3: partition by the static residual allowlist (`it_pg_residual`),
+    # matching macOS `run_shard` in `ci.yml`, so consolidated `it_pg_pool_*` binaries
+    # run concurrently across N PgTestPool slots instead of falling back to serial due
+    # to legacy #9592 source-regex port/path strings inside test assertions.
+    poolable = [name for name in targets if name not in static_residual]
+    res_list = [name for name in targets if name in static_residual]
     pool_prefix = env.get(PG_POOL_PREFIX_VAR, '').strip()
     slots = env.get(PG_POOL_SLOTS_VAR, '').strip() or '10'
     say('PgTestPool active: prefix=%s slots=%s poolable=%d residual=%d'
