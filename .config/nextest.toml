@@ -90,6 +90,13 @@ threads-required = 'num-cpus'
 filter = 'test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040) | test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'
 threads-required = 'num-cpus'
 
+# #9192 / #10749 — 100k-row PG nonce-claim bound test carries an explicit
+# BULK_CEILING = 600s assertion; give nextest 180s x 4 = 720s headroom (< 2100s
+# watchdog) so the test's own 600s assertion governs instead of SIGTERM at 360s.
+[[profile.ci.overrides]]
+filter = 'binary(it_pg_residual) & test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'
+slow-timeout = { period = "180s", terminate-after = 4 }
+
 # #10749 Phase 2.3 — native PgTestPool CI profiles (Linux N=10, macOS N=6).
 # Keeps exact `ci` cargo-test parity (retries=0, fail-fast=false, status-level=pass)
 # while executing poolable PG tests concurrently across pre-migrated slot databases
