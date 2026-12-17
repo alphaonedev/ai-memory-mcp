@@ -559,10 +559,19 @@ jobs:
             docker logs "$PG_CONTAINER" | tail -50 || true
             exit 1
           fi
-          PGPASSWORD=ai_memory_test PGSSLMODE=verify-full PGSSLROOTCERT="$TLS_DIR/ca.crt" \
-            psql -h localhost -p "$PG_PORT" -U ai_memory -d postgres -tAc \
-              "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid();" | grep -qx t \
-            || { echo "::error::verify-full connect to TLS postgres container $PG_CONTAINER failed"; exit 1; }
+          tls_ok=0
+          for _attempt in $(seq 1 5); do
+            tls_rc=0
+            PGPASSWORD=ai_memory_test PGSSLMODE=verify-full PGSSLROOTCERT="$TLS_DIR/ca.crt" \
+              psql -h localhost -p "$PG_PORT" -U ai_memory -d postgres -tAc \
+                "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid();" | grep -qx t \
+              || tls_rc=$?
+            if [ "$tls_rc" = 0 ]; then
+              tls_ok=1; break
+            fi
+            sleep 2
+          done
+          [ "$tls_ok" = 1 ] || { echo "::error::verify-full connect to TLS postgres container $PG_CONTAINER failed"; exit 1; }
           CI_COV_DB="$(printf '%s' "ai_memory_test_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_s${COV_SHARD}" | cut -c1-63)"
           PGPASSWORD=ai_memory_test PGSSLMODE=verify-full PGSSLROOTCERT="$TLS_DIR/ca.crt" \
             psql -h localhost -p "$PG_PORT" -U ai_memory -d postgres -v ON_ERROR_STOP=1 \

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] — 2026-12-17
+
+### Performance & Memory Hardening (Patch 2 — #10749, PR #10760)
+
+- **PostgreSQL 19.0 Hot-Path Batching & Parallel Recall (`#10749`, PR `#10760`):** Replaced per-row loops with `UNNEST` array batching in `PostgresStore::store_batch`, pushed multi-hop graph traversal into recursive CTEs in `find_paths`, parallelized hybrid `FTS || ANN` recall execution, and batched `get_batch` fetches — all with zero schema migrations on `schema v109`.
+- **SQLite WAL Read Pool & Cancel-Safe Blocking Bridges (`#3975`, `#3976`, `#4090`, PR `#10760`):** Introduced a bounded `wal_pool` of read-only SQLite connections so concurrent readers no longer serialize behind the single writer mutex, and centralized cancel-safe, tracing-propagated `spawn_blocking_with_tracing` helpers across HTTP/MCP handlers and storage bridges.
+- **O(L²) `tiktoken` DoS Hardening (`#10749`, PR `#10760`):** Replaced unbounded full-string BPE tokenization on large unbroken payloads with linear chunked counting (`count_tokens_cl100k_linear`), closing the quadratic CPU DoS vector on hostile long inputs.
+- **Bounded Memory Footprint (`#10749`, PR `#10760`):** Bounded in-memory tracker caches with LRU eviction, shared embeddings via `Arc<[f32]>` to avoid per-recall vector cloning, and cached compiled governance policies behind `Arc<EffectivePolicy>` for flat sustained RSS under multi-agent load.
+
+### CI Velocity, Test Consolidation & Python SDK Hygiene (PR #10750, PR #10751, PR #10754, PR #10758)
+
+- **Wave-1 Integration Test Consolidation & Sharded Coverage (`#10749`, PR `#10758`):** Consolidated `1,279` top-level `tests/*.rs` binaries into `20` domain integration harnesses, introduced `PgTestPool` slot isolation for parallel PostgreSQL testing, sharded `llvm-cov` coverage sweeps (with TLS PostgreSQL startup retry hardening), added `ci-release` thin-LTO + `mold` linker profiles (`#10754`), and added the `#7263` module-layering lint ratchet (`#10755`).
+- **Hardened Docs-Only PR Short-Circuit & Offline `build_index.py` (`#10749`, PR `#10751`):** Allowed verified static docs-only PRs targeting protected branches (`main`/`develop`/`release/*`) to short-circuit heavy cargo/coverage legs while keeping `push`/`merge_group`, non-PR events, `docs/certification/**`, `docs/ops/**`, case-folded bypasses, and code/script edits fail-closed; fixed offline `cargo metadata --no-deps --offline` in `scripts/ci/impact/build_index.py`.
+- **Python SDK Acyclic Module Graph (`#10750`):** Broke the 7-file import cycle in `sdk/python/ai_memory/` by extracting shared leaf types into `_types.py`.
+
 ## [1.0.1] — 2026-12-15
 
 ### Security & Data Integrity (Patch 1 — #10719, PR #10734)

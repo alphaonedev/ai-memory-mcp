@@ -1,5 +1,5 @@
 Name:           ai-memory
-Version:        1.0.1
+Version:        1.0.2
 Release:        1%{?dist}
 Summary:        AI-agnostic persistent memory system — MCP server, HTTP API, and CLI
 ExclusiveArch:  x86_64 aarch64
@@ -37,6 +37,17 @@ install -m 0755 ai-memory %{buildroot}%{_bindir}/ai-memory
 %{_bindir}/ai-memory
 
 %changelog
+* Thu Dec 17 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.2-1
+- v1.0.2 (Patch 2) release on schema v109 (zero schema migrations):
+  Phase 1 P0 performance & memory hardening (#10760: PostgreSQL UNNEST
+  store_batch / CTE find_paths / parallel hybrid recall / get_batch,
+  SQLite WAL read pool, O(L^2) tiktoken DoS fix with linear chunking,
+  bounded tracker LRU + Arc<[f32]> embeddings + Arc<EffectivePolicy>,
+  cancel-safe spawn_blocking_with_tracing), Wave-1 CI & test consolidation
+  (#10758: 1,279 -> 20 consolidated test binaries, PgTestPool, sharded
+  llvm-cov, docs-only PR short-circuit), and Python SDK cycle break (#10750)
+- See CHANGELOG.md for the full v1.0.2 entry
+
 * Tue Dec 15 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.1-1
 - v1.0.1 (Patch 1) release on schema v109 (zero schema migrations):
   13 P0 security/integrity fixes & 32/32 asi-hard (AI_MEMORY_MTLS_AGENT_BINDING=enforce),
