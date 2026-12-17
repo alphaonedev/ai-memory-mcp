@@ -4988,11 +4988,14 @@ pub(crate) async fn build_curator_store(
 }
 
 #[cfg(feature = "sal")]
+type ConfiguredEmbeddingDim = Option<crate::store::embedding_dim_policy::EmbeddingDimIntent>;
+
+#[cfg(feature = "sal")]
 async fn build_store_handle(
     store_url: Option<&str>,
     db_path: &Path,
     postgres_statement_timeout_secs: Option<u64>,
-    configured_embedding_dim: Option<crate::store::embedding_dim_policy::EmbeddingDimIntent>,
+    configured_embedding_dim: ConfiguredEmbeddingDim,
     embedder_available: bool,
     pool: crate::store::PoolConfig,
 ) -> Result<(
@@ -5021,7 +5024,7 @@ async fn build_store_handle_with_vector_index(
     // `DEFAULT_EMBEDDING_DIM` (keyword-only). `Some(intent)` takes the
     // auto-migrate path: an EMPTY column at another dim is converted, a
     // populated one refuses the boot (never NULLed).
-    configured_embedding_dim: Option<crate::store::embedding_dim_policy::EmbeddingDimIntent>,
+    configured_embedding_dim: ConfiguredEmbeddingDim,
     // #2567 — the caller's TRUTHFUL runtime embedder-constructibility
     // signal (in `serve` this is `build_embedder(...).is_some()`), NOT the
     // config-derived `configured_embedding_dim.is_some()` proxy. Only when

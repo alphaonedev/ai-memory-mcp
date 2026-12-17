@@ -8075,6 +8075,80 @@ fn apply_proximity_boost(scored: Vec<(Memory, f64)>, agent_ns: &str) -> Vec<(Mem
     boosted
 }
 
+/// Upper bound (in UTF-8 bytes) on any single contiguous same-class run
+/// passed directly to `tiktoken_rs::CoreBPE::encode_with_special_tokens`.
+///
+/// `tiktoken-rs`'s `byte_pair_merge` is O(L^2) in the byte length L of a
+/// single regex piece. Normal prose/code splits into <=20-byte pieces, so it
+/// runs in O(N); a 64 KiB unbroken run (e.g. `"x".repeat(65_530)`, valid under
+/// `MAX_CONTENT_SIZE`) forms ONE 65 KiB regex piece and takes ~20 s in debug
+/// builds (>60 s on macOS CI -> HTTP 504) while stalling the SQLite write lock.
+/// Splitting only inside contiguous `Letter` / `Space` / `Other` runs longer
+/// than 128 bytes matches every unbounded `+` quantifier in `cl100k_base`'s
+/// regex, restoring linear O(N) time while keeping normal text byte-identical
+/// to an unchunked `cl100k_base` call.
+const MAX_UNBROKEN_BPE_RUN_BYTES: usize = 128;
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum BpeRunClass {
+    Letter,
+    Space,
+    Digit,
+    Other,
+}
+
+#[inline]
+fn bpe_run_class(c: char) -> BpeRunClass {
+    if c.is_alphabetic() {
+        BpeRunClass::Letter
+    } else if c.is_whitespace() {
+        BpeRunClass::Space
+    } else if c.is_numeric() {
+        BpeRunClass::Digit
+    } else {
+        BpeRunClass::Other
+    }
+}
+
+fn count_tokens_cl100k_linear(bpe: &tiktoken_rs::CoreBPE, text: &str) -> usize {
+    if text.len() <= MAX_UNBROKEN_BPE_RUN_BYTES {
+        return bpe.encode_with_special_tokens(text).len();
+    }
+    let mut total = 0usize;
+    let mut chunk_start = 0usize;
+    let mut prev_class: Option<BpeRunClass> = None;
+    let mut prev_ch: Option<char> = None;
+    let mut run_bytes = 0usize;
+    for (idx, ch) in text.char_indices() {
+        let cls = bpe_run_class(ch);
+        let ch_len = ch.len_utf8();
+        let splitting_special_open = prev_ch == Some('<') && ch == '|';
+        // `cl100k_base` caps numeric runs at 1..=3 digits (`\p{N}{1,3}`), so
+        // only Letter / Space / Other runs can form oversized regex pieces.
+        if cls != BpeRunClass::Digit && prev_class == Some(cls) {
+            if run_bytes + ch_len > MAX_UNBROKEN_BPE_RUN_BYTES && !splitting_special_open {
+                total = total.saturating_add(
+                    bpe.encode_with_special_tokens(&text[chunk_start..idx])
+                        .len(),
+                );
+                chunk_start = idx;
+                run_bytes = ch_len;
+                prev_ch = Some(ch);
+                continue;
+            }
+            run_bytes += ch_len;
+        } else {
+            prev_class = Some(cls);
+            run_bytes = ch_len;
+        }
+        prev_ch = Some(ch);
+    }
+    if chunk_start < text.len() {
+        total = total.saturating_add(bpe.encode_with_special_tokens(&text[chunk_start..]).len());
+    }
+    total
+}
+
 /// Phase P6 (R1) — count tokens in `text` using OpenAI's `cl100k_base`
 /// BPE encoding. This is the de-facto standard for Claude / GPT context
 /// budgeting and is shipped with `tiktoken-rs` (the BPE table is embedded
@@ -8092,7 +8166,7 @@ pub fn count_tokens_cl100k(text: &str) -> usize {
     static BPE: OnceLock<Option<tiktoken_rs::CoreBPE>> = OnceLock::new();
     let bpe = BPE.get_or_init(|| tiktoken_rs::cl100k_base().ok());
     if let Some(bpe) = bpe.as_ref() {
-        bpe.encode_with_special_tokens(text).len()
+        count_tokens_cl100k_linear(bpe, text)
     } else {
         // Defensive fallback — should never trigger in practice because
         // the BPE table is bundled in the crate, but we never want a

@@ -251,13 +251,15 @@ fn sr3_1079_touch_after_recall_uses_touch_many() {
     let end = fn_body.find("\n    }\n").expect("touch_after_recall end");
     let body = &fn_body[..end];
     assert!(
-        body.contains("db::touch_many(&conn, &id_refs"),
+        body.contains("db::touch_many(&conn, &id_refs")
+            || body.contains("db::touch_many(conn, &id_refs"),
         "touch_after_recall must call db::touch_many post-#1079"
     );
     // Anti-pin: the per-id db::touch loop must be gone (decay touch
     // is allowed inside an explicit BEGIN/COMMIT pair).
     assert!(
-        !body.contains("if let Err(e) = db::touch(&conn, id"),
+        !body.contains("if let Err(e) = db::touch(&conn, id")
+            && !body.contains("if let Err(e) = db::touch(conn, id"),
         "touch_after_recall must NOT loop db::touch per id post-#1079"
     );
 }

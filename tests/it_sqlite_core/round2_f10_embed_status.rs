@@ -415,3 +415,45 @@ fn local_embedder_cause_is_operator_only_3648() {
         "operator log must retain the complete local error chain: {rendered}"
     );
 }
+
+#[test]
+fn cl100k_linear_chunking_handles_64k_unbroken_runs_fast() {
+    use ai_memory::db::count_tokens_cl100k;
+
+    // Warm the OnceLock table before timing the pathological runs.
+    assert_eq!(
+        count_tokens_cl100k("The quick brown fox jumps over the lazy dog."),
+        10
+    );
+    // Special token immediately after 127 punctuation bytes must stay intact
+    // (127 '!' + 1 `<|endoftext|>` token, not split between '<' and '|').
+    let prefix = "!".repeat(127);
+    let prefix_tokens = count_tokens_cl100k(&prefix);
+    assert_eq!(
+        count_tokens_cl100k(&format!("{prefix}<|endoftext|>")),
+        prefix_tokens + 1
+    );
+
+    let cases: [(&str, String); 5] = [
+        ("ascii_letters", "x".repeat(65_530)),
+        ("ascii_spaces", " ".repeat(65_530)),
+        ("ascii_punct", "!".repeat(65_530)),
+        ("ascii_pipes", "|".repeat(65_530)),
+        ("utf8_letters", "é".repeat(32_765)),
+    ];
+    let started = std::time::Instant::now();
+    for (label, text) in &cases {
+        let count = count_tokens_cl100k(text);
+        assert!(count > 0, "{label}: expected non-zero token count");
+        assert_eq!(
+            count,
+            count_tokens_cl100k(text),
+            "{label}: token count must be deterministic"
+        );
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "all five 64 KiB unbroken runs must complete in linear time (took {:?})",
+        started.elapsed()
+    );
+}

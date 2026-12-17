@@ -248,45 +248,54 @@ where
     T: Send + 'static,
     F: FnOnce(&rusqlite::Connection) -> T + Send + 'static,
 {
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    let span = tracing::Span::current();
     tokio::task::spawn_blocking(move || {
-        let outcome =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<T, DbOpError> {
-                match pool_for(&db) {
-                    Ok(pool) => Ok(pool.with_conn(op)),
-                    Err(e) => {
-                        tracing::warn!(
-                            target: "ai_memory::read_pool",
-                            error = %e,
-                            "read-pool unavailable; falling back to the writer connection"
-                        );
-                        let guard = db.blocking_lock();
-                        // #3163 — this arm borrows the SHARED writer. A read
-                        // issued inside a foreign, unowned transaction would
-                        // observe that transaction's uncommitted rows, so sweep
-                        // first and fail the read closed if it cannot be
-                        // cleared. Wrong results are never an acceptable
-                        // degradation; fewer results are.
-                        if let Err(sweep) = crate::storage::connection::ensure_autocommit(&guard.0)
-                        {
-                            return Err(DbOpError::WriterTransactionUnclearable(sweep.to_string()));
+        tracing::dispatcher::with_default(&dispatch, || {
+            let _span_guard = span.enter();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || -> Result<T, DbOpError> {
+                    match pool_for(&db) {
+                        Ok(pool) => Ok(pool.with_conn(op)),
+                        Err(e) => {
+                            tracing::warn!(
+                                target: "ai_memory::read_pool",
+                                error = %e,
+                                "read-pool unavailable; falling back to the writer connection"
+                            );
+                            let guard = db.blocking_lock();
+                            // #3163 — this arm borrows the SHARED writer. A read
+                            // issued inside a foreign, unowned transaction would
+                            // observe that transaction's uncommitted rows, so sweep
+                            // first and fail the read closed if it cannot be
+                            // cleared. Wrong results are never an acceptable
+                            // degradation; fewer results are.
+                            if let Err(sweep) =
+                                crate::storage::connection::ensure_autocommit(&guard.0)
+                            {
+                                return Err(DbOpError::WriterTransactionUnclearable(
+                                    sweep.to_string(),
+                                ));
+                            }
+                            Ok(op(&guard.0))
                         }
-                        Ok(op(&guard.0))
                     }
+                },
+            ));
+            match outcome {
+                Ok(value) => value,
+                Err(payload) => {
+                    let detail = super::transport::panic_payload_detail(payload.as_ref());
+                    tracing::error!(
+                        target: "ai_memory::read_pool",
+                        detail = %detail,
+                        "#3164: db_read_op closure panicked; the request fails with 500 instead of \
+                         re-panicking the connection task"
+                    );
+                    Err(DbOpError::ClosurePanicked(detail))
                 }
-            }));
-        match outcome {
-            Ok(value) => value,
-            Err(payload) => {
-                let detail = super::transport::panic_payload_detail(payload.as_ref());
-                tracing::error!(
-                    target: "ai_memory::read_pool",
-                    detail = %detail,
-                    "#3164: db_read_op closure panicked; the request fails with 500 instead of \
-                     re-panicking the connection task"
-                );
-                Err(DbOpError::ClosurePanicked(detail))
             }
-        }
+        })
     })
     .await
     .map_err(|e| DbOpError::WorkerJoin(e.to_string()))?
