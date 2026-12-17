@@ -9,27 +9,6 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 use std::path::PathBuf;
 
-/// Operator Ed25519 private-key file name under the key dir (#1558 batch 6).
-pub(super) const OPERATOR_KEY_FILENAME: &str = "operator.key";
-
-/// Wire id reserved for the operator's keypair file on disk. Stored
-/// under the same directory as per-agent keys but treated specially
-/// — the agent_id resolution stack never returns this id; only the
-/// rules subcommand looks for it.
-pub const OPERATOR_KEY_ID: &str = "operator";
-
-/// `attest_level` stamped on rules after the operator signs them.
-/// Re-exported from the governance layer so the rules table and the
-/// `signed_events` audit chain share one source of truth for the
-/// literal (see [`crate::governance::rules_store::OPERATOR_SIGNED_ATTEST_LEVEL`]).
-pub const OPERATOR_SIGNED_LEVEL: &str =
-    crate::governance::rules_store::OPERATOR_SIGNED_ATTEST_LEVEL;
-
-/// Length of a raw Ed25519 signing-key seed on disk.
-pub(super) const ED25519_SEED_LEN: usize = ed25519_dalek::SECRET_KEY_LENGTH;
-/// Length of a raw Ed25519 verifying-key on disk (decoded base64).
-pub(super) const ED25519_PUBLIC_LEN: usize = ed25519_dalek::PUBLIC_KEY_LENGTH;
-
 #[derive(Args)]
 pub struct RulesArgs {
     /// Override the default key storage directory.

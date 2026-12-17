@@ -3,7 +3,6 @@
 
 //! Tail, follow, and poll-path structural tests for `cli::logs`.
 
-use super::follow_edge_tests::poll_once;
 use super::types::*;
 use super::*;
 use std::io::Write;
@@ -681,14 +680,18 @@ fn logs_tail_follow_no_raw_open_besides_open_followed_8145() {
     assert_eq!(open_spellings("let f = fs::File::open(&p)?;"), 1);
 }
 
-/// Make a FIFO at `path` (no shell, no subprocess).
-#[cfg(unix)]
-pub(super) fn make_fifo(path: &Path) {
-    use std::os::unix::ffi::OsStrExt as _;
-    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `c` is a valid NUL-terminated path that outlives the call.
-    let rc = unsafe { libc::mkfifo(c.as_ptr(), 0o644) };
-    assert_eq!(rc, 0, "mkfifo failed");
+/// One `follow_poll` against `dir`, returning (stdout, stderr). No sleeps,
+/// no threads: every test drives the poll seam directly.
+pub(super) fn poll_once(dir: &Path, state: &mut FollowState) -> (String, String) {
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    {
+        let mut out = output(&mut stdout, &mut stderr);
+        follow_poll(dir, state, &Filters::default(), &mut out).unwrap();
+    }
+    (
+        String::from_utf8(stdout).unwrap(),
+        String::from_utf8(stderr).unwrap(),
+    )
 }
 
 /// One poll on a worker thread, bounded: `None` when it did not return in

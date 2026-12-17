@@ -153,13 +153,13 @@ pub(super) fn print_reflection_report(
     for e in &r.errors {
         writeln!(out.stdout, "    - {e}")?;
     }
-    for prop in &r.dry_run_proposals {
+    for proposal in &r.dry_run_proposals {
         writeln!(
             out.stdout,
             "  proposal: ns='{}' title='{}' sources={}",
-            prop.namespace,
-            prop.proposed_title,
-            prop.source_ids.len()
+            proposal.namespace,
+            proposal.proposed_title,
+            proposal.source_ids.len()
         )?;
     }
     Ok(())

@@ -66,7 +66,6 @@ const SCANNED_FILES: &[&str] = &[
     concat!("src", "/cli/install/targets_snippet_tests.rs"),
     concat!("src", "/cli/install/hooks_tests.rs"),
     concat!("src", "/cli/rules/types.rs"),
-    concat!("src", "/cli/rules/keys.rs"),
     concat!("src", "/cli/rules/format.rs"),
     concat!("src", "/cli/rules/commands_tests.rs"),
     concat!("src", "/cli/rules/signing_tests.rs"),
@@ -1710,10 +1709,6 @@ sibling_cell!(
 sibling_cell!(
     cleartext_msgs_sibling_cli_rules_types,
     concat!("src", "/cli/rules/types.rs")
-);
-sibling_cell!(
-    cleartext_msgs_sibling_cli_rules_keys,
-    concat!("src", "/cli/rules/keys.rs")
 );
 sibling_cell!(
     cleartext_msgs_sibling_cli_rules_format,

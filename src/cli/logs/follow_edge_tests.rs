@@ -3,9 +3,9 @@
 
 //! Rotation, symlink, FIFO, and truncation edge-case tests for `cli::logs`.
 
-use super::tail_tests::{
-    append, bounded_poll, make_fifo, make_log, make_unopenable, open_state, output,
-};
+use super::tail_tests::{append, bounded_poll, make_log, make_unopenable, open_state, poll_once};
+#[cfg(unix)]
+use super::test_helpers::make_fifo;
 use super::types::*;
 use super::*;
 use std::io::Write;
@@ -550,20 +550,6 @@ fn logs_tail_follow_drains_renamed_old_file_before_switch_7950() {
         s, "late-old\nfresh-new\n",
         "old tail precedes new file: {s:?}"
     );
-}
-
-/// One `follow_poll` against `dir`, returning (stdout, stderr). No sleeps,
-/// no threads: every test drives the poll seam directly.
-pub(super) fn poll_once(dir: &Path, state: &mut FollowState) -> (String, String) {
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    {
-        let mut out = output(&mut stdout, &mut stderr);
-        follow_poll(dir, state, &Filters::default(), &mut out).unwrap();
-    }
-    (
-        String::from_utf8(stdout).unwrap(),
-        String::from_utf8(stderr).unwrap(),
-    )
 }
 
 /// #7963 - an unterminated final fragment at the tail pass is not printed

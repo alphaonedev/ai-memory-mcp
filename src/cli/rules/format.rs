@@ -9,14 +9,6 @@ use crate::models::field_names;
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 
-/// Resolve the caller's agent_id for `created_by` provenance. Uses
-/// the same NHI vocabulary as the rest of the CLI. Falls back to a
-/// process-bound id if env / clientInfo resolution fails.
-pub(super) fn resolve_agent_id() -> String {
-    crate::identity::resolve_agent_id(None, None)
-        .unwrap_or_else(|_| format!("anonymous:pid-{}", std::process::id()))
-}
-
 /// Build an [`AgentAction`] from `kind` + JSON payload. Used by
 /// `rules check` to mirror the harness PreToolUse hook input.
 pub(super) fn build_action(kind: &str, payload_json: &str) -> Result<AgentAction> {

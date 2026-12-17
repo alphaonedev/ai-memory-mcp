@@ -737,8 +737,8 @@ fn keygen_force_failure_preserves_existing_keys_10358() {
     let _reset = SeamReset;
 
     for (step, errno) in [
-        (seam::Step::FileSync, libc::EIO),
-        (seam::Step::Rename, libc::ENOSPC),
+        (seam::Step::FileSync, super::test_errnos::EIO),
+        (seam::Step::Rename, super::test_errnos::ENOSPC),
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
         let key_path = dir.path().join("operator.key");
@@ -807,7 +807,7 @@ fn keygen_without_force_not_durable_reports_error_10358() {
     let pub_path = pub_sibling_path(&key_path);
 
     seam::reset();
-    seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, 1);
+    seam::inject_step_errno_at(seam::Step::DirSync, super::test_errnos::EIO, 1);
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut out = CliOutput {

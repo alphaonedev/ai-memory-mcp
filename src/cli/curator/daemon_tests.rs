@@ -34,7 +34,7 @@ pub(super) async fn curator_daemon_mode_short_loop_returns_on_shutdown() {
     args.interval_secs = 60; // clamped; the shutdown check is on each loop
     args.dry_run = true;
 
-    let kicker = tokio::spawn(kick_after_shutdown_handlers_ready(libc::SIGINT));
+    let kicker = tokio::spawn(kick_after_shutdown_handlers_ready(ShutdownSignal::Int));
 
     let mut stdout = Vec::<u8>::new();
     let mut stderr = Vec::<u8>::new();
@@ -84,7 +84,7 @@ pub(super) async fn curator_daemon_mode_returns_on_sigterm() {
     args.interval_secs = 60; // clamped; shutdown checked each loop
     args.dry_run = true;
 
-    let kicker = tokio::spawn(kick_after_shutdown_handlers_ready(libc::SIGTERM));
+    let kicker = tokio::spawn(kick_after_shutdown_handlers_ready(ShutdownSignal::Term));
 
     let mut stdout = Vec::<u8>::new();
     let mut stderr = Vec::<u8>::new();

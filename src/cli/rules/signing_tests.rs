@@ -4,7 +4,6 @@
 //! Seed-rule signing and mutation-gate tests for `cli::rules`.
 
 use super::commands_tests::*;
-use super::keys::*;
 use super::types::*;
 use super::*;
 

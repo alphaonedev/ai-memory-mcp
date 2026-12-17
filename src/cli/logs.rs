@@ -745,6 +745,19 @@ fn run_archive(dir: &Path, cfg: &LoggingConfig, out: &mut CliOutput<'_>) -> Resu
 }
 
 #[cfg(test)]
+mod test_helpers {
+    /// Make a FIFO at `path` (no shell, no subprocess).
+    #[cfg(unix)]
+    pub(super) fn make_fifo(path: &std::path::Path) {
+        use std::os::unix::ffi::OsStrExt as _;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c` is a valid NUL-terminated path that outlives the call.
+        let rc = unsafe { libc::mkfifo(c.as_ptr(), 0o644) };
+        assert_eq!(rc, 0, "mkfifo failed");
+    }
+}
+
+#[cfg(test)]
 #[path = "logs/archive_purge_tests.rs"]
 mod archive_purge_tests;
 #[cfg(test)]

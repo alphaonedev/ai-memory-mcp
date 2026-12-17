@@ -325,7 +325,6 @@ mod tests {
         lineage_row_count, seal_state_for, signed_attestation_count,
     };
     #[allow(unused_imports)]
-    #[allow(unused_imports)]
     pub(super) use super::recovery_tests::head_summary;
 }
 

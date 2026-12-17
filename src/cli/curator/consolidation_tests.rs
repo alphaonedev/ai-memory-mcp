@@ -126,7 +126,7 @@ async fn store_url_sqlite_daemon_loop_returns_on_shutdown() {
     args.daemon = true;
     args.interval_secs = 60;
     args.dry_run = true;
-    let kicker = tokio::spawn(kick_after_shutdown_handlers_ready(libc::SIGINT));
+    let kicker = tokio::spawn(kick_after_shutdown_handlers_ready(ShutdownSignal::Int));
     let mut stdout = Vec::<u8>::new();
     let mut stderr = Vec::<u8>::new();
     let mut out = crate::cli::CliOutput::from_std(&mut stdout, &mut stderr);

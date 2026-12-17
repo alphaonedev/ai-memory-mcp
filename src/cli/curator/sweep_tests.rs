@@ -609,19 +609,31 @@ fn build_curator_llm_with_smart_tier_runs_body() {
     // No assertion on the value; the test exercises lines 55-56.
 }
 
+/// POSIX shutdown signal to self-fire in subprocess-isolated daemon tests.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+pub(super) enum ShutdownSignal {
+    Int,
+    Term,
+}
+
 /// #3585 — wait until `install_shutdown_listener` has installed
 /// handlers, then self-signal. Returns whether the kicker fired.
 /// False means handlers never became ready: the caller MUST panic
 /// rather than SIGTERM a not-ready process (the whole `--lib` binary
 /// would die under the default disposition).
 #[cfg(unix)]
-pub(super) async fn kick_after_shutdown_handlers_ready(sig: i32) -> bool {
+pub(super) async fn kick_after_shutdown_handlers_ready(sig: ShutdownSignal) -> bool {
     if !super::shutdown_handlers_ready::wait(std::time::Duration::from_secs(10)).await {
         return false;
     }
-    // SAFETY: kill(getpid, sig) is well-defined on POSIX.
+    let signum = match sig {
+        ShutdownSignal::Int => libc::SIGINT,
+        ShutdownSignal::Term => libc::SIGTERM,
+    };
+    // SAFETY: kill(getpid, signum) is well-defined on POSIX.
     unsafe {
-        libc::kill(libc::getpid(), sig);
+        libc::kill(libc::getpid(), signum);
     }
     true
 }

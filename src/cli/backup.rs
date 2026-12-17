@@ -11,13 +11,6 @@ mod restore_checks;
 mod selection;
 mod types;
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-#[path = "backup/tests/cov_refusal_3521_tests.rs"]
-mod cov_backup_refusal_arms_3521;
-
 pub use selection::signing_posture;
 #[allow(unused_imports)]
 pub(crate) use types::PG_NATIVE_BACKUP_BUILD;
@@ -1214,4 +1207,34 @@ fn run_restore_with(
         &reappeared,
         policy,
     )
+}
+
+#[cfg(test)]
+#[path = "backup/tests/cov_refusal_3521_tests.rs"]
+mod cov_backup_refusal_arms_3521;
+
+#[cfg(test)]
+mod tests {
+    pub(super) use super::manifest;
+    pub(super) use super::selection::*;
+    pub(super) use super::types::*;
+    pub(super) use super::*;
+    pub(self) use crate::cli::test_utils::{TestEnv, seed_memory};
+
+    mod core_tests;
+    mod restore_tests;
+    pub(self) use core_tests::{
+        backup_policy, run_backup, run_restore, test_backup_policy, test_operator_key,
+        test_restore_policy,
+    };
+    pub(self) use restore_tests::{
+        find_pre_restore_copy, manifest_path_for, raw_connection, resign_manifest, snapshot_count,
+        take_backup,
+    };
+
+    // Existing focused test suites under `src/cli/backup/tests/`:
+    mod pair_dir_sync_10253;
+    mod publish_3550;
+    mod signed_manifest_3199;
+    mod symlink_follow_8950;
 }

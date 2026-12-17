@@ -66,12 +66,24 @@ const CONSOLE_SUBSCRIBER_SURFACES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Production submodules extracted from `CONSOLE_SUBSCRIBER_SURFACES` that must
+/// also be scanned by the negative `tracing_subscriber::fmt()` guard (even
+/// though the funnel call itself lives in the entrypoint facade).
+const CONSOLE_SUBSCRIBER_SUBMODULES: &[(&str, &str)] = &[
+    (concat!("src", "/cli/sync/merge.rs"), "sync-daemon"),
+    (concat!("src", "/cli/sync/attest.rs"), "sync-daemon"),
+    (concat!("src", "/cli/sync/types.rs"), "sync-daemon"),
+];
+
 /// DENIED: no production file outside the funnel may build its own console
 /// subscriber, because the writer would default to stdout again.
 #[test]
 fn no_production_file_builds_its_own_console_subscriber_3436() {
     let mut offenders = Vec::new();
-    for (file, why) in CONSOLE_SUBSCRIBER_SURFACES {
+    for (file, why) in CONSOLE_SUBSCRIBER_SURFACES
+        .iter()
+        .chain(CONSOLE_SUBSCRIBER_SUBMODULES.iter())
+    {
         let src = production_text(&read(file));
         if src.contains("tracing_subscriber::fmt()") {
             offenders.push(format!(

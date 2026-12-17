@@ -229,22 +229,11 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "544c82b037f2b620790b45ea0bd7c0e7",
         "544c82b037f2b620790b45ea0bd7c0e7",
     ]),
-    ("src/cli/curator/consolidation_tests.rs", &[
-        "baeb786d822a2fcf0bea0bffbe5b304c",
-    ]),
-    (concat!("src", "/cli/curator/daemon_tests.rs"), &[
-        "baeb786d822a2fcf0bea0bffbe5b304c",
-        "0479a738567081f4569ff1bcd9669c5a",
-    ]),
-    (concat!("src", "/cli/curator/reports.rs"), &[
-        "c80f7d4933ef95b2a3ca6947e5f5c6bc",
-        "847569960b016e854a0a5da710dacac2",
-        "847569960b016e854a0a5da710dacac2",
-        "847569960b016e854a0a5da710dacac2",
-    ]),
-    (concat!("src", "/cli/curator/sweep_tests.rs"), &[
-        "3dc56656a561fa5e1eedaeb519f593f9",
-        "3dc56656a561fa5e1eedaeb519f593f9",
+    ("src/cli/curator/sweep_tests.rs", &[
+        "57954c9caf756ddf93a314f0c83b1185",
+        "57954c9caf756ddf93a314f0c83b1185",
+        "53e90ff969736f6180a353a597e460a1",
+        "53e90ff969736f6180a353a597e460a1",
         "b175cd1ca62904034171061e8709f416",
         "b175cd1ca62904034171061e8709f416",
         "b175cd1ca62904034171061e8709f416",
@@ -416,8 +405,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ]),
     ("src/cli/logs.rs", &[
         "bc773e2146cf65158bd9bfa5484f35fa",
-    ]),
-    (concat!("src", "/cli/logs/tail_tests.rs"), &[
         "16e435026ee16b869d9540d9793d3cd3",
     ]),
     ("src/cli/promote.rs", &[
@@ -427,16 +414,11 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "544c82b037f2b620790b45ea0bd7c0e7",
     ]),
     ("src/cli/rules.rs", &[
-        "09ec27ae81219369d3256a4790aa1e86",
-        "09ec27ae81219369d3256a4790aa1e86",
-    ]),
-    (concat!("src", "/cli/rules/format.rs"), &[
         "cb99b812fcfd6200c86672091316a5e2",
-    ]),
-    (concat!("src", "/cli/rules/keygen_tests.rs"), &[
-        "e2fb0938a0087882685aaf2bf427de84",
-        "e2fb0938a0087882685aaf2bf427de84",
-        "23209e694abed853b0c90e7aa8e0dad5",
+        "09ec27ae81219369d3256a4790aa1e86",
+        "09ec27ae81219369d3256a4790aa1e86",
+        "0a5dea7a83f70db6e6df7c1d61cfb30f",
+        "eb8e5936c9eb251d6d86e19ae5d32203",
     ]),
     ("src/cli/shell.rs", &[
         "a1a8adec24acf72e080fa2bd9e5fb4e9",
