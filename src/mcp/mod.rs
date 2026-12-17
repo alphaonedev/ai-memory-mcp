@@ -77,9 +77,6 @@ pub(super) static SHARED_PERMISSION_RULES_GUARD: std::sync::Mutex<()> = std::syn
 use crate::config::FeatureTier;
 #[cfg(test)]
 use crate::db;
-#[cfg(test)]
-pub(crate) use backfill::embed_rows_with_fallback;
-#[cfg(not(test))]
 pub(crate) use backfill::embed_rows_with_fallback;
 pub use backfill::{
     BackfillProgress, DEFAULT_EMBED_BACKFILL_BATCH_SIZE, run_embedding_backfill,

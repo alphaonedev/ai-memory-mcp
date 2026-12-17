@@ -370,17 +370,25 @@ fn handler_param_reads_are_declared_in_the_tool_schema_3171() {
         }
     }
 
-    // #3171 Fable MED (5) — dispatcher-owned handlers live in src/mcp/mod.rs
-    // (`memory_offload` / `memory_deref` `arguments.get(AGENT_ID)`).
-    let dispatcher_wrappers = pathpin::pin_file(manifest.join("src/mcp/dispatch_wrappers.rs"));
-    let dispatcher_router = pathpin::pin_file(manifest.join("src/mcp/dispatch.rs"));
-    let dispatcher_server = pathpin::pin_file(manifest.join("src/mcp/server.rs"));
-    let dispatcher_src = format!(
-        "{}\n{}\n{}",
-        std::fs::read_to_string(&dispatcher_wrappers).expect("mcp/dispatch_wrappers.rs readable"),
-        std::fs::read_to_string(&dispatcher_router).expect("mcp/dispatch.rs readable"),
-        std::fs::read_to_string(&dispatcher_server).expect("mcp/server.rs readable"),
-    );
+    // #3171 Fable MED (5) — dispatcher-owned handlers and parameter readers
+    // (previously in monolithic mod.rs) span the extracted core MCP modules.
+    let mcp_dir = pathpin::pin_dir(manifest.join("src/mcp"));
+    let mut dispatcher_src = String::new();
+    for file_name in [
+        "dispatch_wrappers.rs",
+        "dispatch.rs",
+        "server.rs",
+        "protocol.rs",
+        "audit_bridge.rs",
+        "governance_gates.rs",
+        "mod.rs",
+    ] {
+        let pinned = pathpin::pin_file(mcp_dir.join(file_name));
+        let text = std::fs::read_to_string(&pinned)
+            .unwrap_or_else(|e| panic!("mcp/{file_name} readable: {e}"));
+        dispatcher_src.push_str(&text);
+        dispatcher_src.push('\n');
+    }
     let dispatcher_cleaned = strip_comments(&dispatcher_src);
     unit_reads
         .entry("dispatcher".into())

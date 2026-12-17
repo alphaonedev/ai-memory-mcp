@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 /// silent drift between dispatch-arm tables and audit/governance
 /// allowlists.
 ///
-/// **Invariants pinned by the registry-level pin tests below
-/// (`tool_names::pin_tests`):**
+/// **Invariants pinned by the registry-level pin tests
+/// (`registry_tests.rs`):**
 ///
 /// - Every const's value is byte-equal to the historical wire string
 ///   it replaces; the wire layer still emits `"memory_store"` as the

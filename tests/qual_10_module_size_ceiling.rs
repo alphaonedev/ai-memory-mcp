@@ -570,22 +570,8 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // re-measures this file on the resolved tree and re-cuts to that actual; 17_447 is the
     // branch truth, not the chain's. Never lower.
     // v1.0.3 Phase 3B — decomposed 17,581-line god file into strictly acyclic submodules;
-    // ratcheted mod.rs ceiling 17_600 -> 1_150 and pinned every extracted submodule.
-    ("src/mcp/mod.rs", 1_150),
-    ("src/mcp/tool_schema.rs", 520),
-    ("src/mcp/registry.rs", 220),
-    ("src/mcp/registry_wire.rs", 980),
-    ("src/mcp/protocol.rs", 220),
-    ("src/mcp/audit_bridge.rs", 250),
-    ("src/mcp/namespace_standard.rs", 260),
-    ("src/mcp/governance_gates.rs", 420),
-    ("src/mcp/signal_hooks.rs", 230),
-    ("src/mcp/backfill.rs", 520),
-    ("src/mcp/dispatch_wrappers.rs", 1_620),
-    ("src/mcp/dispatch.rs", 600),
-    ("src/mcp/server.rs", 1_250),
-    ("src/mcp/tools/recall.rs", 1_120),
-    ("src/mcp/tools/recall_decorate.rs", 580),
+    // ratcheted mod.rs ceiling 17_600 -> 1_150 and pinned every extracted submodule in
+    // MCP_MODULE_SIZE_CEILINGS below (resolved via pathpin::pin_dir(MCP_ROOT)).
     /* Historical mod.rs bump log: #3393-v2 QUAL-6 fix: `dispatch_memory_capture_turn` renders the now anyhow-typed `handle_capture_turn_mcp` into the legacy String envelope at the dispatch boundary (+1 `.map_err` line, +2 comment lines); MEASURED 17_450, ceiling 17_447 -> 17_450 exact, lockstep, never lower. PRIOR: #3297 re-MEASURED 17_345 on 1880b1cc (`wc -l`; ceiling 17_400 unchanged, 55 headroom). PRIOR: 2026-08-31 #3329 QUAL-10: the non-blocking boot embedding backfill — the `backfill_on_boot` dispatch in `run_mcp_server`, `run_embedding_backfill_bounded` + `BackfillProgress` + `BOOT_BACKFILL_BLOCKING_BUDGET` + `spawn_boot_backfill`, plus the bounded/background backfill regression tests — lands mcp/mod.rs at MEASURED 17_073. Ceiling 16_890 -> 17_150 (+77 headroom, lockstep, never lower). PRIOR: 2026-08-29 B15 QUAL-10: MEASURED 16_809 after Wave-2 B6 MCP fail-closed allowlist. Ceiling 16_760 -> 16_890 (+81 headroom, lockstep, never lower). PRIOR: 2026-08-24 (#3220 rebase onto 72e4c100): MEASURED 16_683. Ceiling 16_680 -> 16_760 (+77 headroom). PRIOR: 2026-08-22 (#3171/#3204): tools/call envelope pins (non-object `arguments` → -32602; absent `arguments` still means `{}`; reserved-sentinel `agent_id` cannot stamp the audit actor) land the file at 16_564+~70; ceiling 16_580 -> 16_680 (+headroom, lockstep). PRIOR: 2026-08-16 #2983-#2987 QUAL-10 (Batman auto-atomise remediation, 5-agent vote 4d3ea1c5): the bounded single-consumer atomise worker wiring in `run_mcp_server` (the drain-time atomiser cell + its reload re-seed + the #2985 curator-less boot WARN), the `atomise_queue` field on `ToolDispatchCtx` + `handle_request`, the `AtomiseWiring` forward in `dispatch_memory_store`, and the `handle_store_with_atomise_for_tests` injection entry point land the file at 16_495; ceiling 16_400 -> 16_580 (+85 headroom, lockstep). PRIOR: 2026-08-04 #2544 (CB-15): the namespace-standard lifecycle/expiry
     guard in lookup_namespace_standard (a non-live standard is no longer
     served into recall/session_start) + the inject_namespace_standard_skips_non_live_standard_2544
@@ -1720,22 +1706,69 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     ("src/llm.rs", 7_200),
 ];
 
+/// Root directory for MCP submodule ceilings (pinned via `pathpin::pin_dir`).
+const MCP_ROOT: &str = "src/mcp";
+
+/// Per-file ceilings under `MCP_ROOT`, pinned via `pathpin::pin_dir` +
+/// `pathpin::pin_file` so every Phase 3B extracted submodule stays bounded.
+const MCP_MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
+    ("mod.rs", 1_150),
+    ("tool_schema.rs", 520),
+    ("registry.rs", 220),
+    ("registry_wire.rs", 980),
+    ("protocol.rs", 220),
+    ("audit_bridge.rs", 250),
+    ("namespace_standard.rs", 260),
+    ("governance_gates.rs", 420),
+    ("signal_hooks.rs", 230),
+    ("backfill.rs", 520),
+    ("dispatch_wrappers.rs", 1_620),
+    ("dispatch.rs", 600),
+    ("server.rs", 1_250),
+    ("tools/recall.rs", 1_120),
+    ("tools/recall_decorate.rs", 580),
+    ("tools/store/types.rs", 75),
+];
+
 /// A ceiling-table path resolved against the crate root (not the cwd).
 fn manifest_path(rel: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
 }
 
+/// All `(display_label, pinned_file, ceiling)` rows across both top-level
+/// and MCP submodule tables.
+fn all_ceiling_entries() -> Vec<(String, std::path::PathBuf, usize)> {
+    let mut entries: Vec<(String, std::path::PathBuf, usize)> = MODULE_SIZE_CEILINGS
+        .iter()
+        .map(|(path, ceiling)| {
+            (
+                (*path).to_string(),
+                pathpin::pin_file(manifest_path(path)),
+                *ceiling,
+            )
+        })
+        .collect();
+    let mcp_dir = pathpin::pin_dir(manifest_path(MCP_ROOT));
+    for (rel, ceiling) in MCP_MODULE_SIZE_CEILINGS {
+        entries.push((
+            format!("{MCP_ROOT}/{rel}"),
+            pathpin::pin_file(mcp_dir.join(rel)),
+            *ceiling,
+        ));
+    }
+    entries
+}
+
 #[test]
 fn qual_10_no_module_exceeds_size_ceiling() {
     let mut violations: Vec<String> = Vec::new();
-    for (path, ceiling) in MODULE_SIZE_CEILINGS {
+    for (path, pinned, ceiling) in all_ceiling_entries() {
         // A row whose file is gone is a red (#7260): a moved or split module
         // must drop or rename its row in the same change, never silently
         // lose its ceiling. `pin_file` panics naming the missing path.
-        let content = fs::read_to_string(pathpin::pin_file(manifest_path(path)))
-            .unwrap_or_else(|e| panic!("read {path}: {e}"));
+        let content = fs::read_to_string(&pinned).unwrap_or_else(|e| panic!("read {path}: {e}"));
         let line_count = content.lines().count();
-        if line_count > *ceiling {
+        if line_count > ceiling {
             violations.push(format!(
                 "  {path}: actual {line_count} LOC > ceiling {ceiling} LOC \
                  (bump ceiling in lockstep or split the module)",
@@ -1758,14 +1791,13 @@ fn qual_10_ceiling_table_is_aspirational_not_ratcheting_up() {
     // fires. This test surfaces excessive headroom so the table
     // gets tightened on every refactor.
     let mut weak_ceilings: Vec<String> = Vec::new();
-    for (path, ceiling) in MODULE_SIZE_CEILINGS {
-        let content = fs::read_to_string(pathpin::pin_file(manifest_path(path)))
-            .unwrap_or_else(|e| panic!("read {path}: {e}"));
+    for (path, pinned, ceiling) in all_ceiling_entries() {
+        let content = fs::read_to_string(&pinned).unwrap_or_else(|e| panic!("read {path}: {e}"));
         let line_count = content.lines().count();
         // Headroom ratio: ceiling / actual. Tighten when > 1.50
         // (i.e. ceiling > 1.5 * actual). Use integer math to keep
         // clippy::cast_precision_loss happy on usize → f64.
-        if line_count > 0 && *ceiling > line_count + (line_count / 2) {
+        if line_count > 0 && ceiling > line_count + (line_count / 2) {
             weak_ceilings.push(format!(
                 "  {path}: ceiling {ceiling}, actual {line_count} \
                  (headroom > 50%; tighten to ~{}).",

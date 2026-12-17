@@ -313,8 +313,8 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         for hm in re.finditer(r'\bfrom_fn(?:_with_state)?\s*\(', t):
             for nm in _path_args(t, hm.end()-1):
                 HTTP_ROOTS.add(nm)
-    for mcp_rel in ('src/mcp/mod.rs', 'src/mcp/dispatch_wrappers.rs'):
-        mcp = files.get(mcp_rel)
+    for mcp_name in ('mod.rs', 'dispatch_wrappers.rs'):
+        mcp = files.get(f'src/mcp/{mcp_name}')
         if mcp:
             for hm in re.finditer(r'register_mcp_tool!\s*\(\s*[^,]+,\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)', mcp['text']):
                 MCP_ROOTS.add(last_seg(hm.group(1)))

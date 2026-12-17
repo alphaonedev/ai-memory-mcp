@@ -44,7 +44,7 @@ use crate::db;
 use crate::llm::{self, OllamaClient};
 use crate::models::{GovernancePolicy, Memory};
 
-use super::AUTONOMY_MIN_CONTENT_LEN;
+use super::types::AUTONOMY_MIN_CONTENT_LEN;
 
 /// Eligibility-gate short-circuit reason for the autonomy-hook pass.
 /// Returns `None` when the hooks are eligible to run.

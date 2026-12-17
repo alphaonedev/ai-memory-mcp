@@ -58,8 +58,9 @@ use std::path::{Path, PathBuf};
 #[path = "common/cfg_test_modules.rs"]
 mod cfg_test_modules;
 
-const MCP_DISPATCH_WRAPPERS: &str = "src/mcp/dispatch_wrappers.rs";
-const MCP_DISPATCH: &str = "src/mcp/dispatch.rs";
+const MCP_DIR: &str = "src/mcp";
+const MCP_DISPATCH_WRAPPERS: &str = "dispatch_wrappers.rs";
+const MCP_DISPATCH: &str = "dispatch.rs";
 const LIB: &str = "src/lib.rs";
 const ROUTES: &str = "src/handlers/routes.rs";
 const VISIBILITY: &str = "src/visibility.rs";
@@ -89,6 +90,12 @@ const WRAPPER_REDERIVATION_TOKENS: &[&str] = &[
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn read_mcp(name: &str) -> String {
+    let dir = pathpin::pin_dir(root().join(MCP_DIR));
+    let p = pathpin::pin_file(dir.join(name));
+    fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
 }
 
 fn read(rel: &str) -> String {
@@ -353,7 +360,7 @@ fn allow_keys(surface: &str) -> BTreeSet<String> {
 
 #[test]
 fn mcp_dispatch_table_is_a_complete_inventory_of_ctx_taking_wrappers_3549() {
-    let mcp = read(MCP_DISPATCH_WRAPPERS);
+    let mcp = read_mcp(MCP_DISPATCH_WRAPPERS);
     let table = parse_dispatch_table(&mcp);
     let wrappers = parse_dispatch_wrappers(&mcp);
     assert!(
@@ -435,7 +442,11 @@ fn assert_mcp_chokepoint(mcp_src: &str) -> Result<(), String> {
 
 #[test]
 fn mcp_tools_call_arm_resolves_authority_before_the_table_lookup_3549() {
-    let mcp = format!("{}\n{}", read(MCP_DISPATCH_WRAPPERS), read(MCP_DISPATCH));
+    let mcp = format!(
+        "{}\n{}",
+        read_mcp(MCP_DISPATCH_WRAPPERS),
+        read_mcp(MCP_DISPATCH)
+    );
     assert_mcp_chokepoint(&mcp).unwrap_or_else(|e| panic!("{e}"));
 }
 
@@ -461,12 +472,15 @@ fn mcp_ctx_is_constructed_at_exactly_one_site_3549() {
         1,
         "ToolDispatchCtx must be constructed ONLY in the tools/call arm; found {sites:?}"
     );
-    assert!(sites[0].starts_with(MCP_DISPATCH), "{sites:?}");
+    assert!(
+        sites[0].starts_with(&format!("{MCP_DIR}/{MCP_DISPATCH}")),
+        "{sites:?}"
+    );
 }
 
 #[test]
 fn mcp_dispatch_wrappers_do_not_rederive_the_caller_3549() {
-    let mcp = read(MCP_DISPATCH_WRAPPERS);
+    let mcp = read_mcp(MCP_DISPATCH_WRAPPERS);
     let region = strip_line_comments(wrapper_region(&mcp));
     for tok in WRAPPER_REDERIVATION_TOKENS {
         assert!(
@@ -767,14 +781,22 @@ fn every_read_only_tool_calls_the_read_funnel_or_is_allowlisted_3549() {
 
 #[test]
 fn detector_catches_a_ctx_literal_without_authority_3549() {
-    let mcp = format!("{}\n{}", read(MCP_DISPATCH_WRAPPERS), read(MCP_DISPATCH));
+    let mcp = format!(
+        "{}\n{}",
+        read_mcp(MCP_DISPATCH_WRAPPERS),
+        read_mcp(MCP_DISPATCH)
+    );
     let broken = mcp.replacen(CTX_AUTHORITY_FIELD, "", 1);
     assert!(assert_mcp_chokepoint(&broken).is_err());
 }
 
 #[test]
 fn detector_catches_a_lookup_before_the_resolver_3549() {
-    let mcp = format!("{}\n{}", read(MCP_DISPATCH_WRAPPERS), read(MCP_DISPATCH));
+    let mcp = format!(
+        "{}\n{}",
+        read_mcp(MCP_DISPATCH_WRAPPERS),
+        read_mcp(MCP_DISPATCH)
+    );
     // Move the resolver call textually after the lookup by renaming the
     // real one and planting a fake one after the lookup.
     let broken = mcp
