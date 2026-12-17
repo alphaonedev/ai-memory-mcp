@@ -79,20 +79,16 @@ fn collect_production_sources(dir: &Path, out: &mut Vec<String>) {
 #[test]
 fn issue_2391_every_broadcast_quorum_fn_has_a_production_caller() {
     let sync_dir = pathpin::pin_rs_root(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/federation/sync"),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("federation")
+            .join("sync"),
         5,
     );
 
-    // Harvest every outbound fanout entry point across src/federation/sync/*.rs.
+    // Harvest every outbound fanout entry point across the federation sync submodules.
     let mut broadcasts: BTreeSet<String> = BTreeSet::new();
-    for entry in fs::read_dir(&sync_dir)
-        .expect("read src/federation/sync")
-        .flatten()
-    {
-        let path = entry.path();
-        if path.extension().is_none_or(|e| e != "rs") {
-            continue;
-        }
+    for path in pathpin::pin_files(&sync_dir, pathpin::RS_GLOB, 5) {
         let sync_src = fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
             .replace("\r\n", "\n");

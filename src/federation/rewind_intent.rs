@@ -27,7 +27,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
-use super::FederationConfig;
+use super::config::FederationConfig;
 use super::peer_tasks::PeerTasks;
 use super::signing::ED25519_PREFIX;
 use super::sync::ack::AckOutcome;

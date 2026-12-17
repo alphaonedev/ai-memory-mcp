@@ -18,8 +18,9 @@
 //!      `src/storage/mod.rs`.
 //!   3. `src/hooks/executor.rs` calls `wire_check::check_governed(...)`
 //!      before `Command::new(...).spawn()` (daemon-only `ProcessSpawn`).
-//!   4. `src/federation/sync.rs` calls `wire_check::check_governed(...)`
-//!      before the outbound peer POST (daemon-only `NetworkRequest`).
+//!   4. `src/federation/sync/` calls `wire_check::check_governed(...)`
+//!      (directly or via `build_governed_peer_post`) before every outbound peer
+//!      POST (daemon-only `NetworkRequest`).
 //!   5. `src/llm.rs` calls `wire_check::check_anyhow(...)` before the
 //!      Ollama HTTP request.
 //!   6. `src/mcp/tools/skill_export.rs` calls `wire_check::check(...)`
@@ -32,7 +33,10 @@
 //! `tests/governance_wire_points.rs` (refuse path) and
 //! `tests/governance_storage_insert_hook.rs` (`PRE_WRITE` path).
 
-use std::path::PathBuf;
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
+use std::path::{Path, PathBuf};
 
 fn src(file: &str) -> String {
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
@@ -110,19 +114,67 @@ fn hooks_executor_invokes_wire_check_before_command_spawn() {
 
 #[test]
 fn federation_sync_invokes_wire_check_before_peer_post() {
-    let body = src("src/federation/sync/transport.rs");
-    assert!(
-        body.contains("wire_check::check_governed(&net_action)"),
-        "src/federation/sync/transport.rs must call wire_check::check_governed(&net_action) before peer POST"
+    let sync_dir = pathpin::pin_rs_root(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("federation")
+            .join("sync"),
+        5,
     );
-    // check_governed appears before the req.send() that drives the POST
-    let wire_idx = body
+    let transport_path = pathpin::pin_file(sync_dir.join("transport.rs"));
+    let transport_rel = transport_path
+        .strip_prefix(env!("CARGO_MANIFEST_DIR"))
+        .unwrap_or(&transport_path)
+        .display()
+        .to_string();
+    let transport_body = src(&transport_rel);
+    assert!(
+        transport_body.contains("wire_check::check_governed(&net_action)"),
+        "{transport_rel} must call wire_check::check_governed(&net_action) before peer POST"
+    );
+    // `build_governed_peer_post` itself must invoke `check_governed(&net_action)`
+    // before any `req.send()` in `transport.rs`.
+    let builder_idx = transport_body
+        .find("fn build_governed_peer_post(")
+        .unwrap_or_else(|| panic!("build_governed_peer_post must exist in {transport_rel}"));
+    let wire_idx = transport_body
         .find("wire_check::check_governed(&net_action)")
         .expect("wire_check::check_governed call must exist");
-    let post_idx = body.find("req.send()").expect("req.send() must exist");
     assert!(
-        wire_idx < post_idx,
-        "wire_check::check_governed must precede req.send() in src/federation/sync/transport.rs"
+        builder_idx < wire_idx,
+        "wire_check::check_governed must live inside build_governed_peer_post in {transport_rel}"
+    );
+
+    // Walk every `.rs` file in the federation sync directory and verify that
+    // every outbound `req.send()` is preceded by either
+    // `wire_check::check_governed` or `build_governed_peer_post`.
+    let rs_files = pathpin::pin_files(&sync_dir, pathpin::RS_GLOB, 5);
+
+    let mut total_send_sites = 0usize;
+    for path in &rs_files {
+        let rel = path
+            .strip_prefix(env!("CARGO_MANIFEST_DIR"))
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        let body = src(&rel);
+        for (send_idx, _) in body.match_indices("req.send()") {
+            total_send_sites += 1;
+            let prefix = &body[..send_idx];
+            let has_direct_check = prefix.contains("wire_check::check_governed(&net_action)");
+            let has_governed_builder = prefix.contains("build_governed_peer_post(");
+            assert!(
+                has_direct_check || has_governed_builder,
+                "{rel}: outbound req.send() at byte {send_idx} must be preceded by \
+                 wire_check::check_governed(&net_action) or build_governed_peer_post("
+            );
+        }
+    }
+    assert!(
+        total_send_sites >= 2,
+        "expected at least 2 governed req.send() sites across {} \
+         (transport.rs + broadcast_control.rs), found {total_send_sites}",
+        sync_dir.display()
     );
 }
 

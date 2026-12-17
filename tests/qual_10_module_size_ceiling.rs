@@ -1701,39 +1701,43 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // lockstep, never lower). Pinned-constructor family is the new inference-egress
     // pin surface and cannot live elsewhere (it wraps the LlmClient builders).
     ("src/llm.rs", 7_200),
-    // Phase 3B (v1.0.3) — `src/federation/` god-file decomposition ceilings.
-    // Every decomposed facade and production submodule stays well below 1_100 LOC.
-    ("src/federation/mod.rs", 200),
-    ("src/federation/config.rs", 85),
-    ("src/federation/constants.rs", 60),
-    ("src/federation/embedding.rs", 320),
-    ("src/federation/peer.rs", 750),
-    ("src/federation/peer_id.rs", 260),
-    ("src/federation/outbound_scope/mod.rs", 100),
-    ("src/federation/outbound_scope/policy.rs", 1_100),
-    ("src/federation/outbound_scope/dispatch.rs", 180),
-    ("src/federation/push_dlq/mod.rs", 120),
-    ("src/federation/push_dlq/sink.rs", 360),
-    ("src/federation/push_dlq/erased.rs", 200),
-    ("src/federation/push_dlq/classify.rs", 380),
-    ("src/federation/push_dlq/replay.rs", 980),
-    ("src/federation/push_dlq/sqlite.rs", 620),
-    ("src/federation/push_dlq/postgres.rs", 550),
-    ("src/federation/receive/mod.rs", 260),
-    ("src/federation/receive/helpers.rs", 600),
-    ("src/federation/receive/sal.rs", 680),
-    ("src/federation/receive/legacy.rs", 400),
-    ("src/federation/receive_auth/mod.rs", 50),
-    ("src/federation/receive_auth/lanes.rs", 220),
-    ("src/federation/receive_auth/flags.rs", 480),
-    ("src/federation/receive_auth/transition.rs", 560),
-    ("src/federation/receive_auth/namespace.rs", 740),
-    ("src/federation/sync/mod.rs", 40),
-    ("src/federation/sync/ack.rs", 220),
-    ("src/federation/sync/transport.rs", 690),
-    ("src/federation/sync/broadcast_memory.rs", 980),
-    ("src/federation/sync/broadcast_graph.rs", 650),
-    ("src/federation/sync/broadcast_control.rs", 960),
+];
+
+/// Phase 3B (v1.0.3) — federation god-file decomposition ceilings (paths
+/// relative to the pinned federation source directory). Every decomposed facade
+/// and production submodule stays well below 1_100 LOC.
+const FEDERATION_MODULE_CEILINGS: &[(&str, usize)] = &[
+    ("mod.rs", 200),
+    ("config.rs", 85),
+    ("constants.rs", 60),
+    ("embedding.rs", 320),
+    ("peer.rs", 750),
+    ("peer_id.rs", 260),
+    ("outbound_scope/mod.rs", 100),
+    ("outbound_scope/policy.rs", 1_100),
+    ("outbound_scope/dispatch.rs", 180),
+    ("push_dlq/mod.rs", 120),
+    ("push_dlq/sink.rs", 360),
+    ("push_dlq/erased.rs", 200),
+    ("push_dlq/classify.rs", 380),
+    ("push_dlq/replay.rs", 980),
+    ("push_dlq/sqlite.rs", 620),
+    ("push_dlq/postgres.rs", 550),
+    ("receive/mod.rs", 260),
+    ("receive/helpers.rs", 600),
+    ("receive/sal.rs", 680),
+    ("receive/legacy.rs", 400),
+    ("receive_auth/mod.rs", 50),
+    ("receive_auth/lanes.rs", 220),
+    ("receive_auth/flags.rs", 480),
+    ("receive_auth/transition.rs", 560),
+    ("receive_auth/namespace.rs", 740),
+    ("sync/mod.rs", 40),
+    ("sync/ack.rs", 220),
+    ("sync/transport.rs", 690),
+    ("sync/broadcast_memory.rs", 980),
+    ("sync/broadcast_graph.rs", 650),
+    ("sync/broadcast_control.rs", 960),
 ];
 
 /// A ceiling-table path resolved against the crate root (not the cwd).
@@ -1741,19 +1745,35 @@ fn manifest_path(rel: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
 }
 
+/// Every pinned ceiling entry as `(display label, resolved path, max_lines)`.
+fn all_module_ceilings() -> Vec<(String, std::path::PathBuf, usize)> {
+    let mut rows: Vec<(String, std::path::PathBuf, usize)> = MODULE_SIZE_CEILINGS
+        .iter()
+        .map(|(path, ceiling)| ((*path).to_string(), manifest_path(path), *ceiling))
+        .collect();
+    let fed_dir = pathpin::pin_rs_root(
+        manifest_path("src").join("federation"),
+        FEDERATION_MODULE_CEILINGS.len(),
+    );
+    for (sub, ceiling) in FEDERATION_MODULE_CEILINGS {
+        rows.push((format!("federation/{sub}"), fed_dir.join(sub), *ceiling));
+    }
+    rows
+}
+
 #[test]
 fn qual_10_no_module_exceeds_size_ceiling() {
     let mut violations: Vec<String> = Vec::new();
-    for (path, ceiling) in MODULE_SIZE_CEILINGS {
+    for (label, path, ceiling) in all_module_ceilings() {
         // A row whose file is gone is a red (#7260): a moved or split module
         // must drop or rename its row in the same change, never silently
         // lose its ceiling. `pin_file` panics naming the missing path.
-        let content = fs::read_to_string(pathpin::pin_file(manifest_path(path)))
-            .unwrap_or_else(|e| panic!("read {path}: {e}"));
+        let content = fs::read_to_string(pathpin::pin_file(path))
+            .unwrap_or_else(|e| panic!("read {label}: {e}"));
         let line_count = content.lines().count();
-        if line_count > *ceiling {
+        if line_count > ceiling {
             violations.push(format!(
-                "  {path}: actual {line_count} LOC > ceiling {ceiling} LOC \
+                "  {label}: actual {line_count} LOC > ceiling {ceiling} LOC \
                  (bump ceiling in lockstep or split the module)",
             ));
         }
@@ -1774,16 +1794,16 @@ fn qual_10_ceiling_table_is_aspirational_not_ratcheting_up() {
     // fires. This test surfaces excessive headroom so the table
     // gets tightened on every refactor.
     let mut weak_ceilings: Vec<String> = Vec::new();
-    for (path, ceiling) in MODULE_SIZE_CEILINGS {
-        let content = fs::read_to_string(pathpin::pin_file(manifest_path(path)))
-            .unwrap_or_else(|e| panic!("read {path}: {e}"));
+    for (label, path, ceiling) in all_module_ceilings() {
+        let content = fs::read_to_string(pathpin::pin_file(path))
+            .unwrap_or_else(|e| panic!("read {label}: {e}"));
         let line_count = content.lines().count();
         // Headroom ratio: ceiling / actual. Tighten when > 1.50
         // (i.e. ceiling > 1.5 * actual). Use integer math to keep
         // clippy::cast_precision_loss happy on usize → f64.
-        if line_count > 0 && *ceiling > line_count + (line_count / 2) {
+        if line_count > 0 && ceiling > line_count + (line_count / 2) {
             weak_ceilings.push(format!(
-                "  {path}: ceiling {ceiling}, actual {line_count} \
+                "  {label}: ceiling {ceiling}, actual {line_count} \
                  (headroom > 50%; tighten to ~{}).",
                 line_count + (line_count / 4),
             ));

@@ -35,20 +35,39 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+macro_rules! fed_path {
+    ($sub:literal) => {
+        concat!("src/federation/", $sub)
+    };
+}
+
 /// Files whose assertion messages get the full secret-binding check.
 const SCANNED_FILES: &[&str] = &[
     "src/cli/agents.rs",
     "src/cli/commands/config.rs",
     "src/config_redact.rs",
     "src/daemon_runtime.rs",
-    "src/federation/mod.rs",
-    "src/federation/tests/config_and_mtls.rs",
+    fed_path!("mod.rs"),
+    fed_path!("config.rs"),
+    fed_path!("constants.rs"),
+    fed_path!("embedding.rs"),
+    fed_path!("tests/mod.rs"),
+    fed_path!("tests/quorum_broadcast.rs"),
+    fed_path!("tests/quorum_drift_retry.rs"),
+    fed_path!("tests/config_and_mtls.rs"),
+    fed_path!("tests/catchup.rs"),
     "src/cli/boot.rs",
     "src/cli/install.rs",
     "src/cli/schema_init.rs",
-    "src/federation/peer.rs",
-    "src/federation/erasure_outbox.rs",
-    "src/federation/receive_auth/mod.rs",
+    fed_path!("peer.rs"),
+    fed_path!("peer_id.rs"),
+    fed_path!("erasure_outbox.rs"),
+    fed_path!("receive_auth/mod.rs"),
+    fed_path!("receive_auth/lanes.rs"),
+    fed_path!("receive_auth/flags.rs"),
+    fed_path!("receive_auth/transition.rs"),
+    fed_path!("receive_auth/namespace.rs"),
+    fed_path!("receive_auth/tests.rs"),
     "src/handlers/errors.rs",
     "src/handlers/skills.rs",
     "src/handlers/agent_api_key.rs",
@@ -1450,7 +1469,7 @@ fn cleartext_msgs_6586_daemon_runtime() {
 #[test]
 fn cleartext_msgs_6587_federation_mod() {
     assert_clean(
-        "src/federation/tests/config_and_mtls.rs",
+        fed_path!("tests/config_and_mtls.rs"),
         &[
             Site {
                 anchor: "stable-identity prefix",
@@ -1578,7 +1597,7 @@ fn cleartext_msgs_class_secret_bindings_scanned_files() {
 }
 
 macro_rules! sibling_cell {
-    ($name:ident, $rel:literal) => {
+    ($name:ident, $rel:expr) => {
         /// Per-file sibling cell: the full check on one scanned file, so a
         /// red names the file.
         #[test]
@@ -1603,9 +1622,38 @@ sibling_cell!(
     cleartext_msgs_sibling_daemon_runtime,
     "src/daemon_runtime.rs"
 );
+sibling_cell!(cleartext_msgs_sibling_federation_mod, fed_path!("mod.rs"));
 sibling_cell!(
-    cleartext_msgs_sibling_federation_mod,
-    "src/federation/mod.rs"
+    cleartext_msgs_sibling_federation_config,
+    fed_path!("config.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_constants,
+    fed_path!("constants.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_embedding,
+    fed_path!("embedding.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_tests_mod,
+    fed_path!("tests/mod.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_tests_quorum_broadcast,
+    fed_path!("tests/quorum_broadcast.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_tests_quorum_drift_retry,
+    fed_path!("tests/quorum_drift_retry.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_tests_config_and_mtls,
+    fed_path!("tests/config_and_mtls.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_tests_catchup,
+    fed_path!("tests/catchup.rs")
 );
 sibling_cell!(cleartext_msgs_sibling_cli_boot, "src/cli/boot.rs");
 sibling_cell!(cleartext_msgs_sibling_cli_install, "src/cli/install.rs");
@@ -1613,17 +1661,38 @@ sibling_cell!(
     cleartext_msgs_sibling_cli_schema_init,
     "src/cli/schema_init.rs"
 );
+sibling_cell!(cleartext_msgs_sibling_federation_peer, fed_path!("peer.rs"));
 sibling_cell!(
-    cleartext_msgs_sibling_federation_peer,
-    "src/federation/peer.rs"
+    cleartext_msgs_sibling_federation_peer_id,
+    fed_path!("peer_id.rs")
 );
 sibling_cell!(
     cleartext_msgs_sibling_federation_erasure_outbox,
-    "src/federation/erasure_outbox.rs"
+    fed_path!("erasure_outbox.rs")
 );
 sibling_cell!(
     cleartext_msgs_sibling_federation_receive_auth,
-    "src/federation/receive_auth/mod.rs"
+    fed_path!("receive_auth/mod.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_receive_auth_lanes,
+    fed_path!("receive_auth/lanes.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_receive_auth_flags,
+    fed_path!("receive_auth/flags.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_receive_auth_transition,
+    fed_path!("receive_auth/transition.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_receive_auth_namespace,
+    fed_path!("receive_auth/namespace.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_receive_auth_tests,
+    fed_path!("receive_auth/tests.rs")
 );
 sibling_cell!(
     cleartext_msgs_sibling_handlers_errors,
