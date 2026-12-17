@@ -381,6 +381,11 @@ fn warn_present_but_empty_once() {
 /// (legacy behaviour: trust the body field).
 #[must_use]
 pub fn trust_body_agent_id_bypass() -> bool {
+    if let Some(v) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_trust_body_agent_id_bypass)
+    {
+        return v;
+    }
     matches!(std::env::var(TRUST_BODY_AGENT_ID_ENV).as_deref(), Ok("1"))
 }
 
@@ -390,6 +395,11 @@ pub fn trust_body_agent_id_bypass() -> bool {
 /// remain fail-closed regardless of this flag (#8261).
 #[must_use]
 pub fn sync_trust_peer_bypass() -> bool {
+    if let Some(v) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_sync_trust_peer_bypass)
+    {
+        return v;
+    }
     matches!(std::env::var(SYNC_TRUST_PEER_ENV).as_deref(), Ok("1"))
 }
 

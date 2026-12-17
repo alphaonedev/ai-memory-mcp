@@ -1161,6 +1161,7 @@ def render_nextest_cov_toml(
     """Render consolidated ``coverage/nextest-cov.toml`` with PgTestPool + execution-class filters (#10749)."""
     integ_bin = file_map["integration"]["new_bin"]
     row_att_bin = file_map["row_attestations_10040"]["new_bin"]
+    mig_bin = file_map.get("migrate_archive_9946", {}).get("new_bin", "it_pg_pool_core")
     pool_filter = " | ".join(f"binary({b})" for b in sorted(pg_pool_bins))
     lib_pg_filter = (
         "kind(lib) & (test(~store::postgres) | test(~store::update_atomicity_3152_tests) | "
@@ -1216,7 +1217,8 @@ def render_nextest_cov_toml(
         f"filter = 'binary(it_timing_exclusive) | "
         "(kind(lib) & test(=logging::url_run_tests::whitespace_free_url_runs_are_linear_8674)) | "
         f"(binary({integ_bin}) & test(=integration::http_list_memories_cap_raised_to_max_bulk_size)) | "
-        f"(binary({row_att_bin}) & test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040))'\n"
+        f"(binary({row_att_bin}) & test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040)) | "
+        f"(binary({mig_bin}) & test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946))'\n"
         "threads-required = 'num-cpus'\n"
         "\n"
         "# 100k-row PG nonce-claim bound test needs extra headroom under llvm-cov instrumentation.\n"

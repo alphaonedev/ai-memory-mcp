@@ -204,8 +204,8 @@
 1 tests/common/census_mpin_10313.rs
 14 tests/common/census_r4_red_10286.rs
 4 tests/common/census_r4_tests_10286.rs
-139 tests/common/census_rows_10176.rs
-119 tests/common/census_sites_10286.rs
+140 tests/common/census_rows_10176.rs
+120 tests/common/census_sites_10286.rs
 13 tests/common/cfg_test_modules.rs
 1 tests/common/mcp_child_guard.rs
 3 tests/common/mcp_wait.rs
@@ -525,7 +525,7 @@
 5 tests/it_sqlite_core/store_residuum_coverage.rs
 3 tests/it_sqlite_core/store_synthesis_error_paths.rs
 1 tests/it_pg_pool_core/store_url_channels_siblings_4600.rs
-382 tests/it_pg_pool_core/store_url_env_guard_8168.rs
+384 tests/it_pg_pool_core/store_url_env_guard_8168.rs
 2 tests/it_sqlite_a2a_coord/subscription_dispatch_truncation_2592.rs
 2 tests/it_sqlite_a2a_coord/subscriptions_no_thread_spawn_per_subscriber.rs
 1 tests/it_pg_pool_federation/swarm_rewind_route_item3_3266.rs
@@ -537,7 +537,7 @@
 2 tests/it_sqlite_auth_identity/test_key_dir_isolated_temp_root_3859.rs
 29 tests/it_sqlite_kg_engine/title_slot_conflict_targets_3690.rs
 2 tests/it_sqlite_governance/token_budget_guard.rs
-12 tests/it_sqlite_core/tracing_capture_isolation_4090.rs
+13 tests/it_sqlite_core/tracing_capture_isolation_4090.rs
 2 tests/it_sqlite_kg_engine/transcript_extractor.rs
 2 tests/it_sqlite_kg_engine/transcripts/replay_test.rs
 4 tests/it_pg_residual/transit_encryption_3705.rs

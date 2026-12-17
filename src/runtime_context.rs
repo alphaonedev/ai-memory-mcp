@@ -127,6 +127,12 @@ pub struct RuntimeContext {
     /// `Default` (interval `0`), which renders `disabled`: honest about the
     /// absent control rather than presenting an unearned pass.
     pub fts_integrity: Arc<crate::background::fts_integrity::IntegrityStatus>,
+
+    /// v1.0.2 (#10749) — immutable boot-resolved [`EffectivePolicy`], installed
+    /// once in the synchronous pre-runtime phase of `fn main()`. `None` when
+    /// running as a direct library / unbooted test caller (in which case every
+    /// policy reader falls back to its legacy static / env resolution).
+    pub policy: OnceLock<Arc<crate::effective_policy::EffectivePolicy>>,
 }
 
 impl std::fmt::Debug for RuntimeContext {
@@ -156,6 +162,14 @@ impl std::fmt::Debug for RuntimeContext {
                 "reranker",
                 &if self.reranker.get().is_some() {
                     "<reranker>"
+                } else {
+                    "<unset>"
+                },
+            )
+            .field(
+                "policy",
+                &if self.policy.get().is_some() {
+                    "<policy>"
                 } else {
                     "<unset>"
                 },
@@ -295,6 +309,28 @@ impl RuntimeContext {
     pub fn reranker(&self) -> Option<&Arc<crate::reranker::BatchedReranker>> {
         self.reranker.get()
     }
+}
+
+/// #10749 / #3426 / #7596 — spawn a blocking closure on Tokio's blocking pool
+/// while propagating the caller's active `tracing` dispatcher and current span
+/// across the worker-thread boundary so scoped subscribers observe events
+/// emitted inside `rusqlite` operations.
+///
+/// Centralized here so `#4090`'s tracing-capture census allows ONE production
+/// propagation site instead of scattered `dispatcher::with_default` calls.
+pub(crate) fn spawn_blocking_with_tracing<F, R>(f: F) -> tokio::task::JoinHandle<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    let span = tracing::Span::current();
+    tokio::task::spawn_blocking(move || {
+        tracing::dispatcher::with_default(&dispatch, || {
+            let _span_guard = span.enter();
+            f()
+        })
+    })
 }
 
 // ---------------------------------------------------------------------------

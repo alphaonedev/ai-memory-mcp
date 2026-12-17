@@ -1168,6 +1168,11 @@ pub(crate) const UNDECRYPTABLE_ROW_SKIPPED_MSG: &str = "at-rest envelope did not
 /// process-env read here is off every hot path.
 #[must_use]
 pub fn strict_decrypt_reads_enabled() -> bool {
+    if let Some(enabled) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.strict_decrypt_reads)
+    {
+        return enabled;
+    }
     std::env::var(ENV_STRICT_DECRYPT_READS)
         .map(|v| {
             let v = v.trim();
@@ -8070,6 +8075,80 @@ fn apply_proximity_boost(scored: Vec<(Memory, f64)>, agent_ns: &str) -> Vec<(Mem
     boosted
 }
 
+/// Upper bound (in UTF-8 bytes) on any single contiguous same-class run
+/// passed directly to `tiktoken_rs::CoreBPE::encode_with_special_tokens`.
+///
+/// `tiktoken-rs`'s `byte_pair_merge` is O(L^2) in the byte length L of a
+/// single regex piece. Normal prose/code splits into <=20-byte pieces, so it
+/// runs in O(N); a 64 KiB unbroken run (e.g. `"x".repeat(65_530)`, valid under
+/// `MAX_CONTENT_SIZE`) forms ONE 65 KiB regex piece and takes ~20 s in debug
+/// builds (>60 s on macOS CI -> HTTP 504) while stalling the SQLite write lock.
+/// Splitting only inside contiguous `Letter` / `Space` / `Other` runs longer
+/// than 128 bytes matches every unbounded `+` quantifier in `cl100k_base`'s
+/// regex, restoring linear O(N) time while keeping normal text byte-identical
+/// to an unchunked `cl100k_base` call.
+const MAX_UNBROKEN_BPE_RUN_BYTES: usize = 128;
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum BpeRunClass {
+    Letter,
+    Space,
+    Digit,
+    Other,
+}
+
+#[inline]
+fn bpe_run_class(c: char) -> BpeRunClass {
+    if c.is_alphabetic() {
+        BpeRunClass::Letter
+    } else if c.is_whitespace() {
+        BpeRunClass::Space
+    } else if c.is_numeric() {
+        BpeRunClass::Digit
+    } else {
+        BpeRunClass::Other
+    }
+}
+
+fn count_tokens_cl100k_linear(bpe: &tiktoken_rs::CoreBPE, text: &str) -> usize {
+    if text.len() <= MAX_UNBROKEN_BPE_RUN_BYTES {
+        return bpe.encode_with_special_tokens(text).len();
+    }
+    let mut total = 0usize;
+    let mut chunk_start = 0usize;
+    let mut prev_class: Option<BpeRunClass> = None;
+    let mut prev_ch: Option<char> = None;
+    let mut run_bytes = 0usize;
+    for (idx, ch) in text.char_indices() {
+        let cls = bpe_run_class(ch);
+        let ch_len = ch.len_utf8();
+        let splitting_special_open = prev_ch == Some('<') && ch == '|';
+        // `cl100k_base` caps numeric runs at 1..=3 digits (`\p{N}{1,3}`), so
+        // only Letter / Space / Other runs can form oversized regex pieces.
+        if cls != BpeRunClass::Digit && prev_class == Some(cls) {
+            if run_bytes + ch_len > MAX_UNBROKEN_BPE_RUN_BYTES && !splitting_special_open {
+                total = total.saturating_add(
+                    bpe.encode_with_special_tokens(&text[chunk_start..idx])
+                        .len(),
+                );
+                chunk_start = idx;
+                run_bytes = ch_len;
+                prev_ch = Some(ch);
+                continue;
+            }
+            run_bytes += ch_len;
+        } else {
+            prev_class = Some(cls);
+            run_bytes = ch_len;
+        }
+        prev_ch = Some(ch);
+    }
+    if chunk_start < text.len() {
+        total = total.saturating_add(bpe.encode_with_special_tokens(&text[chunk_start..]).len());
+    }
+    total
+}
+
 /// Phase P6 (R1) — count tokens in `text` using OpenAI's `cl100k_base`
 /// BPE encoding. This is the de-facto standard for Claude / GPT context
 /// budgeting and is shipped with `tiktoken-rs` (the BPE table is embedded
@@ -8087,7 +8166,7 @@ pub fn count_tokens_cl100k(text: &str) -> usize {
     static BPE: OnceLock<Option<tiktoken_rs::CoreBPE>> = OnceLock::new();
     let bpe = BPE.get_or_init(|| tiktoken_rs::cl100k_base().ok());
     if let Some(bpe) = bpe.as_ref() {
-        bpe.encode_with_special_tokens(text).len()
+        count_tokens_cl100k_linear(bpe, text)
     } else {
         // Defensive fallback — should never trigger in practice because
         // the BPE table is bundled in the crate, but we never want a
@@ -35118,5 +35197,45 @@ mod tests {
         assert_eq!(raw_count, 3, "raw count matches SQL rows on a clean corpus");
         // Delegating wrapper returns the same rows without the count.
         assert_eq!(memories_updated_since(&conn, None, 10).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn cl100k_linear_chunking_handles_64k_unbroken_runs_fast() {
+        // Warm the OnceLock table before timing the pathological runs.
+        assert_eq!(
+            count_tokens_cl100k("The quick brown fox jumps over the lazy dog."),
+            10
+        );
+        // Special token immediately after 127 punctuation bytes must stay intact
+        // (127 '!' + 1 `<|endoftext|>` token, not split between '<' and '|').
+        let prefix = "!".repeat(127);
+        let prefix_tokens = count_tokens_cl100k(&prefix);
+        assert_eq!(
+            count_tokens_cl100k(&format!("{prefix}<|endoftext|>")),
+            prefix_tokens + 1
+        );
+
+        let cases: [(&str, String); 5] = [
+            ("ascii_letters", "x".repeat(65_530)),
+            ("ascii_spaces", " ".repeat(65_530)),
+            ("ascii_punct", "!".repeat(65_530)),
+            ("ascii_pipes", "|".repeat(65_530)),
+            ("utf8_letters", "é".repeat(32_765)),
+        ];
+        let started = std::time::Instant::now();
+        for (label, text) in &cases {
+            let count = count_tokens_cl100k(text);
+            assert!(count > 0, "{label}: expected non-zero token count");
+            assert_eq!(
+                count,
+                count_tokens_cl100k(text),
+                "{label}: token count must be deterministic"
+            );
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "all five 64 KiB unbroken runs must complete in linear time (took {:?})",
+            started.elapsed()
+        );
     }
 }

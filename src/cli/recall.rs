@@ -489,27 +489,27 @@ pub(crate) fn run_with_embedder(
     let (results, outcome, mode, telemetry) = if let Some(emb) = embedder {
         // v1.0.0 #2577 — bounded funnel (cache -> wall-clock budget ->
         // degrade-to-keyword), shared with the HTTP + MCP recall surfaces.
-        match crate::embeddings::recall_query_embedding(emb, &args.context) {
+        match crate::embeddings::recall_query_embedding_shared(emb, &args.context) {
             Some(primary_emb) => {
-                let query_emb = match args.context_tokens.as_deref() {
+                let query_emb: std::borrow::Cow<'_, [f32]> = match args.context_tokens.as_deref() {
                     Some(tokens) if !tokens.is_empty() => {
                         let joined = tokens.join(" ");
-                        match crate::embeddings::recall_query_embedding(emb, &joined) {
-                            Some(ctx_emb) => embeddings::Embedder::fuse(
+                        match crate::embeddings::recall_query_embedding_shared(emb, &joined) {
+                            Some(ctx_emb) => std::borrow::Cow::Owned(embeddings::Embedder::fuse(
                                 &primary_emb,
                                 &ctx_emb,
                                 crate::RECALL_PRIMARY_CTX_BLEND,
-                            ),
+                            )),
                             None => {
                                 writeln!(
                                     out.stderr,
                                     "ai-memory: context_tokens embed unavailable, using primary only"
                                 )?;
-                                primary_emb
+                                std::borrow::Cow::Borrowed(primary_emb.as_ref())
                             }
                         }
                     }
-                    _ => primary_emb,
+                    _ => std::borrow::Cow::Borrowed(primary_emb.as_ref()),
                 };
                 let (results, outcome, telemetry) = db::recall_hybrid_with_telemetry(
                     conn,

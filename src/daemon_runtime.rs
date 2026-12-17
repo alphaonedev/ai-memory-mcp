@@ -3429,28 +3429,18 @@ pub use crate::store_url::{
     refuse_postgres_store_url_without_feature, resolve_store_url, store_url_from_file,
 };
 
-/// Apply the configured `anonymize_default` to the runtime env: when the
-/// config asks for anonymization but the user hasn't already set
-/// `AI_MEMORY_ANONYMIZE`, set it to `"1"`. Idempotent — repeated calls are
-/// a no-op once the env var is set.
-///
-/// Note: this writes to the process environment; callers must invoke it
-/// from the single-threaded startup region (before any worker threads are
-/// spawned). The production binary calls it from `main()` for that reason.
+/// Apply the configured `anonymize_default` to the process-private fallback
+/// slot without mutating the process environment (#10749). When `EffectivePolicy`
+/// is installed at boot, [`crate::identity::anonymize_default_enabled`] reads
+/// directly from the immutable policy; for direct library / test callers that
+/// invoke this helper without `EffectivePolicy`, the env var still wins over
+/// the config flag.
 pub fn apply_anonymize_default(app_config: &AppConfig) {
-    // #198: config → env mapping for agent_id anonymization. Env var already
-    // set by the caller wins; config is only applied when the env is unset.
-    if app_config.effective_anonymize_default()
-        && std::env::var(crate::identity::ENV_ANONYMIZE).is_err()
-    {
-        // SAFETY: #1889 — reached only from `apply_startup_env`, which the
-        // binary entry point calls on the single main thread BEFORE the tokio
-        // runtime (and its worker threads) are built. No other thread exists
-        // that could concurrently `getenv`, so this env mutation is race-free
-        // (the real invariant; the prior "before any worker threads spawn" was
-        // false when this ran inside `#[tokio::main]`).
-        unsafe { std::env::set_var(crate::identity::ENV_ANONYMIZE, "1") };
-    }
+    let from_cfg = app_config
+        .identity
+        .as_ref()
+        .is_some_and(|i| i.anonymize_default);
+    crate::identity::set_config_anonymize_default(from_cfg);
 }
 
 /// #1889 — apply ALL process-environment mutation that daemon startup requires,
@@ -3510,7 +3500,23 @@ pub fn apply_startup_env(cli: &Cli, app_config: &AppConfig) -> Result<()> {
 /// posture per the post-#946 NHI contract).
 #[must_use]
 pub fn resolve_admin_agent_ids(admin_cfg: Option<&crate::config::AdminConfig>) -> Vec<String> {
-    if let Ok(raw) = std::env::var("AI_MEMORY_ADMIN_AGENT_IDS")
+    if let Some(ids) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.admin_agent_ids.to_vec())
+    {
+        return ids;
+    }
+    let raw = std::env::var("AI_MEMORY_ADMIN_AGENT_IDS").ok();
+    resolve_admin_agent_ids_from_raw(raw.as_deref(), admin_cfg)
+}
+
+/// Pure core of [`resolve_admin_agent_ids`] shared with
+/// [`crate::effective_policy::EffectivePolicy::resolve`].
+#[must_use]
+pub(crate) fn resolve_admin_agent_ids_from_raw(
+    raw_env: Option<&str>,
+    admin_cfg: Option<&crate::config::AdminConfig>,
+) -> Vec<String> {
+    if let Some(raw) = raw_env
         && !raw.trim().is_empty()
     {
         let mut out = Vec::new();
@@ -4982,7 +4988,35 @@ pub(crate) async fn build_curator_store(
 }
 
 #[cfg(feature = "sal")]
+type ConfiguredEmbeddingDim = Option<crate::store::embedding_dim_policy::EmbeddingDimIntent>;
+
+#[cfg(feature = "sal")]
 async fn build_store_handle(
+    store_url: Option<&str>,
+    db_path: &Path,
+    postgres_statement_timeout_secs: Option<u64>,
+    configured_embedding_dim: ConfiguredEmbeddingDim,
+    embedder_available: bool,
+    pool: crate::store::PoolConfig,
+) -> Result<(
+    crate::handlers::StorageBackend,
+    Arc<dyn crate::store::MemoryStore>,
+)> {
+    build_store_handle_with_vector_index(
+        store_url,
+        db_path,
+        postgres_statement_timeout_secs,
+        configured_embedding_dim,
+        embedder_available,
+        pool,
+        None,
+    )
+    .await
+}
+
+#[cfg(feature = "sal")]
+#[allow(clippy::too_many_arguments)]
+async fn build_store_handle_with_vector_index(
     store_url: Option<&str>,
     db_path: &Path,
     postgres_statement_timeout_secs: Option<u64>,
@@ -4990,7 +5024,7 @@ async fn build_store_handle(
     // `DEFAULT_EMBEDDING_DIM` (keyword-only). `Some(intent)` takes the
     // auto-migrate path: an EMPTY column at another dim is converted, a
     // populated one refuses the boot (never NULLed).
-    configured_embedding_dim: Option<crate::store::embedding_dim_policy::EmbeddingDimIntent>,
+    configured_embedding_dim: ConfiguredEmbeddingDim,
     // #2567 — the caller's TRUTHFUL runtime embedder-constructibility
     // signal (in `serve` this is `build_embedder(...).is_some()`), NOT the
     // config-derived `configured_embedding_dim.is_some()` proxy. Only when
@@ -5008,6 +5042,9 @@ async fn build_store_handle(
     // produced by `AppConfig::resolve_pg_pool`. Threaded into the sqlx
     // `PgPoolOptions` build; inert on the sqlite path.
     pool: crate::store::PoolConfig,
+    // #10749 — shared daemon vector index handle wired into `SqliteStore` so
+    // `SqliteStore::recall_hybrid` uses the ANN index instead of linear scan.
+    vector_index: Option<crate::store::sqlite::SharedVectorIndex>,
 ) -> Result<(
     crate::handlers::StorageBackend,
     Arc<dyn crate::store::MemoryStore>,
@@ -5095,8 +5132,11 @@ async fn build_store_handle(
                     .strip_prefix('/')
                     .map_or(path, |p| if p.starts_with('/') { p } else { path });
                 tracing::info!("Wave-3: opening SQLite SAL store at {clean} (--store-url)");
-                let store = crate::store::sqlite::SqliteStore::open(clean)
+                let mut store = crate::store::sqlite::SqliteStore::open(clean)
                     .map_err(|e| anyhow::anyhow!("open sqlite adapter: {e}"))?;
+                if let Some(vi) = vector_index {
+                    store = store.with_vector_index(vi);
+                }
                 Ok((StorageBackend::Sqlite, Arc::new(store)))
             } else {
                 // #1579 A3 (SECURITY) — a mistyped scheme can still
@@ -5113,8 +5153,11 @@ async fn build_store_handle(
             let _ = embedder_available;
             let _ = pool;
             tracing::debug!("Wave-3: --store-url absent; opening SQLite SAL store at --db path");
-            let store = crate::store::sqlite::SqliteStore::open(db_path)
+            let mut store = crate::store::sqlite::SqliteStore::open(db_path)
                 .map_err(|e| anyhow::anyhow!("open sqlite adapter: {e}"))?;
+            if let Some(vi) = vector_index {
+                store = store.with_vector_index(vi);
+            }
             Ok((StorageBackend::Sqlite, Arc::new(store)))
         }
     }
@@ -5252,6 +5295,11 @@ const WIRE_ACTION_ACTOR: &str = "daemon:wire_action";
 // the write pre-hook below, keeping the read + write governance-error posture
 // identical cross-surface.
 pub fn governance_fail_open_on_error() -> bool {
+    if let Some(fail_open) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.governance_fail_open_on_error)
+    {
+        return fail_open;
+    }
     std::env::var(ENV_GOVERNANCE_FAIL_OPEN)
         .map(|v| governance_fail_open_value_enabled(&v))
         .unwrap_or(false)
@@ -5517,9 +5565,7 @@ pub(crate) fn install_governance_pre_write_hook(
                     // governance posture surface so an audit can
                     // detect the legacy-permissive mode.
                     let reason = format!("governance:consultation_failed: {e}");
-                    let fail_open = std::env::var("AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR")
-                        .map(|v| governance_fail_open_value_enabled(&v))
-                        .unwrap_or(false);
+                    let fail_open = governance_fail_open_on_error();
                     // Emit a governance.refusal-shaped row to the
                     // deferred audit queue regardless of the
                     // open/closed decision so the audit chain
@@ -5672,9 +5718,7 @@ pub(crate) fn install_governance_pre_action_hook(
                     // #1054 — same fail-CLOSED posture as the storage hook;
                     // env escape hatch AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR=1.
                     let reason = format!("governance:consultation_failed: {e}");
-                    let fail_open = std::env::var("AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR")
-                        .map(|v| governance_fail_open_value_enabled(&v))
-                        .unwrap_or(false);
+                    let fail_open = governance_fail_open_on_error();
                     let synthetic_refusal = RuleDecision::Refuse {
                         rule_id: "governance:consultation_failed".to_string(),
                         reason: reason.clone(),
@@ -7016,7 +7060,7 @@ pub async fn bootstrap_serve(
     #[cfg(feature = "sal")]
     let configured_embedding_dim = resolve_configured_embedding_dim(app_config, &tier_config);
     #[cfg(feature = "sal")]
-    let (storage_backend, store_handle) = build_store_handle(
+    let (storage_backend, store_handle) = build_store_handle_with_vector_index(
         args.store_url.as_deref(),
         db_path,
         app_config.postgres_statement_timeout_secs,
@@ -7031,6 +7075,7 @@ pub async fn bootstrap_serve(
         // `Some` even under egress-deny, which is the #2567 defect.
         embedder_arc.is_some(),
         app_config.resolve_pg_pool(),
+        Some(Arc::clone(&vector_index_state)),
     )
     .await
     .context("build SAL store handle")?;
@@ -11283,9 +11328,13 @@ mod tests {
             anonymize_default: true,
         });
         apply_anonymize_default(&cfg);
-        assert_eq!(std::env::var("AI_MEMORY_ANONYMIZE").unwrap(), "1");
-        // SAFETY: serialized via env_var_lock.
-        unsafe { std::env::remove_var("AI_MEMORY_ANONYMIZE") };
+        assert!(
+            crate::identity::anonymize_default_enabled(),
+            "config anonymize_default=true with env unset must enable anonymization"
+        );
+        // #10749: must NOT mutate process environment.
+        assert!(std::env::var("AI_MEMORY_ANONYMIZE").is_err());
+        crate::identity::set_config_anonymize_default(false);
     }
 
     #[test]
@@ -11300,6 +11349,11 @@ mod tests {
         apply_anonymize_default(&cfg);
         // Env var is left alone — caller-set value wins.
         assert_eq!(std::env::var("AI_MEMORY_ANONYMIZE").unwrap(), "0");
+        assert!(
+            !crate::identity::anonymize_default_enabled(),
+            "explicit AI_MEMORY_ANONYMIZE=0 must beat config anonymize_default=true"
+        );
+        crate::identity::set_config_anonymize_default(false);
         // SAFETY: serialized via env_var_lock.
         unsafe { std::env::remove_var("AI_MEMORY_ANONYMIZE") };
     }
@@ -11313,6 +11367,7 @@ mod tests {
         // Default config is false / None for identity.anonymize_default.
         apply_anonymize_default(&cfg);
         assert!(std::env::var("AI_MEMORY_ANONYMIZE").is_err());
+        assert!(!crate::identity::anonymize_default_enabled());
     }
 
     // ----- bootstrap_serve ----------------------------------------------
@@ -13837,9 +13892,8 @@ decision = "allow"
     // floor (85%) clears comfortably.
     // ===========================================================================
 
-    /// FX-F1 — `apply_anonymize_default` writes the env var when both
-    /// (a) the effective default is true AND (b) the env var is
-    /// unset. Pre-FX-F1 this `unsafe { set_var }` arm was uncovered.
+    /// FX-F1 / #10749 — `apply_anonymize_default` activates the in-memory
+    /// anonymize fallback without mutating the process environment.
     #[test]
     fn test_apply_anonymize_default_sets_env_when_unset() {
         let _guard = env_var_lock();
@@ -13852,22 +13906,26 @@ decision = "allow"
             ..crate::config::IdentityConfig::default()
         });
         apply_anonymize_default(&cfg);
-        let got = std::env::var("AI_MEMORY_ANONYMIZE").ok();
+        let enabled = crate::identity::anonymize_default_enabled();
+        let env_got = std::env::var("AI_MEMORY_ANONYMIZE").ok();
+        crate::identity::set_config_anonymize_default(false);
         // Restore env before asserting so a failure doesn't leak.
         match prev {
             Some(v) => unsafe { std::env::set_var("AI_MEMORY_ANONYMIZE", v) },
             None => unsafe { std::env::remove_var("AI_MEMORY_ANONYMIZE") },
         }
+        assert!(
+            enabled,
+            "anonymize_default=true with env unset MUST enable anonymize_default_enabled()"
+        );
         assert_eq!(
-            got.as_deref(),
-            Some("1"),
-            "anonymize_default=true with env unset MUST set AI_MEMORY_ANONYMIZE=1"
+            env_got, None,
+            "apply_anonymize_default must not mutate process env (#10749)"
         );
     }
 
-    /// FX-F1 — `apply_anonymize_default` is a no-op when the env var
-    /// is already set. Mirrors the existing test gap on the "env wins
-    /// over config" precedence rule.
+    /// FX-F1 / #10749 — `apply_anonymize_default` leaves an explicit env var
+    /// in control ("env wins over config" precedence rule).
     #[test]
     fn test_apply_anonymize_default_preserves_existing_env() {
         let _guard = env_var_lock();
@@ -13879,7 +13937,9 @@ decision = "allow"
             ..crate::config::IdentityConfig::default()
         });
         apply_anonymize_default(&cfg);
+        let enabled = crate::identity::anonymize_default_enabled();
         let got = std::env::var("AI_MEMORY_ANONYMIZE").ok();
+        crate::identity::set_config_anonymize_default(false);
         match prev {
             Some(v) => unsafe { std::env::set_var("AI_MEMORY_ANONYMIZE", v) },
             None => unsafe { std::env::remove_var("AI_MEMORY_ANONYMIZE") },
@@ -13888,6 +13948,10 @@ decision = "allow"
             got.as_deref(),
             Some("0"),
             "env-var precedence: pre-set AI_MEMORY_ANONYMIZE MUST survive apply_anonymize_default"
+        );
+        assert!(
+            !enabled,
+            "explicit AI_MEMORY_ANONYMIZE=0 MUST override config anonymize_default=true"
         );
     }
 

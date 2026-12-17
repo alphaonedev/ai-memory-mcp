@@ -5088,6 +5088,10 @@ pub const ENV_CID_ENFORCE: &str = "AI_MEMORY_CID_ENFORCE";
 /// AND-LOG only; NEVER refuses a write regardless of this flag.
 #[must_use]
 pub fn cid_enforce_enabled() -> bool {
+    if let Some(enabled) = crate::effective_policy::EffectivePolicy::with_current(|p| p.cid_enforce)
+    {
+        return enabled;
+    }
     std::env::var(ENV_CID_ENFORCE)
         .ok()
         .map(|v| {
@@ -5134,6 +5138,11 @@ pub const ENV_MIGRATION_REQUIRE_CORE_TABLES: &str = "AI_MEMORY_MIGRATION_REQUIRE
 /// does not change the documented tokens.
 #[must_use]
 pub fn migration_require_core_tables() -> bool {
+    if let Some(enabled) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.migration_require_core_tables)
+    {
+        return enabled;
+    }
     crate::governance::audit::env_flag_enabled(ENV_MIGRATION_REQUIRE_CORE_TABLES)
 }
 
@@ -6233,6 +6242,11 @@ pub fn set_allow_loopback_webhooks(allow: bool) {
 /// rejected by the SSRF guard).
 #[must_use]
 pub fn allow_loopback_webhooks() -> bool {
+    if let Some(allow) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.allow_loopback_webhooks)
+    {
+        return allow;
+    }
     ALLOW_LOOPBACK_WEBHOOKS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
@@ -6475,6 +6489,11 @@ impl HttpIdentityMode {
 /// env-only reader convention.
 #[must_use]
 pub fn http_attested_identity_mode() -> HttpIdentityMode {
+    if let Some(mode) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.http_attested_identity_mode)
+    {
+        return mode;
+    }
     std::env::var(ENV_HTTP_ATTESTED_IDENTITY)
         .ok()
         .and_then(|s| HttpIdentityMode::from_str_opt(&s))
@@ -6639,6 +6658,11 @@ pub fn set_age_projection_mode(mode: AgeProjectionMode) {
 /// Current process-wide AGE-projection mode (#1735). Defaults to `Sync`.
 #[must_use]
 pub fn age_projection_mode() -> AgeProjectionMode {
+    if let Some(mode) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.age_projection_mode)
+    {
+        return mode;
+    }
     match AGE_PROJECTION_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         1 => AgeProjectionMode::Deferred,
         _ => AgeProjectionMode::Sync,
@@ -6665,6 +6689,10 @@ pub fn set_append_only(enabled: bool) {
 /// Defaults to `false` (OFF) until seeded by [`set_append_only`].
 #[must_use]
 pub fn append_only_enabled() -> bool {
+    if let Some(enabled) = crate::effective_policy::EffectivePolicy::with_current(|p| p.append_only)
+    {
+        return enabled;
+    }
     APPEND_ONLY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -6707,6 +6735,10 @@ pub fn set_lineage_dag(enabled: bool) {
 /// `false` (OFF, byte-identical legacy) until seeded by [`set_lineage_dag`].
 #[must_use]
 pub fn lineage_dag_enabled() -> bool {
+    if let Some(enabled) = crate::effective_policy::EffectivePolicy::with_current(|p| p.lineage_dag)
+    {
+        return enabled;
+    }
     LINEAGE_DAG.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -6735,6 +6767,11 @@ pub fn set_consolidate_tombstone_sources(enabled: bool) {
 /// Defaults to `false` (OFF, legacy hard-delete) until seeded.
 #[must_use]
 pub fn consolidate_tombstone_sources_enabled() -> bool {
+    if let Some(enabled) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.lineage_dag && p.consolidate_tombstone_sources
+    }) {
+        return enabled;
+    }
     lineage_dag_enabled()
         && CONSOLIDATE_TOMBSTONE_SOURCES.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -6765,6 +6802,11 @@ pub fn set_compaction_enabled(enabled: bool) {
 /// [`set_compaction_enabled`].
 #[must_use]
 pub fn compaction_enabled() -> bool {
+    if let Some(enabled) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.compaction_enabled)
+    {
+        return enabled;
+    }
     COMPACTION_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -6901,6 +6943,11 @@ const UNINITIALIZED_PERMISSIONS_MODE_FALLBACK: PermissionsMode = PermissionsMode
 /// scenario.
 #[must_use]
 pub fn active_permissions_mode() -> PermissionsMode {
+    if let Some(mode) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.permissions_mode)
+    {
+        return mode;
+    }
     match ACTIVE_PERMISSIONS_MODE.read().ok().and_then(|g| *g) {
         Some(mode) => mode,
         None => {
@@ -8874,7 +8921,12 @@ impl AppConfig {
     ///    set `[permissions].mode = "advisory"` explicitly.
     #[must_use]
     pub fn effective_permissions_mode(&self) -> PermissionsMode {
-        if let Ok(raw) = std::env::var(Self::ENV_PERMISSIONS_MODE) {
+        let env_val = crate::effective_policy::EffectivePolicy::with_current(|p| {
+            p.effective_env(Self::ENV_PERMISSIONS_MODE)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| std::env::var(Self::ENV_PERMISSIONS_MODE).ok());
+        if let Some(raw) = env_val {
             if let Some(mode) = Self::permissions_mode_from_env_token(&raw) {
                 return mode;
             }
@@ -8932,7 +8984,11 @@ impl AppConfig {
     #[must_use]
     pub fn resolve_secret_screen_mode(&self) -> crate::secret_screen::SecretScreenMode {
         use crate::secret_screen::SecretScreenMode;
-        if let Ok(raw) = std::env::var(ENV_SECRET_SCREEN_MODE) {
+        let env_val = crate::effective_policy::EffectivePolicy::with_current(|p| {
+            p.effective_env(ENV_SECRET_SCREEN_MODE).map(str::to_owned)
+        })
+        .unwrap_or_else(|| std::env::var(ENV_SECRET_SCREEN_MODE).ok());
+        if let Some(raw) = env_val {
             if let Some(m) = SecretScreenMode::parse(&raw) {
                 return m;
             }
@@ -9414,7 +9470,11 @@ impl AppConfig {
     /// Whether to anonymize the default `agent_id` fallback (Task 1.2 #198).
     /// Precedence: `AI_MEMORY_ANONYMIZE=1` env var (truthy) > config file > default false.
     pub fn effective_anonymize_default(&self) -> bool {
-        if let Ok(v) = std::env::var("AI_MEMORY_ANONYMIZE") {
+        let env_val = crate::effective_policy::EffectivePolicy::with_current(|p| {
+            p.effective_env("AI_MEMORY_ANONYMIZE").map(str::to_owned)
+        })
+        .unwrap_or_else(|| std::env::var("AI_MEMORY_ANONYMIZE").ok());
+        if let Some(v) = env_val {
             let v = v.trim().to_ascii_lowercase();
             if matches!(v.as_str(), "1" | "true" | "yes" | "on") {
                 return true;

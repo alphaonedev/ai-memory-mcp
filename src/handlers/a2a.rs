@@ -207,8 +207,14 @@ async fn read_memory_content(
     }
     // The same caller-scoped visibility the PostgreSQL `store.get` applies: a
     // memory the caller can no longer read renders as absent on both backends.
-    let lock = app.db.lock().await;
-    let mem = crate::db::get(&lock.0, memory_id).map_err(|e| sqlite_failure(&e))?;
+    let memory_id_owned = memory_id.to_string();
+    let mem = super::transport::flatten_db_op(
+        super::read_pool::db_read_op(app.db.clone(), move |conn| {
+            crate::db::get(conn, &memory_id_owned)
+        })
+        .await,
+    )
+    .map_err(|e| sqlite_failure(&e))?;
     Ok(mem
         .filter(|m| {
             m.lifecycle_state.is_recall_visible()
@@ -654,8 +660,14 @@ async fn store_insert(app: &AppState, row: &A2aTaskRow) -> A2aResult<()> {
             .await
             .map_err(|e| store_failure(&e));
     }
-    let lock = app.db.lock().await;
-    crate::storage::a2a_tasks::a2a_task_insert(&lock.0, row).map_err(|e| sqlite_failure(&e))
+    let row_owned = row.clone();
+    super::transport::flatten_db_op(
+        super::transport::db_op(app.db.clone(), move |lock| {
+            crate::storage::a2a_tasks::a2a_task_insert(&lock.0, &row_owned)
+        })
+        .await,
+    )
+    .map_err(|e| sqlite_failure(&e))
 }
 
 async fn store_get(app: &AppState, agent: &str, id: &str) -> A2aResult<Option<A2aTaskRow>> {
@@ -667,8 +679,15 @@ async fn store_get(app: &AppState, agent: &str, id: &str) -> A2aResult<Option<A2
             .await
             .map_err(|e| store_failure(&e));
     }
-    let lock = app.db.lock().await;
-    crate::storage::a2a_tasks::a2a_task_get(&lock.0, agent, id).map_err(|e| sqlite_failure(&e))
+    let agent_owned = agent.to_string();
+    let id_owned = id.to_string();
+    super::transport::flatten_db_op(
+        super::read_pool::db_read_op(app.db.clone(), move |conn| {
+            crate::storage::a2a_tasks::a2a_task_get(conn, &agent_owned, &id_owned)
+        })
+        .await,
+    )
+    .map_err(|e| sqlite_failure(&e))
 }
 
 async fn store_list(
@@ -684,8 +703,15 @@ async fn store_list(
             .await
             .map_err(|e| store_failure(&e));
     }
-    let lock = app.db.lock().await;
-    crate::storage::a2a_tasks::a2a_task_list(&lock.0, agent, filter).map_err(|e| sqlite_failure(&e))
+    let agent_owned = agent.to_string();
+    let filter_owned = filter.clone();
+    super::transport::flatten_db_op(
+        super::read_pool::db_read_op(app.db.clone(), move |conn| {
+            crate::storage::a2a_tasks::a2a_task_list(conn, &agent_owned, &filter_owned)
+        })
+        .await,
+    )
+    .map_err(|e| sqlite_failure(&e))
 }
 
 async fn store_cas(
@@ -704,14 +730,24 @@ async fn store_cas(
             .await
             .map_err(|e| store_failure(&e));
     }
-    let lock = app.db.lock().await;
-    crate::storage::a2a_tasks::a2a_task_transition(
-        &lock.0,
-        agent,
-        id,
-        from_states,
-        to_state,
-        update,
+    let agent_owned = agent.to_string();
+    let id_owned = id.to_string();
+    let from_owned: Vec<String> = from_states.iter().map(|s| (*s).to_string()).collect();
+    let to_owned = to_state.to_string();
+    let update_owned = update.clone();
+    super::transport::flatten_db_op(
+        super::transport::db_op(app.db.clone(), move |lock| {
+            let from_refs: Vec<&str> = from_owned.iter().map(String::as_str).collect();
+            crate::storage::a2a_tasks::a2a_task_transition(
+                &lock.0,
+                &agent_owned,
+                &id_owned,
+                &from_refs,
+                &to_owned,
+                &update_owned,
+            )
+        })
+        .await,
     )
     .map_err(|e| sqlite_failure(&e))
 }
@@ -771,12 +807,18 @@ async fn store_message(
         "title": a2a::A2A_INBOX_SUBJECT,
         "payload": text,
     });
-    let (result, fanout_mem) = {
-        let lock = app.db.lock().await;
+    let agent_owned = agent.to_string();
+    let stamp_owned = stamp.clone();
+    let (result, fanout_mem) = super::transport::db_op(app.db.clone(), move |lock| {
         let ttl = lock.2.clone();
         let path = lock.1.clone();
         let result = crate::mcp::handle_notify_as_sender_stamped(
-            &lock.0, &path, &params, &ttl, agent, stamp,
+            &lock.0,
+            &path,
+            &params,
+            &ttl,
+            &agent_owned,
+            &stamp_owned,
         );
         let mem = result
             .as_ref()
@@ -784,7 +826,12 @@ async fn store_message(
             .and_then(|v| v.get("id").and_then(Value::as_str))
             .map(|id| (id.to_string(), crate::db::get(&lock.0, id)));
         (result, mem)
-    };
+    })
+    .await
+    .map_err(|e| {
+        tracing::warn!(target: "a2a", "a2a notify dispatch failure: {e}");
+        A2aError::internal()
+    })?;
     let value = result.map_err(|e| match e {
         crate::errors::MemoryError::ValidationFailed(_) => {
             A2aError::invalid_params("message was rejected")

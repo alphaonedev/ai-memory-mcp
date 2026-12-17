@@ -11,7 +11,10 @@
 //! contract and its test live here.
 
 use super::{PostureCheck, check};
-use crate::storage::SynchronousLevel;
+use crate::storage::{
+    DURABILITY_CLASS_LOCAL_ONLY, ENV_DB_SYNCHRONOUS, ResolvedSynchronous, SynchronousLevel,
+    resolved_synchronous,
+};
 
 /// Render the `PRAGMA synchronous` posture row (check #21).
 ///
@@ -20,6 +23,15 @@ use crate::storage::SynchronousLevel;
 /// agreement / disagreement with the resolved level rather than inventing
 /// a green.
 pub(super) fn check_synchronous(live_synchronous: Option<SynchronousLevel>) -> PostureCheck {
+    check_synchronous_resolved(resolved_synchronous(), live_synchronous)
+}
+
+/// Pure twin of [`check_synchronous`] operating on an already-resolved
+/// [`ResolvedSynchronous`] (used by `evaluate_with_policy`).
+pub(super) fn check_synchronous_resolved(
+    resolved: ResolvedSynchronous,
+    live_synchronous: Option<SynchronousLevel>,
+) -> PostureCheck {
     // ---- 21. PRAGMA synchronous durability posture (#3553) ------------
     // Standard §0.1: the certified SQLite envelope is `synchronous=FULL` —
     // NOT the compiled `NORMAL` default — "or the asi-hard profile", and
@@ -35,7 +47,6 @@ pub(super) fn check_synchronous(live_synchronous: Option<SynchronousLevel>) -> P
     // caller supplied one) is an observation of a connection THIS process
     // opened, and is worded that way — it is corroboration of the funnel,
     // never a claim about a running daemon's connection.
-    let resolved = crate::storage::resolved_synchronous();
     let live_note = match live_synchronous {
         Some(live) if live == resolved.level => {
             "; live PRAGMA synchronous on this process's own read-only connection agrees"
@@ -48,10 +59,7 @@ pub(super) fn check_synchronous(live_synchronous: Option<SynchronousLevel>) -> P
     };
     let live_agrees = live_synchronous.is_none_or(|live| live == resolved.level);
     check(
-        &format!(
-            "PRAGMA synchronous ({})",
-            crate::storage::ENV_DB_SYNCHRONOUS
-        ),
+        &format!("PRAGMA synchronous ({})", ENV_DB_SYNCHRONOUS),
         "FULL or EXTRA (per-commit fsync; the certified SQLite envelope, standard §0.1/§5; \
          asi-hard pins FULL) — per-connection, resolved for THIS process",
         format!(
@@ -60,7 +68,7 @@ pub(super) fn check_synchronous(live_synchronous: Option<SynchronousLevel>) -> P
              loss: {rpo}",
             level = resolved.level,
             source = resolved.source.as_str(),
-            class = crate::storage::DURABILITY_CLASS_LOCAL_ONLY,
+            class = DURABILITY_CLASS_LOCAL_ONLY,
             cadence = resolved.level.fsync_cadence(),
             rpo = resolved.level.rpo_on_power_loss(),
         ),

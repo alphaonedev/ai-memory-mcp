@@ -1346,24 +1346,26 @@ pub fn handle_recall_dto(
         // is single-threaded by JSON-RPC protocol design (#965 audit), so
         // an unbounded embed stall blocks EVERY subsequent tool call on
         // this server, not just this recall.
-        match crate::embeddings::recall_query_embedding(emb, context) {
+        match crate::embeddings::recall_query_embedding_shared(emb, context) {
             Some(primary_emb) => {
                 // v0.6.0.0: fuse primary query with context-token embedding
                 // at 70/30 when caller supplied conversation tokens.
-                let query_emb = if context_tokens.is_empty() {
-                    primary_emb
+                let query_emb: std::borrow::Cow<'_, [f32]> = if context_tokens.is_empty() {
+                    std::borrow::Cow::Borrowed(primary_emb.as_ref())
                 } else {
                     let joined = context_tokens.join(" ");
-                    match crate::embeddings::recall_query_embedding(emb, &joined) {
-                        Some(ctx_emb) => crate::embeddings::Embedder::fuse(
-                            &primary_emb,
-                            &ctx_emb,
-                            crate::RECALL_PRIMARY_CTX_BLEND,
-                        ),
+                    match crate::embeddings::recall_query_embedding_shared(emb, &joined) {
+                        Some(ctx_emb) => {
+                            std::borrow::Cow::Owned(crate::embeddings::Embedder::fuse(
+                                &primary_emb,
+                                &ctx_emb,
+                                crate::RECALL_PRIMARY_CTX_BLEND,
+                            ))
+                        }
                         // The funnel already WARNed + counted; the primary
                         // embedding alone is a complete, correct query
                         // vector, so this stays a hybrid recall.
-                        None => primary_emb,
+                        None => std::borrow::Cow::Borrowed(primary_emb.as_ref()),
                     }
                 };
                 // v1.0.0 #2167 §3 — the active embedder fingerprint gates

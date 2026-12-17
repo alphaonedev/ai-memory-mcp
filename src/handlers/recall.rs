@@ -571,9 +571,12 @@ async fn recall_response(
         // #4089 (rust-1.98 CONCURRENCY-22) — the funnel is synchronous
         // (CPU-bound forward / blocking HTTP), so run it on the blocking
         // pool, never inline on this worker.
-        let query_emb: Option<Vec<f32>> =
-            super::embed_offload::recall_query_embedding(app.embedder.as_ref().as_ref(), context)
-                .await;
+        let query_emb: Option<std::sync::Arc<[f32]>> =
+            super::embed_offload::recall_query_embedding_shared(
+                app.embedder.as_ref().as_ref(),
+                context,
+            )
+            .await;
         let mode = if query_emb.is_some() {
             crate::models::RECALL_MODE_HYBRID
         } else {
@@ -889,8 +892,12 @@ async fn recall_response(
     // See the postgres branch above; the funnel owns the WARN + counter.
     // #4089 (rust-1.98 CONCURRENCY-22) — the funnel is synchronous, so run
     // it on the blocking pool, never inline on this worker.
-    let query_emb: Option<Vec<f32>> =
-        super::embed_offload::recall_query_embedding(app.embedder.as_ref().as_ref(), context).await;
+    let query_emb: Option<std::sync::Arc<[f32]>> =
+        super::embed_offload::recall_query_embedding_shared(
+            app.embedder.as_ref().as_ref(),
+            context,
+        )
+        .await;
 
     // FX-4 / PERF-2 (2026-05-26) — release the DB mutex across the
     // HNSW search + post-recall decoration. Pre-fix the handler held
@@ -1258,14 +1265,26 @@ async fn recall_response(
             // bare for v0.6.x backwards compat per the existing
             // contract on this surface.
             let scored: Vec<serde_json::Value> = if provenance_shape.is_verbose() {
-                // Re-acquire DB lock briefly for the batched
-                // attestation lookup; the lock guard drops at the
-                // end of this block. One IN(...) SQL emit covers the
-                // whole batch instead of N per-row round-trips.
-                let lock = app.db.lock().await;
-                let out = crate::mcp::decorate_memory_many(&r, true, &lock.0);
-                drop(lock);
-                out
+                // Run the batched attestation lookup on the WAL read pool so
+                // synchronous SQLite I/O never blocks a Tokio worker thread.
+                // One IN(...) SQL emit covers the whole batch instead of N
+                // per-row round-trips.
+                let r_for_decorate = r;
+                match super::read_pool::db_read_op(app.db.clone(), move |conn| {
+                    crate::mcp::decorate_memory_many(&r_for_decorate, true, conn)
+                })
+                .await
+                {
+                    Ok(out) => out,
+                    Err(e) => {
+                        tracing::error!(
+                            target: crate::handlers::transport::DB_OP_TRACE_TARGET,
+                            error = %e,
+                            "recall (sqlite): decorate_memory_many dispatch failed"
+                        );
+                        return crate::handlers::errors::handler_error_500(&e);
+                    }
+                }
             } else {
                 // Verbose-OFF path: pure-CPU serde shape. No DB
                 // access required; the lock is NOT re-acquired here.

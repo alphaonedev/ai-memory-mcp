@@ -38,7 +38,7 @@ filter = 'kind(lib) & (test(~store::postgres) | test(~store::update_atomicity_31
 run-wrapper = 'pg-pool-slot'
 
 [[profile.default.overrides]]
-filter = 'binary(it_timing_exclusive) | (kind(lib) & test(=logging::url_run_tests::whitespace_free_url_runs_are_linear_8674)) | (binary(it_sqlite_core) & test(=integration::http_list_memories_cap_raised_to_max_bulk_size)) | (binary(it_pg_residual) & test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040))'
+filter = 'binary(it_timing_exclusive) | (kind(lib) & test(=logging::url_run_tests::whitespace_free_url_runs_are_linear_8674)) | (binary(it_sqlite_core) & test(=integration::http_list_memories_cap_raised_to_max_bulk_size)) | (binary(it_pg_residual) & test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040)) | (binary(it_pg_pool_core) & test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946))'
 threads-required = 'num-cpus'
 
 # 100k-row PG nonce-claim bound test needs extra headroom under llvm-cov instrumentation.

@@ -967,15 +967,14 @@ pub struct ResolvedSynchronous {
     pub source: SynchronousSource,
 }
 
-/// v1.0.0 #3553 — resolve the effective `PRAGMA synchronous` level AND its
-/// provenance. Same ladder as [`db_synchronous`] (which is now a thin view
-/// of this): a recognised env token > the compiled default.
+/// Pure value-level helper shared by [`resolved_synchronous`] and
+/// [`crate::effective_policy::EffectivePolicy::resolve`].
 #[must_use]
-pub fn resolved_synchronous() -> ResolvedSynchronous {
+pub(crate) fn resolve_synchronous_value(raw: Option<&str>) -> ResolvedSynchronous {
     let compiled =
         SynchronousLevel::parse(DEFAULT_DB_SYNCHRONOUS).unwrap_or(SynchronousLevel::Normal);
-    match std::env::var(ENV_DB_SYNCHRONOUS) {
-        Ok(v) => match SynchronousLevel::parse(&v) {
+    match raw {
+        Some(v) => match SynchronousLevel::parse(v) {
             Some(level) => ResolvedSynchronous {
                 level,
                 source: SynchronousSource::Env,
@@ -985,11 +984,25 @@ pub fn resolved_synchronous() -> ResolvedSynchronous {
                 source: SynchronousSource::CompiledDefaultAfterUnrecognisedEnv,
             },
         },
-        Err(_) => ResolvedSynchronous {
+        None => ResolvedSynchronous {
             level: compiled,
             source: SynchronousSource::CompiledDefault,
         },
     }
+}
+
+/// v1.0.0 #3553 — resolve the effective `PRAGMA synchronous` level AND its
+/// provenance. Same ladder as [`db_synchronous`] (which is now a thin view
+/// of this): a recognised env token > the compiled default.
+#[must_use]
+pub fn resolved_synchronous() -> ResolvedSynchronous {
+    if let Some(resolved) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.db_synchronous)
+    {
+        return resolved;
+    }
+    let raw = std::env::var(ENV_DB_SYNCHRONOUS).ok();
+    resolve_synchronous_value(raw.as_deref())
 }
 
 /// v1.0.0 #3553 — read the LIVE `PRAGMA synchronous` of `conn`.

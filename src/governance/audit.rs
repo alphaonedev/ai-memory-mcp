@@ -2573,6 +2573,11 @@ pub const REQUIRE_FORENSIC_SINK_ENV: &str = "AI_MEMORY_REQUIRE_FORENSIC_SINK";
 /// Whether [`REQUIRE_FORENSIC_SINK_ENV`] is set truthy.
 #[must_use]
 pub fn require_forensic_sink_enabled() -> bool {
+    if let Some(enabled) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.require_forensic_sink)
+    {
+        return enabled;
+    }
     std::env::var(REQUIRE_FORENSIC_SINK_ENV).is_ok_and(|v| crate::security_profile::is_truthy(&v))
 }
 
@@ -4130,6 +4135,29 @@ static LAST_WITNESSED_SEQ: AtomicI64 = AtomicI64::new(0);
 /// require_immutable_authorship_enabled}`) reuse the SAME truthy grammar
 /// instead of re-implementing a third copy.
 pub(crate) fn env_flag_enabled(name: &str) -> bool {
+    if let Some(Some(v)) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        if name == REQUIRE_WITNESS_ENV {
+            Some(p.require_witness)
+        } else if name == REQUIRE_CAUSE_BINDING_ENV {
+            Some(p.require_cause_binding)
+        } else if name == REQUIRE_ROLE_SEPARATION_ENV {
+            Some(p.require_role_separation)
+        } else if name == REQUIRE_ROLLBACK_CHECK_ENV {
+            Some(p.require_rollback_check)
+        } else if name == crate::config::ENV_MIGRATION_REQUIRE_CORE_TABLES {
+            Some(p.migration_require_core_tables)
+        } else {
+            match p.lookup_retained_env(name) {
+                crate::effective_policy::RetainedEnv::Present(val) => {
+                    Some(crate::security_profile::is_truthy(val))
+                }
+                crate::effective_policy::RetainedEnv::Unset => Some(false),
+                crate::effective_policy::RetainedEnv::NotRetained => None,
+            }
+        }
+    }) {
+        return v;
+    }
     std::env::var(name)
         .map(|v| {
             let v = v.trim();

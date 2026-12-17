@@ -94,16 +94,21 @@ pub async fn reembed_changed_document(
     })
 }
 
-/// The recall query embedding through the bounded #2577 funnel
-/// ([`crate::embeddings::recall_query_embedding`]: cache, budget, degrade)
-/// on the blocking pool. `None` means keyword-only recall, exactly as when
-/// the funnel itself degrades; a task that did not complete also counts as
-/// a recall-embed degrade (`ai_memory_recall_embed_degraded_total`).
-pub async fn recall_query_embedding(emb: Option<&Embedder>, text: &str) -> Option<Vec<f32>> {
+/// Zero-copy recall query embedding through the bounded #2577 funnel
+/// ([`crate::embeddings::recall_query_embedding_shared`]: cache, budget,
+/// degrade) on the blocking pool. Cache hits return a shared `Arc<[f32]>`
+/// via `Arc::clone` without allocating or copying the vector. `None` means
+/// keyword-only recall, exactly as when the funnel itself degrades; a task
+/// that did not complete also counts as a recall-embed degrade
+/// (`ai_memory_recall_embed_degraded_total`).
+pub async fn recall_query_embedding_shared(
+    emb: Option<&Embedder>,
+    text: &str,
+) -> Option<std::sync::Arc<[f32]>> {
     let emb = emb?.clone();
     let text = text.to_string();
     match on_blocking_pool(crate::metrics::EMBED_SURFACE_RECALL, move || {
-        crate::embeddings::recall_query_embedding(&emb, &text)
+        crate::embeddings::recall_query_embedding_shared(&emb, &text)
     })
     .await
     {
@@ -113,6 +118,17 @@ pub async fn recall_query_embedding(emb: Option<&Embedder>, text: &str) -> Optio
             None
         }
     }
+}
+
+/// The recall query embedding through the bounded #2577 funnel
+/// ([`crate::embeddings::recall_query_embedding`]: cache, budget, degrade)
+/// on the blocking pool. `None` means keyword-only recall, exactly as when
+/// the funnel itself degrades; a task that did not complete also counts as
+/// a recall-embed degrade (`ai_memory_recall_embed_degraded_total`).
+pub async fn recall_query_embedding(emb: Option<&Embedder>, text: &str) -> Option<Vec<f32>> {
+    recall_query_embedding_shared(emb, text)
+        .await
+        .map(|v| v.to_vec())
 }
 
 /// The `memory_smart_load` family pick

@@ -2,7 +2,7 @@
   "binaries": {
     "it_pg_pool_core": {
       "execution_class": "pg_pool",
-      "file_count": 85,
+      "file_count": 86,
       "files": [
         "archive_on_gc_config_3385",
         "archive_purge_unset_bound_9945",
@@ -52,6 +52,7 @@
         "pg_clear_expires_at_10415",
         "pg_cold_connect_barrier_4336",
         "pg_dsn_screen_3674",
+        "pg_hotpaths_p1_1",
         "pg_isolate_helper_6383",
         "pg_lock_order_4209_4210",
         "pg_lock_order_4329_4330",
@@ -777,7 +778,7 @@
     },
     "it_sqlite_core": {
       "execution_class": "sqlite_parallel",
-      "file_count": 114,
+      "file_count": 115,
       "files": [
         "ack_after_durable_9864",
         "auth_backoff_failopen_2502",
@@ -881,6 +882,7 @@
         "security_profile_prerun_2386",
         "silent_discard_observability_2427_2596",
         "sqlite_integrity_call_site_gate_3510",
+        "sqlite_store_wal_pool_concurrency_10749",
         "sqlite_write_txn_immediate_gate_5084",
         "storage_chain_fbl",
         "store_legacy_classifier_paths",
@@ -7610,6 +7612,13 @@
       "new_path": "tests/it_pg_pool_protocol/pg_health_probe_constant_cost_2617.rs",
       "old_path": "tests/pg_health_probe_constant_cost_2617.rs"
     },
+    "pg_hotpaths_p1_1": {
+      "execution_class": "pg_pool",
+      "mod_prefix": "pg_hotpaths_p1_1",
+      "new_bin": "it_pg_pool_core",
+      "new_path": "tests/it_pg_pool_core/pg_hotpaths_p1_1.rs",
+      "old_path": "tests/pg_hotpaths_p1_1.rs"
+    },
     "pg_isolate_helper_6383": {
       "execution_class": "pg_pool",
       "mod_prefix": "pg_isolate_helper_6383",
@@ -9471,6 +9480,13 @@
       "new_bin": "it_pg_pool_core",
       "new_path": "tests/it_pg_pool_core/sqlite_list_limit_clamp_1877.rs",
       "old_path": "tests/sqlite_list_limit_clamp_1877.rs"
+    },
+    "sqlite_store_wal_pool_concurrency_10749": {
+      "execution_class": "sqlite_parallel",
+      "mod_prefix": "sqlite_store_wal_pool_concurrency_10749",
+      "new_bin": "it_sqlite_core",
+      "new_path": "tests/it_sqlite_core/sqlite_store_wal_pool_concurrency_10749.rs",
+      "old_path": "tests/sqlite_store_wal_pool_concurrency_10749.rs"
     },
     "sqlite_write_clock_10403": {
       "execution_class": "pg_pool",

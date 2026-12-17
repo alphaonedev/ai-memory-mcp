@@ -43,10 +43,10 @@ pub type Db = Arc<Mutex<(rusqlite::Connection, std::path::PathBuf, ResolvedTtl, 
 ///   so callers can access every field the existing pattern reads
 ///   (`lock.0` = Connection, `lock.1` = DB path, `lock.2` = `ResolvedTtl`,
 ///   `lock.3` = SAL-enabled flag).
-/// - Uses `Mutex::blocking_lock` inside `spawn_blocking` — the
-///   `tokio::sync::Mutex` API explicitly supports this from a
-///   spawn_blocking worker; the worker is OFF the tokio runtime threads
-///   so no await-deadlock risk.
+/// - Acquires `Mutex::lock_owned().await` BEFORE `spawn_blocking` so a
+///   cancelled queued caller never spawns a detached writer, then moves
+///   the guard onto a blocking worker off the Tokio runtime threads while
+///   propagating the caller's tracing dispatch and current span.
 /// - Returns `Result<T, DbOpError>`. v1.0.0 #3164: this used to return `T`
 ///   and `.expect()` the `JoinError`, so a panic anywhere in the closure —
 ///   or a `spawn_blocking` cancelled during graceful shutdown — RE-PANICKED
@@ -88,9 +88,8 @@ where
         + Send
         + 'static,
 {
-    tokio::task::spawn_blocking(move || {
-        let mut guard = db.blocking_lock();
-
+    let mut guard = db.lock_owned().await;
+    crate::runtime_context::spawn_blocking_with_tracing(move || {
         // v1.0.0 #3163 PRE-SWEEP — the writer is a SINGLE connection behind a
         // NON-poisoning `tokio::sync::Mutex`, so acquiring the guard proves
         // nothing about the connection's transaction state. Before running any
@@ -720,7 +719,7 @@ impl AppState {
         // v1.0.0 #2577 — bounded funnel; see the MCP twin in
         // `mcp/tools/load_family.rs`. `None` already meant "use the
         // non-embedding family match".
-        let intent_vec = crate::embeddings::recall_query_embedding(embedder, intent)?;
+        let intent_vec = crate::embeddings::recall_query_embedding_shared(embedder, intent)?;
         let mut best: Option<(Family, f32)> = None;
         for (family, descriptor_vec) in cache.iter() {
             let score = Embedder::cosine_similarity(&intent_vec, descriptor_vec);

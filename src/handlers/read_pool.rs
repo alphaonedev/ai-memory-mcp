@@ -248,7 +248,7 @@ where
     T: Send + 'static,
     F: FnOnce(&rusqlite::Connection) -> T + Send + 'static,
 {
-    tokio::task::spawn_blocking(move || {
+    crate::runtime_context::spawn_blocking_with_tracing(move || {
         let outcome =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<T, DbOpError> {
                 match pool_for(&db) {
