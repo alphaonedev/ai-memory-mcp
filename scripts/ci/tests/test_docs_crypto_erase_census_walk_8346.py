@@ -2235,6 +2235,12 @@ NEXTEST_PINNED_OVERRIDES = (
         "threads-required = 'num-cpus'"
     ),
     (
+        "[[profile.ci.overrides]]\n"
+        "filter = 'binary(it_pg_residual) & "
+        "test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'\n"
+        'slow-timeout = { period = "180s", terminate-after = 4 }'
+    ),
+    (
         "[[profile.ci-pg-pool.overrides]]\n"
         "filter = 'all()'\n"
         "test-group = 'pg-pool'"
