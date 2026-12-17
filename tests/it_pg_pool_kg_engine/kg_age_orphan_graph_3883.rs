@@ -45,6 +45,21 @@ const AGE_GRAPH: &str = "memory_graph";
 /// same value — the source SSOT is `AGE_GRAPH_ORPHAN_LAST_ERROR_PREFIX`).
 const ORPHAN_LAST_ERROR_PREFIX: &str = "age_graph_orphan:";
 
+/// Restores process-wide lineage/tombstone flags on scope exit so sibling
+/// tests sharing `it_pg_pool_kg_engine` never inherit leaked `LINEAGE_DAG=true`
+/// state (#10749).
+struct LineageFlagsGuard {
+    prev_dag: bool,
+    prev_tombstone: bool,
+}
+
+impl Drop for LineageFlagsGuard {
+    fn drop(&mut self) {
+        set_consolidate_tombstone_sources(self.prev_tombstone);
+        set_lineage_dag(self.prev_dag);
+    }
+}
+
 fn pg_url() -> Option<String> {
     std::env::var("AI_MEMORY_TEST_AGE_URL")
         .ok()
@@ -364,19 +379,6 @@ async fn age_orphan_graph_quarantines_and_self_heals_3883() {
     // apply_remote_link and archive_restore call the IDENTICAL
     // `record_failed_age_projection`, so cell 1's assertion structurally covers
     // their disposition; consolidate is pinned here as a second live site.
-    // Restore the process-wide lineage/tombstone toggles on scope exit so
-    // sibling tests sharing the consolidated `it_pg_pool_kg_engine` binary
-    // never inherit leaked LINEAGE_DAG=true state (#10749).
-    struct LineageFlagsGuard {
-        prev_dag: bool,
-        prev_tombstone: bool,
-    }
-    impl Drop for LineageFlagsGuard {
-        fn drop(&mut self) {
-            set_consolidate_tombstone_sources(self.prev_tombstone);
-            set_lineage_dag(self.prev_dag);
-        }
-    }
     let _lineage_flags_guard = LineageFlagsGuard {
         prev_dag: ai_memory::config::lineage_dag_enabled(),
         prev_tombstone: ai_memory::config::consolidate_tombstone_sources_enabled(),

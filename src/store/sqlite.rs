@@ -3630,13 +3630,17 @@ impl MemoryStore for SqliteStore {
                 };
                 let guard = Arc::clone(vi_arc).lock_owned().await;
                 let qe_owned = qe.to_vec();
-                let res = tokio::task::spawn_blocking(move || {
-                    Ok(guard
+                tokio::task::spawn_blocking(move || {
+                    guard
                         .as_ref()
-                        .map(|idx| idx.search(&qe_owned, ann_limit, allowlist_ids.as_deref())))
+                        .map(|idx| idx.search(&qe_owned, ann_limit, allowlist_ids.as_deref()))
                 })
-                .await;
-                map_worker_join(res, "recall_hybrid vector_index")?
+                .await
+                .map_err(|e| {
+                    StoreError::Backend(BoxBackendError::new(format!(
+                        "sqlite recall_hybrid vector_index worker join error: {e}"
+                    )))
+                })?
             } else {
                 None
             };

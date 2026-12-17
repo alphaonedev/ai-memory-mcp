@@ -58,6 +58,16 @@ const CHILD_CONTENT: &str = "child content 8890";
 const PARENT_CONTENT: &str = "parent content 8890";
 /// Agent acting as requester of the approved promote.
 const REQUESTER: &str = "ai:promoter-8890";
+
+/// Restores process-wide `LINEAGE_DAG` on scope exit so sibling tests sharing
+/// `it_pg_pool_kg_engine` never inherit leaked `LINEAGE_DAG=true` (#10749).
+struct LineageDagGuard(bool);
+
+impl Drop for LineageDagGuard {
+    fn drop(&mut self) {
+        ai_memory::config::set_lineage_dag(self.0);
+    }
+}
 /// Author stamped on the seeded memories.
 const AUTHOR: &str = "ai:author-8890";
 /// Agent driving the #4034 lock cells.
@@ -533,12 +543,6 @@ async fn pg_promote_refused_cycle_leaves_target_unchanged_p05_8890() {
         return;
     };
     let (store, pool) = (Arc::clone(&pg.store), pg.pool.clone());
-    struct LineageDagGuard(bool);
-    impl Drop for LineageDagGuard {
-        fn drop(&mut self) {
-            ai_memory::config::set_lineage_dag(self.0);
-        }
-    }
     let _lineage_guard = LineageDagGuard(ai_memory::config::lineage_dag_enabled());
     ai_memory::config::set_lineage_dag(true);
     let parent_ns = format!("ns8890c{}", suffix());
@@ -857,12 +861,6 @@ async fn pg_promote_lineage_dag_enabled_stamps_tx_cids_8890() {
         return;
     };
     let (store, pool) = (Arc::clone(&pg.store), pg.pool.clone());
-    struct LineageDagGuard(bool);
-    impl Drop for LineageDagGuard {
-        fn drop(&mut self) {
-            ai_memory::config::set_lineage_dag(self.0);
-        }
-    }
     let _lineage_guard = LineageDagGuard(ai_memory::config::lineage_dag_enabled());
     ai_memory::config::set_lineage_dag(true);
     let parent_ns = format!("ns8890dag{}", suffix());
