@@ -383,7 +383,6 @@ tests/it_sqlite_governance/audit_truncation_anchor_1850.rs	LOCK	lock: test-binar
 tests/it_pg_pool_governance/audit_watermark_after_commit_7241.rs	CELL_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises every cell (the forensic sink and the throttle are process-global).)
 tests/it_pg_pool_governance/audit_watermark_db_id_scope_2955.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-global serialisation for the shared forensic SINK.)
 tests/it_pg_pool_governance/audit_watermark_requires_genesis_7228.rs	CELL_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises every cell (the forensic sink and the throttle are process-global).)
-tests/it_pg_pool_governance/audit_watermark_requires_genesis_7228.rs	HIGH_WATER	atomic: atomic value; single atomic operations, not a lock over the environment (Highest chain head any cell has driven:)
 tests/it_pg_pool_governance/audit_witness_rollback_7241.rs	CELL_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises every cell (the witness slot, env and sink are process-global).)
 tests/it_pg_pool_governance/audit_witness_truncation_1822.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-global serialisation for the witness ENV + throttle static.)
 tests/it_pg_residual/auto_atomise/core.rs	INSTALLED	once: value computed once; no lock is held after init (v1.0.0 #3523 — INSTALL-FIRST fixture for the store-side governance hook.)
@@ -419,6 +418,7 @@ tests/common/mod.rs	CLIENT	once: value computed once; no lock is held after init
 tests/common/mod.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-wide lock that serializes env-var mutation across parallel tests in the same integration binary.)
 tests/common/mod.rs	INIT	once: value computed once; no lock is held after init (FX-C6 — Pin `AI_MEMORY_NO_CONFIG=1` for the lifetime of the test process before any in-process integration ...)
 tests/common/mod.rs	INIT	once: value computed once; no lock is held after init (#1751 — pin this test binary (and every `ai-memory` child process it spawns, which inherits the env) to the ...)
+tests/common/mod.rs	WATERMARK_PROCESS_HIGH_WATER	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide upper bound on signed_events.sequence driven by audit watermark tests (#10749).)
 tests/common/operator_log_capture.rs	ACTIVE_SINK	lock: shared state behind a lock; guards log capture sink, not the store-url environment
 tests/common/operator_log_capture.rs	INSTALLED	once: value computed once; no lock is held after init
 tests/common/parity_oracle.rs	LINEAGE_FLAGS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
