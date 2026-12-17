@@ -9,7 +9,10 @@ Run: python3 -I scripts/ci/tests/test_cov_shard_handoff.py -v
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -189,6 +192,313 @@ class CovShardHandoffTests(unittest.TestCase):
         # Archive size cap refused.
         with self.assertRaises(handoff.HandoffError):
             handoff.extract_profraw_archive(archive, digest, self.root / "out_a", max_archive_bytes=10)
+
+    def test_normalize_source_path_across_runner_workspaces(self) -> None:
+        p2 = "/home/runner/actions-runner-2/_work/ai-memory-mcp/ai-memory-mcp/src/store/postgres.rs"
+        p3 = "/home/runner/actions-runner-3/_work/ai-memory-mcp/ai-memory-mcp/src/store/postgres.rs"
+        p4 = "/Users/runner/work/ai-memory-mcp/ai-memory-mcp/src/store/postgres.rs"
+        self.assertEqual(handoff.normalize_source_path(p2), "/src/store/postgres.rs")
+        self.assertEqual(handoff.normalize_source_path(p2), handoff.normalize_source_path(p3))
+        self.assertEqual(handoff.normalize_source_path(p2), handoff.normalize_source_path(p4))
+        c2 = "/home/runner/actions-runner-2/_work/repo/repo/crates/sub/src/lib.rs"
+        c3 = "/home/runner/actions-runner-3/_work/repo/repo/crates/sub/src/lib.rs"
+        self.assertEqual(handoff.normalize_source_path(c2), "/crates/sub/src/lib.rs")
+        self.assertEqual(handoff.normalize_source_path(c2), handoff.normalize_source_path(c3))
+
+    def test_publish_json_and_merge_json_sums_disjoint_and_overlapping_shards(self) -> None:
+        s1_doc = {
+            "type": "llvm.coverage.json.export",
+            "version": "3.1.0",
+            "data": [{
+                "files": [
+                    {
+                        "filename": "/home/runner/actions-runner-2/_work/ai-memory-mcp/ai-memory-mcp/src/alpha.rs",
+                        "segments": [],
+                        "summary": {"lines": {"count": 4, "covered": 2, "percent": 50.0}},
+                    },
+                    {
+                        "filename": "/home/runner/actions-runner-2/_work/ai-memory-mcp/ai-memory-mcp/src/only_s1.rs",
+                        "segments": [],
+                        "summary": {"lines": {"count": 1, "covered": 1, "percent": 100.0}},
+                    },
+                ],
+                "functions": [
+                    {
+                        "name": "_RNvCs1234567890_9ai_memory5alpha1f",
+                        "filenames": ["/home/runner/actions-runner-2/_work/ai-memory-mcp/ai-memory-mcp/src/alpha.rs"],
+                        "regions": [
+                            [1, 1, 2, 10, 3, 0, 0, 0],
+                            [3, 1, 4, 10, 0, 0, 0, 0],
+                        ],
+                    },
+                    {
+                        "name": "_RNvCs1234567890_9ai_memory7only_s11g",
+                        "filenames": ["/home/runner/actions-runner-2/_work/ai-memory-mcp/ai-memory-mcp/src/only_s1.rs"],
+                        "regions": [[1, 1, 1, 10, 1, 0, 0, 0]],
+                    },
+                ],
+                "totals": {"lines": {"count": 5, "covered": 3, "percent": 60.0}},
+            }],
+        }
+        s2_doc = {
+            "type": "llvm.coverage.json.export",
+            "version": "3.1.0",
+            "data": [{
+                "files": [
+                    {
+                        "filename": "/home/runner/actions-runner-3/_work/ai-memory-mcp/ai-memory-mcp/src/alpha.rs",
+                        "segments": [],
+                        "summary": {"lines": {"count": 4, "covered": 2, "percent": 50.0}},
+                    },
+                ],
+                "functions": [
+                    {
+                        "name": "_RNvCs9876543210_9ai_memory5alpha1f",
+                        "filenames": ["/home/runner/actions-runner-3/_work/ai-memory-mcp/ai-memory-mcp/src/alpha.rs"],
+                        "regions": [
+                            [1, 1, 2, 10, 0, 0, 0, 0],
+                            [3, 1, 4, 10, 5, 0, 0, 0],
+                        ],
+                    },
+                ],
+                "totals": {"lines": {"count": 4, "covered": 2, "percent": 50.0}},
+            }],
+        }
+        for shard, doc in ((1, s1_doc), (2, s2_doc)):
+            jpath = self.root / f"cov-s{shard}.json"
+            jpath.write_text(json.dumps(doc), encoding="utf-8")
+            art = self.root / f"cov-s{shard}.json.gz"
+            rc = handoff.main([
+                "publish-json",
+                "--run-id", "99100",
+                "--attempt", "1",
+                "--shard", str(shard),
+                "--shards", "2",
+                "--json-in", str(jpath),
+                "--artifact-out", str(art),
+                "--cache-root", str(self.cache_root),
+            ])
+            self.assertEqual(rc, handoff.EXIT_OK)
+            self.assertTrue(art.is_file())
+
+        merged_out = self.root / "current.json"
+        rc = handoff.main([
+            "merge-json",
+            "--run-id", "99100",
+            "--attempt", "1",
+            "--shards", "2",
+            "--out", str(merged_out),
+            "--cache-root", str(self.cache_root),
+        ])
+        self.assertEqual(rc, handoff.EXIT_OK)
+        merged = json.loads(merged_out.read_text(encoding="utf-8"))
+        self.assertEqual(merged["type"], "llvm.coverage.json.export")
+        totals = merged["data"][0]["totals"]["lines"]
+        self.assertEqual((totals["count"], totals["covered"]), (5, 5))
+        self.assertAlmostEqual(totals["percent"], 100.0)
+        by_name = {f["filename"]: f["summary"]["lines"] for f in merged["data"][0]["files"]}
+        self.assertEqual(by_name["/src/alpha.rs"]["covered"], 4)
+        self.assertEqual(by_name["/src/alpha.rs"]["count"], 4)
+        self.assertEqual(by_name["/src/only_s1.rs"]["covered"], 1)
+
+    def test_merge_json_segments_fallback_when_functions_omitted(self) -> None:
+        s1 = {
+            "type": "llvm.coverage.json.export",
+            "version": "3.1.0",
+            "data": [{
+                "files": [{
+                    "filename": "/home/a/_work/r/r/src/seg.rs",
+                    "segments": [
+                        [1, 1, 1, True, True, False],
+                        [1, 10, 0, False, False, False],
+                        [2, 1, 0, True, True, False],
+                        [2, 10, 0, False, False, False],
+                    ],
+                }],
+            }],
+        }
+        s2 = {
+            "type": "llvm.coverage.json.export",
+            "version": "3.1.0",
+            "data": [{
+                "files": [{
+                    "filename": "/home/b/_work/r/r/src/seg.rs",
+                    "segments": [
+                        [1, 1, 0, True, True, False],
+                        [1, 10, 0, False, False, False],
+                        [2, 1, 2, True, True, False],
+                        [2, 10, 0, False, False, False],
+                    ],
+                }],
+            }],
+        }
+        merged = handoff.merge_coverage_exports([s1, s2])
+        lines = merged["data"][0]["totals"]["lines"]
+        self.assertEqual((lines["count"], lines["covered"]), (2, 2))
+        self.assertAlmostEqual(lines["percent"], 100.0)
+
+    def test_publish_json_and_merge_json_fail_closed_on_bad_inputs_and_symlinks(self) -> None:
+        # Malformed JSON refused.
+        bad = self.root / "bad.json"
+        bad.write_text("{not-json", encoding="utf-8")
+        self.assertEqual(
+            handoff.main([
+                "publish-json", "--run-id", "99101", "--attempt", "1", "--shard", "1",
+                "--shards", "1", "--json-in", str(bad), "--artifact-out", str(self.root / "bad.json.gz"),
+                "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+        # Wrong export type refused.
+        wrong = self.root / "wrong.json"
+        wrong.write_text(json.dumps({"type": "other", "data": []}), encoding="utf-8")
+        self.assertEqual(
+            handoff.main([
+                "publish-json", "--run-id", "99101", "--attempt", "1", "--shard", "1",
+                "--shards", "1", "--json-in", str(wrong), "--artifact-out", str(self.root / "wrong.json.gz"),
+                "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+        # Symlinked input JSON refused.
+        good_doc = {
+            "type": "llvm.coverage.json.export",
+            "version": "3.1.0",
+            "data": [{"files": [{"filename": "/src/x.rs", "segments": [[1, 1, 1, True, True, False]]}]}],
+        }
+        real_json = self.root / "real.json"
+        real_json.write_text(json.dumps(good_doc), encoding="utf-8")
+        sym_json = self.root / "sym.json"
+        sym_json.symlink_to(real_json)
+        self.assertEqual(
+            handoff.main([
+                "publish-json", "--run-id", "99101", "--attempt", "1", "--shard", "1",
+                "--shards", "1", "--json-in", str(sym_json), "--artifact-out", str(self.root / "sym.json.gz"),
+                "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+        # Publish valid shard 1, then verify missing shard 2 + tampered SHA + streaming cap all fail closed.
+        art = self.root / "good.json.gz"
+        self.assertEqual(
+            handoff.main([
+                "publish-json", "--run-id", "99102", "--attempt", "1", "--shard", "1",
+                "--shards", "2", "--json-in", str(real_json), "--artifact-out", str(art),
+                "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_OK,
+        )
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "99102", "--attempt", "1", "--shards", "2",
+                "--out", str(self.root / "out_missing.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+        gz_staged = self.cache_root / "99102_1" / "shard-1.json.gz"
+        sha_staged = self.cache_root / "99102_1" / "shard-1.json.gz.sha256"
+        good_sha = sha_staged.read_text(encoding="utf-8").strip()
+        with self.assertRaises(handoff.HandoffError):
+            handoff.read_verified_coverage_json_gz(gz_staged, good_sha, max_raw_bytes=16)
+        sha_staged.write_text("0" * 64 + "\n", encoding="utf-8")
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "99102", "--attempt", "1", "--shards", "1",
+                "--out", str(self.root / "out_bad_sha.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+
+    def test_cross_runner_real_rustc_llvm_cov_parity(self) -> None:
+        """Compile identical Rust code in two distinct runner paths and prove exact llvm-cov parity."""
+        if not shutil.which("rustc"):
+            self.skipTest("rustc not on PATH")
+        try:
+            profdata = handoff.locate_llvm_profdata()
+        except handoff.HandoffError:
+            self.skipTest("llvm-profdata not installed")
+        llvm_cov = profdata.with_name("llvm-cov")
+        if not llvm_cov.is_file():
+            self.skipTest("llvm-cov not installed")
+
+        src_code = (
+            "fn generic_add<T: std::ops::Add<Output = T> + Copy>(a: T, b: T, flag: bool) -> T {\n"
+            "    if flag {\n"
+            "        a + b\n"
+            "    } else {\n"
+            "        a\n"
+            "    }\n"
+            "}\n"
+            "fn multiline(a: i32, b: i32) -> i32 {\n"
+            "    let x = if a > 0 {\n"
+            "        a\n"
+            "            + b\n"
+            "    } else {\n"
+            "        a - b\n"
+            "    };\n"
+            "    let f = |v: i32| if v == 0 { 0 } else { v + 1 };\n"
+            "    f(x)\n"
+            "}\n"
+            "fn main() {\n"
+            "    let arg = std::env::args().nth(1).unwrap_or_default();\n"
+            "    if arg == \"s1\" {\n"
+            "        assert_eq!(generic_add(1i32, 2i32, true), 3);\n"
+            "        assert_eq!(multiline(5, 1), 7);\n"
+            "    } else {\n"
+            "        assert_eq!(generic_add(1i32, 2i32, false), 1);\n"
+            "        assert_eq!(multiline(-2, 2), -3);\n"
+            "        assert_eq!(multiline(0, 0), 0);\n"
+            "    }\n"
+            "}\n"
+        )
+        r2 = self.root / "actions-runner-2" / "_work" / "repo" / "repo" / "src"
+        r3 = self.root / "actions-runner-3" / "_work" / "repo" / "repo" / "src"
+        r2.mkdir(parents=True)
+        r3.mkdir(parents=True)
+        (r2 / "probe.rs").write_text(src_code, encoding="utf-8")
+        (r3 / "probe.rs").write_text(src_code, encoding="utf-8")
+        bin2 = self.root / "bin2"
+        bin3 = self.root / "bin3"
+        subprocess.run(
+            ["rustc", "-C", "instrument-coverage", str(r2 / "probe.rs"), "-o", str(bin2)],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["rustc", "-C", "instrument-coverage", str(r3 / "probe.rs"), "-o", str(bin3)],
+            check=True,
+            capture_output=True,
+        )
+
+        p1 = self.root / "s1.profraw"
+        p2 = self.root / "s2.profraw"
+        pr1 = self.root / "ref1.profraw"
+        pr2 = self.root / "ref2.profraw"
+        subprocess.run([str(bin2), "s1"], env={"LLVM_PROFILE_FILE": str(p1)}, check=True, capture_output=True)
+        subprocess.run([str(bin3), "s2"], env={"LLVM_PROFILE_FILE": str(p2)}, check=True, capture_output=True)
+        subprocess.run([str(bin2), "s1"], env={"LLVM_PROFILE_FILE": str(pr1)}, check=True, capture_output=True)
+        subprocess.run([str(bin2), "s2"], env={"LLVM_PROFILE_FILE": str(pr2)}, check=True, capture_output=True)
+
+        d1 = self.root / "s1.profdata"
+        d2 = self.root / "s2.profdata"
+        dref = self.root / "ref.profdata"
+        subprocess.run([str(profdata), "merge", "-sparse", str(p1), "-o", str(d1)], check=True, capture_output=True)
+        subprocess.run([str(profdata), "merge", "-sparse", str(p2), "-o", str(d2)], check=True, capture_output=True)
+        subprocess.run(
+            [str(profdata), "merge", "-sparse", str(pr1), str(pr2), "-o", str(dref)],
+            check=True,
+            capture_output=True,
+        )
+
+        j1 = json.loads(subprocess.check_output([str(llvm_cov), "export", "-format=text", f"-instr-profile={d1}", str(bin2)], text=True))
+        j2 = json.loads(subprocess.check_output([str(llvm_cov), "export", "-format=text", f"-instr-profile={d2}", str(bin3)], text=True))
+        jref = json.loads(subprocess.check_output([str(llvm_cov), "export", "-format=text", f"-instr-profile={dref}", str(bin2)], text=True))
+
+        merged = handoff.merge_coverage_exports([j1, j2])
+        got_tot = merged["data"][0]["totals"]["lines"]
+        ref_tot = jref["data"][0]["totals"]["lines"]
+        self.assertEqual((got_tot["count"], got_tot["covered"]), (ref_tot["count"], ref_tot["covered"]))
+        self.assertAlmostEqual(got_tot["percent"], ref_tot["percent"], places=6)
 
 
 if __name__ == "__main__":

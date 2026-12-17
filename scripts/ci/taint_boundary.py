@@ -296,7 +296,7 @@ NO_OPERAND = "-"
 OPEN_ROW_LANDING_TREE_ISSUES = frozenset({9561})
 OPEN_ROW_ISSUES = (frozenset({9533}) | frozenset(range(9536, 9540)) | frozenset({9544, 9545, 9546, 9548, 9549})
                    | OPEN_ROW_LANDING_TREE_ISSUES)
-NOT_ANALYSED_ROW_ISSUES = frozenset({9550, 9551, 9552})
+NOT_ANALYSED_ROW_ISSUES = frozenset({9550, 9551})
 NOT_ANALYSED_MARKER = "rest-not-analysed"
 # Each pin only goes down; a pin above its ceiling is a failure.
 # Current values: unclassifiable 33 (33 rows), violation 34 (34 allow rows), not-analysed 3 (3 rows).
@@ -317,7 +317,7 @@ NOT_ANALYSED_MARKER = "rest-not-analysed"
 # decision: violation pin and ceiling 40 -> 41 for #10749 Phase 2.4 (2-shard self-hosted
 # `coverage.yml/coverage-shard` R2 row under #9455; `per-module-thresholds` keeps its existing
 # self-hosted + pull-requests:write posture so no privileged `actions/download-artifact` is added).
-PIN_CEILINGS = {KIND_UNCLASSIFIABLE: 31, KIND_VIOLATION: 41, KIND_NOT_ANALYSED: 3}
+PIN_CEILINGS = {KIND_UNCLASSIFIABLE: 31, KIND_VIOLATION: 41, KIND_NOT_ANALYSED: 2}
 # Characters no workflow, job, step or operand of a row may hold: a row names one place.
 ROW_GLOB_CHARS = frozenset("*?[]{}")
 # A braced parameter reference of one plain name, the only brace an operand may hold: the shell
@@ -401,7 +401,7 @@ _CERT = "cert-postgres-age.yml"
 _CI = "ci.yml"
 _COV = "coverage.yml"
 _MOBILE = "mobile-runtime.yml"
-_PMT = "per-module-thresholds"
+_COV_SHARD = "coverage-shard"
 _CHECK_FREE = "Free disk before tests (hosted image only,"
 _CHECK_RUN = "Run tests (impact-aware)"
 # The operand of the array append SUITE_SECONDS+=("${elapsed}"$'\t'"${label}") as form_class reads it.
@@ -409,7 +409,6 @@ _ELAPSED = r"${elapsed}$\\t${label}"
 _GATE_MAT = "Materialise the base gate (#8240)"
 _SEL_MAT = "Materialise the base selector (#8240)"
 _COV_SWAP = "Free disk + add swap (#1148 belt-and-suspenders, aggressive)"
-_COV_JQ = "Install jq + postgresql-client (bounded+retry"
 _COV_MOLD = "Install mold linker (#1148, pinned+bounded"
 _IOS = "ios-simulator"
 _ANDROID = "android-emulator"
@@ -442,10 +441,10 @@ OPEN_ROWS: tuple[OpenRow, ...] = (
     _o(_CI, "select", "Select jobs", _IP, "$RUNNER_TEMP/impact-base/impact/select.py", 9537),
     _o(_CI, "select", "Select the full matrix (base selector unavailable)", _PY, "os", 9536),
     _o(_COV, "classify", "id:cls", _IP, "$trust_impact/cargo_skip.py", 9537),
-    _o(_COV, _PMT, _COV_SWAP, _NC, "fallocate", 9544),
-    _o(_COV, _PMT, _COV_SWAP, _NC, "mkswap", 9544),
-    _o(_COV, _PMT, _COV_SWAP, _NC, "swapon", 9544),
-    _o(_COV, _PMT, _COV_MOLD, _NC, "mold", 9545),
+    _o(_COV, _COV_SHARD, _COV_SWAP, _NC, "fallocate", 9544),
+    _o(_COV, _COV_SHARD, _COV_SWAP, _NC, "mkswap", 9544),
+    _o(_COV, _COV_SHARD, _COV_SWAP, _NC, "swapon", 9544),
+    _o(_COV, _COV_SHARD, _COV_MOLD, _NC, "mold", 9545),
     _o(_MOBILE, _ANDROID, "Boot Android emulator + run tests", _NC, "adb", 9546),
     _o(_MOBILE, _ANDROID, "Enable KVM", _NC, "udevadm", 9539),
     _o(_MOBILE, _IOS, "Boot iOS Simulator (best-available iPhone)", _NC, "xcrun", 9538),
@@ -461,11 +460,8 @@ NOT_ANALYSED_ROWS: tuple[NotAnalysedRow, ...] = (
     NotAnalysedRow(_CI, "check", _CHECK_RUN, FORM_NO_CLASS, "--version",
                    "timeout option '--version' is not on the closed option list",
                    REST_OF_COMMAND_NOTE.format(name="timeout"), 9551, True),
-    NotAnalysedRow(_COV, _PMT, _COV_JQ, FORM_NO_CLASS, "--version",
-                   "psql option '--version' is not on the closed option list",
-                   REST_OF_COMMAND_NOTE.format(name="psql"), 9552, False),
 )
-NOT_ANALYSED_PIN = 3
+NOT_ANALYSED_PIN = 2
 # A loader refusal travels as text with this marker; the parser reports its reason.
 REFUSED_MARKER = "\x00taint-boundary-refused:"
 

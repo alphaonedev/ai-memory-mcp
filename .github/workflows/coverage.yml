@@ -327,18 +327,22 @@ jobs:
   # Each shard runs half the test suite (`--partition count:<shard>/2`) against
   # its own shard-unique ephemeral TLS PG16+AGE+pgvector container and a 6-slot
   # native `PgTestPool` (`coverage/nextest-cov.toml`: `pg-pool = { max-threads = 6 }`),
-  # then archives and stages its compressed `.profraw` bundle for the fast
-  # `Per-Module Coverage Thresholds` merge/report job below.
+  # exports its own per-shard `llvm-cov report --json` against its own compiled
+  # binaries (100% hash & object match across runners), and publishes a compressed
+  # SHA-256-verified `.json.gz` bundle for the fast `Per-Module Coverage Thresholds`
+  # merge/gate job below.
   coverage-shard:
     name: Coverage shard (${{ matrix.shard }}/2)
     runs-on: [self-hosted, Linux, X64, fed]
     needs: classify
     if: needs.classify.outputs.cargo_skip != 'true'
-    timeout-minutes: 180
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        include:
+          - shard: 1
+          - shard: 2
     env:
       RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -358,6 +362,48 @@ jobs:
         if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
 
+      - name: Free disk + add swap (#1148 belt-and-suspenders, aggressive)
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
+            echo "self-hosted runner: skipping hosted-VM disk/swap cleanup"
+            free -h
+            df -h /
+            exit 0
+          fi
+          # Aggressive cleanup — the sal+sal-postgres instrumented
+          # coverage build's target/llvm-cov-target/ can exceed 20 GB
+          # under heavy integration-test instrumentation. Free
+          # everything we don't need before building.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
+                      /usr/local/share/powershell /usr/local/share/chromium \
+                      /usr/local/share/boost /usr/local/lib/node_modules \
+                      /opt/google /usr/lib/jvm /opt/microsoft \
+                      /usr/share/swift /usr/share/miniconda || true
+          # #2960 — also free the whole tool cache ($AGENT_TOOLSDIRECTORY =
+          # /opt/hostedtoolcache, ~10 GiB). The HF staging steps below use
+          # the SYSTEM python3 standard library only (no setup-python step, no
+          # pip; #9509), and
+          # everything else comes via rustup / apt / taiki-e install-action,
+          # so nothing reads the tool cache after this — pure extra headroom
+          # for the llvm-cov instrumented build that ran out of disk on
+          # run 31911087758.
+          sudo rm -rf "$AGENT_TOOLSDIRECTORY" || true
+          sudo docker system prune -af --volumes || true
+          sudo apt-get autoremove --purge -y || true
+          sudo apt-get clean
+          # Swap on /mnt (the ephemeral data disk, ~70 GB) so the 8 GB
+          # doesn't eat into the root partition.
+          sudo fallocate -l 8G /mnt/swapfile-1148
+          sudo chmod 600 /mnt/swapfile-1148
+          sudo mkswap /mnt/swapfile-1148
+          sudo swapon /mnt/swapfile-1148
+          echo "::group::memory + disk after"
+          free -h
+          df -h /
+          df -h /mnt
+          echo "::endgroup::"
+
       - name: Install Rust 1.99.1
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
@@ -370,11 +416,65 @@ jobs:
           MOLD_VERSION: "2.4.1"
         run: |
           set -euo pipefail
+          # ------------------------------------------------------------------
+          # #3090 — the old body was a bare `apt-get update && apt-get install
+          # -y mold` with NO step timeout, NO retry, NO pin. When the Azure apt
+          # mirror stalled, the step blocked until the JOB `timeout-minutes`
+          # fired (75 here) — a ~1h15m flake per PR. This step is now
+          # idempotent, PINNED, time-bounded (step `timeout-minutes` above +
+          # per-command GNU `timeout`), retried once, and FAILS LOUD (exit 1)
+          # rather than hanging if mold cannot be fetched. Primary path pulls a
+          # pinned first-party mold release tarball from github.com (the infra
+          # the runner already trusts) into /usr/local/bin, removing the flaky
+          # apt mirror from the happy path; apt is the bounded fallback only. No
+          # external Action is added (repo no-external-code-injection rule).
+          # ------------------------------------------------------------------
           if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v mold >/dev/null 2>&1; then
-            echo "self-hosted mold already present"
-            exit 0
+            echo "self-hosted mold already present: $(mold --version)"; exit 0
           fi
-          command -v mold >/dev/null 2>&1 || { echo "::error::mold not on PATH"; exit 1; }
+          if command -v mold >/dev/null 2>&1 && mold --version | grep -q "${MOLD_VERSION}"; then
+            echo "mold ${MOLD_VERSION} already present: $(mold --version)"; exit 0
+          fi
+          install_from_tarball() {
+            local arch tgz url dir ok attempt
+            arch="$(uname -m)"
+            tgz="mold-${MOLD_VERSION}-${arch}-linux.tar.gz"
+            url="https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/${tgz}"
+            dir="$(mktemp -d)"; ok=0
+            for attempt in 1 2; do
+              if timeout 120 curl -fsSL --retry 2 --retry-delay 3 -o "${dir}/${tgz}" "${url}"; then
+                ok=1; break
+              fi
+              echo "mold tarball fetch attempt ${attempt} failed; retrying" >&2; sleep 3
+            done
+            [ "${ok}" = 1 ] || return 1
+            tar -xzf "${dir}/${tgz}" -C "${dir}"
+            sudo install -m0755 "${dir}/mold-${MOLD_VERSION}-${arch}-linux/bin/mold" /usr/local/bin/mold
+            sudo ln -sf /usr/local/bin/mold /usr/local/bin/ld.mold
+          }
+          install_from_apt() {
+            local ok attempt; ok=0
+            for attempt in 1 2; do
+              if timeout 180 sudo apt-get update && timeout 180 sudo apt-get install -y mold; then
+                ok=1; break
+              fi
+              echo "apt mold install attempt ${attempt} failed; retrying" >&2; sleep 5
+            done
+            [ "${ok}" = 1 ]
+          }
+          if ! install_from_tarball; then
+            echo "::warning::pinned mold tarball unavailable — falling back to apt"
+            install_from_apt || { echo "::error::mold install failed (tarball + apt both failed)"; exit 1; }
+          fi
+          command -v mold >/dev/null 2>&1 || { echo "::error::mold not on PATH after install"; exit 1; }
+          mold --version
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: ${{ runner.environment == 'github-hosted' }}
+        with:
+          prefix-key: chain-cache-g1
+          shared-key: coverage-per-module
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Private HF home (#9509)
         env:
@@ -527,13 +627,34 @@ jobs:
             --no-tests=pass \
             --partition "count:${COV_SHARD}/2"
           python3 -I scripts/ci/prune_corrupt_profraw.py --dir target/llvm-cov-target
-          python3 -I scripts/ci/cov_shard_handoff.py publish \
+          if [ "$COV_SHARD" = "1" ]; then
+            # #3496 — aggregate the ignored live-PG embedding-dim conversion proof
+            # on Shard 1's own PG container + compiled binaries (base DB, no slot).
+            (
+              unset AI_MEMORY_PG_POOL_PREFIX
+              cargo llvm-cov --locked \
+                --no-clean \
+                --features sal,sal-postgres \
+                --lib --workspace \
+                --json \
+                --output-path coverage/current.json \
+                -- schema_init_postgres_embedding_dim_conversion \
+                   --ignored --test-threads=1
+            )
+            python3 -I scripts/ci/prune_corrupt_profraw.py --dir target/llvm-cov-target
+          fi
+          # Export this shard's coverage JSON against its OWN compiled binaries
+          # (100% LLVM hash & object match across self-hosted runners).
+          cargo llvm-cov report --locked \
+            --json \
+            --output-path "coverage/cov-shard-${COV_SHARD}.json"
+          python3 -I scripts/ci/cov_shard_handoff.py publish-json \
             --run-id "$GITHUB_RUN_ID" \
             --attempt "$GITHUB_RUN_ATTEMPT" \
             --shard "$COV_SHARD" \
             --shards 2 \
-            --profraw-dir target/llvm-cov-target \
-            --artifact-out "coverage/cov-profraw-shard-${COV_SHARD}.tar.gz"
+            --json-in "coverage/cov-shard-${COV_SHARD}.json" \
+            --artifact-out "coverage/cov-shard-${COV_SHARD}.json.gz"
 
       - name: Red cause summary (#9709)
         if: failure() || cancelled()
@@ -541,11 +662,11 @@ jobs:
         timeout-minutes: 5
         run: python3 -I scripts/ci/red_cause_summary.py --step "${RUNNER_TEMP}/red-cause/coverage-shard.started" "Run sharded llvm-cov nextest sweep (#10749)" "${RUNNER_TEMP}/red-cause"
 
-      - name: Upload shard profraw artifact (#10749)
+      - name: Upload shard coverage JSON artifact (#10749)
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: cov-profraw-shard-${{ matrix.shard }}
-          path: coverage/cov-profraw-shard-${{ matrix.shard }}.tar.gz
+          name: cov-json-shard-${{ matrix.shard }}
+          path: coverage/cov-shard-${{ matrix.shard }}.json.gz
           retention-days: 7
 
       - name: Cleanup shard PG container and target (#10749)
@@ -568,10 +689,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64, fed]
     needs: [classify, coverage-shard]
     if: needs.classify.outputs.cargo_skip != 'true'
-    # #1487 — bound the job so a wedged test (e.g. a stalled HF-Hub model
-    # download on the semantic-tier CLI recall path) fails fast instead of
-    # pinning a runner for hours. Root cause fixed in
-    # embeddings::Embedder::download_within; this is the backstop.
+    # #7070 — pinned at 330 min; actual runtime with Option A JSON merge is ~15s.
     timeout-minutes: 330
     # #3591 — `Post coverage to PR (sticky)` uses
     # marocchino/sticky-pull-request-comment (creates/updates a PR comment).
@@ -580,50 +698,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    # Live PG + Apache AGE 1.6.0 (graph extension on PostgreSQL 16) — the
-    # DOCUMENTED ALTERNATE matrix (#2512; see the header note above). The
-    # certified triple (PG 19.0 + AGE 1.7.0 + pgvector 0.8.7) is exercised
-    # by `.github/workflows/cert-postgres-age.yml`, not here.
-    #
-    # #3705 — this used to be a `services:` container. A service container
-    # starts BEFORE any step runs, so it cannot be handed TLS material, and
-    # under #3705 the adapter refuses a plaintext DSN (there is no
-    # test-only exemption — one that existed to make our own suite pass
-    # would be the downgrade path the mandate forbids, reachable in the
-    # field). The container is therefore started by the `Start TLS
-    # PostgreSQL + AGE (#3705)` step below, with a throwaway CA + server
-    # certificate minted in the same step. The pgvector extension is
-    # still layered in afterwards by `Install pgvector + provision
-    # AGE/vector extensions` (the upstream `apache/age` image doesn't ship
-    # pgvector). Mirrors `infra/lan-parity-test/docker-compose.yml` (which
-    # provisions its own fleet CA the same way) so the live-PG coverage
-    # measurement on this CI matches what the Tier 4 audit measured
-    # locally (92.58% workspace).
-    env:
-      # v0.7.x (#1148) — route every Rust link step through `mold`
-      # instead of the default `ld.bfd`. mold uses 2-4× less RSS than
-      # ld.bfd, eliminating the `collect2: signal 7 [Bus error]`
-      # linker-OOM that previously failed this gate on the 7 GB
-      # ubuntu-latest runner under the heavy `--features
-      # sal,sal-postgres` instrumented build.
-      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-      # Trim DWARF + LTO via env-var overrides on the dev profile
-      # (NOT `--profile coverage`) so cargo-llvm-cov's report step
-      # finds the artifact dir at its default `debug/` path.
-      #
-      # 2026-06-12 (GA coverage campaign) — debuginfo dropped 1 → 0.
-      # The uniform-90 campaign added ~25 new tests/cov_*.rs integration
-      # binaries; under `-C instrument-coverage` + debuginfo the
-      # `target/llvm-cov-target/` dir overflowed the runner root
-      # partition ("No space left on device" killed step 11 on run
-      # 27426987513). llvm-cov line/region coverage is sourced from the
-      # embedded `__llvm_covmap` instrumentation, NOT DWARF, so debug=0
-      # shrinks every instrumented binary (~half) with zero loss of the
-      # per-file line% the threshold checker reads. mold already cut
-      # link RSS; this cuts on-disk size.
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_DEV_LTO: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -637,402 +711,29 @@ jobs:
         if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
 
-      - name: Free disk + add swap (#1148 belt-and-suspenders, aggressive)
-        run: |
-          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
-            echo "self-hosted runner: skipping hosted-VM disk/swap cleanup"
-            free -h
-            df -h /
-            exit 0
-          fi
-          # Aggressive cleanup — the sal+sal-postgres instrumented
-          # coverage build's target/llvm-cov-target/ can exceed 20 GB
-          # under heavy integration-test instrumentation. Free
-          # everything we don't need before building.
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                      /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
-                      /usr/local/share/powershell /usr/local/share/chromium \
-                      /usr/local/share/boost /usr/local/lib/node_modules \
-                      /opt/google /usr/lib/jvm /opt/microsoft \
-                      /usr/share/swift /usr/share/miniconda || true
-          # #2960 — also free the whole tool cache ($AGENT_TOOLSDIRECTORY =
-          # /opt/hostedtoolcache, ~10 GiB). The HF staging steps below use
-          # the SYSTEM python3 standard library only (no setup-python step, no
-          # pip; #9509), and
-          # everything else comes via rustup / apt / taiki-e install-action,
-          # so nothing reads the tool cache after this — pure extra headroom
-          # for the llvm-cov instrumented build that ran out of disk on
-          # run 31911087758.
-          sudo rm -rf "$AGENT_TOOLSDIRECTORY" || true
-          sudo docker system prune -af --volumes || true
-          sudo apt-get autoremove --purge -y || true
-          sudo apt-get clean
-          # Swap on /mnt (the ephemeral data disk, ~70 GB) so the 8 GB
-          # doesn't eat into the root partition.
-          sudo fallocate -l 8G /mnt/swapfile-1148
-          sudo chmod 600 /mnt/swapfile-1148
-          sudo mkswap /mnt/swapfile-1148
-          sudo swapon /mnt/swapfile-1148
-          echo "::group::memory + disk after"
-          free -h
-          df -h /
-          df -h /mnt
-          echo "::endgroup::"
-
-      - name: Install Rust 1.99.1
-        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-        with:
-          toolchain: "1.99.1"
-          components: llvm-tools-preview
-
-      - name: Install mold linker (#1148, pinned+bounded #3090)
-        timeout-minutes: 6
-        env:
-          MOLD_VERSION: "2.4.1"
-        run: |
-          set -euo pipefail
-          # ------------------------------------------------------------------
-          # #3090 — the old body was a bare `apt-get update && apt-get install
-          # -y mold` with NO step timeout, NO retry, NO pin. When the Azure apt
-          # mirror stalled, the step blocked until the JOB `timeout-minutes`
-          # fired (75 here) — a ~1h15m flake per PR. This step is now
-          # idempotent, PINNED, time-bounded (step `timeout-minutes` above +
-          # per-command GNU `timeout`), retried once, and FAILS LOUD (exit 1)
-          # rather than hanging if mold cannot be fetched. Primary path pulls a
-          # pinned first-party mold release tarball from github.com (the infra
-          # the runner already trusts) into /usr/local/bin, removing the flaky
-          # apt mirror from the happy path; apt is the bounded fallback only. No
-          # external Action is added (repo no-external-code-injection rule).
-          # ------------------------------------------------------------------
-          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v mold >/dev/null 2>&1; then
-            echo "self-hosted mold already present: $(mold --version)"; exit 0
-          fi
-          if command -v mold >/dev/null 2>&1 && mold --version | grep -q "${MOLD_VERSION}"; then
-            echo "mold ${MOLD_VERSION} already present: $(mold --version)"; exit 0
-          fi
-          install_from_tarball() {
-            local arch tgz url dir ok attempt
-            arch="$(uname -m)"
-            tgz="mold-${MOLD_VERSION}-${arch}-linux.tar.gz"
-            url="https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/${tgz}"
-            dir="$(mktemp -d)"; ok=0
-            for attempt in 1 2; do
-              if timeout 120 curl -fsSL --retry 2 --retry-delay 3 -o "${dir}/${tgz}" "${url}"; then
-                ok=1; break
-              fi
-              echo "mold tarball fetch attempt ${attempt} failed; retrying" >&2; sleep 3
-            done
-            [ "${ok}" = 1 ] || return 1
-            tar -xzf "${dir}/${tgz}" -C "${dir}"
-            sudo install -m0755 "${dir}/mold-${MOLD_VERSION}-${arch}-linux/bin/mold" /usr/local/bin/mold
-            sudo ln -sf /usr/local/bin/mold /usr/local/bin/ld.mold
-          }
-          install_from_apt() {
-            local ok attempt; ok=0
-            for attempt in 1 2; do
-              if timeout 180 sudo apt-get update && timeout 180 sudo apt-get install -y mold; then
-                ok=1; break
-              fi
-              echo "apt mold install attempt ${attempt} failed; retrying" >&2; sleep 5
-            done
-            [ "${ok}" = 1 ]
-          }
-          if ! install_from_tarball; then
-            echo "::warning::pinned mold tarball unavailable — falling back to apt"
-            install_from_apt || { echo "::error::mold install failed (tarball + apt both failed)"; exit 1; }
-          fi
-          command -v mold >/dev/null 2>&1 || { echo "::error::mold not on PATH after install"; exit 1; }
-          mold --version
-
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: ${{ runner.environment == 'github-hosted' }}
-        with:
-          # CI-speed (#3089) — save the cache only on trunk `push` events;
-          # PR + merge_group runs restore-only. See ci.yml's `check` job for
-          # the full rationale (no poison from a failed compile; no LRU
-          # eviction of the warm trunk cache). No new Action introduced.
-          #
-          # #9681: a PR into chain/** restores from its base ref; the hosted,
-          # push-only rust-cache-warm.yml writes this exact shared-key on every
-          # chain/** push (same toolchain, same key env, same llvm-cov build).
-          # The #9681 save-scope invariant test pins the pair.
-          # The chain cache generation (rust-cache-warm.yml header); equal at all four
-          # paired steps, so one bump invalidates every chain cache.
-          prefix-key: chain-cache-g1
-          shared-key: coverage-per-module
-          save-if: ${{ github.event_name == 'push' }}
-
-      # #2019 — the reranker (cross-encoder/ms-marco-MiniLM-L-6-v2) + embedder
-      # (sentence-transformers/all-MiniLM-L6-v2) tests need their weights. A
-      # flaky HF download made those modules' per-module coverage
-      # NON-DETERMINISTIC (reranker.rs / embeddings.rs / daemon_runtime.rs fell
-      # below floor whenever the fetch failed). #2019/#9509 — the cache is now
-      # staged by the four steps shared with the ci.yml `check` and
-      # `sal-feature` jobs (see the comment there; vote 9531-staging-posture,
-      # 3-agent vote (71472661)): a job-private HF_HOME under runner.temp, an
-      # exact-key restore naming both pinned revisions (no restore-keys), the
-      # standard-library stage script (scripts/ci/stage_hf_cache.py: pinned
-      # revision plus sha256 per file; exit 10 layout, 11 fetch, 13 placement,
-      # each with a named reason) and a save only after a verified stage. The
-      # tests then run offline from that cache (workflow-level
-      # AI_MEMORY_EMBED_OFFLINE), never a download (#9515).
-      - name: Private HF home (#9509)
-        env:
-          RUNNER_TEMP_ARG: ${{ runner.temp }}
-          WORKSPACE_ARG: ${{ github.workspace }}
-        run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" --workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"
-
-      - name: Restore HuggingFace models (#9509)
-        id: hf_restore
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ env.HF_HOME }}/hub
-          key: hf-hub-minilm-l6-v2-1110a243fdf4706b3f48f1d95db1a4f5529b4d41-marco-l6-v2-233902d25c440f23af6f7d6e94d2946bac0bee0a-v3
-
-      - name: Stage HF model cache (#9509)
-        env:
-          RUNNER_TEMP_ARG: ${{ runner.temp }}
-          WORKSPACE_ARG: ${{ github.workspace }}
-        run: python3 -I scripts/ci/stage_hf_cache.py --models all --runner-temp "$RUNNER_TEMP_ARG" --workspace "$WORKSPACE_ARG"
-
-      - name: Save HuggingFace models (#9509)
-        if: github.event_name == 'push' && steps.hf_restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ env.HF_HOME }}/hub
-          key: hf-hub-minilm-l6-v2-1110a243fdf4706b3f48f1d95db1a4f5529b4d41-marco-l6-v2-233902d25c440f23af6f7d6e94d2946bac0bee0a-v3
-
-      - name: Install cargo-llvm-cov
-        env:
-          # f2 self-hosted runners harden ~/.cargo/bin as chattr +i immutable,
-          # and concurrent coverage shards share runner $HOME; isolating both
-          # HOME and CARGO_HOME routes taiki-e/install-action to a per-job
-          # $RUNNER_TEMP/install-action-home/.install-action/{tmp,bin}.
-          HOME: ${{ runner.temp }}/install-action-home
-          CARGO_HOME: ${{ runner.temp }}/cargo-llvm-cov-home
-        uses: taiki-e/install-action@6001e75680da9482e125349961b715573ec77af8 # cargo-llvm-cov
-        with:
-          tool: cargo-llvm-cov@0.9.1
-
-      - name: Install jq + postgresql-client (bounded+retry #3090/#2960)
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v jq >/dev/null 2>&1 && command -v psql >/dev/null 2>&1; then
-            echo "self-hosted jq + psql already present"
-            jq --version
-            psql --version
-            exit 0
-          fi
-          # #3090/#2960 — bounded, retried, fail-LOUD apt install, mirroring the
-          # postgresql-client hardening #3091 landed in cert-postgres-age.yml.
-          # The old bare `apt-get update && apt-get install` had NO step timeout,
-          # NO retry: a stalled apt mirror blocked until the JOB timeout fired.
-          # Now: step-level timeout-minutes + per-command GNU `timeout`, one
-          # retry, `::error::` + exit 1 on failure. No external Action added.
-          apt_ok=0
-          for attempt in 1 2; do
-            if timeout 180 sudo apt-get update && timeout 180 sudo apt-get install -y jq postgresql-client; then
-              apt_ok=1; break
-            fi
-            echo "apt jq+postgresql-client attempt ${attempt} failed; retrying" >&2; sleep 5
-          done
-          [ "${apt_ok}" = 1 ] || { echo "::error::jq + postgresql-client install failed"; exit 1; }
-          jq --version
-          psql --version
-
-      - name: Start TLS PostgreSQL + AGE (#3705)
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          # #3705 — "only encrypted data in transit": the SAL postgres adapter
-          # refuses any DSN that does not pin sslmode=verify-full at the connect
-          # funnel, so the coverage database must speak TLS and the DSN must
-          # name a CA that signed its certificate. Mint a throwaway CA + server
-          # pair (SAN DNS:localhost + IP:127.0.0.1 — the DSN uses `localhost`),
-          # then start the SAME image the old service block ran, copying the
-          # material INTO the container: postgres refuses a key file it does
-          # not own or that is group/world readable, and a bind mount keeps
-          # the runner's uid, so the key is copied and chowned before exec.
-          TLS_DIR="$GITHUB_WORKSPACE/.ci/pg-tls"
-          mkdir -p "$TLS_DIR"
-          # #3770 — P-256, not ed25519: the verify-full psql probe below runs
-          # SCRAM-SHA-256-PLUS (channel binding), and libpq derives the
-          # tls-server-end-point hash from the server certificate's SIGNATURE
-          # digest; an ed25519 signature has none, so noble's psql 16 fails
-          # with "could not find digest for NID UNDEF". Channel binding stays
-          # on (never `channel_binding=disable`); the key type is the fix.
-          openssl ecparam -name prime256v1 -genkey -noout -out "$TLS_DIR/ca.key"
-          openssl req -x509 -new -key "$TLS_DIR/ca.key" -days 1 \
-            -subj "/CN=ai-memory coverage throwaway CA (#3705)" -out "$TLS_DIR/ca.crt"
-          openssl ecparam -name prime256v1 -genkey -noout -out "$TLS_DIR/server.key"
-          openssl req -new -key "$TLS_DIR/server.key" -subj "/CN=localhost" -out "$TLS_DIR/server.csr"
-          printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' \
-            > "$TLS_DIR/server.ext"
-          openssl x509 -req -in "$TLS_DIR/server.csr" -CA "$TLS_DIR/ca.crt" -CAkey "$TLS_DIR/ca.key" \
-            -CAcreateserial -days 1 -extfile "$TLS_DIR/server.ext" -out "$TLS_DIR/server.crt"
-          chmod 644 "$TLS_DIR/ca.crt" "$TLS_DIR/server.crt" "$TLS_DIR/server.key"
-          PG_CONTAINER="pg-age-cov-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-merge"
-          PG_PORT="$(( 15432 + (GITHUB_RUN_ID % 1000) * 3 ))"
-          docker rm -f "$PG_CONTAINER" 2>/dev/null || true
-          POSTGRES_PASSWORD=ai_memory_test docker run -d --name "$PG_CONTAINER" -p "${PG_PORT}:5432" \
-            -e POSTGRES_USER=ai_memory -e POSTGRES_PASSWORD -e POSTGRES_DB=postgres \
-            -v "$TLS_DIR:/certs-src:ro" \
-            apache/age:release_PG16_1.6.0 \
-            bash -c 'mkdir -p /certs && cp /certs-src/server.crt /certs-src/server.key /certs && chown postgres:postgres /certs/* && chmod 600 /certs/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key'
-          # Bounded readiness wait (fail LOUD, never hang to the job timeout).
-          ready=0
-          for _attempt in $(seq 1 60); do
-            if docker exec "$PG_CONTAINER" pg_isready -U ai_memory -d postgres >/dev/null 2>&1; then
-              ready=1; break
-            fi
-            sleep 2
-          done
-          if [ "$ready" != 1 ]; then
-            echo "::error::TLS postgres container did not become ready in 120s"
-            docker logs "$PG_CONTAINER" | tail -50 || true
-            exit 1
-          fi
-          # Prove the server actually negotiates TLS with the minted CA before
-          # any test runs (the positive path, not just the refusal).
-          # (psql comes from the `Install jq + postgresql-client` step above.)
-          PGPASSWORD=ai_memory_test PGSSLMODE=verify-full PGSSLROOTCERT="$TLS_DIR/ca.crt" \
-            psql -h localhost -p "$PG_PORT" -U ai_memory -d postgres -tAc \
-              "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid();" | grep -qx t \
-            || { echo "::error::verify-full connect to the TLS postgres container failed"; exit 1; }
-          # #7031 H2 — mint the ephemeral per-run base (the ci.yml enterprise-fed
-          # recipe): the container's own db is the maintenance `postgres`, never
-          # the shared `ai_memory_test` name. Unique per run+attempt, [a-z0-9_],
-          # <= 63 chars; compute once and pass to later steps via $GITHUB_ENV.
-          CI_COV_DB="$(printf '%s' "ai_memory_test_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_cov" | cut -c1-63)"
-          echo "PG_CONTAINER=$PG_CONTAINER" >> "$GITHUB_ENV"
-          echo "PG_PORT=$PG_PORT" >> "$GITHUB_ENV"
-          echo "CI_COV_DB=$CI_COV_DB" >> "$GITHUB_ENV"
-          PGPASSWORD=ai_memory_test PGSSLMODE=verify-full PGSSLROOTCERT="$TLS_DIR/ca.crt" \
-            psql -h localhost -p "$PG_PORT" -U ai_memory -d postgres -v ON_ERROR_STOP=1 \
-              -c "CREATE DATABASE \"$CI_COV_DB\";" \
-            || { echo "::error::failed to CREATE DATABASE $CI_COV_DB"; exit 1; }
-          # The DSNs every postgres-backed test reads. `localhost` matches the
-          # certificate SAN; the CA path is absolute on this runner.
-          {
-            echo "AI_MEMORY_TEST_POSTGRES_URL=postgres://ai_memory:ai_memory_test@localhost:${PG_PORT}/${CI_COV_DB}?sslmode=verify-full&sslrootcert=$TLS_DIR/ca.crt"
-            echo "AI_MEMORY_TEST_AGE_URL=postgres://ai_memory:ai_memory_test@localhost:${PG_PORT}/${CI_COV_DB}?sslmode=verify-full&sslrootcert=$TLS_DIR/ca.crt"
-            echo "PGSSLMODE=verify-full"
-            echo "PGSSLROOTCERT=$TLS_DIR/ca.crt"
-          } >> "$GITHUB_ENV"
-
-      - name: Install pgvector + provision AGE/vector extensions
-        timeout-minutes: 6
-        env:
-          PGPASSWORD: ai_memory_test
-        run: |
-          set -euo pipefail
-          echo "pg container: $PG_CONTAINER (port $PG_PORT)"
-          # #3090/#2960 — bounded, retried, fail-LOUD apt install INSIDE the pg
-          # container (the pgdg/debian mirror is the flaky bit). GNU `timeout`
-          # bounds each docker exec; one retry; `::error::` + exit 1 on failure
-          # so a stalled mirror fails loud instead of hanging to the step/job
-          # timeout. No external Action added.
-          pgv_ok=0
-          for attempt in 1 2; do
-            if timeout 180 docker exec "$PG_CONTAINER" apt-get update \
-               && timeout 180 docker exec "$PG_CONTAINER" apt-get install -y postgresql-16-pgvector; then
-              pgv_ok=1; break
-            fi
-            echo "pgvector apt install attempt ${attempt} failed; retrying" >&2; sleep 5
-          done
-          [ "${pgv_ok}" = 1 ] || { echo "::error::postgresql-16-pgvector install failed"; exit 1; }
-          # Provision extensions + the memory_graph AGE graph the SAL
-          # postgres adapter expects. Mirrors infra/lan-parity-test/init-age.sql.
-          # #3705 — `-h localhost` matches the server certificate SAN;
-          # PGSSLMODE=verify-full / PGSSLROOTCERT come from $GITHUB_ENV (set by
-          # the TLS start step), so these provisioning connects take the same
-          # verified TLS path the tests do.
-          # The image creates `age` only in POSTGRES_DB (`postgres`), so the minted
-          # db gets BOTH extensions here (ci.yml enterprise-fed recipe); a failure
-          # fails the step (ON_ERROR_STOP, no swallow).
-          psql -h localhost -p "$PG_PORT" -U ai_memory -d "$CI_COV_DB" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS age; CREATE EXTENSION IF NOT EXISTS vector;"
-          psql -h localhost -p "$PG_PORT" -U ai_memory -d "$CI_COV_DB" -v ON_ERROR_STOP=1 -c "LOAD 'age'; SET search_path = ag_catalog, \"\$user\", public; SELECT ag_catalog.create_graph('memory_graph');"
-          # Sanity check: extensions present.
-          psql -h localhost -p "$PG_PORT" -U ai_memory -d "$CI_COV_DB" -c "SELECT extname FROM pg_extension ORDER BY extname;"
-
-      # #9235 — repair + preflight. `apt-get install postgresql-16-pgvector`
-      # inside the running pg-age container can upgrade `postgresql-16`
-      # (server binary, plpgsql.so) underneath the postmaster started from the
-      # image's older binary; when the pgdg `postgresql-16-pgvector` build
-      # requires a newer `postgresql-16` (first seen with 0.8.7-1.pgdg13+2,
-      # 2026-11-12) the old postmaster cannot load the new plpgsql.so and every
-      # Postgres test panics with BackendUnavailable (step exit 101). The
-      # trigger is the package build, not the runner image. Restarting the
-      # container makes the serving postmaster the binary the installed
-      # packages ship, whatever the image version; the probes then fail the job HERE with one class line
-      # (`::error::[coverage-pg] PG-ENV <reason>`) instead of in the tests. No
-      # `if:`, no `continue-on-error`: this step can never be skipped.
-      - name: PostgreSQL package repair + preflight (#9235)
-        timeout-minutes: 6
-        env:
-          PGHOST: localhost
-          PGPORT: ${{ env.PG_PORT }}
-          PGUSER: ai_memory
-          PGDATABASE: ${{ env.CI_COV_DB }}
-          PGPASSWORD: ai_memory_test
-        run: python3 -I scripts/ci/pg_env_preflight.py --container "$PG_CONTAINER" --restart --label coverage-pg
-
       - name: Record the coverage sweep start (#9263)
         run: |
           echo "COV_SWEEP_START=$(date +%s)" >> "$GITHUB_ENV"
 
       - name: Generate coverage JSON
         id: sweep
-        # #10749 Phase 2.4 — collect + SHA-256-verify the 2 parallel shard
-        # `.profraw` archives, validate `llvm-profdata merge -sparse`, then run
-        # the #3496 ignored PG proof without cleaning prior profiles so `cargo llvm-cov`
-        # merges all shard profiles + the #3496 profile and emits the combined
-        # `coverage/current.json` without recompiling the 1,279 integration bins.
+        # #10749 Phase 2.4 Option A — collect + SHA-256-verify the 2 per-shard
+        # `llvm-cov report --json` exports (each generated against its shard's
+        # own compiled binaries so LLVM function hashes & integration objects
+        # match 100%) and merge them directly into `coverage/current.json`.
         run: |
-          # #9709: the start marker names this step as the failing one when the job goes red here.
-          mkdir -p "${RUNNER_TEMP}/red-cause" || true
-          touch "${RUNNER_TEMP}/red-cause/coverage-json.started" || true
-          mkdir -p coverage target/llvm-cov-target
-          python3 -I scripts/ci/cov_shard_handoff.py collect \
+          mkdir -p coverage
+          python3 -I scripts/ci/cov_shard_handoff.py merge-json \
             --run-id "$GITHUB_RUN_ID" \
             --attempt "$GITHUB_RUN_ATTEMPT" \
             --shards 2 \
-            --dest-dir target/llvm-cov-target \
-            --merge-out target/llvm-cov-target/merged-shards.profdata
-          python3 -I scripts/ci/prune_corrupt_profraw.py --dir target/llvm-cov-target
-          # #3496 — the v96 embedding-dimension conversion proof is ignored in
-          # normal suites because it mutates live Postgres DDL. Coverage owns a
-          # provisioned, serial database, so aggregate this existing behavior
-          # test explicitly alongside the merged 2-shard profraws.
-          cargo llvm-cov --locked \
-            --no-clean \
-            --features sal,sal-postgres \
-            --lib --workspace \
-            --json \
-            --output-path coverage/current.json \
-            -- schema_init_postgres_embedding_dim_conversion \
-               --ignored --test-threads=1
+            --out coverage/current.json
 
       - name: Record the coverage sweep end (#9263)
         if: always()
         run: |
           echo "COV_SWEEP_END=$(date +%s)" >> "$GITHUB_ENV"
           python3 -I scripts/ci/cov_shard_handoff.py cleanup --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" || true
-          if [ -n "${PG_CONTAINER:-}" ]; then
-            docker rm -f "$PG_CONTAINER" 2>/dev/null || true
-          fi
-          rm -rf target/llvm-cov-target .local-runs 2>/dev/null || true
-
-      # #9709: the llvm-cov command shape above is pinned (Section E of
-      # scripts/test/test-ci-workflow-invariants.sh), so no tee capture is added
-      # here; the step start marker names "Generate coverage JSON" as the failing step ("cause not identified").
-      # It follows the #9263 sweep-end record, so the recorded sweep time never includes this step.
-      - name: Red cause summary (#9709)
-        if: failure() || cancelled()
-        continue-on-error: true
-        timeout-minutes: 5
-        run: python3 -I scripts/ci/red_cause_summary.py --step "${RUNNER_TEMP}/red-cause/coverage-json.started" "Generate coverage JSON" "${RUNNER_TEMP}/red-cause"
 
       - name: Enforce per-module thresholds
         id: thresholds

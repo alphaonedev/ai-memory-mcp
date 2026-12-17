@@ -59,7 +59,7 @@ def red_log(name):
 BEST_EFFORT = " || true"
 # #9759 r1 (merge of the chain tip): the #9263 sweep-end record (if: always(), one echo into GITHUB_ENV) stays right
 # after the coverage sweep, so the red-cause step follows it; no other step may stand between.
-BOOKKEEPING_BEFORE_RED = {("coverage.yml", "per-module-thresholds"): ("Record the coverage sweep end (#9263)",)}
+BOOKKEEPING_BEFORE_RED = {}
 TEE_BEFORE = ("set +e",)
 TEE_AFTER = ('status="${PIPESTATUS[0]}"', "set -e", 'exit "$status"')
 
@@ -105,13 +105,6 @@ WIRING = {
         "steps": (("Run sharded llvm-cov nextest sweep (#10749)", red_log("coverage-shard.started"),
                    "touch " + red_log("coverage-shard.started") + BEST_EFFORT, LOG_DIR_ARG, None),),
     },
-    ("coverage.yml", "per-module-thresholds"): {
-        "reads": (LOG_DIR_ARG,),
-        # Section E pins the llvm-cov command lines, so the step leaves a start marker (not a .log, so it is never
-        # parsed as cargo output) that names it as the failing step.
-        "steps": (("Generate coverage JSON", red_log("coverage-json.started"),
-                   "touch " + red_log("coverage-json.started") + BEST_EFFORT, LOG_DIR_ARG, None),),
-    },
 }
 
 
@@ -149,7 +142,6 @@ EXPECTED_JOBS = {
     },
     "coverage.yml": {
         "coverage-shard": (("Run sharded llvm-cov nextest sweep (#10749)",), expected_command("coverage.yml", "coverage-shard")),
-        "per-module-thresholds": (("Generate coverage JSON",), expected_command("coverage.yml", "per-module-thresholds")),
     },
 }
 RED_STEP_NAME = "Red cause summary (#9709)"
@@ -1011,10 +1003,13 @@ class WorkflowInvariant(unittest.TestCase):
                     self.assertIn("        shell: bash", item["active"], (job, item["name"]))
 
     def test_the_coverage_preflight_step_stays_before_the_test_step_unconditional(self):
-        steps = self.workflows["coverage.yml"]["per-module-thresholds"]
+        steps = self.workflows["coverage.yml"]["coverage-shard"]
         names = [item["name"] for item in steps]
         pre = steps[names.index("PostgreSQL package repair + preflight (#9235)")]
-        self.assertLess(names.index("PostgreSQL package repair + preflight (#9235)"), names.index("Generate coverage JSON"))
+        self.assertLess(
+            names.index("PostgreSQL package repair + preflight (#9235)"),
+            names.index("Run sharded llvm-cov nextest sweep (#10749)"),
+        )
         self.assertIsNone(pre["if"])
         self.assertIsNone(pre["coe"])
 
@@ -1111,9 +1106,9 @@ PLANTED_EDITS = (
     ("L7 sal lib never exits with the status", ("ci.yml", "sal-feature"),
      red_log("sal-lib.log") + '\n          status="${PIPESTATUS[0]}"\n          set -e\n          exit "$status"\n',
      red_log("sal-lib.log") + '\n          status="${PIPESTATUS[0]}"\n          set -e\n'),
-    ("L7 coverage marker is not best effort", ("coverage.yml", "per-module-thresholds"),
-     'touch "${RUNNER_TEMP}/red-cause/coverage-json.started" || true\n',
-     'touch "${RUNNER_TEMP}/red-cause/coverage-json.started"\n'),
+    ("L7 coverage marker is not best effort", ("coverage.yml", "coverage-shard"),
+     'touch "${RUNNER_TEMP}/red-cause/coverage-shard.started" || true\n',
+     'touch "${RUNNER_TEMP}/red-cause/coverage-shard.started"\n'),
     ("R16 tee writes outside the read dir", ("ci.yml", "vectorlite-feature"),
      'tee "${RUNNER_TEMP}/red-cause/config-precedence.log"', 'tee "${RUNNER_TEMP}/config-precedence.log"'),
     ("check loses the fork guard", ("ci.yml", "check"),

@@ -70,7 +70,7 @@ KIND_UNCLASSIFIABLE = "unclassifiable"
 KIND_VIOLATION = "violation"
 KIND_NOT_ANALYSED = "not-analysed"
 OPEN_PIN = 31
-NOT_ANALYSED_PIN = 3
+NOT_ANALYSED_PIN = 2
 # 33 after the pre-scan of #9566, 32 after stage 1 of #9455 removed the lifetime-tests R2 row, 34 for
 # the two docker rows of #9570 (9566 item 3), then 38 after #8236 (cert-postgres-age.yml tier_credential.py
 # --url-file, #9455) and #8174 (ci.yml/classify Decide the Check tiers, #9553).
@@ -78,14 +78,14 @@ VIOLATION_PIN = 41
 PIN_CEILINGS = {KIND_UNCLASSIFIABLE: OPEN_PIN, KIND_VIOLATION: VIOLATION_PIN, KIND_NOT_ANALYSED: NOT_ANALYSED_PIN}
 # The name each kind's table carries in a pin line.
 TABLE_NAMES = {KIND_UNCLASSIFIABLE: "unclassifiable", KIND_VIOLATION: "allow", KIND_NOT_ANALYSED: "not-analysed"}
-PINS_LINE = "unclassifiable 31; not-analysed 3; violation 41"
+PINS_LINE = "unclassifiable 31; not-analysed 2; violation 41"
 
 # The fixed issue set of each kind; a row naming any other value is a finding.
 # 9561: the issue of a form the merge of the chain tip brought (baseline of the landing tree); the pre-scan
 # of #9566 leaves no row of 9534, 9547, 9559 or 9560.
 OPEN_ROW_ISSUES = (frozenset({9533}) | frozenset(range(9536, 9540)) | frozenset({9544, 9545, 9546, 9548, 9549})
                    | frozenset({9561}))
-NOT_ANALYSED_ROW_ISSUES = frozenset({9550, 9551, 9552})
+NOT_ANALYSED_ROW_ISSUES = frozenset({9550, 9551})
 VIOLATION_ROW_ISSUES = frozenset({9454, 9455, 9456, 9471, 9553, 9570})
 # Gate-step places (E-5, conductor's word b29): a change there needs the conductor's word. The
 # mark follows the place: the gate jobs of each workflow file and the one gate step of job check.
@@ -281,7 +281,6 @@ GROUP_ISSUES = {
 NOT_ANALYSED_ISSUES = (
     ("arithmetic expansion holding a command substitution", 9550, True),
     ("timeout option '--version' is not on the closed option list", 9551, True),
-    ("psql option '--version' is not on the closed option list", 9552, False),
 )
 NOT_ANALYSED_MARKER = "rest-not-analysed"
 REST_NOTE = "command {!r}: the rest of this command is not analysed after this form"
@@ -891,7 +890,8 @@ class CannotContinue(unittest.TestCase):
 
     def test_9452_a_form_behind_a_stopping_form_is_not_covered_by_silence(self) -> None:
         _need_module(self)
-        for (run, reason, note), (_, issue, _) in zip(BEHIND_SILENT, NOT_ANALYSED_ISSUES):
+        for idx, (run, reason, note) in enumerate(BEHIND_SILENT):
+            issue = NOT_ANALYSED_ISSUES[idx % len(NOT_ANALYSED_ISSUES)][1]
             with self.subTest(run=run):
                 result = _scan({SYNTH: _wf({JOB: [(STEP, run)]})})
                 # The hidden form is not reported: only the stopping form, with its line.
@@ -909,7 +909,8 @@ class CannotContinue(unittest.TestCase):
     def test_9452_a_form_after_the_stopping_command_is_reported(self) -> None:
         _need_module(self)
         later = UNCLASSIFIABLE_PREFIX + _message(SYNTH, JOB, STEP, _reason(FORM_NOT_LISTED, LATER_FORM))
-        for (run, reason, note), (_, issue, _) in zip(BEHIND_SILENT, NOT_ANALYSED_ISSUES):
+        for idx, (run, reason, note) in enumerate(BEHIND_SILENT):
+            issue = NOT_ANALYSED_ISSUES[idx % len(NOT_ANALYSED_ISSUES)][1]
             row = _stop(reason=reason, note=note, operand=tb.form_class(reason)[1], issue=issue)
             for sep in LATER_SEPARATORS:
                 with self.subTest(run=run, sep=sep):

@@ -23,7 +23,7 @@ SPEC.loader.exec_module(CHK)
 WORKFLOW = ROOT / ".github/workflows/coverage.yml"
 LABEL = "coverage.yml"
 PREFLIGHT_NAME = "PostgreSQL package repair + preflight (#9235)"
-GENERATE_NAME = "Generate coverage JSON"
+GENERATE_NAME = "Run sharded llvm-cov nextest sweep (#10749)"
 
 
 class WorkflowCheckerTests(unittest.TestCase):
@@ -32,9 +32,9 @@ class WorkflowCheckerTests(unittest.TestCase):
         cls.text = WORKFLOW.read_text(encoding="utf-8")
 
     def preflight_block(self):
-        # Locate the preflight step inside `per-module-thresholds` (the second job
-        # carrying preflight since 2-shard coverage added `coverage-shard`).
-        start = self.text.rindex(f"      - name: {PREFLIGHT_NAME}")
+        # Locate the preflight step inside `coverage-shard` (the job that starts
+        # PostgreSQL and runs `cargo llvm-cov`).
+        start = self.text.index(f"      - name: {PREFLIGHT_NAME}")
         end = self.text.index(f"      - name: {GENERATE_NAME}", start)
         return start, end
 
@@ -67,7 +67,7 @@ class WorkflowCheckerTests(unittest.TestCase):
         start, end = self.preflight_block()
         block = self.text[start:end]
         without = self.text[:start] + self.text[end:]
-        anchor = "      - name: Enforce per-module thresholds"
+        anchor = "      - name: Red cause summary (#9709)"
         broken = without.replace(anchor, block + anchor, 1)
         problems = CHK.check_text(broken, LABEL)
         self.assertEqual(len(problems), 1, problems)
@@ -105,7 +105,7 @@ class WorkflowCheckerTests(unittest.TestCase):
         problems = CHK.check_text(broken, LABEL)
         self.assertEqual(
             problems,
-            [f"{LABEL}: job 'per-module-thresholds' carries job-level continue-on-error"],
+            [f"{LABEL}: job 'coverage-shard' carries job-level continue-on-error"],
         )
 
     def test_comment_mention_does_not_count_as_the_step(self):

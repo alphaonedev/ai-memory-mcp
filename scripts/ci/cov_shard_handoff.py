@@ -30,6 +30,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -42,7 +43,7 @@ import subprocess
 import sys
 import tarfile
 import time
-from typing import Sequence
+from typing import Any, Sequence
 
 
 # >>> sibling-load 9399 (canonical text; scripts/ci/sibling_load.py; test_sibling_load_9399 pins every copy)
@@ -164,7 +165,14 @@ MAX_TOTAL_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB total extracted per shard
 STREAM_CHUNK_BYTES = 65536
 PROFRAW_SUFFIX = ".profraw"
 ARCHIVE_EXT = ".tar.gz"
+JSON_GZ_EXT = ".json.gz"
+JSON_SHA_EXT = ".json.gz.sha256"
 SHA_EXT = ".sha256"
+MAX_JSON_GZ_BYTES = 256 * 1024 * 1024  # 256 MiB compressed shard coverage JSON cap
+MAX_JSON_RAW_BYTES = 1024 * 1024 * 1024  # 1 GiB uncompressed shard coverage JSON cap
+LLVM_EXPORT_TYPE = "llvm.coverage.json.export"
+_RUST_V0_CRATE_HASH_RE = re.compile(r"C[s]?[0-9A-Za-z]{8,16}_")
+_RUNNER_WORK_RE = re.compile(r"^.*?/_work/[^/]+/[^/]+/")
 
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 PROFRAW_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.profraw$")
@@ -613,6 +621,468 @@ def cmd_collect(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def normalize_source_path(raw: str) -> str:
+    """Normalize runner-specific absolute source paths into a canonical repo-relative path.
+
+    Strips GitHub runner workspace prefixes (`/.../_work/<repo>/<repo>/`) so
+    shards built on different runners (`actions-runner-2`, `actions-runner-3`,
+    etc.) key identical files identically while preserving leading `/src/` or
+    `/crates/<crate>/src/` segments expected by `coverage/check-thresholds.sh`.
+    """
+    cleaned = raw.replace("\\", "/")
+    if "/crates/" in cleaned:
+        return cleaned[cleaned.index("/crates/"):]
+    if "/src/" in cleaned:
+        return cleaned[cleaned.index("/src/"):]
+    stripped = _RUNNER_WORK_RE.sub("/", cleaned)
+    return stripped if stripped.startswith("/") else "/" + stripped
+
+
+def _normalize_fn_name(name: str) -> str:
+    """Strip unstable Rust v0 crate disambiguator hashes while keeping generic monomorphizations."""
+    return _RUST_V0_CRATE_HASH_RE.sub("C_", name)
+
+
+def _fn_line_counts_by_file(fn_entry: dict[str, Any]) -> dict[str, dict[int, int]]:
+    """Compute per-file `{line: max_exec_count}` for one LLVM exported function.
+
+    Mirrors LLVM `CoverageMapping::SegmentBuilder` + `LineCoverageIterator` over
+    `CodeRegion` (0), `SkippedRegion` (2), and `GapRegion` (4).
+    """
+    raw_names = fn_entry.get("filenames")
+    raw_regions = fn_entry.get("regions")
+    if not isinstance(raw_names, list) or not isinstance(raw_regions, list) or not raw_names:
+        return {}
+    filenames = [normalize_source_path(str(p)) for p in raw_names]
+    per_fid: dict[int, list[tuple[int, int, int, int, int, int]]] = {}
+    for reg in raw_regions:
+        if not isinstance(reg, list) or len(reg) < 8:
+            continue
+        l1, c1, l2, c2, cnt, fid, _efid, kind = (
+            int(reg[0]), int(reg[1]), int(reg[2]), int(reg[3]),
+            int(reg[4]), int(reg[5]), int(reg[6]), int(reg[7]),
+        )
+        if kind not in (0, 2, 4):
+            continue
+        if fid < 0 or fid >= len(filenames):
+            continue
+        per_fid.setdefault(fid, []).append((l1, c1, l2, c2, cnt, kind))
+
+    out: dict[str, dict[int, int]] = {}
+    for fid, regs in per_fid.items():
+        regs.sort(key=lambda x: (x[0], x[1], -x[2], -x[3]))
+        events: list[tuple[int, int, int, bool, bool, bool]] = []
+        active: list[tuple[int, int, int, bool, bool]] = []
+
+        def emit(line: int, col: int, count: int, has_count: bool, is_entry: bool, is_gap: bool) -> None:
+            if events and events[-1][0] == line and events[-1][1] == col:
+                prev = events[-1]
+                if prev[4] and is_entry:
+                    events[-1] = (
+                        line,
+                        col,
+                        max(prev[2], count),
+                        has_count or prev[3],
+                        True,
+                        is_gap and prev[5],
+                    )
+                else:
+                    events[-1] = (line, col, count, has_count, is_entry, is_gap)
+            else:
+                events.append((line, col, count, has_count, is_entry, is_gap))
+
+        def pop_ending_before(limit_l: int, limit_c: int) -> None:
+            while active:
+                top = active[-1]
+                if (top[0], top[1]) > (limit_l, limit_c):
+                    break
+                end_l, end_c = top[0], top[1]
+                while active and (active[-1][0], active[-1][1]) == (end_l, end_c):
+                    active.pop()
+                if active:
+                    par = active[-1]
+                    emit(end_l, end_c, par[2], par[3], False, par[4])
+                else:
+                    emit(end_l, end_c, 0, False, False, False)
+
+        for l1, c1, l2, c2, cnt, kind in regs:
+            pop_ending_before(l1, c1)
+            has_count = kind != 2
+            is_gap = kind == 4
+            emit(l1, c1, cnt if has_count else 0, has_count, True, is_gap)
+            active.append((l2, c2, cnt if has_count else 0, has_count, is_gap))
+            active.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        pop_ending_before(10**9, 10**9)
+
+        by_line: dict[int, list[tuple[int, int, bool, bool, bool]]] = {}
+        for line, col, cnt, has_count, is_entry, is_gap in events:
+            by_line.setdefault(line, []).append((col, cnt, has_count, is_entry, is_gap))
+        lines = sorted(by_line)
+        wrapped: tuple[int, int, bool, bool, bool] | None = None
+        prev_line = 0
+        lc: dict[int, int] = {}
+        for line in lines:
+            gap = line - prev_line - 1
+            if gap > 0 and wrapped is not None and wrapped[2] and not wrapped[4]:
+                for gl in range(prev_line + 1, line):
+                    lc[gl] = max(lc.get(gl, 0), wrapped[1])
+            segs = by_line[line]
+            w_mapped = wrapped is not None and wrapped[2] and not wrapped[4]
+            if w_mapped and segs and segs[0][0] == 1 and not segs[0][2]:
+                w_mapped = False
+            mapped = w_mapped
+            ec = wrapped[1] if w_mapped else 0
+            for _col, cnt, has_count, is_entry, is_gap in segs:
+                if has_count and is_entry and not is_gap:
+                    if not mapped or cnt > ec:
+                        ec = cnt
+                    mapped = True
+            if mapped:
+                lc[line] = max(lc.get(line, 0), ec)
+            wrapped = segs[-1]
+            prev_line = line
+        if lc:
+            nf = filenames[fid]
+            prev_lc = out.setdefault(nf, {})
+            for ln, c in lc.items():
+                prev_lc[ln] = prev_lc.get(ln, 0) + c
+    return out
+
+
+def _segments_line_counts(segments: Sequence[Any]) -> dict[int, int]:
+    """Fallback per-line execution counts directly from file-level `segments`."""
+    by_line: dict[int, list[tuple[int, int, bool, bool, bool]]] = {}
+    for seg in segments:
+        if not isinstance(seg, list) or len(seg) < 6:
+            continue
+        by_line.setdefault(int(seg[0]), []).append(
+            (int(seg[1]), int(seg[2]), bool(seg[3]), bool(seg[4]), bool(seg[5]))
+        )
+    lines = sorted(by_line)
+    wrapped: tuple[int, int, bool, bool, bool] | None = None
+    prev_line = 0
+    lc: dict[int, int] = {}
+    for line in lines:
+        gap = line - prev_line - 1
+        if gap > 0 and wrapped is not None and wrapped[2] and not wrapped[4]:
+            for gl in range(prev_line + 1, line):
+                lc[gl] = max(lc.get(gl, 0), wrapped[1])
+        segs = by_line[line]
+        w_mapped = wrapped is not None and wrapped[2] and not wrapped[4]
+        if w_mapped and segs and segs[0][0] == 1 and not segs[0][2]:
+            w_mapped = False
+        mapped = w_mapped
+        ec = wrapped[1] if w_mapped else 0
+        for _col, cnt, has_count, is_entry, is_gap in segs:
+            if has_count and is_entry and not is_gap:
+                if not mapped or cnt > ec:
+                    ec = cnt
+                mapped = True
+        if mapped:
+            lc[line] = max(lc.get(line, 0), ec)
+        wrapped = segs[-1]
+        prev_line = line
+    return lc
+
+
+def validate_llvm_cov_export(doc: Any, label: str) -> dict[str, Any]:
+    """Validate that `doc` is a non-empty `llvm.coverage.json.export` payload."""
+    if not isinstance(doc, dict) or doc.get("type") != LLVM_EXPORT_TYPE:
+        raise HandoffError(f"{label} is not a valid {LLVM_EXPORT_TYPE} JSON object", EXIT_ERROR)
+    data = doc.get("data")
+    if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+        raise HandoffError(f"{label} missing non-empty data[0] coverage object", EXIT_ERROR)
+    files = data[0].get("files")
+    if not isinstance(files, list) or not files:
+        raise HandoffError(f"{label} contains zero coverage files", EXIT_ERROR)
+    return doc
+
+
+def _pct(covered: int, total: int) -> float:
+    return (100.0 * covered / total) if total > 0 else 0.0
+
+
+def merge_coverage_exports(exports: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Merge multiple per-shard `llvm.coverage.json.export` payloads into one exact export.
+
+    When `data[0].functions` is present (standard `cargo llvm-cov report --json`),
+    merges per-instantiation region execution counts across shards keyed by
+    `(normalized_file, entry_span, normalized_fn_name)`, then aggregates each
+    LLVM `InstantiationGroup` `(normalized_file, entry_span)` identically to
+    `llvm-cov`'s `FileCoverageSummary` (matching `llvm-profdata merge` bit-for-bit
+    even across different runner workspace paths!).
+    Falls back to file-level `segments` merging when `functions` is absent.
+    """
+    if not exports:
+        raise HandoffError("no coverage JSON exports to merge", EXIT_ERROR)
+    version = str(exports[0].get("version", "3.1.0"))
+    all_files: set[str] = set()
+    has_functions = any(
+        isinstance(exp["data"][0].get("functions"), list) and len(exp["data"][0]["functions"]) > 0
+        for exp in exports
+    )
+
+    for exp in exports:
+        for fentry in exp["data"][0].get("files", []):
+            if isinstance(fentry, dict) and isinstance(fentry.get("filename"), str):
+                all_files.add(normalize_source_path(fentry["filename"]))
+
+    per_file_totals: dict[str, tuple[int, int]] = {}
+    if has_functions:
+        # Step 1: Merge identical instantiations across shards by summing per-line counts.
+        # Key: (primary_file, entry_span, normalized_fn_name) -> {norm_file: {line: count}}
+        instantiations: dict[
+            tuple[str, tuple[int, int, int, int], str],
+            dict[str, dict[int, int]],
+        ] = {}
+        for exp in exports:
+            for fn_entry in exp["data"][0].get("functions", []):
+                if not isinstance(fn_entry, dict):
+                    continue
+                fnames = fn_entry.get("filenames")
+                regs = fn_entry.get("regions")
+                if not isinstance(fnames, list) or not fnames or not isinstance(regs, list) or not regs:
+                    continue
+                primary = normalize_source_path(str(fnames[0]))
+                entry: tuple[int, int, int, int] | None = None
+                for reg in regs:
+                    if isinstance(reg, list) and len(reg) >= 8 and int(reg[5]) == 0:
+                        entry = (int(reg[0]), int(reg[1]), int(reg[2]), int(reg[3]))
+                        break
+                if entry is None:
+                    continue
+                fn_name = _normalize_fn_name(str(fn_entry.get("name", "")))
+                inst_key = (primary, entry, fn_name)
+                per_file = _fn_line_counts_by_file(fn_entry)
+                target_inst = instantiations.setdefault(inst_key, {})
+                for nf, lc in per_file.items():
+                    target_lines = target_inst.setdefault(nf, {})
+                    for ln, c in lc.items():
+                        target_lines[ln] = target_lines.get(ln, 0) + c
+
+        # Step 2: Group instantiations into LLVM InstantiationGroups `(primary, entry_span)`.
+        # For each group + file, choose the instantiation with maximum covered lines
+        # (matching LLVM CoverageSummaryInfo::get(CM, File, Group)).
+        group_best: dict[tuple[str, tuple[int, int, int, int], str], tuple[int, int]] = {}
+        for (primary, entry, _fn_name), per_file in instantiations.items():
+            for nf, lc in per_file.items():
+                tot = len(lc)
+                cov = sum(1 for c in lc.values() if c > 0)
+                gkey = (primary, entry, nf)
+                prev = group_best.get(gkey)
+                if prev is None or (cov, tot) > (prev[1], prev[0]):
+                    group_best[gkey] = (tot, cov)
+
+        for (_primary, _entry, nf), (tot, cov) in group_best.items():
+            if nf not in all_files:
+                continue
+            pt, pc = per_file_totals.get(nf, (0, 0))
+            per_file_totals[nf] = (pt + tot, pc + cov)
+    else:
+        # Fallback: merge file-level segments across shards.
+        file_lines: dict[str, dict[int, int]] = {}
+        for exp in exports:
+            for fentry in exp["data"][0].get("files", []):
+                if not isinstance(fentry, dict) or not isinstance(fentry.get("filename"), str):
+                    continue
+                nf = normalize_source_path(fentry["filename"])
+                lc = _segments_line_counts(fentry.get("segments", []))
+                target = file_lines.setdefault(nf, {})
+                for ln, c in lc.items():
+                    target[ln] = target.get(ln, 0) + c
+        for nf, lc in file_lines.items():
+            per_file_totals[nf] = (len(lc), sum(1 for c in lc.values() if c > 0))
+
+    merged_files: list[dict[str, Any]] = []
+    grand_total = 0
+    grand_covered = 0
+    for nf in sorted(all_files):
+        tot, cov = per_file_totals.get(nf, (0, 0))
+        grand_total += tot
+        grand_covered += cov
+        merged_files.append({
+            "filename": nf,
+            "summary": {
+                "lines": {
+                    "count": tot,
+                    "covered": cov,
+                    "percent": _pct(cov, tot),
+                },
+            },
+        })
+
+    return {
+        "type": LLVM_EXPORT_TYPE,
+        "version": version,
+        "data": [{
+            "files": merged_files,
+            "totals": {
+                "lines": {
+                    "count": grand_total,
+                    "covered": grand_covered,
+                    "percent": _pct(grand_covered, grand_total),
+                },
+            },
+        }],
+    }
+
+
+def write_coverage_json_gz(
+    json_in: Path,
+    artifact_out: Path,
+    *,
+    max_raw_bytes: int = MAX_JSON_RAW_BYTES,
+    max_gz_bytes: int = MAX_JSON_GZ_BYTES,
+) -> tuple[str, int, int]:
+    """Validate an `llvm-cov` JSON export and write an atomic gzip-compressed artifact."""
+    fd, raw_size = _open_regular_nofollow(json_in, "coverage JSON input", max_bytes=max_raw_bytes)
+    if raw_size <= 0:
+        os.close(fd)
+        raise HandoffError(f"empty coverage JSON input: {json_in}", EXIT_ERROR)
+    with open(fd, "rb") as fh:
+        raw_bytes = fh.read(max_raw_bytes + 1)
+    if len(raw_bytes) > max_raw_bytes:
+        raise HandoffError(
+            f"coverage JSON input exceeded cap ({len(raw_bytes)} > {max_raw_bytes})",
+            EXIT_ERROR,
+        )
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HandoffError(f"malformed coverage JSON {json_in}: {exc}", EXIT_ERROR) from exc
+    validate_llvm_cov_export(parsed, str(json_in))
+
+    artifact_out.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_not_symlink(artifact_out.parent, "artifact parent directory")
+    out_fd, tmp_path = _create_exclusive_temp(artifact_out.parent, artifact_out.name)
+    try:
+        with open(out_fd, "wb") as raw_fh:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, compresslevel=3, mtime=0) as gz:
+                gz.write(raw_bytes)
+        os.replace(tmp_path, artifact_out)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    gz_size = artifact_out.stat().st_size
+    if gz_size > max_gz_bytes:
+        raise HandoffError(
+            f"compressed coverage JSON exceeds cap ({gz_size} > {max_gz_bytes})",
+            EXIT_ERROR,
+        )
+    digest = sha256_file(artifact_out, max_bytes=max_gz_bytes)
+    return digest, len(raw_bytes), gz_size
+
+
+def read_verified_coverage_json_gz(
+    gz_path: Path,
+    expected_sha: str,
+    *,
+    max_gz_bytes: int = MAX_JSON_GZ_BYTES,
+    max_raw_bytes: int = MAX_JSON_RAW_BYTES,
+) -> dict[str, Any]:
+    """Verify SHA-256 and stream-decompress one shard `.json.gz` with bounded size caps."""
+    want_sha = expected_sha.strip()
+    if not SHA256_RE.match(want_sha):
+        raise HandoffError(
+            f"invalid sha256 digest format for {gz_path.name}: expected 64 lowercase hex chars",
+            EXIT_ERROR,
+        )
+    actual_sha = sha256_file(gz_path, max_bytes=max_gz_bytes)
+    if actual_sha != want_sha:
+        raise HandoffError(
+            f"sha256 mismatch for {gz_path.name}: expected {want_sha}, got {actual_sha}",
+            EXIT_ERROR,
+        )
+    fd, _ = _open_regular_nofollow(gz_path, "shard coverage JSON archive", max_bytes=max_gz_bytes)
+    chunks: list[bytes] = []
+    seen = 0
+    try:
+        with open(fd, "rb") as raw_fh, gzip.GzipFile(fileobj=raw_fh, mode="rb") as gz:
+            while True:
+                chunk = gz.read(STREAM_CHUNK_BYTES)
+                if not chunk:
+                    break
+                seen += len(chunk)
+                if seen > max_raw_bytes:
+                    raise HandoffError(
+                        f"decompressed shard JSON {gz_path.name} exceeded cap ({seen} > {max_raw_bytes})",
+                        EXIT_ERROR,
+                    )
+                chunks.append(chunk)
+    except (OSError, EOFError) as exc:
+        raise HandoffError(f"corrupt gzip shard JSON {gz_path.name}: {exc}", EXIT_ERROR) from exc
+    try:
+        doc = json.loads(b"".join(chunks).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HandoffError(f"malformed JSON in {gz_path.name}: {exc}", EXIT_ERROR) from exc
+    return validate_llvm_cov_export(doc, gz_path.name)
+
+
+def cmd_publish_json(args: argparse.Namespace) -> int:
+    shard, total = validate_shard_index(args.shard, args.shards)
+    json_in = Path(args.json_in)
+    artifact_out = Path(args.artifact_out)
+    digest, raw_bytes, gz_bytes = write_coverage_json_gz(json_in, artifact_out)
+
+    cache_root = Path(args.cache_root) if args.cache_root else default_cache_root()
+    run_dir = run_dir_for(cache_root, args.run_id, args.attempt)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(run_dir, 0o700)
+
+    staged = run_dir / f"shard-{shard}{JSON_GZ_EXT}"
+    _atomic_copy_regular_nofollow(artifact_out, staged, max_bytes=MAX_JSON_GZ_BYTES)
+
+    sha_file = run_dir / f"shard-{shard}{JSON_SHA_EXT}"
+    _atomic_write_bytes(sha_file, f"{digest}\n".encode("utf-8"))
+    meta = {
+        "run_id": args.run_id,
+        "attempt": args.attempt,
+        "shard": shard,
+        "shards": total,
+        "format": LLVM_EXPORT_TYPE,
+        "raw_bytes": raw_bytes,
+        "compressed_bytes": gz_bytes,
+        "sha256": digest,
+    }
+    meta_file = run_dir / f"shard-{shard}.meta.json"
+    _atomic_write_bytes(meta_file, (json.dumps(meta, indent=2) + "\n").encode("utf-8"))
+
+    wa.out(
+        f"cov_shard_handoff publish-json ok: shard={shard}/{total} "
+        f"raw_mb={raw_bytes / (1024 * 1024):.1f} gz_mb={gz_bytes / (1024 * 1024):.1f} "
+        f"sha256={digest[:16]}"
+    )
+    return EXIT_OK
+
+
+def cmd_merge_json(args: argparse.Namespace) -> int:
+    _, total = validate_shard_index(1, args.shards)
+    cache_root = Path(args.cache_root) if args.cache_root else default_cache_root()
+    run_dir = run_dir_for(cache_root, args.run_id, args.attempt)
+    if not run_dir.is_dir():
+        raise HandoffError(f"missing shard handoff directory: {run_dir}", EXIT_ERROR)
+
+    exports: list[dict[str, Any]] = []
+    for shard in range(1, total + 1):
+        gz_path = run_dir / f"shard-{shard}{JSON_GZ_EXT}"
+        sha_file = run_dir / f"shard-{shard}{JSON_SHA_EXT}"
+        sha_fd, _ = _open_regular_nofollow(sha_file, f"checksum file for shard {shard}", max_bytes=256)
+        with open(sha_fd, "rb") as fh:
+            expected_sha = fh.read().decode("utf-8").strip()
+        exports.append(read_verified_coverage_json_gz(gz_path, expected_sha))
+
+    merged = merge_coverage_exports(exports)
+    out_path = Path(args.out)
+    _atomic_write_bytes(out_path, (json.dumps(merged) + "\n").encode("utf-8"))
+
+    totals = merged["data"][0]["totals"]["lines"]
+    wa.out(
+        f"cov_shard_handoff merge-json ok: shards={total} files={len(merged['data'][0]['files'])} "
+        f"lines={totals['covered']}/{totals['count']} ({totals['percent']:.2f}%) out={out_path}"
+    )
+    return EXIT_OK
+
+
 def cmd_cleanup(args: argparse.Namespace) -> int:
     cache_root = Path(args.cache_root) if args.cache_root else default_cache_root()
     root_resolved = cache_root.resolve()
@@ -663,6 +1133,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_col.add_argument("--merge-out", default="", help="Optional path for llvm-profdata merge verification.")
     p_col.add_argument("--cache-root", default="")
     p_col.set_defaults(func=cmd_collect)
+
+    p_pub_json = sub.add_parser("publish-json", help="Validate, compress, and stage shard llvm-cov JSON export.")
+    p_pub_json.add_argument("--run-id", required=True)
+    p_pub_json.add_argument("--attempt", required=True)
+    p_pub_json.add_argument("--shard", type=int, required=True)
+    p_pub_json.add_argument("--shards", type=int, default=2)
+    p_pub_json.add_argument("--json-in", required=True)
+    p_pub_json.add_argument("--artifact-out", required=True)
+    p_pub_json.add_argument("--cache-root", default="")
+    p_pub_json.set_defaults(func=cmd_publish_json)
+
+    p_mrg_json = sub.add_parser("merge-json", help="Verify and merge per-shard llvm-cov JSON exports.")
+    p_mrg_json.add_argument("--run-id", required=True)
+    p_mrg_json.add_argument("--attempt", required=True)
+    p_mrg_json.add_argument("--shards", type=int, default=2)
+    p_mrg_json.add_argument("--out", required=True)
+    p_mrg_json.add_argument("--cache-root", default="")
+    p_mrg_json.set_defaults(func=cmd_merge_json)
 
     p_cln = sub.add_parser("cleanup", help="Remove run-scoped and stale shard handoff dirs.")
     p_cln.add_argument("--run-id", default="")

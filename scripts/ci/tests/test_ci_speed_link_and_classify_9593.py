@@ -73,8 +73,8 @@ EXPECTED_CARGO_DEBUG: dict = {
     ("ci.yml", "mobile-cross-compile", "aarch64-linux-android"): (_H, _LTO, _LTO),
     ("ci.yml", "sal-feature", ""): (_H, _LTO, _LTO),
     ("ci.yml", "vectorlite-feature", ""): (_H, _LTO, _LTO),
-    ("coverage.yml", "coverage-shard", ""): (_S, "0", "0"),
-    ("coverage.yml", "per-module-thresholds", ""): (_S, "0", "0"),
+    ("coverage.yml", "coverage-shard", "1"): (_S, "0", "0"),
+    ("coverage.yml", "coverage-shard", "2"): (_S, "0", "0"),
     ("fuzz.yml", "fuzz", ""): (_H, "", ""),
     ("mobile-runtime.yml", "ios-simulator", ""): (_H, "", ""),
     ("mobile-runtime.yml", "android-emulator", ""): (_H, "", ""),
@@ -118,9 +118,6 @@ ALLOWED_SETTING_SITES = (
     ("coverage.yml", "coverage-shard", 6, 'RUSTFLAGS: "-C link-arg=-fuse-ld=mold"'),
     ("coverage.yml", "coverage-shard", 6, _DD + ': "0"'),
     ("coverage.yml", "coverage-shard", 6, _DT + ': "0"'),
-    ("coverage.yml", "per-module-thresholds", 6, 'RUSTFLAGS: "-C link-arg=-fuse-ld=mold"'),
-    ("coverage.yml", "per-module-thresholds", 6, _DD + ': "0"'),
-    ("coverage.yml", "per-module-thresholds", 6, _DT + ': "0"'),
     ("postgres-ignored.yml", "", 2, _DD + ': "0"'),
     ("postgres-ignored.yml", "", 2, _DT + ': "0"'),
     ("rust-cache-warm.yml", "check-hosted-sqlite", 6, _DD + ": line-tables-only"),
@@ -167,8 +164,6 @@ ALLOWED_DYNAMIC_ENV_WRITERS = frozenset({
                                         '--slots 6 --prefix "ai_memory" --env-file "$GITHUB_ENV"')),
     ("coverage.yml", "coverage-shard", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
                                         '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
-    ("coverage.yml", "per-module-thresholds", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
-                                               '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
     ("postgres-ignored.yml", "postgres-ignored", _SETUP_MOLD_RUN),
     ("rust-cache-warm.yml", "check-hosted-sqlite", _SETUP_MOLD_RUN),
     ("rust-cache-warm.yml", "coverage", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '

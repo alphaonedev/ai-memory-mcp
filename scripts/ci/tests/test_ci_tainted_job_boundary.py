@@ -42,7 +42,7 @@ ALLOW_ROW_COUNT = 18
 NEW_VIOLATION_ROW_COUNT = 5
 RELEASE_ROW_COUNT = 18
 OPEN_PIN_EXPECTED = 31
-NOT_ANALYSED_PIN_EXPECTED = 3
+NOT_ANALYSED_PIN_EXPECTED = 2
 JOB_COUNT_LARGE = 200
 LARGE_SCAN_CEILING_S = 10.0
 RUN_TEXT_BYTES_LARGE = 120_000
@@ -807,19 +807,19 @@ REAL_UNCLASSIFIABLE = (
         "interpreter path '$trust_impact/cargo_skip.py' is neither in the workspace nor bound to base content",
     ),
     (
-        'coverage.yml', 'per-module-thresholds', 'Free disk + add swap (#1148 belt-and-suspenders, aggressive)',
+        'coverage.yml', 'coverage-shard', 'Free disk + add swap (#1148 belt-and-suspenders, aggressive)',
         "command word 'fallocate' is not on the closed command list",
     ),
     (
-        'coverage.yml', 'per-module-thresholds', 'Free disk + add swap (#1148 belt-and-suspenders, aggressive)',
+        'coverage.yml', 'coverage-shard', 'Free disk + add swap (#1148 belt-and-suspenders, aggressive)',
         "command word 'mkswap' is not on the closed command list",
     ),
     (
-        'coverage.yml', 'per-module-thresholds', 'Free disk + add swap (#1148 belt-and-suspenders, aggressive)',
+        'coverage.yml', 'coverage-shard', 'Free disk + add swap (#1148 belt-and-suspenders, aggressive)',
         "command word 'swapon' is not on the closed command list",
     ),
     (
-        'coverage.yml', 'per-module-thresholds', 'Install mold linker (#1148, pinned+bounded',
+        'coverage.yml', 'coverage-shard', 'Install mold linker (#1148, pinned+bounded',
         "command word 'mold' is not on the closed command list",
     ),
     (
@@ -852,11 +852,6 @@ REAL_NOT_ANALYSED = (
     (
         'ci.yml', 'check', 'Run tests (impact-aware)', "timeout option '--version' is not on the closed option list",
         "command 'timeout': the rest of this command is not analysed after this form",
-    ),
-    (
-        'coverage.yml', 'per-module-thresholds', 'Install jq + postgresql-client (bounded+retry',
-        "psql option '--version' is not on the closed option list",
-        "command 'psql': the rest of this command is not analysed after this form",
     ),
 )
 # The four violations reached once the covered forms no longer stop their jobs, without a row
@@ -1559,7 +1554,7 @@ class RealWorkflows(unittest.TestCase):
         self.assertEqual(hits, {
             ("c8-precheck.yml", "required-contexts-gate"): "i",
             ("cert-postgres-age.yml", "cert-postgres-age"): "i,iv",
-            ("coverage.yml", "coverage-shard"): "iv",
+            ("coverage.yml", "per-module-thresholds"): "i,ii,iv",
             ("postgres-ignored.yml", "postgres-ignored"): "i,iv",
             ("rust-cache-warm.yml", "coverage"): "iv",
         } | REAL_RELEASE_VERDICTS | {key: "unclassifiable" for key in REAL_UNCLASSIFIABLE_JOBS})
