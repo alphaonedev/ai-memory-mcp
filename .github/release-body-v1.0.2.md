@@ -31,12 +31,12 @@
 
 ### 1. Phase 1 P0 Performance & Concurrency (`#10749`, PR `#10760`)
 - **PostgreSQL 19.0 hot paths:** Upgraded `store_batch` to `UNNEST` array batching, `find_paths` to recursive CTE graph traversal, hybrid recall to parallel `FTS || ANN` execution, and `get_batch` to batched lookups.
-- **SQLite WAL read pool (`wal_pool`) & cancel-safe blocking bridges (`#3975`, `#3976`, `#4090`):** Concurrent SQLite readers scale across a dedicated read-only WAL connection pool without serializing behind the writer lock, backed by centralized `spawn_blocking_with_tracing`.
+- **SQLite WAL read pool (`wal_pool`) & cancel-safe blocking bridges (`#4090`, `#10749`, PR `#10760`):** Concurrent SQLite readers scale across a dedicated read-only WAL connection pool without serializing behind the writer lock, backed by centralized `spawn_blocking_with_tracing`.
 - **O(L²) `tiktoken` DoS fix:** Replaced unbounded full-buffer tokenization on long unbroken payloads with linear chunking (`count_tokens_cl100k_linear`).
 - **Flat sustained RSS:** Bounded in-memory tracker caches with LRU eviction, shared embeddings via `Arc<[f32]>`, and shared governance policies via `Arc<EffectivePolicy>`.
 
 ### 2. Engineering Velocity, CI Hardening & SDK Hygiene (PR `#10750`, PR `#10751`, PR `#10754`, PR `#10758`)
-- **Wave-1 test & CI consolidation (`#10758`):** Consolidated `1,279` integration test binaries into `20` domain harnesses, added `PgTestPool` parallel slot isolation, sharded `llvm-cov` coverage sweeps with TLS PG startup retry hardening, enabled `ci-release` thin-LTO + `mold` (`#10754`), and added the `#7263` module-layering lint ratchet (`#10755`).
+- **Wave-1 test & CI consolidation (`#10758`):** Consolidated `1,279` integration test binaries into `17` domain harnesses (`22` total integration test binaries), added `PgTestPool` parallel slot isolation, sharded `llvm-cov` coverage sweeps with TLS PG startup retry hardening, enabled `ci-release` thin-LTO + `mold` (`#10754`), and added the `#7263` module-layering lint ratchet (`#10755`).
 - **Hardened docs-only PR short-circuit & offline `build_index.py` (`#10751`):** Verified static docs-only PRs on protected branches short-circuit heavy Rust/coverage jobs while keeping `push`/`merge_group`, non-PR events, `docs/certification/**`, `docs/ops/**`, case-folded paths, and all code/script edits fail-closed.
 - **Python SDK cycle break (`#10750`):** Extracted shared leaf types into `sdk/python/ai_memory/_types.py` to break the 7-file import cycle.
 

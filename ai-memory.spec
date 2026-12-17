@@ -44,8 +44,9 @@ install -m 0755 ai-memory %{buildroot}%{_bindir}/ai-memory
   SQLite WAL read pool, O(L^2) tiktoken DoS fix with linear chunking,
   bounded tracker LRU + Arc<[f32]> embeddings + Arc<EffectivePolicy>,
   cancel-safe spawn_blocking_with_tracing), Wave-1 CI & test consolidation
-  (#10758: 1,279 -> 20 consolidated test binaries, PgTestPool, sharded
-  llvm-cov, docs-only PR short-circuit), and Python SDK cycle break (#10750)
+  (#10758: 1,279 -> 17 domain harnesses / 22 total integration test binaries,
+  PgTestPool, sharded llvm-cov, docs-only PR short-circuit), and Python SDK
+  cycle break (#10750)
 - See CHANGELOG.md for the full v1.0.2 entry
 
 * Tue Dec 15 2026 AlphaOne LLC <alphaonedev@users.noreply.github.com> - 1.0.1-1
