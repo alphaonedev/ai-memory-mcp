@@ -128,7 +128,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         1,
         "the trait-default refusal unit test",
     ),
-    ("src/store/postgres.rs", 1, "the PostgresStore trait impl"),
+    (
+        "src/store/postgres/memory_store_impl.rs",
+        1,
+        "the PostgresStore trait impl",
+    ),
     (
         PG_ARCHIVE_PURGE_FILE,
         2,
@@ -849,7 +853,7 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test drops table in its own scratch database (#3464)",
     ),
     (
-        "src/store/postgres.rs",
+        "src/store/postgres/tests_part3.rs",
         "live_schema_stamp_zero_corroboration_probe_is_valid_sql_2564",
         1,
         "test drops its own scratch schema",

@@ -62,6 +62,12 @@ const SKIPPED_DIRS: &[(&str, &str)] = &[
 
 /// Every file that names the pull read, with its exact count of identifier
 /// occurrences outside comments and literals, and why the site is allowed.
+macro_rules! pg_sub {
+    ($f:expr) => {
+        concat!("src/store/postgres/", $f)
+    };
+}
+
 const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
     // --- serve (funnelled through admit_rows) ---
     (
@@ -96,7 +102,13 @@ const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
         6,
         "the SQLite adapter delegates and pull-read unit test",
     ),
-    ("src/store/postgres.rs", 3, "the Postgres adapter"),
+    (pg_sub!("crud_queries.rs"), 2, "the Postgres adapter"),
+    (pg_sub!("federation_ops.rs"), 1, "the Postgres adapter"),
+    (
+        pg_sub!("memory_store_impl.rs"),
+        4,
+        "the Postgres adapter trait delegators",
+    ),
     // --- tests (each calls the read to check what the store returns) ---
     (
         "tests/it_pg_pool_parity/cov_postgres_core.rs",

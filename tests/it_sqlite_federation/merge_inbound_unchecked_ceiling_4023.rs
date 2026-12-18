@@ -62,7 +62,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the sqlite adapter's `merge_inbound` impl + its `db::merge_inbound` delegation",
     ),
     (
-        "src/store/postgres.rs",
+        "src/store/postgres/memory_store_impl.rs",
         1,
         "the postgres adapter's `merge_inbound` impl (delegates to pg_merge_inbound with None)",
     ),
@@ -84,7 +84,7 @@ const ALLOWED_NONE_AUTHORIZED: &[(&str, usize, &str)] = &[(
 /// `(file, pinned count of literal-`None` calls, disposition)` for
 /// `pg_merge_inbound`.
 const ALLOWED_NONE_PG: &[(&str, usize, &str)] = &[(
-    "src/store/postgres.rs",
+    "src/store/postgres/federation_ops.rs",
     1,
     "the postgres adapter's `merge_inbound` delegation",
 )];

@@ -56,7 +56,7 @@ const LEDGER: Ledger = &[
                 "the sqlite adapter impl",
             ),
             (
-                "src/store/postgres.rs",
+                "src/store/postgres/memory_store_impl.rs",
                 1,
                 "the postgres adapter impl (forwards to the inner body with None)",
             ),
@@ -75,7 +75,11 @@ const LEDGER: Ledger = &[
                 1,
                 "the sqlite adapter impl",
             ),
-            ("src/store/postgres.rs", 1, "the postgres adapter impl"),
+            (
+                "src/store/postgres/memory_store_impl.rs",
+                1,
+                "the postgres adapter impl",
+            ),
         ],
     ),
     (
@@ -91,7 +95,11 @@ const LEDGER: Ledger = &[
                 1,
                 "the sqlite adapter impl",
             ),
-            ("src/store/postgres.rs", 1, "the postgres adapter impl"),
+            (
+                "src/store/postgres/memory_store_impl.rs",
+                1,
+                "the postgres adapter impl",
+            ),
         ],
     ),
     (
@@ -107,7 +115,11 @@ const LEDGER: Ledger = &[
                 1,
                 "the sqlite adapter impl",
             ),
-            ("src/store/postgres.rs", 1, "the postgres adapter impl"),
+            (
+                "src/store/postgres/memory_store_impl.rs",
+                1,
+                "the postgres adapter impl",
+            ),
         ],
     ),
     (

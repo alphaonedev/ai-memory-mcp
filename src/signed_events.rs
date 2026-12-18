@@ -5019,7 +5019,10 @@ mod tests {
         // are the migration paths described in the doc comment above.
         // Path matching is by suffix so the test passes on every
         // OS / working-directory layout.
-        let migration_carveouts: [&str; 2] = ["src/storage/migrations.rs", "src/store/postgres.rs"];
+        let migration_carveouts: [&str; 2] = [
+            "src/storage/migrations.rs",
+            "src/store/postgres/migrations_v27_v42.rs",
+        ];
         // Test-only tamper fixtures (`#[cfg(test)]`) that intentionally
         // mutate `signed_events` to verify tamper detection.
         let test_tamper_carveouts: [&str; 1] =

@@ -185,7 +185,12 @@ fn migration_const_files(src: &str) -> BTreeMap<String, String> {
     let mut pending: Option<String> = None;
     for line in src.lines() {
         let t = line.trim();
-        if let Some(rest) = t.strip_prefix("const MIGRATION_")
+        let t_const = t
+            .strip_prefix("pub(super) ")
+            .or_else(|| t.strip_prefix("pub(crate) "))
+            .or_else(|| t.strip_prefix("pub "))
+            .unwrap_or(t);
+        if let Some(rest) = t_const.strip_prefix("const MIGRATION_")
             && let Some(colon) = rest.find(':')
         {
             pending = Some(format!("MIGRATION_{}", rest[..colon].trim()));
@@ -301,11 +306,11 @@ fn ladder_effects_by_version() -> BTreeMap<i32, ArmEffects> {
     const SUBMOD_ARM_MARKER: &str = "pub(super) async fn migrate_v";
     let pg_rel = "src/store/postgres.rs";
     let src = read_repo(pg_rel);
-    let const_files = migration_const_files(&src);
 
     // Collect the main postgres store module plus any sibling child modules
     // under its directory (e.g. `merge_barrier_9147.rs` for `migrate_v108`,
-    // `pending_decision_sig_8542.rs` for `migrate_v109`).
+    // `pending_decision_sig_8542.rs` for `migrate_v109`, and #10749 Phase 3B
+    // `migrations_*.rs` submodules).
     let mut sources: Vec<String> = vec![src];
     let pg_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(Path::new(pg_rel).with_extension(""));
     if let Ok(entries) = std::fs::read_dir(&pg_dir) {
@@ -319,6 +324,10 @@ fn ladder_effects_by_version() -> BTreeMap<i32, ArmEffects> {
                 sources.push(text);
             }
         }
+    }
+    let mut const_files: BTreeMap<String, String> = BTreeMap::new();
+    for s in &sources {
+        const_files.extend(migration_const_files(s));
     }
 
     let mut out: BTreeMap<i32, ArmEffects> = BTreeMap::new();

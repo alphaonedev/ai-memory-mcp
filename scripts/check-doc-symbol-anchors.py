@@ -277,6 +277,17 @@ def analyse(root):
     if not per_file:
         return [("SETUP", "-", 0, "-", "src/ yielded ZERO rust files; the gate would be a no-op")]
 
+    # Aggregate child-module symbols into their parent Rust 2018+ module root
+    # (`<dir>.rs` + `<dir>/**/*.rs`, #10749 Phase 3B). Fail-closed: a symbol
+    # cited against `<dir>.rs::sym` still fails if `sym` is absent from both
+    # `<dir>.rs` and every submodule under `<dir>/`.
+    for rel in list(per_file):
+        if rel.endswith(".rs") and not rel.endswith("/mod.rs"):
+            sub_prefix = rel[:-3] + "/"
+            for sub_rel, sub_names in per_file.items():
+                if sub_rel.startswith(sub_prefix):
+                    per_file[rel] |= sub_names
+
     out = []
     for doc in scoped_docs(root):
         lines = read_text(root / doc, doc).splitlines()

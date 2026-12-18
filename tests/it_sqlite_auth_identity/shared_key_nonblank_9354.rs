@@ -257,7 +257,7 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: metadata map key",
     ),
     (
-        "src/store/postgres.rs",
+        "src/store/postgres/crud_read.rs",
         ".map(|m| (m.key.clone(), m.value.clone()));",
         "unrelated: metadata row",
     ),

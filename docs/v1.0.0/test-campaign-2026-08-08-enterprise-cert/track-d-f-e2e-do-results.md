@@ -360,7 +360,7 @@ id | namespace | lifecycle_state | agent_id | attest_level | has_write_sig
 
 ## ⭐⭐ The LOAD-BEARING out-of-box proof — `ai:hive-memory-1` resolved ONLY via key-dir
 
-This is what distinguishes #2867's out-of-box fallback from the prior manual-DB-bind round. On postgres the DB `agent_pubkey` registry is `metadata->>'agent_pubkey'` on a per-agent registration memory row in the `_agents` namespace (`PostgresStore::agent_pubkey`, `src/store/postgres.rs:20332`). At node2, verbatim:
+This is what distinguishes #2867's out-of-box fallback from the prior manual-DB-bind round. On postgres the DB `agent_pubkey` registry is `metadata->>'agent_pubkey'` on a per-agent registration memory row in the `_agents` namespace (`PostgresStore::agent_pubkey`, `src/store/postgres/identity_ops.rs`). At node2, verbatim:
 
 ```
 -- node2 DB registry (_agents namespace) — ONLY the content author is DB-bound:

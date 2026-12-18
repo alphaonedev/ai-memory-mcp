@@ -408,11 +408,11 @@ fn both_backends_gate_before_their_bootstrap_ddl_2445() {
     );
 
     // ---- postgres: connect bootstrap ----
-    let pg = read("src/store/postgres.rs");
-    let pg_guard = pg
+    let pg_all = crate::pg_sources::pg_adapter_concat();
+    let pg_guard = pg_all
         .find("crate::storage::schema_guard::evaluate(")
-        .expect("src/store/postgres.rs must call the downgrade guard in the connect bootstrap");
-    let pg_bootstrap = pg
+        .expect("postgres connect bootstrap must call the downgrade guard");
+    let pg_bootstrap = pg_all
         .find("sqlx::raw_sql(&init_sql)")
         .expect("the connect bootstrap must still apply INIT_SCHEMA");
     assert!(
@@ -425,6 +425,7 @@ fn both_backends_gate_before_their_bootstrap_ddl_2445() {
         read("src/storage/migrations.rs").contains("if version > CURRENT_SCHEMA_VERSION"),
         "sqlite `migrate` must keep the `>` refusal (defense-in-depth behind `db::open`)"
     );
+    let pg = pg_all;
     assert!(
         pg.contains("if current_version > CURRENT_SCHEMA_VERSION"),
         "`migrate_locked` must keep the `>` refusal (defense-in-depth behind `connect`)"

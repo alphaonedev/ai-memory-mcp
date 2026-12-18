@@ -105,8 +105,8 @@ fn touch_after_recall_call_sites_are_pinned() {
             "src/store/mod_tests/trait_defaults_core_tests.rs".to_string(),
             1,
         ),
-        // store/postgres.rs — live_ explicit-verb tests (4 calls).
-        ("src/store/postgres.rs".to_string(), 4),
+        // store/postgres/tests_part5.rs — live_ explicit-verb tests (4 calls).
+        ("src/store/postgres/tests_part5.rs".to_string(), 4),
         // store/sqlite/sqlite_tests/federation_and_archive_tests.rs — explicit-verb unit tests (2 calls).
         (
             "src/store/sqlite/sqlite_tests/federation_and_archive_tests.rs".to_string(),

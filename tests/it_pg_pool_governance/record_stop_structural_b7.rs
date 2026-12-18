@@ -1894,6 +1894,10 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
                 gated_fns += 1;
                 if let Some(flag) = gated_hits.get_mut(name) {
                     *flag = true;
+                } else if let Some(base) = name.strip_suffix("_inner")
+                    && let Some(flag) = gated_hits.get_mut(base)
+                {
+                    *flag = true;
                 }
                 continue;
             }
@@ -1952,19 +1956,20 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
 
     let sqlite_src = fs::read_to_string(pathpin::pin_file(root.join("src/storage/mod.rs")))
         .expect("storage/mod.rs");
-    let pg_src = fs::read_to_string(pathpin::pin_file(root.join("src/store/postgres.rs")))
-        .expect("postgres.rs");
+    let pg_src = crate::pg_sources::pg_adapter_concat();
     let allow_txt = include_str!("../record_stop_b7_allowlist.txt");
     let mut parity_fail = Vec::new();
     for (sqlite_fn, pg_fn) in SQLITE_PG_TWINS {
         if !fn_any_body_has_gate(&sqlite_src, sqlite_fn) {
             continue;
         }
-        if !fn_body_has_gate(&pg_src, pg_fn) {
+        let pg_inner = format!("{pg_fn}_inner");
+        if !fn_body_has_gate(&pg_src, pg_fn) && !fn_body_has_gate(&pg_src, &pg_inner) {
             parity_fail.push(format!("sqlite {sqlite_fn} is gated but pg {pg_fn} is not"));
         }
         let exempt = allow_txt.lines().any(|l| {
-            l.starts_with("src/store/postgres.rs\t") && l.ends_with(&format!("\t{pg_fn}"))
+            l.starts_with("src/store/postgres")
+                && (l.ends_with(&format!("\t{pg_fn}")) || l.ends_with(&format!("\t{pg_inner}")))
         });
         if exempt {
             parity_fail.push(format!(

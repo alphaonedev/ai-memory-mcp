@@ -2027,11 +2027,11 @@ mod tests {
                 &["pub(crate) async fn evict_tombstone_and_erase_in_tx"],
             ),
             (
-                "src/store/postgres.rs",
-                include_str!("../store/postgres.rs"),
+                "src/store/postgres/erasure.rs",
+                include_str!("../store/postgres/erasure.rs"),
                 &[
-                    "const SQL_CRYPTO_ERASE_ENVELOPE_BY_ID",
-                    "async fn pg_tombstone_and_erase_in_tx",
+                    "pub(super) const SQL_CRYPTO_ERASE_ENVELOPE_BY_ID",
+                    "pub(super) async fn pg_tombstone_and_erase_in_tx",
                 ],
             ),
         ];

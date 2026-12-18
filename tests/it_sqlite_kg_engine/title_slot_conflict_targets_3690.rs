@@ -352,7 +352,10 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             "#7099 / #7111 mapper of the typed `ConflictError` that the routed `insert_inner` / consolidate destination admission already decided onto `StoreError::Conflict`; the id is carried verbatim (empty for a hidden holder), nothing is decided here",
         ),
         (
-            ("src/store/postgres.rs", "lease_acquire"),
+            (
+                "src/store/postgres/coordination_actions.rs",
+                "lease_acquire_inner",
+            ),
             "a `leases` row conflict, not a `memories` title collision",
         ),
         (
