@@ -73,16 +73,24 @@ fn read(rel: &str) -> String {
 // helper blocks INTERSPERSED with production code, which would truncate the
 // scan before the gate sites.
 
+const PG_STORE: &str = "src/store/postgres.rs";
+
 /// `(file, gate-marker, expected production count, disposition)`.
 const INVENTORY: &[(&str, &str, usize, &str)] = &[
     (
-        "src/storage/mod.rs",
+        "src/storage/entities.rs",
         "gate_unsigned_surface_attestation(",
-        2,
-        "sqlite entity_register (#3014) + approve_pending_action unsigned branch (#9953; 2026-12-04).",
+        1,
+        "sqlite entity_register (#3014; split from storage/mod.rs).",
     ),
     (
-        "src/store/postgres.rs",
+        "src/storage/pending_execute.rs",
+        "gate_unsigned_surface_attestation(",
+        1,
+        "sqlite approve_pending_action unsigned branch (#9953; split from storage/mod.rs).",
+    ),
+    (
+        PG_STORE,
         "gate_unsigned_surface_attestation(",
         3,
         "PostgresStore::entity_register + PostgresStore::reflect tenant branch \
@@ -103,14 +111,14 @@ const INVENTORY: &[(&str, &str, usize, &str)] = &[
          bypass_visibility exempt (#3014).",
     ),
     (
-        "src/storage/mod.rs",
+        "src/storage/consolidate.rs",
         "ATTESTATION_REFUSED_UNSIGNED_SURFACE",
         1,
         "sqlite consolidate refuse under global-strict; substrate_authored \
          curator pass exempt; !substrate_authored tenant rows land claimed (#3014).",
     ),
     (
-        "src/store/postgres.rs",
+        PG_STORE,
         "ATTESTATION_REFUSED_UNSIGNED_SURFACE",
         1,
         "PostgresStore::consolidate refuse under global-strict; \

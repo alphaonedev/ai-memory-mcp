@@ -51,3 +51,4 @@ docs/compliance/evidence/cert-92209ad91/SANITIZATION.md scripts/recapture-cert-9
 docs/compliance/evidence/cert-92209ad91/SANITIZATION.md scripts/recapture-cert-f32c-posture.sh     #4829 retired historical cert shell harness (frozen MANIFEST.sha256)
 docs/compliance/evidence/cert-eba96b307/SANITIZATION.md scripts/recapture-cert-eba96b307-posture.sh #4829 retired historical cert shell harness (frozen MANIFEST.sha256)
 docs/compliance/evidence/cert-f32c18dad/SANITIZATION.md scripts/recapture-cert-f32c-posture.sh     #4829 retired historical cert shell harness (frozen MANIFEST.sha256)
+docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/storage/mod.rs:9512                     #10749 Phase 3B storage/mod.rs split (frozen cert doc; now src/storage/link_validate.rs)

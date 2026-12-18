@@ -392,14 +392,6 @@ const ALLOW: &[Allow] = &[
         "message text: `(agent-id shape)` of a certificate subject",
     ),
     allow(
-        "src/storage/mod.rs",
-        Fragment,
-        Exactly(1),
-        "no literal holds a needle; unrelated short literals of this 35K-line file (`x`, `-`, \
-         `agent`, `id`) tile the name. The tile count is at most one per file, so a second \
-         tiling here is not told apart",
-    ),
-    allow(
         "src/confidence/calibrate.rs",
         HeaderName,
         Exactly(1),

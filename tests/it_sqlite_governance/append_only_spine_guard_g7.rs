@@ -132,7 +132,7 @@ fn read(path: &Path) -> String {
 fn conserve_path_never_deletes_a_memory() {
     let root = repo_root();
     let autonomy = strip_rust_comments(&read(&root.join("src/autonomy.rs")));
-    let storage = strip_rust_comments(&read(&root.join("src/storage/mod.rs")));
+    let storage = strip_rust_comments(&read(&root.join("src/storage/update_delete.rs")));
 
     let forget_body = fn_body(&autonomy, "forget_if_superseded");
     let conserve_body = fn_body(&storage, "conserve_contradiction");
@@ -156,7 +156,7 @@ fn conserve_path_never_deletes_a_memory() {
 #[test]
 fn conserve_leaf_kind_stays_within_shipped_vocab() {
     let root = repo_root();
-    let storage = strip_rust_comments(&read(&root.join("src/storage/mod.rs")));
+    let storage = strip_rust_comments(&read(&root.join("src/storage/update_delete.rs")));
     let conserve_body = fn_body(&storage, "conserve_contradiction");
 
     // P2 — every RecordKind referenced is one of the shipped seven, and the

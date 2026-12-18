@@ -280,7 +280,7 @@ MAP=(
   # emission is the control) so an armed upsert-merge stops appending its
   # SUPERSEDE leaf => the lane test's `leaves.len() == 1` assertion goes RED,
   # proving the #2948 wiring (not the shared emitter) is load-bearing.
-  "emit_upsert_supersede_leaf_if_enabled|body|Ok(())|src/storage/mod.rs|append_only_upsert_supersede_2948|armed_upsert_merge_emits_one_identity_only_supersede_leaf"
+  "emit_upsert_supersede_leaf_if_enabled|body|Ok(())|src/storage/insert_sql.rs|append_only_upsert_supersede_2948|armed_upsert_merge_emits_one_identity_only_supersede_leaf"
   # #2954 (GA Wave-2) — the sqlite fn that routes the FEDERATION newer-wins LWW
   # overwrite (`db::insert_if_newer`, `content = CASE WHEN excluded.updated_at >
   # memories.updated_at … THEN excluded.content …`) through the signed
@@ -293,7 +293,7 @@ MAP=(
   # static `APPEND-ONLY-SANCTIONED` marker) is load-bearing. The pg twin
   # (`apply_remote_memory`) is END-TO-END pinned against a live PG by
   # append_only_spine_flagon_g6::postgres_twins::pg_apply_remote_memory_newer_wins_writes_one_supersede_leaf.
-  "emit_federation_newer_wins_supersede_leaf_if_enabled|body|Ok(())|src/storage/mod.rs|append_only_spine_flagon_g6|federation_newer_wins_emits_one_identity_only_supersede_leaf"
+  "emit_federation_newer_wins_supersede_leaf_if_enabled|body|Ok(())|src/storage/insert_sql.rs|append_only_spine_flagon_g6|federation_newer_wins_emits_one_identity_only_supersede_leaf"
   # L7 (PR-4, forensic-audit-trail wave) — the EXONERATION-authenticity gate.
   # `return true` (the always-allow disposition) lets an UNAUTHENTICATED forensic
   # watermark exonerate, defeating the L7 asymmetry. GUARD FIXTURE is the
@@ -312,8 +312,8 @@ MAP=(
   # PG needed) asserts BOTH invariants, so either mutation reds it. The pg twin
   # (`src/store/postgres.rs`) is END-TO-END pinned by
   # cov_postgres_governance.rs::consolidate_merges_sources against a live PG.
-  "consolidate_confidence_floor_2935|subst|min_confidence = min_confidence.min(mem.confidence);>>>min_confidence = min_confidence.min(1.0); // CERT-REMOVAL-PROOF-MUTATION|src/storage/mod.rs|trust_propagation_1958_1959|consolidate_floors_confidence_and_stamps_claim_2935"
-  "consolidate_derived_kind_2935|subst|memory_kind: crate::models::MemoryKind::Claim,>>>memory_kind: crate::models::MemoryKind::Observation, // CERT-REMOVAL-PROOF-MUTATION|src/storage/mod.rs|trust_propagation_1958_1959|consolidate_floors_confidence_and_stamps_claim_2935"
+  "consolidate_confidence_floor_2935|subst|min_confidence = min_confidence.min(mem.confidence);>>>min_confidence = min_confidence.min(1.0); // CERT-REMOVAL-PROOF-MUTATION|src/storage/consolidate.rs|trust_propagation_1958_1959|consolidate_floors_confidence_and_stamps_claim_2935"
+  "consolidate_derived_kind_2935|subst|memory_kind: crate::models::MemoryKind::Claim,>>>memory_kind: crate::models::MemoryKind::Observation, // CERT-REMOVAL-PROOF-MUTATION|src/storage/consolidate.rs|trust_propagation_1958_1959|consolidate_floors_confidence_and_stamps_claim_2935"
   # #2955 — forensic watermark PER-DATABASE scoping. The control is a `match`
   # arm in `scan_file_last_watermark` (not a guard fn), so it uses `subst`:
   # neutralizing the `(Some(row_db_id), Some(mine)) if row_db_id != mine =>

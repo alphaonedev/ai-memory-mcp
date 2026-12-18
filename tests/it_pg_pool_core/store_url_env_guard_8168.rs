@@ -4956,7 +4956,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a thread-local pair of std mpsc channel ends: a test pause, not a lock",
     ),
     (
-        "src/storage/mod.rs",
+        "src/storage/tokens.rs",
         "BPE",
         "type=16315d13",
         r#"Foreign { root: "tiktoken_rs", name: "CoreBPE" }"#,
@@ -6623,7 +6623,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/storage/admission_hook.rs", "HOOK"),
     ("src/storage/connection.rs", "DB_PASSPHRASE"),
     ("src/storage/embed_cas.rs", "AFTER_PREREAD"),
-    ("src/storage/mod.rs", "CACHE"),
+    ("src/storage/list_search.rs", "CACHE"),
     ("src/storage/record_stop.rs", "SQLITE_FLAGS"),
     ("src/storage/schema_guard.rs", "LOCK"),
     ("src/store/delete_link_owner_9466_tests.rs", "READ_FAULTS"),

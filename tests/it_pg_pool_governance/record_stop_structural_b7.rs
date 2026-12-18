@@ -1950,8 +1950,24 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
         extra.join("\n  ")
     );
 
-    let sqlite_src = fs::read_to_string(pathpin::pin_file(root.join("src/storage/mod.rs")))
-        .expect("storage/mod.rs");
+    let mut sqlite_src = String::new();
+    let mut storage_files: Vec<std::path::PathBuf> =
+        fs::read_dir(pathpin::pin_dir(root.join("src").join("storage")))
+            .expect("read storage dir")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.extension().is_some_and(|e| e == "rs")
+                    && !p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with("_tests.rs"))
+            })
+            .collect();
+    storage_files.sort();
+    for p in storage_files {
+        sqlite_src.push_str(&fs::read_to_string(pathpin::pin_file(p)).expect("storage file"));
+        sqlite_src.push('\n');
+    }
     let pg_src = fs::read_to_string(pathpin::pin_file(root.join("src/store/postgres.rs")))
         .expect("postgres.rs");
     let allow_txt = include_str!("../record_stop_b7_allowlist.txt");
@@ -3221,7 +3237,7 @@ const B7_ALLOWLIST_ROW_COUNT_9414: usize = 99;
 /// #9414 — rows the ruling accepted only with a reason citing the filed
 /// product change that removes them.
 const B7_RULED_ALLOWLIST_ROWS_9414: &[(&str, &str)] = &[
-    ("src/storage/mod.rs", "reown"),
+    ("src/storage/embeddings_space.rs", "reown"),
     ("src/store/postgres/reown_3124.rs", "reown_pg"),
 ];
 const B7_RULED_ALLOWLIST_ISSUE_9414: &str = "#9438";

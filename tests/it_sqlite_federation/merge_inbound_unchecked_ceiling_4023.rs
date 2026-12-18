@@ -49,6 +49,8 @@ use crate::cfg_test_modules;
 use crate::token_scan;
 use token_scan::{ident_offsets, mask};
 
+const FEDERATION_MERGE: &str = "src/storage/federation_merge.rs";
+
 /// `(file, pinned count of the bare token `merge_inbound`, disposition)`.
 const ALLOWED: &[(&str, usize, &str)] = &[
     (
@@ -67,16 +69,21 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the postgres adapter's `merge_inbound` impl (delegates to pg_merge_inbound with None)",
     ),
     (
-        "src/storage/mod.rs",
+        FEDERATION_MERGE,
         1,
         "the unchecked `db::merge_inbound` wrapper definition",
+    ),
+    (
+        "src/storage/mod.rs",
+        1,
+        "pub use re-export of `db::merge_inbound` from `storage::federation_merge`",
     ),
 ];
 
 /// `(file, pinned count of literal-`None` calls, disposition)` for
 /// `merge_inbound_authorized`.
 const ALLOWED_NONE_AUTHORIZED: &[(&str, usize, &str)] = &[(
-    "src/storage/mod.rs",
+    FEDERATION_MERGE,
     1,
     "the unchecked `db::merge_inbound` wrapper forwards None",
 )];

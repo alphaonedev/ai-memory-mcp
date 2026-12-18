@@ -98,8 +98,13 @@ fn both_backends_preserve_the_same_reserved_key_set() {
 
     for (label, src, marker) in [
         (
-            "sqlite",
-            include_str!("../../src/storage/mod.rs"),
+            "sqlite(insert_sql)",
+            include_str!("../../src/storage/insert_sql.rs"),
+            "WHERE key IN (",
+        ),
+        (
+            "sqlite(federation_merge)",
+            include_str!("../../src/storage/federation_merge.rs"),
             "WHERE key IN (",
         ),
         (
