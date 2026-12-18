@@ -842,7 +842,7 @@ Structured error codes returned by the HTTP API and MCP server:
 | `CONFLICT` | 409 | Duplicate or conflicting operation |
 
 The baseline HTTP error envelope is `{"error": "<message>"}` (message
-strings centralised in `src/errors.rs::msg`); typed classes
+strings centralised in `src/errors/messages.rs::msg`); typed classes
 additionally carry a `code` field (e.g. `{"code": "ATTESTATION_FAILED",
 "error": …}` — the full code vocabulary lives in
 `src/errors.rs::error_codes`, which also includes v0.7.0 additions like
