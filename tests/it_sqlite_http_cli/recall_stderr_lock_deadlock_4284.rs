@@ -141,17 +141,43 @@ fn recall_semantic_cold_cache_hub_down_terminates_4284() {
 /// separately on #4284.
 #[test]
 fn embeddings_module_has_no_stderr_macros_4284() {
-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/embeddings.rs"))
-        .expect("read src/embeddings.rs");
-    let offenders: Vec<String> = src
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| {
-            let code = line.trim_start();
-            !code.starts_with("//") && (code.contains("eprintln!") || code.contains("eprint!"))
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![manifest_dir.join("src/embeddings.rs")];
+    let sub_dir = manifest_dir.join("src").join("embeddings");
+    let entries = std::fs::read_dir(&sub_dir).expect("read embeddings submodule directory");
+    let mut sub_files: Vec<std::path::PathBuf> = entries
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|path| {
+            path.extension().is_some_and(|ext| ext == "rs")
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| !name.ends_with("_tests.rs"))
         })
-        .map(|(i, line)| format!("src/embeddings.rs:{}: {}", i + 1, line.trim()))
         .collect();
+    sub_files.sort();
+    assert!(
+        sub_files.iter().any(|p| p.ends_with("embedder_ops.rs")),
+        "#4284: expected split embedder loader submodule under {} (fail-closed)",
+        sub_dir.display()
+    );
+    files.extend(sub_files);
+
+    let mut offenders = Vec::new();
+    for path in &files {
+        let rel = path
+            .strip_prefix(manifest_dir)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        let src = std::fs::read_to_string(path).unwrap_or_else(|err| panic!("read {rel}: {err}"));
+        for (i, line) in src.lines().enumerate() {
+            let code = line.trim_start();
+            if !code.starts_with("//") && (code.contains("eprintln!") || code.contains("eprint!")) {
+                offenders.push(format!("{rel}:{}: {}", i + 1, line.trim()));
+            }
+        }
+    }
     assert!(
         offenders.is_empty(),
         "#4284: stderr macros in the embedder loader can deadlock a CLI verb that holds the \
