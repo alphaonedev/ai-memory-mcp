@@ -80,7 +80,7 @@
 0 6 src/recover/durability.rs
 0 11 src/recover/transcript_paths.rs
 0 25 src/security_profile.rs
-0 1 src/storage/migrations.rs
+0 1 src/storage/migrations/migrations_tests/mid_ladder_tests.rs
 0 4 src/storage/mod_tests/part_01_tests.rs
 0 1 src/storage/mod_tests/part_10_tests.rs
 1 4 src/storage/mod_tests/part_11_tests.rs

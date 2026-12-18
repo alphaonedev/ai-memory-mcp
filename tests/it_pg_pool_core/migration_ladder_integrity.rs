@@ -293,10 +293,12 @@ fn guardrail_d_tip_agrees_with_current_schema_version() {
 /// tip). This is the runtime twin of the shell gate's rule (b1)+(b2) — it fails
 /// even if the shell gate is bypassed. Catches the D1a (extra const arm) and
 /// D1b (literal duplicate of the const tip) escapes.
+const SQLITE_MIGRATIONS_RS: &str = "src/storage/migrations.rs";
+
 #[test]
 fn guardrail_d_sqlite_arm_lane_const_phrase_hardened() {
     let current = current_schema_version();
-    let src = read_src("src/storage/migrations.rs");
+    let src = read_src(SQLITE_MIGRATIONS_RS);
     let (literals, const_count) = scan_arms(&src, "version", current);
 
     assert_eq!(
@@ -498,7 +500,31 @@ fn ladder_added_columns(backend: &str, ladder_rs_rel: &str) -> BTreeSet<(String,
     let mut sources = if backend == "postgres" {
         vec![crate::pg_sources::pg_adapter_concat()]
     } else {
-        vec![read_src(ladder_rs_rel)]
+        let mut s = vec![read_src(ladder_rs_rel)];
+        if let Some(stem) = ladder_rs_rel.strip_suffix(".rs") {
+            let sub_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(stem);
+            if let Ok(rd) = fs::read_dir(&sub_dir) {
+                let mut sub_files: Vec<PathBuf> = rd
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.extension().is_some_and(|x| x == "rs")
+                            && !p
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .is_some_and(|n| n.ends_with("_tests.rs"))
+                    })
+                    .collect();
+                sub_files.sort();
+                for f in sub_files {
+                    s.push(
+                        fs::read_to_string(&f)
+                            .unwrap_or_else(|e| panic!("read {}: {e}", f.display())),
+                    );
+                }
+            }
+        }
+        s
     };
     let dir = migrations_dir(backend);
     if let Ok(rd) = fs::read_dir(&dir) {
@@ -584,7 +610,12 @@ fn bootstrap_schema(backend: &str) -> String {
     if backend == "postgres" {
         return read_src("src/store/postgres_schema.sql");
     }
-    let src = read_src("src/storage/migrations.rs");
+    let root_src = read_src(SQLITE_MIGRATIONS_RS);
+    let src = if root_src.contains("const SCHEMA: &str = r\"") {
+        root_src
+    } else {
+        read_src("src/storage/migrations/schema.rs")
+    };
     let mut out = String::new();
     let mut inblock = false;
     for line in src.lines() {
@@ -687,7 +718,7 @@ fn bootstrap_never_indexes_a_ladder_added_column() {
         let ladder_rs = if backend == "postgres" {
             "src/store/postgres.rs"
         } else {
-            "src/storage/migrations.rs"
+            SQLITE_MIGRATIONS_RS
         };
         let added = ladder_added_columns(backend, ladder_rs);
         assert!(

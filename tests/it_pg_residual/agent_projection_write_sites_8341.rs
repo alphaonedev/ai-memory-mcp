@@ -79,8 +79,15 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         "bump_if_user_data_changed",
         1,
     ),
-    ("storage/migrations.rs", "backfill_memory_cids", 1),
-    ("storage/migrations.rs", "migrate", 5),
+    (
+        "storage/migrations/backup_and_backfill.rs",
+        "backfill_memory_cids",
+        1,
+    ),
+    ("storage/migrations/rungs_v36_v63.rs", "apply_v42", 2),
+    ("storage/migrations/rungs_v36_v63.rs", "apply_v54", 1),
+    ("storage/migrations/rungs_v64_v89.rs", "apply_v86", 1),
+    ("storage/migrations/rungs_v64_v89.rs", "apply_v87", 1),
     ("storage/federation_merge.rs", "INSERT_IF_NEWER_SQL", 1),
     ("storage/insert_sql.rs", "INSERT_UPSERT_SQL", 1),
     (

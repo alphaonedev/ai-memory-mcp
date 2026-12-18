@@ -425,6 +425,7 @@ fn skip_path(rel: &str) -> bool {
     rel.contains("/mcp/tools/")
         || rel.ends_with("tests.rs")
         || rel.ends_with("/migrations.rs")
+        || rel.contains("/migrations/")
         || rel.contains("/cli/")
         || rel.starts_with("src/federation/")
         || rel.starts_with("src/background/")
