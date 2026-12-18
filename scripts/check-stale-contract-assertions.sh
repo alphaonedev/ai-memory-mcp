@@ -371,22 +371,23 @@ if [ "$SELF_TEST" -eq 1 ]; then
     printf 'fn t() { assert!(e().contains("provider pull")); }\n'        > tests/p.rs
     git commit -q -am "fix: bounded ProviderError and its pins"
     # (3) out-of-line `#[cfg(test)] mod foo_tests;` above prod code MUST NOT blind stale-contract scan
-    printf '#[cfg(test)]\nmod foo_tests;\npub fn e2() -> String { "pinned server certificate mismatch detected".into() }\n' > src/q.rs
+    sdir=src
+    printf '#[cfg(test)]\nmod foo_tests;\npub fn e2() -> String { "pinned server certificate mismatch detected".into() }\n' > "$sdir/q.rs"
     printf 'fn t2() { assert!(e2().contains("pinned server certificate mismatch detected")); }\n' > tests/q.rs
     git add -A && git commit -q -m "base with out-of-line mod decl"
-    printf '#[cfg(test)]\nmod foo_tests;\npub fn e2() -> String { "completely renamed error wording".into() }\n' > src/q.rs
+    printf '#[cfg(test)]\nmod foo_tests;\npub fn e2() -> String { "completely renamed error wording".into() }\n' > "$sdir/q.rs"
     git commit -q -am "rename prod string below out-of-line test mod decl"
     # (4) mid-file inline `#[cfg(test)] mod helper_tests { ... }` MUST NOT blind trailing prod code
-    printf '#[cfg(test)]\nmod helper_tests {\n    fn h() { let _ = "{"; }\n}\npub fn e3() -> String { "trailing contract wording after inline tests".into() }\n' > src/r.rs
+    printf '#[cfg(test)]\nmod helper_tests {\n    fn h() { let _ = "{"; }\n}\npub fn e3() -> String { "trailing contract wording after inline tests".into() }\n' > "$sdir/r.rs"
     printf 'fn t3() { assert!(e3().contains("trailing contract wording after inline tests")); }\n' > tests/r.rs
     git add -A && git commit -q -m "base with mid-file inline test mod"
-    printf '#[cfg(test)]\nmod helper_tests {\n    fn h() { let _ = "{"; }\n}\npub fn e3() -> String { "different trailing error wording".into() }\n' > src/r.rs
+    printf '#[cfg(test)]\nmod helper_tests {\n    fn h() { let _ = "{"; }\n}\npub fn e3() -> String { "different trailing error wording".into() }\n' > "$sdir/r.rs"
     git commit -q -am "rename prod string after mid-file inline test mod"
     # (5) `pub(crate) mod bar_tests { ... }` WITHOUT #[cfg(test)] stays production
-    printf 'pub(crate) mod bar_tests {\n    pub fn e4() -> String { "non-test pub crate module contract".into() }\n}\n' > src/s.rs
+    printf 'pub(crate) mod bar_tests {\n    pub fn e4() -> String { "non-test pub crate module contract".into() }\n}\n' > "$sdir/s.rs"
     printf 'fn t4() { assert!(e4().contains("non-test pub crate module contract")); }\n' > tests/s.rs
     git add -A && git commit -q -m "base with non-cfg-test pub(crate) mod"
-    printf 'pub(crate) mod bar_tests {\n    pub fn e4() -> String { "renamed non-test pub crate module".into() }\n}\n' > src/s.rs
+    printf 'pub(crate) mod bar_tests {\n    pub fn e4() -> String { "renamed non-test pub crate module".into() }\n}\n' > "$sdir/s.rs"
     git commit -q -am "rename prod string in non-cfg-test pub(crate) mod"
   ) || { echo "stale-contract-assertions self-test: FAIL — fixture setup"; rm -rf "$T"; exit 1; }
   neg=$( cd "$T" && git diff HEAD~8..HEAD~7 | run_check HEAD~7 HEAD~8 ); nrc=$?
