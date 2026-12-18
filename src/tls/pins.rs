@@ -1,0 +1,353 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use anyhow::{Context, Result};
+
+use super::{FED_PEER_FINGERPRINTS_ENV, PEER_FP_LABEL, read_pin_file_capped};
+
+/// Parse the allowlist file: one SHA-256 fingerprint per line, case-insensitive
+/// hex with optional `:` separators. Empty lines and `#` comments are skipped.
+pub async fn load_fingerprint_allowlist(path: &Path) -> Result<HashSet<[u8; 32]>> {
+    let text = tokio::fs::read_to_string(path)
+        .await
+        .with_context(|| format!("failed to read mTLS allowlist from {}", path.display()))?;
+    let mut set = HashSet::new();
+    for (lineno, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // Issue #358: tolerate inline trailing comments — anything after `#`
+        // on a non-comment line is dropped before the strict hex/colon
+        // validation below. Safe because `#` is not a valid hex/colon char,
+        // so it cannot appear in a legitimate SHA-256 fingerprint.
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let bytes = parse_fingerprint_token(line, "mTLS allowlist", lineno + 1)?;
+        set.insert(bytes);
+    }
+    Ok(set)
+}
+
+/// Parse one SHA-256 fingerprint token into 32 raw bytes. Shared by the
+/// inbound mTLS client-cert allowlist parser and the outbound peer
+/// server-cert pin-map parser (#1678) so the strict-hex grammar lives in
+/// exactly one place. `label` is the caller's error-message prefix (e.g.
+/// `"mTLS allowlist"`) so each surface keeps its own wording.
+///
+/// Grammar: optional leading `sha256:` marker, then 64 case-insensitive
+/// hex chars with optional `:` separators. Ultrareview #338: any non-hex,
+/// non-colon character — including embedded whitespace/tabs — is rejected
+/// rather than silently stripped, so copy-paste artefacts fail loudly.
+pub(crate) fn parse_fingerprint_token(token: &str, label: &str, lineno: usize) -> Result<[u8; 32]> {
+    let hex_part = token.strip_prefix("sha256:").unwrap_or(token);
+    if let Some(bad) = hex_part
+        .chars()
+        .find(|c| !c.is_ascii_hexdigit() && *c != ':')
+    {
+        anyhow::bail!(
+            "{label} line {lineno}: unexpected character {bad:?} — \
+             entries must be 64 hex chars with optional `:` separators"
+        );
+    }
+    let hex_clean: String = hex_part.chars().filter(|c| *c != ':').collect();
+    if hex_clean.len() != 64 {
+        anyhow::bail!(
+            "{label} line {lineno}: expected 64 hex chars (optionally with `:` separators), got {}",
+            hex_clean.len()
+        );
+    }
+    let mut bytes = [0u8; 32];
+    for i in 0..32 {
+        bytes[i] = u8::from_str_radix(&hex_clean[i * 2..i * 2 + 2], 16)
+            .with_context(|| format!("{label} line {lineno}: invalid hex"))?;
+    }
+    Ok(bytes)
+}
+
+/// Split a comment-stripped, non-empty pin-file line into EXACTLY two
+/// whitespace-delimited fields, or bail with `label` / `grammar` / `lineno`
+/// context. Shared by the two `<a> <b>` pin-file parsers
+/// ([`load_peer_fingerprint_map`] #1678, [`load_cert_peer_binding_map`]
+/// #2045) so the "exactly two fields" grammar lives in one place.
+pub(crate) fn two_whitespace_fields<'a>(
+    line: &'a str,
+    label: &str,
+    grammar: &str,
+    lineno: usize,
+) -> Result<(&'a str, &'a str)> {
+    let mut parts = line.split_whitespace();
+    let Some(first) = parts.next() else {
+        anyhow::bail!("{label} line {lineno}: expected {grammar}, got empty line");
+    };
+    let Some(second) = parts.next() else {
+        anyhow::bail!("{label} line {lineno}: expected {grammar}, got only `{first}`");
+    };
+    if parts.next().is_some() {
+        anyhow::bail!("{label} line {lineno}: expected exactly two fields {grammar}");
+    }
+    Ok((first, second))
+}
+
+/// Normalise an operator-written host token into the canonical key used by
+/// `FingerprintPinServerVerifier`'s map. An IP literal is round-tripped
+/// through `std::net::IpAddr` (canonical form); a DNS name is lowercased.
+/// MUST match `server_name_host_key` on the lookup side — the round-trip
+/// is pinned by `peer_pin_host_key_round_trips`.
+pub(super) fn normalize_host_key(raw: &str) -> String {
+    if let Ok(ip) = raw.parse::<std::net::IpAddr>() {
+        ip.to_string()
+    } else {
+        raw.to_ascii_lowercase()
+    }
+}
+
+/// Canonical host key for a rustls `ServerName`, matching `normalize_host_key`
+/// on the load side. Returns `None` for the `#[non_exhaustive]` variants we
+/// don't recognise so they route to the unpinned-host disposition rather
+/// than silently matching.
+pub(super) fn server_name_host_key(
+    server_name: &rustls::pki_types::ServerName<'_>,
+) -> Option<String> {
+    match server_name {
+        rustls::pki_types::ServerName::DnsName(d) => Some(d.as_ref().to_ascii_lowercase()),
+        rustls::pki_types::ServerName::IpAddress(ip) => {
+            Some(std::net::IpAddr::from(*ip).to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Extract the canonical pin-map host key from a federation peer URL using the
+/// exact same `ServerName` -> [`server_name_host_key`] conversion that
+/// `FingerprintPinServerVerifier::verify_server_cert` uses at runtime (#10378).
+///
+/// # Errors
+/// Returns an error if `raw_url` is not a valid URL, has no host, or its host
+/// cannot form a `rustls::pki_types::ServerName`.
+pub(crate) fn peer_url_host_key(raw_url: &str) -> Result<String> {
+    let shown = crate::url_display::url_origin(raw_url);
+    let url = reqwest::Url::parse(raw_url)
+        .with_context(|| format!("invalid federation peer URL {shown:?}"))?;
+    let host_str = url
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("federation peer URL has no host: {shown:?}"))?;
+    // `Url::host_str()` wraps IPv6 literals in `[...]`; `ServerName::try_from`
+    // expects the bare address.
+    let bare = host_str
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host_str);
+    let server_name = rustls::pki_types::ServerName::try_from(bare.to_string())
+        .map_err(|e| anyhow::anyhow!("invalid TLS server name {bare:?}: {e}"))?;
+    server_name_host_key(&server_name)
+        .ok_or_else(|| anyhow::anyhow!("unsupported TLS server name variant for {bare:?}"))
+}
+
+/// Parse a peer server-cert pin file: one `<host> <sha256-hex>` per line.
+/// `#` comments and blank lines are skipped; inline trailing `# …` comments
+/// are dropped (mirrors the allowlist parser). A host may appear on several
+/// lines to pin multiple acceptable fingerprints (rotation). Fail-closed:
+/// an empty result errors, because the pinning verifier rejects every
+/// unpinned host and an empty map would silently break ALL federation.
+///
+/// #9954: this is the ONE parser for the pin file. The runtime verifier and
+/// the `doctor --posture enterprise-federation` row both call it, so they
+/// can never disagree. The file is opened once and every check runs on that
+/// open handle (no TOCTOU): a directory, a FIFO or other non-regular file,
+/// a file over [`PEER_FP_FILE_MAX_BYTES`] and non-UTF-8 bytes are refused
+/// with their own reason.
+pub fn load_peer_fingerprint_map(path: &Path) -> Result<PinnedFingerprints> {
+    let text = read_pin_file_capped(path)?;
+    let mut map: HashMap<String, HashSet<[u8; 32]>> = HashMap::new();
+    for (idx, raw) in text.lines().enumerate() {
+        let lineno = idx + 1;
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (host, fp_token) =
+            two_whitespace_fields(line, PEER_FP_LABEL, "`<host> <sha256-hex>`", lineno)?;
+        let fp = parse_fingerprint_token(fp_token, PEER_FP_LABEL, lineno)?;
+        map.entry(normalize_host_key(host)).or_default().insert(fp);
+    }
+    if map.is_empty() {
+        anyhow::bail!(
+            "{PEER_FP_LABEL} {} contained no entries — peer-fingerprint pinning is \
+             fail-closed and would reject every peer; add `<host> <sha256-hex>` lines \
+             or unset {FED_PEER_FINGERPRINTS_ENV}",
+            path.display()
+        );
+    }
+    PinnedFingerprints::try_from_map(map)
+}
+
+/// A parsed, NON-EMPTY outbound peer server-cert pin set (#9954, CBC-03).
+///
+/// The field is private and the only constructors refuse an empty map, so
+/// "pinning on with zero pins" (which would reject every peer) cannot be
+/// represented. Both the runtime verifier and the doctor row hold this type.
+#[derive(Debug, Clone)]
+pub struct PinnedFingerprints {
+    map: HashMap<String, HashSet<[u8; 32]>>,
+}
+
+impl PinnedFingerprints {
+    /// Build from an already-parsed host map (keys must already be
+    /// normalized host keys). Refuses an empty map and a host with no pin.
+    ///
+    /// # Errors
+    /// The map is empty, or a host maps to an empty fingerprint set.
+    pub fn try_from_map(map: HashMap<String, HashSet<[u8; 32]>>) -> Result<Self> {
+        if map.is_empty() {
+            anyhow::bail!("{PEER_FP_LABEL} pin set is empty");
+        }
+        if let Some(host) = map.iter().find_map(|(h, s)| s.is_empty().then_some(h)) {
+            anyhow::bail!("{PEER_FP_LABEL} host `{host}` has no pinned fingerprint");
+        }
+        Ok(Self { map })
+    }
+
+    /// The pinned fingerprints of a normalized host key.
+    #[must_use]
+    pub fn get(&self, host: &str) -> Option<&HashSet<[u8; 32]>> {
+        self.map.get(host)
+    }
+
+    /// Number of distinct pinned hosts (always at least 1).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// Always `false`: the constructors refuse an empty map. Kept so
+    /// existing `is_empty` callers compile unchanged.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Total pinned fingerprints across all hosts (always at least 1).
+    #[must_use]
+    pub fn pin_count(&self) -> usize {
+        self.map.values().map(HashSet::len).sum()
+    }
+
+    /// Iterate over every normalized pinned host key (#10378).
+    pub fn host_keys(&self) -> impl Iterator<Item = &str> {
+        self.map.keys().map(String::as_str)
+    }
+}
+
+/// Resolve the outbound peer server-cert pin map from
+/// `AI_MEMORY_FED_PEER_FINGERPRINTS`. `Ok(None)` ⇒ pinning OFF (env unset
+/// or empty), so callers leave the pre-#1678 client path byte-identical.
+pub fn peer_fingerprint_map_from_env() -> Result<Option<PinnedFingerprints>> {
+    peer_fingerprint_map_from_value(std::env::var_os(FED_PEER_FINGERPRINTS_ENV).as_deref())
+}
+
+/// The resolver behind [`peer_fingerprint_map_from_env`], given the env
+/// value as read once (#9954). `None` or an exactly-empty value ⇒ pinning
+/// OFF; any other value is a path used as written (no trimming). The doctor
+/// row calls this with the same single read it displays.
+pub fn peer_fingerprint_map_from_value(
+    raw: Option<&std::ffi::OsStr>,
+) -> Result<Option<PinnedFingerprints>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(load_peer_fingerprint_map(Path::new(raw))?))
+}
+
+/// Disposition for a peer host with NO pin entry (mixed-mode rollout).
+#[derive(Debug, Clone, Copy)]
+pub enum UnpinnedHostPolicy {
+    /// Reject the connection (fail-closed). Used on the production quorum
+    /// client (`federation/peer.rs`), whose pre-pin behaviour was CA
+    /// validation: once an operator opts in to pinning, every peer MUST be
+    /// pinned — an unknown host is refused rather than silently downgraded.
+    Reject,
+    /// Accept any server cert (no downgrade). Used on the `ai-memory sync`
+    /// CLI path whose pre-pin behaviour was ALREADY accept-any
+    /// (`DangerousAnyServerVerifier`); pinning only STRENGTHENS pinned hosts
+    /// there, so unpinned hosts keep the prior (no-worse) disposition.
+    AcceptAny,
+}
+
+pub fn rustls_pki_pem_iter_certs(
+    pem: &[u8],
+) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>> {
+    use rustls::pki_types::pem::PemObject as _;
+    let mut cursor = std::io::Cursor::new(pem);
+    let certs: Vec<_> = rustls::pki_types::CertificateDer::pem_reader_iter(&mut cursor)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .context("failed to parse TLS cert PEM")?;
+    if certs.is_empty() {
+        anyhow::bail!("TLS cert PEM contained no certificates");
+    }
+    Ok(certs)
+}
+
+pub fn rustls_pki_pem_parse_private_key(
+    pem: &[u8],
+) -> Result<rustls::pki_types::PrivateKeyDer<'static>> {
+    use rustls::pki_types::pem::PemObject as _;
+    let mut cursor = std::io::Cursor::new(pem);
+    let key = rustls::pki_types::PrivateKeyDer::from_pem_reader(&mut cursor)
+        .context("failed to parse TLS key PEM — expected PKCS#8, RSA, or SEC1")?;
+    Ok(key)
+}
+
+pub fn hex_short(fp: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::with_capacity(12);
+    for b in &fp[..6] {
+        let _ = write!(s, "{b:02x}");
+    }
+    s.push('…');
+    s
+}
+
+/// v0.7.0 M1 — constant-time allowlist membership check.
+///
+/// `HashSet::contains` is O(1) but the SipHash probe + early-exit
+/// comparison both leak timing signal: the response time of a verify
+/// handshake correlates with whether the offered fingerprint hash-
+/// collides with any allowlist entry (and, on collision, how many
+/// bytes match). A remote attacker who can observe TLS handshake
+/// timing can in principle enumerate the allowlist that way.
+///
+/// We walk every entry in the allowlist on every call and XOR-fold
+/// each byte through `subtle::ConstantTimeEq`. The result is the
+/// OR-reduction of "this entry matched" across every entry — same
+/// per-call cost regardless of whether a match exists or where in
+/// the iteration order it sits. `subtle` is the RustCrypto-default
+/// constant-time primitive (used by ring, ed25519-dalek, etc.).
+///
+/// Cost is O(N · 32) bytes per handshake. With a 1000-entry
+/// allowlist that's 32 KB of memory comparison — well below the
+/// dozens of milliseconds of cryptographic handshake work that
+/// precedes it. The timing-attack threat dominates the perf cost.
+pub(super) fn allowlist_contains_ct(allowlist: &HashSet<[u8; 32]>, fp: &[u8; 32]) -> bool {
+    use subtle::ConstantTimeEq as _;
+    let mut found: subtle::Choice = subtle::Choice::from(0);
+    for entry in allowlist {
+        // `ct_eq` returns a `Choice` (0 or 1) without branching on
+        // the comparison outcome — the inner XOR-fold runs the full
+        // 32 bytes every call.
+        found |= entry.ct_eq(fp);
+    }
+    bool::from(found)
+}
