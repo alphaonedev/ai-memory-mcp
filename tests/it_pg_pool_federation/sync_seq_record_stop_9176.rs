@@ -317,10 +317,13 @@ fn open_time_binders_are_not_public_9176() {
         entry.starts_with("pub(super) fn "),
         "#9176: the open-time entry must be `pub(super)`, found `{entry}`"
     );
-    let pg = declaration("src/store/postgres.rs", "bind_sync_seq_node_identity");
+    let pg = declaration(
+        "src/store/postgres/migrations_dispatch.rs",
+        "bind_sync_seq_node_identity",
+    );
     assert!(
-        pg.starts_with("async fn "),
-        "#9176: the allowlisted postgres binder must be private, found `{pg}`"
+        pg.starts_with("pub(super) async fn ") || pg.starts_with("async fn "),
+        "#9176: the allowlisted postgres binder must stay module-private, found `{pg}`"
     );
 }
 
@@ -355,8 +358,13 @@ fn open_time_binder_call_sites_are_open_only_9176() {
         "#9176: bind_sync_seq_node_identity has exactly 2 callers (connect boot, migrate): {pg:?}"
     );
     assert!(
-        pg.iter().all(|s| s.starts_with("src/store/postgres.rs:")),
-        "#9176: the postgres binder is called only inside postgres.rs: {pg:?}"
+        pg.iter().all(|s| {
+            let sub = s.strip_prefix("src/store/postgres/");
+            sub.is_some_and(|r| {
+                r.starts_with("connect.rs:") || r.starts_with("migrations_dispatch.rs:")
+            })
+        }),
+        "#9176: the postgres binder is called only from connect boot / migrate: {pg:?}"
     );
 }
 

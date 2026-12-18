@@ -262,7 +262,7 @@ Priority rationale: this is the acceptance gate for every other workstream's mit
 - Priority orders candidates in SQL (`ORDER BY priority DESC, updated_at DESC, id ASC`, `src/storage/mod.rs:89`) but never enters the CE blend (`ORIGINAL_WEIGHT=0.6`/`CROSS_ENCODER_WEIGHT=0.4`, `src/reranker.rs:251-253`; blend sites :711/:1562/mock twin :3948). So a p10 correction dominates candidate ordering with no kind-aware lever short of editing rows.
 - Why-trace precedent: `REQUIRE_WHY_TRACE_ENV`/`META_KEY_WHY_TRACE`/`why_trace_present()` at `src/storage/mod.rs:229/:239/:252` — and the critical in-tree lesson at :261-272: **"#2110 fix keys the why_trace requirement on the write's AUTHENTICATED ORIGIN — never on the caller-controlled `memory_kind` (which any external caller can set to forge an exemption)."**
 - Bench seam: HOT_PRIORITY=10/COLD_PRIORITY=1/FILLER_PRIORITY=3 + `AdversarialPriorityOnly` (`src/bench_relevance.rs:138-157, 237-243`).
-- pg anchors: ACCESS_PRIORITY_CEILING mirrors at `src/store/postgres.rs:21581/:23683`; recall handler parity assertion `src/handlers/recall.rs:418-426`.
+- pg anchors: ACCESS_PRIORITY_CEILING mirrors at `src/store/postgres/recall.rs::recall_hybrid_inner` / `src/store/postgres/crud_read.rs::list_inner`; recall handler parity assertion `src/handlers/recall.rs:418-426`.
 
 **Gap:**
 1. Operator corrections are structurally indistinguishable from facts at recall; no scope-of-applicability field exists.

@@ -52,7 +52,7 @@ const LEDGER: Ledger = &[
             ),
             ("src/store/sqlite.rs", 1, "the sqlite adapter impl"),
             (
-                "src/store/postgres.rs",
+                "src/store/postgres/memory_store_impl.rs",
                 1,
                 "the postgres adapter impl (forwards to the inner body with None)",
             ),
@@ -67,7 +67,11 @@ const LEDGER: Ledger = &[
                 "the `MemoryStore::apply_remote_archive` trait default",
             ),
             ("src/store/sqlite.rs", 1, "the sqlite adapter impl"),
-            ("src/store/postgres.rs", 1, "the postgres adapter impl"),
+            (
+                "src/store/postgres/memory_store_impl.rs",
+                1,
+                "the postgres adapter impl",
+            ),
         ],
     ),
     (
@@ -79,7 +83,11 @@ const LEDGER: Ledger = &[
                 "the `MemoryStore::apply_remote_restore` trait default",
             ),
             ("src/store/sqlite.rs", 1, "the sqlite adapter impl"),
-            ("src/store/postgres.rs", 1, "the postgres adapter impl"),
+            (
+                "src/store/postgres/memory_store_impl.rs",
+                1,
+                "the postgres adapter impl",
+            ),
         ],
     ),
     (
@@ -91,7 +99,11 @@ const LEDGER: Ledger = &[
                 "the `MemoryStore::apply_remote_link` trait default",
             ),
             ("src/store/sqlite.rs", 1, "the sqlite adapter impl"),
-            ("src/store/postgres.rs", 1, "the postgres adapter impl"),
+            (
+                "src/store/postgres/memory_store_impl.rs",
+                1,
+                "the postgres adapter impl",
+            ),
         ],
     ),
     (

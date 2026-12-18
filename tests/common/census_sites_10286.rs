@@ -1289,13 +1289,13 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "23209e694abed853b0c90e7aa8e0dad5",
         "d81c02e209cb644dc0a0b2d4201a54a6",
     ]),
-    ("src/store/postgres.rs", &[
-        "a989ace46c1e2e2df9900e6b5fb305c0",
-        "6bced02e10246b4e0fb290eb10dc85f1",
-    ]),
     ("src/store/postgres/delete_link_owner_9466_tests.rs", &[
         "17a7196f0e3c32e7374fab53e2e45007",
         "0cdb8d610d33640c0e33688087443754",
+    ]),
+    ("src/store/postgres/tests_part2.rs", &[
+        "a989ace46c1e2e2df9900e6b5fb305c0",
+        "6bced02e10246b4e0fb290eb10dc85f1",
     ]),
     ("src/store/update_atomicity_3152_tests.rs", &[
         "934f7b57ab3e750103bd5f12a63d96e9",

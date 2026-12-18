@@ -262,13 +262,28 @@ collect_arm_versions() {
         | grep -oE 'version < [0-9]+' | grep -oE '[0-9]+' || true
 }
 
+# collect_rust_ladder_files <root-rust-file> — emits the root file plus any
+# decomposed sibling `<stem>/migrations_*.rs` submodules (#10749 Phase 3B).
+collect_rust_ladder_files() {
+    local f="$1"
+    [[ -f "$f" ]] || return 0
+    printf '%s\n' "$f"
+    local sub_dir="${f%.rs}"
+    if [[ -d "$sub_dir" ]]; then
+        find "$sub_dir" -maxdepth 1 -type f -name 'migrations_*.rs' | LC_ALL=C sort
+    fi
+}
+
 # collect_literal_arm_versions <rust-file> <arm-var> — the generic form of
 # `collect_arm_versions` for either adapter's arm variable (`version` for
 # sqlite migrations.rs, `current_version` for postgres.rs). Literal-`N` arms
 # only, in file order.
 collect_literal_arm_versions() {
     local f="$1" var="$2"
-    grep -E "^[[:space:]]*if ${var} < [0-9]+ \{" "$f" 2>/dev/null \
+    local -a files=()
+    while IFS= read -r _rf; do [[ -n "$_rf" ]] && files+=("$_rf"); done < <(collect_rust_ladder_files "$f")
+    (( ${#files[@]} == 0 )) && return 0
+    grep -hE "^[[:space:]]*if ${var} < [0-9]+ \{" "${files[@]}" 2>/dev/null \
         | grep -oE "${var} < [0-9]+" | grep -oE '[0-9]+' || true
 }
 
@@ -278,7 +293,10 @@ collect_literal_arm_versions() {
 # resolved to a concrete numeric and treated as literal-equivalent arms.
 count_bare_const_arms() {
     local f="$1" var="$2" n
-    n="$(grep -cE "^[[:space:]]*if ${var} < CURRENT_SCHEMA_VERSION \{" "$f" 2>/dev/null || true)"
+    local -a files=()
+    while IFS= read -r _rf; do [[ -n "$_rf" ]] && files+=("$_rf"); done < <(collect_rust_ladder_files "$f")
+    (( ${#files[@]} == 0 )) && { echo 0; return 0; }
+    n="$(grep -hE "^[[:space:]]*if ${var} < CURRENT_SCHEMA_VERSION \{" "${files[@]}" 2>/dev/null | wc -l | tr -d ' ')"
     echo "${n:-0}"
 }
 
@@ -290,13 +308,16 @@ count_bare_const_arms() {
 # generalization the #2198 normalization mandate asks for.)
 collect_resolved_arithmetic_arms() {
     local f="$1" var="$2" csv="$3" line op num
+    local -a files=()
+    while IFS= read -r _rf; do [[ -n "$_rf" ]] && files+=("$_rf"); done < <(collect_rust_ladder_files "$f")
+    (( ${#files[@]} == 0 )) && return 0
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
         op="$(printf '%s' "$line" | grep -oE '[-+] *[0-9]+' | grep -oE '[-+]' | head -1)"
         num="$(printf '%s' "$line" | grep -oE '[-+] *[0-9]+' | grep -oE '[0-9]+' | head -1)"
         [[ -z "$op" || -z "$num" ]] && continue
         if [[ "$op" == "-" ]]; then echo $((csv - num)); else echo $((csv + num)); fi
-    done < <(grep -oE "^[[:space:]]*if ${var} < CURRENT_SCHEMA_VERSION *[-+] *[0-9]+ \{" "$f" 2>/dev/null || true)
+    done < <(grep -hoE "^[[:space:]]*if ${var} < CURRENT_SCHEMA_VERSION *[-+] *[0-9]+ \{" "${files[@]}" 2>/dev/null || true)
 }
 
 # --- Rule (g) helpers: per-migration metadata coverage (#3158) ---------------
@@ -368,7 +389,7 @@ collect_ladder_added_columns() {
     [[ -d "$mig_dir/$backend" ]] && while IFS= read -r f; do
         inputs+=("$f")
     done < <(find "$mig_dir/$backend" -maxdepth 1 -type f -name '*.sql' | LC_ALL=C sort)
-    [[ -f "$ladder_rs" ]] && inputs+=("$ladder_rs")
+    while IFS= read -r _rf; do [[ -n "$_rf" ]] && inputs+=("$_rf"); done < <(collect_rust_ladder_files "$ladder_rs")
     (( ${#inputs[@]} == 0 )) && return 0
 
     strip_comments "${inputs[@]}" | awk '
@@ -549,9 +570,11 @@ run_gate() {
 
     # ---- Rule (b): postgres duplicate migrate_vN / arm ----------------------
     if [[ -f "$pg_rs" ]]; then
+        local -a pg_files=()
+        while IFS= read -r _rf; do [[ -n "$_rf" ]] && pg_files+=("$_rf"); done < <(collect_rust_ladder_files "$pg_rs")
         local dupfn
         # Match fn DEFINITIONS (`fn migrate_vN(`), not doc-comment mentions.
-        dupfn="$(grep -oE 'fn migrate_v[0-9]+\(' "$pg_rs" 2>/dev/null | LC_ALL=C sort | uniq -d || true)"
+        dupfn="$(grep -hoE 'fn migrate_v[0-9]+\(' "${pg_files[@]}" 2>/dev/null | LC_ALL=C sort | uniq -d || true)"
         if [[ -n "$dupfn" ]]; then
             echo "❌ migration-ladder [postgres]: RULE (b) DUPLICATE migrate fn(s):" >&2
             printf '%s\n' "$dupfn" | sed -E 's/^/     /' >&2
@@ -559,7 +582,7 @@ run_gate() {
         fi
         local duparm
         # Anchor to arm-opening code lines so a comment mention is not a false dup.
-        duparm="$(grep -E '^[[:space:]]*if current_version < [0-9]+ \{' "$pg_rs" 2>/dev/null | grep -oE 'current_version < [0-9]+' | LC_ALL=C sort | uniq -d || true)"
+        duparm="$(grep -hE '^[[:space:]]*if current_version < [0-9]+ \{' "${pg_files[@]}" 2>/dev/null | grep -oE 'current_version < [0-9]+' | LC_ALL=C sort | uniq -d || true)"
         if [[ -n "$duparm" ]]; then
             echo "❌ migration-ladder [postgres]: RULE (b) DUPLICATE arm(s):" >&2
             printf '%s\n' "$duparm" | sed -E 's/^/     /' >&2
@@ -572,7 +595,7 @@ run_gate() {
         #      Scan the NUMERIC after `fn migrate_v` across ALL variants and flag
         #      a repeated version. Catches the D2 escape.
         local dupfnnum
-        dupfnnum="$(grep -oE 'fn migrate_v[0-9]+' "$pg_rs" 2>/dev/null | grep -oE '[0-9]+' | LC_ALL=C sort -n | uniq -d || true)"
+        dupfnnum="$(grep -hoE 'fn migrate_v[0-9]+' "${pg_files[@]}" 2>/dev/null | grep -oE '[0-9]+' | LC_ALL=C sort -n | uniq -d || true)"
         if [[ -n "$dupfnnum" ]]; then
             echo "❌ migration-ladder [postgres]: RULE (b) DUPLICATE migrate fn VERSION(s) (a name-variant like migrate_vNN_suffix escapes the exact-name dup check):" >&2
             printf '%s\n' "$dupfnnum" | sed -E 's/^/     v/' >&2
@@ -642,8 +665,10 @@ run_gate() {
 
     # Postgres ladder tip (`migrate_vN`) must equal CURRENT_SCHEMA_VERSION.
     if [[ -n "$cv_pg" && -f "$pg_rs" ]]; then
+        local -a pg_tip_files=()
+        while IFS= read -r _rf; do [[ -n "$_rf" ]] && pg_tip_files+=("$_rf"); done < <(collect_rust_ladder_files "$pg_rs")
         local pg_tip
-        pg_tip="$(grep -oE 'fn migrate_v[0-9]+\(' "$pg_rs" 2>/dev/null | grep -oE '[0-9]+' | LC_ALL=C sort -n | tail -1 || true)"
+        pg_tip="$(grep -hoE 'fn migrate_v[0-9]+\(' "${pg_tip_files[@]}" 2>/dev/null | grep -oE '[0-9]+' | LC_ALL=C sort -n | tail -1 || true)"
         if [[ -n "$pg_tip" && "$pg_tip" != "$cv_pg" ]]; then
             echo "❌ migration-ladder [postgres]: RULE (d) ladder tip migrate_v$pg_tip != CURRENT_SCHEMA_VERSION=$cv_pg." >&2
             violations=$((violations + 1))
@@ -681,13 +706,15 @@ run_gate() {
     done
     # include_str! arms referencing a missing file (compiler-enforced; belt).
     local ref_path
+    local -a inc_files=("$mig_rs")
+    while IFS= read -r _rf; do [[ -n "$_rf" ]] && inc_files+=("$_rf"); done < <(collect_rust_ladder_files "$pg_rs")
     while IFS= read -r ref_path; do
         [[ -z "$ref_path" ]] && continue
         if [[ ! -f "$mig_dir/${ref_path#migrations/}" ]]; then
             echo "❌ migration-ladder: RULE (e) include_str! references a missing file: $ref_path" >&2
             violations=$((violations + 1))
         fi
-    done < <(grep -rhoE 'include_str!\("[^"]*migrations/(sqlite|postgres)/[0-9]{4}_[A-Za-z0-9_]+\.sql"\)' "$mig_rs" "$pg_rs" 2>/dev/null \
+    done < <(grep -rhoE 'include_str!\("[^"]*migrations/(sqlite|postgres)/[0-9]{4}_[A-Za-z0-9_]+\.sql"\)' "${inc_files[@]}" 2>/dev/null \
                 | grep -oE 'migrations/(sqlite|postgres)/[0-9]{4}_[A-Za-z0-9_]+\.sql' | LC_ALL=C sort -u || true)
 
     # ---- Rule (f): BOOTSTRAP↔LADDER forward reference (#2424) ---------------
@@ -906,7 +933,7 @@ run_self_test() {
     #     migrate_v29_stamp) escapes the exact-name `fn migrate_vN(` dup regex.
     #     Caught by the numeric-version dup scan (b3).
     local dupg_e="$scratch/postgres_d2.rs"
-    cp "$ROOT/src/store/postgres.rs" "$dupg_e"
+    cat "$ROOT/src/store/postgres.rs" "$ROOT"/src/store/postgres/migrations_*.rs > "$dupg_e"
     printf '\nfn migrate_v%s_extra(conn: &SelfTestConn) -> SelfTestResult {\n    // name-variant duplicate of migrate_v%s (D2)\n    Ok(())\n}\n' "$csv" "$csv" >> "$dupg_e"
     local out_e
     if out_e="$(LADDER_POSTGRES_RS="$dupg_e" run_gate 2>&1)"; then

@@ -73,6 +73,12 @@ fn read(rel: &str) -> String {
 // helper blocks INTERSPERSED with production code, which would truncate the
 // scan before the gate sites.
 
+macro_rules! pg_sub {
+    ($f:expr) => {
+        concat!("src/store/postgres/", $f)
+    };
+}
+
 /// `(file, gate-marker, expected production count, disposition)`.
 const INVENTORY: &[(&str, &str, usize, &str)] = &[
     (
@@ -82,11 +88,22 @@ const INVENTORY: &[(&str, &str, usize, &str)] = &[
         "sqlite entity_register (#3014) + approve_pending_action unsigned branch (#9953; 2026-12-04).",
     ),
     (
-        "src/store/postgres.rs",
+        pg_sub!("entities_ops.rs"),
         "gate_unsigned_surface_attestation(",
-        3,
-        "PostgresStore::entity_register + PostgresStore::reflect tenant branch \
-         (HTTP-pg; #3014) + approve_pending_action unsigned branch (#9953; 2026-12-04).",
+        1,
+        "PostgresStore::entity_register (#3014).",
+    ),
+    (
+        pg_sub!("crud_queries.rs"),
+        "gate_unsigned_surface_attestation(",
+        1,
+        "PostgresStore::reflect tenant branch (HTTP-pg; #3014).",
+    ),
+    (
+        pg_sub!("governance.rs"),
+        "gate_unsigned_surface_attestation(",
+        1,
+        "approve_pending_action unsigned branch (#9953; 2026-12-04).",
     ),
     (
         "src/mcp/tools/reflect.rs",
@@ -110,7 +127,7 @@ const INVENTORY: &[(&str, &str, usize, &str)] = &[
          curator pass exempt; !substrate_authored tenant rows land claimed (#3014).",
     ),
     (
-        "src/store/postgres.rs",
+        pg_sub!("consolidate.rs"),
         "ATTESTATION_REFUSED_UNSIGNED_SURFACE",
         1,
         "PostgresStore::consolidate refuse under global-strict; \

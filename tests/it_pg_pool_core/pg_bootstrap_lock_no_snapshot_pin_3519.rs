@@ -365,11 +365,7 @@ async fn run_case(race_url: &str, ref_url: &str) -> Result<(), String> {
 /// blocking form on purpose, to explain what it did.
 #[test]
 fn the_lock_wait_never_uses_a_blocking_pg_advisory_lock_3519() {
-    let src = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/store/postgres.rs"
-    ))
-    .expect("read src/store/postgres.rs");
+    let src = crate::pg_sources::pg_adapter_concat();
 
     let offenders: Vec<(usize, &str)> = src
         .lines()

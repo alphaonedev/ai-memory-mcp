@@ -1019,21 +1019,21 @@ fn coordination_sal_write_methods_gate_record_stop_b6() {
             "src/store/postgres.rs",
             &[
                 "async fn action_create",
-                "async fn action_transition(",
-                "async fn action_add_edge",
-                "async fn lease_acquire",
-                "async fn lease_renew",
-                "async fn lease_release",
-                "async fn signal_send",
-                "async fn signal_ack",
-                "async fn checkpoint_create",
-                "async fn checkpoint_resolve",
-                "async fn routine_create",
-                "async fn routine_freeze",
-                "async fn routine_run_create",
-                "async fn routine_run_set_state",
-                "async fn run_gc",
-                "async fn size_gc",
+                "async fn action_transition_inner(",
+                "async fn action_add_edge_inner",
+                "async fn lease_acquire_inner",
+                "async fn lease_renew_inner",
+                "async fn lease_release_inner",
+                "async fn signal_send_inner",
+                "async fn signal_ack_inner",
+                "async fn checkpoint_create_inner",
+                "async fn checkpoint_resolve_inner",
+                "async fn routine_create_inner",
+                "async fn routine_freeze_inner",
+                "async fn routine_run_create_inner",
+                "async fn routine_run_set_state_inner",
+                "async fn run_gc_inner",
+                "async fn size_gc_inner",
             ][..],
         ),
         (
@@ -1056,9 +1056,13 @@ fn coordination_sal_write_methods_gate_record_stop_b6() {
         ("src/signals/mod.rs", &["gate_storage_conn_rusqlite"][..]),
         ("src/actions/mod.rs", &["gate_storage_conn_rusqlite"][..]),
     ] {
-        let src = std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| {
-            panic!("read {file}: {e}");
-        });
+        let src = if file == "src/store/postgres.rs" {
+            crate::pg_sources::pg_adapter_concat()
+        } else {
+            std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| {
+                panic!("read {file}: {e}");
+            })
+        };
         for method in methods {
             if *method == "gate_storage_conn_rusqlite" {
                 assert!(src.contains(method), "{file} must call {method}");
@@ -1161,10 +1165,7 @@ fn b7_entity_register_existing_alias_refuses_under_stop() {
 /// `gate_record_stop` (live-pg behavioural pin is `pg_record_stop_parity_3175`).
 #[test]
 fn b8_pg_if_match_and_dequarantine_source_pin() {
-    let src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/postgres.rs"),
-    )
-    .expect("read postgres.rs");
+    let src = crate::pg_sources::pg_adapter_concat();
     for method in [
         "async fn dequarantine(",
         "async fn dequarantine_raw(",
@@ -1187,10 +1188,10 @@ fn b8_pg_if_match_and_dequarantine_source_pin() {
 #[test]
 fn b9_pg_reflect_embedding_and_sqlite_lease_source_pin() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let pg = std::fs::read_to_string(root.join("src/store/postgres.rs")).expect("postgres.rs");
+    let pg = crate::pg_sources::pg_adapter_concat();
     for method in [
         "pub async fn reflect_with_hooks(",
-        "async fn update_embedding(",
+        "async fn update_embedding_inner(",
         "async fn link_internal(",
     ] {
         let idx = pg
@@ -1247,10 +1248,10 @@ fn b10_fold_recall_accesses_gates_source_pin() {
         window.contains("gate_record_stop"),
         "SqliteStore::fold_recall_accesses must call gate_record_stop"
     );
-    let pg = std::fs::read_to_string(root.join("src/store/postgres.rs")).expect("postgres.rs");
+    let pg = crate::pg_sources::pg_adapter_concat();
     let idx = pg
-        .find("async fn fold_recall_accesses(")
-        .expect("missing pg fold_recall_accesses");
+        .find("async fn fold_recall_accesses_inner(")
+        .expect("missing pg fold_recall_accesses_inner");
     let window = &pg[idx..pg.len().min(idx.saturating_add(400))];
     assert!(
         window.contains("gate_record_stop"),

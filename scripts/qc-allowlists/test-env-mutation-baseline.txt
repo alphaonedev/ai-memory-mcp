@@ -84,7 +84,7 @@
 0 1 src/storage/migrations.rs
 1 9 src/storage/mod.rs
 0 3 src/storage/schema_guard.rs
-0 2 src/store/postgres.rs
+0 2 src/store/postgres/tests_part5.rs
 0 10 src/store_url.rs
 0 2 src/subscriptions.rs
 0 4 src/test_support.rs

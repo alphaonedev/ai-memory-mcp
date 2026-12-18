@@ -51,8 +51,7 @@ use std::path::Path;
 const KNOWN_STAMPLESS_ARMS: &[&str] = &["migrate_v57", "migrate_v67", "migrate_v89"];
 
 fn postgres_source() -> String {
-    let path = Path::new("src/store/postgres.rs");
-    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    crate::pg_sources::pg_adapter_concat()
 }
 
 /// Resolve a delegated `submod::migrate_vN(&self.pool).await` arm in
@@ -104,7 +103,11 @@ fn migration_arms(src: &str) -> Vec<(String, String)> {
     let mut arms = Vec::new();
     let lines: Vec<&str> = src.lines().collect();
     for (i, line) in lines.iter().enumerate() {
-        let Some(rest) = line.trim_start().strip_prefix("async fn migrate_v") else {
+        let trimmed = line.trim_start();
+        let Some(rest) = trimmed
+            .strip_prefix("pub(super) async fn migrate_v")
+            .or_else(|| trimmed.strip_prefix("async fn migrate_v"))
+        else {
             continue;
         };
         let Some(num) = rest.split('(').next() else {

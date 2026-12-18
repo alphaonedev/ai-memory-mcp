@@ -40,7 +40,7 @@ use token_scan::mask;
 /// The shared helper every new snapshot site calls.
 const HELPER_FN: &str = "fn pg_replace_archive_snapshot_in_tx(";
 /// The file that defines the helper and the shared const.
-const HELPER_FILE: &str = "src/store/postgres.rs";
+const HELPER_FILE: &str = "src/store/postgres/update_archive.rs";
 /// The #9018 consolidate site that must use the helper.
 const CONSOLIDATE_FILE: &str = "src/store/postgres/consolidate_archive_9018.rs";
 /// The inline call of the shared statement (rustfmt keeps it on one line).
@@ -53,10 +53,18 @@ const CONST_DEF: &str =
 /// Every postgres store source starts with this path.
 const PG_PREFIX: &str = "src/store/postgres";
 
+macro_rules! pg_sub {
+    ($f:expr) => {
+        concat!("src/store/postgres/", $f)
+    };
+}
+
 /// `(file, pinned inline const calls)`; total 4 at PR #9178 (#9218 takes it to 0).
 const INLINE_CONST_CALLS: &[(&str, usize)] = &[
-    ("src/store/postgres.rs", 3),
-    ("src/store/postgres/merge_inbound_4023.rs", 1),
+    (pg_sub!("federation_ops.rs"), 1),
+    (pg_sub!("merge_inbound_4023.rs"), 1),
+    (pg_sub!("update.rs"), 1),
+    (pg_sub!("update_ops.rs"), 1),
 ];
 
 /// `(file, pinned literal copies)`; total 5 at PR #9178 (#9218 takes it to 0)
@@ -64,9 +72,11 @@ const INLINE_CONST_CALLS: &[(&str, usize)] = &[
 /// (#9946, which imports already-archived `ArchivedMemoryRow`s rather than
 /// snapshotting a live `memories` row).
 const INLINE_LITERAL_COPIES: &[(&str, usize)] = &[
-    ("src/store/postgres.rs", 4),
-    ("src/store/postgres/archive_migrate_9946.rs", 1),
-    ("src/store/postgres/federation_by_id_4447.rs", 1),
+    (pg_sub!("archive_migrate_9946.rs"), 1),
+    (pg_sub!("federation_by_id_4447.rs"), 1),
+    (pg_sub!("forget.rs"), 1),
+    (pg_sub!("gc.rs"), 2),
+    (pg_sub!("update_archive.rs"), 1),
 ];
 
 /// The helper body (from its `fn` line to the first column-0 `}`), or "".

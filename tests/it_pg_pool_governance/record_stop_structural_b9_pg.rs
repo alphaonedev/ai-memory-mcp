@@ -68,25 +68,25 @@ const RECORD_PLANE: &[&str] = &[
 
 /// Genuine read-bookkeeping. A write-SQL method not in this set must gate.
 const BOOKKEEPING: &[&str] = &[
-    "touch_after_recall",
+    "touch_after_recall_inner",
     "apply_confidence_decay_stamp",
     "recall_observation_insert",
     "recall_observation_prune_guarded",
     "refund_update_growth",
-    "mark_recall_consumed",
+    "mark_recall_consumed_inner",
 ];
 
 /// Multi-line UPDATE methods that the B9 same-line scanner missed.
 /// Must surface as write-SQL after the B10 body scan (or the scanner
 /// silently regressed).
-const MUST_SURFACE_AS_WRITE: &[&str] = &["refund_update_growth", "mark_recall_consumed"];
+const MUST_SURFACE_AS_WRITE: &[&str] = &["refund_update_growth", "mark_recall_consumed_inner"];
 
 /// Round-6 named siblings. Must gate even if someone re-allowlists them.
 /// #8890: `link_internal` moved its write SQL into `link_internal_in_tx`
 /// (both `link_internal` and `link_internal_in_tx` call `gate_record_stop()`).
 const MUST_BE_GATED: &[&str] = &[
     "reflect_with_hooks",
-    "update_embedding",
+    "update_embedding_inner",
     "link_internal_in_tx",
 ];
 

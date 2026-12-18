@@ -102,8 +102,8 @@ fn touch_after_recall_call_sites_are_pinned() {
     let expected: BTreeMap<String, usize> = [
         // store/mod.rs — trait-default unit test.
         ("src/store/mod.rs".to_string(), 1),
-        // store/postgres.rs — live_ explicit-verb tests (4 calls).
-        ("src/store/postgres.rs".to_string(), 4),
+        // store/postgres/tests_part5.rs — live_ explicit-verb tests (4 calls).
+        ("src/store/postgres/tests_part5.rs".to_string(), 4),
         // store/sqlite.rs — explicit-verb unit tests (2 calls).
         ("src/store/sqlite.rs".to_string(), 2),
     ]

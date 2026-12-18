@@ -322,10 +322,23 @@ fn guardrail_d_sqlite_arm_lane_const_phrase_hardened() {
 /// the `if current_version < …` const-phrased cohort is count-pinned + ceiling-
 /// checked, AND `fn migrate_v<N>` versions are unique even under a name-variant
 /// like `migrate_v85_extra` (rule b3). Catches the D2 escape.
+fn postgres_ladder_source() -> String {
+    let mut out = String::new();
+    for s in crate::pg_sources::pg_adapter_sources() {
+        if s.rel == crate::pg_sources::PG_ROOT_REL || s.rel.contains("/migrations_") {
+            out.push_str(&s.text);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn guardrail_d_postgres_arm_lane_const_phrase_hardened() {
     let current = current_schema_version();
-    let src = read_src("src/store/postgres.rs");
+    let src = postgres_ladder_source();
     let (literals, const_count) = scan_arms(&src, "current_version", current);
 
     assert_eq!(
@@ -482,7 +495,11 @@ fn ident_after(tokens: &[&str], mut i: usize) -> Option<usize> {
 /// but original on `memories`, so an unqualified column match would
 /// false-positive on `memories_namespace_idx`.
 fn ladder_added_columns(backend: &str, ladder_rs_rel: &str) -> BTreeSet<(String, String)> {
-    let mut sources = vec![read_src(ladder_rs_rel)];
+    let mut sources = if backend == "postgres" {
+        vec![crate::pg_sources::pg_adapter_concat()]
+    } else {
+        vec![read_src(ladder_rs_rel)]
+    };
     let dir = migrations_dir(backend);
     if let Ok(rd) = fs::read_dir(&dir) {
         let mut files: Vec<PathBuf> = rd

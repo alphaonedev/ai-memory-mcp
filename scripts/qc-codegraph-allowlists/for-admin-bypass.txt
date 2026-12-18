@@ -112,7 +112,7 @@ src/handlers/links.rs:caller
 # breaking governance resolution for private namespaces. The older precheck
 # did not detect this call site; #3623 restored that coverage, which is what
 # this entry records.
-src/store/postgres.rs:GOVERNANCE_INTERNAL
+src/store/postgres/governance_policy.rs:GOVERNANCE_INTERNAL
 # #6043 consolidation benchmark (PR 8469, round 2) — reviewed test-only
 # exception. src/curator/bench_6043_tests.rs is compiled only under
 # all(test, feature = "sal") (src/curator/mod.rs). The benchmark must read the

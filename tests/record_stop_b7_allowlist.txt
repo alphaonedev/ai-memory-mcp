@@ -89,25 +89,25 @@ src/quotas.rs	reset_daily
 #   (b) in-tx FREE FNS with no &self — cannot call gate_record_stop; gated
 #       callers named in the comment above the row
 #   (c) signed-events resume actuator (append stays live so stop can persist)
-src/store/postgres.rs	touch_after_recall
-src/store/postgres.rs	apply_confidence_decay_stamp
-src/store/postgres.rs	recall_observation_insert
-src/store/postgres.rs	recall_observation_prune_guarded
+src/store/postgres/recall.rs	touch_after_recall_inner
+src/store/postgres/recall.rs	apply_confidence_decay_stamp
+src/store/postgres/recall.rs	recall_observation_insert
+src/store/postgres/recall.rs	recall_observation_prune_guarded
 # in-tx quota helper; callers: gated store/update paths
-src/store/postgres.rs	record_memory_quota_batch_in_tx
+src/store/postgres/quotas.rs	record_memory_quota_batch_in_tx
 # in-tx free fn; callers: kg_invalidate / kg_invalidate_cte / kg_invalidate_cypher (gated)
-src/store/postgres.rs	pg_invalidate_link_relational_in_tx
+src/store/postgres/kg_paths_invalidate.rs	pg_invalidate_link_relational_in_tx
 # resume actuator — append_signed_event stays ungated so stop can persist
-src/store/postgres.rs	pg_append_signed_event_with_chain_in_tx
+src/store/postgres/audit_chain.rs	pg_append_signed_event_with_chain_in_tx
 # in-tx free fn; caller: pg_append_signed_event_with_chain_in_tx (resume)
-src/store/postgres.rs	pg_emit_audit_head_witness_in_tx
+src/store/postgres/audit_chain.rs	pg_emit_audit_head_witness_in_tx
 # in-tx free fn; callers: gated store/update/supersede paths
-src/store/postgres.rs	pg_append_revision_leaf_in_tx
+src/store/postgres/erasure.rs	pg_append_revision_leaf_in_tx
 # in-tx free fn; callers: gated store/update paths
-src/store/postgres.rs	reconcile_envelope_owner_known
+src/store/postgres/write_locks.rs	reconcile_envelope_owner_known
 # scanner false-positive: this fn has no write-SQL; the next helper's SQL
 # is attributed to it. No record-plane mutation.
-src/store/postgres.rs	close_timeout_relaxed_conn
+src/store/postgres/preflight.rs	close_timeout_relaxed_conn
 src/store/postgres_parity.rs	evict_tombstone_and_erase_in_tx
 src/store/postgres_parity.rs	archive_links_for_memory_in_tx
 # #3064 batch D (2026-08-30, Fable review): pg transcript-write twins. Write
@@ -123,7 +123,7 @@ src/store/postgres_parity.rs	link_memory_transcript
 # db::open / connect BEFORE any record-plane traffic — they are NOT
 # record-stoppable writes. Fable review: bootstrap-time integrity bookkeeping.
 src/storage/schema_integrity.rs	record_lineage_watermark
-src/store/postgres.rs	record_lineage_watermark_pg
+src/store/postgres/connect_boot.rs	record_lineage_watermark_pg
 # #2555 — render_poisoned builds an OPERATOR-FACING message that quotes a
 # `DELETE FROM schema_version ...` for the postgres admin recovery; it EXECUTES
 # no SQL (pure string formatting). Reviewed false positive.
@@ -159,7 +159,7 @@ src/subscriptions/scan_failure.rs	clear_scan_failure
 # it cannot call `gate_record_stop`. Both production callers gate before
 # that transaction: `update_with_expected_version_once` (postgres.rs)
 # and `PostgresStore::update`.
-src/store/postgres.rs	pg_apply_entitled_attestation_in_tx
+src/store/postgres/write_locks.rs	pg_apply_entitled_attestation_in_tx
 # #3152 in-tx free fn (takes &mut Transaction, no &self; gating here would need a second
 # pool connection while holding the tx one): callers PostgresStore::update and
 # update_with_expected_version_once, both gate_record_stop at entry (section (b))
@@ -212,7 +212,7 @@ src/storage/pubkey_history.rs	restamp_registration_genesis_cid
 # postgres binder is private and called only from connect and migrate. The RUNTIME
 # writers (regenerate_seq_epoch, sync_pull_seq_set) are gated, never allowlisted.
 src/storage/sync_seq.rs	bind_node_identity
-src/store/postgres.rs	bind_sync_seq_node_identity
+src/store/postgres/migrations_dispatch.rs	bind_sync_seq_node_identity
 # Internal in-transaction write helpers called strictly inside already-gated
 # WriteTxn/store funnels, open-time/migration repair passes, or recovery-rebind
 # operator transactions (#10012/#10040/#10402/#4216/#4371/#4447/#10029).
