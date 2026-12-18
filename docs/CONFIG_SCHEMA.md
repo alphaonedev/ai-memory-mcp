@@ -596,7 +596,7 @@ set logs a WARN naming both. Source:
 **Precedence exception 2 — additive encryption enabling.** Application
 content encryption is enabled by a true `[encryption].at_rest` config/seed
 OR a truthy `AI_MEMORY_ENCRYPT_AT_REST` value
-(`src/encryption/mod.rs::encryption_enabled`); a falsy env value does not
+(`src/encryption/seal.rs::encryption_enabled`); a falsy env value does not
 override an enabled config. This is an OR, not an env-over-config
 override.
 
