@@ -190,7 +190,7 @@ _RUST_V0_CRATE_HASH_RE = re.compile(r"C[s]?[0-9A-Za-z]{8,16}_")
 _RUNNER_WORK_RE = re.compile(r"^.*?/_work/[^/]+/[^/]+/")
 
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-ASCII_INT_RE = re.compile(r"^[0-9]+$")
+ASCII_INT_RE = re.compile(r"^[1-9][0-9]*$")
 PROFRAW_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.profraw$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 MAX_META_BYTES = 16 * 1024
@@ -613,7 +613,14 @@ def cmd_publish(args: argparse.Namespace) -> int:
 def _read_expected_sha(sha_file: Path, shard: int) -> str:
     sha_fd, _ = _open_regular_nofollow(sha_file, f"checksum file for shard {shard}", max_bytes=256)
     with open(sha_fd, "rb") as fh:
-        return fh.read().decode("utf-8").strip()
+        raw = fh.read(257)
+    try:
+        return raw.decode("utf-8").strip()
+    except UnicodeDecodeError as exc:
+        raise HandoffError(
+            f"checksum file for shard {shard} is not valid UTF-8: {sha_file}",
+            EXIT_ERROR,
+        ) from exc
 
 
 def _verify_shard_metadata(
@@ -701,25 +708,42 @@ def _resolve_shard_files(
 
     cur_data = current_dir / f"shard-{shard}{data_ext}"
     cur_sha = current_dir / f"shard-{shard}{sha_ext}"
-    if os.path.lexists(cur_data) or os.path.lexists(cur_sha):
+    cur_meta = current_dir / f"shard-{shard}{meta_ext}"
+    if os.path.lexists(cur_data) or os.path.lexists(cur_sha) or os.path.lexists(cur_meta):
         _ensure_not_symlink(cur_data, f"shard {shard} payload")
+        _ensure_not_symlink(cur_meta, f"metadata file for shard {shard}")
         expected_sha = _read_expected_sha(cur_sha, shard)
         return cur_data, cur_sha, expected_sha, a
 
     if ASCII_INT_RE.fullmatch(a):
         cur_num = int(a)
-        for prev_num in range(cur_num - 1, 0, -1):
+        prior_nums: list[int] = []
+        prefix = f"{r}_"
+        if root.is_dir():
+            with os.scandir(root) as it:
+                for entry in it:
+                    name = entry.name
+                    if not name.startswith(prefix):
+                        continue
+                    suffix = name[len(prefix):]
+                    if not ASCII_INT_RE.fullmatch(suffix):
+                        continue
+                    num = int(suffix)
+                    if 1 <= num < cur_num:
+                        prior_nums.append(num)
+        for prev_num in sorted(prior_nums, reverse=True):
             prev_str = str(prev_num)
-            raw_cand = root / f"{r}_{prev_str}"
-            if not os.path.lexists(raw_cand):
-                continue
             cand_dir = run_dir_for(cache_root, r, prev_str)
             if not cand_dir.is_dir():
                 raise HandoffError(f"prior-attempt handoff path is not a directory: {cand_dir}", EXIT_ERROR)
             cand_data = cand_dir / f"shard-{shard}{data_ext}"
             cand_sha = cand_dir / f"shard-{shard}{sha_ext}"
             cand_meta = cand_dir / f"shard-{shard}{meta_ext}"
-            if not os.path.lexists(cand_data) and not os.path.lexists(cand_sha):
+            if (
+                not os.path.lexists(cand_data)
+                and not os.path.lexists(cand_sha)
+                and not os.path.lexists(cand_meta)
+            ):
                 continue
             _ensure_not_symlink(cand_data, f"fallback shard {shard} payload")
             expected_sha = _read_expected_sha(cand_sha, shard)

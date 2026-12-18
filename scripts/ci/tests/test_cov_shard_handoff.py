@@ -795,6 +795,66 @@ class CovShardHandoffTests(unittest.TestCase):
         ])
         self.assertEqual(rc_nonnum, handoff.EXIT_ERROR)
 
+    def test_orphan_meta_blocks_fallback_and_leading_zero_attempt_refused(self) -> None:
+        self._publish_json_shard("81001", "1", 1, 2, self._make_cov_doc("/src/s1.rs", True))
+        self._publish_json_shard("81001", "2", 2, 2, self._make_cov_doc("/src/s2.rs", True))
+
+        # Orphan .meta.json in current attempt (no payload/checksum) blocks fallback.
+        orphan_meta = self.cache_root / "81001_2" / "shard-1.meta.json"
+        orphan_meta.write_text("{}\n", encoding="utf-8")
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "81001", "--attempt", "2", "--shards", "2",
+                "--out", str(self.root / "orphan_cur_meta.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+        orphan_meta.unlink()
+
+        # Orphan .meta.json in attempt 2 blocks downgrade to attempt 1 from attempt 3.
+        self._publish_json_shard("81001", "3", 2, 2, self._make_cov_doc("/src/s2.rs", True))
+        orphan_meta.write_text("{}\n", encoding="utf-8")
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "81001", "--attempt", "3", "--shards", "2",
+                "--out", str(self.root / "orphan_prior_meta.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+
+        # Non-canonical leading-zero attempt "02" does not fall back to attempt 1.
+        self._publish_json_shard("81001", "02", 2, 2, self._make_cov_doc("/src/s2.rs", True))
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "81001", "--attempt", "02", "--shards", "2",
+                "--out", str(self.root / "leading_zero.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+
+    def test_huge_attempt_number_uses_scandir_and_invalid_utf8_sha_returns_handoff_error(self) -> None:
+        self._publish_json_shard("82001", "1", 1, 2, self._make_cov_doc("/src/s1.rs", True))
+        self._publish_json_shard("82001", "999999999999", 2, 2, self._make_cov_doc("/src/s2.rs", True))
+
+        out = self.root / "huge_attempt.json"
+        rc = handoff.main([
+            "merge-json",
+            "--run-id", "82001",
+            "--attempt", "999999999999",
+            "--shards", "2",
+            "--out", str(out),
+            "--cache-root", str(self.cache_root),
+        ])
+        self.assertEqual(rc, handoff.EXIT_OK)
+
+        # Invalid UTF-8 bytes in checksum file fail cleanly with HandoffError (EXIT_ERROR).
+        sha_path = self.cache_root / "82001_999999999999" / "shard-2.json.gz.sha256"
+        sha_path.write_bytes(b"\xff\xfe\x00bad")
+        with self.assertRaises(handoff.HandoffError) as ctx:
+            handoff._read_expected_sha(sha_path, 2)
+        self.assertEqual(ctx.exception.exit_code, handoff.EXIT_ERROR)
+        self.assertIn("UTF-8", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
