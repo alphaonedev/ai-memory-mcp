@@ -82,7 +82,7 @@ the cert SANs, catching a misrouted/MITM'd connection, not merely an untrusted o
   AGE 1.7.0 from commit c6b043d + pgvector 1.0.0, operator 618908f7); the rebuild is #9929.
 <!-- tier-history: begin (macos-fed build before the #9929 rebuild) -->
   Until #9929 lands the node runs its earlier build: Homebrew `postgresql@18` 18.6 +
-  pgvector 1.0.0 built from source; AGE 1.8.0 built from source, branch `release/PG18/1.8.0`.
+  pgvector 0.8.7 built from source; AGE 1.8.0 built from source, branch `release/PG18/1.8.0`.
 <!-- tier-history: end -->
   - Cluster listens on `127.0.0.1:5445`
   - Certs / env / init script live under the operator-local `pg-age-stack/` tree
@@ -359,7 +359,7 @@ artifact** so a reviewer can spin up an equivalent enterprise-fed environment:
 - Image: `pg-age-vector:PG19.0-1.7.0-pgvector1.0.0`, built from
   `deploy/docker-1461/Dockerfile.pg-age-vector` with the `lib.sh` pins
 <!-- tier-history: begin (image of the PG 18.6 tier, retired by #9927) -->
-- Retired image of the earlier tier: `ai-memory-cert-pg:pg18.6-age1.8.0-pgv1.0.0`
+- Retired image of the earlier tier: `ai-memory-cert-pg:pg18.6-age1.8.0-pgv0.8.7`
 <!-- tier-history: end -->
 - Deploy recipe (SSOT for the triple): `deploy/docker-1461/`
 
