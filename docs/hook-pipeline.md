@@ -363,7 +363,7 @@ launchd) with a broken file exits 78 on every start and restart-loops.
 
 - **Stderr redaction** — the executor unconditionally scrubs the
   captured stderr tail through a keyword/shape-based pass
-  ([`redact_stderr_tail`](../src/hooks/executor.rs)) before
+  ([`redact_stderr_tail`](../src/hooks/executor/types_and_registry.rs)) before
   forwarding to the daemon log — conservative, favouring
   over-redaction over leaking. Pinned by
   [`tests/g3_hooks_stderr_drain.rs`](../tests/g3_hooks_stderr_drain.rs).
@@ -472,7 +472,7 @@ For deployment sizes:
 | Hook fires but result ignored | Returned `Modify` on a `post_*` event | Check [`is_pre_event`](../src/hooks/decision.rs) — `Modify` is only valid on pre-events. Daemon log carries the rejection reason. |
 | No hook log lines on any write | No `hooks.toml`, or zero matching rows (an empty chain is a silent no-op returning `Allow`) | This is the **expected v0.6.4-equivalent behavior**. Confirms hooks aren't quietly firing. |
 | Recall p95 regressed after enabling hook | Hook is `mode = "exec"` on a hot-path event | Switch to `mode = "daemon"`. If already daemon, reduce `timeout_ms` and inspect helper-binary tracing for the slow path. |
-| `timeout_violations_total` growing | A hook's class deadline tripping | Compare to per-hook [`ExecutorMetrics`](../src/hooks/executor.rs) to identify the slow hook; widen its `timeout_ms` (cap is 30s) or migrate work off the synchronous path. |
+| `timeout_violations_total` growing | A hook's class deadline tripping | Compare to per-hook [`ExecutorMetrics`](../src/hooks/executor/types_and_registry.rs) to identify the slow hook; widen its `timeout_ms` (cap is 30s) or migrate work off the synchronous path. |
 | Daemon-mode hook respawn loop | Helper binary panics on framed stdin | Inspect daemon log for the `hook spawn failed for <command>` error. Fix the helper, redeploy, restart. The chain fails open in the meantime (per `fail_mode = "open"` default). |
 | `mode = "exec"` hook intermittently DENIED under load (or spuriously fails-open) | The helper emits its decision and exits WITHOUT reading stdin, so the executor's envelope write hits `EPIPE` → `ExecutorError::Io` ("an I/O error occurred talking to the hook") | Make the exec helper drain stdin to EOF before writing its decision (`cat >/dev/null` in `sh`, or a `read`-to-EOF loop). See the exec stdin contract in §"Operator workflow". Daemon-mode helpers already read stdin and are unaffected. |
 | Daemon or MCP server exits 78 at startup with `hooks file <path> cannot be loaded` | The hooks file exists but does not read, parse or validate (#9637) | Run `ai-memory doctor --hooks` for the same reason, fix the file (or remove it to run with zero hooks), then start again. |

@@ -405,7 +405,12 @@ const ALLOW: &[Allow] = &[
         Exactly(1),
         "message text",
     ),
-    allow("src/errors.rs", HeaderName, Exactly(1), "message text"),
+    allow(
+        "src/errors/messages.rs",
+        HeaderName,
+        Exactly(1),
+        "message text",
+    ),
     allow(
         "src/handlers/admin_role.rs",
         HeaderName,

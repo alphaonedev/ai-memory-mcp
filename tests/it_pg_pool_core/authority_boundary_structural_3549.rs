@@ -659,15 +659,20 @@ fn is_visible_to_caller_is_retired_as_a_public_predicate_3549() {
         &pathpin::pin_rs_root(root().join("src"), pathpin::SRC_RS_MIN),
         &mut files,
     );
+    let src_files: Vec<(String, String)> = files
+        .iter()
+        .map(|f| (rel(f), fs::read_to_string(f).expect("read")))
+        .collect();
+    let test_only = cfg_test_modules::cfg_test_declared_files(&src_files);
     let mut callers = Vec::new();
-    for f in &files {
-        if rel(f) == VISIBILITY {
+    for (r, text) in &src_files {
+        if r == VISIBILITY || test_only.contains(r.as_str()) {
             continue;
         }
-        let src = strip_line_comments(&production_part(&fs::read_to_string(f).expect("read")));
+        let src = strip_line_comments(&production_part(text));
         for (n, line) in src.lines().enumerate() {
             if line.contains("is_visible_to_caller(") {
-                callers.push(format!("{}:{}", rel(f), n + 1));
+                callers.push(format!("{r}:{}", n + 1));
             }
         }
     }

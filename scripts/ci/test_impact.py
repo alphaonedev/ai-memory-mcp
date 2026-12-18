@@ -149,7 +149,7 @@ FOUNDATIONAL_PATTERNS = (
     "build.rs", "deny.toml", "rustfmt.toml", "clippy.toml", ".cargo/*",
     # Library / dispatch root + cross-cutting validation
     "src/lib.rs", "src/main.rs", "src/validate.rs", "src/profile.rs",
-    "src/errors.rs", "src/identity.rs", "src/identity/*",
+    *(f"src/{rel}" for rel in ("errors.rs", "errors/*", "identity.rs", "identity/*")),
     # Configuration + boot
     "src/config.rs", "src/config/*", "src/daemon_runtime.rs",
     "src/bootloader.rs",
@@ -173,7 +173,7 @@ FOUNDATIONAL_PATTERNS = (
     # acceptance/attestation/pubkey/federation suite, including explicitly
     # named Cargo.toml targets under tests/acceptance/.
     "src/handlers/admin.rs", "src/handlers/identity_binding.rs",
-    "src/visibility.rs",
+    *(f"src/{rel}" for rel in ("visibility.rs", "visibility/*")),
     # Federation RECEIVE authorization surface (#2488/#2491): the two
     # `/sync/push` funnels and the shared verdict they both route through.
     # A refused item is a counter bump inside an HTTP 200, so the token
@@ -475,6 +475,13 @@ def run_self_test():
     check("handlers/admin.rs IS foundational", "yes", yes_no(is_foundational("src/handlers/admin.rs")))
     check("tests/foo.rs is NOT foundational", "no", yes_no(is_foundational("tests/foo.rs")))
     check(".github/workflows/ci.yml IS foundational", "yes", yes_no(is_foundational(".github/workflows/ci.yml")))
+    for rel, expected in (
+        ("errors/messages.rs", "yes"),
+        ("errors_other.rs", "no"),
+        ("visibility/scope_and_title.rs", "yes"),
+        ("visibility_other.rs", "no"),
+    ):
+        check(f"{rel} foundational={expected}", expected, yes_no(is_foundational("src/" + rel)))
 
     check("tokenise(memories_query) -> split + denoised", "handlers memories query",
           " ".join(tokenise("src/handlers/memories_query.rs")))
