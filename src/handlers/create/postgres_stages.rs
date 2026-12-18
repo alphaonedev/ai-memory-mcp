@@ -1,0 +1,201 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! PostgreSQL (`--features sal`) create-path stage helpers: TTL resolution,
+//! `on_conflict` probing, governance walk, daily quota gate, and post-commit
+//! audit / webhook / quorum / response assembly.
+
+use axum::{Json, http::StatusCode, response::IntoResponse};
+use serde_json::json;
+
+use crate::embeddings::EmbedStatus;
+use crate::handlers::{
+    AppState, AutoTagOutcome, dispatch_event_postgres, store_err_to_response, to_value_or_500,
+    under_replicated_response,
+};
+use crate::models::{Memory, Tier, field_names};
+
+use super::pre_event::http_pre_governance_decision_gate;
+use super::projection::memory_payload_bytes;
+
+/// #1886 — fetch `(tier_default, mid_ttl_secs)` from the shared `ResolvedTtl`
+/// tuple without holding the writer lock across network work.
+pub(super) async fn resolve_pg_ttls(
+    app: &AppState,
+    tier: &Tier,
+) -> Result<(Option<i64>, Option<i64>), axum::response::Response> {
+    let tier_for_ttl = tier.clone();
+    crate::handlers::transport::db_op(app.db.clone(), move |lock| {
+        (
+            lock.2.ttl_for_tier(&tier_for_ttl),
+            lock.2.ttl_for_tier(&Tier::Mid),
+        )
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(
+            target: crate::handlers::transport::DB_OP_TRACE_TARGET,
+            error = %e,
+            "create_memory_postgres: ttl_for_tier lookup failed"
+        );
+        crate::handlers::errors::handler_error_500(&e)
+    })
+}
+
+/// v0.7.0 Wave-3 Continuation 3 (Phase 20) + #2356 — pre-event hook gate
+/// and governance walk on the PostgreSQL create branch.
+pub(super) async fn enforce_pg_governance(
+    app: &AppState,
+    mem: &Memory,
+    agent_id: &str,
+    capability: Option<&crate::governance::capability::CapabilityToken>,
+) -> Result<(), axum::response::Response> {
+    let payload_for_pending = serde_json::to_value(mem).unwrap_or_else(|_| json!({}));
+    if let Some(resp) = http_pre_governance_decision_gate(&mem.namespace, "store", agent_id, None) {
+        return Err(resp);
+    }
+    match app
+        .store
+        .enforce_governance_action(
+            crate::store::GovernedAction::Store,
+            &mem.namespace,
+            agent_id,
+            None,
+            None,
+            &payload_for_pending,
+            capability,
+        )
+        .await
+    {
+        Ok(crate::models::GovernanceDecision::Allow) => Ok(()),
+        Ok(crate::models::GovernanceDecision::Deny(refusal)) => Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": format!("denied: {reason}", reason = refusal.reason)})),
+        )
+            .into_response()),
+        Ok(crate::models::GovernanceDecision::Pending(pending_id)) => Err((
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "status": "pending",
+                (field_names::PENDING_ID): pending_id,
+                "namespace": mem.namespace,
+                (field_names::STORAGE_BACKEND): "postgres",
+            })),
+        )
+            .into_response()),
+        Err(e) => Err(store_err_to_response(e)),
+    }
+}
+
+/// #1795 — enforce the per-agent daily write quota on the PostgreSQL
+/// single-create tenant path before the durable write.
+pub(super) async fn check_pg_quota(
+    app: &AppState,
+    ctx: &crate::store::CallerContext,
+    mem: &Memory,
+    agent_id: &str,
+) -> Result<(), axum::response::Response> {
+    let quota_bytes = memory_payload_bytes(mem, agent_id, false);
+    app.store
+        .check_memory_quota(ctx, &mem.namespace, 1, quota_bytes)
+        .await
+        .map_err(store_err_to_response)
+}
+
+/// Post-commit audit emission, webhook subscription dispatch, pipelined
+/// quorum evaluation, and 201 JSON payload assembly for PostgreSQL creates.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn finish_pg_create_response(
+    app: &AppState,
+    ctx: &crate::store::CallerContext,
+    mem: &Memory,
+    id: String,
+    agent_id: &str,
+    quorum_outcome: Option<Result<crate::replication::AckTracker, crate::replication::QuorumError>>,
+    embed_status: EmbedStatus,
+    auto_tag_outcome: AutoTagOutcome,
+    atomise_disposition: Option<crate::hooks::pre_store::AtomiseDisposition>,
+) -> axum::response::Response {
+    // #8907 X-3 — the postgres twin of the sqlite no-embedder upsert receipt.
+    let embed_status = if app.embedder.as_ref().as_ref().is_none()
+        && id != mem.id
+        && !matches!(app.store.get_embedding(ctx, &id).await, Ok(Some(_)))
+    {
+        crate::embeddings::no_embedder_status()
+    } else {
+        embed_status
+    };
+
+    // v0.7.0 Wave-3 Continuation 2 Phase 9 — audit emit on postgres write.
+    if crate::audit::is_enabled() {
+        let scope = mem
+            .metadata
+            .get("scope")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        crate::audit::emit(crate::audit::EventBuilder::new(
+            crate::audit::AuditAction::Store,
+            crate::audit::actor(agent_id.to_string(), "http_body", scope.clone()),
+            crate::audit::target_memory(
+                id.clone(),
+                mem.namespace.clone(),
+                Some(mem.title.clone()),
+                Some(mem.tier.to_string()),
+                scope,
+            ),
+        ));
+    }
+
+    // #932 — postgres-backed subscription dispatch (fire-and-forget).
+    dispatch_event_postgres(
+        app,
+        crate::mcp::registry::tool_names::MEMORY_STORE,
+        &id,
+        &mem.namespace,
+        Some(agent_id),
+        None,
+    )
+    .await;
+
+    // #1480 — evaluate pipelined quorum result now that local write is durable.
+    let mut receipt_quorum = None;
+    if let Some(quorum_res) = quorum_outcome {
+        match quorum_res {
+            Ok(tracker) => match crate::federation::finalise_quorum(&tracker) {
+                Ok(got) => receipt_quorum = Some(got),
+                Err(err) => {
+                    let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
+                    return under_replicated_response(&payload);
+                }
+            },
+            Err(err) => {
+                let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
+                return under_replicated_response(&payload);
+            }
+        }
+    }
+
+    // #869 — typed serialise helper so a 201 + `{}` never masks encode failure.
+    let mut payload = match to_value_or_500("create_memory.postgres.response", mem) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if let (Some(got), Some(fed)) = (receipt_quorum, app.federation.as_ref()) {
+        payload[crate::write_receipt::QUORUM_ACKS_FIELD] = json!(got);
+        payload[crate::write_receipt::QUORUM_N_FIELD] = json!(fed.policy.n);
+        payload[crate::write_receipt::QUORUM_REQUIRED_FIELD] = json!(fed.policy.w);
+    }
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("id".to_string(), serde_json::Value::String(id));
+        if let Some(field) = auto_tag_outcome.response_field() {
+            obj.insert("auto_tagging".to_string(), json!(field));
+        }
+    }
+    // #2984 — postgres branch reports `skipped_backend_unsupported` explicitly.
+    if let Some(d) = atomise_disposition {
+        d.merge_into_response(&mut payload);
+    }
+    // #8907 — sqlite parity (Round-2 F10): a degraded embed is reported.
+    crate::embeddings::attach_embed_status(&mut payload, &embed_status);
+    (StatusCode::CREATED, Json(payload)).into_response()
+}
