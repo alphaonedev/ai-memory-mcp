@@ -691,8 +691,8 @@ def use_tokens(text):
     return [tok[2:] if tok.startswith("r#") else tok for tok in USE_TOKEN.findall(text)] + [""] * 3
 
 
-# The one legitimate `use` binding of a parsed constant: the pinned `pub use scope::{...}` re-export.
-REEXPORT_PATH_ROOT = "scope"
+# The legitimate `use` bindings of split encryption modules: the pinned unaliased re-exports.
+REEXPORT_PATH_ROOTS = ("envelope", "keypair", "scope", "seal")
 
 
 def use_tree(tokens, pos, prefix, where=RUST_SRC):
@@ -727,8 +727,9 @@ def use_bindings(masked, name, where=RUST_SRC, reexport_ok=True):
     """Return the compact `use` statements of the literal-masked source that bind `name`.
 
     `use a::b as NAME`, `use a::NAME`, `use a::{x, NAME}` and `use a::{b as NAME}` all bind `NAME`; a
-    glob binds nothing. In src/encryption/mod.rs (`reexport_ok`) the pinned unaliased re-export `scope::NAME`
-    is the same declaration, not a second; in every other file it is a binding like any other (r11 code LOW-1:
+    glob binds nothing. In src/encryption/mod.rs (`reexport_ok`) the pinned unaliased re-exports
+    `envelope::NAME`, `keypair::NAME`, `scope::NAME`, and `seal::NAME` are the same declaration,
+    not a second; in every other file they are bindings like any other (r11 code LOW-1:
     the exemption must never hide a re-export in a use-target file).
     """
     hits = []
@@ -736,7 +737,7 @@ def use_bindings(masked, name, where=RUST_SRC, reexport_ok=True):
         tokens = use_tokens(match.group(1))
         bound, _ = use_tree(tokens, 0, [], where)
         for path, bound_name in bound:
-            reexport = (reexport_ok and path[:1] == [REEXPORT_PATH_ROOT] and len(path) == 2
+            reexport = (reexport_ok and len(path) == 2 and path[0] in REEXPORT_PATH_ROOTS
                         and path[-1] == bound_name)
             if bound_name == name and not reexport:
                 hits.append(compact(match.group(0)))
@@ -1365,8 +1366,26 @@ def close_call_graph(clean):
 
 # The root modules of mod.rs, in order: (name, brace depth, terminator) and the compact header of each (the
 # attributes included), so `#[cfg_attr(test, path = ...)]` or a `#[cfg(not(test))]` on one is a changed header.
-MODULE_SET = (("escrow", 0, ";"), ("scope", 0, ";"), ("tests", 0, "{"), ("docs_census_8350_tests", 1, ";"))
-MODULE_HEADERS = ("pubmodescrow;", "pubmodscope;", "#[cfg(test)]modtests{", "moddocs_census_8350_tests;")
+MODULE_SET = (
+    ("envelope", 0, ";"),
+    ("escrow", 0, ";"),
+    ("keypair", 0, ";"),
+    ("scope", 0, ";"),
+    ("seal", 0, ";"),
+    ("tests", 0, "{"),
+    ("unit_tests", 1, ";"),
+    ("docs_census_8350_tests", 1, ";"),
+)
+MODULE_HEADERS = (
+    "modenvelope;",
+    "pubmodescrow;",
+    "modkeypair;",
+    "pubmodscope;",
+    "modseal;",
+    "#[cfg(test)]modtests{",
+    "modunit_tests;",
+    "moddocs_census_8350_tests;",
+)
 # The item right before the census region (#8392), by compact header, and the macros of src/lib.rs (#8346 r8 L3).
 REGION_BEFORE = "#[test]fndoc_erase_scope_names_erasable_versions_8278(){"
 LIB_KNOWN_MACROS = {
@@ -1377,7 +1396,7 @@ LIB_KNOWN_MACROS = {
 LIB_MOD = "pubmodencryption;"
 # The names the census region resolves outside itself are DERIVED from the region text (`derive_external_names`);
 # only their count is pinned, so a region edit that adds or drops one is reviewed against the item names of mod.rs.
-EXTERNAL_NAMES_COUNT = 124 + len(("clippy", "disallowed_methods", "docs_census_8350_tests"))
+EXTERNAL_NAMES_COUNT = 149 + len(("clippy", "disallowed_methods", "docs_census_8350_tests"))
 # The one external name that is legitimately declared outside the region: the const the census reads.
 OUTSIDE_RESOLVED = ("CRYPTO_ERASABLE_ENVELOPE_VERSIONS",)
 # Attribute words that change how a name resolves or where a module's code comes from, in any spelling.
@@ -1397,20 +1416,17 @@ REBINDING_FORMS = (
 )
 # BEGIN USE_SURFACE
 USE_SURFACE = (
-    'useanyhow::{Context,Result,anyhow};',
-    'usechacha20poly1305::aead::{Aead,KeyInit,Payload};',
-    'usechacha20poly1305::{ChaCha20Poly1305,Key,Nonce};',
-    'usehkdf::Hkdf;',
-    'userand_core::{OsRng,RngCore};',
-    'usesha2::{Digest,Sha256};',
-    'usestd::collections::HashMap;',
-    'usestd::fs;',
-    'usestd::path::{Path,PathBuf};',
-    'usestd::sync::Mutex;',
     'usestd::sync::atomic::{AtomicBool,Ordering};',
-    'usex25519_dalek::{PublicKey,SharedSecret,StaticSecret};',
-    'usezeroize::Zeroize;',
+    'pubuseenvelope::{AEAD_KEY_LEN,ENVELOPE_VERSION,Envelope,NONCE_LEN,PUBKEY_LEN,TAG_LEN,decrypt,encrypt,};',
+    'pub(crate)useenvelope::{decrypt_bytes,encrypt_bytes};',
+    'pubusekeypair::{ISSUE_TAG,KeyAbsent,KeyGenerationGap,Keypair,SealRefusedSealedRowsExist,TRACING_TARGET,agent_encryption_key_fingerprint,evict_cached_keypair,get_or_create_keypair,key_absent,key_generation_gap,load_keypair,read_failure_detail,seal_refusal_for_sealed_rows,seal_refused_sealed_rows_exist,};',
+    'usekeypair::{X25519_KEY_LEN,fingerprint_public_bytes,key_absent_error,keypair_persist_dir};',
+    'usekeypair::{X25519_PRIV_SUFFIX,X25519_PUB_SUFFIX};',
+    'pub(crate)usekeypair::{X25519_PRIVATE_WHAT,X25519_PUBLIC_WHAT,get_or_create_keypair_in,load_keypair_in,x25519_key_paths,};',
     'pubusescope::{RecordBinding,SCOPE_ENVELOPE_VERSION};',
+    'useseal::RECORD_DEK_LEN;',
+    'pubuseseal::{ENV_ENCRYPT_AT_REST,crypto_erasable_envelope_version_codes,encryption_enabled,envelope_is_erased,seal_content_per_record,seal_would_mint,};',
+    'pub(crate)useseal::{open_content,seal_content};',
     'usesuper::*;',
     'usecrate::test_support::{EnvGuard,env_lock};',
 )
@@ -2643,31 +2659,39 @@ def unquote(value):
     return ""
 
 
-def use_roots():
-    """Return the first path segment of every pinned `use` line (`USE_SURFACE`)."""
+def use_roots(overrides=None):
+    """Return the first path segment of every pinned `use` line (`USE_SURFACE`) and split submodule."""
     roots = set()
     for line in USE_SURFACE:
-        found = re.match(r"(?:pub)?use([A-Za-z_]\w*)::", line)
+        found = re.match(r"(?:pub(?:\([^)]*\))?)?use([A-Za-z_]\w*)::", line)
         if found:
             roots.add(found.group(1))
+    for name in REEXPORT_PATH_ROOTS:
+        if name == "scope":
+            continue
+        rel = "%s/%s.rs" % (ENCRYPTION_DIR, name)
+        clean = strip_comments(read_input(rel, overrides or {}), rel)
+        roots |= external_roots(masked_ascii_source(clean, rel), rel)
     return roots
 
 
-def pinned_crates(roots):
+def pinned_crates(roots, overrides=None):
     """Return the crates the census imports: the pinned `use` lines plus `tempfile::` paths of the region.
 
     `roots` are the path roots of the region (`path_roots`); the std family and the crate-local roots are
     not external crates. Derived, not listed: a new crate in a `use` line or a `tempfile::` path of the
     region changes the set, and `PINNED_CRATES_COUNT` makes that change loud.
     """
-    crates = (use_roots() - set(STD_FAMILY) - {"crate", "super", "self", "scope"}) | (roots & {"tempfile"})
+    crates = (use_roots(overrides) - set(STD_FAMILY) - {"crate", "super", "self"} - set(REEXPORT_PATH_ROOTS)) | (
+        roots & {"tempfile"}
+    )
     return frozenset(crates)
 
 
-def path_roots(region_masked):
+def path_roots(region_masked, overrides=None):
     """Return the first path segments (`NAME::`) of the region and of the pinned `use` lines."""
     roots = {m.group(1) for m in re.finditer(r"(?<![\w:])([A-Za-z_]\w*)\s*::", region_masked)}
-    return frozenset((roots | use_roots()) - {"crate", "super", "self", "Self"})
+    return frozenset((roots | use_roots(overrides)) - {"crate", "super", "self", "Self"})
 
 
 def dependency_slot(path):
@@ -2751,12 +2775,12 @@ def reject_manifest(text, roots, overrides):
     vendored `paste`, a `build` key or a repo-root build.rs (it can set `cargo:rustc-env`), an extra `[lib]`
     key (`path`, `test`, `harness`) and an edition other than the one pinned.
     """
-    pinned = pinned_crates(roots)
+    pinned = pinned_crates(roots, overrides)
     if len(pinned) != PINNED_CRATES_COUNT:
         raise AssertionError("the pinned `use` lines import %d crates %s, expected %d: review the manifest "
                              "checks before changing the import surface"
                              % (len(pinned), sorted(pinned), PINNED_CRATES_COUNT))
-    denied = (roots | set(STD_FAMILY) | {"scope"}) - pinned
+    denied = (roots | set(STD_FAMILY) | set(REEXPORT_PATH_ROOTS)) - pinned
     patches, edition, workspace, entries = set(), None, False, []
     patch_fields, patch_values = {}, {}
     for path, value in toml_entries(text, MANIFEST):
@@ -2958,7 +2982,8 @@ def local_import_targets(lib_clean, overrides):
 
     `crate::NAME::item` is the module `NAME` declared once, out of line, in src/lib.rs (anywhere in the file, so
     `crate::test_support`, which `#[cfg(test)] mod test_support;` declares AFTER `pub mod encryption;`, is found);
-    `scope::item` is src/encryption/scope.rs; `super::*` and `self::*` are mod.rs itself, which is already read.
+    `<mod>::item` for `envelope`, `keypair`, `scope`, and `seal` resolves to `envelope.rs`, `keypair.rs`,
+    `scope.rs`, and `seal.rs` under `ENCRYPTION_DIR`; `super::*` and `self::*` are mod.rs itself, which is already read.
     Any other `super::` / `self::` path, or a module that is not declared once with `;`, fails closed.
     """
     lib_masked = masked_ascii_source(lib_clean, LIB_SRC)
@@ -2968,7 +2993,7 @@ def local_import_targets(lib_clean, overrides):
     declared = local_modules(top_level(lib_masked))
     targets = {}
     for line in USE_SURFACE:
-        found = re.match(r"(?:pub)?use(.*);$", line)
+        found = re.match(r"(?:pub(?:\([^)]*\))?)?use(.*);$", line)
         tokens = use_tokens(found.group(1))
         bound, _ = use_tree(tokens, 0, [])
         for path, name in bound:
@@ -2990,7 +3015,7 @@ def local_import_targets(lib_clean, overrides):
                     raise AssertionError("%s imports from `crate::%s`, which has no pinned declaration in %s"
                                          % (RUST_SRC, path[1], LIB_SRC))
                 rel = local_module_file("src", path[1], overrides, LIB_SRC)
-            elif path[0] == REEXPORT_PATH_ROOT and len(path) >= 2:
+            elif path[0] in REEXPORT_PATH_ROOTS and len(path) >= 2:
                 rel = local_module_file(ENCRYPTION_DIR, path[0], overrides, RUST_SRC)
             elif path[0] in ("super", "self", "crate"):
                 raise AssertionError("%s imports `%s`, a crate-local path the mirror cannot resolve to a module file"
@@ -3020,7 +3045,57 @@ def top_level(masked):
 
 # ---- the use-target reader: an ALLOW-LIST of top-level items (#8346 round 12) ----
 # What the pinned `use` lines import (`USE_SURFACE`): name -> the one item kind that name must be.
-IMPORT_KINDS = {"EnvGuard": "struct", "env_lock": "fn", "RecordBinding": "struct", "SCOPE_ENVELOPE_VERSION": "const"}
+IMPORT_KINDS = {
+    "EnvGuard": "struct",
+    "env_lock": "fn",
+    "RecordBinding": "struct",
+    "SCOPE_ENVELOPE_VERSION": "const",
+    "AEAD_KEY_LEN": "const",
+    "ENVELOPE_VERSION": "const",
+    "Envelope": "struct",
+    "NONCE_LEN": "const",
+    "PUBKEY_LEN": "const",
+    "TAG_LEN": "const",
+    "decrypt": "fn",
+    "decrypt_bytes": "fn",
+    "encrypt": "fn",
+    "encrypt_bytes": "fn",
+    "ISSUE_TAG": "const",
+    "KeyAbsent": "struct",
+    "KeyGenerationGap": "struct",
+    "Keypair": "struct",
+    "SealRefusedSealedRowsExist": "struct",
+    "TRACING_TARGET": "const",
+    "X25519_KEY_LEN": "const",
+    "X25519_PRIVATE_WHAT": "const",
+    "X25519_PRIV_SUFFIX": "const",
+    "X25519_PUBLIC_WHAT": "const",
+    "X25519_PUB_SUFFIX": "const",
+    "agent_encryption_key_fingerprint": "fn",
+    "evict_cached_keypair": "fn",
+    "fingerprint_public_bytes": "fn",
+    "get_or_create_keypair": "fn",
+    "get_or_create_keypair_in": "fn",
+    "key_absent": "fn",
+    "key_absent_error": "fn",
+    "key_generation_gap": "fn",
+    "keypair_persist_dir": "fn",
+    "load_keypair": "fn",
+    "load_keypair_in": "fn",
+    "read_failure_detail": "fn",
+    "seal_refusal_for_sealed_rows": "fn",
+    "seal_refused_sealed_rows_exist": "fn",
+    "x25519_key_paths": "fn",
+    "ENV_ENCRYPT_AT_REST": "const",
+    "RECORD_DEK_LEN": "const",
+    "crypto_erasable_envelope_version_codes": "fn",
+    "encryption_enabled": "fn",
+    "envelope_is_erased": "fn",
+    "open_content": "fn",
+    "seal_content": "fn",
+    "seal_content_per_record": "fn",
+    "seal_would_mint": "fn",
+}
 # Attribute heads a top-level item of a use-target file may carry: they do not change what a name means or where a
 # module reads from. Anything else (`path`, `macro_use`, `cfg_attr`, a path-qualified `tokio::test`) fails closed.
 TARGET_ATTRIBUTES = frozenset("cfg derive must_use test track_caller cold non_exhaustive allow expect doc inline".split())
@@ -3253,8 +3328,14 @@ def target_items(rel, masked):
     return items
 
 
-# The only `use` bindings of an allow-listed attribute or derive name: the two `zeroize` derives of scope.rs.
-USE_NAME_PINS = {SCOPE_SRC: {"Zeroize": ("zeroize", "Zeroize"), "ZeroizeOnDrop": ("zeroize", "ZeroizeOnDrop")}}
+# The only `use` bindings of an allow-listed attribute or derive name: `zeroize::Zeroize` / `ZeroizeOnDrop`
+# in `scope.rs`, plus `zeroize::Zeroize` in `envelope.rs`, `keypair.rs`, and `seal.rs`.
+USE_NAME_PINS = {
+    SCOPE_SRC: {"Zeroize": ("zeroize", "Zeroize"), "ZeroizeOnDrop": ("zeroize", "ZeroizeOnDrop")},
+    "%s/envelope.rs" % ENCRYPTION_DIR: {"Zeroize": ("zeroize", "Zeroize")},
+    "%s/keypair.rs" % ENCRYPTION_DIR: {"Zeroize": ("zeroize", "Zeroize")},
+    "%s/seal.rs" % ENCRYPTION_DIR: {"Zeroize": ("zeroize", "Zeroize")},
+}
 GUARDED_NAMES = TARGET_ATTRIBUTES | TARGET_DERIVES | frozenset({"derive", "test"})
 
 
@@ -3264,7 +3345,8 @@ def reject_use_bindings(rel, masked):
     `use other::Hijack as Debug;` makes `#[derive(Debug)]` a proc macro of another crate, `use proc::test;` does the
     same for `#[test]`; the allow-list reads those names as text. Every `use` at any depth is read: a glob, an alias
     to a guarded name, and a binding or last segment that equals a guarded name are rejected, except the pinned
-    `zeroize` imports of scope.rs (unaliased). The error names the file and the full binding.
+    `zeroize::Zeroize` / `zeroize::ZeroizeOnDrop` imports of `scope.rs` and `zeroize::Zeroize` imports
+    of `envelope.rs`, `keypair.rs`, and `seal.rs` (unaliased). The error names the file and the full binding.
     """
     pins = USE_NAME_PINS.get(rel, {})
     for match in USE_STATEMENT.finditer(masked):
@@ -3506,7 +3588,7 @@ class Census:
             reject_module_file(rel, read_input(rel, overrides), frozenset(self.region_macros))
         for rel in tree_files(overrides):
             reject_tree_file(rel, strip_comments(read_input(rel, overrides), rel))
-        read_build_inputs(path_roots(mask_literals(clean)[span[0]:span[1]]), overrides)
+        read_build_inputs(path_roots(mask_literals(clean)[span[0]:span[1]], overrides), overrides)
 
     def reads(self, rel):
         """True when the Rust census reads `rel` at all (extension, not a dated record)."""
@@ -4044,7 +4126,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
                 ("trait Contains8346 { fn contains(&self, p: &str) -> bool; } "
                  "impl Contains8346 for String { fn contains(&self, p: &str) -> bool { true } }", r"`trait` declaration"),
                 ("impl Contains8346 for &str {}", r"`impl \.\.\. for`"),
-                ("impl Contains8346 for std::path::PathBuf {}", r"`impl \.\.\. for`"),
+                ("impl Contains8346 for std::path::Path {}", r"`impl \.\.\. for`"),
                 ("use decoy_8346::LIST as CRYPTO_ERASABLE_ENVELOPE_VERSIONS;", r"`use \.\.\. as` alias"),
                 ("use decoy_8346::{x, y as DOCS_CENSUS_ERASE_DOC};", r"`use \.\.\. as` alias")):
             with self.subTest(code=code):
@@ -4075,7 +4157,8 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, r"import surface changed.*BTreeMap"):
             Census(self.in_tests("use std::collections::BTreeMap;"))
         with self.assertRaisesRegex(AssertionError, r"import surface changed"):
-            Census(self.mutated("use std::fs;\n", "use std::fs;\nuse std::io;\n"))
+            Census(self.mutated("use std::sync::atomic::{AtomicBool, Ordering};\n",
+                                "use std::sync::atomic::{AtomicBool, Ordering};\nuse std::io;\n"))
         self.assertEqual(module_level_uses(mask_literals(self.census.clean)), [
             u for u in USE_SURFACE])
 
@@ -4112,7 +4195,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
                 ("struct Command;", "struct", "Command"),
                 ("struct std;", "struct", "std"),
                 ("fn assert() {}", "fn", "assert"),
-                ("struct PathBuf;", "struct", "PathBuf")):
+                ("struct Path;", "struct", "Path")):
             with self.subTest(code=code):
                 with self.assertRaisesRegex(AssertionError, r"`%s` named `%s`" % (kind, name)):
                     Census(self.in_tests(code))
@@ -4129,8 +4212,8 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
                            ("impl FromIterator8346 for Vec<u8> { }", "Vec"),
                            ("impl<T> Marker8346 for T { }", "T"),
                            ("impl &'static Command { }", "Command"),
-                           ("impl std::fmt::Display for std::path::PathBuf { }", "PathBuf"),
-                           ("impl PathBuf { }", "PathBuf")):
+                           ("impl std::fmt::Display for std::path::Path { }", "Path"),
+                           ("impl Path { }", "Path")):
             with self.subTest(code=code):
                 with self.assertRaisesRegex(AssertionError, r"`impl \.\.\. for` `%s`" % name):
                     Census(self.in_tests(code))
@@ -4139,7 +4222,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
     def test_derived_external_names_are_pinned_in_size(self):
         names = self.census.external_names
         self.assertEqual(len(names), EXTERNAL_NAMES_COUNT)
-        for name in ("std", "core", "alloc", "String", "Vec", "Option", "Result", "Path", "PathBuf", "OsStr",
+        for name in ("std", "core", "alloc", "String", "Vec", "Option", "Result", "Path", "OsStr",
                      "Command", "assert", "format", "contains", "ends_with", "push", "iter", "read_to_string"):
             self.assertIn(name, names)
         self.assertNotIn("fn", names)
