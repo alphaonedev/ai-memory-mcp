@@ -385,11 +385,14 @@ fn loopback_only_admits_a_loopback_endpoint_4121() {
 
 // ─── structural: no probe builds a client around the gate ──────────────────
 
+/// Reachability probe source inspected by `doctor_builds_no_inference_client_around_the_gate_4121`.
+const DOCTOR_REACHABILITY_SRC: &str = "src/cli/doctor/sections_reachability.rs";
+
 /// The body of top-level `fn <name>(` in `src`, up to its closing `}` line.
 fn fn_body<'a>(src: &'a str, name: &str) -> &'a str {
-    let start = src.find(&format!("fn {name}(")).unwrap_or_else(|| {
-        panic!("fn {name} not found in src/cli/doctor/sections_reachability.rs")
-    });
+    let start = src
+        .find(&format!("fn {name}("))
+        .unwrap_or_else(|| panic!("fn {name} not found in {DOCTOR_REACHABILITY_SRC}"));
     let rest = &src[start..];
     let end = rest.find("\n}\n").map_or(rest.len(), |e| e + 3);
     &rest[..end]
@@ -402,9 +405,9 @@ fn fn_body<'a>(src: &'a str, name: &str) -> &'a str {
 #[test]
 fn doctor_builds_no_inference_client_around_the_gate_4121() {
     let src = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/doctor/sections_reachability.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(DOCTOR_REACHABILITY_SRC),
     )
-    .expect("read src/cli/doctor/sections_reachability.rs");
+    .unwrap_or_else(|e| panic!("read {DOCTOR_REACHABILITY_SRC}: {e}"));
     for probe_fn in [
         "section_llm_reachability_from_resolved",
         "section_embeddings_reachability_1598",

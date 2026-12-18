@@ -153,9 +153,24 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 /// Scan `src/cli/doctor.rs` and every `.rs` file recursively under `src/cli/doctor/`.
-/// Fails closed if `doctor.rs`, `src/cli/doctor/`, any file read, or UTF-8 decode fails.
+/// Fails closed if `doctor.rs`, `src/cli/doctor/`, any entry is a symlink or
+/// wrong file type, any file read fails, or UTF-8 decode fails.
 fn scan_doctor_tree(repo_root: &Path) -> Result<Vec<(String, Violation)>, String> {
     let root_file = repo_root.join("src/cli/doctor.rs");
+    let root_meta = std::fs::symlink_metadata(&root_file)
+        .map_err(|e| format!("stat {}: {e}", root_file.display()))?;
+    if root_meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing symlink at doctor root file: {}",
+            root_file.display()
+        ));
+    }
+    if !root_meta.is_file() {
+        return Err(format!(
+            "expected regular file at doctor root: {}",
+            root_file.display()
+        ));
+    }
     let root_src = std::fs::read_to_string(&root_file)
         .map_err(|e| format!("read {}: {e}", root_file.display()))?;
     let mut findings: Vec<(String, Violation)> = scan(&root_src)
@@ -164,6 +179,20 @@ fn scan_doctor_tree(repo_root: &Path) -> Result<Vec<(String, Violation)>, String
         .collect();
 
     let sub_dir = repo_root.join("src/cli/doctor");
+    let sub_meta = std::fs::symlink_metadata(&sub_dir)
+        .map_err(|e| format!("stat {}: {e}", sub_dir.display()))?;
+    if sub_meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing symlink at doctor directory: {}",
+            sub_dir.display()
+        ));
+    }
+    if !sub_meta.is_dir() {
+        return Err(format!(
+            "expected directory at doctor path: {}",
+            sub_dir.display()
+        ));
+    }
     let mut sub_files = Vec::new();
     collect_rs_files(&sub_dir, &mut sub_files)?;
     sub_files.sort();
@@ -254,11 +283,42 @@ fn ratchet_refuses_planted_posture_env_in_doctor_submodule_10121() {
         utf8_err.contains("bad_utf8.rs"),
         "unexpected error: {utf8_err}"
     );
+    std::fs::remove_file(doctor_dir.join("bad_utf8.rs")).expect("remove bad_utf8.rs");
+
+    // Symlinks under src/cli/doctor/, at doctor.rs, and at src/cli/doctor/ fail closed.
+    #[cfg(unix)]
+    {
+        let target = root.join("outside.rs");
+        std::fs::write(&target, "fn outside() {}\n").expect("write outside.rs");
+        let sub_link = doctor_dir.join("link.rs");
+        std::os::unix::fs::symlink(&target, &sub_link).expect("symlink submodule");
+        let err = scan_doctor_tree(root).expect_err("symlink submodule must fail closed");
+        assert!(err.contains("refusing symlink"), "unexpected error: {err}");
+        std::fs::remove_file(&sub_link).expect("remove sub_link");
+
+        let root_file = root.join("src/cli/doctor.rs");
+        let saved_root = std::fs::read_to_string(&root_file).expect("save doctor.rs");
+        std::fs::remove_file(&root_file).expect("remove doctor.rs");
+        std::os::unix::fs::symlink(&target, &root_file).expect("symlink doctor.rs");
+        let err = scan_doctor_tree(root).expect_err("symlink doctor.rs must fail closed");
+        assert!(err.contains("refusing symlink"), "unexpected error: {err}");
+        std::fs::remove_file(&root_file).expect("remove root symlink");
+        std::fs::write(&root_file, saved_root).expect("restore doctor.rs");
+
+        let sub_dir = root.join("src/cli/doctor");
+        let moved_dir = root.join("real_doctor_dir");
+        std::fs::rename(&sub_dir, &moved_dir).expect("move doctor dir");
+        std::os::unix::fs::symlink(&moved_dir, &sub_dir).expect("symlink doctor dir");
+        let err = scan_doctor_tree(root).expect_err("symlink doctor dir must fail closed");
+        assert!(err.contains("refusing symlink"), "unexpected error: {err}");
+        std::fs::remove_file(&sub_dir).expect("remove dir symlink");
+        std::fs::rename(&moved_dir, &sub_dir).expect("restore doctor dir");
+    }
 
     // Missing src/cli/doctor/ directory fails closed.
     std::fs::remove_dir_all(root.join("src/cli/doctor")).expect("remove doctor dir");
     let dir_err = scan_doctor_tree(root).expect_err("missing doctor dir must fail closed");
-    assert!(dir_err.contains("read_dir"), "unexpected error: {dir_err}");
+    assert!(dir_err.contains("stat"), "unexpected error: {dir_err}");
 }
 
 /// The base file, with only the allowlisted functions, scans clean; every
