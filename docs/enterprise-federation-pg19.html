@@ -1,15 +1,15 @@
 <!--
   Copyright 2026 AlphaOne LLC
   SPDX-License-Identifier: Apache-2.0
-  Enterprise Federation Full-Security Deployment Guide (PG 19.0 + AGE 1.7.0 + pgvector 0.8.7, v1.0.2 Patch 2).
+  Enterprise Federation Full-Security Deployment Guide (PG 19.0 + AGE 1.7.0 + pgvector 1.0.0, v1.0.2 Patch 2).
 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>ai-memory &middot; Enterprise Federation Full-Security Guide (PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7)</title>
-<meta name="description" content="Complete v1.0.2 (Patch 2) Enterprise Federation deployment guide: PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7, sslmode=verify-full + ECDSA P-256 SCRAM-SHA-256-PLUS channel binding, mTLS allowlists &amp; peer pins, Ed25519 signing &amp; nonces, outbound namespace scoping, W-of-N quorum, all 32 asi-hard knobs, and 25/25 ai-memory doctor --posture enterprise-federation PASS.">
+<title>ai-memory &middot; Enterprise Federation Full-Security Guide (PostgreSQL 19.0 + AGE 1.7.0 + pgvector 1.0.0)</title>
+<meta name="description" content="Complete v1.0.2 (Patch 2) Enterprise Federation deployment guide: PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0, sslmode=verify-full + ECDSA P-256 SCRAM-SHA-256-PLUS channel binding, mTLS allowlists &amp; peer pins, Ed25519 signing &amp; nonces, outbound namespace scoping, W-of-N quorum, all 32 asi-hard knobs, and 25/25 ai-memory doctor --posture enterprise-federation PASS.">
 <meta name="theme-color" content="#0c0b08">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/enterprise-federation-pg19.html">
 <meta name="color-scheme" content="light dark">
@@ -231,10 +231,10 @@ footer a{color:var(--ink-mid)}
   <div class="container">
     <span class="eyebrow">Deployment Guide &middot; Tiers 3&ndash;5 (Certified Enterprise Federation)</span>
     <h1>Enterprise Federation Full-Security Guide</h1>
-    <p class="tagline">End-to-end hardened deployment on <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong>: <code>sslmode=verify-full</code> with ECDSA P-256 <code>SCRAM-SHA-256-PLUS</code> channel binding, mTLS fingerprint allowlists &amp; peer pins, Ed25519 signing &amp; nonces, outbound namespace scoping, W-of-N quorum, all <strong>32 <code>asi-hard</code> knobs</strong>, and achieving <strong>25/25 <code>ai-memory doctor --posture enterprise-federation</code> PASS</strong>.</p>
+    <p class="tagline">End-to-end hardened deployment on <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</strong>: <code>sslmode=verify-full</code> with ECDSA P-256 <code>SCRAM-SHA-256-PLUS</code> channel binding, mTLS fingerprint allowlists &amp; peer pins, Ed25519 signing &amp; nonces, outbound namespace scoping, W-of-N quorum, all <strong>32 <code>asi-hard</code> knobs</strong>, and achieving <strong>25/25 <code>ai-memory doctor --posture enterprise-federation</code> PASS</strong>.</p>
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
-      <span class="pill hi">PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</span>
+      <span class="pill hi">PG 19.0 + AGE 1.7.0 + pgvector 1.0.0</span>
       <span class="pill good">Phase 1: 100% PASS (#10684 @ 9f6e50992) &middot; 5/5 GA Standards &middot; AI NHI Certified YES</span>
       <span class="pill good">&sect;7 STATUS=LIVE (2026-12-08 &middot; 246fec10efa9)</span>
       <span class="pill good">25/25 Enterprise-Federation Doctor Checks (Both Architectures)</span>
@@ -250,7 +250,7 @@ footer a{color:var(--ink-mid)}
 <section id="stack">
   <div class="container">
     <span class="eyebrow">1. Certified Data Tier &amp; Build</span>
-    <h2>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</h2>
+    <h2>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</h2>
     <p class="lede">Build <code>ai-memory</code> on Rust 1.100.1 with <code>--features sal,sal-postgres</code> (101 CLI subcommands including <code>migrate</code>, <code>schema-init</code>, and <code>cost</code>). On PostgreSQL, agents never connect directly to the database: every request terminates at <code>ai-memory serve</code> over HTTPS, where <code>postgres_route_gate</code> serves 84 of the 97 unique paths (97 of 111 route registrations) and answers the remaining 13 with a uniform <code>501 NOT IMPLEMENTED</code>.</p>
 
     <div class="cards">
@@ -271,7 +271,7 @@ ai-memory schema-init</code></pre>
     </div>
 
     <div class="callout" style="border-left-color:var(--vital)">
-      <strong>Phase 1 Live Two-Node Certification (<code>#10684</code> CLOSED @ <code>release/v1.0.0 @ 9f6e509929e2</code>):</strong> Verified live across heterogeneous <strong>Linux x86_64 &harr; macOS arm64</strong> nodes running native PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 (<code>sslmode=verify-full</code>), <code>asi-hard</code>, bidirectional mTLS + cert-to-agent binding + peer pins, 4-role separation, and Batman-Active Mode Forms 1&ndash;7: <strong>25/25</strong> posture PASS on both nodes, <strong>69/69</strong> cluster/security/federation/DR + <strong>12/12</strong> MCP/sync/signed-PG-backup PASS, <strong>5/5 GA Standards PASS</strong> (including live <code>pg_dump</code>/<code>pg_restore</code> 100% row + MD5 + 768-dim vector parity), and formal <strong>AI NHI Existence-Bet Certification: CERTIFIED YES</strong>. Three transparent v1.0.0 boundaries (<code>#8255</code> PG Form 2 atomiser, <code>#2217</code> PG spine-write ceremonies on sidecar, <code>#9926</code> MCP session signer via mTLS <code>sync-daemon</code>) were subsequently confirmed across <strong>Phase 2 &amp; Phase 3 DigitalOcean 3-Continent Cloud V&amp;V (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687"><code>#10687</code> CLOSED</a>: 15 droplets / 9 peers, 68/68 PASS, 7,855 Atlas corpus, 1,000-NHI Hive, 10m+3m soak 0 errors)</strong>. <a href="testing/">Full Test Results &amp; Peer-Review Kit &rarr;</a>
+      <strong>Phase 1 Live Two-Node Certification (<code>#10684</code> CLOSED @ <code>release/v1.0.0 @ 9f6e509929e2</code>):</strong> Verified live across heterogeneous <strong>Linux x86_64 &harr; macOS arm64</strong> nodes running native PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 (<code>sslmode=verify-full</code>), <code>asi-hard</code>, bidirectional mTLS + cert-to-agent binding + peer pins, 4-role separation, and Batman-Active Mode Forms 1&ndash;7: <strong>25/25</strong> posture PASS on both nodes, <strong>69/69</strong> cluster/security/federation/DR + <strong>12/12</strong> MCP/sync/signed-PG-backup PASS, <strong>5/5 GA Standards PASS</strong> (including live <code>pg_dump</code>/<code>pg_restore</code> 100% row + MD5 + 768-dim vector parity), and formal <strong>AI NHI Existence-Bet Certification: CERTIFIED YES</strong>. Three transparent v1.0.0 boundaries (<code>#8255</code> PG Form 2 atomiser, <code>#2217</code> PG spine-write ceremonies on sidecar, <code>#9926</code> MCP session signer via mTLS <code>sync-daemon</code>) were subsequently confirmed across <strong>Phase 2 &amp; Phase 3 DigitalOcean 3-Continent Cloud V&amp;V (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10687"><code>#10687</code> CLOSED</a>: 15 droplets / 9 peers, 68/68 PASS, 7,855 Atlas corpus, 1,000-NHI Hive, 10m+3m soak 0 errors)</strong>. <a href="testing/">Full Test Results &amp; Peer-Review Kit &rarr;</a>
     </div>
 
     <div class="callout bad">
@@ -384,7 +384,7 @@ ai-memory sync-daemon \
           <tr><td>22</td><td><code>backup manifest signing</code></td><td>Operator pubkey resolves AND any local <code>operator.key</code> matches it (checked on both SQLite and <code>sal-postgres</code>).</td><td>Provision matching <code>operator.key.pub</code> (and <code>operator.key</code> if signing locally).</td></tr>
           <tr><td>23</td><td><code>federation outbound scope</code></td><td>Posture armed, quorum peers are valid HTTPS URLs, and <code>AI_MEMORY_FED_PEER_OUTBOUND_SCOPE</code> maps every peer to narrowed <code>allowed_namespaces</code> (no <code>"**"</code>, no orphans).</td><td>Set <code>AI_MEMORY_FED_PEER_OUTBOUND_SCOPE</code> JSON for every peer; restart after edits.</td></tr>
           <tr><td>24</td><td><code>row attestation trust anchor</code></td><td><code>TrustAnchor::from_key_dir()</code> loads &ge;1 valid agent <code>.pub</code> key from the operator key directory.</td><td>Enroll agent <code>.pub</code> keys in the mode-<code>0700</code> key directory (see <a href="zero-touch-trust.html">Zero-Touch Trust</a>).</td></tr>
-          <tr><td>25</td><td><code>data tier</code></td><td><strong>PG:</strong> DSN pins <code>sslmode=verify-full</code> AND live 5 s read-only probe verifies PostgreSQL 19.0 + BOTH <code>vector</code> (0.8.7) AND <code>age</code> (1.7.0) extensions installed. <strong>SQLite:</strong> PASS (N/A).</td><td>Point <code>AI_MEMORY_STORE_URL_FILE</code> at PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 with <code>sslmode=verify-full&amp;sslrootcert=...</code>.</td></tr>
+          <tr><td>25</td><td><code>data tier</code></td><td><strong>PG:</strong> DSN pins <code>sslmode=verify-full</code> AND live 5 s read-only probe verifies PostgreSQL 19.0 + BOTH <code>vector</code> (1.0.0) AND <code>age</code> (1.7.0) extensions installed. <strong>SQLite:</strong> PASS (N/A).</td><td>Point <code>AI_MEMORY_STORE_URL_FILE</code> at PG 19.0 + AGE 1.7.0 + pgvector 1.0.0 with <code>sslmode=verify-full&amp;sslrootcert=...</code>.</td></tr>
         </tbody>
       </table>
     </div>

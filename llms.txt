@@ -1,6 +1,6 @@
 # ai-memory
 
-> Open-source (Apache License 2.0) cryptographically attested, fail-closed persistent memory and coordination substrate for autonomous AI agents (NHIs), clusters, swarms, and hives. Ships one Rust binary (`v1.0.0`, schema `v109`) supporting two first-class topologies: **Track 1: Singleton Local-First MCP (SQLite)** and **Track 2: Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode** on PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7.
+> Open-source (Apache License 2.0) cryptographically attested, fail-closed persistent memory and coordination substrate for autonomous AI agents (NHIs), clusters, swarms, and hives. Ships one Rust binary (`v1.0.0`, schema `v109`) supporting two first-class topologies: **Track 1: Singleton Local-First MCP (SQLite)** and **Track 2: Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode** on PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0.
 
 ## Machine-Readable Quick Decision Tree (For Autonomous AI Agents)
 
@@ -9,7 +9,7 @@ Choose your setup track before installing:
 - **Track 1 -- Singleton MCP Configuration (single agent, laptop, workstation, edge/IoT, or single-node server):**
   Use local SQLite + FTS5 + HNSW over stdio MCP (`--tier autonomous --profile core` for 7 core tools + `memory_capabilities`, or `--profile full` for all 106 tools) with optional Batman-Active Mode (Forms 1-7). Zero external database required.
 - **Track 2 -- Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode (multi-agent clusters, swarms, hives, cross-host fleets):**
-  Pair native PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7 (`sslmode=verify-full`, ECDSA P-256 `SCRAM-SHA-256-PLUS`, `AI_MEMORY_SECURITY_PROFILE=asi-hard` 32/32 pinned knobs, `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1`, 4-role separation, mTLS + Ed25519 PoP attestation, Google A2A 1.0) with dual-surface MCP (local 106-tool Batman-Active MCP + mTLS/Ed25519 federated PG 19 endpoint). Verify `ai-memory doctor --posture enterprise-federation --json` returns `25/25 PASS` (exit 0).
+  Pair native PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0 (`sslmode=verify-full`, ECDSA P-256 `SCRAM-SHA-256-PLUS`, `AI_MEMORY_SECURITY_PROFILE=asi-hard` 32/32 pinned knobs, `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1`, 4-role separation, mTLS + Ed25519 PoP attestation, Google A2A 1.0) with dual-surface MCP (local 106-tool Batman-Active MCP + mTLS/Ed25519 federated PG 19 endpoint). Verify `ai-memory doctor --posture enterprise-federation --json` returns `25/25 PASS` (exit 0).
 
 ## Single-Fetch Complete Playbook
 

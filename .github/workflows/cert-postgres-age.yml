@@ -4,14 +4,14 @@
 # `[self-hosted, fed]` (either fed node, label `fed`: f2 linux-fed or
 # f1 macos-fed; native tier via the per-node URL file) and points AI_MEMORY_TEST_POSTGRES_URL /
 # AI_MEMORY_TEST_AGE_URL at the node's ALWAYS-UP native cert tier
-# (PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7, TLS verify-full, port 5445), read from
+# (PostgreSQL 19.0 + AGE 1.7.0 + pgvector 1.0.0, TLS verify-full, port 5445), read from
 # $HOME/.ai-memory-ci-fed-url. The former per-PR `docker build`/pull of
 # deploy/docker-1461/Dockerfile.pg-age-vector + `docker run` is REMOVED (the
 # tier it constructed now exists continuously). The cert EVIDENCE is
 # preserved: "Resolve certified stack pins from deploy SSOT" still reads the
 # expected versions from deploy/docker-1461/provision/lib.sh, and "Assert
 # certified stack versions" still HARD-FAILS on ANY drift from the pinned
-# 19.0 / 1.7.0 / 0.8.7 — now measured on the live native tier. The historical
+# 19.0 / 1.7.0 / 1.0.0 — now measured on the live native tier. The historical
 # image-build narrative below is retained for provenance; the mechanics it
 # describes were the GitHub-hosted construction path, not what runs today.
 #
@@ -58,7 +58,7 @@
 #                          c6b043d1c8f4909331b9080d6640b487782fc958). Apache AGE 1.7.0,
 #                          built from upstream PG19 branch commit c6b043d (not a tagged
 #                          Apache release; upstream has no 1.7.0 release for PostgreSQL 19)
-#   * pgvector     0.8.7  (PGVECTOR_APT_VERSION, pgdg apt)
+#   * pgvector     1.0.0  (PGVECTOR_APT_VERSION, pgdg apt)
 #
 # `deploy/docker-1461/Dockerfile.pg-age-vector` bumps the official PostgreSQL
 # image's server to the exact pinned minor via a pgdg `apt --only-upgrade`
@@ -132,7 +132,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
   # AI_MEMORY_TEST_POSTGRES_URL / AI_MEMORY_TEST_AGE_URL are NO LONGER hardcoded
   # here — they are read at runtime from the node's $HOME/.ai-memory-ci-fed-url
-  # (the always-up native cert tier: PG 19.0 + AGE 1.7.0 + pgvector 0.8.7, TLS
+  # (the always-up native cert tier: PG 19.0 + AGE 1.7.0 + pgvector 1.0.0, TLS
   # verify-full, port 5445) by the "Point at the native enterprise-fed tier"
   # step below, which threads them through $GITHUB_ENV to every later step.
 
@@ -145,7 +145,7 @@ jobs:
     # `docker run` container is GONE (the tier the job used to construct now
     # exists continuously); the cert EVIDENCE is unchanged — the "Assert
     # certified stack versions" step still hard-fails on ANY drift from the
-    # SSOT-pinned 19.0 / 1.7.0 / 0.8.7, now read off the live native tier.
+    # SSOT-pinned 19.0 / 1.7.0 / 1.0.0, now read off the live native tier.
     runs-on: [self-hosted, fed]
     # 2026-08-26 rigid-security-controls: never schedule a fork PR onto the
     # self-hosted enterprise-fed node (defence-in-depth behind the Actions
@@ -265,7 +265,7 @@ jobs:
             exit 1
           fi
           # Both the pg and AGE test URLs are the same ephemeral db on the
-          # native tier (a single PG 19.0 + AGE 1.7.0 + pgvector 0.8.7
+          # native tier (a single PG 19.0 + AGE 1.7.0 + pgvector 1.0.0
           # instance). Setting AI_MEMORY_TEST_AGE_URL is what stops the
           # AGE-backed cells from self-skipping — the whole point of the in-PR
           # cert evidence (#2548).
@@ -302,7 +302,7 @@ jobs:
             echo "CERT_EXPECTED_PG_VERSION=${EXPECTED_PG_VERSION}"
             echo "CERT_EXPECTED_AGE_VERSION=${EXPECTED_AGE_VERSION}"
             # pg_extension.extversion for pgvector reports the bare semver
-            # (e.g. "0.8.7"), never the pgdg package suffix — strip it here
+            # (e.g. "1.0.0"), never the pgdg package suffix — strip it here
             # once so the assert step below has no literal of its own.
             echo "CERT_EXPECTED_PGVECTOR_VERSION=${PGVECTOR_APT_VERSION%%-*}"
           } >> "$GITHUB_ENV"
@@ -383,7 +383,7 @@ jobs:
             *) echo "::error::expected Apache AGE exactly $CERT_EXPECTED_AGE_VERSION (certified, deploy/docker-1461/provision/lib.sh EXPECTED_AGE_VERSION), got '$age_ver' — CI must not certify a version it does not run (§5.4(3))"; exit 1 ;;
           esac
           # pgvector must match the SSOT-pinned semver exactly: extversion
-          # carries no suffix, so 0.8.70 or 0.8.7-1 is a different build (#9968).
+          # carries no suffix, so 1.0.00 or 1.0.0-1 is a different build (#9968).
           case "$vec_ver" in
             "") echo "::error::pgvector extension not present"; exit 1 ;;
             "$CERT_EXPECTED_PGVECTOR_VERSION") echo "pgvector $vec_ver == certified ${CERT_EXPECTED_PGVECTOR_VERSION} OK" ;;

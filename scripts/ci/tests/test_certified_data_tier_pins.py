@@ -1,7 +1,7 @@
 """Certified data tier ratchet over the whole tracked tree (#9927, #9965-#9973).
 
 Operator orders c4f4d408 and 111f59db (ai-memory, p10): the certified data
-tier is ONE exact build: PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7.
+tier is ONE exact build: PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0.
 Apache AGE 1.7.0 is built from upstream PG19 branch commit c6b043d plus
 upstream fix commit 06ce678d (apache/age#2581, the IsTransactionState guard
 of apache/age#2580); it is not a tagged Apache release. The tier base image
@@ -18,7 +18,7 @@ holds the invariant five ways:
 * Every tracked file is scanned (a file that is not UTF-8 is decoded as
   latin-1 and scanned, and must be listed in BINARY_PATHS with its reason).
   A finding is: a stale-tier statement (PostgreSQL 18 in any spelling, Apache
-  AGE 1.8.x, pgvector below 0.8.7); a binding of a tier key to a version
+  AGE 1.8.x, pgvector below 1.0.0); a binding of a tier key to a version
   other than the certified one, in any form (shell default or assignment,
   typed constant, alias, YAML key or YAML parent, a quoted key in a dict,
   JSON object, tuple or match arm); an AGE commit sha or short sha other than
@@ -32,7 +32,7 @@ holds the invariant five ways:
 * The consumers that build or assert the tier name the SSOT values, and
   every AGE builder runs the patch applier.
 * The version assertions of the workflows are executed over a table of near
-  misses (19.01, 1.7.00, 0.8.70 ...) and must refuse every one.
+  misses (19.01, 1.7.00, 1.0.00 ...) and must refuse every one.
 * The scanner is table-tested over every stale and drifted form and bounded
   in time on 100K-line inputs.
 
@@ -72,7 +72,7 @@ EXPECTED_SSOT = {
     "AGE_PATCH_SHA256": "7efe593224097d43bd6779075388e16ae793f555da0ff3c5ced951d9b906d20c",
     "AGE_PATCHED_FILE_SHA256": "3156a9b8ce13246fab82a07091303ad61a05981bdb3f88998b4e97bb778c640b",
 }
-EXPECTED_PGVECTOR_PREFIX = "0.8.7-"
+EXPECTED_PGVECTOR_PREFIX = "1.0.0-"
 SHORT_SHA_LEN = 7
 
 # The exact wording every current doc and the changelog use for the AGE build.
@@ -91,8 +91,8 @@ STALE_FORMS = {
     "postgres-pkg-18": re.compile(r"(?i)postgresql-(?:[a-z]+-){0,3}18(?![\w.])"),
     # Apache AGE 1.8.x in any spelling (AGE 1.8.0, AGE1.8.0, age-1.8.0, 1.8.0~rc0)
     "age-1.8": re.compile(r"(?i)\bage" + SEP + r"v?1\.8(?:\.\d+)?(?![\d])|1\.8\.0~rc\d"),
-    # pgvector below the certified patch
-    "pgvector-old": re.compile(r"(?i)(?:pgvector|pgv|vector)" + SEP + r"v?0\.8\.[0-6](?![\d])"),
+    # pgvector below the certified 1.0.0 release
+    "pgvector-old": re.compile(r"(?i)(?:pgvector|pgv|vector)" + SEP + r"v?0\.8\.\d+(?![\d])"),
     # SSOT variables removed when AGE became a pinned-commit source build
     "removed-ssot-var": re.compile(r"\bAGE_(?:APT_VERSION|BASE_IMAGE)\b"),
 }
@@ -103,7 +103,7 @@ STALE_FORMS = {
 TIER_WORD = re.compile(r"(?i)postgres|(?<![a-z])pg(?![a-z])|pgdg|pgvector|(?<![a-z])age(?![a-z])|apache age")
 BARE_STALE = re.compile(r"(?<![\w.])(?:18\.\d+|1\.8\.\d+)(?![\d.]*[0-9A-Za-z%])(?!\s*(?:ms|µs|us|ns)\b)")
 VECTOR_WORD = re.compile(r"(?i)pgvector")
-BARE_OLD_VECTOR = re.compile(r"(?<![\w.])0\.8\.[0-6](?![\d.]*[0-9A-Za-z%])")
+BARE_OLD_VECTOR = re.compile(r"(?<![\w.])0\.8\.\d+(?![\d.]*[0-9A-Za-z%])")
 # The tested alternate matrix (PG 16 + AGE 1.6.0 + pgvector 0.8.2 or 0.8.4)
 # is not the certified tier: an old pgvector beside BOTH alternate members
 # is the alternate, everywhere else it is a finding.
@@ -140,7 +140,7 @@ def certified_value(kind, value):
         return value in {"19", "19.0", "190000"} or value.startswith("19.0-")
     if kind == "age":
         return value == "1.7.0"
-    return value == "0.8.7" or value.startswith("0.8.7-")
+    return value == "1.0.0" or value.startswith("1.0.0-")
 
 
 # Words a tier pin's name may carry beside the component and the version word.
@@ -186,7 +186,7 @@ def key_kind(key):
 # --- exact comparison (#9968) ------------------------------------------------
 PREFIX_GLOB = re.compile(r"\$\{?([A-Za-z_]*(?:VERSION|MAJOR)[A-Za-z_]*)\}?\"?\*(?=[)\] \"])")
 GREP_CALL = re.compile(r"\bgrep((?:\s+-[A-Za-z]+)*)\s+(['\"])([^'\"]{0,200})\2")
-CERTIFIED_DOTTED = re.compile(r"(?<![\d.])(?:19\.0|1\.7\.0|0\.8\.7)(?![\d])|\$\{?\w*(?:PG|AGE|VECTOR)\w*(?:VERSION|MAJOR)")
+CERTIFIED_DOTTED = re.compile(r"(?<![\d.])(?:19\.0|1\.7\.0|1\.0\.0)(?![\d])|\$\{?\w*(?:PG|AGE|VECTOR)\w*(?:VERSION|MAJOR)")
 TIER_VAR_NAME = re.compile(r"PG|AGE|VECTOR|POSTGRES")
 
 # --- base image digest (#9969) -----------------------------------------------
@@ -205,6 +205,16 @@ HISTORY_PREFIXES = {
     "changelog.d/4654.fixed.md": "fragment of an earlier change, history",
     "changelog.d/6161.fixed.md": "fragment of an earlier change, history",
     "changelog.d/8224.changed.md": "fragment of the PG 18.6 move, history",
+    "changelog.d/9235.fixed.md": "fragment of the PG 16 coverage preflight fix citing pgvector 0.8.7, history",
+    "changelog.d/9927.changed.md": "fragment of the PG 19.0 + pgvector 0.8.7 move, history",
+    ".github/release-body-v1.0.0.md": "published v1.0.0 release notes, immutable history",
+    ".github/release-body-v1.0.1.md": "published v1.0.1 release notes, immutable history",
+    ".github/release-body-v1.0.2.md": "published v1.0.2 release notes, immutable history",
+    "benchmarks/v1.0.0-ga/": "published v1.0.0 GA benchmark suite scripts, immutable history",
+    "deploy/do-v100/results/": "captured v1.0.0 DO cloud run results, immutable history",
+    "docs/certification/signoff-913f27eccc1f7b418b72d2ae618fbe3ea13141e1.json": "signed v1.0.1 release certification record, immutable history",
+    "docs/v1.0.0/": "v1.0.0 release notes and campaign records, immutable history",
+    "docs/benchmarks/v1.0.0-ga-benchmark-suite.md": "published v1.0.0 GA benchmark suite doc, immutable history",
     "audits/": "dated audit campaign records",
     "docs/audit/": "dated audit records",
     "docs/reviews/": "dated review records and their evidence",
@@ -299,9 +309,6 @@ LINE_ALLOW = {
     ('changelog.d/3297.docs.md',
      'both backends (not AGE Cypher). Re-verified on AGE **1.8.0**:'):
         'fragment of an earlier change, history',
-    ('changelog.d/9927.changed.md',
-     'Certified data tier (#9927): the v1.0.0 enterprise-federation tier moves to PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 (operator directives c4f4d408 and 111f59db). Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19), is pinned by its full commit sha as `AGE_SOURCE_COMMIT` in `deploy/docker-1461/provision/lib.sh`; `Dockerfile.pg-age-vector` builds that commit plus the one pinned upstream fix (#9965) on the official PostgreSQL 19 base image pinned by digest (`PG_BASE_IMAGE`) and checks `git rev-parse HEAD`. `AGE_VERSION_CANONICAL` is now `1.7.0` (1.8.0 reports as a tested non-canonical version), the CI cert jobs require PostgreSQL 19, and every current doc states the triple with the exact provenance sentence. The PG 16 + AGE 1.6.0 alternate matrix is unchanged. The ratchet `scripts/ci/tests/test_certified_data_tier_pins.py` fails CI on any tracked file that states an earlier tier outside a marked history region or a named allowlist entry.'):
-        'the PG 19 move names AGE 1.8.0 as the tested non-canonical version',
     ('scripts/ci/tests/data/certification_scope_8262_pins.json',
      '{"file": "CHANGELOG.md", "text": "- **Measured end-to-end** (two `--release --features sal-postgres` daemons, same host, same live PG 18.4 instance, interleaved to bracket drift, HTTP keep-alive, n=300): `memory_load_family` p50 **53.84 ms -> 2.59 ms (20.8x)**, p99 78.26 -> 4.17 ms. The pre-fix figure independently reproduces the 54.27 ms p50 recorded in #2580."},'):
         'pins a released CHANGELOG line, history',
@@ -327,7 +334,7 @@ LINE_ALLOW = {
      'The image layers pgvector 0.8.5 onto the AGE base.'):
         'check-docs-vs-ssot names the stale forms it refuses, and its self-test plants one',
     ('scripts/check-docs-vs-ssot.sh',
-     'echo "FAIL: self-test — gate did NOT catch the stale pgvector patch (0.8.5 vs SSOT 0.8.7)" >&2'):
+     'echo "FAIL: self-test — gate did NOT catch the stale pgvector patch (0.8.5 vs SSOT 1.0.0)" >&2'):
         'check-docs-vs-ssot names the stale forms it refuses, and its self-test plants one',
     ('scripts/ci/ensure-age-extension.py',
      '# #2581: no catalog read in is_age_extension_exists() outside a live transaction).  Stock 1.8.0'):
@@ -354,14 +361,41 @@ LINE_ALLOW = {
      '| pgvector (Rust binding crate) | **0.4** | `Cargo.toml` → `pgvector = "0.4"` |'):
         'the Rust binding crate pgvector 0.4, not the server extension',
     ('docs/enterprise-deployment.md',
-     '| pgvector | **0.8.7** (`PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+2`; Rust binding crate `pgvector = "0.4"`) |'):
+     '| pgvector | **1.0.0** (`PGVECTOR_APT_VERSION=1.0.0-1.pgdg13+1`; Rust binding crate `pgvector = "0.4"`) |'):
         'the Rust binding crate pgvector 0.4, not the server extension',
     ('docs/postgres-age-guide.md',
-     '| pgvector | **0.8.7** (certified) | Faster HNSW, with the upstream fix for HNSW-vacuuming index corruption. SSOT: `PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+2`. **Required**: the `sal-postgres` Cargo feature pulls `dep:pgvector` (Rust binding crate `pgvector = "0.4"`) which maps Rust vectors to the Postgres `vector` column type. |'):
+     '| pgvector | **1.0.0** (certified) | Iterative HNSW scans enabled by default (`hnsw.iterative_scan = strict_order`) plus PG 19 async index I/O. SSOT: `PGVECTOR_APT_VERSION=1.0.0-1.pgdg13+1`. **Required**: the `sal-postgres` Cargo feature pulls `dep:pgvector` (Rust binding crate `pgvector = "0.4"`) which maps Rust vectors to the Postgres `vector` column type. |'):
         'the Rust binding crate pgvector 0.4, not the server extension',
     ('scripts/ci/tests/test_pg_env_preflight_9235.py',
      'SERVER_VERSION = "16.16 (Debian 16.16-1.pgdg13+1)"'):
         'fixture of the hosted-runner PostgreSQL 16 that the coverage preflight diagnoses (#9235), not the tier',
+    ('scripts/ci/tests/test_pg_env_preflight_9235.py',
+     'PKG_OUT = "postgresql-16 16.16-1.pgdg13+1\\npostgresql-16-pgvector 0.8.7-1.pgdg13+2\\n"'):
+        'fixture of the hosted-runner PG 16 dpkg output that the coverage preflight diagnoses (#9235)',
+    ('scripts/ci/tests/test_pg_env_preflight_9235.py',
+     'self.assertIn("pkg (container pg-age): postgresql-16-pgvector 0.8.7-1.pgdg13+2", out)'):
+        'fixture assertion for the hosted-runner PG 16 dpkg output (#9235)',
+    ('ai-memory.spec',
+     'Apache AGE 1.7.0 / pgvector 0.8.7 parity, 104 MCP tools (--profile full),'):
+        'immutable v1.0.0-1 RPM changelog entry recording the shipped v1.0.0 GA tier',
+    ('docs/compliance/MISSION-CRITICAL-CERTIFICATION-STANDARD-v1.md',
+     '**Date:** 2026-09-09 (revision 4.5: pgvector 1.0.0 in §0.1, 2026-12-18; revision 4.4: PostgreSQL 19.0 + Apache AGE 1.7.0 in §0.1, 2026-11-22; revision 4.3: pgvector 0.8.7 in §0.1, 2026-10-23; revision 4.2: freeze line recorded in §6 and §7)'):
+        'revision-date log recording the prior revision 4.3 pgvector 0.8.7 date',
+    ('docs/benchmarks.html',
+     '<p class="lede">Captured <strong>2026-12-17</strong> on bare-metal Linux x86_64 comparing shipping <code>v1.0.1</code> (<code>0343926cd</code>) against <code>v1.0.2</code> (<code>--release --locked --features sal,sal-postgres</code>, released at signed tag <code>v1.0.2</code> @ <code>384c42425</code>, zero schema migration on <code>v109</code>) over ephemeral TLS <code>verify-full</code> <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong> and local SQLite WAL.</p>'):
+        'dated 2026-12-17 v1.0.2 bare-metal benchmark provenance row actually measured on pgvector 0.8.7',
+    ('docs/benchmarks.html',
+     '<tr><td class="op">v1.0.1 Wave-2 (Linux x86_64)</td><td><code>8b9ddd5a1</code></td><td>Linux 7.2.15 · Intel Core Ultra 5 225H (14 cores, 93.62 GiB) · PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</td><td><code>341cc91d6b447d21d9eb68e1facab830da00327f793dabce0f766057125487a9</code></td></tr>'):
+        'dated v1.0.1 bare-metal benchmark provenance row actually measured on pgvector 0.8.7',
+    ('docs/benchmarks.html',
+     '<tr><td class="op">v1.0.1 Wave-2 (macOS arm64)</td><td><code>8b9ddd5a1</code></td><td>Darwin 27.2.0 · Apple Silicon (10 cores, 32 GiB) · PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</td><td><code>5561d166f6c6fb90cba614afa57b82efb963add2813d86bb6c2e0b7969b40490</code></td></tr>'):
+        'dated v1.0.1 bare-metal benchmark provenance row actually measured on pgvector 0.8.7',
+    ('docs/benchmarks.html',
+     '<tr><td class="op">v1.0.1 PG Stage-2 <code>ts_rank</code> (Linux, PR #10743)</td><td><code>0196707f6</code></td><td>Linux 7.2.15 · PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</td><td><code>f2da819dc7a0159627c53371588713e512650da3f02d5734bb87d5708927d943</code></td></tr>'):
+        'dated v1.0.1 bare-metal benchmark provenance row actually measured on pgvector 0.8.7',
+    ('docs/benchmarks.html',
+     '<tr><td class="op">v1.0.1 PG Stage-2 <code>ts_rank</code> (macOS arm64, PR #10743)</td><td><code>0343926cd</code></td><td>Darwin 27.2.0 · Apple Silicon · PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</td><td><code>7820192ca1aa0e311c9a34316cf39095e97ff2e03a12b8431851309984f8c220</code></td></tr>'):
+        'dated v1.0.1 bare-metal benchmark provenance row actually measured on pgvector 0.8.7',
     ('scripts/test/test_apply_age_patch_9965.py',
      'self.write_ssot(dict(self.pins, AGE_SOURCE_COMMIT="0" * 40))'):
         'applier test plants an all-zero AGE_SOURCE_COMMIT to prove the applier refuses a wrong pin (#9982)',
@@ -375,7 +409,7 @@ LINE_ALLOW = {
      'r = run_versions_bytes(fs, defs, b"17.2\\nage=1.6.0\\nvector=0.8.5", d, "C.UTF-8")'):
         'negative fixture proving verify refuses uncertified PG/AGE/pgvector versions',
     ('scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py',
-     'b"NO node 1 pgvector is not 0.8.7 (got 0.8.5)"], repr(r.stdout[:160]))'):
+     'b"NO node 1 pgvector is not 1.0.0 (got 0.8.5)"], repr(r.stdout[:160]))'):
         'negative fixture asserting verify refusal output for uncertified pgvector 0.8.5',
     ('scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py',
      'rows = (b"", b"age=1.7.0\\n", b"age=1.7.0\\nage=1.7.0\\n", b"age=\\nage=\\n", b"age=1.6.0\\nage=1.6.0\\n", b"age=1.7.0\\nage=\\n")'):
@@ -384,13 +418,13 @@ LINE_ALLOW = {
      '("a reply piped to grep", "echo \\"$versions\\" | grep -qx \'age=1.7.0\'"),'):
         'negative fixture proving the shell-scan rejects piped grep on version replies',
     ('scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py',
-     '("a non-certified vector line before a certified one", "19.0\\nage=1.7.0\\nvector=0.8.5\\nvector=0.8.7\\n", True, False),'):
+     '("a non-certified vector line before a certified one", "19.0\\nage=1.7.0\\nvector=0.8.5\\nvector=1.0.0\\n", True, False),'):
         'negative fixture proving verify refuses mixed stale and certified vector lines',
     ('scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py',
-     '("vector=0.8.7 on the server_version line", "vector=0.8.7\\nage=1.7.0\\nvector=0.8.5\\n", True, False),'):
+     '("vector=1.0.0 on the server_version line", "vector=1.0.0\\nage=1.7.0\\nvector=0.8.5\\n", True, False),'):
         'negative fixture proving verify refuses swapped server_version and vector lines',
     ('scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py',
-     '("a mid-line age label beside a valid age line, other order", "19.0\\nx age=1.6.0\\nage=1.7.0\\nvector=0.8.7\\n", True, True))'):
+     '("a mid-line age label beside a valid age line, other order", "19.0\\nx age=1.6.0\\nage=1.7.0\\nvector=1.0.0\\n", True, True))'):
         'negative fixture proving verify ignores mid-line age=1.6.0 beside a valid age=1.7.0 line',
 }
 
@@ -699,20 +733,20 @@ ASSERT_WORKFLOWS = {
 CASE_BLOCK = re.compile(r'^[ \t]*case "\$(pg_ver|age_ver|vec_ver)" in\n.*?^[ \t]*esac[ \t]*$', re.M | re.S)
 # (pg, age, vector) -> 0 only for the exact certified triple. Written out by hand.
 VERSION_TABLE = [
-    (("19.0", "1.7.0", "0.8.7"), 0),
-    (("19.01", "1.7.0", "0.8.7"), 1),
-    (("19.0.1", "1.7.0", "0.8.7"), 1),
-    (("19", "1.7.0", "0.8.7"), 1),
-    (("19.1", "1.7.0", "0.8.7"), 1),
-    (("", "1.7.0", "0.8.7"), 1),
-    (("19.0", "1.7.00", "0.8.7"), 1),
-    (("19.0", "1.7.0.1", "0.8.7"), 1),
-    (("19.0", "1.7", "0.8.7"), 1),
-    (("19.0", "", "0.8.7"), 1),
-    (("19.0", "1.7.0", "0.8.70"), 1),
-    (("19.0", "1.7.0", "0.8.7-1"), 1),
-    (("19.0", "1.7.0", "0.8.7.1"), 1),
-    (("19.0", "1.7.0", "0.8.6"), 1),
+    (("19.0", "1.7.0", "1.0.0"), 0),
+    (("19.01", "1.7.0", "1.0.0"), 1),
+    (("19.0.1", "1.7.0", "1.0.0"), 1),
+    (("19", "1.7.0", "1.0.0"), 1),
+    (("19.1", "1.7.0", "1.0.0"), 1),
+    (("", "1.7.0", "1.0.0"), 1),
+    (("19.0", "1.7.00", "1.0.0"), 1),
+    (("19.0", "1.7.0.1", "1.0.0"), 1),
+    (("19.0", "1.7", "1.0.0"), 1),
+    (("19.0", "", "1.0.0"), 1),
+    (("19.0", "1.7.0", "1.0.00"), 1),
+    (("19.0", "1.7.0", "1.0.0-1"), 1),
+    (("19.0", "1.7.0", "1.0.0.1"), 1),
+    (("19.0", "1.7.0", "0.8.7"), 1),
     (("19.0", "1.7.0", ""), 1),
 ]
 
@@ -752,7 +786,7 @@ class ExactAssertionTest(unittest.TestCase):
                 self.assertEqual(got != 0, want != 0, f"{rel} {versions} exit {got}")
 
 
-SSOT_FIXTURE = dict(EXPECTED_SSOT, PGVECTOR_APT_VERSION="0.8.7-1.pgdg13+2")
+SSOT_FIXTURE = dict(EXPECTED_SSOT, PGVECTOR_APT_VERSION="1.0.0-1.pgdg13+1")
 STALE_LINES = [
     "# PostgreSQL 18 + Apache AGE + pgvector",
     "Certified data tier: PostgreSQL 18.6 + Apache AGE 1.8.0 + pgvector 0.8.6",
@@ -811,7 +845,7 @@ DRIFT_LINES = {
     "image: docker.io/library/postgres:19-trixie@sha256:" + "0" * 64: ["base-image-digest-differs"],
 }
 CLEAN_LINES = [
-    "Certified data tier: PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7.",
+    "Certified data tier: PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0.",
     'PG_MAJOR="${DOCKER_1461_PG_MAJOR:-19}"',
     'AGE_SOURCE_COMMIT="${DOCKER_1461_AGE_SOURCE_COMMIT:-c6b043d1c8f4909331b9080d6640b487782fc958}"',
     'AGE_PATCH_UPSTREAM_COMMIT="${DOCKER_1461_AGE_PATCH_UPSTREAM_COMMIT:-06ce678d74210539705c77e2dc7c9fa861e2a331}"',
@@ -827,7 +861,7 @@ CLEAN_LINES = [
     'pub const AGE_VERSION_CANONICAL: &str = "1.7.0";',
     "  pg_major: 19",
     'PG_APT_VERSION="${DOCKER_1461_PG_APT_VERSION:-19.0-2.pgdg13+1}"',
-    'PGVECTOR_APT_VERSION="${DOCKER_1461_PGVECTOR_APT_VERSION:-0.8.7-1.pgdg13+2}"',
+    'PGVECTOR_APT_VERSION="${DOCKER_1461_PGVECTOR_APT_VERSION:-1.0.0-1.pgdg13+1}"',
     'if server_version_num == 190000:',
     '"$CERT_EXPECTED_PGVECTOR_VERSION") echo ok ;;',
     "echo \"$v\" | grep -qxF 'age=1.7.0' && ok",
@@ -861,7 +895,7 @@ class ScannerTableTest(unittest.TestCase):
         cases = [
             ("postgres:\n  version: 20\n", ["f:2: pg-binding:version=20: version: 20"]),
             ("age:\n  image: x\n  version: \"1.9.0\"\n", ['f:3: age-binding:version=1.9.0: version: "1.9.0"']),
-            ("pgvector:\n  version: 0.8.7\n", []),
+            ("pgvector:\n  version: 1.0.0\n", []),
             ("postgres:\n  version: 19\nredis:\n  version: 7\n", []),
         ]
         for text, want in cases:

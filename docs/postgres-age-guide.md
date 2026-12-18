@@ -79,18 +79,18 @@ frozen against regression by
 |---|---|---|
 | PostgreSQL | **19.0** (certified) | The recommended Enterprise Federated substrate. SSOT: `deploy/docker-1461/provision/lib.sh` (`EXPECTED_PG_VERSION=19.0`, `PG_MAJOR=19`, `PG_APT_VERSION=19.0-2.pgdg13+1`). PG 16.x + AGE 1.6.0 remains the tested alternate matrix (`infra/lan-parity-test/`). |
 | Apache AGE | **1.7.0** (certified extversion) | Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19). SSOT `AGE_SOURCE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958`, `EXPECTED_AGE_VERSION=1.7.0`. Built unmodified from that commit (checked with `git rev-parse HEAD`); `CREATE EXTENSION age` reports extversion 1.7.0. Use the bundled `deploy/docker-1461/Dockerfile.pg-age-vector` or the source build below. |
-| pgvector | **0.8.7** (certified) | Faster HNSW, with the upstream fix for HNSW-vacuuming index corruption. SSOT: `PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+2`. **Required**: the `sal-postgres` Cargo feature pulls `dep:pgvector` (Rust binding crate `pgvector = "0.4"`) which maps Rust vectors to the Postgres `vector` column type. |
+| pgvector | **1.0.0** (certified) | Iterative HNSW scans enabled by default (`hnsw.iterative_scan = strict_order`) plus PG 19 async index I/O. SSOT: `PGVECTOR_APT_VERSION=1.0.0-1.pgdg13+1`. **Required**: the `sal-postgres` Cargo feature pulls `dep:pgvector` (Rust binding crate `pgvector = "0.4"`) which maps Rust vectors to the Postgres `vector` column type. |
 | ai-memory | v1.0.0 with `--features sal-postgres` | The `sal-postgres` feature is **off by default** to keep the no-postgres build hermetic. |
 
 > **CI evidence (#2548 / #2512 / #9927).** The **one certified triple** —
-> PostgreSQL **19.0** + Apache AGE **1.7.0** + pgvector **0.8.7** — is
+> PostgreSQL **19.0** + Apache AGE **1.7.0** + pgvector **1.0.0** — is
 > exercised **in-PR on `release/**`** by
 > `.github/workflows/cert-postgres-age.yml` against the node's native tier,
 > whose versions are read from `deploy/docker-1461/provision/lib.sh` (the ONE
 > declaration source — no literal is re-typed in the workflow); it runs the
 > `#[ignore]`-gated postgres cells AND the AGE-backed cells and **hard-fails on
 > ANY drift from the exact pinned versions** — PostgreSQL 19.0, Apache AGE
-> 1.7.0, pgvector 0.8.7 — so the certified tier is proven by execution, never
+> 1.7.0, pgvector 1.0.0 — so the certified tier is proven by execution, never
 > merely claimed (2026-08-01 cutline ruling §5.4(3): "you cannot certify a tier
 > CI does not run"; PG 19 by operator directive 2026-11-22). The
 > `infra/lan-parity-test/` alternate matrix (PG 16 + AGE 1.6.0) is what the
@@ -140,8 +140,8 @@ sudo apt update
 sudo apt install -y postgresql-19 postgresql-server-dev-19 \
                     postgresql-contrib-19 build-essential bison flex git
 
-# 2. pgvector 0.8.7 from the upstream release tag.
-git clone --depth 1 --branch v0.8.7 https://github.com/pgvector/pgvector.git
+# 2. pgvector 1.0.0 from the upstream release tag.
+git clone --depth 1 --branch v1.0.0 https://github.com/pgvector/pgvector.git
 cd pgvector
 sudo make USE_PGXS=1 PG_CONFIG=/usr/lib/postgresql/19/bin/pg_config install
 cd ..
@@ -193,8 +193,8 @@ docker build -f deploy/docker-1461/Dockerfile.pg-age-vector \
   --build-arg PG_APT_VERSION=19.0-2.pgdg13+1 \
   --build-arg AGE_SOURCE_REPO=https://github.com/apache/age.git \
   --build-arg AGE_SOURCE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958 \
-  --build-arg PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+2 \
-  -t pg-age-vector:PG19.0-1.7.0-pgvector0.8.7 deploy/docker-1461
+  --build-arg PGVECTOR_APT_VERSION=1.0.0-1.pgdg13+1 \
+  -t pg-age-vector:PG19.0-1.7.0-pgvector1.0.0 deploy/docker-1461
 ```
 
 The lan-parity compose file uses its PG 16 + AGE 1.6.0 alternate counterpart via:
@@ -208,7 +208,7 @@ services:
 ```
 
 Plan C operators running on K8s / ECS / Cloud Run build this image
-once, tag it (`pg-age-vector:PG19.0-1.7.0-pgvector0.8.7`), and reference
+once, tag it (`pg-age-vector:PG19.0-1.7.0-pgvector1.0.0`), and reference
 the tag from their workload manifests instead of the bare upstream
 image.
 
@@ -1486,7 +1486,7 @@ parity test is the gate that prevents it.
 ## References
 
 - Apache AGE 1.7.0 docs: https://age.apache.org/ (certified build: upstream PG19 branch commit c6b043d)
-- pgvector 0.8.7 docs: https://github.com/pgvector/pgvector
+- pgvector 1.0.0 docs: https://github.com/pgvector/pgvector
 - ai-memory v0.7.0 release notes: [`v0.7.0/release-notes.md`](v0.7.0/release-notes.html)
 - A2A campaign Pages: https://alphaonedev.github.io/ai-memory-a2a-v0.7.0/
 - Adapter-selection design: [`RUNBOOK-adapter-selection.md`](RUNBOOK-adapter-selection.html)

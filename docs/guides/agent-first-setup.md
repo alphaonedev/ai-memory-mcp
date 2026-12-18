@@ -19,7 +19,7 @@ This guide is written directly for **autonomous AI agents (NHIs)** and coding ha
 | Criterion | Track 1 -- Singleton MCP (SQLite) | Track 2 -- Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman Mode |
 |---|---|---|
 | **Best for** | Single agent, laptop, developer workstation, CI runner, edge/IoT, air-gapped endpoint | Multi-agent clusters, swarms, hives, cross-host / cross-OS fleets, high-assurance enterprise |
-| **Storage engine** | Embedded SQLite (`schema v109`, FTS5 + HNSW, zero external DB) | Native **PostgreSQL 19.0** + **Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19)** + **pgvector 0.8.7** |
+| **Storage engine** | Embedded SQLite (`schema v109`, FTS5 + HNSW, zero external DB) | Native **PostgreSQL 19.0** + **Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19)** + **pgvector 1.0.0** |
 | **MCP tool surface** | `7` core tools + `memory_capabilities` (`--profile core`, 8 advertised) or all `106` tools (`--profile full`) | Dual-surface: `memory` (`106`-tool local Batman-Active MCP) + `memory-enterprise-fed` (mTLS + Ed25519 attested PG 19 federation; `84/97` HTTP paths PG-backed, `13` fail-closed `501`) |
 | **Security posture** | Optional `asi-hard`, Ed25519 write signing, Batman Forms 1-7 | Mandatory `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`32/32` knobs), `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1` (`25/25` doctor PASS), 3-leg TLS, mTLS + Ed25519 PoP, 4-role separation, Google A2A 1.0 |
 | **Setup time** | ~60 seconds | ~10-20 minutes (automated via PKI + `schema-init` + `doctor`) |
@@ -186,7 +186,7 @@ ai-memory features
 
 ### 2.2 Provision the Native PostgreSQL 19 Data Tier
 
-Provision **PostgreSQL 19.0** + **Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19)** + **pgvector 0.8.7** (reference container in `deploy/docker-1461/Dockerfile.pg-age-vector`):
+Provision **PostgreSQL 19.0** + **Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19)** + **pgvector 1.0.0** (reference container in `deploy/docker-1461/Dockerfile.pg-age-vector`):
 
 1. **CRITICAL TLS Rule (`#2658` / `#3770`):** Mint PostgreSQL CA, server, and client TLS certificates with **ECDSA P-256 (`prime256v1`)** or **RSA-SHA256** -- **never Ed25519** (Ed25519 breaks `SCRAM-SHA-256-PLUS` `tls-server-end-point` channel binding).
 2. Enforce TLS 1.3 `hostssl`-only in `pg_hba.conf`, `synchronous_commit = 'on'`, `shared_preload_libraries = 'age'`, and `search_path = public, ag_catalog, "$user"` (`public` MUST precede `ag_catalog`).

@@ -12,10 +12,10 @@
 #
 # #2293 fix (v1.0.0): the noble apt package `postgresql-16-pgvector` pins
 # pgvector 0.6.0, below the daemon's tested 0.7.x-0.8.x range. pgvector is now
-# built from source, same as AGE, pinned to the certified tag (v0.8.7).
+# built from source, same as AGE, pinned to the certified tag (v1.0.0).
 #
 # #9927: the certified tier is PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector
-# 0.8.7. AGE is fetched at the one pinned upstream commit, unmodified, and the
+# 1.0.0. AGE is fetched at the one pinned upstream commit, unmodified, and the
 # build fails when `git rev-parse HEAD` differs from it.
 #
 # All provisioning is logged to /var/log/ai-memory-provision.log for SSH triage.
@@ -564,15 +564,15 @@ write_files:
           && [ "$(git -C "$2" rev-parse HEAD)" = "$3" ] \
           || { echo "pin mismatch: $1 did not resolve to $3"; return 1; }
       }
-      # pgvector v0.8.7 (git ls-remote https://github.com/pgvector/pgvector.git
-      # refs/tags/v0.8.7).
-      PGVECTOR_COMMIT=f37c13f68b57d2c3472b2214fbcff699d6d34876
+      # pgvector v1.0.0 (git ls-remote https://github.com/pgvector/pgvector.git
+      # refs/tags/v1.0.0).
+      PGVECTOR_COMMIT=5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc
       # Apache AGE 1.7.0 for PG19 (upstream PG19 branch commit c6b043d plus
       # upstream fix commit 06ce678d via apply_age_patch.py, #9965).
       AGE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958
 
-      # --- build + install certified pgvector 0.8.7 against PG19 ---
-      # Build the exact certified v0.8.7 commit rather than accepting apt drift.
+      # --- build + install certified pgvector 1.0.0 against PG19 ---
+      # Build the exact certified v1.0.0 commit rather than accepting apt drift.
       if [ ! -f "$(/usr/bin/pg_config --pkglibdir)/vector.so" ]; then
         fetch_pinned https://github.com/pgvector/pgvector.git /opt/pgvector-src "$PGVECTOR_COMMIT"
         cd /opt/pgvector-src

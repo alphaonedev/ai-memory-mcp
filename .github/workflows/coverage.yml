@@ -32,7 +32,7 @@
 # (`infra/lan-parity-test/`)". It is NOT the certified triple and does not
 # certify one: coverage is a Rust line-coverage measurement, not cert evidence.
 # The ONE TRUE CERTIFIED triple — PostgreSQL 19.0 + Apache AGE 1.7.0 +
-# pgvector 0.8.7 — is exercised in-PR by `.github/workflows/cert-postgres-age.yml`
+# pgvector 1.0.0 — is exercised in-PR by `.github/workflows/cert-postgres-age.yml`
 # (#2548), so CI runs BOTH stacks the SSOT documents and neither is drift:
 # canonical here would risk this required coverage gate on a PG-major flip it
 # does not measure, while the cert job proves the canonical tier separately.

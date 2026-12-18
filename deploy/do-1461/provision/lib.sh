@@ -188,7 +188,7 @@ BATMAN_CURATOR_MAX_OPS="${BATMAN_CURATOR_MAX_OPS:-100}"
 CURATOR_HEALTH_MAX_RESTARTS="${CURATOR_HEALTH_MAX_RESTARTS:-3}"
 
 # ---------------------------------------------------------------------------
-# Pinned PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 substrate — NATIVE
+# Pinned PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 substrate — NATIVE
 # (NO Docker anywhere on the DO fleet, per operator decision). Installed from
 # the official PostgreSQL apt repository (pgdg) on the droplet's own distro.
 # Assessment (verified against the live pgdg noble repo, 2026-11-22):
@@ -207,26 +207,24 @@ PG_MAJOR="${PG_MAJOR:-19}"                                          # server maj
 PGDG_CODENAME="${PGDG_CODENAME:-noble}"                            # droplet distro codename (Ubuntu 24.04)
 PG_APT_VERSION="${PG_APT_VERSION:-19.0-2.pgdg24.04+1}"             # pinned exact pgdg server .deb
 # pgvector patch is UNIFIED with the docker-1461 lane (#2872): both certified
-# provisioning SSOTs pin pgvector 0.8.7 — the canonical v1.0.0 GA stack
-# (docs/v1.0.0/release-notes.md). Only the pgdg distro suffix differs by lane
+# provisioning SSOTs pin pgvector 1.0.0 — the certified data-tier stack
+# (upgraded from 0.8.7 in Wave 2 / v1.0.3 for iterative HNSW scans by default).
+# Only the pgdg distro suffix differs by lane
 # (this NATIVE lane is Ubuntu 24.04 = noble = pgdg24.04; the docker-1461
-# container lane is Debian 13 = pgdg13). Both `0.8.7-1.pgdg24.04+1` (noble) and
-# `0.8.7-1.pgdg13+1` (trixie) exist in the live pgdg apt repo, so the patch is
-# genuinely common across the two distros. The prior 0.8.2 pin here was
-# accidental drift AND no longer resolvable: pgdg keeps only a rolling window
-# (for each server major) so `0.8.2-1.pgdg24.04+1` is absent from
-# noble-pgdg — an apt install of it would fail (the #2658 nonexistent-pin class).
-# Cross-lane parity is asserted by tests/provisioning_pgvector_pin_parity.rs.
-PGVECTOR_APT_VERSION="${PGVECTOR_APT_VERSION:-0.8.7-1.pgdg24.04+2}" # pinned pgvector 0.8.7
+# container lane is Debian 13 = pgdg13). Both `1.0.0-1.pgdg24.04+1` (noble) and
+# `1.0.0-1.pgdg13+1` (trixie) exist in the live pgdg apt repo, so the patch is
+# genuinely common across the two distros.
+# Cross-lane parity is asserted by tests/it_sqlite_ratchets/provisioning_pgvector_pin_parity.rs.
+PGVECTOR_APT_VERSION="${PGVECTOR_APT_VERSION:-1.0.0-1.pgdg24.04+1}" # pinned pgvector 1.0.0
 AGE_SOURCE_REPO="${AGE_SOURCE_REPO:-https://github.com/apache/age.git}"
 AGE_SOURCE_COMMIT="${AGE_SOURCE_COMMIT:-c6b043d1c8f4909331b9080d6640b487782fc958}" # AGE 1.7.0, upstream PG19 branch
 # Reproducibility assertion anchors — the validate harness asserts these exact
 # upstream-reported versions (directive: results must reflect the data tier
 # PG 19.0 + AGE 1.7.0 (source build of AGE_SOURCE_COMMIT) +
-# pgvector 0.8.7 (current stable)).
+# pgvector 1.0.0 (current stable)).
 EXPECTED_PG_VERSION="${EXPECTED_PG_VERSION:-19.0}"
 EXPECTED_AGE_VERSION="${EXPECTED_AGE_VERSION:-1.7.0}"
-EXPECTED_PGVECTOR_VERSION="${EXPECTED_PGVECTOR_VERSION:-0.8.7}"
+EXPECTED_PGVECTOR_VERSION="${EXPECTED_PGVECTOR_VERSION:-1.0.0}"
 
 # Native cluster identity (Debian/Ubuntu postgresql-common layout). Applied
 # identically on EACH region's pg droplet; the daemon-owned TLS material is

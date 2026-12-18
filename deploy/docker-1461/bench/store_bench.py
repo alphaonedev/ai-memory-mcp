@@ -50,7 +50,7 @@ CORPUS = [
      "api_key under client-cert auth, so peer health gates and quorum POSTs "
      "succeed without presenting the daemon HTTP api_key."),
     ("pgvector hnsw",
-     "pgvector 0.8.7 HNSW index over the 768-dim nomic-embed-text vectors "
+     "pgvector 1.0.0 HNSW index over the 768-dim nomic-embed-text vectors "
      "stored in PostgreSQL 19.0; the daemon connects over TLS verify-full and "
      "the ANN search honors hnsw.ef_search at query time."),
     ("provisioning reflection",

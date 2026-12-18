@@ -10,7 +10,7 @@ This guide takes you from zero to a hardened, production-ready **Singleton MCP S
 
 - Need every `config.toml` key, type, default, and env override across all 31 sections (194 accepted leaf keys)? See the [Complete `config.toml` Reference](../CONFIGURATION.md).
 - Need the complete catalog of all 106 MCP tools, 111 HTTP routes, and 99/101 CLI subcommands? See the [Complete v1.0.0 GA Surface Reference](../REFERENCE-V1.0.0-SURFACE.md).
-- Scaling to a multi-node fleet with PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 and mTLS federation? See the [Enterprise Federation Deployment Guide](enterprise-federation-pg19.md).
+- Scaling to a multi-node fleet with PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 and mTLS federation? See the [Enterprise Federation Deployment Guide](enterprise-federation-pg19.md).
 
 ---
 

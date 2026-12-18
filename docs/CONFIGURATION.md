@@ -13,7 +13,7 @@ For the complete v1.0.x surface inventory and end-to-end deployment guides, see:
 - [Complete v1.0.0 GA Surface Reference](REFERENCE-V1.0.0-SURFACE.md) (all 106 MCP tools, 111 HTTP routes / 97 paths, 99/101 CLI subcommands, 30 `Memory` fields, 22 hooks, Schema `v109`)
 - [What's New in v1.0.2 (Patch 2) & v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)
 - [Singleton MCP SQLite Deployment Guide](guides/singleton-mcp-sqlite.md)
-- [Enterprise Federation Deployment Guide (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7)](guides/enterprise-federation-pg19.md)
+- [Enterprise Federation Deployment Guide (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0)](guides/enterprise-federation-pg19.md)
 - [Admin Guide](ADMIN_GUIDE.md) and [CLI Reference](CLI_REFERENCE.md)
 
 ---

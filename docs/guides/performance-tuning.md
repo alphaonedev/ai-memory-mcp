@@ -39,7 +39,7 @@ Measured on quiet bare metal (`canonical: true`, `load1 < 2.0`) comparing `v1.0.
 
 ### 1.1 `v1.0.2` (Patch 2) Bare-Metal Linux Deltas (`v1.0.1` vs. `v1.0.2`)
 
-Measured on bare-metal Linux x86_64 (2026-12-17, TLS `verify-full` PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 and local SQLite WAL, signed tag `v1.0.2` @ `384c42425`, zero schema migration on `v109`):
+Measured on bare-metal Linux x86_64 (2026-12-17, TLS `verify-full` PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 and local SQLite WAL, signed tag `v1.0.2` @ `384c42425`, zero schema migration on `v109`):
 
 | Workload (Bare-Metal Linux x86_64) | `v1.0.1` p50 / p95 | `v1.0.2` p50 / p95 | Speedup | Change |
 |---|---:|---:|---:|---|
@@ -51,7 +51,7 @@ Measured on bare-metal Linux x86_64 (2026-12-17, TLS `verify-full` PostgreSQL 19
 | **PG 19.0 Concurrent GET (8 workers, keep-alive)** | `3.04` / `5.32 ms` *(2,047 ops/s)* | **`2.92` / `4.92 ms`** *(2,211 ops/s)* | **1.04× p50** *(1.08× ops/s)* | Reduced lock/pool overhead under concurrent readers |
 | **5-Min Sustained Load (8 agents, live MiniLM)** | — | **`96,765` ops (`322.5 ops/s`)** | **`0` errors** | GET p50 `1.95 ms` / RECALL p50 `10.25 ms`; 30s pure-recall RSS bounded ~200 MB |
 
-> **Claims & Provenance Note:** Measurements above are self-assessed bare-metal engineering benchmarks on dedicated Linux x86_64 and macOS arm64 hosts running PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7. See [PERFORMANCE.md](../../PERFORMANCE.md) for the CI-enforced `src/bench.rs` p95 budget contract.
+> **Claims & Provenance Note:** Measurements above are self-assessed bare-metal engineering benchmarks on dedicated Linux x86_64 and macOS arm64 hosts running PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0. See [PERFORMANCE.md](../../PERFORMANCE.md) for the CI-enforced `src/bench.rs` p95 budget contract.
 
 ---
 

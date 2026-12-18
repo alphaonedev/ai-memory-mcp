@@ -5,7 +5,7 @@ layout: doc
 
 # Zero-Touch Cryptographic Key Lifecycle Management (v1.0.0)
 
-> **Open Source · Apache License 2.0 · v1.0.0 GA (schema `v109`, Rust `1.99.1`, PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`)**
+> **Open Source · Apache License 2.0 · v1.0.0 GA (schema `v109`, Rust `1.99.1`, PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `1.0.0`)**
 > Licensed under the [Apache License, Version 2.0](https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE) ([`NOTICE`](https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE)). Provided **"AS IS"** without warranty (Apache-2.0 §§7–8). Security and cryptographic controls operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator; posture checks and benchmarks are self-assessed engineering measurements, not third-party accreditation or legal advice.
 
 This guide is the operator reference for **data-at-rest** and **data-in-transit** cryptography in `ai-memory` v1.0.0 (schema `v109`). It covers initial zero-touch provisioning, key custody, recovery escrow, fail-closed refusal semantics, sealed-row backup/restore, the 3-leg TLS mandate, certificate pinning, federation signing keys, `TrustAnchor`, and zero-downtime long-term rotation.
@@ -23,8 +23,8 @@ This guide is the operator reference for **data-at-rest** and **data-in-transit*
 |---|---|---|---|---|
 | `singleton` (default) | `standard` (default) | **FLOOR: required** (zero-config local CA allowed) | `off` (default; opt-in) | Single operator, local MCP stdio / loopback daemon, SQLite |
 | `team` | `standard` (default) | **FLOOR: required** (enterprise PKI required) | `off` (default; opt-in) | Multi-agent host or LAN behind HTTP daemon, SQLite or PostgreSQL |
-| `production` | **FLOOR: `asi-hard`** (32 pinned knobs) | **FLOOR: required** (enterprise PKI required) | **FLOOR: required** (pending escrow `#3717`) | Single-tenant hardened node, PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7 |
-| `federated` | **FLOOR: `asi-hard`** (32 pinned knobs) | **FLOOR: required** (enterprise PKI + mTLS) | **FLOOR: required** (pending escrow `#3717`) | Multi-node peer mesh, PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7 |
+| `production` | **FLOOR: `asi-hard`** (32 pinned knobs) | **FLOOR: required** (enterprise PKI required) | **FLOOR: required** (pending escrow `#3717`) | Single-tenant hardened node, PostgreSQL 19.0 + AGE 1.7.0 + pgvector 1.0.0 |
+| `federated` | **FLOOR: `asi-hard`** (32 pinned knobs) | **FLOOR: required** (enterprise PKI + mTLS) | **FLOOR: required** (pending escrow `#3717`) | Multi-node peer mesh, PostgreSQL 19.0 + AGE 1.7.0 + pgvector 1.0.0 |
 | `hive` | **FLOOR: `asi-hard`** (32 pinned knobs) | **FLOOR: required** (enterprise PKI + mTLS) | **FLOOR: required** (pending escrow `#3717`) | Multi-node provisioned fleet (derives identical requirements to `federated` in v1.0.0) |
 
 Every node's key directory holds up to **six typed key roles** observed and managed in deterministic plan order by `ai-memory keys status` and `ai-memory keys init` (`src/keys/roles.rs`):
@@ -399,7 +399,7 @@ Allowlisting alone proves only that a caller holds *some* authorized certificate
 
 ## B.4 PostgreSQL TLS (`verify-full`), CA Pinning & SCRAM-SHA-256-PLUS P-256
 
-For PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 deployments (`--features sal-postgres`), the transit floor enforces strict TLS verification at connect time (`src/transit_encryption.rs`, `src/store/postgres/dsn.rs`, `src/enterprise_federation_posture/pg_data_tier.rs`):
+For PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 deployments (`--features sal-postgres`), the transit floor enforces strict TLS verification at connect time (`src/transit_encryption.rs`, `src/store/postgres/dsn.rs`, `src/enterprise_federation_posture/pg_data_tier.rs`):
 
 1. **TCP + `sslmode=verify-full` mandatory:** The store DSN must use TCP (`host` in authority or query, never a Unix-domain socket `#3866`) and the driver-resolved `sslmode` must equal `verify-full` (verified after sqlx parses all query keys, aliases, case, and `PGSSLMODE`, `#4434`).
 2. **Explicit CA pinning (`sslrootcert`):** Include `sslrootcert=/etc/ai-memory/pg-ca.crt` in the DSN so `ai-memory doctor --posture enterprise-federation` confirms CA pinning rather than system-CA fallback.
