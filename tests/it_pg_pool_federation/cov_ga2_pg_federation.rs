@@ -1404,7 +1404,7 @@ async fn pg_drain_kg_outbox_drops_unproject_marker_for_live_row_cov1100() {
 /// intent rejection (`L430-431`).
 #[tokio::test]
 async fn pg_sync_push_deferred_embed_and_signed_link_cov1100() {
-    use ai_memory::identity::keypair::{KEY_DIR_ENV, generate, save_public_only};
+    use ai_memory::identity::keypair::AgentKeypair;
     use ai_memory::identity::sign::{SignableLink, sign as sign_link};
     use tracing::instrument::WithSubscriber as _;
 
@@ -1416,15 +1416,6 @@ async fn pg_sync_push_deferred_embed_and_signed_link_cov1100() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let audit_path = tmp.path().join("audit.jsonl");
     let _ = ai_memory::audit::init(&audit_path, false, false);
-
-    let key_dir = tmp.path().join("keys");
-    std::fs::create_dir_all(&key_dir).expect("mkdir key_dir");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o700))
-            .expect("chmod 0700 key_dir");
-    }
 
     let inspect = PostgresStore::connect(&url)
         .await
@@ -1458,9 +1449,16 @@ async fn pg_sync_push_deferred_embed_and_signed_link_cov1100() {
     });
 
     clear_fed_env();
-    let key_dir_str = key_dir.to_str().expect("utf8 key_dir");
+    let peer = uniq("ai:cov1100-link-peer");
+    let author = uniq("ai:cov1100-third-author");
+    let ns = uniq("cov1100-def-ns");
+    let (_peer_dir, peer_sk) = enroll_peer(&peer);
+    let peer_kp = AgentKeypair {
+        agent_id: peer.clone(),
+        public: peer_sk.verifying_key(),
+        private: Some(peer_sk),
+    };
     let env_guard = crate::common::MultiEnvVarGuard::apply(&[
-        (KEY_DIR_ENV, Some(key_dir_str)),
         (ai_memory::federation::signing::REQUIRE_SIG_ENV, Some("0")),
         (
             ai_memory::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV,
@@ -1471,12 +1469,7 @@ async fn pg_sync_push_deferred_embed_and_signed_link_cov1100() {
     let ollama_url = format!("http://{embed_addr}");
     let (r, active_fp, _dim) = pg_router_with_embedder_url(&url, model, &ollama_url).await;
 
-    let peer = uniq("ai:cov1100-link-peer");
-    let author = uniq("ai:cov1100-third-author");
-    let ns = uniq("cov1100-def-ns");
     let _scope = NamespaceScopeGuard::new(&peer, &ns);
-    let peer_kp = generate(&peer).expect("generate peer keypair");
-    save_public_only(&peer_kp, &key_dir).expect("save peer pubkey");
 
     let m1 = uniq("cov1100-def-m1");
     let m2 = uniq("cov1100-def-m2");
