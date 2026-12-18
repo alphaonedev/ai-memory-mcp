@@ -52,3 +52,4 @@ docs/compliance/evidence/cert-f32c18dad/SANITIZATION.md scripts/recapture-cert-f
 docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/handlers/federation_receive.rs::maybe_quarantine_unattributed #10750 frozen cert history; moved to src/handlers/federation_receive/attestation.rs
 docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/handlers/federation_receive.rs::ATTESTATION_TRACE_TARGET #10750 frozen cert history; moved to src/handlers/federation_receive/wire_types.rs
 docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/storage/mod.rs:9512                     #10749 Phase 3B storage/mod.rs split (frozen cert doc; now src/storage/link_validate.rs)
+docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/tls.rs:1200                             #10749 historical cert file:line at pinned SHA (src/tls.rs split into src/tls/ submodules)
