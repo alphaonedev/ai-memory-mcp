@@ -11,8 +11,9 @@
 //! - `projection` — `CreateFieldError`, caller resolution, memory projection
 //! - `embed` — pre-lock embedding and federation vector-shipping helpers
 //! - `attest` — signed-write attestation verification & admission helpers
-//! - `sqlite_stages` — SQLite ANN, conflict, governance, quota & fanout helpers
-//! - `postgres_stages` — PostgreSQL TTL, conflict, governance, quota & response helpers
+//! - `sqlite_stages` — SQLite ANN, governance, quota, proactive conflict & fanout helpers
+//! - `postgres_stages` — PostgreSQL TTL, governance, quota & post-commit/response helpers
+//! (`resolve_create_conflict_title` and the PostgreSQL `on_conflict` probe live here.)
 //!
 //! Wire compatibility preserved via `pub use create::*` in [`super`] and
 //! `pub(crate) use` re-exports below.
@@ -317,6 +318,7 @@ async fn create_memory_postgres(
         },
         crate::mcp::tools::OnConflictMode::Merge => body.title.clone(),
     };
+    // #9554 — `SignableWrite` commits to `title`; refuse signed `on_conflict=version` rename.
     if on_conflict_mode == crate::mcp::tools::OnConflictMode::Version
         && has_presented_signature(body)
         && resolved_title != body.title
@@ -332,6 +334,7 @@ async fn create_memory_postgres(
         &now,
     );
     let is_operator = crate::handlers::admin_role::is_admin_caller_trusted(app, headers, agent_id);
+    // #10646 G-03b — non-error summary discarded; mutates `mem` caps/corroboration stamp in place.
     let _ = crate::corroboration::apply_create_corroboration_policy(
         &mut mem,
         agent_id,
@@ -384,7 +387,7 @@ async fn create_memory_postgres(
     {
         return resp;
     }
-    if let Err(resp) = postgres_stages::check_pg_quota(app, &ctx, &mem, agent_id).await {
+    if let Err(resp) = postgres_stages::check_pg_quota(app, &ctx, &mem).await {
         return resp;
     }
     // #2771 — under `on_conflict=error`, use fail-closed no-overwrite insert.
@@ -406,6 +409,7 @@ async fn create_memory_postgres(
             embedding_space.as_deref(),
         ))
     };
+    // #1480 / ADR-0001 — pipeline peer broadcast with local write; local failure discards quorum.
     let (id, quorum_outcome) = match app.federation.as_ref() {
         Some(fed) => {
             tracing::debug!(
@@ -445,6 +449,20 @@ async fn create_memory_postgres(
             }
         }
     };
+    let (embed_status, receipt_quorum) = match postgres_stages::emit_pg_post_commit_and_quorum(
+        app,
+        &ctx,
+        &mem,
+        &id,
+        agent_id,
+        quorum_outcome,
+        embed_status,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(resp) => return resp,
+    };
     let auto_tag_outcome = try_enqueue_auto_tag(
         app,
         &id,
@@ -457,18 +475,15 @@ async fn create_memory_postgres(
     // #2984 — postgres parity: reports `skipped_backend_unsupported`.
     let atomise_disposition =
         super::try_enqueue_auto_atomise(app, &id, &mem.namespace, agent_id).await;
-    postgres_stages::finish_pg_create_response(
+    postgres_stages::assemble_pg_create_response(
         app,
-        &ctx,
         &mem,
         id,
-        agent_id,
-        quorum_outcome,
-        embed_status,
+        receipt_quorum,
+        &embed_status,
         auto_tag_outcome,
         atomise_disposition,
     )
-    .await
 }
 
 pub async fn create_memory(
@@ -625,6 +640,7 @@ async fn create_memory_write_admitted(
             Ok(t) => t,
             Err(resp) => return resp,
         };
+    // #9554 — `SignableWrite` commits to `title`; refuse signed `on_conflict=version` rename.
     if on_conflict_mode == crate::mcp::tools::OnConflictMode::Version
         && has_presented_signature(&body)
         && resolved_title != body.title
@@ -641,6 +657,7 @@ async fn create_memory_write_admitted(
     );
     let is_operator =
         crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &agent_id);
+    // #10646 G-03b — non-error summary discarded; mutates `mem` caps/corroboration stamp in place.
     let _ = crate::corroboration::apply_create_corroboration_policy(
         &mut mem,
         &agent_id,

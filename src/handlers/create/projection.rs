@@ -230,9 +230,16 @@ pub(super) fn screen_mode_mismatch_on_validate(
     None
 }
 
+/// Controls whether quota payload byte-count saturation logs a warning.
+pub(super) enum OverflowLog<'a> {
+    Warn(&'a str),
+    #[cfg(feature = "sal")]
+    Silent,
+}
+
 /// Compute quota payload byte count (`title + content + serialized metadata`),
-/// saturating at `i64::MAX`. Logs a warning when `warn_on_overflow` is set.
-pub(super) fn memory_payload_bytes(mem: &Memory, agent_id: &str, warn_on_overflow: bool) -> i64 {
+/// saturating at `i64::MAX`.
+pub(super) fn memory_payload_bytes(mem: &Memory, overflow_log: OverflowLog<'_>) -> i64 {
     let raw_payload_bytes = mem.title.len()
         + mem.content.len()
         + serde_json::to_string(&mem.metadata)
@@ -241,24 +248,28 @@ pub(super) fn memory_payload_bytes(mem: &Memory, agent_id: &str, warn_on_overflo
     match i64::try_from(raw_payload_bytes) {
         Ok(v) => v,
         Err(_) => {
-            if warn_on_overflow {
-                // M10 (v0.7.0 round-2) — saturating cast surfaced. usize
-                // overflowed i64 (rare; would require >9 EiB of metadata
-                // on a 64-bit host). Operators need to see this in logs
-                // because the quota row gets clamped to the maximum,
-                // which makes that single store look unbounded from the
-                // dashboard's perspective until they investigate.
-                tracing::warn!(
-                    agent_id = %agent_id,
-                    raw_bytes = raw_payload_bytes,
-                    "quota byte-count saturated at i64::MAX for agent={}; \
-                     metadata may be excessively large",
-                    if agent_id.is_empty() {
-                        "<anonymous>"
-                    } else {
-                        agent_id
-                    }
-                );
+            match overflow_log {
+                OverflowLog::Warn(agent_id) => {
+                    // M10 (v0.7.0 round-2) — saturating cast surfaced. usize
+                    // overflowed i64 (rare; would require >9 EiB of metadata
+                    // on a 64-bit host). Operators need to see this in logs
+                    // because the quota row gets clamped to the maximum,
+                    // which makes that single store look unbounded from the
+                    // dashboard's perspective until they investigate.
+                    tracing::warn!(
+                        agent_id = %agent_id,
+                        raw_bytes = raw_payload_bytes,
+                        "quota byte-count saturated at i64::MAX for agent={}; \
+                         metadata may be excessively large",
+                        if agent_id.is_empty() {
+                            "<anonymous>"
+                        } else {
+                            agent_id
+                        }
+                    );
+                }
+                #[cfg(feature = "sal")]
+                OverflowLog::Silent => {}
             }
             i64::MAX
         }

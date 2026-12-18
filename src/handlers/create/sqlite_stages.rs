@@ -1,10 +1,10 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! SQLite create-path stage helpers: ANN candidate search, `on_conflict`
-//! resolution, governance pre-write hook, quota charge/refund, proactive
-//! conflict check, and stage-6 HNSW warm-up / audit / webhook / quorum
-//! response assembly.
+//! SQLite create-path stage helpers: ANN candidate search, governance
+//! pre-write hook, quota charge/refund, proactive conflict check, and
+//! stage-6 HNSW warm-up / audit / webhook / quorum response assembly.
+//! (`resolve_create_conflict_title` stays in [`super`].)
 
 use axum::{Json, http::StatusCode, response::IntoResponse};
 use serde_json::json;
@@ -16,7 +16,7 @@ use crate::models::{Memory, field_names};
 
 use super::embed::shipped_embedding;
 use super::pre_event::http_pre_governance_decision_gate;
-use super::projection::memory_payload_bytes;
+use super::projection::{OverflowLog, memory_payload_bytes};
 
 pub(super) type SqliteDbLock<'a> = tokio::sync::MutexGuard<
     'a,
@@ -226,7 +226,7 @@ pub(super) fn charge_sqlite_quota(
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
-    let payload_bytes = memory_payload_bytes(mem, &quota_agent_id, true);
+    let payload_bytes = memory_payload_bytes(mem, OverflowLog::Warn(&quota_agent_id));
     let quota_op = crate::quotas::QuotaOp::Memory {
         bytes: payload_bytes,
     };
