@@ -401,9 +401,10 @@ fn fn_body<'a>(src: &'a str, name: &str) -> &'a str {
 /// daemon, is not an inference lane and keeps its own transport.)
 #[test]
 fn doctor_builds_no_inference_client_around_the_gate_4121() {
-    let src =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/doctor.rs"))
-            .expect("read doctor.rs");
+    let src = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/doctor/sections_reachability.rs"),
+    )
+    .expect("read doctor.rs");
     for probe_fn in [
         "section_llm_reachability_from_resolved",
         "section_embeddings_reachability_1598",
