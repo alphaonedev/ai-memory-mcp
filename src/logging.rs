@@ -43,8 +43,13 @@ mod syslog;
 
 pub use appender::{build_appender, resolve_log_dir, resolve_log_dir_with_override};
 pub(crate) use delivery::now_unix_ms;
-pub use delivery::{LogPipeline, LogPipelineState, LogPipelineStatus, boot_refusal_message};
+pub use delivery::{LogPipelineState, LogPipelineStatus, boot_refusal_message};
 use delivery::{fmt_dispatch, tracked_non_blocking};
+#[expect(
+    unused_imports,
+    reason = "re-exported so crate callers of build_log_filter can name its return type"
+)]
+pub(crate) use filter::BuiltLogFilter;
 pub use filter::SQLX_SECRET_BEARING_TARGET_FLOOR;
 use filter::warn_rejected_directives;
 pub(crate) use filter::{build_log_filter, unrecognized_sink_value};
@@ -199,6 +204,58 @@ impl DeliveryStats {
     }
 }
 
+impl delivery::DeliveryCounter for DeliveryStats {
+    fn record_success(&self, now_unix_ms: u64) {
+        Self::record_success(self, now_unix_ms);
+    }
+    fn record_failure(&self, now_unix_ms: u64) -> Option<u64> {
+        Self::record_failure(self, now_unix_ms)
+    }
+    fn delivered(&self) -> u64 {
+        Self::delivered(self)
+    }
+    fn write_failures(&self) -> u64 {
+        Self::write_failures(self)
+    }
+    fn last_success_unix_ms(&self) -> Option<u64> {
+        Self::last_success_unix_ms(self)
+    }
+}
+
+/// #3651 — a fully built logging pipeline that is not yet the process-wide
+/// subscriber. [`init_file_logging`] installs one; tests drive one through
+/// [`tracing::dispatcher::with_default`] without touching global state.
+#[derive(Debug)]
+pub struct LogPipeline {
+    sink: LogSink,
+    dispatch: tracing::Dispatch,
+    guard: WorkerGuard,
+    stats: Arc<DeliveryStats>,
+    queue_dropped: ErrorCounter,
+}
+
+impl LogPipeline {
+    /// The sink this pipeline writes to.
+    #[must_use]
+    pub fn sink(&self) -> LogSink {
+        self.sink
+    }
+    /// The subscriber, for scoped use with [`tracing::dispatcher::with_default`].
+    #[must_use]
+    pub fn dispatch(&self) -> &tracing::Dispatch {
+        &self.dispatch
+    }
+    /// Current delivery counters of this pipeline.
+    #[must_use]
+    pub fn status(&self) -> LogPipelineStatus {
+        LogPipelineStatus::active(self.sink, self.stats.as_ref(), &self.queue_dropped)
+    }
+    /// Stop the worker, flushing everything already queued.
+    pub fn shutdown(self) {
+        drop(self.guard);
+    }
+}
+
 /// The pipeline that won the process-wide install, if any.
 struct InstalledPipeline {
     sink: LogSink,
@@ -219,28 +276,12 @@ fn record_boot_failure(sink: LogSink, err: &anyhow::Error) {
 #[must_use]
 pub fn log_pipeline_status() -> LogPipelineStatus {
     if let Some(p) = INSTALLED_PIPELINE.get() {
-        return LogPipelineStatus::active(p.sink, &p.stats, &p.queue_dropped);
+        return LogPipelineStatus::active(p.sink, p.stats.as_ref(), &p.queue_dropped);
     }
     if let Some((sink, reason)) = PIPELINE_BOOT_FAILURE.get() {
-        return LogPipelineStatus {
-            state: LogPipelineState::Failed,
-            sink: Some(*sink),
-            records_delivered: None,
-            write_failures: None,
-            queue_dropped: None,
-            last_delivery_unix_ms: None,
-            failure: Some(reason.clone()),
-        };
+        return LogPipelineStatus::failed(*sink, reason.clone());
     }
-    LogPipelineStatus {
-        state: LogPipelineState::NotConfigured,
-        sink: None,
-        records_delivered: None,
-        write_failures: None,
-        queue_dropped: None,
-        last_delivery_unix_ms: None,
-        failure: None,
-    }
+    LogPipelineStatus::not_configured()
 }
 
 /// Build the configured logging pipeline without installing it. Returns
@@ -411,7 +452,7 @@ fn build_syslog_make_writer(
         SyslogMakeWriter, SyslogSocketWriter, Transport, build_tls_client_config,
         host_from_address, nilvalue_token, resolve_syslog_config,
     };
-    let sc = resolve_syslog_config(cfg)?;
+    let sc = resolve_syslog_config(cfg, env_nonempty)?;
     let tls = match sc.transport {
         Transport::Tls => {
             let ca = sc
@@ -651,10 +692,7 @@ mod pipeline_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::census_tests::{
-        census_src_dir_3650, collect_consts_3650, collect_file_targets_3650, strip_comments_3650,
-        walk_rs_files_3650,
-    };
+    use super::census_tests::collect_all_targets_3650;
     use super::*;
 
     #[cfg(unix)]
@@ -807,7 +845,7 @@ mod tests {
     // explicit tracing target in src/.
     // -----------------------------------------------------------------
 
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
 
     /// One static callsite shared by every synthetic census event. Only
     /// its pointer identity is consulted (span callsite dedup); the
@@ -896,50 +934,7 @@ mod tests {
     /// not exist in the tree is not in the population (no wildcard).
     #[test]
     fn default_filter_admits_every_explicit_target_3650() {
-        let src = census_src_dir_3650();
-        let mut files = Vec::new();
-        walk_rs_files_3650(&src, &mut files);
-        assert!(
-            !files.is_empty(),
-            "#3650 census: no .rs files under {}",
-            src.display()
-        );
-        let mut lits: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut texts = Vec::new();
-        for path in &files {
-            let text = std::fs::read_to_string(path)
-                .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
-            // Comments are prose, not events: `(source=A, target=B)` and
-            // `outbound target: LLM` read as false `target:` sites.
-            let stripped = strip_comments_3650(&text);
-            collect_consts_3650(&stripped, &mut lits, &mut aliases);
-            texts.push(stripped);
-        }
-        let mut targets: BTreeSet<String> = BTreeSet::new();
-        let mut unresolved = Vec::new();
-        for (path, text) in files.iter().zip(texts.iter()) {
-            collect_file_targets_3650(
-                path,
-                text,
-                &lits,
-                &mut aliases,
-                &mut targets,
-                &mut unresolved,
-            );
-        }
-        assert!(
-            unresolved.is_empty(),
-            "#3650 census: SCREAMING `target:` idents with no resolvable const \
-             definition (renamed const or dynamic target — investigate, do \
-             not silently drop):\n{}",
-            unresolved.join("\n")
-        );
-        assert!(
-            !targets.is_empty(),
-            "#3650 census: empty population means the scanner is broken, not \
-             that the filter is complete"
-        );
+        let targets = collect_all_targets_3650();
         let built = build_log_filter(super::DEFAULT_LOG_DIRECTIVE, &[], None);
         assert!(
             built.rejected.is_empty(),

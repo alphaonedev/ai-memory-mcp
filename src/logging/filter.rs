@@ -100,7 +100,7 @@ pub(super) fn warn_rejected_directives(rejected: Vec<String>) {
 /// parallel `cargo test` (the install path was incidental to what
 /// those tests actually verify: that a garbage directive degrades to
 /// `info` instead of erroring).
-pub(crate) fn level_filter_or_info_fallback(level: &str) -> tracing_subscriber::EnvFilter {
+pub(super) fn level_filter_or_info_fallback(level: &str) -> tracing_subscriber::EnvFilter {
     build_log_filter(level, &[], None).filter
 }
 

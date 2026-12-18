@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 
 use super::build_log_filter;
 
-pub(super) fn census_src_dir_3650() -> PathBuf {
+fn census_src_dir_3650() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
-pub(super) fn walk_rs_files_3650(dir: &Path, out: &mut Vec<PathBuf>) {
+fn walk_rs_files_3650(dir: &Path, out: &mut Vec<PathBuf>) {
     let entries = std::fs::read_dir(dir)
         .unwrap_or_else(|err| panic!("read src dir {}: {err}", dir.display()));
     let mut entries: Vec<PathBuf> = entries
@@ -69,7 +69,7 @@ fn is_screaming_3650(name: &str) -> bool {
 /// String and char literals are honoured, so a `//` inside a URL or
 /// test data stays intact while real prose comments — the source of
 /// false `target:` sites like `(source=A, target=B)` — are removed.
-pub(super) fn strip_comments_3650(text: &str) -> String {
+fn strip_comments_3650(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut idx = 0;
@@ -142,7 +142,7 @@ pub(super) fn strip_comments_3650(text: &str) -> String {
 /// file. Paths are resolved transitively by [`resolve_const_3650`]:
 /// `SMART_LOAD_LOG_TARGET` aliases a `tool_names` const rather than
 /// holding its own literal.
-pub(super) fn collect_consts_3650(
+fn collect_consts_3650(
     text: &str,
     lits: &mut BTreeMap<String, Vec<String>>,
     aliases: &mut BTreeMap<String, Vec<String>>,
@@ -286,7 +286,7 @@ fn resolve_const_3650(
 /// reported in `unresolved` (fail-closed: a renamed const or a
 /// genuinely dynamic target must be investigated, never silently
 /// dropped from the census).
-pub(super) fn collect_file_targets_3650(
+fn collect_file_targets_3650(
     path: &Path,
     text: &str,
     lits: &BTreeMap<String, Vec<String>>,
@@ -363,6 +363,56 @@ pub(super) fn collect_file_targets_3650(
         }
         idx += 1;
     }
+}
+
+/// Walk `src/` and collect every explicit tracing target literal or resolved
+/// `*TARGET*` const for the #3650 default-filter census.
+pub(super) fn collect_all_targets_3650() -> BTreeSet<String> {
+    let src = census_src_dir_3650();
+    let mut files = Vec::new();
+    walk_rs_files_3650(&src, &mut files);
+    assert!(
+        !files.is_empty(),
+        "#3650 census: no .rs files under {}",
+        src.display()
+    );
+    let mut lits: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut texts = Vec::new();
+    for path in &files {
+        let text = std::fs::read_to_string(path)
+            .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+        // Comments are prose, not events: `(source=A, target=B)` and
+        // `outbound target: LLM` read as false `target:` sites.
+        let stripped = strip_comments_3650(&text);
+        collect_consts_3650(&stripped, &mut lits, &mut aliases);
+        texts.push(stripped);
+    }
+    let mut targets: BTreeSet<String> = BTreeSet::new();
+    let mut unresolved = Vec::new();
+    for (path, text) in files.iter().zip(texts.iter()) {
+        collect_file_targets_3650(
+            path,
+            text,
+            &lits,
+            &mut aliases,
+            &mut targets,
+            &mut unresolved,
+        );
+    }
+    assert!(
+        unresolved.is_empty(),
+        "#3650 census: SCREAMING `target:` idents with no resolvable const \
+         definition (renamed const or dynamic target — investigate, do \
+         not silently drop):\n{}",
+        unresolved.join("\n")
+    );
+    assert!(
+        !targets.is_empty(),
+        "#3650 census: empty population means the scanner is broken, not \
+         that the filter is complete"
+    );
+    targets
 }
 
 /// #3650 ruling 2 — ONE SSOT for the default filter string:
@@ -473,7 +523,7 @@ fn default_filter_builder_records_rejects_3650() {
 }
 
 /// #3650 — a garbage base level still falls back to `info`, matching
-/// the [`level_filter_or_info_fallback`] contract.
+/// the [`super::filter::level_filter_or_info_fallback`] contract.
 #[test]
 fn default_filter_builder_falls_back_to_info_on_garbage_base_3650() {
     let garbage = build_log_filter("@invalid@directive@", &[], None);

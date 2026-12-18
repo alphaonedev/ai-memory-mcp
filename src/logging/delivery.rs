@@ -10,8 +10,18 @@ use tracing_appender::non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuild
 
 use crate::config::{LogSink, LoggingConfig};
 
-use super::DeliveryStats;
 use super::filter::level_filter_or_info_fallback;
+
+/// Minimal accounting interface consumed by [`DeliveryTracker`] and
+/// [`LogPipelineStatus::active`] so this module stays below `logging` with
+/// no upward dependency on `DeliveryStats`.
+pub(super) trait DeliveryCounter: Send + Sync + std::fmt::Debug + 'static {
+    fn record_success(&self, now_unix_ms: u64);
+    fn record_failure(&self, now_unix_ms: u64) -> Option<u64>;
+    fn delivered(&self) -> u64;
+    fn write_failures(&self) -> u64;
+    fn last_success_unix_ms(&self) -> Option<u64>;
+}
 
 /// #3651 — minimum spacing between two stderr diagnostics about a failing
 /// sink. The first failure is reported at once; later ones inside the window
@@ -45,13 +55,13 @@ pub(super) fn sink_failure_diagnostic(sink: LogSink, err: &io::Error, suppressed
 /// or failed, and failures are reported on stderr at most once per
 /// [`SINK_DIAGNOSTIC_INTERVAL_MS`]. The error is then swallowed, because the
 /// pipeline is lossy by design and must never stall or stop the worker.
-pub(super) struct DeliveryTracker<W> {
+pub(super) struct DeliveryTracker<W, S> {
     pub(super) inner: W,
     pub(super) sink: LogSink,
-    pub(super) stats: Arc<DeliveryStats>,
+    pub(super) stats: Arc<S>,
 }
 
-impl<W: Write> DeliveryTracker<W> {
+impl<W: Write, S: DeliveryCounter> DeliveryTracker<W, S> {
     fn note_failure(&self, err: &io::Error) {
         if let Some(suppressed) = self.stats.record_failure(now_unix_ms()) {
             // Nothing is left to report a failing stderr to.
@@ -64,7 +74,7 @@ impl<W: Write> DeliveryTracker<W> {
     }
 }
 
-impl<W: Write> Write for DeliveryTracker<W> {
+impl<W: Write, S: DeliveryCounter> Write for DeliveryTracker<W, S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.write_all(buf)?;
         Ok(buf.len())
@@ -89,10 +99,10 @@ impl<W: Write> Write for DeliveryTracker<W> {
 /// Wrap `inner` in a [`DeliveryTracker`] behind a lossy non-blocking worker
 /// and keep the worker's queue-overflow counter, which `tracing_appender`
 /// otherwise leaves unobserved.
-pub(super) fn tracked_non_blocking<W: Write + Send + 'static>(
+pub(super) fn tracked_non_blocking<W: Write + Send + 'static, S: DeliveryCounter>(
     inner: W,
     sink: LogSink,
-    stats: Arc<DeliveryStats>,
+    stats: Arc<S>,
     buffered_lines_limit: usize,
 ) -> (NonBlocking, WorkerGuard, ErrorCounter) {
     let (writer, guard) = NonBlockingBuilder::default()
@@ -153,9 +163,9 @@ pub struct LogPipelineStatus {
 }
 
 impl LogPipelineStatus {
-    pub(super) fn active(
+    pub(super) fn active<S: DeliveryCounter>(
         sink: LogSink,
-        stats: &DeliveryStats,
+        stats: &S,
         queue_dropped: &ErrorCounter,
     ) -> Self {
         Self {
@@ -168,42 +178,29 @@ impl LogPipelineStatus {
             failure: None,
         }
     }
-}
 
-/// #3651 — a fully built logging pipeline that is not yet the process-wide
-/// subscriber. [`super::init_file_logging`] installs one; tests drive one through
-/// [`tracing::dispatcher::with_default`] without touching global state.
-#[derive(Debug)]
-pub struct LogPipeline {
-    pub(super) sink: LogSink,
-    pub(super) dispatch: tracing::Dispatch,
-    pub(super) guard: WorkerGuard,
-    pub(super) stats: Arc<DeliveryStats>,
-    pub(super) queue_dropped: ErrorCounter,
-}
-
-impl LogPipeline {
-    /// The sink this pipeline writes to.
-    #[must_use]
-    pub fn sink(&self) -> LogSink {
-        self.sink
+    pub(super) fn failed(sink: LogSink, reason: String) -> Self {
+        Self {
+            state: LogPipelineState::Failed,
+            sink: Some(sink),
+            records_delivered: None,
+            write_failures: None,
+            queue_dropped: None,
+            last_delivery_unix_ms: None,
+            failure: Some(reason),
+        }
     }
 
-    /// The subscriber, for scoped use with [`tracing::dispatcher::with_default`].
-    #[must_use]
-    pub fn dispatch(&self) -> &tracing::Dispatch {
-        &self.dispatch
-    }
-
-    /// Current delivery counters of this pipeline.
-    #[must_use]
-    pub fn status(&self) -> LogPipelineStatus {
-        LogPipelineStatus::active(self.sink, &self.stats, &self.queue_dropped)
-    }
-
-    /// Stop the worker, flushing everything already queued.
-    pub fn shutdown(self) {
-        drop(self.guard);
+    pub(super) fn not_configured() -> Self {
+        Self {
+            state: LogPipelineState::NotConfigured,
+            sink: None,
+            records_delivered: None,
+            write_failures: None,
+            queue_dropped: None,
+            last_delivery_unix_ms: None,
+            failure: None,
+        }
     }
 }
 

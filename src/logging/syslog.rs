@@ -8,7 +8,6 @@
 //! the existing rustls 0.23 (sync `StreamOwned`), chrono (RFC 3339 timestamps),
 //! and gethostname deps — no `tracing-journald` / syslog crate.
 
-use super::env_nonempty;
 use crate::config::LoggingConfig;
 use anyhow::{Context, Result, bail};
 use std::io::{self, Write};
@@ -41,7 +40,7 @@ const SYSLOG_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const SYSLOG_RECONNECT_BACKOFF_MIN: Duration = Duration::from_secs(1);
 const SYSLOG_RECONNECT_BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// Default RFC 5424 `APP-NAME` when the operator sets none.
-pub(super) const DEFAULT_APP_NAME: &str = "ai-memory";
+const DEFAULT_APP_NAME: &str = "ai-memory";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Transport {
@@ -78,22 +77,25 @@ fn section_nonempty(field: Option<&String>) -> Option<String> {
 /// norm for any routable collector) and REQUIRES a CA PEM — plaintext `tcp`
 /// is only for a loopback / sidecar forwarder. Errors propagate to the
 /// boot path so a misconfigured syslog sink fails loudly, not silently.
-pub(super) fn resolve_syslog_config(cfg: &LoggingConfig) -> Result<SyslogSinkConfig> {
-    let address = env_nonempty(ENV_LOG_SYSLOG_ADDRESS)
+pub(super) fn resolve_syslog_config(
+    cfg: &LoggingConfig,
+    env_lookup: fn(&str) -> Option<String>,
+) -> Result<SyslogSinkConfig> {
+    let address = env_lookup(ENV_LOG_SYSLOG_ADDRESS)
         .or_else(|| section_nonempty(cfg.syslog_address.as_ref()))
         .context(
             "log sink 'syslog' requires a collector address \
              (AI_MEMORY_LOG_SYSLOG_ADDRESS or [logging].syslog_address), \
              e.g. logs.example.com:6514",
         )?;
-    let transport_raw = env_nonempty(ENV_LOG_SYSLOG_TRANSPORT)
+    let transport_raw = env_lookup(ENV_LOG_SYSLOG_TRANSPORT)
         .or_else(|| section_nonempty(cfg.syslog_transport.as_ref()));
     let transport = match transport_raw.as_deref() {
         Some(s) => Transport::from_str_opt(s)
             .with_context(|| format!("invalid syslog transport {s:?}; expected `tls` or `tcp`"))?,
         None => Transport::Tls,
     };
-    let tls_ca_file = env_nonempty(ENV_LOG_SYSLOG_TLS_CA_FILE)
+    let tls_ca_file = env_lookup(ENV_LOG_SYSLOG_TLS_CA_FILE)
         .or_else(|| section_nonempty(cfg.syslog_tls_ca_file.as_ref()))
         .map(PathBuf::from);
     if transport == Transport::Tls && tls_ca_file.is_none() {
@@ -548,10 +550,14 @@ mod tests {
 
     // ── config resolution ───────────────────────────────────────────────
 
+    fn no_env(_: &str) -> Option<String> {
+        None
+    }
+
     #[test]
     fn resolve_requires_address() {
         let cfg = LoggingConfig::default();
-        let err = resolve_syslog_config(&cfg).unwrap_err().to_string();
+        let err = resolve_syslog_config(&cfg, no_env).unwrap_err().to_string();
         assert!(err.contains("requires a collector address"), "got: {err}");
     }
 
@@ -562,7 +568,7 @@ mod tests {
             syslog_transport: Some("tls".into()),
             ..LoggingConfig::default()
         };
-        let err = resolve_syslog_config(&cfg).unwrap_err().to_string();
+        let err = resolve_syslog_config(&cfg, no_env).unwrap_err().to_string();
         assert!(err.contains("requires the collector CA PEM"), "got: {err}");
     }
 
@@ -573,7 +579,7 @@ mod tests {
             syslog_transport: Some("tcp".into()),
             ..LoggingConfig::default()
         };
-        let sc = resolve_syslog_config(&cfg).expect("plaintext tcp needs no CA");
+        let sc = resolve_syslog_config(&cfg, no_env).expect("plaintext tcp needs no CA");
         assert_eq!(sc.transport, Transport::Tcp);
         assert_eq!(sc.address, "127.0.0.1:5514");
         assert_eq!(sc.app_name, DEFAULT_APP_NAME);
@@ -587,7 +593,7 @@ mod tests {
             syslog_tls_ca_file: Some("/nonexistent/ca.pem".into()),
             ..LoggingConfig::default()
         };
-        let sc = resolve_syslog_config(&cfg).expect("tls default with ca present");
+        let sc = resolve_syslog_config(&cfg, no_env).expect("tls default with ca present");
         assert_eq!(sc.transport, Transport::Tls);
     }
 
@@ -598,7 +604,7 @@ mod tests {
             syslog_transport: Some("udp".into()),
             ..LoggingConfig::default()
         };
-        let err = resolve_syslog_config(&cfg).unwrap_err().to_string();
+        let err = resolve_syslog_config(&cfg, no_env).unwrap_err().to_string();
         assert!(err.contains("invalid syslog transport"), "got: {err}");
     }
 
