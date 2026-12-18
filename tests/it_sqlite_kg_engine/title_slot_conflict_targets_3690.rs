@@ -272,7 +272,7 @@ const CONSTRUCT_MARKERS: &[&str] = &[
 fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> {
     BTreeMap::from([
         (
-            ("src/storage/mod.rs", "fmt"),
+            ("src/storage/insert_core.rs", "fmt"),
             "the `ConflictError` Display impl renders a value a routed funnel built",
         ),
         (
@@ -344,7 +344,10 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             "#4045 optimistic-concurrency VERSION conflict (a consolidation source's stored version moved after it was summarized); carries only the memory id, never a (title, namespace) slot, so no title-slot admission decision is involved",
         ),
         (
-            ("src/storage/mod.rs", "consolidate_with_expected_versions"),
+            (
+                "src/storage/consolidate.rs",
+                "consolidate_with_expected_versions",
+            ),
             "#7111 the destination admission runs in `consolidate_dest::admit_destination` (via `title_slot_holder` + `title_slot_disposition`) BEFORE any source is touched; this function only turns a no-row `RETURNING` of the guarded upsert (a slot taken by a hidden holder between probe and write) into the same unnamed refusal",
         ),
         (

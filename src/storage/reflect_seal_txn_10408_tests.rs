@@ -932,7 +932,9 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
 
     let expected_seal: std::collections::BTreeMap<String, usize> = [
         ("src/mcp/tools/store/mod.rs".to_string(), 2),
-        ("src/storage/mod.rs".to_string(), 3),
+        ("src/storage/consolidate.rs".to_string(), 1),
+        ("src/storage/entities.rs".to_string(), 1),
+        ("src/storage/pending_execute.rs".to_string(), 1),
         ("src/storage/reflect.rs".to_string(), 1),
     ]
     .into_iter()
@@ -944,7 +946,7 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
 
     let expected_reseal_raw: std::collections::BTreeMap<String, usize> = [
         ("src/mcp/tools/store/mod.rs".to_string(), 1),
-        ("src/storage/mod.rs".to_string(), 1),
+        ("src/storage/pending_execute.rs".to_string(), 1),
     ]
     .into_iter()
     .collect();
@@ -974,20 +976,27 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
         "#10408: reflect_with_source_read must call seal_sync inside WriteTxn::begin"
     );
 
-    let storage_prod = prod_code_only(
-        &fs::read_to_string(root.join("src/storage/mod.rs")).expect("storage/mod.rs"),
+    let consolidate_prod = prod_code_only(
+        &fs::read_to_string(root.join("src/storage/consolidate.rs")).expect("consolidate.rs"),
     );
-    let consolidate_fn = extract_fn_body(&storage_prod, "consolidate_with_expected_versions");
+    let consolidate_fn = extract_fn_body(&consolidate_prod, "consolidate_with_expected_versions");
     assert!(
         check_txn_enclosure_write_txn(consolidate_fn, "seal_sync(", 1),
         "#10408: consolidate_with_expected_versions must call seal_sync inside WriteTxn::begin"
     );
-    let entity_fn = extract_fn_body(&storage_prod, "entity_register_as");
+    let entities_prod = prod_code_only(
+        &fs::read_to_string(root.join("src/storage/entities.rs")).expect("entities.rs"),
+    );
+    let entity_fn = extract_fn_body(&entities_prod, "entity_register_as");
     assert!(
         check_txn_enclosure_in_write_txn(entity_fn, "seal_sync(", 1),
         "#10408: entity_register_as must call seal_sync inside in_write_txn"
     );
-    let pending_fn = extract_fn_body(&storage_prod, "execute_pending_effect");
+    let pending_prod = prod_code_only(
+        &fs::read_to_string(root.join("src/storage/pending_execute.rs"))
+            .expect("pending_execute.rs"),
+    );
+    let pending_fn = extract_fn_body(&pending_prod, "execute_pending_effect");
     assert!(
         check_txn_enclosure_in_write_txn(pending_fn, "seal_sync(", 1),
         "#10408: execute_pending_effect store arm must call seal_sync inside in_write_txn"

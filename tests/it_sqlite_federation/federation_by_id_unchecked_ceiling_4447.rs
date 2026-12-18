@@ -41,6 +41,8 @@ use token_scan::{ident_offsets, mask};
 /// `(token, &[(file, pinned count, disposition)])`.
 type Ledger = &'static [(&'static str, &'static [(&'static str, usize, &'static str)])];
 
+const STORE_MOD: &str = "src/store/mod.rs";
+
 const LEDGER: Ledger = &[
     (
         "apply_remote_deletion",
@@ -126,9 +128,14 @@ const LEDGER: Ledger = &[
         "create_link_inbound",
         &[
             (
-                "src/storage/mod.rs",
+                "src/storage/links.rs",
                 1,
                 "the unchecked `db::create_link_inbound` definition",
+            ),
+            (
+                "src/storage/mod.rs",
+                1,
+                "pub use re-export of `db::create_link_inbound` from `storage::links`",
             ),
             (
                 "src/storage/federation_by_id_4447.rs",

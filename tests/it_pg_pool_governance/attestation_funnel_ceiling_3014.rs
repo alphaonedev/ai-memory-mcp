@@ -82,10 +82,16 @@ macro_rules! pg_sub {
 /// `(file, gate-marker, expected production count, disposition)`.
 const INVENTORY: &[(&str, &str, usize, &str)] = &[
     (
-        "src/storage/mod.rs",
+        "src/storage/entities.rs",
         "gate_unsigned_surface_attestation(",
-        2,
-        "sqlite entity_register (#3014) + approve_pending_action unsigned branch (#9953; 2026-12-04).",
+        1,
+        "sqlite entity_register (#3014; split from storage/mod.rs).",
+    ),
+    (
+        "src/storage/pending_execute.rs",
+        "gate_unsigned_surface_attestation(",
+        1,
+        "sqlite approve_pending_action unsigned branch (#9953; split from storage/mod.rs).",
     ),
     (
         pg_sub!("entities_ops.rs"),
@@ -120,7 +126,7 @@ const INVENTORY: &[(&str, &str, usize, &str)] = &[
          bypass_visibility exempt (#3014).",
     ),
     (
-        "src/storage/mod.rs",
+        "src/storage/consolidate.rs",
         "ATTESTATION_REFUSED_UNSIGNED_SURFACE",
         1,
         "sqlite consolidate refuse under global-strict; substrate_authored \

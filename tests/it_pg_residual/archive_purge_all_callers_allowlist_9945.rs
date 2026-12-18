@@ -519,7 +519,7 @@ const NO_SYMBOL: &str = "-";
 const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
     // --- The two permitted archive purges: the explicit operator order. ---
     (
-        "src/storage/mod.rs",
+        "src/storage/archive_purge_export.rs",
         "purge_archive_matching",
         1,
         "SQLite purge primitive; the all-rows predicate comes only from ArchivePurgeBound::AllRows (#9945)",
