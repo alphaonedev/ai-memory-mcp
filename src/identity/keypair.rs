@@ -94,7 +94,7 @@
 //! `4d3ea1c5` — not built here to avoid a key-id schema change on the
 //! append-only attested table for a rarely-rotating OSS daemon).
 
-use crate::storage::snapshot_file::NotDurableReport;
+use crate::storage::snapshot_file::{Durability, NotDurable, NotDurableReport};
 use crate::validate;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -793,8 +793,6 @@ pub(crate) fn ensure_and_load_daemon_keypair_at(
     Ok((kp, Some(outcome)))
 }
 
-#[cfg(test)]
-use crate::storage::snapshot_file::{Durability, NotDurable};
 #[cfg(test)]
 use ed25519_dalek::SigningKey;
 #[cfg(test)]

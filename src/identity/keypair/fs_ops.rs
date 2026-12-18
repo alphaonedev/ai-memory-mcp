@@ -4,7 +4,7 @@
 //! Low-level key-directory permission enforcement, durable atomic writes,
 //! and rotation-archive helpers for [`crate::identity::keypair`].
 
-use crate::storage::snapshot_file::{Durability, NotDurable};
+use super::{Durability, NotDurable};
 use anyhow::{Context, Result, anyhow, bail};
 use std::fs;
 use std::io;

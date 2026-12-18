@@ -4,12 +4,12 @@
 //! Ed25519 keypair generation, persistence, rotation, loading, and listing
 //! for [`crate::identity::keypair`].
 
+use super::NotDurableReport;
 use super::fs_ops::{
     PRIV_SUFFIX, PRIVATE_KEY_WHAT, PUB_SUFFIX, PUBLIC_KEY_WHAT, agent_priv_path, agent_pub_path,
     archive_public_key_at, enforce_key_dir_secure, enforce_key_path_chain_secure, ensure_parent,
     write_with_mode_durable, writing_public_key_context,
 };
-use crate::storage::snapshot_file::NotDurableReport;
 use crate::validate;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
