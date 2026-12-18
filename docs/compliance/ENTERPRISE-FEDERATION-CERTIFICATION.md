@@ -2428,3 +2428,14 @@ ruling, ratified under adversarial review.
 - path: src/handlers/federation_receive/tests/helpers.rs
 - path: src/handlers/federation_receive/tests/mod.rs
 - path: src/handlers/federation_receive/wire_types.rs
+- path: src/handlers/federation_signing_check.rs
+- path: src/handlers/federation_signing_check/fed_p2d_credential_resolution_tests.rs
+- path: src/handlers/federation_signing_check/fleet_control.rs
+- path: src/handlers/federation_signing_check/nonce.rs
+- path: src/handlers/federation_signing_check/push_archives_meta.rs
+- path: src/handlers/federation_signing_check/push_governance.rs
+- path: src/handlers/federation_signing_check/push_graph.rs
+- path: src/handlers/federation_signing_check/push_memories.rs
+- path: src/handlers/federation_signing_check/push_types.rs
+- path: src/handlers/federation_signing_check/sal_boundary_961_tests.rs
+- path: src/handlers/federation_signing_check/verify.rs

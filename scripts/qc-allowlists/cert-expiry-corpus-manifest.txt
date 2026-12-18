@@ -101,6 +101,7 @@ cell_fed_id_keyed_drift_6370_6427_6652_6720 GREEN
 cell_g_federation_receive_red GREEN
 cell_guarded GREEN
 cell_h2_nested_federation_path_red GREEN
+cell_h3_nested_signing_check_path_red GREEN
 cell_h_federation_signing_check_red GREEN
 cell_i_watched_file_rename_red GREEN
 cell_j_identifier_rename_red GREEN

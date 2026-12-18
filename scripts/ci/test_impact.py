@@ -197,6 +197,7 @@ FOUNDATIONAL_PATTERNS = (
     # heuristic cannot be trusted to select the federation binaries.
     "src/handlers/federation_receive[./]*",
     "src/handlers/federation_signing_check.rs",
+    "src/handlers/federation_signing_check/*",
     # #3503 broadens the receive-auth pin to the entire federation tree.
     "src/federation/*",
     # CI + gate scripts (changes to CI itself need full validation)
@@ -497,6 +498,11 @@ def run_self_test():
     check("migrations.rs is foundational", "yes", yes_no(is_foundational("src/storage/migrations.rs")))
     check("handlers/memories.rs is NOT foundational", "no", yes_no(is_foundational("src/handlers/memories.rs")))
     check("handlers/admin.rs IS foundational", "yes", yes_no(is_foundational("src/handlers/admin.rs")))
+    check(
+        "handlers/federation_signing_check/verify.rs IS foundational",
+        "yes",
+        yes_no(is_foundational("src/handlers/federation_signing_check/verify.rs")),
+    )
     check("tests/foo.rs is NOT foundational", "no", yes_no(is_foundational("tests/foo.rs")))
     check(".github/workflows/ci.yml IS foundational", "yes", yes_no(is_foundational(".github/workflows/ci.yml")))
     for rel, expected in (

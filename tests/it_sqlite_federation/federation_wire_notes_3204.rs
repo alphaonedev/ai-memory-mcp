@@ -234,7 +234,8 @@ fn read_literal(src: &str, start: usize) -> String {
 fn federation_handler_wire_notes_name_no_knob_3204() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut paths: Vec<(String, std::path::PathBuf)> = Vec::new();
-    let recv_dir = root.join("src/handlers/federation_receive");
+    let handlers_dir = root.join("src/handlers");
+    let recv_dir = handlers_dir.join("federation_receive");
     assert!(recv_dir.is_dir(), "missing {}", recv_dir.display());
     let recv_root = recv_dir.with_extension("rs");
     assert!(recv_root.is_file(), "missing {}", recv_root.display());
@@ -264,14 +265,51 @@ fn federation_handler_wire_notes_name_no_knob_3204() {
             }
         }
     }
-    paths.sort();
-    assert!(!paths.is_empty(), "no .rs files in {}", recv_dir.display());
-    for rel in [
-        "src/handlers/federation_signing_check.rs",
-        "src/handlers/federation_sync_since.rs",
-    ] {
-        paths.push((rel.to_string(), root.join(rel)));
+    let sig_dir = handlers_dir.join("federation_signing_check");
+    assert!(sig_dir.is_dir(), "missing {}", sig_dir.display());
+    let sig_root = sig_dir.with_extension("rs");
+    assert!(sig_root.is_file(), "missing {}", sig_root.display());
+    paths.push((
+        sig_root
+            .strip_prefix(root)
+            .expect("strip")
+            .to_string_lossy()
+            .into_owned(),
+        sig_root,
+    ));
+    let mut sig_submodules = Vec::new();
+    for entry in std::fs::read_dir(&sig_dir).expect("read federation_signing_check dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| !name.ends_with("_tests.rs"))
+        {
+            let rel = path
+                .strip_prefix(root)
+                .expect("strip")
+                .to_string_lossy()
+                .replace('\\', "/");
+            sig_submodules.push((rel, path));
+        }
     }
+    assert!(
+        !sig_submodules.is_empty(),
+        "expected production submodules under {}",
+        sig_dir.display()
+    );
+    paths.extend(sig_submodules);
+    let sync_since = handlers_dir.join("federation_sync_since.rs");
+    paths.push((
+        sync_since
+            .strip_prefix(root)
+            .expect("strip")
+            .to_string_lossy()
+            .replace('\\', "/"),
+        sync_since,
+    ));
+    paths.sort();
     let mut module_sites = 0usize;
     let mut inline_sites = 0usize;
     for (rel, path) in paths {

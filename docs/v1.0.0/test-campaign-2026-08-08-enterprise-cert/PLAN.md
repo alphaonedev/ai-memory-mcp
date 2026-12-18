@@ -134,7 +134,7 @@ certified pg deployment must NOT rely on these):**
   yet `MemoryStore`-trait-covered for a federated verbatim write on
   postgres, so the pg receive funnel buckets them
   `unsupported_on_postgres` — an HONEST non-ack count, never a silent
-  drop (`src/handlers/federation_signing_check.rs:969`) — which the
+  drop (`src/handlers/federation_signing_check.rs::sync_push_via_store`) — which the
   SENDER then routes to its push-DLQ → quarantine. **These 7 lanes are
   sqlite-native and do NOT converge to a pg peer.** A pg receiver applies
   + converges only the other lanes: `memories`, `links`, `deletions`,
