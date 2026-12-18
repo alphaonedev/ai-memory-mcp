@@ -1,7 +1,7 @@
 //! Scheme-less connection targets in operator diagnostics (#8205, #8674).
 
 use super::scan_charge::{charged_find, charged_rfind};
-use super::{AUTHORITY_TERMINATORS, CREDENTIAL_LINE_ENDS, URL_PASSWORD_MASK, url_scan};
+use super::scan_constants::{AUTHORITY_TERMINATORS, CREDENTIAL_LINE_ENDS, URL_PASSWORD_MASK};
 
 /// Consume a scheme-less authority through its host, including a spaced password.
 /// URL spans are skipped as units so their userinfo is never partially rewritten.
@@ -64,7 +64,7 @@ pub(super) fn redact_bare_targets(msg: &str) -> String {
 
 /// Ownership-only callers share the same forward boundary discovery.
 fn next_url_span(text: &str) -> Option<std::ops::Range<usize>> {
-    url_scan::next_url_run(text).map(|run| run.span)
+    super::url_scan::next_url_run(text).map(|run| run.span)
 }
 
 /// Only an authority colon identifies userinfo ambiguity; path colons do not.

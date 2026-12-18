@@ -154,7 +154,7 @@ pub(crate) const TOKEN_ROWS: &[(&str, usize, &str)] = &[
     ("src/tls_bootstrap_not_durable_10310_tests.rs", 7, R_TOK_LIBC),
     ("src/validate.rs", 27, R_TOK_PROPTEST),
     ("src/wake_client/bundle.rs", 4, R_TOK_LIBC),
-    ("src/wake_hub/delegation_verifier.rs", 3, R_TOK_LIBC),
+    ("src/wake_hub/allowlist_cache.rs", 3, R_TOK_LIBC),
     ("src/wake_hub/identity.rs", 1, R_TOK_LIBC),
     ("src/wake_hub/snapshot_publish.rs", 26, R_TOK_LIBC),
     ("src/wake_hub/startup.rs", 22, R_TOK_LIBC),

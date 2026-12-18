@@ -21,6 +21,7 @@
 // follow-up PRs on this same `feat/v0.7-g-*` track.
 
 pub mod chain;
+mod chain_result;
 pub mod config;
 pub mod decision;
 /// PE-1 (#1734) — mandatory-hook presence enforcement.

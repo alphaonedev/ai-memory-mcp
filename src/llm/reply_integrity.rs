@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use super::LlmProvider;
+use super::provider::LlmProvider;
 
 /// #8963 — stop reasons that mean the model finished its answer normally.
 /// `stop` is the OpenAI and Ollama value; the others are the same normal

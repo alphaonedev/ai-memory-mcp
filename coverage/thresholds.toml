@@ -93,7 +93,7 @@ min_line_coverage = 90.0
 "metrics.rs"               = 90    # tier A, measured 94.77 — EXCEPTION: structurally-unreachable `?` Err arms on registration of compile-time-named metrics (see coverage/policy.md)
 "models/link.rs"           = 90    # tier A, measured 100.00 post-C5
 "models/memory.rs"         = 90    # tier A, measured 100.00
-"models/mod.rs"            = 90    # tier A, measured 100.00
+# "models/mod.rs" moved to Tier F (#7263): pure re-export/constants module after moving default_metadata() into models/memory.rs
 "models/namespace.rs"      = 90    # tier A, measured 100.00
 "profile.rs"               = 90    # tier A, measured 99.62, raise to 98 by v0.8.0 (already above)
 "replication.rs"           = 90    # tier A, measured 98.81, raise to 98 by v0.8.0
