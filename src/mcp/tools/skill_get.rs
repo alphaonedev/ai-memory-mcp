@@ -192,7 +192,7 @@ pub fn handle_skill_get(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_skill_get ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -215,7 +215,7 @@ pub struct SkillGetTool;
 
 impl McpTool for SkillGetTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SKILL_GET
+        crate::mcp::tool_schema::tool_names::MEMORY_SKILL_GET
     }
     fn description() -> &'static str {
         "Get full skill activation payload (metadata + body)."
@@ -228,7 +228,7 @@ impl McpTool for SkillGetTool {
          read is audited and is not side-effect free."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SkillGetRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SkillGetRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Other.name()

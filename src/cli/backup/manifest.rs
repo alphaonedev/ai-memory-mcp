@@ -29,7 +29,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
-use super::BackupManifest;
+use super::types::BackupManifest;
 
 /// Domain / version discriminator committed INSIDE the signed bytes, so a
 /// signature the operator key made over some other JSON document cannot be

@@ -140,6 +140,23 @@ OWNED_DEFECT_PREFIX = "manifest-owned-paths gate defect: "
 
 DOCS_ONLY_PATTERNS = ("docs/*", "*.md")
 
+# Core MCP dispatch, governance, audit, protocol, schema, and stdio server
+# modules. Listed explicitly rather than via a recursive directory glob
+# because fnmatch `*` crosses `/` and would match leaf tool handlers under
+# MCP_DIR/tools/.
+MCP_DIR = "src/mcp"
+MCP_CORE_FILES = (
+    "mod.rs", "registry.rs", "profile.rs",
+    "tool_schema.rs", "registry_wire.rs",
+    "protocol.rs", "audit_bridge.rs",
+    "namespace_standard.rs", "governance_gates.rs",
+    "signal_hooks.rs", "backfill.rs",
+    "read_only_tools.rs", "ack_barrier.rs",
+    "dispatch.rs", "dispatch_wrappers.rs",
+    "server.rs", "stdio_drain.rs",
+    "stdio_guard.rs", "shutdown.rs",
+)
+
 # Patterns are shell globs (fnmatch `*` crosses `/`, as bash `case` does).
 # Keep this list audited against the architecture surface; every entry is
 # load-bearing.
@@ -151,7 +168,7 @@ FOUNDATIONAL_PATTERNS = (
     "src/lib.rs", "src/main.rs", "src/validate.rs", "src/profile.rs",
     "src/errors.rs", "src/identity.rs", "src/identity/*",
     # Configuration + boot
-    "src/config.rs", "src/config/*", "src/daemon_runtime.rs",
+    "src/config.rs", "src/config/*", "src/daemon_runtime.rs", "src/daemon_runtime/*",
     "src/bootloader.rs",
     # Schema migrations + the sqlite substrate (every test touching the
     # DB depends on these). #1802 R-05: the storage/mod.rs monolith is
@@ -162,8 +179,8 @@ FOUNDATIONAL_PATTERNS = (
     # SAL trait AND all adapters/submodules touch store consumers. A
     # basename heuristic cannot track cross-backend security contracts.
     "src/store/*",
-    # MCP dispatch surface (touches every MCP tool)
-    "src/mcp/mod.rs", "src/mcp/registry.rs", "src/mcp/profile.rs",
+    # MCP dispatch & core infrastructure surface (touches every MCP tool)
+    *(f"{MCP_DIR}/{name}" for name in MCP_CORE_FILES),
     # Core data model (every test depends on Memory shape)
     "src/models/memory.rs", "src/models/link.rs", "src/models/mod.rs",
     # HTTP topology (every handler depends on transport)
@@ -172,13 +189,13 @@ FOUNDATIONAL_PATTERNS = (
     # #3503: binding, authorization and visibility changes must run every
     # acceptance/attestation/pubkey/federation suite, including explicitly
     # named Cargo.toml targets under tests/acceptance/.
-    "src/handlers/admin.rs", "src/handlers/identity_binding.rs",
+    "src/handlers/admin[./]*", "src/handlers/identity_binding.rs",
     "src/visibility.rs",
     # Federation RECEIVE authorization surface (#2488/#2491): the two
     # `/sync/push` funnels and the shared verdict they both route through.
     # A refused item is a counter bump inside an HTTP 200, so the token
     # heuristic cannot be trusted to select the federation binaries.
-    "src/handlers/federation_receive.rs",
+    "src/handlers/federation_receive[./]*",
     "src/handlers/federation_signing_check.rs",
     # #3503 broadens the receive-auth pin to the entire federation tree.
     "src/federation/*",

@@ -31,9 +31,18 @@
 //! last-word head noun of [`NON_SECRET_LAST_PARTS`] aside); and a missing
 //! class root or root prefix fails the run instead of scanning nothing.
 
+#[allow(unused_imports)]
+use crate::pathpin;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+macro_rules! fed_path {
+    ($sub:literal) => {
+        concat!("src/federation/", $sub)
+    };
+}
 
 /// Files whose assertion messages get the full secret-binding check.
 const SCANNED_FILES: &[&str] = &[
@@ -41,18 +50,49 @@ const SCANNED_FILES: &[&str] = &[
     "src/cli/commands/config.rs",
     "src/config_redact.rs",
     "src/daemon_runtime.rs",
-    "src/federation/mod.rs",
+    fed_path!("mod.rs"),
+    fed_path!("config.rs"),
+    fed_path!("constants.rs"),
+    fed_path!("embedding.rs"),
+    fed_path!("tests/mod.rs"),
+    fed_path!("tests/quorum_broadcast.rs"),
+    fed_path!("tests/quorum_drift_retry.rs"),
+    fed_path!("tests/config_and_mtls.rs"),
+    fed_path!("tests/catchup.rs"),
     "src/cli/boot.rs",
     "src/cli/install.rs",
     "src/cli/schema_init.rs",
-    "src/federation/peer.rs",
-    "src/federation/erasure_outbox.rs",
-    "src/federation/receive_auth.rs",
+    fed_path!("peer.rs"),
+    fed_path!("peer_id.rs"),
+    fed_path!("erasure_outbox.rs"),
+    fed_path!("receive_auth/mod.rs"),
+    fed_path!("receive_auth/lanes.rs"),
+    fed_path!("receive_auth/flags.rs"),
+    fed_path!("receive_auth/transition.rs"),
+    fed_path!("receive_auth/namespace.rs"),
+    fed_path!("receive_auth/tests.rs"),
     "src/handlers/errors.rs",
     "src/handlers/skills.rs",
-    "src/handlers/agent_api_key.rs",
+    "src/handlers/agent_api_key",
     "src/cli/capability.rs",
     "src/cli/rules.rs",
+    concat!("src", "/cli/agents/types.rs"),
+    concat!("src", "/cli/agents/manage.rs"),
+    concat!("src", "/cli/agents/pending.rs"),
+    concat!("src", "/cli/agents/manage_tests.rs"),
+    concat!("src", "/cli/agents/pending_tests.rs"),
+    concat!("src", "/cli/agents/api_key_tests.rs"),
+    concat!("src", "/cli/install/types.rs"),
+    concat!("src", "/cli/install/snippets.rs"),
+    concat!("src", "/cli/install/targets.rs"),
+    concat!("src", "/cli/install/apply_tests.rs"),
+    concat!("src", "/cli/install/targets_snippet_tests.rs"),
+    concat!("src", "/cli/install/hooks_tests.rs"),
+    concat!("src", "/cli/rules/types.rs"),
+    concat!("src", "/cli/rules/format.rs"),
+    concat!("src", "/cli/rules/commands_tests.rs"),
+    concat!("src", "/cli/rules/signing_tests.rs"),
+    concat!("src", "/cli/rules/keygen_tests.rs"),
 ];
 
 /// Roots (directories or files) over which the class rule holds. Widening
@@ -1294,8 +1334,12 @@ struct Site {
     min_hits: usize,
 }
 
-/// The text of the file from its first `#[cfg(test)]` module onward.
+/// The text of the file from its first `#[cfg(test)]` module onward (or the
+/// full file when `rel` is already a dedicated test-only module file).
 fn test_module(rel: &str, src: &str) -> String {
+    if rel.contains("/tests/") || rel.ends_with("/tests.rs") || rel.ends_with("_tests.rs") {
+        return src.to_string();
+    }
     let mut search_from = 0;
     while let Some(off) = src[search_from..].find("#[cfg(test)]") {
         let at = search_from + off;
@@ -1348,7 +1392,7 @@ fn assert_clean(rel: &str, sites: &[Site]) {
 #[test]
 fn cleartext_msgs_6581_cli_agents() {
     assert_clean(
-        "src/cli/agents.rs",
+        "src/cli/agents/pending_tests.rs",
         &[Site {
             anchor: "a met signed quorum must approve on the CLI",
             forbidden: &["{res:?}", "{res}", "{res:#?}"],
@@ -1445,7 +1489,7 @@ fn cleartext_msgs_6586_daemon_runtime() {
 #[test]
 fn cleartext_msgs_6587_federation_mod() {
     assert_clean(
-        "src/federation/mod.rs",
+        fed_path!("tests/config_and_mtls.rs"),
         &[
             Site {
                 anchor: "stable-identity prefix",
@@ -1563,17 +1607,38 @@ fn cleartext_msgs_class_leak_echo_roots() {
 /// Table cell: the full secret-binding check over every scanned file, with
 /// the binding lists named in `SECRET_VALUE_BINDINGS` and
 /// `SECRET_BEARING_DEBUG_BINDINGS`.
+fn expand_scanned_entry(rel: &str) -> Vec<String> {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+    if p.is_dir() {
+        let mut out: Vec<String> = pathpin::pin_files(&p, pathpin::RS_GLOB, 1)
+            .into_iter()
+            .map(|fp| {
+                fp.strip_prefix(env!("CARGO_MANIFEST_DIR"))
+                    .expect("strip")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        out.sort();
+        out
+    } else {
+        vec![rel.to_string()]
+    }
+}
+
 #[test]
 fn cleartext_msgs_class_secret_bindings_scanned_files() {
     let mut findings = Vec::new();
-    for rel in SCANNED_FILES {
-        findings.extend(scan_text(rel, &read_src(rel), true));
+    for entry in SCANNED_FILES {
+        for rel in expand_scanned_entry(entry) {
+            findings.extend(scan_text(&rel, &read_src(&rel), true));
+        }
     }
     assert_no_findings(&findings);
 }
 
 macro_rules! sibling_cell {
-    ($name:ident, $rel:literal) => {
+    ($name:ident, $rel:expr) => {
         /// Per-file sibling cell: the full check on one scanned file, so a
         /// red names the file.
         #[test]
@@ -1583,7 +1648,11 @@ macro_rules! sibling_cell {
                 "{} is not in SCANNED_FILES",
                 $rel
             );
-            assert_no_findings(&scan_text($rel, &read_src($rel), true));
+            let mut findings = Vec::new();
+            for rel in expand_scanned_entry($rel) {
+                findings.extend(scan_text(&rel, &read_src(&rel), true));
+            }
+            assert_no_findings(&findings);
         }
     };
 }
@@ -1598,9 +1667,38 @@ sibling_cell!(
     cleartext_msgs_sibling_daemon_runtime,
     "src/daemon_runtime.rs"
 );
+sibling_cell!(cleartext_msgs_sibling_federation_mod, fed_path!("mod.rs"));
 sibling_cell!(
-    cleartext_msgs_sibling_federation_mod,
-    "src/federation/mod.rs"
+    cleartext_msgs_sibling_federation_config,
+    fed_path!("config.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_constants,
+    fed_path!("constants.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_embedding,
+    fed_path!("embedding.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_tests_mod,
+    fed_path!("tests/mod.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_tests_quorum_broadcast,
+    fed_path!("tests/quorum_broadcast.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_tests_quorum_drift_retry,
+    fed_path!("tests/quorum_drift_retry.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_tests_config_and_mtls,
+    fed_path!("tests/config_and_mtls.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_tests_catchup,
+    fed_path!("tests/catchup.rs")
 );
 sibling_cell!(cleartext_msgs_sibling_cli_boot, "src/cli/boot.rs");
 sibling_cell!(cleartext_msgs_sibling_cli_install, "src/cli/install.rs");
@@ -1608,17 +1706,38 @@ sibling_cell!(
     cleartext_msgs_sibling_cli_schema_init,
     "src/cli/schema_init.rs"
 );
+sibling_cell!(cleartext_msgs_sibling_federation_peer, fed_path!("peer.rs"));
 sibling_cell!(
-    cleartext_msgs_sibling_federation_peer,
-    "src/federation/peer.rs"
+    cleartext_msgs_sibling_federation_peer_id,
+    fed_path!("peer_id.rs")
 );
 sibling_cell!(
     cleartext_msgs_sibling_federation_erasure_outbox,
-    "src/federation/erasure_outbox.rs"
+    fed_path!("erasure_outbox.rs")
 );
 sibling_cell!(
     cleartext_msgs_sibling_federation_receive_auth,
-    "src/federation/receive_auth.rs"
+    fed_path!("receive_auth/mod.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_receive_auth_lanes,
+    fed_path!("receive_auth/lanes.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_receive_auth_flags,
+    fed_path!("receive_auth/flags.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_receive_auth_transition,
+    fed_path!("receive_auth/transition.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_receive_auth_namespace,
+    fed_path!("receive_auth/namespace.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_federation_receive_auth_tests,
+    fed_path!("receive_auth/tests.rs")
 );
 sibling_cell!(
     cleartext_msgs_sibling_handlers_errors,
@@ -1630,13 +1749,81 @@ sibling_cell!(
 );
 sibling_cell!(
     cleartext_msgs_sibling_handlers_agent_api_key,
-    "src/handlers/agent_api_key.rs"
+    "src/handlers/agent_api_key"
 );
 sibling_cell!(
     cleartext_msgs_sibling_cli_capability,
     "src/cli/capability.rs"
 );
 sibling_cell!(cleartext_msgs_sibling_cli_rules, "src/cli/rules.rs");
+sibling_cell!(
+    cleartext_msgs_sibling_cli_agents_types,
+    concat!("src", "/cli/agents/types.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_agents_manage,
+    concat!("src", "/cli/agents/manage.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_agents_pending,
+    concat!("src", "/cli/agents/pending.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_agents_manage_tests,
+    concat!("src", "/cli/agents/manage_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_agents_pending_tests,
+    concat!("src", "/cli/agents/pending_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_agents_api_key_tests,
+    concat!("src", "/cli/agents/api_key_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_install_types,
+    concat!("src", "/cli/install/types.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_install_snippets,
+    concat!("src", "/cli/install/snippets.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_install_targets,
+    concat!("src", "/cli/install/targets.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_install_apply_tests,
+    concat!("src", "/cli/install/apply_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_install_targets_snippet_tests,
+    concat!("src", "/cli/install/targets_snippet_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_install_hooks_tests,
+    concat!("src", "/cli/install/hooks_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_rules_types,
+    concat!("src", "/cli/rules/types.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_rules_format,
+    concat!("src", "/cli/rules/format.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_rules_commands_tests,
+    concat!("src", "/cli/rules/commands_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_rules_signing_tests,
+    concat!("src", "/cli/rules/signing_tests.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_rules_keygen_tests,
+    concat!("src", "/cli/rules/keygen_tests.rs")
+);
 
 /// Leaky forms: each must yield at least one finding.
 const LEAKY_FORMS: &[(&str, &str)] = &[

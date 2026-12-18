@@ -657,7 +657,7 @@ pub fn handle_lease_get(conn: &rusqlite::Connection, params: &Value) -> Result<V
 
 // --- per-tool McpTool impls (v0.8.0 Pillar 1, #1709) ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -816,7 +816,7 @@ pub struct ActionCreateTool;
 
 impl McpTool for ActionCreateTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ACTION_CREATE
+        crate::mcp::tool_schema::tool_names::MEMORY_ACTION_CREATE
     }
     fn description() -> &'static str {
         "Create a coordination action (#1709)."
@@ -825,7 +825,7 @@ impl McpTool for ActionCreateTool {
         "Pillar 1 (#1709): insert a pending coordination action into the action DAG."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ActionCreateRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ActionCreateRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -838,7 +838,7 @@ pub struct ActionGetTool;
 
 impl McpTool for ActionGetTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ACTION_GET
+        crate::mcp::tool_schema::tool_names::MEMORY_ACTION_GET
     }
     fn description() -> &'static str {
         "Fetch a coordination action by id (#1709)."
@@ -847,7 +847,7 @@ impl McpTool for ActionGetTool {
         "Pillar 1 (#1709): return one coordination action by id, or null when absent."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ActionGetRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ActionGetRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -860,7 +860,7 @@ pub struct ActionTransitionTool;
 
 impl McpTool for ActionTransitionTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ACTION_TRANSITION
+        crate::mcp::tool_schema::tool_names::MEMORY_ACTION_TRANSITION
     }
     fn description() -> &'static str {
         "State-guarded transition of a coordination action (#1709)."
@@ -869,7 +869,7 @@ impl McpTool for ActionTransitionTool {
         "Pillar 1 (#1709): move an action to a new state if the transition is legal."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ActionTransitionRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ActionTransitionRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -882,7 +882,7 @@ pub struct ActionListTool;
 
 impl McpTool for ActionListTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ACTION_LIST
+        crate::mcp::tool_schema::tool_names::MEMORY_ACTION_LIST
     }
     fn description() -> &'static str {
         "List coordination actions by namespace/state (#1709)."
@@ -891,7 +891,7 @@ impl McpTool for ActionListTool {
         "Pillar 1 (#1709): query the action DAG, filtered by namespace/state, newest-first."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ActionListRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ActionListRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -904,7 +904,7 @@ pub struct ActionAddEdgeTool;
 
 impl McpTool for ActionAddEdgeTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ACTION_ADD_EDGE
+        crate::mcp::tool_schema::tool_names::MEMORY_ACTION_ADD_EDGE
     }
     fn description() -> &'static str {
         "Add a typed DAG edge between two coordination actions (#1709)."
@@ -913,7 +913,7 @@ impl McpTool for ActionAddEdgeTool {
         "Pillar 1 (#1709): insert a typed dependency edge into the action DAG."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ActionAddEdgeRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ActionAddEdgeRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -926,7 +926,7 @@ pub struct ActionEdgesTool;
 
 impl McpTool for ActionEdgesTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ACTION_EDGES
+        crate::mcp::tool_schema::tool_names::MEMORY_ACTION_EDGES
     }
     fn description() -> &'static str {
         "List DAG edges for a coordination action (#1709)."
@@ -935,7 +935,7 @@ impl McpTool for ActionEdgesTool {
         "Pillar 1 (#1709): return every typed edge touching an action."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ActionEdgesRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ActionEdgesRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -948,7 +948,7 @@ pub struct ActionFrontierTool;
 
 impl McpTool for ActionFrontierTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ACTION_FRONTIER
+        crate::mcp::tool_schema::tool_names::MEMORY_ACTION_FRONTIER
     }
     fn description() -> &'static str {
         "Rank the UNBLOCKED coordination-action frontier (#1709)."
@@ -962,7 +962,7 @@ impl McpTool for ActionFrontierTool {
          and `memory_action_transition` to resolve them explicitly."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ActionFrontierRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ActionFrontierRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -975,7 +975,7 @@ pub struct ActionNextTool;
 
 impl McpTool for ActionNextTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ACTION_NEXT
+        crate::mcp::tool_schema::tool_names::MEMORY_ACTION_NEXT
     }
     fn description() -> &'static str {
         "Return the top UNBLOCKED coordination action to do next (#1709)."
@@ -984,7 +984,7 @@ impl McpTool for ActionNextTool {
         "Pillar 1 (#1709 §11.4): the single highest-ranked unblocked action; optionally narrowed to the caller's owned/unowned work."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ActionNextRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ActionNextRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -997,7 +997,7 @@ pub struct LeaseAcquireTool;
 
 impl McpTool for LeaseAcquireTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_LEASE_ACQUIRE
+        crate::mcp::tool_schema::tool_names::MEMORY_LEASE_ACQUIRE
     }
     fn description() -> &'static str {
         "Acquire a single-holder lease on a coordination action (#1709)."
@@ -1008,7 +1008,7 @@ impl McpTool for LeaseAcquireTool {
          returns it to `pending` so it re-appears on `memory_action_frontier` instead of being stranded. Heartbeat via `memory_lease_renew` to keep it."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<LeaseAcquireRequest>()
+        crate::mcp::tool_schema::input_schema_for::<LeaseAcquireRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -1021,7 +1021,7 @@ pub struct LeaseRenewTool;
 
 impl McpTool for LeaseRenewTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_LEASE_RENEW
+        crate::mcp::tool_schema::tool_names::MEMORY_LEASE_RENEW
     }
     fn description() -> &'static str {
         "Heartbeat-renew an owned lease on a coordination action (#1709)."
@@ -1035,7 +1035,7 @@ impl McpTool for LeaseRenewTool {
          Renew before expiry (#2419): a lapsed lease is reclaimed by the background sweep, which also returns a still-`claimed` action to `pending` for another holder."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<LeaseRenewRequest>()
+        crate::mcp::tool_schema::input_schema_for::<LeaseRenewRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -1048,7 +1048,7 @@ pub struct LeaseReleaseTool;
 
 impl McpTool for LeaseReleaseTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_LEASE_RELEASE
+        crate::mcp::tool_schema::tool_names::MEMORY_LEASE_RELEASE
     }
     fn description() -> &'static str {
         "Release an owned lease on a coordination action (#1709)."
@@ -1060,7 +1060,7 @@ impl McpTool for LeaseReleaseTool {
          memory_lease_get no longer lets a non-holder release that lease."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<LeaseReleaseRequest>()
+        crate::mcp::tool_schema::input_schema_for::<LeaseReleaseRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -1073,7 +1073,7 @@ pub struct LeaseGetTool;
 
 impl McpTool for LeaseGetTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_LEASE_GET
+        crate::mcp::tool_schema::tool_names::MEMORY_LEASE_GET
     }
     fn description() -> &'static str {
         "Read the lease on a coordination action (#1709)."
@@ -1082,7 +1082,7 @@ impl McpTool for LeaseGetTool {
         "Pillar 1 (#1709): return the lease on an action, or null when none is held."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<LeaseGetRequest>()
+        crate::mcp::tool_schema::input_schema_for::<LeaseGetRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

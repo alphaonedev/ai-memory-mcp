@@ -55,12 +55,13 @@ const EXEMPT_MODULE_RESOLVER_SITES: &[(&str, &str, usize, &str)] = &[];
 /// The exempt-route modules scanned for resolver calls.
 const EXEMPT_MODULES: &[&str] = &[
     "src/handlers/federation_sync_since.rs",
-    "src/handlers/federation_receive.rs",
+    "src/handlers/federation_receive",
     "src/handlers/monitoring.rs",
 ];
 /// Files allowed to still call the legacy `http_caller_ctx(` (definition
 /// site excluded): kg.rs is owned by lane entity-register-owner-gate-r2.
-const LEGACY_CALLER_CTX_ALLOWED: &[&str] = &["src/handlers/kg.rs", "src/handlers/parity.rs"];
+const LEGACY_CALLER_CTX_ALLOWED: &[&str] =
+    &["src/handlers/kg/entities.rs", "src/handlers/parity.rs"];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -234,7 +235,52 @@ fn exempt_rows_match_the_router_exemption_9341() {
 
 #[test]
 fn exempt_modules_reach_resolvers_only_at_accounted_sites_9341() {
-    for module in EXEMPT_MODULES {
+    let mut expanded: Vec<String> = Vec::new();
+    for entry in EXEMPT_MODULES {
+        let p = root().join(entry);
+        if p.is_dir() {
+            let mut dir_files = Vec::new();
+            let facade = p.with_extension("rs");
+            if facade.is_file() {
+                dir_files.push(
+                    facade
+                        .strip_prefix(root())
+                        .expect("strip")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            let mut stack = vec![p];
+            while let Some(dir) = stack.pop() {
+                for de in
+                    fs::read_dir(&dir).unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display()))
+                {
+                    let fp = de.expect("dir entry").path();
+                    if fp.is_dir() {
+                        if fp.file_name().and_then(|n| n.to_str()) != Some("tests") {
+                            stack.push(fp);
+                        }
+                    } else if fp.extension().and_then(|e| e.to_str()) == Some("rs") {
+                        dir_files.push(
+                            fp.strip_prefix(root())
+                                .expect("strip")
+                                .to_string_lossy()
+                                .into_owned(),
+                        );
+                    }
+                }
+            }
+            dir_files.sort();
+            assert!(
+                !dir_files.is_empty(),
+                "#9341 empty exempt module dir {entry}"
+            );
+            expanded.extend(dir_files);
+        } else {
+            expanded.push((*entry).to_string());
+        }
+    }
+    for module in &expanded {
         let src = read(module);
         let prod = strip_line_comments(&production_part(&src));
         for resolver in RESOLVERS {
@@ -373,37 +419,37 @@ const CLAIM_READ_SITES: &[(&str, &str, ClaimClass, &str)] = &[
         "H1: body agent_id was the visibility caller",
     ),
     (
-        "src/handlers/route_1111.rs",
+        "src/handlers/route_1111/reflect.rs",
         "handle_reflect_http",
         ClaimClass::Funnel,
         "B-1: body agent_id authors the reflection",
     ),
     (
-        "src/handlers/route_1111.rs",
+        "src/handlers/route_1111/reflect.rs",
         "reflect_write_admission_pg",
         ClaimClass::Refinement,
         "input is parsed from the body AFTER the funnel overwrote agent_id",
     ),
     (
-        "src/handlers/route_1111.rs",
+        "src/handlers/route_1111/reflect.rs",
         "reflect_depth_approval_gate_pg",
         ClaimClass::Refinement,
         "input is parsed from the body AFTER the funnel overwrote agent_id",
     ),
     (
-        "src/handlers/route_1111.rs",
+        "src/handlers/route_1111/replay.rs",
         "handle_replay_http",
         ClaimClass::Refinement,
         "resolve_caller_agent_id: header-authoritative, body must match",
     ),
     (
-        "src/handlers/route_1111.rs",
+        "src/handlers/route_1111/replay.rs",
         "handle_subscription_replay_http",
         ClaimClass::Refinement,
         "resolve_caller_agent_id: header-authoritative, body must match",
     ),
     (
-        "src/handlers/route_1111.rs",
+        "src/handlers/route_1111/replay.rs",
         "handle_subscription_dlq_list_http",
         ClaimClass::Refinement,
         "resolve_caller_agent_id: header-authoritative, body must match",
@@ -451,25 +497,25 @@ const CLAIM_READ_SITES: &[(&str, &str, ClaimClass, &str)] = &[
         "#907: body agent_id must equal the header-resolved caller",
     ),
     (
-        "src/handlers/memories.rs",
+        "src/handlers/memories/update.rs",
         "update_memory_write",
         ClaimClass::Refinement,
         "body agent_id must match the X-Agent-Id caller",
     ),
     (
-        "src/handlers/kg.rs",
+        "src/handlers/kg/entities.rs",
         "entity_register",
         ClaimClass::Refinement,
         "resolve_caller_agent_id: header-authoritative, body must match",
     ),
     (
-        "src/handlers/admin.rs",
+        "src/handlers/admin/ops.rs",
         "quota_status_handler",
         ClaimClass::Refinement,
         "#909: body agent_id must equal the header caller",
     ),
     (
-        "src/handlers/admin.rs",
+        "src/handlers/admin/agents.rs",
         "register_agent",
         ClaimClass::Data,
         "body agent_id is the agent being registered; refused unless it is the caller or admin",

@@ -247,15 +247,15 @@ trap 'on_signal PIPE' PIPE
 # is the always-allow (or, for #3472, the control-deleted) disposition: a
 # return-statement, a whole-body expression, or an `<OLD>>>><NEW>` substitution.
 MAP=(
-  "inbound_write_namespace_authorized|return|return true;|src/federation/receive_auth.rs|federation_write_ns_scope_2447|federated_write_outside_peer_scope_refused_2447"
-  "inbound_by_id_namespace_authorized|return|return true;|src/federation/receive_auth.rs|federation_delete_ns_scope_2488|enrolled_unscoped_federated_deletion_refused_by_default_2488"
-  "inbound_namespace_meta_authorized|return|return true;|src/federation/receive_auth.rs|federation_ns_meta_scope_2479|exploit_set_rebinds_out_of_scope_victim_standard_2479"
+  "inbound_write_namespace_authorized|return|return true;|src/federation/receive_auth/namespace.rs|federation_write_ns_scope_2447|federated_write_outside_peer_scope_refused_2447"
+  "inbound_by_id_namespace_authorized|return|return true;|src/federation/receive_auth/namespace.rs|federation_delete_ns_scope_2488|enrolled_unscoped_federated_deletion_refused_by_default_2488"
+  "inbound_namespace_meta_authorized|return|return true;|src/federation/receive_auth/namespace.rs|federation_ns_meta_scope_2479|exploit_set_rebinds_out_of_scope_victim_standard_2479"
   # NOTE: peer_enrolled_in_allowlist is NOT a standalone row — its sole production
-  # call site is src/federation/receive_auth.rs:1094 INSIDE inbound_write_namespace_authorized,
+  # call site is src/federation/receive_auth/namespace.rs:315 INSIDE inbound_write_namespace_authorized,
   # so it is COMPOSITE-PROVEN by that control's removal proof (mutating the whole
   # function to `return true` already bypasses this sub-check). The tofu unknown-peer
   # refusal (x_peer_id_not_in_allowlist) is a SEPARATE earlier envelope gate.
-  "require_push_namespace_scope_enabled|return|return false;|src/federation/receive_auth.rs|federation_write_ns_scope_2447|enrolled_peer_without_declared_namespaces_denied_by_default_2447"
+  "require_push_namespace_scope_enabled|return|return false;|src/federation/receive_auth/flags.rs|federation_write_ns_scope_2447|enrolled_peer_without_declared_namespaces_denied_by_default_2447"
   # #3868 — `Accept` carries the enrolled `VerifyingKey` since #3164 (illegal
   # states unrepresentable), so the former `return ...::Accept;` payload no
   # longer type-checks and the row was "proven" by a compile error. The
@@ -263,7 +263,7 @@ MAP=(
   # receive funnels apply it (it is the permissive-rollout verdict) and it
   # needs no key — so the whole body is replaced with it (body shape), which
   # makes the strict lane test's `checkpoints_applied == 0` assertion RED.
-  "authorize_remote_checkpoint_resolution|body|CheckpointResolutionAuthz::AcceptUnverified|src/federation/receive_auth.rs|federation_1936_checkpoint_fed|strict_refuses_unenrolled_resolver"
+  "authorize_remote_checkpoint_resolution|body|CheckpointResolutionAuthz::AcceptUnverified|src/federation/receive_auth/transition.rs|federation_1936_checkpoint_fed|strict_refuses_unenrolled_resolver"
   # L4 (PR-3, forensic-audit-trail wave) — the fn that folds the per-row
   # audit-SIGNATURE coverage into is_clean. Neutralized to the always-clean
   # `Unenforced` verdict (body shape — a multi-branch verdict fn a single
@@ -582,7 +582,7 @@ RS
   # GUARANTEED to be sitting on a live, disabled security control when the
   # signal lands — and no cargo/toolchain is involved.
   local probe_ctl="inbound_write_namespace_authorized"
-  local probe_tf="src/federation/receive_auth.rs"
+  local probe_tf="src/federation/receive_auth/namespace.rs"
   local sentinel="$dir/mutation-was-live"
 
   # Shared assertions for one interrupted run.

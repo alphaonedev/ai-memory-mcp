@@ -10,12 +10,17 @@
 
 use std::path::Path;
 
+const URL_SCAN: &str = "src/logging/url_scan.rs";
+const CREDENTIAL_SCAN: &str = "src/logging/credential_scan.rs";
+const SCAN_CONSTANTS: &str = "src/logging/scan_constants.rs";
+
 /// Scanner files read whole.
 const SCANNER_FILES: &[&str] = &[
-    "src/logging/url_scan.rs",
-    "src/logging/credential_scan.rs",
+    URL_SCAN,
+    CREDENTIAL_SCAN,
     "src/logging/bare_target_scan.rs",
     "src/logging/scan_charge.rs",
+    SCAN_CONSTANTS,
 ];
 /// The file whose named scanner functions are read; the rest of it is not a scanner.
 const LOGGING_FILE: &str = "src/logging.rs";
@@ -23,7 +28,6 @@ const LOGGING_SCANNERS: &[&str] = &[
     "redact_url_password",
     "redact_urls_in_message",
     "map_urls_in_message",
-    "connection_value_end",
     "map_url_runs",
     "render_operator_url",
 ];
@@ -54,9 +58,6 @@ const ONE_ELEMENT: &[&str] = &["next", "next_back", "last"];
 
 /// `(file, method, trimmed source line, the charge that covers it)`.
 type Allowed = (&'static str, &'static str, &'static str, &'static str);
-
-const URL_SCAN: &str = "src/logging/url_scan.rs";
-const CREDENTIAL_SCAN: &str = "src/logging/credential_scan.rs";
 
 /// Reviewed uncharged forms. A row that no finding matches is itself a failure.
 const ALLOWED_SCAN_CHARGE_8674: &[Allowed] = &[
@@ -193,13 +194,13 @@ const ALLOWED_SCAN_CHARGE_8674: &[Allowed] = &[
         "fixed eight-entry table lookup per key character",
     ),
     (
-        LOGGING_FILE,
+        SCAN_CONSTANTS,
         "char_indices",
         "for (offset, ch) in value.char_indices() {",
         "connection_value_end: the caller charges `start - offset + end + 1`",
     ),
     (
-        LOGGING_FILE,
+        SCAN_CONSTANTS,
         "contains",
         "} else if quote.is_none() && CREDENTIAL_LINE_ENDS.contains(&ch) {",
         "fixed two-entry table lookup per value byte",

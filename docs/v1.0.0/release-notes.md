@@ -91,7 +91,7 @@ AGE + pgvector storage backend.
 > `POST /api/v1/admin/quarantine/{id}/release-subtree`, and
 > `GET`/`POST /api/v1/admin/record-stop`) are **PG-supported**.
 > The legacy `POST /api/v1/find_paths` alias is supported. See the
-> method-level PostgreSQL gate (`src/handlers/postgres_gate.rs`) and
+> method-level PostgreSQL gate (`src/handlers/postgres_gate/route_allowlist.rs`) and
 > `tests/pg_supported_route_inventory_gate_2799.rs` for the supported and
 > unsupported inventories; path support does not imply all methods are
 > supported. **MCP-stdio is

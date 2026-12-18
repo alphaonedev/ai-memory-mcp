@@ -126,7 +126,7 @@ pub(crate) fn handle_session_start(
     // (O(1), not per-row); session_start has no recall score, so 0.0.
     let scored: Vec<(crate::models::Memory, f64)> =
         results.iter().map(|m| (m.clone(), 0.0)).collect();
-    let mut memories = crate::mcp::decorate_memory_many(&scored, true, conn);
+    let mut memories = super::recall_decorate::decorate_memory_many(&scored, true, conn);
     for (decorated, member) in memories.iter_mut().zip(clustered.iter()) {
         if member.similar_count > 0
             && let Some(obj) = decorated.as_object_mut()
@@ -174,14 +174,14 @@ pub(crate) fn handle_session_start(
     // Uncomment or gate behind a config flag if desired.
 
     // Auto-prepend namespace standard (after LLM summary, separate field)
-    super::inject_namespace_standard(conn, namespace, caller, &mut response);
+    super::namespace_standard::inject_namespace_standard(conn, namespace, caller, &mut response);
 
     Ok(response)
 }
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_session_start ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -213,7 +213,7 @@ pub struct SessionStartTool;
 
 impl McpTool for SessionStartTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SESSION_START
+        crate::mcp::tool_schema::tool_names::MEMORY_SESSION_START
     }
     fn description() -> &'static str {
         "Auto-recall recent memories on session start."
@@ -222,7 +222,7 @@ impl McpTool for SessionStartTool {
         "Most-recently-accessed/updated. At smart/autonomous tier, includes LLM summary. as_agent is unsupported; visibility uses the enforced caller. summary_degraded (#9213): the reason code when the LLM summary failed; absent when clean."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SessionStartRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SessionStartRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Meta.name()

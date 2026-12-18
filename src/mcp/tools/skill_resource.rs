@@ -84,7 +84,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_skill_resource ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -105,7 +105,7 @@ pub struct SkillResourceTool;
 
 impl McpTool for SkillResourceTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SKILL_RESOURCE
+        crate::mcp::tool_schema::tool_names::MEMORY_SKILL_RESOURCE
     }
     fn description() -> &'static str {
         "Fetch + digest-verify a skill resource."
@@ -114,7 +114,7 @@ impl McpTool for SkillResourceTool {
         "L1-5: SHA-256-verified resource fetch. Errors on mismatch."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SkillResourceRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SkillResourceRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Other.name()

@@ -41,12 +41,12 @@ src/cli/governance_migrate.rs	BEFORE_BACKUP_READ	thread-local: thread-local stat
 src/cli/governance_migrate.rs	BEFORE_REPLACE	thread-local: thread-local state; orders nothing across threads
 src/cli/helpers.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide cwd guard.)
 src/cli/identity/succession_txn_10141_tests.rs	RACE_BARRIERS	lock: thread-local RefCell holding test-only race Barriers; orders nothing across unrelated tests
-src/cli/install.rs	DIR	once: value computed once; no lock is held after init (`cfg(test)`-only:)
-src/cli/install.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialise env-var mutation across snippet tests.)
-src/cli/install.rs	PATH_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
+src/cli/install/hooks_tests.rs	PATH_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
+src/cli/install/snippets.rs	DIR	once: value computed once; no lock is held after init (`cfg(test)`-only:)
+src/cli/install/targets_snippet_tests.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialise env-var mutation across snippet tests.)
 src/cli/logs.rs	NO_INODE_FOR_TEST	thread-local: thread-local state; orders nothing across threads (Test hook:)
 src/cli/logs.rs	OPEN_FOLLOWED_CALLS	thread-local: thread-local state; orders nothing across threads (Test hook:)
-src/cli/logs.rs	PROD	once: value computed once; no lock is held after init (The production text of this file (every line outside its test modules, from the ONE resolver, #9367), for the ...)
+src/cli/logs/tail_tests.rs	PROD	once: value computed once; no lock is held after init (The production text of this file (every line outside its test modules, from the ONE resolver, #9367), for the ...)
 src/cli/shell.rs	STDIN_LOCK	lock: lib serialisation lock in a file that writes no env variable (Pipe-driven stdin redirect for unit-testing `run()`.)
 src/cli/test_utils.rs	INIT	once: value computed once; no lock is held after init (TEST-5 — Pin `AI_MEMORY_NO_CONFIG=1` for the lifetime of the test process before any test calls ...)
 src/color.rs	COLOR_ENABLED	once: value computed once; no lock is held after init (One-shot snapshot of the boot-time `stdout` is-a-terminal probe.)
@@ -113,21 +113,21 @@ src/federation/identity/outbound.rs	GLOBAL	lock: value computed once that holds 
 src/federation/identity/renewal.rs	LAST_RENEW_UNIX	atomic: atomic value; single atomic operations, not a lock over the environment (Wall-clock UNIX seconds of the last tick that observed a held credential (seeded on first observation, ...)
 src/federation/identity/resolver.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialises the process-global env mutation across the env-var tests in this module (mirrors the lock ...)
 src/federation/identity/resolver.rs	NODE_ID	once: value computed once; no lock is held after init (#1757 / #1719 item 2b — process-cached LOCAL node identity for the per-memory vector clock.)
-src/federation/outbound_scope.rs	BOOT_SCOPE_ROWS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/federation/outbound_scope.rs	FILTERED_SERIES	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+src/federation/outbound_scope/policy.rs	BOOT_SCOPE_ROWS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+src/federation/outbound_scope/policy.rs	FILTERED_SERIES	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/federation/outbound_scope_serve.rs	PULL_INDEX_CACHE	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/federation/peer_attestation.rs	ENV_GUARD	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
 src/federation/peer_attestation.rs	WARNED	once: value computed once; no lock is held after init (Emit the "present but empty" zero-config WARN at most once per process.)
 src/federation/peer_posture.rs	BOOT_REPORT	lock: shared state behind a lock; guards data, not the process environment (Snapshot of the last completed in-process boot evaluation.)
 src/federation/peer_reputation.rs	TRACKER	lock: value computed once that holds a lock; guards data, not the process environment (Process-wide sliding-window peer-reputation violation tracker (#10646 G-14).)
 src/federation/pull_cursor.rs	HOLD_STALLS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/federation/push_dlq.rs	DLQ_DEPTH_OVER_THRESHOLD	atomic: atomic value; single atomic operations, not a lock over the environment (#1544 — rising-edge tracker so the DLQ-depth WARN fires ONCE when the depth crosses up through the threshold ...)
-src/federation/push_dlq.rs	LEGACY_PEER_ID_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (#2442 — fires the operator-facing WARN once per process rather than once per row per tick.)
-src/federation/push_dlq.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
+src/federation/push_dlq/classify.rs	DLQ_DEPTH_OVER_THRESHOLD	atomic: atomic value; single atomic operations, not a lock over the environment (#1544 — rising-edge tracker so the DLQ-depth WARN fires ONCE when the depth crosses up through the threshold ...)
+src/federation/push_dlq/classify.rs	LEGACY_PEER_ID_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (#2442 — fires the operator-facing WARN once per process rather than once per row per tick.)
+src/federation/push_dlq/tests.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
 src/federation/push_dlq_cap.rs	CAP_REFUSALS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/federation/receive.rs	CATCHUP_VALIDATION_REFUSED	atomic: atomic value; single atomic operations, not a lock over the environment
-src/federation/receive_auth.rs	SIGNAL_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (v0.10.0 Gate-1' (#1954) — emit the write-sig + signal-sig default-flip WARNs at most once per process, each ...)
-src/federation/receive_auth.rs	WRITE_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (v0.10.0 Gate-1' (#1954) — emit the write-sig + signal-sig default-flip WARNs at most once per process, each ...)
+src/federation/receive/helpers.rs	CATCHUP_VALIDATION_REFUSED	atomic: atomic value; single atomic operations, not a lock over the environment
+src/federation/receive_auth/flags.rs	SIGNAL_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (v0.10.0 Gate-1' (#1954) — emit the write-sig + signal-sig default-flip WARNs at most once per process, each ...)
+src/federation/receive_auth/flags.rs	WRITE_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (v0.10.0 Gate-1' (#1954) — emit the write-sig + signal-sig default-flip WARNs at most once per process, each ...)
 src/federation/rewind_intent.rs	FLEET_CONTROL_STATE	lock: shared state behind a lock; guards bounded fleet control replay dedup and /sync/since catch-up ring, not the process environment
 src/federation/signing.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (`REQUIRE_SIG_ENV` is a PROCESS-WIDE env var;)
 src/federation/sync_daemon_push.rs	RESCAN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
@@ -168,18 +168,18 @@ src/governance/wire_check.rs	GOVERNANCE_PRE_ACTION	once: value computed once; no
 src/handlers/admin_role.rs	REQUEST_AUTHN_CONFIGURED	atomic: atomic value; single atomic operations, not a lock over the environment (#1570 — process-wide marker:)
 src/handlers/advisory_identity_report.rs	ADVISORY_UNPROVEN_SEEN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/handlers/advisory_identity_report.rs	ADVISORY_UNPROVEN_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment
-src/handlers/agent_api_key.rs	CREDENTIAL_TRANSPORT_CONFIDENTIAL	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide marker:)
-src/handlers/agent_api_key.rs	MINT_LIMITER	lock: value computed once that holds a lock; guards data, not the process environment (The process-wide mint limiter.)
+src/handlers/agent_api_key/types.rs	CREDENTIAL_TRANSPORT_CONFIDENTIAL	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide marker:)
+src/handlers/agent_api_key/types.rs	MINT_LIMITER	lock: value computed once that holds a lock; guards data, not the process environment (The process-wide mint limiter.)
 src/handlers/approvals.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment (Process-wide replay cache for verified K10 HMAC signatures.)
-src/handlers/federation_receive.rs	QUARANTINE_METRIC_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (#2966 — serializes the two tests that observe the process-global ...)
+src/handlers/federation_receive/tests/mod.rs	QUARANTINE_METRIC_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (#2966 — serializes the two tests that observe the process-global ...)
 src/handlers/federation_signing_check.rs	BUNDLE	once: value computed once; no lock is held after init (v0.7.0 FED-P2d — process-wide federation trust bundle, loaded once from the environment on first verify and ...)
 src/handlers/identity_binding.rs	CERT_PROVEN_PRINCIPAL	lock: shared state or crate type; guards data or test serialisation, not the store-url environment
-src/handlers/links.rs	WARN_ONCE	once: value computed once; no lock is held after init (#2032 LM3 (v1.0.0, 5-agent vote `4d3ea1c5`) — WARN-carrier for the `[verify] require_nonce` secure-default ...)
+src/handlers/links/verify.rs	WARN_ONCE	once: value computed once; no lock is held after init (#2032 LM3 (v1.0.0, 5-agent vote `4d3ea1c5`) — WARN-carrier for the `[verify] require_nonce` secure-default ...)
 src/handlers/mod.rs	LOCK	lock: lib serialisation lock in a file that writes no env variable (#1789 — ONE shared test lock serialising every test that mutates the federation peer-enrollment env vars ...)
 src/handlers/read_pool.rs	REGISTRY	lock: shared state behind a lock; guards data, not the process environment (Process-global registry:)
-src/handlers/tests.rs	APPROVE_HMAC_TEST_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (S5-C1 fix campaign (2026-05-13):)
-src/handlers/tests.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
-src/handlers/tests.rs	SECURITY_BYPASS_INIT	once: value computed once; no lock is held after init (v0.7.0 #238/#239 (security hardening):)
+src/handlers/tests/harness.rs	APPROVE_HMAC_TEST_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (S5-C1 fix campaign (2026-05-13):)
+src/handlers/tests/harness.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
+src/handlers/tests/harness.rs	SECURITY_BYPASS_INIT	once: value computed once; no lock is held after init (v0.7.0 #238/#239 (security hardening):)
 src/handlers/transport.rs	QUERY_KEY_REJECT_WARN_ONCE	once: value computed once; no lock is held after init
 src/hnsw.rs	EVICTION_RATE_RING	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1093 — eviction-rate ring buffer.)
 src/hnsw.rs	STRICT_DIM_STATE	atomic: atomic value; single atomic operations, not a lock over the environment (G4 strict-dim mode cache.)
@@ -229,26 +229,26 @@ src/logging.rs	INSTALLED_PIPELINE	once: value computed once; no lock is held aft
 src/logging.rs	PIPELINE_BOOT_FAILURE	once: value computed once; no lock is held after init
 src/logging/masking_cost_tests.rs	SEARCH_BYTES	thread-local: thread-local state; orders nothing across threads
 src/main.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
-src/mcp/mod.rs	DOWNGRADE_DIAGNOSTIC_EMITTED	atomic: atomic value; single atomic operations, not a lock over the environment
-src/mcp/mod.rs	MAP	once: value computed once; no lock is held after init (v0.7.0 #1105 — O(1) HashMap-based lookup against [`TOOL_DISPATCH_TABLE`].)
-src/mcp/mod.rs	MCP_EMBED_SKIP_AMORT	lock: EmbedSkipAmortisation holds last_walk, a Mutex (#3344 rusqlite MCP backfill skip-walk timer)
-src/mcp/mod.rs	POST_SIGNAL_ACK_SINK	once: value computed once; no lock is held after init (Process-global send-half of the `PostSignalAck` observer bridge (#1714).)
-src/mcp/mod.rs	PRE_EVENT_ENFORCE_GATE	lock: value computed once that holds a lock; guards data, not the process environment
-src/mcp/mod.rs	PRE_SIGNAL_SEND_GATE	lock: value computed once that holds a lock; guards data, not the process environment
+src/mcp/backfill.rs	MCP_EMBED_SKIP_AMORT	lock: EmbedSkipAmortisation holds last_walk, a Mutex (#3344 rusqlite MCP backfill skip-walk timer)
+src/mcp/dispatch.rs	DOWNGRADE_DIAGNOSTIC_EMITTED	atomic: atomic value; single atomic operations, not a lock over the environment
+src/mcp/dispatch_wrappers.rs	MAP	once: value computed once; no lock is held after init (v0.7.0 #1105 — O(1) HashMap-based lookup against [`TOOL_DISPATCH_TABLE`].)
+src/mcp/dispatch_wrappers.rs	TOOL_DISPATCH_TABLE	immutable: immutable data; holds no lock (The canonical `tools/call` dispatch table.)
+src/mcp/governance_gates.rs	PRE_EVENT_ENFORCE_GATE	lock: value computed once that holds a lock; guards data, not the process environment
 src/mcp/mod.rs	SHARED_PERMISSION_RULES_GUARD	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (L0.7-3 Tier B chunk-A — shared test-only mutex serialising tests across submodules that mutate the ...)
-src/mcp/mod.rs	TOOL_DISPATCH_TABLE	immutable: immutable data; holds no lock (The canonical `tools/call` dispatch table.)
-src/mcp/registry.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1077 — memoize per-Profile so repeat `tools/list` calls are a single `Value::clone()` of the cached ...)
-src/mcp/registry.rs	CACHE	lock: value computed once that holds a lock; guards data, not the process environment (v0.7.0 #1077 — cache the deterministic catalog Value in a `OnceLock<Value>`.)
-src/mcp/registry.rs	CACHED	once: value computed once; no lock is held after init (Round-4 — process-level escape hatch from the C4 trim used by [`tool_definitions_for_profile`].)
+src/mcp/registry_wire.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1077 — memoize per-Profile so repeat `tools/list` calls are a single `Value::clone()` of the cached ...)
+src/mcp/registry_wire.rs	CACHE	lock: value computed once that holds a lock; guards data, not the process environment (v0.7.0 #1077 — cache the deterministic catalog Value in a `OnceLock<Value>`.)
+src/mcp/registry_wire.rs	CACHED	once: value computed once; no lock is held after init (Round-4 — process-level escape hatch from the C4 trim used by [`tool_definitions_for_profile`].)
 src/mcp/shutdown.rs	GATE	crate-type: value of a crate type; holds program state, not a lock over the process environment
 src/mcp/shutdown.rs	GATE_STUCK	crate-type: value of a crate type; holds program state, not a lock over the process environment (A request that never finishes is fenced at the budget:)
 src/mcp/shutdown.rs	GATE_UNDER_TEST	crate-type: value of a crate type; holds program state, not a lock over the process environment (A stop with a request in flight waits for that request, then drains once, then reports the signal exit.)
 src/mcp/shutdown.rs	SPEC	once: value computed once; no lock is held after init (#4347 — test seam:)
+src/mcp/signal_hooks.rs	POST_SIGNAL_ACK_SINK	once: value computed once; no lock is held after init (Process-global send-half of the `PostSignalAck` observer bridge (#1714).)
+src/mcp/signal_hooks.rs	PRE_SIGNAL_SEND_GATE	lock: value computed once that holds a lock; guards data, not the process environment
 src/mcp/tests/passphrase_window_8659.rs	OBSERVED	thread-local: thread-local state; orders nothing across threads
 src/mcp/tests/passphrase_window_8659.rs	OPEN_OBSERVED	thread-local: thread-local state; orders nothing across threads
 src/mcp/tests/passphrase_window_8659.rs	PRE_OPEN_ARMED	thread-local: thread-local state; orders nothing across threads
 src/mcp/tools/capture_turn.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialize the allowlist-env mutations across these tests.)
-src/mcp/tools/recall.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide serial guard for the env-mutating `scheduled_validity` decorator tests, so toggling ...)
+src/mcp/tools/recall_tests.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide serial guard for the env-mutating `scheduled_validity` decorator tests, so toggling ...)
 src/mcp/tools/rule_list.rs	ENV_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Lock the process-wide env state for the duration of the test so a sibling test can't race the env var.)
 src/metrics.rs	HANDLE	once: value computed once; no lock is held after init (Lazily-built process-global metrics handle.)
 src/metrics.rs	HNSW_EVICTIONS_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment

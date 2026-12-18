@@ -24,7 +24,7 @@ use serde_json::Value;
 /// surfaces coexist and the per-tool parity tests pin the new
 /// schemars-derived schema against this map byte-for-byte.
 pub(crate) fn legacy_props(tool_name: &str) -> serde_json::Map<String, Value> {
-    let defs = crate::mcp::registry::tool_definitions();
+    let defs = crate::mcp::registry_wire::tool_definitions();
     let tools = defs
         .get("tools")
         .and_then(Value::as_array)

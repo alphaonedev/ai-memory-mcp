@@ -99,7 +99,7 @@ pub fn handle_share(
             crate::governance::audit::record_decision(
                 c,
                 "refuse",
-                crate::mcp::registry::tool_names::MEMORY_SHARE,
+                crate::mcp::tool_schema::tool_names::MEMORY_SHARE,
                 "",
                 crate::governance::audit::ForensicPayload::new()
                     .ident(field_names::SOURCE_MEMORY_ID, source_memory_id)
@@ -123,7 +123,7 @@ pub fn handle_share(
         crate::governance::audit::record_decision(
             c,
             "refuse",
-            crate::mcp::registry::tool_names::MEMORY_SHARE,
+            crate::mcp::tool_schema::tool_names::MEMORY_SHARE,
             "",
             crate::governance::audit::ForensicPayload::new()
                 .ident(field_names::SOURCE_MEMORY_ID, source_memory_id)
@@ -235,7 +235,7 @@ pub fn handle_share(
         crate::governance::audit::record_decision(
             c,
             "allow",
-            crate::mcp::registry::tool_names::MEMORY_SHARE,
+            crate::mcp::tool_schema::tool_names::MEMORY_SHARE,
             "",
             crate::governance::audit::ForensicPayload::new()
                 .ident(field_names::SOURCE_MEMORY_ID, source_memory_id)
@@ -266,7 +266,7 @@ pub fn handle_share(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_share ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -295,7 +295,7 @@ pub struct ShareTool;
 
 impl McpTool for ShareTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SHARE
+        crate::mcp::tool_schema::tool_names::MEMORY_SHARE
     }
     fn description() -> &'static str {
         "Share a memory with another agent (copy into _shared/<from>→<to>/)."
@@ -304,7 +304,7 @@ impl McpTool for ShareTool {
         "#224/#311 MVP: point-to-point copy into `_shared/<from>→<to>/` with provenance."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ShareRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ShareRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

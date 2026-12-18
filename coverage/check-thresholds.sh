@@ -25,6 +25,9 @@
 
 set -eu
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
 THRESHOLDS_TOML="${1:-coverage/thresholds.toml}"
 COV_JSON="${2:-coverage/current.json}"
 
@@ -77,20 +80,63 @@ pass_count=0
 fail_count=0
 warn_count=0
 
-# Read coverage JSON once and produce a tabbed (path \t pct) stream we can
-# look up cheaply. We anchor on '/src/<path>' so the relative key in the
-# toml matches whether the workspace path is /Users/.../src/foo.rs or
+# Read coverage JSON once and produce a tabbed (path \t pct \t covered \t count)
+# stream we can look up cheaply. We anchor on '/src/<path>' so the relative key
+# in the toml matches whether the workspace path is /Users/.../src/foo.rs or
 # /home/runner/.../src/foo.rs.
 cov_table=$(jq -r '
   .data[0].files[]
-  | [(.filename | sub(".*/src/"; "")), (.summary.lines.percent)]
+  | [
+      (.filename | sub(".*/src/"; "")),
+      (.summary.lines.percent),
+      (.summary.lines.covered),
+      (.summary.lines.count)
+    ]
   | @tsv
 ' "$COV_JSON")
 
 lookup_pct() {
   # $1: module path (relative to src/)
-  printf '%s\n' "$cov_table" \
-    | awk -F'\t' -v p="$1" '$1 == p { print $2; exit }'
+  # Exact file match first; if <dir>.rs was decomposed into <dir>/mod.rs +
+  # submodules (#10749 Phase 3B), compute the exact line-weighted aggregate
+  # across all <dir>/**/*.rs files (failing closed with ZERO_COUNT if count == 0).
+  # Pure re-export <dir>/mod.rs files have zero executable functions and are
+  # omitted from `cargo llvm-cov --json`, so trigger aggregation on ANY
+  # `<dir>/**/*.rs` entry in `cov_table` OR an on-disk `src/<dir>/mod.rs`.
+  local p="$1"
+  local mod_on_disk=0
+  if [[ "$p" == *.rs && "$p" != "mod.rs" && "$p" != */mod.rs && -f "${REPO_ROOT}/src/${p%.rs}/mod.rs" ]]; then
+    mod_on_disk=1
+  fi
+  printf '%s\n' "$cov_table" | awk -F'\t' -v p="$p" -v mod_on_disk="$mod_on_disk" '
+    BEGIN {
+      exact = "";
+      is_rs = (p ~ /\.rs$/ && p !~ /(^|\/)mod\.rs$/);
+      stem = p;
+      sub(/\.rs$/, "", stem);
+      dir_prefix = stem "/";
+      has_dir_files = 0;
+      sum_cov = 0;
+      sum_cnt = 0;
+    }
+    $1 == p { exact = $2; found_exact = 1; exit }
+    is_rs && index($1, dir_prefix) == 1 && $1 ~ /\.rs$/ {
+      has_dir_files = 1;
+      sum_cov += $3;
+      sum_cnt += $4;
+    }
+    END {
+      if (found_exact) {
+        print exact;
+      } else if (is_rs && (has_dir_files || mod_on_disk)) {
+        if (sum_cnt <= 0) {
+          print "ZERO_COUNT";
+        } else {
+          printf "%.6f\n", (100.0 * sum_cov) / sum_cnt;
+        }
+      }
+    }
+  '
 }
 
 while IFS= read -r line; do
@@ -108,6 +154,13 @@ while IFS= read -r line; do
     if [ -z "$current" ]; then
       printf 'WARN: %-44s not in coverage report (skipping)\n' "$path"
       warn_count=$((warn_count + 1))
+      continue
+    fi
+
+    if [ "$current" = "ZERO_COUNT" ]; then
+      printf 'FAIL: %-44s decomposed directory module has 0 instrumented lines (fail-closed)\n' "$path"
+      fail_count=$((fail_count + 1))
+      exit_code=1
       continue
     fi
 

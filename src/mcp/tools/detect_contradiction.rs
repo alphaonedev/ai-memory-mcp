@@ -146,7 +146,7 @@ pub(super) fn handle_detect_contradiction(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_detect_contradiction ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -172,7 +172,7 @@ pub struct DetectContradictionTool;
 
 impl McpTool for DetectContradictionTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_DETECT_CONTRADICTION
+        crate::mcp::tool_schema::tool_names::MEMORY_DETECT_CONTRADICTION
     }
     fn description() -> &'static str {
         "LLM-check whether two memories contradict each other (smart/autonomous tier)."
@@ -181,7 +181,7 @@ impl McpTool for DetectContradictionTool {
         "LLM contradiction check. Smart/autonomous tier."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<DetectContradictionRequest>()
+        crate::mcp::tool_schema::input_schema_for::<DetectContradictionRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

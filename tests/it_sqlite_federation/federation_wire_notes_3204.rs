@@ -233,15 +233,48 @@ fn read_literal(src: &str, start: usize) -> String {
 #[test]
 fn federation_handler_wire_notes_name_no_knob_3204() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let files = [
-        "src/handlers/federation_receive.rs",
+    let mut paths: Vec<(String, std::path::PathBuf)> = Vec::new();
+    let recv_dir = root.join("src/handlers/federation_receive");
+    assert!(recv_dir.is_dir(), "missing {}", recv_dir.display());
+    let recv_root = recv_dir.with_extension("rs");
+    assert!(recv_root.is_file(), "missing {}", recv_root.display());
+    paths.push((
+        recv_root
+            .strip_prefix(root)
+            .expect("strip")
+            .to_string_lossy()
+            .into_owned(),
+        recv_root,
+    ));
+    let mut stack = vec![recv_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read federation_receive dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                if path.file_name().and_then(|n| n.to_str()) != Some("tests") {
+                    stack.push(path);
+                }
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                let rel = path
+                    .strip_prefix(root)
+                    .expect("strip")
+                    .to_string_lossy()
+                    .into_owned();
+                paths.push((rel, path));
+            }
+        }
+    }
+    paths.sort();
+    assert!(!paths.is_empty(), "no .rs files in {}", recv_dir.display());
+    for rel in [
         "src/handlers/federation_signing_check.rs",
         "src/handlers/federation_sync_since.rs",
-    ];
+    ] {
+        paths.push((rel.to_string(), root.join(rel)));
+    }
     let mut module_sites = 0usize;
     let mut inline_sites = 0usize;
-    for rel in files {
-        let path = root.join(rel);
+    for (rel, path) in paths {
         let src = std::fs::read_to_string(&path).expect("read handler source");
         let mut from = 0usize;
         while let Some(pos) = src[from..].find("\"note\":") {

@@ -4,7 +4,7 @@
 //! MCP `memory_kg_invalidate` handler.
 
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::field_names;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -52,7 +52,7 @@ pub struct KgInvalidateTool;
 
 impl McpTool for KgInvalidateTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_KG_INVALIDATE
+        crate::mcp::tool_schema::tool_names::MEMORY_KG_INVALIDATE
     }
     fn description() -> &'static str {
         "Mark a KG link as superseded by setting its valid_until column."
@@ -67,7 +67,7 @@ impl McpTool for KgInvalidateTool {
          `cascade: true` to propagate `Contaminated` taint to dependent memories."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<KgInvalidateRequest>()
+        crate::mcp::tool_schema::input_schema_for::<KgInvalidateRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Graph.name()

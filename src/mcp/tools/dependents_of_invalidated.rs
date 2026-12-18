@@ -139,7 +139,7 @@ pub fn handle_dependents_of_invalidated(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_dependents_of_invalidated ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -166,7 +166,7 @@ pub struct DependentsOfInvalidatedTool;
 
 impl McpTool for DependentsOfInvalidatedTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_DEPENDENTS_OF_INVALIDATED
+        crate::mcp::tool_schema::tool_names::MEMORY_DEPENDENTS_OF_INVALIDATED
     }
     fn description() -> &'static str {
         "List dependents flagged by the L2-3 invalidation walker."
@@ -175,7 +175,7 @@ impl McpTool for DependentsOfInvalidatedTool {
         "L2-3 (#668): read-only list of memories with reflects_on->memory_id. Notification, NOT cascade — dependents are flagged for curator review. Returns {memory_id, count, dependents:[{id, namespace}]}. Unknown ids => empty."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<DependentsOfInvalidatedRequest>()
+        crate::mcp::tool_schema::input_schema_for::<DependentsOfInvalidatedRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

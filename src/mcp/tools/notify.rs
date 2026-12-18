@@ -592,7 +592,7 @@ pub(crate) fn handle_inbox_with_policy(
 
 // --- D1.5 (#986): per-tool McpTool impls for the 2 other-family notify tools ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -635,7 +635,7 @@ pub struct NotifyTool;
 
 impl McpTool for NotifyTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_NOTIFY
+        crate::mcp::tool_schema::tool_names::MEMORY_NOTIFY
     }
     fn description() -> &'static str {
         "Send a message from the caller to another agent's inbox."
@@ -644,7 +644,7 @@ impl McpTool for NotifyTool {
         "Send message to _messages/<target>. Sender = caller agent_id. Read via memory_inbox. Optional idempotency_key makes a retry return the first id (dedup_hit)."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<NotifyRequest>()
+        crate::mcp::tool_schema::input_schema_for::<NotifyRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Other.name()
@@ -675,7 +675,7 @@ pub struct InboxTool;
 
 impl McpTool for InboxTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_INBOX
+        crate::mcp::tool_schema::tool_names::MEMORY_INBOX
     }
     fn description() -> &'static str {
         "List messages sent to an agent via memory_notify."
@@ -696,7 +696,7 @@ impl McpTool for InboxTool {
          counts touches, not handling."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<InboxRequest>()
+        crate::mcp::tool_schema::input_schema_for::<InboxRequest>()
     }
     fn family() -> &'static str {
         // Note: `memory_inbox` lives in `Family::Power` per

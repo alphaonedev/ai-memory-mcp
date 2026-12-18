@@ -131,7 +131,7 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
             if not f.endswith('.rs'): continue
             p = os.path.relpath(os.path.join(dp, f), ROOT)
             base = os.path.basename(p)
-            if base == 'tests.rs' or 'test' in base and base != 'attest.rs' and re.search(r'(_|^)tests?(_|\.)', base): continue
+            if base == 'tests.rs' or '/tests/' in p or 'test' in base and base != 'attest.rs' and re.search(r'(_|^)tests?(_|\.)', base): continue
             raw = open(os.path.join(ROOT, p), encoding='utf-8', errors='replace').read()
             txt = strip_comments(raw)
             # #3760 — a CHAR literal (`'"'`, `'\\''`) is blanked at load (length-preserving): a lone `"`
@@ -313,11 +313,12 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         for hm in re.finditer(r'\bfrom_fn(?:_with_state)?\s*\(', t):
             for nm in _path_args(t, hm.end()-1):
                 HTTP_ROOTS.add(nm)
-    mcp = files.get('src/mcp/mod.rs')
-    if mcp:
-        for hm in re.finditer(r'register_mcp_tool!\s*\(\s*[^,]+,\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)', mcp['text']):
-            MCP_ROOTS.add(last_seg(hm.group(1)))
-        if fns_by_name.get('handle_request'): MCP_ROOTS.add('handle_request')
+    for mcp_name in ('mod.rs', 'dispatch_wrappers.rs'):
+        mcp = files.get(f'src/mcp/{mcp_name}')
+        if mcp:
+            for hm in re.finditer(r'register_mcp_tool!\s*\(\s*[^,]+,\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)', mcp['text']):
+                MCP_ROOTS.add(last_seg(hm.group(1)))
+    if fns_by_name.get('handle_request'): MCP_ROOTS.add('handle_request')
     RESP_SIG_RE = re.compile(r'->\s*(?:[^{;]*?)(?:\bResponse\b|IntoResponse|\(\s*(?:axum::http::|http::)?StatusCode\b|\bJson\s*<)')
     WIRE_ERR_SIG_RE = re.compile(r'->\s*(?:[^{;]*?)Result\s*<.*,\s*String\s*>', re.S)
     def reach(roots, keep, edge=None):
@@ -1364,11 +1365,16 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
 
     # ------------------------------------------------------------- funnel arms
     def funnel_findings():
-        p = 'src/handlers/postgres_gate.rs'
-        if p not in files: return
+        prefix = 'src/handlers/postgres_gate'
+        candidates = [
+            q for q in sorted(files)
+            if (q == prefix + '.rs' or q.startswith(prefix + '/'))
+            and any(g.name == 'store_err_to_response' for g in fns_by_file[q])
+        ]
+        if not candidates: return
+        p = candidates[0]
         text = files[p]['text']
         fn = [g for g in fns_by_file[p] if g.name == 'store_err_to_response']
-        if not fn: return
         g = fn[0]; body = text[g.body_start:g.end]
         # variant text fields from the enum definition
         enum_fields = {}

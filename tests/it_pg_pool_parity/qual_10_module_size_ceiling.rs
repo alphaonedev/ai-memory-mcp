@@ -570,16 +570,19 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // deltas, measured by the Conductor at 17_515 on the resolved order — so whoever merges LAST
     // re-measures this file on the resolved tree and re-cuts to that actual; 17_447 is the
     // branch truth, not the chain's. Never lower.
-    ("src/mcp/mod.rs", 17_600), /* #3393-v2 QUAL-6 fix: `dispatch_memory_capture_turn` renders the now anyhow-typed `handle_capture_turn_mcp` into the legacy String envelope at the dispatch boundary (+1 `.map_err` line, +2 comment lines); MEASURED 17_450, ceiling 17_447 -> 17_450 exact, lockstep, never lower. PRIOR: #3297 re-MEASURED 17_345 on 1880b1cc (`wc -l`; ceiling 17_400 unchanged, 55 headroom). PRIOR: 2026-08-31 #3329 QUAL-10: the non-blocking boot embedding backfill — the `backfill_on_boot` dispatch in `run_mcp_server`, `run_embedding_backfill_bounded` + `BackfillProgress` + `BOOT_BACKFILL_BLOCKING_BUDGET` + `spawn_boot_backfill`, plus the bounded/background backfill regression tests — lands mcp/mod.rs at MEASURED 17_073. Ceiling 16_890 -> 17_150 (+77 headroom, lockstep, never lower). PRIOR: 2026-08-29 B15 QUAL-10: MEASURED 16_809 after Wave-2 B6 MCP fail-closed allowlist. Ceiling 16_760 -> 16_890 (+81 headroom, lockstep, never lower). PRIOR: 2026-08-24 (#3220 rebase onto 72e4c100): MEASURED 16_683. Ceiling 16_680 -> 16_760 (+77 headroom). PRIOR: 2026-08-22 (#3171/#3204): tools/call envelope pins (non-object `arguments` → -32602; absent `arguments` still means `{}`; reserved-sentinel `agent_id` cannot stamp the audit actor) land the file at 16_564+~70; ceiling 16_580 -> 16_680 (+headroom, lockstep). PRIOR: 2026-08-16 #2983-#2987 QUAL-10 (Batman auto-atomise remediation, 5-agent vote 4d3ea1c5): the bounded single-consumer atomise worker wiring in `run_mcp_server` (the drain-time atomiser cell + its reload re-seed + the #2985 curator-less boot WARN), the `atomise_queue` field on `ToolDispatchCtx` + `handle_request`, the `AtomiseWiring` forward in `dispatch_memory_store`, and the `handle_store_with_atomise_for_tests` injection entry point land the file at 16_495; ceiling 16_400 -> 16_580 (+85 headroom, lockstep). PRIOR: 2026-08-04 #2544 (CB-15): the namespace-standard lifecycle/expiry
-                                guard in lookup_namespace_standard (a non-live standard is no longer
-                                served into recall/session_start) + the inject_namespace_standard_skips_non_live_standard_2544
-                                regression test landed the file at 16_361; ceiling 16_300 -> 16_400. PRIOR: 2026-07-30 #2537 (5-agent vote 4d3ea1c5): the namespace-standard read leak fix — the StandardLookup tri-state enum, the caller-threaded lookup_namespace_standard, the H2-d decorated-standard reuse, and the doc blocks recording WHY the chain-carve-out alternative was rejected — landed the file at 16_254; ceiling 16_150 -> 16_300. PRIOR: 2026-07-18 campaign/docs-disclosure-bundle (#1868): B7-STREAM disposition comment block + initialize_advertises_no_streaming_capability_1868 regression test landed the file at 15_753 (was 15_700, #2172). Then #1834 claim-bitemporal residual (PR #2204): valid_at recall/list dispatch + valid_until update threading + Memory struct-literal valid_from/valid_until fanout landed the merged file at 15_861; ceiling 15_800 -> 15_900. Then #2356 (W1A6-03 PE-1): consult_pre_governance_decision_gate dispatch helper + doc block landed the file at 15_914; ceiling 15_900 -> 15_950. Then #2390 (N9, 2026-07-24): the pre-event
-                                gate gained a substrate-resolved `namespaces` parameter plus the per-event
-                                namespace resolvers (`pre_event_gate_installed`, `namespaces_for_ids`,
-                                `arg_id_list`, `pre_event_namespaces_for_arg_ids`, `push_ns`,
-                                `consolidate_pre_event_namespaces`, `reflect_pre_event_namespaces`) so a
-                                namespace-scoped hook actually fires; landed the file at 16_117; ceiling
-                                15_950 -> 16_150 */
+    // v1.0.3 Phase 3B — decomposed 17,581-line god file into strictly acyclic submodules;
+    // ratcheted mod.rs ceiling 17_600 -> 1_150 and pinned every extracted submodule in
+    // MCP_MODULE_SIZE_CEILINGS below (resolved via pathpin::pin_dir(MCP_ROOT)).
+    /* Historical mod.rs bump log: #3393-v2 QUAL-6 fix: `dispatch_memory_capture_turn` renders the now anyhow-typed `handle_capture_turn_mcp` into the legacy String envelope at the dispatch boundary (+1 `.map_err` line, +2 comment lines); MEASURED 17_450, ceiling 17_447 -> 17_450 exact, lockstep, never lower. PRIOR: #3297 re-MEASURED 17_345 on 1880b1cc (`wc -l`; ceiling 17_400 unchanged, 55 headroom). PRIOR: 2026-08-31 #3329 QUAL-10: the non-blocking boot embedding backfill — the `backfill_on_boot` dispatch in `run_mcp_server`, `run_embedding_backfill_bounded` + `BackfillProgress` + `BOOT_BACKFILL_BLOCKING_BUDGET` + `spawn_boot_backfill`, plus the bounded/background backfill regression tests — lands mcp/mod.rs at MEASURED 17_073. Ceiling 16_890 -> 17_150 (+77 headroom, lockstep, never lower). PRIOR: 2026-08-29 B15 QUAL-10: MEASURED 16_809 after Wave-2 B6 MCP fail-closed allowlist. Ceiling 16_760 -> 16_890 (+81 headroom, lockstep, never lower). PRIOR: 2026-08-24 (#3220 rebase onto 72e4c100): MEASURED 16_683. Ceiling 16_680 -> 16_760 (+77 headroom). PRIOR: 2026-08-22 (#3171/#3204): tools/call envelope pins (non-object `arguments` → -32602; absent `arguments` still means `{}`; reserved-sentinel `agent_id` cannot stamp the audit actor) land the file at 16_564+~70; ceiling 16_580 -> 16_680 (+headroom, lockstep). PRIOR: 2026-08-16 #2983-#2987 QUAL-10 (Batman auto-atomise remediation, 5-agent vote 4d3ea1c5): the bounded single-consumer atomise worker wiring in `run_mcp_server` (the drain-time atomiser cell + its reload re-seed + the #2985 curator-less boot WARN), the `atomise_queue` field on `ToolDispatchCtx` + `handle_request`, the `AtomiseWiring` forward in `dispatch_memory_store`, and the `handle_store_with_atomise_for_tests` injection entry point land the file at 16_495; ceiling 16_400 -> 16_580 (+85 headroom, lockstep). PRIOR: 2026-08-04 #2544 (CB-15): the namespace-standard lifecycle/expiry
+    guard in lookup_namespace_standard (a non-live standard is no longer
+    served into recall/session_start) + the inject_namespace_standard_skips_non_live_standard_2544
+    regression test landed the file at 16_361; ceiling 16_300 -> 16_400. PRIOR: 2026-07-30 #2537 (5-agent vote 4d3ea1c5): the namespace-standard read leak fix — the StandardLookup tri-state enum, the caller-threaded lookup_namespace_standard, the H2-d decorated-standard reuse, and the doc blocks recording WHY the chain-carve-out alternative was rejected — landed the file at 16_254; ceiling 16_150 -> 16_300. PRIOR: 2026-07-18 campaign/docs-disclosure-bundle (#1868): B7-STREAM disposition comment block + initialize_advertises_no_streaming_capability_1868 regression test landed the file at 15_753 (was 15_700, #2172). Then #1834 claim-bitemporal residual (PR #2204): valid_at recall/list dispatch + valid_until update threading + Memory struct-literal valid_from/valid_until fanout landed the merged file at 15_861; ceiling 15_800 -> 15_900. Then #2356 (W1A6-03 PE-1): consult_pre_governance_decision_gate dispatch helper + doc block landed the file at 15_914; ceiling 15_900 -> 15_950. Then #2390 (N9, 2026-07-24): the pre-event
+    gate gained a substrate-resolved `namespaces` parameter plus the per-event
+    namespace resolvers (`pre_event_gate_installed`, `namespaces_for_ids`,
+    `arg_id_list`, `pre_event_namespaces_for_arg_ids`, `push_ns`,
+    `consolidate_pre_event_namespaces`, `reflect_pre_event_namespaces`) so a
+    namespace-scoped hook actually fires; landed the file at 16_117; ceiling
+    15_950 -> 16_150 */
     // postgres.rs bumped 13_000 → 15_200 by FX-D2 to accommodate
     // FX-C2-batch{1..5} ARCH-2 SAL trait method implementations
     // (fdfa69dd9 / 1d2b9553f / 6c8283cdf / dca98bd6b / 5d7f083e4 —
@@ -1524,7 +1527,7 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
      * write the REAL key, not the mask) plus their fixture land the file at
      * MEASURED 3_558; ceiling 3_500 -> 3_600 (+42 headroom, lockstep, never
      * lowered). */
-    ("src/cli/install.rs", 3_900),
+    ("src/cli/install.rs", 500), /* v1.0.3 Phase 3B cli-core decomposition: split into cli/install/{types,snippets,targets,*_tests}.rs (3,831 -> 383 LOC; ceiling ratcheted 3_900 -> 500). */
     // 2026-06-05 — bumped 3_500 → 3_700 by the #1508 v0.6.4→v0.7.0
     // migration-capability work: the operator-directed in-process
     // pre-migration DB snapshot (`snapshot_before_migration` +
@@ -1704,24 +1707,119 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     ("src/llm.rs", 7_200),
 ];
 
+/// Root directory for MCP submodule ceilings (pinned via `pathpin::pin_dir`).
+const MCP_ROOT: &str = "src/mcp";
+
+/// Per-file ceilings under `MCP_ROOT`, pinned via `pathpin::pin_dir` +
+/// `pathpin::pin_file` so every Phase 3B extracted submodule stays bounded.
+const MCP_MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
+    ("mod.rs", 1_150),
+    ("tool_schema.rs", 520),
+    ("registry.rs", 220),
+    ("registry_wire.rs", 980),
+    ("protocol.rs", 220),
+    ("audit_bridge.rs", 250),
+    ("namespace_standard.rs", 260),
+    ("governance_gates.rs", 420),
+    ("signal_hooks.rs", 230),
+    ("backfill.rs", 520),
+    ("dispatch_wrappers.rs", 1_620),
+    ("dispatch.rs", 600),
+    ("server.rs", 1_250),
+    ("tools/recall.rs", 1_120),
+    ("tools/recall_decorate.rs", 580),
+    ("tools/store/types.rs", 75),
+];
+
+/// Phase 3B (v1.0.3) — federation god-file decomposition ceilings (paths
+/// relative to the pinned federation source directory). Every decomposed facade
+/// and production submodule stays well below 1_100 LOC.
+const FEDERATION_MODULE_CEILINGS: &[(&str, usize)] = &[
+    ("mod.rs", 200),
+    ("config.rs", 85),
+    ("constants.rs", 60),
+    ("embedding.rs", 320),
+    ("peer.rs", 750),
+    ("peer_id.rs", 260),
+    ("outbound_scope/mod.rs", 100),
+    ("outbound_scope/policy.rs", 1_100),
+    ("outbound_scope/dispatch.rs", 180),
+    ("push_dlq/mod.rs", 120),
+    ("push_dlq/sink.rs", 360),
+    ("push_dlq/erased.rs", 200),
+    ("push_dlq/classify.rs", 380),
+    ("push_dlq/replay.rs", 980),
+    ("push_dlq/sqlite.rs", 620),
+    ("push_dlq/postgres.rs", 550),
+    ("receive/mod.rs", 260),
+    ("receive/helpers.rs", 600),
+    ("receive/sal.rs", 680),
+    ("receive/legacy.rs", 400),
+    ("receive_auth/mod.rs", 50),
+    ("receive_auth/lanes.rs", 220),
+    ("receive_auth/flags.rs", 480),
+    ("receive_auth/transition.rs", 560),
+    ("receive_auth/namespace.rs", 740),
+    ("sync/mod.rs", 40),
+    ("sync/ack.rs", 220),
+    ("sync/transport.rs", 690),
+    ("sync/broadcast_memory.rs", 980),
+    ("sync/broadcast_graph.rs", 650),
+    ("sync/broadcast_control.rs", 960),
+];
+
 /// A ceiling-table path resolved against the crate root (not the cwd).
 fn manifest_path(rel: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
 }
 
+/// All `(display_label, pinned_file, ceiling)` rows across top-level,
+/// MCP, and federation submodule tables.
+fn all_ceiling_entries() -> Vec<(String, std::path::PathBuf, usize)> {
+    let mut entries: Vec<(String, std::path::PathBuf, usize)> = MODULE_SIZE_CEILINGS
+        .iter()
+        .map(|(path, ceiling)| {
+            (
+                (*path).to_string(),
+                pathpin::pin_file(manifest_path(path)),
+                *ceiling,
+            )
+        })
+        .collect();
+    let mcp_dir = pathpin::pin_dir(manifest_path(MCP_ROOT));
+    for (rel, ceiling) in MCP_MODULE_SIZE_CEILINGS {
+        entries.push((
+            format!("{MCP_ROOT}/{rel}"),
+            pathpin::pin_file(mcp_dir.join(rel)),
+            *ceiling,
+        ));
+    }
+    let fed_dir = pathpin::pin_rs_root(
+        manifest_path("src").join("federation"),
+        FEDERATION_MODULE_CEILINGS.len(),
+    );
+    for (sub, ceiling) in FEDERATION_MODULE_CEILINGS {
+        entries.push((
+            format!("federation/{sub}"),
+            pathpin::pin_file(fed_dir.join(sub)),
+            *ceiling,
+        ));
+    }
+    entries
+}
+
 #[test]
 fn qual_10_no_module_exceeds_size_ceiling() {
     let mut violations: Vec<String> = Vec::new();
-    for (path, ceiling) in MODULE_SIZE_CEILINGS {
+    for (label, pinned, ceiling) in all_ceiling_entries() {
         // A row whose file is gone is a red (#7260): a moved or split module
         // must drop or rename its row in the same change, never silently
         // lose its ceiling. `pin_file` panics naming the missing path.
-        let content = fs::read_to_string(pathpin::pin_file(manifest_path(path)))
-            .unwrap_or_else(|e| panic!("read {path}: {e}"));
+        let content = fs::read_to_string(&pinned).unwrap_or_else(|e| panic!("read {label}: {e}"));
         let line_count = content.lines().count();
-        if line_count > *ceiling {
+        if line_count > ceiling {
             violations.push(format!(
-                "  {path}: actual {line_count} LOC > ceiling {ceiling} LOC \
+                "  {label}: actual {line_count} LOC > ceiling {ceiling} LOC \
                  (bump ceiling in lockstep or split the module)",
             ));
         }
@@ -1742,16 +1840,15 @@ fn qual_10_ceiling_table_is_aspirational_not_ratcheting_up() {
     // fires. This test surfaces excessive headroom so the table
     // gets tightened on every refactor.
     let mut weak_ceilings: Vec<String> = Vec::new();
-    for (path, ceiling) in MODULE_SIZE_CEILINGS {
-        let content = fs::read_to_string(pathpin::pin_file(manifest_path(path)))
-            .unwrap_or_else(|e| panic!("read {path}: {e}"));
+    for (label, pinned, ceiling) in all_ceiling_entries() {
+        let content = fs::read_to_string(&pinned).unwrap_or_else(|e| panic!("read {label}: {e}"));
         let line_count = content.lines().count();
         // Headroom ratio: ceiling / actual. Tighten when > 1.50
         // (i.e. ceiling > 1.5 * actual). Use integer math to keep
         // clippy::cast_precision_loss happy on usize → f64.
-        if line_count > 0 && *ceiling > line_count + (line_count / 2) {
+        if line_count > 0 && ceiling > line_count + (line_count / 2) {
             weak_ceilings.push(format!(
-                "  {path}: ceiling {ceiling}, actual {line_count} \
+                "  {label}: ceiling {ceiling}, actual {line_count} \
                  (headroom > 50%; tighten to ~{}).",
                 line_count + (line_count / 4),
             ));
@@ -1767,4 +1864,57 @@ fn qual_10_ceiling_table_is_aspirational_not_ratcheting_up() {
         );
     }
     // Always passes; the print is the load-bearing signal.
+}
+
+/// Phase 3B (#10750 follow-up) — per-submodule size ceilings for the 10
+/// decomposed `handlers/` directory modules so no extracted submodule can grow
+/// back into a god-file. Resolved via [`pathpin::pin_files`] (fail-closed on
+/// missing/moved directories, zero hard-coded source-path literals per #7260).
+const DECOMPOSED_HANDLER_DIR_CEILINGS: &[(&str, usize, usize)] = &[
+    // (subdir under handlers/, min_rs_files, max_lines_per_file)
+    ("admin", 6, 950),
+    ("agent_api_key", 5, 950),
+    ("bulk", 7, 650),
+    ("federation_receive", 11, 1_150),
+    ("kg", 4, 850),
+    ("links", 7, 850),
+    ("memories", 6, 850),
+    ("postgres_gate", 5, 950),
+    ("route_1111", 6, 750),
+    ("tests", 17, 1_450),
+];
+
+#[test]
+fn qual_10_decomposed_handler_submodules_stay_bounded() {
+    let handlers_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("handlers");
+    let mut violations = Vec::new();
+    for (subdir, min_files, max_lines) in DECOMPOSED_HANDLER_DIR_CEILINGS {
+        let dir = handlers_root.join(subdir);
+        let mut files = pathpin::pin_files(&dir, pathpin::RS_GLOB, *min_files);
+        let facade = dir.with_extension("rs");
+        if facade.is_file() {
+            files.push(pathpin::pin_file(facade));
+        }
+        for file in files {
+            let content = fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+            let line_count = content.lines().count();
+            if line_count > *max_lines {
+                let rel = file
+                    .strip_prefix(env!("CARGO_MANIFEST_DIR"))
+                    .unwrap_or(&file);
+                violations.push(format!(
+                    "  {}: actual {line_count} LOC > ceiling {max_lines} LOC",
+                    rel.display()
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "QUAL-10: decomposed handler submodule size ceiling exceeded:\n{}",
+        violations.join("\n"),
+    );
 }

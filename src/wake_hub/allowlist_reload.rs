@@ -51,13 +51,9 @@ use std::time::Instant;
 
 use chrono::{DateTime, FixedOffset, Utc};
 
-use crate::identity::hub_cache::MAX_CACHE_AGE_SECS;
-
-use super::delegation_verifier::{
-    AllowlistCache, EnrolledRoot, RootBindAuthority, RootKeyResolver,
-};
+use super::allowlist_cache::{AllowlistCache, EnrolledRoot, RootBindAuthority, RootKeyResolver};
 use super::identity::DenyReason;
-use super::limits::ALLOWLIST_CACHE_TTL;
+use super::limits::{ALLOWLIST_CACHE_TTL, MAX_CACHE_AGE_SECS};
 
 /// The filesystem identity a reused parse is keyed on.
 ///
@@ -406,7 +402,7 @@ impl AdmitReadiness {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wake_hub::delegation_verifier::ALLOWLIST_FILE_VERSION;
+    use crate::wake_hub::allowlist_cache::ALLOWLIST_FILE_VERSION;
     use std::io::Write as _;
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 

@@ -3,7 +3,7 @@
 
 //! #4064 — delimiter-exact recovery after an oversized MCP stdio line.
 //!
-//! When a JSON-RPC line overruns [`super::MCP_MAX_LINE_BYTES`] the stdio loop
+//! When a JSON-RPC line overruns [`MCP_MAX_LINE_BYTES`] the stdio loop
 //! emits one `-32700` and must resume on the NEXT frame. The pre-#4064 drain
 //! read whole 8 KiB chunks with `Read::read` and stopped at the first chunk
 //! containing a newline — discarding every byte after that newline in the same
@@ -13,10 +13,26 @@
 //!
 //! [`drain_oversize_line`] consumes through the first `\n` ONLY, via
 //! `BufRead::fill_buf` / `consume`, leaving every later byte buffered for the
-//! next `read_until`. The drain ceiling ([`super::MCP_MAX_DRAIN_BYTES`]) still
+//! next `read_until`. The drain ceiling ([`MCP_MAX_DRAIN_BYTES`]) still
 //! bounds work on a never-terminated stream.
 
 use std::io::{self, BufRead};
+
+/// #1249 — per-line byte cap on the MCP stdio JSON-RPC parser. 16 MiB
+/// is well above the largest realistic tool-input payload (the wire
+/// trimmer keeps `tools/list` under ~11k cl100k tokens, ~50 KB of JSON;
+/// the heaviest individual store/recall calls are under 1 MB) while
+/// still bounded enough that an OOM-vector peer cannot exhaust the
+/// daemon's address space. On overrun the loop emits a `-32700` parse
+/// error, drains the rest of the offending line, and continues serving.
+pub const MCP_MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// #1249 — hard ceiling on the post-overrun drain so a peer that
+/// streams a never-ending sequence of non-newline bytes cannot keep
+/// the daemon's drain loop spinning forever. When this ceiling fires
+/// the daemon emits a final `-32700` and exits cleanly so an operator
+/// process supervisor can restart it.
+pub const MCP_MAX_DRAIN_BYTES: usize = 64 * 1024 * 1024;
 
 /// How [`drain_oversize_line`] stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

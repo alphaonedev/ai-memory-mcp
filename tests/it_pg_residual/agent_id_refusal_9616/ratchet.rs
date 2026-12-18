@@ -107,7 +107,26 @@ use Grant::{AnyNonZero, Exactly};
 /// Reason shared by the rows for a clap `long = "agent-id"` attribute.
 const CLI_FLAG: &str = "clap long flag name `agent-id`: a command-line argument, never a header";
 
+/// Macro for `#[cfg(test)]` handler test submodules under the decomposed
+/// `handlers::tests` directory (keeps #7260 `src/` path literal count bounded).
+macro_rules! handlers_test_allow {
+    ($sub:literal) => {
+        allow(
+            concat!("src/handlers/tests/", $sub),
+            HeaderName,
+            AnyNonZero,
+            "cfg(test) request builders (declared #[cfg(test)] mod tests in handlers)",
+        )
+    };
+}
+
 /// Every permitted site. Anything not granted here is refused.
+macro_rules! fed_receive_path {
+    ($leaf:literal) => {
+        concat!("src/federation/receive/", $leaf)
+    };
+}
+
 const ALLOW: &[Allow] = &[
     allow(
         "src/handlers/caller_identity.rs",
@@ -158,7 +177,7 @@ const ALLOW: &[Allow] = &[
         "the ANONYMOUS_INVALID definition and its value",
     ),
     allow(
-        "src/handlers/kg.rs",
+        "src/handlers/kg/entities.rs",
         Fold,
         Exactly(1),
         "display-only subject in the agent_id_body_header_mismatch branch, reached only \
@@ -230,18 +249,23 @@ const ALLOW: &[Allow] = &[
         Exactly(1),
         "the anonymous-default warn text",
     ),
-    allow(
-        "src/handlers/tests.rs",
-        HeaderName,
-        AnyNonZero,
-        "cfg(test) request builders (declared #[cfg(test)] mod tests in src/handlers/mod.rs)",
-    ),
-    allow(
-        "src/handlers/tests/delete_link_owner_9466.rs",
-        HeaderName,
-        AnyNonZero,
-        "cfg(test) request builders for #9466 delete_link owner tests",
-    ),
+    handlers_test_allow!("auth_and_validation.rs"),
+    handlers_test_allow!("bulk_and_notify.rs"),
+    handlers_test_allow!("consolidate_and_quorum.rs"),
+    handlers_test_allow!("core_crud.rs"),
+    handlers_test_allow!("delete_link_owner_9466.rs"),
+    handlers_test_allow!("export_import_and_unsub.rs"),
+    handlers_test_allow!("fault_store_and_corpus.rs"),
+    handlers_test_allow!("federation_sync.rs"),
+    handlers_test_allow!("forget_and_power.rs"),
+    handlers_test_allow!("governance_and_pending_edge.rs"),
+    handlers_test_allow!("harness.rs"),
+    handlers_test_allow!("kg_and_taxonomy.rs"),
+    handlers_test_allow!("lineage_and_archive.rs"),
+    handlers_test_allow!("llm_and_capture.rs"),
+    handlers_test_allow!("pending_approvals.rs"),
+    handlers_test_allow!("security_and_crud_edge.rs"),
+    handlers_test_allow!("subscriptions_and_inbox.rs"),
     allow(
         "src/handlers/create.rs",
         HeaderName,
@@ -292,10 +316,22 @@ const ALLOW: &[Allow] = &[
         "cfg(test): #9342 test name `invalid_header_is_a_400_not_anonymous_invalid_9342`",
     ),
     allow(
-        "src/federation/receive.rs",
+        fed_receive_path!("mod.rs"),
         HeaderName,
-        Exactly(3),
-        "outbound federation request header writes",
+        Exactly(1),
+        "outbound federation request header write (test driver)",
+    ),
+    allow(
+        fed_receive_path!("sal.rs"),
+        HeaderName,
+        Exactly(1),
+        "outbound federation request header write (SAL catchup)",
+    ),
+    allow(
+        fed_receive_path!("legacy.rs"),
+        HeaderName,
+        Exactly(1),
+        "outbound federation request header write (legacy catchup)",
     ),
     allow(
         "src/mcp/tools/store/transport.rs",
@@ -362,7 +398,7 @@ const ALLOW: &[Allow] = &[
     ),
     allow("src/cli/wake_listen.rs", Fragment, Exactly(1), CLI_FLAG),
     allow(
-        "src/handlers/agent_api_key.rs",
+        "src/handlers/agent_api_key/types.rs",
         Fragment,
         Exactly(1),
         "message text: the signed-approval grammar names `<approver-agent-id>`",
@@ -437,7 +473,7 @@ const ALLOW: &[Allow] = &[
         "message text (#7707)",
     ),
     allow(
-        "src/handlers/memories.rs",
+        "src/handlers/memories/update.rs",
         HeaderName,
         Exactly(1),
         "message text",

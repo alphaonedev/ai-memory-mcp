@@ -4,7 +4,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::default_metadata;
+/// Default empty JSON object for memory metadata.
+#[must_use]
+pub fn default_metadata() -> Value {
+    Value::Object(serde_json::Map::new())
+}
 
 // Canonical `MemoryKind` spellings duplicated across `as_str` / `from_str`
 // (#1558 batch 6).
