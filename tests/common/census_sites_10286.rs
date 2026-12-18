@@ -940,10 +940,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "054b44b2a9a4d1b1447f72ed74bd0a53",
         "c90c2563dff57d8b073a047e8eff3081",
     ]),
-    ("src/identity/keypair.rs", &[
-        "325572fb3a825e67d2cdde7d09efaf64",
+    ("src/identity/keypair/fs_ops.rs", &[
         "705a28be98461bff822ab9101b77e233",
         "0a20821dad748a79b81c2210c8799934",
+        "325572fb3a825e67d2cdde7d09efaf64",
     ]),
     ("src/identity/keypair_daemon_10291_tests.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
