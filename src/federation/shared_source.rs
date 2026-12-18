@@ -566,9 +566,9 @@ pub fn load_for_doctor() -> Result<BoundFederationSource, SharedSourceError> {
 ///
 /// A scope key that names no configured peer, or the unbound path's error.
 pub fn install_for_serve(
-    config: Option<super::FederationConfig>,
+    config: Option<super::config::FederationConfig>,
     set: &ServePeerSet,
-) -> anyhow::Result<Option<super::FederationConfig>> {
+) -> anyhow::Result<Option<super::config::FederationConfig>> {
     let ServePeerSet::Bound(source) = set else {
         return scope::install_for_serve(config);
     };

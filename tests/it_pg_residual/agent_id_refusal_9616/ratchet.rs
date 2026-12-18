@@ -121,6 +121,12 @@ macro_rules! handlers_test_allow {
 }
 
 /// Every permitted site. Anything not granted here is refused.
+macro_rules! fed_receive_path {
+    ($leaf:literal) => {
+        concat!("src/federation/receive/", $leaf)
+    };
+}
+
 const ALLOW: &[Allow] = &[
     allow(
         "src/handlers/caller_identity.rs",
@@ -310,10 +316,22 @@ const ALLOW: &[Allow] = &[
         "cfg(test): #9342 test name `invalid_header_is_a_400_not_anonymous_invalid_9342`",
     ),
     allow(
-        "src/federation/receive.rs",
+        fed_receive_path!("mod.rs"),
         HeaderName,
-        Exactly(3),
-        "outbound federation request header writes",
+        Exactly(1),
+        "outbound federation request header write (test driver)",
+    ),
+    allow(
+        fed_receive_path!("sal.rs"),
+        HeaderName,
+        Exactly(1),
+        "outbound federation request header write (SAL catchup)",
+    ),
+    allow(
+        fed_receive_path!("legacy.rs"),
+        HeaderName,
+        Exactly(1),
+        "outbound federation request header write (legacy catchup)",
     ),
     allow(
         "src/mcp/tools/store/transport.rs",

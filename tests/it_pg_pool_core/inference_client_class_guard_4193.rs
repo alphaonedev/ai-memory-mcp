@@ -156,7 +156,7 @@ const REASON_CLASSES: [&str; 3] = ["non-inference:", "policy-routed:", "tracked 
 /// verdict; its test-only entries (`daemon_runtime.rs` serve test,
 /// `test_support.rs`, `url_display.rs` test) are skipped by the scanner as
 /// `cfg(test)` code, so listing them would be a stale entry.
-const ALLOWLIST: [Allowed; 11] = [
+const ALLOWLIST: [Allowed; 10] = [
     Allowed {
         file: "src/llm/egress_policy.rs",
         func: "inference_client_builder",
@@ -219,15 +219,6 @@ const ALLOWLIST: [Allowed; 11] = [
         credential: "probe bearer (if configured)",
         redirect: Redirect::Refused,
         proxy: Proxy::Disabled,
-    },
-    Allowed {
-        file: "src/federation/push_dlq.rs",
-        func: "cfg_with_peer",
-        count: 1,
-        reason: "non-inference: cfg(test) DLQ replay helper building a local mock-peer TLS client",
-        credential: "none",
-        redirect: Redirect::DefaultFollow,
-        proxy: Proxy::HonoursEnv,
     },
     Allowed {
         file: "src/cli/doctor.rs",

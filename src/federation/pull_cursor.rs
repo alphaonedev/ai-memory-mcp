@@ -306,7 +306,7 @@ impl PullCursorTracker {
                 // here exactly as it does there).
                 self.outcome.future_skew_applied += 1;
                 tracing::warn!(
-                    target: crate::federation::SCOPE_TRACE_TARGET,
+                    target: crate::federation::constants::SCOPE_TRACE_TARGET,
                     peer = %peer,
                     memory_id = ?memory_id,
                     updated_at = ?ts,
@@ -319,7 +319,7 @@ impl PullCursorTracker {
             self.outcome.future_skew += 1;
             self.block(ts);
             tracing::warn!(
-                target: crate::federation::SCOPE_TRACE_TARGET,
+                target: crate::federation::constants::SCOPE_TRACE_TARGET,
                 peer = %peer,
                 memory_id = ?memory_id,
                 updated_at = ?ts,
@@ -349,7 +349,7 @@ impl PullCursorTracker {
     ) {
         if reason == RefusalReason::HoldStalled {
             tracing::error!(
-                target: crate::federation::SCOPE_TRACE_TARGET,
+                target: crate::federation::constants::SCOPE_TRACE_TARGET,
                 peer = %peer,
                 memory_id = ?memory_id,
                 updated_at = ?ts,
@@ -359,7 +359,7 @@ impl PullCursorTracker {
             );
         } else {
             tracing::warn!(
-                target: crate::federation::SCOPE_TRACE_TARGET,
+                target: crate::federation::constants::SCOPE_TRACE_TARGET,
                 peer = %peer,
                 memory_id = ?memory_id,
                 updated_at = ?ts,
@@ -500,7 +500,7 @@ impl PullCursorTracker {
             }) {
                 Ok(()) => advance = Some(candidate.to_string()),
                 Err(reason) => tracing::warn!(
-                    target: crate::federation::SCOPE_TRACE_TARGET,
+                    target: crate::federation::constants::SCOPE_TRACE_TARGET,
                     peer = %peer,
                     candidate = ?candidate,
                     reason,
@@ -553,7 +553,7 @@ impl PullCursorTracker {
             0
         } else if next_seq < effective_after {
             tracing::warn!(
-                target: crate::federation::SCOPE_TRACE_TARGET,
+                target: crate::federation::constants::SCOPE_TRACE_TARGET,
                 peer = %peer,
                 next_seq,
                 effective_after,
@@ -588,7 +588,7 @@ pub(crate) fn log_pull_outcome(label: &str, peer: &str, outcome: &PullOutcome) {
         );
     } else {
         tracing::warn!(
-            target: crate::federation::SCOPE_TRACE_TARGET,
+            target: crate::federation::constants::SCOPE_TRACE_TARGET,
             peer_id = %peer,
             returned = outcome.returned,
             applied = outcome.applied,
@@ -662,7 +662,7 @@ pub(crate) fn apply_sync_cycle_window(
         // #10646 G-04 — route-IN quarantine parity on sync-daemon pull.
         crate::handlers::federation_receive::maybe_quarantine_unattributed(
             &mut to_insert,
-            crate::federation::receive_auth::quarantine_unattributed_enabled(),
+            crate::federation::receive_auth::flags::quarantine_unattributed_enabled(),
         );
         // #10646 G-05 — pre-apply inbound ancestor taint guard (sync-daemon pull).
         let inline_parents =
@@ -770,7 +770,7 @@ pub(crate) fn record_apply_failure(
 ) {
     if permanent {
         tracing::warn!(
-            target: crate::federation::SCOPE_TRACE_TARGET,
+            target: crate::federation::constants::SCOPE_TRACE_TARGET,
             peer = %peer,
             memory_id = %memory_id,
             updated_at = %row_ts,
@@ -781,7 +781,7 @@ pub(crate) fn record_apply_failure(
     } else {
         tracker.deferred(row_ts, memory_id);
         tracing::warn!(
-            target: crate::federation::SCOPE_TRACE_TARGET,
+            target: crate::federation::constants::SCOPE_TRACE_TARGET,
             peer = %peer,
             memory_id = %memory_id,
             error = %err,
@@ -796,7 +796,7 @@ pub(crate) fn record_apply_failure(
 /// the content).
 pub(crate) fn log_invalid_memory(peer: &str, memory_id: &str, e: &impl std::fmt::Display) {
     tracing::warn!(
-        target: crate::federation::SCOPE_TRACE_TARGET,
+        target: crate::federation::constants::SCOPE_TRACE_TARGET,
         peer = %peer,
         memory_id = ?memory_id,
         error = %e,

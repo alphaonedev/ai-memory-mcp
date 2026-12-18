@@ -1731,13 +1731,50 @@ const MCP_MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     ("tools/store/types.rs", 75),
 ];
 
+/// Phase 3B (v1.0.3) — federation god-file decomposition ceilings (paths
+/// relative to the pinned federation source directory). Every decomposed facade
+/// and production submodule stays well below 1_100 LOC.
+const FEDERATION_MODULE_CEILINGS: &[(&str, usize)] = &[
+    ("mod.rs", 200),
+    ("config.rs", 85),
+    ("constants.rs", 60),
+    ("embedding.rs", 320),
+    ("peer.rs", 750),
+    ("peer_id.rs", 260),
+    ("outbound_scope/mod.rs", 100),
+    ("outbound_scope/policy.rs", 1_100),
+    ("outbound_scope/dispatch.rs", 180),
+    ("push_dlq/mod.rs", 120),
+    ("push_dlq/sink.rs", 360),
+    ("push_dlq/erased.rs", 200),
+    ("push_dlq/classify.rs", 380),
+    ("push_dlq/replay.rs", 980),
+    ("push_dlq/sqlite.rs", 620),
+    ("push_dlq/postgres.rs", 550),
+    ("receive/mod.rs", 260),
+    ("receive/helpers.rs", 600),
+    ("receive/sal.rs", 680),
+    ("receive/legacy.rs", 400),
+    ("receive_auth/mod.rs", 50),
+    ("receive_auth/lanes.rs", 220),
+    ("receive_auth/flags.rs", 480),
+    ("receive_auth/transition.rs", 560),
+    ("receive_auth/namespace.rs", 740),
+    ("sync/mod.rs", 40),
+    ("sync/ack.rs", 220),
+    ("sync/transport.rs", 690),
+    ("sync/broadcast_memory.rs", 980),
+    ("sync/broadcast_graph.rs", 650),
+    ("sync/broadcast_control.rs", 960),
+];
+
 /// A ceiling-table path resolved against the crate root (not the cwd).
 fn manifest_path(rel: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
 }
 
-/// All `(display_label, pinned_file, ceiling)` rows across both top-level
-/// and MCP submodule tables.
+/// All `(display_label, pinned_file, ceiling)` rows across top-level,
+/// MCP, and federation submodule tables.
 fn all_ceiling_entries() -> Vec<(String, std::path::PathBuf, usize)> {
     let mut entries: Vec<(String, std::path::PathBuf, usize)> = MODULE_SIZE_CEILINGS
         .iter()
@@ -1757,21 +1794,32 @@ fn all_ceiling_entries() -> Vec<(String, std::path::PathBuf, usize)> {
             *ceiling,
         ));
     }
+    let fed_dir = pathpin::pin_rs_root(
+        manifest_path("src").join("federation"),
+        FEDERATION_MODULE_CEILINGS.len(),
+    );
+    for (sub, ceiling) in FEDERATION_MODULE_CEILINGS {
+        entries.push((
+            format!("federation/{sub}"),
+            pathpin::pin_file(fed_dir.join(sub)),
+            *ceiling,
+        ));
+    }
     entries
 }
 
 #[test]
 fn qual_10_no_module_exceeds_size_ceiling() {
     let mut violations: Vec<String> = Vec::new();
-    for (path, pinned, ceiling) in all_ceiling_entries() {
+    for (label, pinned, ceiling) in all_ceiling_entries() {
         // A row whose file is gone is a red (#7260): a moved or split module
         // must drop or rename its row in the same change, never silently
         // lose its ceiling. `pin_file` panics naming the missing path.
-        let content = fs::read_to_string(&pinned).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        let content = fs::read_to_string(&pinned).unwrap_or_else(|e| panic!("read {label}: {e}"));
         let line_count = content.lines().count();
         if line_count > ceiling {
             violations.push(format!(
-                "  {path}: actual {line_count} LOC > ceiling {ceiling} LOC \
+                "  {label}: actual {line_count} LOC > ceiling {ceiling} LOC \
                  (bump ceiling in lockstep or split the module)",
             ));
         }
@@ -1792,15 +1840,15 @@ fn qual_10_ceiling_table_is_aspirational_not_ratcheting_up() {
     // fires. This test surfaces excessive headroom so the table
     // gets tightened on every refactor.
     let mut weak_ceilings: Vec<String> = Vec::new();
-    for (path, pinned, ceiling) in all_ceiling_entries() {
-        let content = fs::read_to_string(&pinned).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    for (label, pinned, ceiling) in all_ceiling_entries() {
+        let content = fs::read_to_string(&pinned).unwrap_or_else(|e| panic!("read {label}: {e}"));
         let line_count = content.lines().count();
         // Headroom ratio: ceiling / actual. Tighten when > 1.50
         // (i.e. ceiling > 1.5 * actual). Use integer math to keep
         // clippy::cast_precision_loss happy on usize → f64.
         if line_count > 0 && ceiling > line_count + (line_count / 2) {
             weak_ceilings.push(format!(
-                "  {path}: ceiling {ceiling}, actual {line_count} \
+                "  {label}: ceiling {ceiling}, actual {line_count} \
                  (headroom > 50%; tighten to ~{}).",
                 line_count + (line_count / 4),
             ));

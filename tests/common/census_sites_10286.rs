@@ -777,7 +777,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/failure_hook_tests/mod.rs", &[
         "124f2f498ed99de31d940f972a9aa885",
     ]),
-    ("src/federation/receive_auth.rs", &[
+    ("src/federation/receive_auth/flags.rs", &[
         "0a633fb06134cf7fa0bf2f520f3b8506",
         "7dacaf18abaacd3b8a52ae842d956caa",
     ]),

@@ -27,7 +27,7 @@
 //! [`crate::federation::receive_auth`] `LANE_*` consts (pm-v3.1
 //! no-hardcoded-literal). This module only references those names.
 
-use crate::federation::receive_auth::{
+use crate::federation::receive_auth::lanes::{
     LANE_ACTION_TRANSITIONS, LANE_ARCHIVES, LANE_CHECKPOINTS, LANE_DELETIONS, LANE_EMBEDDINGS,
     LANE_FLEET_RECORD_STOPS, LANE_LINKS, LANE_MEMORIES, LANE_NAMESPACE_META,
     LANE_NAMESPACE_META_CLEARS, LANE_PENDING_DECISIONS, LANE_PENDINGS, LANE_RESTORES,

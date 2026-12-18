@@ -245,7 +245,7 @@ pub fn require_sig() -> bool {
     if let Some(v) = crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_require_sig) {
         return v;
     }
-    crate::federation::receive_auth::env_flag_default_on(REQUIRE_SIG_ENV)
+    crate::federation::receive_auth::flags::env_flag_default_on(REQUIRE_SIG_ENV)
 }
 
 /// v0.7.0 #922 — whether the receiver enforces per-message nonce freshness.
@@ -255,7 +255,7 @@ pub fn require_nonce() -> bool {
     {
         return v;
     }
-    crate::federation::receive_auth::env_flag_default_on(REQUIRE_NONCE_ENV)
+    crate::federation::receive_auth::flags::env_flag_default_on(REQUIRE_NONCE_ENV)
 }
 
 #[cfg(test)]
