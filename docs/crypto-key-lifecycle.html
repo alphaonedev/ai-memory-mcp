@@ -1,14 +1,14 @@
 <!--
   Copyright 2026 AlphaOne LLC
   SPDX-License-Identifier: Apache-2.0
-  Zero-Touch Data-at-Rest & Data-in-Transit Crypto Key Lifecycle Management (v1.0.1 Patch 1).
+  Zero-Touch Data-at-Rest & Data-in-Transit Crypto Key Lifecycle Management (v1.0.2 Patch 2).
 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>ai-memory &middot; Zero-Touch Crypto Key Lifecycle Management (v1.0.1 Patch 1)</title>
+<title>ai-memory &middot; Zero-Touch Crypto Key Lifecycle Management (v1.0.2 Patch 2)</title>
 <meta name="description" content="Crystal-clear, zero-touch, long-term cryptographic key lifecycle management for ai-memory v1.0.0 GA: Part A Data-at-Rest (SQLCipher, 0x03/0x05 ChaCha20-Poly1305 envelopes, mode-0700 key directory, recovery escrow, fail-closed absent-key behavior, sealed backup/restore) and Part B Data-in-Transit (zero-plaintext TLS, mTLS allowlists &amp; peer pins, PG verify-full + ECDSA P-256, Ed25519 subkey certs, dual-allowlist zero-downtime rotation).">
 <meta name="theme-color" content="#0c0b08">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/crypto-key-lifecycle.html">
@@ -225,7 +225,7 @@ footer a{color:var(--ink-mid)}
 <main id="main">
 <header class="hero">
   <div class="container">
-    <span class="eyebrow">Security Operations &middot; v1.0.1 (Patch 1)</span>
+    <span class="eyebrow">Security Operations &middot; v1.0.2 (Patch 2)</span>
     <h1>Zero-Touch Crypto Key Lifecycle Management</h1>
     <p class="tagline">End-to-end, long-term cryptographic key governance split into two clear halves: <strong>Part A &mdash; Data-at-Rest</strong> (SQLCipher, ChaCha20-Poly1305 <code>0x03</code>/<code>0x05</code> envelopes, mode-<code>0700</code> off-<code>$HOME</code> key directory, escrow &amp; recovery, fail-closed absent-key behavior, sealed backup/restore) and <strong>Part B &mdash; Data-in-Transit</strong> (zero-plaintext TLS, mTLS <code>mtls-allow.txt</code> &amp; <code>peer-pins.txt</code>, PostgreSQL <code>verify-full</code> + ECDSA P-256, Ed25519 subkey certs, dual-allowlist zero-downtime rotation).</p>
     <div class="pills">

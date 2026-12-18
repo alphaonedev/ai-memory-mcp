@@ -13,7 +13,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>ai-memory · Architectures: from one agent to a federated hive</title>
-<meta name="description" content="How ai-memory v1.0.1 runs from a single agent to a federated hive: MCP, HTTP and CLI surfaces, SQLite and PostgreSQL tiers, signed quorum federation, governance and the new wake plane, with honest limits.">
+<meta name="description" content="How ai-memory v1.0.2 runs from a single agent to a federated hive: MCP, HTTP and CLI surfaces, SQLite and PostgreSQL tiers, signed quorum federation, governance and the new wake plane, with honest limits.">
 <meta name="theme-color" content="#0c0b08">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/architectures.html">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -101,7 +101,7 @@
 </div></header>
 <main id="main">
 <section class="am-hero"><div class="am-wrap">
-  <span class="am-pill"><i></i>ai-memory v1.0.1 · architectures</span>
+  <span class="am-pill"><i></i>ai-memory v1.0.2 · architectures</span>
   <h1 class="am-h1">One memory substrate, from a single agent to a federated <span class="a">hive</span>.</h1>
   <p class="am-sub">The same Rust binary, the same schema and the same three surfaces (<b>MCP</b>, <b>HTTP</b>, <b>CLI</b>) run on a laptop, behind a shared daemon, across a quorum-replicated cluster and on a PostgreSQL tier. What changes from tier to tier is topology, the consistency model and the trust boundary. <b>New in v1.0.0: the wake plane</b>, which pushes a content-free hint the moment a message lands, so agents stop sleeping between inbox polls.</p>
   <div class="am-btns">
@@ -286,7 +286,7 @@
   <div class="am-sec-h">
     <span class="am-eyebrow">Capability matrix</span>
     <h2>What each tier <span class="a">uses</span>.</h2>
-    <p>Every capability below is in the v1.0.1 build; the matrix shows where it does work. “opt” means available and off unless you turn it on.</p>
+    <p>Every capability below is in the v1.0.2 build; the matrix shows where it does work. “opt” means available and off unless you turn it on.</p>
   </div>
   <div class="am-tablewrap">
   <table class="am-table">

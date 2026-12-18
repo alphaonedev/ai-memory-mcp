@@ -8,8 +8,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Agent-First Autonomous Setup Guide — ai-memory v1.0.1 (Patch 1)</title>
-<meta name="description" content="Machine-readable autonomous setup guide for AI agents (NHIs) to install and configure ai-memory v1.0.1 (Patch 1) in Track 1 (Singleton MCP SQLite) or Track 2 (Enterprise Federation Full Profile, Full Security asi-hard, PostgreSQL 19 + Apache AGE + pgvector + Batman-Active Mode).">
+<title>Agent-First Autonomous Setup Guide — ai-memory v1.0.2 (Patch 2)</title>
+<meta name="description" content="Machine-readable autonomous setup guide for AI agents (NHIs) to install and configure ai-memory v1.0.2 (Patch 2) in Track 1 (Singleton MCP SQLite) or Track 2 (Enterprise Federation Full Profile, Full Security asi-hard, PostgreSQL 19 + Apache AGE + pgvector + Batman-Active Mode).">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/agent-first-setup.html">
 <link rel="alternate" type="text/plain" title="LLMs.txt" href="./llms.txt">
 <link rel="alternate" type="text/plain" title="LLMs Full Playbook" href="./llms-full.txt">
@@ -54,7 +54,7 @@ th{background:var(--accent-soft);font-weight:700}
 <body>
 <div class="wrap">
   <div class="topbar">
-    <a class="brand" href="./">ai-memory v1.0.1 (Patch 1)</a>
+    <a class="brand" href="./">ai-memory v1.0.2 (Patch 2)</a>
     <div class="navlinks">
       <a href="./llms.txt">llms.txt</a>
       <a href="./llms-full.txt">llms-full.txt</a>
@@ -68,7 +68,7 @@ th{background:var(--accent-soft);font-weight:700}
 
   <span class="pill">Machine-Readable &middot; AI NHI Autonomous Adoption</span>
   <h1>Agent-First Autonomous Setup Guide</h1>
-  <p>Designed so any <b>AI NHI-controlled agent</b> or coding harness (Antigravity CLI, Claude Code, Codex, Cursor, Windsurf, custom MCP/A2A runtimes) can install, configure, harden, and self-verify <b>ai-memory v1.0.1 (Patch 1)</b> (<code>schema v109</code>) in either <b>Track 1 (Singleton MCP)</b> or <b>Track 2 (Enterprise Federation Full Profile + Full Security <code>asi-hard</code> + Batman-Active Mode)</b>.</p>
+  <p>Designed so any <b>AI NHI-controlled agent</b> or coding harness (Antigravity CLI, Claude Code, Codex, Cursor, Windsurf, custom MCP/A2A runtimes) can install, configure, harden, and self-verify <b>ai-memory v1.0.2 (Patch 2)</b> (<code>schema v109</code>) in either <b>Track 1 (Singleton MCP)</b> or <b>Track 2 (Enterprise Federation Full Profile + Full Security <code>asi-hard</code> + Batman-Active Mode)</b>.</p>
 
   <div class="btnrow">
     <a class="btn primary" href="./llms.txt">Fetch llms.txt (Index)</a>
@@ -93,7 +93,7 @@ th{background:var(--accent-soft);font-weight:700}
 
   <h2 id="track-1">Track 1: Singleton MCP Configuration (60-Second Autonomous Setup)</h2>
 
-  <h3>1. Install the Official v1.0.1 (Patch 1) Binary (or Pull the Full-Spectrum Docker Image)</h3>
+  <h3>1. Install the Official v1.0.2 (Patch 2) Binary (or Pull the Full-Spectrum Docker Image)</h3>
 <pre><code># macOS / Linux (Homebrew)
 brew install alphaonedev/tap/ai-memory
 
@@ -101,10 +101,10 @@ brew install alphaonedev/tap/ai-memory
 cargo install ai-memory --locked
 
 # Docker / OCI (ships full --features sal,sal-postgres, 106 MCP tools, asi-hard &amp; Batman Forms 1-7)
-docker pull ghcr.io/alphaonedev/ai-memory:1.0.1
+docker pull ghcr.io/alphaonedev/ai-memory:1.0.2
 
 # Verify binary version
-ai-memory --version   # Expect: ai-memory 1.0.1</code></pre>
+ai-memory --version   # Expect: ai-memory 1.0.2</code></pre>
 
   <h3>2. Configure MCP Harness (Antigravity CLI / Claude Code / Codex / Cursor)</h3>
 <pre><code># Built-in MCP server auto-installers:
@@ -149,7 +149,7 @@ ai-memory doctor --json</code></pre>
   <h2 id="track-2">Track 2: Enterprise Federation Full Profile + Full Security (<code>asi-hard</code>) + Batman Mode</h2>
 
   <div class="callout">
-    <b>Certified Data Tier &amp; Docker Boundary:</b> Native <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7</b>. Mint PostgreSQL TLS certs with <b>ECDSA P-256</b> (never Ed25519) for <code>SCRAM-SHA-256-PLUS</code> channel binding, keep <code>public</code> before <code>ag_catalog</code> on <code>search_path</code>, and store the DSN in a mode-<code>0400</code> <code>AI_MEMORY_STORE_URL_FILE</code>. If deploying via Docker, <code>ghcr.io/alphaonedev/ai-memory:1.0.1</code> already includes <code>sal,sal-postgres</code>, <code>asi-hard</code>, and Batman Forms 1&ndash;7, but does <b>not</b> bundle PostgreSQL 19 inside the app container &mdash; pair it with <code>deploy/docker-1461/Dockerfile.pg-age-vector</code> and mount keys/certs + env (see <a href="./docker-deployment.html">Docker Deployment Guide</a>).
+    <b>Certified Data Tier &amp; Docker Boundary:</b> Native <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7</b>. Mint PostgreSQL TLS certs with <b>ECDSA P-256</b> (never Ed25519) for <code>SCRAM-SHA-256-PLUS</code> channel binding, keep <code>public</code> before <code>ag_catalog</code> on <code>search_path</code>, and store the DSN in a mode-<code>0400</code> <code>AI_MEMORY_STORE_URL_FILE</code>. If deploying via Docker, <code>ghcr.io/alphaonedev/ai-memory:1.0.2</code> already includes <code>sal,sal-postgres</code>, <code>asi-hard</code>, and Batman Forms 1&ndash;7, but does <b>not</b> bundle PostgreSQL 19 inside the app container &mdash; pair it with <code>deploy/docker-1461/Dockerfile.pg-age-vector</code> and mount keys/certs + env (see <a href="./docker-deployment.html">Docker Deployment Guide</a>).
   </div>
 
   <h3>1. Build With PostgreSQL SAL &amp; Initialize Schema v109</h3>

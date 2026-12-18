@@ -2,7 +2,7 @@
 Copyright 2026 AlphaOne LLC
 SPDX-License-Identifier: Apache-2.0
 -->
-# AI Agent User Guide (`ai-memory v1.0.1` Patch 1)
+# AI Agent User Guide (`ai-memory v1.0.2` Patch 2)
 
 > **Audience:** Autonomous AI agents (NHIs), coding agents, and multi-agent swarm workers operating directly on top of `ai-memory` over MCP, HTTP, CLI, or Google A2A 1.0.
 > **Related:** [Agent-First Autonomous Setup Guide](agent-first-setup.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/agent-first-setup.html)) · [Docker Deployment Guide](docker-deployment.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/docker-deployment.html)) · [`llms.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms.txt) · [`llms-full.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms-full.txt)
@@ -101,9 +101,9 @@ If you are wired with both `memory` (local `106`-tool Batman-Active MCP) and `me
 
 ---
 
-## 7. Operating Inside Docker (`ghcr.io/alphaonedev/ai-memory:1.0.1`)
+## 7. Operating Inside Docker (`ghcr.io/alphaonedev/ai-memory:1.0.2`)
 
-- **Full binary inside the container:** `ghcr.io/alphaonedev/ai-memory:1.0.1` is built with `--features sal,sal-postgres` + `sqlite-bundled`, so all `106` MCP tools, `asi-hard`, Batman Forms 1-7, and Enterprise Federation PG 19 commands are available inside the image (verify with `docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.1 features`).
+- **Full binary inside the container:** `ghcr.io/alphaonedev/ai-memory:1.0.2` is built with `--features sal,sal-postgres` + `sqlite-bundled`, so all `106` MCP tools, `asi-hard`, Batman Forms 1-7, and Enterprise Federation PG 19 commands are available inside the image (verify with `docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.2 features`).
 - **Stdio MCP requires `-i` (interactive stdin, no `-t` TTY):** Always launch containerized stdio MCP with `docker run -i --rm ... mcp --tier autonomous --profile full` (never `-t`, which corrupts JSON-RPC framing).
 - **Respect the 90-second drain budget (`STOPSIGNAL SIGTERM`):** Always stop daemon/curator containers with `docker stop -t 90` (or Compose `stop_grace_period: 90s`) so WAL checkpoints and audit flushes exit cleanly with code `0`.
 - **Two boundaries to remember:** (1) The app image never bundles PostgreSQL 19 -- connect to a companion `deploy/docker-1461/Dockerfile.pg-age-vector` container or external PG 19 host; (2) hardened `asi-hard` / Enterprise Federation posture is activated via mounted `0700` keys, ECDSA P-256 certs, `0400` `AI_MEMORY_STORE_URL_FILE`, and env vars -- never baked into the image. Full examples: [Full-Spectrum Docker Deployment Guide](docker-deployment.md).

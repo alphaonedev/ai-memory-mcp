@@ -1,4 +1,4 @@
-# Performance Tuning Guide (`ai-memory` v1.0.0 / v1.0.1)
+# Performance Tuning Guide (`ai-memory` v1.0.0 / v1.0.1 / v1.0.2)
 
 <!--
   Copyright 2026 AlphaOne LLC
@@ -36,6 +36,20 @@ Measured on quiet bare metal (`canonical: true`, `load1 < 2.0`) comparing `v1.0.
 | **Batman Mode (`asi-hard`) Store Overhead** | `+214.94 ms` *(Python signer)* | **`+8.404 ms` P95** *(25.6×; sign mean `+0.48 ms`)* | **`+4.33 ms` P50** *(mean `+6.20 ms`, P95 `-5.48 ms`)* | Compiled native Rust `attest_sign` binary (`35×` faster than macOS Python signer `+154.52 ms`) |
 | **Batman Mode (`asi-hard`) Recall P95 Overhead** | `+27.85 ms` | **`+2.779 ms`** *(10.0×)* | **`+0.016–0.166 ms`** | Cached posture & zero redundant policy reads |
 | **Local `semantic` (`all-MiniLM-L6-v2` offline)** | — | **`32.5 ms` / `36.3 ms`** *(store / recall)* | **`20.55 ms` / `10.04 ms`** *(P95 `21.91 / 11.11 ms`)* | `$0` API cost via cached `HF_HOME` + `HF_HUB_OFFLINE=1` (`172.53 MiB` macOS RSS) |
+
+### 1.1 `v1.0.2` (Patch 2) Bare-Metal Linux Deltas (`v1.0.1` vs. `v1.0.2`)
+
+Measured on bare-metal Linux x86_64 (2026-12-17, TLS `verify-full` PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 and local SQLite WAL, signed tag `v1.0.2` @ `384c42425`, zero schema migration on `v109`):
+
+| Workload (Bare-Metal Linux x86_64) | `v1.0.1` p50 / p95 | `v1.0.2` p50 / p95 | Speedup | Change |
+|---|---:|---:|---:|---|
+| **64 KiB Unbroken-Payload Write** | `4,875.70` / `9,723.30 ms` | **`25.54` / `26.55 ms`** | **190.9× p50** *(366.2× p95)* | Linear `count_tokens_cl100k_linear` closes O(L²) BPE DoS |
+| **PG 19.0 KG `find_paths` (4-hop CTE, 16 paths)** | `5.99` / `8.24 ms` | **`1.74` / `2.45 ms`** | **3.44× p50** *(3.36× p95)* | In-database recursive CTE replaces multi-round-trip BFS |
+| **PG 19.0 `store_batch` (100 rows, `UNNEST`)** | `173.55` / `213.18 ms` | **`97.87` / `118.09 ms`** *(1,022 r/s)* | **1.77× p50** *(1.81× p95)* | SQL `UNNEST` array batching (`50` rows: `1.66×`; `10` rows: `1.22×`) |
+| **PG 19.0 `get_batch` / list (50 rows)** | `9.92` / `13.10 ms` | **`7.13` / `8.13 ms`** | **1.39× p50** *(1.61× p95)* | Batched lookup replaces sequential per-ID fetches |
+| **PG 19.0 Parallel Hybrid `recall` (`FTS \|\| ANN`)** | `13.87` / `19.93 ms` | **`10.61` / `14.44 ms`** | **1.31× p50** *(1.38× p95)* | Concurrent `FTS \|\| ANN` execution (`MiniLM` + `pgvector`) |
+| **PG 19.0 Concurrent GET (8 workers, keep-alive)** | `3.04` / `5.32 ms` *(2,047 ops/s)* | **`2.92` / `4.92 ms`** *(2,211 ops/s)* | **1.04× p50** *(1.08× ops/s)* | Reduced lock/pool overhead under concurrent readers |
+| **5-Min Sustained Load (8 agents, live MiniLM)** | — | **`96,765` ops (`322.5 ops/s`)** | **`0` errors** | GET p50 `1.95 ms` / RECALL p50 `10.25 ms`; 30s pure-recall RSS bounded ~200 MB |
 
 > **Claims & Provenance Note:** Measurements above are self-assessed bare-metal engineering benchmarks on dedicated Linux x86_64 and macOS arm64 hosts running PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7. See [PERFORMANCE.md](../../PERFORMANCE.md) for the CI-enforced `src/bench.rs` p95 budget contract.
 
@@ -96,7 +110,7 @@ VACUUM ANALYZE memories;
 
 ### 2.3 Connection Pool & Apache AGE Graph Hygiene
 
-- **Keep persistent pooled connections (`ai-memory serve`):** `v1.0.1` configures `search_path` (including `ag_catalog`) once per pool connection via `configure_connection_after_connect` and caches `memory_graph` existence, eliminating per-query `SET search_path` and catalog round-trips (`kg_query` P95 `8.77 ms` Linux / `3.86 ms` macOS).
+- **Keep persistent pooled connections (`ai-memory serve`):** `v1.0.1` configures `search_path` (including `ag_catalog`) once per pool connection via `configure_connection_after_connect` and caches `memory_graph` existence, eliminating per-query `SET search_path` and catalog round-trips (`kg_query` P95 `8.77 ms` Linux / `3.86 ms` macOS). In `v1.0.2`, `store_batch` uses SQL `UNNEST` array batching (`1.77×` on 100 rows), `find_paths` uses recursive CTE traversal (`3.44×` on 4-hop graphs), and hybrid recall runs `FTS || ANN` concurrently (`1.31×`) — size your SQLx pool `max_connections` to at least `2×` peak concurrent hybrid recall workers.
 - **Avoid external transaction-mode PgBouncer with AGE Cypher:** Apache AGE relies on session-level `search_path` and `LOAD 'age'`. Use `ai-memory`'s internal SQLx pool or session-mode pooling.
 - **Monitor slow queries:** Verify your live corpus uses `Bitmap Index Scan on memories_tsv_gin` and `Tid Scan on memories` via `EXPLAIN (ANALYZE, BUFFERS)`.
 
@@ -107,6 +121,7 @@ VACUUM ANALYZE memories;
 Singleton SQLite (`--db <path>`) is the fastest zero-ops track for single-host and desktop MCP workflows (`2.56–5.46 ms` P95 at 1K rows, `9.83–19.89 ms` P95 at 10K rows; `88.98 MiB` RSS at 1K / `246.04 MiB` at 10K; `67.97 MiB` on BEAM):
 
 - **Use persistent `ai-memory serve` / MCP stdio sessions:** One warm daemon amortizes SQLite WAL page cache and HNSW index load across thousands of tool calls (`34.3K tokens/sec` ingest on BEAM).
+- **Concurrent WAL read pools & bounded memory (`v1.0.2`):** File-backed SQLite automatically opens bounded read-only WAL pools (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`: `DEFAULT_WAL_READ_POOL_SIZE = 4` in `SqliteStore::open_read_pool` and `DEFAULT_READ_POOL_SIZE = 8` in `src/handlers/read_pool.rs`) bridged through cancel-safe `spawn_blocking_with_tracing`, keeping concurrent readers off the writer mutex. Bounded LRU tracker caches, `Arc<[f32]>` shared embeddings, and `Arc<EffectivePolicy>` cached governance policies keep pure-unique-query recall RSS flat (~200 MB) and sustain `96,765` mixed ops over 5 minutes (`322.5 ops/s`, `0` errors).
 - **Scale envelope & when to move to PostgreSQL 19.0:**
   - `<= 10,000` rows: sub-20 ms recall P95 on NVMe/SSD (`PERFORMANCE.md` `--scale 10000` budgets hold with wide headroom).
   - `10,000 – 100,000` rows: run `ai-memory bench --scale 100000` on your target disk and monitor p95 against your latency SLA (see `PERFORMANCE.md §Corpus-scale budgets`).

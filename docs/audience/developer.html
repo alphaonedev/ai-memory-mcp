@@ -118,7 +118,7 @@ cargo audit</code></pre>
   <div class="if-tabs"><span class="if-tab http">111 route registrations (97 unique paths) at /api/v1/ (+ /metrics)</span></div>
   <pre><code>ai-memory serve --host 127.0.0.1 --port 9077 &amp;
 
-# v1.0.0+ (v1.0.1) serve is HTTPS-only (#3705; singleton auto-generates local-ca.pem) and
+# v1.0.0+ (v1.0.2) serve is HTTPS-only (#3705; singleton auto-generates local-ca.pem) and
 # requires signed writes on HTTP by default (#1985); health check over HTTPS:
 curl --cacert ~/.config/ai-memory/keys/tls/local-ca.pem \
   https://127.0.0.1:9077/api/v1/health</code></pre>
@@ -254,7 +254,7 @@ ai-memory serve</code></pre>
 <section class="wrap-mid">
   <div class="eyebrow-h2">Test results</div>
   <h2>What the NHI playbook verified.</h2>
-  <p>At v1.0.0 GA, all developer surfaces (106 MCP tools, 111 HTTP routes / 97 paths with 84/97 PG-supported, 99/101 CLI subcommands, 31 TOML sections / 194 leaf keys, and all 17/17 Boid Poisoning controls including <code>memory_corroborate</code>, <code>memory_cost</code>, <code>POST /api/v1/memories/detect-contradiction</code>, and SQLite/PG <code>503 RECORD_STOPPED</code> parity) are verified by <strong>&sect;7 Enterprise-Federation Certification (<code>STATUS=LIVE</code>, 2026-12-08, <code>246fec10efa9</code>)</strong> (25/25 posture, 196/196 + 65/65 PG, 15/15 removal proofs) and post-Boid <strong><code>SWARM-BENCH</code> (18/18 PASS at <code>645b67a63</code>)</strong>. <strong>v1.0.1</strong> (<code>913f27ecc</code>, <strong>92.44%</strong> global coverage / <strong>179/179</strong> modules PASS, zero schema migration on <code>v109</code>) adds optional <code>min_score</code> relevance cutoffs (<code>#10741</code>) and quiet-metal recall latencies of <code>5.46 ms</code> Linux / <code>2.56 ms</code> macOS (SQLite 1K) and <code>17.27 ms</code> Linux / <code>3.84 ms</code> macOS (PG 19.0 10K at <code>100% R@5</code>). The Track A NHI test playbook &amp; archived v0.7.0 release-gate campaign (7,321 PASS / 0 FAIL) remain linked below.</p>
+  <p>At v1.0.0 GA, all developer surfaces (106 MCP tools, 111 HTTP routes / 97 paths with 84/97 PG-supported, 99/101 CLI subcommands, 31 TOML sections / 194 leaf keys, and all 17/17 Boid Poisoning controls including <code>memory_corroborate</code>, <code>memory_cost</code>, <code>POST /api/v1/memories/detect-contradiction</code>, and SQLite/PG <code>503 RECORD_STOPPED</code> parity) are verified by <strong>&sect;7 Enterprise-Federation Certification (<code>STATUS=LIVE</code>, 2026-12-08, <code>246fec10efa9</code>)</strong> (25/25 posture, 196/196 + 65/65 PG, 15/15 removal proofs) and post-Boid <strong><code>SWARM-BENCH</code> (18/18 PASS at <code>645b67a63</code>)</strong>. <strong>v1.0.1</strong> (<code>913f27ecc</code>) added optional <code>min_score</code> relevance cutoffs (<code>#10741</code>) and quiet-metal recall latencies of <code>5.46 ms</code> Linux / <code>2.56 ms</code> macOS (SQLite 1K) and <code>17.27 ms</code> Linux / <code>3.84 ms</code> macOS (PG 19.0 10K at <code>100% R@5</code>). <strong>v1.0.2</strong> (<code>384c42425</code>, <strong>92.72%</strong> global coverage / <strong>708/708</strong> modules PASS, zero schema migration on <code>v109</code>) adds PG 19.0 <code>UNNEST</code> <code>store_batch</code> (<strong>1.77&times;</strong>), 4-hop CTE <code>find_paths</code> (<strong>3.44&times;</strong>), parallel <code>FTS || ANN</code> hybrid recall (<strong>1.31&times;</strong>), SQLite WAL read pools, the <strong>190.9&times;</strong> linear <code>count_tokens_cl100k_linear</code> O(L&sup2;) DoS fix, and acyclic Python SDK <code>_types.py</code>. The Track A NHI test playbook &amp; archived v0.7.0 release-gate campaign (7,321 PASS / 0 FAIL) remain linked below.</p>
   <div class="next">
     <a href="../testing/"><strong>Latest v1.0.0 test results (Phase 1, 2 &amp; 3)</strong><span class="desc">Phase 1 (106/106 tools, 5/5 GA Standards) + Phase 2/3 3-continent cloud (68/68, 1,000 NHIs)</span></a>
     <a href="../v0.7.0/test-campaign-2026-05-22-release-gate-final/"><strong>Archived v0.7.0 campaign index</strong><span class="desc">2026-05-22 &middot; SHIP-RECOMMENDED &middot; tip <code>fd172f2cf</code></span></a>
@@ -268,7 +268,7 @@ ai-memory serve</code></pre>
   <h2>Where to go from here.</h2>
   <div class="next">
     <a href="../configuration.html"><strong>config.toml reference</strong><span class="desc">All 31 TOML sections (194 leaf keys), defaults &amp; env overrides</span></a>
-    <a href="../benchmarks.html"><strong>Reproducible Benchmarks Suite</strong><span class="desc">v1.0.0 GA vs. v1.0.1 bare-metal SQLite, PG 19.0 &amp; LongMemEval-S</span></a>
+    <a href="../benchmarks.html"><strong>Reproducible Benchmarks Suite</strong><span class="desc">v1.0.0 GA, v1.0.1 &amp; v1.0.2 bare-metal SQLite, PG 19.0 &amp; LongMemEval-S</span></a>
     <a href="../performance-tuning.html"><strong>Performance Tuning Guide</strong><span class="desc">PG 19.0 GIN tuning, SQLite WAL/FTS5 &amp; Batman native signer</span></a>
     <a href="../bench/swarm-bench-500-v1.0.0.html"><strong>SWARM-BENCH 500 &amp; 1,000-agent report</strong><span class="desc">Post-Boid 18/18 PASS at 645b67a63 (SQLite, PG 19.0, 2-node HTTP fed)</span></a>
     <a href="../singleton-mcp-sqlite.html"><strong>Singleton MCP SQLite guide</strong><span class="desc">Zero-to-prod T1 setup, SQLCipher, VACUUM INTO</span></a>
@@ -289,7 +289,7 @@ ai-memory serve</code></pre>
   <div class="wrap-mid">
     <a href="../">&larr; back to ai-memory</a> &middot;
     <a href="https://github.com/alphaonedev/ai-memory-mcp">source</a> &middot;
-    v1.0.1 &middot; Apache-2.0 &middot; &copy; 2026 AlphaOne LLC
+    v1.0.2 &middot; Apache-2.0 &middot; &copy; 2026 AlphaOne LLC
   </div>
 </footer>
 

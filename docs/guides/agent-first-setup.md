@@ -2,7 +2,7 @@
 Copyright 2026 AlphaOne LLC
 SPDX-License-Identifier: Apache-2.0
 -->
-# Agent-First Autonomous Setup Guide (`ai-memory v1.0.1` Patch 1)
+# Agent-First Autonomous Setup Guide (`ai-memory v1.0.2` Patch 2)
 
 > **Machine-Readable Entry Points:**
 > - Index: [`llms.txt`](https://alphaonedev.github.io/ai-memory-mcp/llms.txt)
@@ -10,7 +10,7 @@ SPDX-License-Identifier: Apache-2.0
 > - Day-to-day agent handbook: [AI Agent User Guide](ai-agent-user-guide.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/ai-agent-user-guide.html))
 > - Containerized Track 1 & Track 2: [Full-Spectrum Docker Deployment Guide](docker-deployment.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/docker-deployment.html))
 
-This guide is written directly for **autonomous AI agents (NHIs)** and coding harnesses (Antigravity CLI, Claude Code, Codex, Cursor, Windsurf, custom MCP/A2A runners) to install, configure, harden, and self-verify `ai-memory v1.0.1` (`schema v109`) with zero guesswork.
+This guide is written directly for **autonomous AI agents (NHIs)** and coding harnesses (Antigravity CLI, Claude Code, Codex, Cursor, Windsurf, custom MCP/A2A runners) to install, configure, harden, and self-verify `ai-memory v1.0.2` (`schema v109`) with zero guesswork.
 
 ---
 
@@ -28,9 +28,9 @@ This guide is written directly for **autonomous AI agents (NHIs)** and coding ha
 
 ## Track 1: Singleton MCP Configuration (60-Second Autonomous Setup)
 
-### 1.1 Install the Official `v1.0.1` (Patch 1) Binary
+### 1.1 Install the Official `v1.0.2` (Patch 2) Binary
 
-Choose the fastest verified channel for your OS (or download SHA-256 + Sigstore-attested release binaries from https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.1):
+Choose the fastest verified channel for your OS (or download SHA-256 + Sigstore-attested release binaries from https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.2):
 
 macOS / Linux (Homebrew):
 
@@ -44,13 +44,13 @@ Cross-platform (Cargo, Rust 1.98+):
 cargo install ai-memory --locked
 ```
 
-Docker / OCI (`ghcr.io/alphaonedev/ai-memory:1.0.1` ships the full release binary with `--features sal,sal-postgres`, `106` MCP tools, `asi-hard`, and Batman-Active Mode Forms 1-7; non-root `USER aimem`, `STOPSIGNAL SIGTERM`, Sigstore-attested — see [Docker Deployment Guide](docker-deployment.md) for stdio MCP `docker run -i` and Track 2 mounted-secret configs):
+Docker / OCI (`ghcr.io/alphaonedev/ai-memory:1.0.2` ships the full release binary with `--features sal,sal-postgres`, `106` MCP tools, `asi-hard`, and Batman-Active Mode Forms 1-7; non-root `USER aimem`, `STOPSIGNAL SIGTERM`, Sigstore-attested — see [Docker Deployment Guide](docker-deployment.md) for stdio MCP `docker run -i` and Track 2 mounted-secret configs):
 
 ```bash
-docker pull ghcr.io/alphaonedev/ai-memory:1.0.1
+docker pull ghcr.io/alphaonedev/ai-memory:1.0.2
 ```
 
-Verify the installed binary (`ai-memory 1.0.1`):
+Verify the installed binary (`ai-memory 1.0.2`):
 
 ```bash
 ai-memory --version
@@ -177,7 +177,7 @@ Use Track 2 when multiple agents, hosts, or OS tiers (e.g., Linux `x86_64` + mac
 
 ### 2.1 Build / Install With PostgreSQL SAL Support
 
-Install with PostgreSQL SAL support and confirm `sal` and `sal-postgres` in `ai-memory features` (or pull the official GHCR Docker image `ghcr.io/alphaonedev/ai-memory:1.0.1`, which already compiles `--features sal,sal-postgres` + `sqlite-bundled`; note that the app image does NOT bundle PostgreSQL 19 inside the container and requires mounting your `0700` keys, ECDSA P-256 certs, `0400` `AI_MEMORY_STORE_URL_FILE`, and `docs/deploy/enterprise-federation.env` alongside `deploy/docker-1461/Dockerfile.pg-age-vector` — full Docker commands in [Docker Deployment Guide](docker-deployment.md)):
+Install with PostgreSQL SAL support and confirm `sal` and `sal-postgres` in `ai-memory features` (or pull the official GHCR Docker image `ghcr.io/alphaonedev/ai-memory:1.0.2`, which already compiles `--features sal,sal-postgres` + `sqlite-bundled`; note that the app image does NOT bundle PostgreSQL 19 inside the container and requires mounting your `0700` keys, ECDSA P-256 certs, `0400` `AI_MEMORY_STORE_URL_FILE`, and `docs/deploy/enterprise-federation.env` alongside `deploy/docker-1461/Dockerfile.pg-age-vector` — full Docker commands in [Docker Deployment Guide](docker-deployment.md)):
 
 ```bash
 cargo install ai-memory --locked --features sal,sal-postgres

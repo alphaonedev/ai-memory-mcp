@@ -2,8 +2,8 @@
   Copyright 2026 AlphaOne LLC
   SPDX-License-Identifier: Apache-2.0
 
-  What's New in v1.0.1 (Patch 1) & v1.0.0 GA — Flagship release overview correlated
-  against the shipping codebase (schema v109, zero schema migration from v1.0.0,
+  What's New in v1.0.2 (Patch 2), v1.0.1 (Patch 1) & v1.0.0 GA — Flagship release overview correlated
+  against the shipping codebase (schema v109, zero schema migration from v1.0.0/v1.0.1,
   106 full / 7 core MCP tools, 111 HTTP route registrations / 97 unique paths
   with 84/97 PG-supported, 99 default / 101 sal CLI subcommands, PostgreSQL 19.0
   + Apache AGE 1.7.0 + pgvector 0.8.7, Rust 1.99.1).
@@ -15,8 +15,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#0c0b08">
-<title>What's New in v1.0.1 (Patch 1) &amp; v1.0.0 GA &middot; ai-memory</title>
-<meta name="description" content="ai-memory v1.0.1 (Patch 1, released 2026-12-16, 913f27ecc) &amp; v1.0.0 GA release overview: zero schema migration over v109, PG 19.0 10K recall 3.84 ms macOS / 17.27 ms Linux at 100% R@5, optional min_score (#10741), 96.4% LongMemEval-S, 92.44% line coverage, 32/32 asi-hard knobs, and 25 Enterprise Federation doctor checks. Open source under Apache License 2.0.">
+<title>What's New in v1.0.2 (Patch 2), v1.0.1 &amp; v1.0.0 GA &middot; ai-memory</title>
+<meta name="description" content="ai-memory v1.0.2 (Patch 2, released 2026-12-18, 384c42425), v1.0.1 (Patch 1) &amp; v1.0.0 GA release overview: zero schema migration over v109, 190.9x O(L^2) token DoS fix, PG 19.0 4-hop CTE find_paths 3.44x &amp; UNNEST store_batch 1.77x, parallel FTS||ANN recall 1.31x, SQLite WAL read pool, 92.72% line coverage (708/708 modules), 32/32 asi-hard knobs, and 25 Enterprise Federation doctor checks.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -110,10 +110,10 @@ tr:last-child td{border-bottom:none}
 
 <nav class="topnav">
   <div class="inner">
-    <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; What's New in v1.0.1 (Patch 1) &amp; v1.0.0 GA</span></a>
+    <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; What's New in v1.0.2 (Patch 2), v1.0.1 &amp; v1.0.0 GA</span></a>
     <div class="links">
       <a href="./">Home</a>
-      <a href="whats-new-v10.html" class="active">What's New (v1.0.1)</a>
+      <a href="whats-new-v10.html" class="active">What's New (v1.0.2)</a>
       <a href="north-star-moonshot.html">North Star &amp; Moonshot</a>
       <a href="at-a-glance.html">Atlas</a>
       <a href="configuration.html">config.toml</a>
@@ -128,24 +128,24 @@ tr:last-child td{border-bottom:none}
 
 <header class="hero">
   <div class="container">
-    <span class="eyebrow">Current Release &middot; v1.0.1 (Patch 1) &middot; Released 2026-12-16</span>
-    <h1>What's New in <span class="a">ai-memory v1.0.1 (Patch 1)</span> &amp; v1.0.0 GA</h1>
-    <p class="tagline"><strong>v1.0.1 (Patch 1, <code>913f27ecc</code>)</strong> ships as a zero-migration drop-in over <strong>v1.0.0 GA</strong> (schema <code>v109</code>) — delivering major bare-metal PG 19.0 &amp; SQLite performance gains, optional <code>min_score</code> recall filtering (<code>#10741</code>), <strong>96.4%</strong> LongMemEval-S R@5, and <strong>92.44%</strong> line coverage across the full 106-tool MCP + PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 substrate.</p>
+    <span class="eyebrow">Current Release &middot; v1.0.2 (Patch 2) &middot; Released 2026-12-18</span>
+    <h1>What's New in <span class="a">ai-memory v1.0.2 (Patch 2)</span>, v1.0.1 &amp; v1.0.0 GA</h1>
+    <p class="tagline"><strong>v1.0.2 (Patch 2, <code>384c42425</code>)</strong> ships as a zero-migration drop-in over <strong>v1.0.1</strong> &amp; <strong>v1.0.0 GA</strong> (schema <code>v109</code>) — delivering PostgreSQL 19.0 <code>UNNEST</code> <code>store_batch</code> (<strong>1.77&times;</strong>), recursive CTE <code>find_paths</code> (<strong>3.44&times;</strong>), parallel <code>FTS || ANN</code> hybrid recall (<strong>1.31&times;</strong>), batched <code>get_batch</code> (<strong>1.39&times;</strong>), SQLite concurrent WAL read pooling, the <strong>190.9&times;</strong> linear <code>count_tokens_cl100k_linear</code> O(L&sup2;) DoS fix, bounded LRU/<code>Arc</code> memory, and <strong>92.72%</strong> global line coverage across <strong>708/708</strong> per-module floors.</p>
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
-      <a class="pill hi" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.1">v1.0.1 (Patch 1) RELEASED &middot; 913f27ecc</a>
-      <span class="pill hi">Zero Schema Migration (v109) &middot; 92.44% Line Cov</span>
-      <span class="pill hi">PG 19.0 10K Recall: 3.84 ms macOS / 17.27 ms Linux (100% R@5)</span>
-      <span class="pill">96.4% LongMemEval-S &middot; min_score (#10741)</span>
-      <span class="pill">32/32 asi-hard Knobs &middot; 25 EF Checks</span>
+      <a class="pill hi" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.2">v1.0.2 (Patch 2) RELEASED &middot; 384c42425</a>
+      <span class="pill hi">Zero Schema Migration (v109) &middot; 92.72% Line Cov (708/708)</span>
+      <span class="pill hi">190.9&times; O(L&sup2;) Token DoS Fix &middot; PG 19 CTE 3.44&times; &middot; UNNEST 1.77&times;</span>
+      <span class="pill">5-Min 8-Agent Soak: 96,765 Ops / 0 Errors</span>
+      <span class="pill">32/32 asi-hard Knobs &middot; 25 EF Checks &middot; 43/43 CI Gates</span>
       <span class="pill">106 Full / 7 Core MCP Tools</span>
       <span class="pill">111 HTTP Routes / 97 Paths (84/97 PG)</span>
       <span class="pill">99 Default / 101 sal CLI</span>
       <span class="pill">Rust 1.99.1 (MSRV 1.98)</span>
     </div>
     <div class="cta-row">
-      <a class="btn primary" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.1">Download v1.0.1 (Patch 1)</a>
-      <a class="btn teal" href="benchmarks.html">v1.0.1 Bare-Metal Benchmarks</a>
+      <a class="btn primary" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.2">Download v1.0.2 (Patch 2)</a>
+      <a class="btn teal" href="benchmarks.html">v1.0.2 Bare-Metal Benchmarks</a>
       <a class="btn" href="enterprise-federation-pg19.html">Enterprise Federation PG 19 Guide</a>
       <a class="btn" href="singleton-mcp-sqlite.html">Singleton MCP SQLite Guide</a>
       <a class="btn" href="configuration.html">Complete config.toml Reference</a>
@@ -154,9 +154,34 @@ tr:last-child td{border-bottom:none}
   </div>
 </header>
 
-<section id="v101-patch1" class="alt">
+<section id="v102-patch2" class="alt">
   <div class="container">
-    <span class="eyebrow teal">Patch 1 Release &middot; 2026-12-16 &middot; Commit 913f27ecc</span>
+    <span class="eyebrow teal">Patch 2 Release &middot; 2026-12-18 &middot; Commit 384c42425</span>
+    <h2>v1.0.2 (Patch 2) Highlights &mdash; PG 19 &amp; SQLite Concurrency, O(L&sup2;) Token DoS Fix &amp; Bounded RSS</h2>
+    <p class="lede">Published on <strong>2026-12-18</strong> at signed tag <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.2"><code>v1.0.2</code></a> (Commit A <code>384c42425</code>, <code>#9941</code> Commit B cryptographic sign-off <code>a44087067</code> on <code>release/v1.0.2</code>), Patch 2 is a 100% drop-in release on schema <code>v109</code> (zero schema migrations; verified live SQLite &amp; PG 19.0 upgrades with 0 data loss) across crates.io (<code>1.0.2</code>), GHCR (<code>ghcr.io/alphaonedev/ai-memory:1.0.2</code>), Homebrew, COPR, PyPI, npm, and GitHub Releases.</p>
+    <div class="grid-3">
+      <div class="card vital">
+        <span class="tag">PostgreSQL 19.0 Hot Paths (#10749, PR #10760)</span>
+        <h3>CTE <code>find_paths</code> 3.44&times; &middot; <code>UNNEST</code> 1.77&times; &middot; Parallel Hybrid 1.31&times;</h3>
+        <p>Measured bare-metal Linux against <code>v1.0.1</code> on PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 (TLS <code>verify-full</code>): 4-hop CTE <code>find_paths</code> drops <code>5.99 ms &rarr; 1.74 ms</code> p50 (<strong>3.44&times;</strong>), 100-row <code>UNNEST</code> <code>store_batch</code> drops <code>173.55 ms &rarr; 97.87 ms</code> (<strong>1.77&times;</strong>, <code>1,022 rows/s</code>), 50-row <code>get_batch</code> drops <code>9.92 ms &rarr; 7.13 ms</code> (<strong>1.39&times;</strong>), and parallel <code>FTS || ANN</code> hybrid recall drops <code>13.87 ms &rarr; 10.61 ms</code> (<strong>1.31&times;</strong>). See <a href="benchmarks.html#v102-phase1">v1.0.2 Benchmarks</a>.</p>
+      </div>
+      <div class="card accent">
+        <span class="tag">DoS Hardening &amp; SQLite Concurrency (#10749, PR #10760)</span>
+        <h3>190.9&times; O(L&sup2;) Token Fix &middot; WAL Read Pool &middot; Bounded RSS</h3>
+        <p>Linear chunked counting (<code>count_tokens_cl100k_linear</code>) cuts 64 KiB unbroken-payload write latency from <code>4,875.70 ms &rarr; 25.54 ms</code> p50 (<strong>190.9&times;</strong> p50 / <strong>366.2&times;</strong> p95). Dedicated SQLite WAL read-only connection pools (<code>SqliteReadPool</code> / HTTP <code>ReadPool</code>) + cancel-safe <code>spawn_blocking_with_tracing</code> keep concurrent readers off the writer mutex, while bounded LRU tracker caches, <code>Arc&lt;[f32]&gt;</code> embeddings, and <code>Arc&lt;EffectivePolicy&gt;</code> hold pure-unique-query recall RSS flat (~200 MB) and pass a 5-min 8-agent live MiniLM soak at <strong>96,765 ops (322.5 ops/s, 0 errors)</strong>.</p>
+      </div>
+      <div class="card teal">
+        <span class="tag">CI Velocity, Coverage &amp; SDK Hygiene (#10750, #10751, #10758)</span>
+        <h3>92.72% Coverage (708/708) &middot; 43/43 CI Gates &middot; Acyclic Python SDK</h3>
+        <p>Global line coverage rose to <strong>92.72%</strong> across <strong>708/708</strong> per-module floors (all 43/43 release contexts qualified). Wave-1 test consolidation (<code>#10758</code>) folded <code>1,279</code> standalone <code>tests/*.rs</code> binaries into <code>17</code> domain harnesses (<code>22</code> total integration test binaries) with <code>PgTestPool</code> isolation and sharded <code>llvm-cov</code>; PR <code>#10751</code> hardened verified docs-only short-circuiting; PR <code>#10750</code> extracted <code>sdk/python/ai_memory/_types.py</code> to break the 7-file Python import cycle.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="v101-patch1">
+  <div class="container">
+    <span class="eyebrow teal">Prior Patch &middot; Patch 1 Release &middot; 2026-12-16 &middot; Commit 913f27ecc</span>
     <h2>v1.0.1 (Patch 1) Highlights &mdash; Zero-Migration Drop-In Over v1.0.0 GA</h2>
     <p class="lede">Published on <strong>2026-12-16</strong> at signed tag <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.1"><code>v1.0.1</code></a> (commit <code>913f27ecc</code>), Patch 1 preserves 100% schema <code>v109</code> wire and storage compatibility with <code>v1.0.0</code> GA (zero database migration required) while shipping verified latency, recall quality, and hardening improvements across crates.io (<code>1.0.1</code>), GHCR (<code>ghcr.io/alphaonedev/ai-memory:1.0.1</code>), Homebrew, COPR, PyPI, and npm.</p>
     <div class="grid-3">
@@ -179,12 +204,13 @@ tr:last-child td{border-bottom:none}
   </div>
 </section>
 
-<section id="ssot">
+<section id="ssot" class="alt">
   <div class="container">
-    <span class="eyebrow">CodeGraph-Verified Surface &middot; v1.0.0 GA Foundation (Carried Forward in v1.0.1)</span>
-    <h2>v1.0.0 GA / v1.0.1 at a Glance (Canonical Numbers)</h2>
-    <p class="lede">Every count below is derived directly from the shipping Rust source (<code>v1.0.0</code> GA foundation, unchanged surface in <code>v1.0.1</code> Patch 1) and enforced in CI by <code>scripts/check-docs-vs-ssot.sh</code>.</p>
+    <span class="eyebrow">CodeGraph-Verified Surface &middot; v1.0.0 GA Foundation (Carried Forward in v1.0.1 &amp; v1.0.2)</span>
+    <h2>v1.0.0 GA / v1.0.1 / v1.0.2 at a Glance (Canonical Numbers)</h2>
+    <p class="lede">Every count below is derived directly from the shipping Rust source (<code>v1.0.0</code> GA foundation, unchanged surface across <code>v1.0.1</code> Patch 1 &amp; <code>v1.0.2</code> Patch 2) and enforced in CI by <code>scripts/check-docs-vs-ssot.sh</code>.</p>
     <div class="toc" aria-label="Release sections">
+      <a href="#v102-patch2">v1.0.2 (Patch 2) Highlights</a>
       <a href="#v101-patch1">v1.0.1 (Patch 1) Highlights</a>
       <a href="#ssot">SSOT Surface</a>
       <a href="#phase1-cert">Phase 1 &amp; AI NHI Certification</a>

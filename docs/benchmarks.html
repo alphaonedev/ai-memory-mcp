@@ -1,7 +1,7 @@
 <!--
   Copyright 2026 AlphaOne LLC
   SPDX-License-Identifier: Apache-2.0
-  Reproducible Bare-Metal Benchmarks Suite — ai-memory v1.0.0 GA & v1.0.1 (Linux x86_64, macOS arm64, SQLite, PG 19.0, Batman Mode, DolphinBench).
+  Reproducible Bare-Metal Benchmarks Suite — ai-memory v1.0.0 GA, v1.0.1 & v1.0.2 (Linux x86_64, macOS arm64, SQLite, PG 19.0, Batman Mode, DolphinBench).
 -->
 <!DOCTYPE html>
 <html lang="en">
@@ -9,8 +9,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
-<title>ai-memory · Reproducible Bare-Metal Benchmarks Suite (v1.0.0 GA &amp; v1.0.1)</title>
-<meta name="description" content="Complete peer-reviewable bare-metal benchmarks for ai-memory v1.0.0 GA and v1.0.1 across Linux x86_64 and macOS arm64: SQLite, PostgreSQL 19.0 + Apache AGE + pgvector, Batman Mode asi-hard native Rust attest_sign, Tier-1/Tier-2 quality parity, and DolphinBench.">
+<title>ai-memory · Reproducible Bare-Metal Benchmarks Suite (v1.0.0 GA, v1.0.1 &amp; v1.0.2)</title>
+<meta name="description" content="Complete peer-reviewable bare-metal benchmarks for ai-memory v1.0.0 GA, v1.0.1, and v1.0.2 across Linux x86_64 and macOS arm64: SQLite, PostgreSQL 19.0 + Apache AGE + pgvector, Phase 1 UNNEST/CTE/parallel hybrid recall, 190.9x O(L^2) token DoS fix, Batman Mode asi-hard native Rust attest_sign, Tier-1/Tier-2 quality parity, and DolphinBench.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/benchmarks.html">
 <style>
 :root{--bg:#f4f0e8;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:var(--accent);--p2:#ffb86b;--p3:var(--teal);--good:var(--accent);--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
@@ -75,7 +75,7 @@ footer a{color:var(--text-muted)}
       <div class="menu">
         <button class="menu-btn active">Performance &amp; Evidence<span class="caret">▾</span></button>
         <div class="menu-pane">
-          <a href="benchmarks.html" class="current">Benchmarks Suite (v1.0.0 / v1.0.1)</a>
+          <a href="benchmarks.html" class="current">Benchmarks Suite (v1.0.0 / v1.0.1 / v1.0.2)</a>
           <a href="performance-tuning.html">Performance Tuning Guide</a>
           <a href="performance.html">CI p95 Budgets (PERFORMANCE.md)</a>
           <a href="reproducible-baselines.html">Reproducible Baselines</a>
@@ -108,12 +108,43 @@ footer a{color:var(--text-muted)}
 
 <section class="hero">
   <h1>Reproducible Bare-Metal Benchmarks Suite</h1>
-  <p class="tagline">Quiet-metal (<code>load1 &lt; 2.0</code>, <code>canonical: true</code>) evidence for <strong>ai-memory v1.0.0 GA &amp; v1.0.1</strong> across Linux x86_64 and macOS arm64, Singleton SQLite and PostgreSQL 19.0 + Apache AGE + pgvector, Batman Mode (<code>asi-hard</code>), and DolphinBench — synced 1:1 with <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/benchmarks/v1.0.0-ga-benchmark-suite.md" style="text-decoration:underline">v1.0.0-ga-benchmark-suite.md</a>.</p>
+  <p class="tagline">Bare-metal evidence for <strong>ai-memory v1.0.0 GA, v1.0.1 &amp; v1.0.2 (Patch 2)</strong> across Linux x86_64 and macOS arm64, Singleton SQLite and PostgreSQL 19.0 + Apache AGE + pgvector, Phase 1 hot-path concurrency &amp; O(L&sup2;) token hardening, Batman Mode (<code>asi-hard</code>), and DolphinBench — synced with <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/benchmarks/v1.0.0-ga-benchmark-suite.md" style="text-decoration:underline">v1.0.0-ga-benchmark-suite.md</a>.</p>
   <div class="pills">
-    <span class="pill">44/44 Quiet-Metal $0 Legs Complete</span>
-    <span class="pill">PG 19.0 10K Recall: 17.27 ms P95 (8.9× vs v1.0.0)</span>
+    <span class="pill">v1.0.2: 190.9&times; O(L&sup2;) Token DoS Fix (4,875.7 &rarr; 25.54 ms)</span>
+    <span class="pill">v1.0.2 PG 19 CTE find_paths: 1.74 ms (3.44&times;) &middot; UNNEST 1.77&times;</span>
+    <span class="pill">v1.0.2 5-Min 8-Agent Soak: 96,765 Ops / 0 Errors</span>
     <span class="pill">LongMemEval-S: 96.4% R@5 (482/500)</span>
-    <span class="pill">57/57 Harness Unit Tests Offline</span>
+  </div>
+</section>
+
+<section id="v102-phase1">
+  <div class="container">
+    <span class="eyebrow">v1.0.2 (Patch 2) &middot; Phase 1 Bare-Metal Linux Before vs. After</span>
+    <h2>0. v1.0.2 (Patch 2) Bare-Metal Linux Deltas: v1.0.1 vs. v1.0.2</h2>
+    <p class="lede">Captured <strong>2026-12-17</strong> on bare-metal Linux x86_64 comparing shipping <code>v1.0.1</code> (<code>0343926cd</code>) against <code>v1.0.2</code> (<code>--release --locked --features sal,sal-postgres</code>, released at signed tag <code>v1.0.2</code> @ <code>384c42425</code>, zero schema migration on <code>v109</code>) over ephemeral TLS <code>verify-full</code> <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong> and local SQLite WAL.</p>
+    <table class="budget-table">
+      <thead>
+        <tr>
+          <th>Workload (Bare-Metal Linux x86_64)</th>
+          <th style="text-align:right">v1.0.1 p50 / p95</th>
+          <th style="text-align:right">v1.0.2 p50 / p95</th>
+          <th style="text-align:right">Speedup</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td class="op">64 KiB Unbroken-Payload Write (<code>count_tokens_cl100k_linear</code>)</td><td class="num">4,875.70 / 9,723.30 ms</td><td class="num">25.54 / 26.55 ms</td><td class="num">190.9&times; p50 (366.2&times; p95)</td></tr>
+        <tr><td class="op">PG 19.0 KG <code>find_paths</code> (4-hop recursive CTE, 16 paths)</td><td class="num">5.99 / 8.24 ms</td><td class="num">1.74 / 2.45 ms</td><td class="num">3.44&times; p50 (3.36&times; p95)</td></tr>
+        <tr><td class="op">PG 19.0 <code>store_batch</code> (100 rows, SQL <code>UNNEST</code>)</td><td class="num">173.55 / 213.18 ms</td><td class="num">97.87 / 118.09 ms (1,022 r/s)</td><td class="num">1.77&times; p50 (1.81&times; p95)</td></tr>
+        <tr><td class="op">PG 19.0 <code>store_batch</code> (50 rows, SQL <code>UNNEST</code>)</td><td class="num">81.96 / 119.16 ms</td><td class="num">49.41 / 57.63 ms (1,012 r/s)</td><td class="num">1.66&times; p50 (2.07&times; p95)</td></tr>
+        <tr><td class="op">PG 19.0 <code>store_batch</code> (10 rows, SQL <code>UNNEST</code>)</td><td class="num">20.77 / 30.56 ms</td><td class="num">17.00 / 20.49 ms</td><td class="num">1.22&times; p50 (1.49&times; p95)</td></tr>
+        <tr><td class="op">PG 19.0 <code>get_batch</code> / list (50 rows)</td><td class="num">9.92 / 13.10 ms</td><td class="num">7.13 / 8.13 ms</td><td class="num">1.39&times; p50 (1.61&times; p95)</td></tr>
+        <tr><td class="op">PG 19.0 Parallel Hybrid <code>recall</code> (<code>FTS || ANN</code>, MiniLM+pgvector)</td><td class="num">13.87 / 19.93 ms</td><td class="num">10.61 / 14.44 ms</td><td class="num">1.31&times; p50 (1.38&times; p95)</td></tr>
+        <tr><td class="op">PG 19.0 Concurrent GET (8 workers, keep-alive)</td><td class="num">3.04 / 5.32 ms (2,047 ops/s)</td><td class="num">2.92 / 4.92 ms (2,211 ops/s)</td><td class="num">1.04&times; p50 (1.08&times; ops/s)</td></tr>
+        <tr><td class="op">5-Min Sustained Load (8 agents, live MiniLM, SQLite)</td><td class="num">—</td><td class="num">96,765 ops (322.5 ops/s)</td><td class="num">0 errors (GET p50 1.95 ms)</td></tr>
+        <tr><td class="op">30s Pure-Unique-Query Recall RSS (4 agents, live MiniLM)</td><td class="num">168.1 &rarr; 195.0 MB (5,500 ops)</td><td class="num">172.8 &rarr; 200.8 MB (5,573 ops)</td><td class="num">Bounded ~200 MB (LRU + Arc)</td></tr>
+      </tbody>
+    </table>
+    <p style="font-size:.86rem"><strong>Live upgrade &amp; assurance proof (4/4 PASS):</strong> Live SQLite &amp; PG 19.0 upgrades from <code>v1.0.1 &rarr; v1.0.2</code> preserved 100% of seeded rows and embeddings on schema <code>v109</code> (<code>0</code> audit chain errors, <code>0</code> doctor criticals, <code>32/32</code> <code>asi-hard</code> knobs, <code>25/25</code> Enterprise Federation checks); global line coverage <strong>92.72%</strong> across <strong>708/708</strong> per-module floors with <strong>43/43</strong> release contexts PASS.</p>
   </div>
 </section>
 

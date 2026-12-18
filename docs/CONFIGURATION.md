@@ -2,16 +2,16 @@
 Copyright 2026 AlphaOne LLC
 SPDX-License-Identifier: Apache-2.0
 -->
-# `config.toml` Complete Configuration Reference (v1.0.1 Patch 1 / v1.0.0 GA)
+# `config.toml` Complete Configuration Reference (v1.0.2 Patch 2 / v1.0.0 GA)
 
-> **Open Source · Apache License 2.0 · v1.0.1 (Patch 1)** — Licensed under [Apache-2.0](../LICENSE) ([NOTICE](../NOTICE) · [SECURITY.md](../SECURITY.md)). Every key, type, default, and validation rule below is verified against the shipping `v1.0.1` (zero-migration Patch 1 over `v1.0.0` GA) Rust codebase (schema `v109`, Rust `1.99.1` toolchain / `MSRV 1.98`).
+> **Open Source · Apache License 2.0 · v1.0.2 (Patch 2)** — Licensed under [Apache-2.0](../LICENSE) ([NOTICE](../NOTICE) · [SECURITY.md](../SECURITY.md)). Every key, type, default, and validation rule below is verified against the shipping `v1.0.2` (zero-migration Patch 2 over `v1.0.1` / `v1.0.0` GA) Rust codebase (schema `v109`, Rust `1.99.1` toolchain / `MSRV 1.98`).
 
-This is the complete, source-verified reference for `ai-memory` `config.toml` at **v1.0.1 (Patch 1)** / **v1.0.0 GA** (schema `v109`). Every section, key, Rust type, compiled default, environment-variable override, validation rule, security constraint, and `ai-memory config` management command below is anchored directly in `src/config.rs`, `src/config/shape.rs`, `src/config/unknown_keys.rs`, `src/config/deprecated_keys.rs`, `src/config/auto_tag_endpoint.rs`, `src/config/inference_endpoint_transit.rs`, `src/swarm_guard/mod.rs`, `src/corroboration/config.rs`, `src/decision/mod.rs`, `src/handlers/monitoring.rs`, and `src/cli/commands/config.rs`.
+This is the complete, source-verified reference for `ai-memory` `config.toml` at **v1.0.2 (Patch 2)** / **v1.0.0 GA** (schema `v109`). Every section, key, Rust type, compiled default, environment-variable override, validation rule, security constraint, and `ai-memory config` management command below is anchored directly in `src/config.rs`, `src/config/shape.rs`, `src/config/unknown_keys.rs`, `src/config/deprecated_keys.rs`, `src/config/auto_tag_endpoint.rs`, `src/config/inference_endpoint_transit.rs`, `src/swarm_guard/mod.rs`, `src/corroboration/config.rs`, `src/decision/mod.rs`, `src/handlers/monitoring.rs`, and `src/cli/commands/config.rs`.
 
 For the complete v1.0.x surface inventory and end-to-end deployment guides, see:
 
 - [Complete v1.0.0 GA Surface Reference](REFERENCE-V1.0.0-SURFACE.md) (all 106 MCP tools, 111 HTTP routes / 97 paths, 99/101 CLI subcommands, 30 `Memory` fields, 22 hooks, Schema `v109`)
-- [What's New in v1.0.1 (Patch 1) & v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)
+- [What's New in v1.0.2 (Patch 2) & v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)
 - [Singleton MCP SQLite Deployment Guide](guides/singleton-mcp-sqlite.md)
 - [Enterprise Federation Deployment Guide (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7)](guides/enterprise-federation-pg19.md)
 - [Admin Guide](ADMIN_GUIDE.md) and [CLI Reference](CLI_REFERENCE.md)

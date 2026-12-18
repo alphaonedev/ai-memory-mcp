@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Cross-agent entry point for autonomous AI agents (Antigravity, Codex CLI, Claude Code, Cursor, Gemini CLI, OpenCode, and MCP clients) installing, operating, or contributing to `ai-memory` (`v1.0.1`, schema `v109`, Apache-2.0).
+Cross-agent entry point for autonomous AI agents (Antigravity, Codex CLI, Claude Code, Cursor, Gemini CLI, OpenCode, and MCP clients) installing, operating, or contributing to `ai-memory` (`v1.0.2`, schema `v109`, Apache-2.0).
 
 ## 1. Installing & Operating `ai-memory` (For Autonomous Agents)
 

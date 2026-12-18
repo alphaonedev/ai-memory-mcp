@@ -8,8 +8,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Full-Spectrum Docker Deployment — ai-memory v1.0.1 (Patch 1)</title>
-<meta name="description" content="Complete Docker deployment guide for ghcr.io/alphaonedev/ai-memory:1.0.1: compiled sal,sal-postgres features, Full Profile 106 MCP tools, asi-hard Full Security, Batman-Active Mode Forms 1-7, companion PG 19 + AGE + pgvector container, and explicit operational boundaries.">
+<title>Full-Spectrum Docker Deployment — ai-memory v1.0.2 (Patch 2)</title>
+<meta name="description" content="Complete Docker deployment guide for ghcr.io/alphaonedev/ai-memory:1.0.2: compiled sal,sal-postgres features, Full Profile 106 MCP tools, asi-hard Full Security, Batman-Active Mode Forms 1-7, companion PG 19 + AGE + pgvector container, and explicit operational boundaries.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/docker-deployment.html">
 <link rel="alternate" type="text/plain" title="LLMs.txt" href="./llms.txt">
 <link rel="alternate" type="text/plain" title="LLMs Full Playbook" href="./llms-full.txt">
@@ -51,7 +51,7 @@ th{background:var(--accent-soft);font-weight:700}
 <body>
 <div class="wrap">
   <div class="topbar">
-    <a class="brand" href="./">ai-memory v1.0.1 (Patch 1)</a>
+    <a class="brand" href="./">ai-memory v1.0.2 (Patch 2)</a>
     <div class="navlinks">
       <a href="./llms.txt">llms.txt</a>
       <a href="./llms-full.txt">llms-full.txt</a>
@@ -64,7 +64,7 @@ th{background:var(--accent-soft);font-weight:700}
 
   <span class="pill">OCI / Docker &middot; Full-Spectrum Release Binary</span>
   <h1>Full-Spectrum Docker Deployment</h1>
-  <p>The official container image <code>ghcr.io/alphaonedev/ai-memory:1.0.1</code> ships the <b>full release binary</b> (<code>--features sal,sal-postgres</code> + <code>sqlite-bundled</code>, strictly verified at build time via <code>assert-compiled-features.sh --strict</code>, non-root <code>USER aimem</code>, <code>STOPSIGNAL SIGTERM</code>, Sigstore build-provenance attested). It supports both <b>Track 1 (Singleton MCP SQLite)</b> and <b>Track 2 (Enterprise Federation Full Profile + Full Security <code>asi-hard</code> + Batman-Active Mode Forms 1&ndash;7)</b>.</p>
+  <p>The official container image <code>ghcr.io/alphaonedev/ai-memory:1.0.2</code> ships the <b>full release binary</b> (<code>--features sal,sal-postgres</code> + <code>sqlite-bundled</code>, strictly verified at build time via <code>assert-compiled-features.sh --strict</code>, non-root <code>USER aimem</code>, <code>STOPSIGNAL SIGTERM</code>, Sigstore build-provenance attested). It supports both <b>Track 1 (Singleton MCP SQLite)</b> and <b>Track 2 (Enterprise Federation Full Profile + Full Security <code>asi-hard</code> + Batman-Active Mode Forms 1&ndash;7)</b>.</p>
 
   <div class="btnrow">
     <a class="btn primary" href="./agent-first-setup.html">Agent-First Setup Guide</a>
@@ -74,7 +74,7 @@ th{background:var(--accent-soft);font-weight:700}
     <a class="btn" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/guides/docker-deployment.md">Raw Markdown</a>
   </div>
 
-  <h2>1. What Ships Inside <code>ghcr.io/alphaonedev/ai-memory:1.0.1</code></h2>
+  <h2>1. What Ships Inside <code>ghcr.io/alphaonedev/ai-memory:1.0.2</code></h2>
   <table>
     <tr><th>Capability</th><th>Included?</th><th>Details</th></tr>
     <tr><td><b>Enterprise Federation (PG 19 + AGE + pgvector)</b></td><td><b>YES (100%)</b></td><td><code>--features sal,sal-postgres</code> (pure-Rust <code>sqlx</code> on <code>rustls</code>, zero <code>libpq</code>), quorum federation, mTLS + Ed25519 PoP, 4-role separation, Google A2A 1.0, <code>25/25</code> <code>doctor --posture enterprise-federation</code>.</td></tr>
@@ -84,14 +84,14 @@ th{background:var(--accent-soft);font-weight:700}
     <tr><td><b>Container Hardening &amp; Provenance</b></td><td><b>YES</b></td><td>Non-root <code>USER aimem</code>, <code>STOPSIGNAL SIGTERM</code> (use <code>--stop-timeout 90</code> / <code>stop_grace_period: 90s</code>), and Sigstore provenance attestation.</td></tr>
   </table>
 
-<pre><code>docker pull ghcr.io/alphaonedev/ai-memory:1.0.1
-gh attestation verify oci://ghcr.io/alphaonedev/ai-memory:1.0.1 --repo alphaonedev/ai-memory-mcp
-docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.1 features</code></pre>
+<pre><code>docker pull ghcr.io/alphaonedev/ai-memory:1.0.2
+gh attestation verify oci://ghcr.io/alphaonedev/ai-memory:1.0.2 --repo alphaonedev/ai-memory-mcp
+docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.2 features</code></pre>
 
   <h2>2. Two Explicit Operational Boundaries (By Design)</h2>
   <div class="callout">
     <ol>
-      <li><b>No database is bundled inside the app container:</b> <code>ghcr.io/alphaonedev/ai-memory:1.0.1</code> is a minimal <code>debian:bookworm-slim</code> app image containing only <code>/usr/local/bin/ai-memory</code> + <code>ca-certificates</code>. For Dockerized <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7</b>, pair it with the companion image in <code>deploy/docker-1461/Dockerfile.pg-age-vector</code> and <code>deploy/docker-1461/docker-compose.yml</code>.</li>
+      <li><b>No database is bundled inside the app container:</b> <code>ghcr.io/alphaonedev/ai-memory:1.0.2</code> is a minimal <code>debian:bookworm-slim</code> app image containing only <code>/usr/local/bin/ai-memory</code> + <code>ca-certificates</code>. For Dockerized <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7</b>, pair it with the companion image in <code>deploy/docker-1461/Dockerfile.pg-age-vector</code> and <code>deploy/docker-1461/docker-compose.yml</code>.</li>
       <li><b>Hardened posture is activated via mounted keys/certs + env (never baked into the public image):</b> Default <code>CMD</code> is <code>serve --host 0.0.0.0</code> (<code>AI_MEMORY_DB=/data/ai-memory.db</code>), which fails closed on keyless non-loopback binds. Mount <code>0700</code> custody keys, ECDSA P-256 TLS/mTLS certs, mode-<code>0400</code> <code>AI_MEMORY_STORE_URL_FILE</code>, and <code>docs/deploy/enterprise-federation.env</code> (or override <code>CMD</code> for stdio MCP).</li>
     </ol>
   </div>
@@ -116,7 +116,7 @@ docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.1 features</code></pre>
         "-e", "AI_MEMORY_SECRET_SCREEN_MODE=refuse",
         "-e", "AI_MEMORY_APPEND_ONLY=1",
         "-e", "AI_MEMORY_DB_SYNCHRONOUS=FULL",
-        "ghcr.io/alphaonedev/ai-memory:1.0.1",
+        "ghcr.io/alphaonedev/ai-memory:1.0.2",
         "--db", "/data/ai-memory.db",
         "mcp", "--tier", "autonomous", "--profile", "full"
       ]
@@ -140,7 +140,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
   -e AI_MEMORY_STORE_URL_FILE=/run/secrets/store.url \
   -v /etc/ai-memory/store.url:/run/secrets/store.url:ro \
   -v /etc/ai-memory/certs:/etc/ai-memory/certs:ro \
-  ghcr.io/alphaonedev/ai-memory:1.0.1 schema-init --json
+  ghcr.io/alphaonedev/ai-memory:1.0.2 schema-init --json
 
 docker run --rm --user "$(id -u):$(id -g)" \
   --env-file /etc/ai-memory/enterprise-federation.env \
@@ -149,7 +149,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
   -v /etc/ai-memory/keys:/etc/ai-memory/keys:ro \
   -v /etc/ai-memory/certs:/etc/ai-memory/certs:ro \
   -v ai-memory-sidecar:/data \
-  ghcr.io/alphaonedev/ai-memory:1.0.1 doctor --posture enterprise-federation --json
+  ghcr.io/alphaonedev/ai-memory:1.0.2 doctor --posture enterprise-federation --json
 
 docker run -d --name ai-memory-fed --stop-timeout 90 --user "$(id -u):$(id -g)" -p 9443:9443 \
   --env-file /etc/ai-memory/enterprise-federation.env \
@@ -158,7 +158,7 @@ docker run -d --name ai-memory-fed --stop-timeout 90 --user "$(id -u):$(id -g)" 
   -v /etc/ai-memory/keys:/etc/ai-memory/keys:ro \
   -v /etc/ai-memory/certs:/etc/ai-memory/certs:ro \
   -v ai-memory-sidecar:/data \
-  ghcr.io/alphaonedev/ai-memory:1.0.1 \
+  ghcr.io/alphaonedev/ai-memory:1.0.2 \
   --db /data/fed-pg-sidecar.db serve --host 0.0.0.0 --port 9443 \
   --tls-cert /etc/ai-memory/certs/server.crt \
   --tls-key /etc/ai-memory/certs/server.key \
