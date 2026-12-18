@@ -193,9 +193,15 @@ FOUNDATIONAL_PATTERNS = (
     # as the gate that reads them.
     "scripts/qc-codegraph-allowlists/*",
     # Recall + governance + signed events (cross-cutting subsystems)
-    "src/reranker.rs", "src/hnsw.rs", "src/embeddings.rs",
     "src/signed_events.rs", "src/governance/mod.rs",
     "src/governance/audit.rs", "src/governance/rules.rs",
+) + tuple(
+    f"src/{rel}"
+    for rel in (
+        "reranker.rs", "reranker/*",
+        "hnsw.rs", "hnsw/*",
+        "embeddings.rs", "embeddings/*",
+    )
 )
 
 # Cheap (millisecond runtime) tests that catch cross-cutting drift the

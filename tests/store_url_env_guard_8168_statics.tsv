@@ -182,8 +182,8 @@ src/handlers/tests.rs	LOCK	lock: lib test lock in a file whose tests write env v
 src/handlers/tests.rs	SECURITY_BYPASS_INIT	once: value computed once; no lock is held after init (v0.7.0 #238/#239 (security hardening):)
 src/handlers/transport.rs	QUERY_KEY_REJECT_WARN_ONCE	once: value computed once; no lock is held after init
 src/hnsw.rs	EVICTION_RATE_RING	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1093 — eviction-rate ring buffer.)
-src/hnsw.rs	STRICT_DIM_STATE	atomic: atomic value; single atomic operations, not a lock over the environment (G4 strict-dim mode cache.)
-src/hnsw.rs	STRICT_EMBED_MODEL_MATCH_STATE	atomic: atomic value; single atomic operations, not a lock over the environment (#2167 strict embed-model-match cache.)
+src/hnsw/config.rs	STRICT_DIM_STATE	atomic: atomic value; single atomic operations, not a lock over the environment (G4 strict-dim mode cache.)
+src/hnsw/config.rs	STRICT_EMBED_MODEL_MATCH_STATE	atomic: atomic value; single atomic operations, not a lock over the environment (#2167 strict embed-model-match cache.)
 src/hnsw.rs	WARN_ONCE	once: value computed once; no lock is held after init (#1005 G4 — WARN once per process, not once per pair:)
 src/hooks/chain.rs	CLOCK	atomic: atomic value; single atomic operations, not a lock over the environment
 src/hooks/chain.rs	HOOK_TICK	atomic: atomic value; single atomic operations, not a lock over the environment

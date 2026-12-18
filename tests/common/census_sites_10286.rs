@@ -878,7 +878,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "5f7e99f76302dac6358a94aefbb48707",
         "275084ba3c0f37c3f918b3032a5207ec",
     ]),
-    ("src/hnsw.rs", &[
+    ("src/hnsw/config.rs", &[
         "f04968adc603a99417d3daeb10bfc257",
     ]),
     ("src/hooks/config.rs", &[

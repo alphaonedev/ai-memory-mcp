@@ -587,7 +587,7 @@ write path, whose pinned budget is **< 20 ms p95**
 
 ### Reranker worker-pool memory footprint (#1867 B7-RR-2 / G7-step2)
 
-The neural cross-encoder batcher (`src/reranker.rs::BatchedReranker`) runs
+The neural cross-encoder batcher (`src/reranker/batched.rs::BatchedReranker`) runs
 a pool of worker threads sized to the physical CPU count
 (`resolve_reranker_pool_size()`: `AI_MEMORY_RERANK_POOL_SIZE` when set,
 else `std::thread::available_parallelism()`, clamped to
