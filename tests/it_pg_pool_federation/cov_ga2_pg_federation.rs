@@ -1247,14 +1247,13 @@ async fn pg_sync_push_via_store_tracing_and_link_arms_cov1100() {
 
     let observer = uniq("ai:cov1100-pg-obs");
     let (_obs_dir, obs_sk) = enroll_peer(&observer);
-    // SAFETY: this test holds FED_ENV_LOCK for the duration.
-    unsafe {
-        std::env::set_var(ai_memory::federation::signing::REQUIRE_SIG_ENV, "0");
-        std::env::set_var(
+    let env_guard = crate::common::MultiEnvVarGuard::apply(&[
+        (ai_memory::federation::signing::REQUIRE_SIG_ENV, Some("0")),
+        (
             ai_memory::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV,
-            "1",
-        );
-    }
+            Some("1"),
+        ),
+    ]);
     let r = pg_router(&url).await;
     let peer = uniq("ai:cov1100-pg-mix");
     let ns = uniq("cov1100-pg-mix");
@@ -1318,6 +1317,7 @@ async fn pg_sync_push_via_store_tracing_and_link_arms_cov1100() {
     let (status, b) = decode(&r, push_req(&body, &[(PEER_HEADER, peer.as_str())]))
         .with_subscriber(sub())
         .await;
+    drop(env_guard);
     clear_fed_env();
     assert!(status.is_success(), "mixed tracing push acks: {status} {b}");
     assert_eq!(b["applied"].as_i64().unwrap_or(0), 1, "body={b}");
@@ -1459,7 +1459,7 @@ async fn pg_sync_push_deferred_embed_and_signed_link_cov1100() {
 
     clear_fed_env();
     let key_dir_str = key_dir.to_str().expect("utf8 key_dir");
-    let _env_guard = crate::common::MultiEnvVarGuard::apply(&[
+    let env_guard = crate::common::MultiEnvVarGuard::apply(&[
         (KEY_DIR_ENV, Some(key_dir_str)),
         (ai_memory::federation::signing::REQUIRE_SIG_ENV, Some("0")),
         (
@@ -1636,7 +1636,7 @@ async fn pg_sync_push_deferred_embed_and_signed_link_cov1100() {
     err_srv.abort();
 
     embed_srv.abort();
-    drop(_env_guard);
+    drop(env_guard);
     clear_fed_env();
 
     let ctx = ai_memory::store::CallerContext::for_agent(&peer);
@@ -1706,6 +1706,9 @@ async fn pg_store_cov1100_non_tracing_arms() {
     );
 
     // 2. touch_after_recall with per-namespace half-life overrides (L10683-10705).
+    // `NAMESPACE_HALF_LIFE` is a write-once `OnceLock` with no reset API, so the
+    // override key is scoped solely to this test's UUID-unique namespace and
+    // `ENV_DECAY` is restored on drop by `MultiEnvVarGuard`.
     let _decay_guard = crate::common::MultiEnvVarGuard::apply(&[(ENV_DECAY, Some("1"))]);
     let mut overrides = std::collections::HashMap::new();
     overrides.insert(ns.clone(), 7.0);
@@ -1722,29 +1725,28 @@ async fn pg_store_cov1100_non_tracing_arms() {
             .await
             .expect("read genesis signed_event timestamp");
     let mut inserted_ev_id: Option<String> = None;
-    let first_ts = match existing_first {
-        Some(ts) => ts,
-        None => {
-            let ev_id = uniq("cov1100-se");
-            let ts = chrono::Utc::now() - chrono::Duration::hours(1);
-            sqlx::query(
-                "INSERT INTO signed_events \
-                 (id, agent_id, event_type, payload_hash, signature, attest_level, \
-                  timestamp, prev_hash, sequence) \
-                 VALUES ($1, $2, $3, $4, NULL, 'unsigned', $5, $6, 1)",
-            )
-            .bind(&ev_id)
-            .bind("ai:cov1100-store")
-            .bind("memory.created")
-            .bind(vec![0u8; 32])
-            .bind(ts)
-            .bind(vec![0u8; 32])
-            .execute(&pool)
-            .await
-            .expect("seed signed_events seq 1");
-            inserted_ev_id = Some(ev_id);
-            ts
-        }
+    let first_ts = if let Some(ts) = existing_first {
+        ts
+    } else {
+        let ev_id = uniq("cov1100-se");
+        let ts = chrono::Utc::now() - chrono::Duration::hours(1);
+        sqlx::query(
+            "INSERT INTO signed_events \
+             (id, agent_id, event_type, payload_hash, signature, attest_level, \
+              timestamp, prev_hash, sequence) \
+             VALUES ($1, $2, $3, $4, NULL, 'unsigned', $5, $6, 1)",
+        )
+        .bind(&ev_id)
+        .bind("ai:cov1100-store")
+        .bind("memory.created")
+        .bind(vec![0u8; 32])
+        .bind(ts)
+        .bind(vec![0u8; 32])
+        .execute(&pool)
+        .await
+        .expect("seed signed_events seq 1");
+        inserted_ev_id = Some(ev_id);
+        ts
     };
     let since = (first_ts + chrono::Duration::milliseconds(1)).to_rfc3339();
     let _report = pg
@@ -1784,6 +1786,7 @@ async fn pg_promote_destination_refused_cov1100() {
     }
 
     let _g = FED_ENV_LOCK.lock().await;
+    let _env_lock = crate::common::MultiEnvVarGuard::apply(&[]);
     let _perm_guard = PermGuard(active_permissions_mode());
     set_active_permissions_mode(PermissionsMode::Enforce);
     let Some(url) = pg_url() else {
