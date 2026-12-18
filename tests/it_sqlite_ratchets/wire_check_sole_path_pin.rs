@@ -126,9 +126,64 @@ fn federation_sync_invokes_wire_check_before_peer_post() {
     );
 }
 
+fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("wire_check_sole_path_pin: read_dir {}: {e}", dir.display()))
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "wire_check_sole_path_pin: dir entry in {}: {e}",
+                        dir.display()
+                    )
+                })
+                .path()
+        })
+        .collect();
+    entries.sort();
+    for path in entries {
+        let meta = std::fs::metadata(&path).unwrap_or_else(|e| {
+            panic!("wire_check_sole_path_pin: metadata {}: {e}", path.display())
+        });
+        if meta.is_dir() {
+            collect_rs_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn llm_src() -> String {
+    const LLM_ROOT: &str = "src/llm.rs";
+    let mut out = src(LLM_ROOT);
+    let sub_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(LLM_ROOT)
+        .with_extension("");
+    let mut entries = Vec::new();
+    collect_rs_files(&sub_dir, &mut entries);
+    assert!(
+        !entries.is_empty(),
+        "wire_check_sole_path_pin: expected at least one submodule under {}",
+        sub_dir.display()
+    );
+    entries.sort();
+    for path in entries {
+        let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+            panic!(
+                "wire_check_sole_path_pin: failed to read {}: {}",
+                path.display(),
+                e
+            )
+        });
+        out.push('\n');
+        out.push_str(&raw.replace("\r\n", "\n"));
+    }
+    out
+}
+
 #[test]
 fn llm_invokes_wire_check_before_ollama_request() {
-    let body = src("src/llm.rs");
+    let body = llm_src();
     // The LLM client uses check_anyhow to wrap the refusal into the
     // anyhow-chain expected by the Ollama caller.
     assert!(
@@ -158,63 +213,102 @@ fn llm_invokes_wire_check_before_ollama_request() {
 /// pre-#1237 code shipped both fns without the gate, so an operator
 /// `refuse` rule against the LLM host was silently ignored on every
 /// vendor (Ollama + OpenAI-compatible) — a governance bypass.
+fn fn_body(src: &str, sig_prefix: &str) -> String {
+    let matches = src.matches(sig_prefix).count();
+    assert_eq!(
+        matches, 1,
+        "expected unique fn signature `{sig_prefix}`, found {matches}"
+    );
+    let start = src
+        .find(sig_prefix)
+        .unwrap_or_else(|| panic!("fn not found: {sig_prefix}"));
+    let brace = src[start..]
+        .find('{')
+        .map(|i| start + i)
+        .expect("fn body brace");
+    let bytes = src.as_bytes();
+    let mut depth = 0i32;
+    let mut end = brace;
+    for (i, &b) in bytes.iter().enumerate().skip(brace) {
+        match b {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = i + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        depth == 0 && end > brace,
+        "unbalanced braces while scanning fn body for `{sig_prefix}`"
+    );
+    src[brace..end].to_string()
+}
+
 #[test]
 fn llm_generate_invokes_wire_check_before_post_1237() {
-    let body = src("src/llm.rs");
-
-    // Locate the body of `pub fn generate(`. The function spans from
-    // its signature through the next `fn ` that starts a SIBLING fn
-    // at the impl-block indentation. Approximating with a bounded
-    // window (up to the next `fn generate_with_model_override`).
-    let fn_start = body
-        .find("pub fn generate(&self, prompt: &str, system: Option<&str>)")
-        .expect("OllamaClient::generate signature must exist in src/llm.rs");
-    // Bound the search to the start of the next chat fn so we don't
-    // bleed into generate_with_model_override.
-    let fn_end = body[fn_start..]
-        .find("fn generate_with_model_override")
-        .map(|i| fn_start + i)
-        .expect("generate_with_model_override must follow generate");
-    let generate_body = &body[fn_start..fn_end];
+    let body = llm_src();
+    let sync_body = fn_body(
+        &body,
+        "pub fn generate(&self, prompt: &str, system: Option<&str>)",
+    );
+    assert!(
+        sync_body.contains("self.generate_async("),
+        "OllamaClient::generate must delegate to self.generate_async("
+    );
+    assert!(
+        !sync_body.contains(".post("),
+        "OllamaClient::generate sync wrapper must not issue .post( directly"
+    );
+    let generate_body = fn_body(
+        &body,
+        "pub async fn generate_async(&self, prompt: &str, system: Option<&str>)",
+    );
 
     let check_idx = generate_body.find("self.check_outbound()").expect(
-        "OllamaClient::generate must call self.check_outbound() before the outbound HTTP \
+        "OllamaClient::generate_async must call self.check_outbound() before the outbound HTTP \
          (#1237 fix)",
     );
     let post_idx = generate_body
         .find(".post(")
-        .expect(".client.post(...) must exist in OllamaClient::generate");
+        .expect(".client.post(...) must exist in OllamaClient::generate_async");
     assert!(
         check_idx < post_idx,
-        "check_outbound must precede .client.post(...) in OllamaClient::generate \
+        "check_outbound must precede .client.post(...) in OllamaClient::generate_async \
          (#1237)"
     );
 }
 
 #[test]
 fn llm_generate_with_model_override_invokes_wire_check_before_post_1237() {
-    let body = src("src/llm.rs");
-    let fn_start = body
-        .find("fn generate_with_model_override(")
-        .expect("OllamaClient::generate_with_model_override signature must exist");
-    // Bound by the next fn in the impl (check_outbound is the next one).
-    let fn_end = body[fn_start..]
-        .find("fn check_outbound")
-        .map(|i| fn_start + i)
-        .expect("check_outbound must follow generate_with_model_override in source order");
-    let fn_body = &body[fn_start..fn_end];
+    let body = llm_src();
+    let sync_body = fn_body(&body, "fn generate_with_model_override(");
+    assert!(
+        sync_body.contains("self.generate_with_model_override_async("),
+        "OllamaClient::generate_with_model_override must delegate to \
+         self.generate_with_model_override_async("
+    );
+    assert!(
+        !sync_body.contains(".post("),
+        "OllamaClient::generate_with_model_override sync wrapper must not issue .post( directly"
+    );
+    let override_body = fn_body(&body, "pub async fn generate_with_model_override_async(");
 
-    let check_idx = fn_body.find("self.check_outbound()").expect(
-        "OllamaClient::generate_with_model_override must call self.check_outbound() before \
+    let check_idx = override_body.find("self.check_outbound()").expect(
+        "OllamaClient::generate_with_model_override_async must call self.check_outbound() before \
          the outbound HTTP (#1237 fix)",
     );
-    let post_idx = fn_body
+    let post_idx = override_body
         .find(".post(")
-        .expect(".client.post(...) must exist in generate_with_model_override");
+        .expect(".client.post(...) must exist in generate_with_model_override_async");
     assert!(
         check_idx < post_idx,
         "check_outbound must precede .client.post(...) in \
-         OllamaClient::generate_with_model_override (#1237)"
+         OllamaClient::generate_with_model_override_async (#1237)"
     );
 }
 

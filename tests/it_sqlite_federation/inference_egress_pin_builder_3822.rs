@@ -25,13 +25,58 @@
 
 use std::path::Path;
 
+fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display()))
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|e| panic!("dir entry in {}: {e}", dir.display()))
+                .path()
+        })
+        .collect();
+    entries.sort();
+    for path in entries {
+        let meta =
+            std::fs::metadata(&path).unwrap_or_else(|e| panic!("metadata {}: {e}", path.display()));
+        if meta.is_dir() {
+            collect_rs_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
 fn llm_src() -> String {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/llm.rs");
-    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
+    const LLM_ROOT: &str = "src/llm.rs";
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(LLM_ROOT);
+    let mut out =
+        std::fs::read_to_string(&root).unwrap_or_else(|e| panic!("read {}: {e}", root.display()));
+    let sub_dir = root.with_extension("");
+    let mut entries = Vec::new();
+    collect_rs_files(&sub_dir, &mut entries);
+    assert!(
+        !entries.is_empty(),
+        "expected at least one submodule under {}",
+        sub_dir.display()
+    );
+    entries.sort();
+    for path in entries {
+        out.push('\n');
+        out.push_str(
+            &std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
+        );
+    }
+    out
 }
 
 /// Extract the body of a `fn <name>(` … matching-brace region.
 fn fn_body(src: &str, sig_prefix: &str) -> String {
+    let matches = src.matches(sig_prefix).count();
+    assert_eq!(
+        matches, 1,
+        "expected unique fn signature `{sig_prefix}`, found {matches}"
+    );
     let start = src
         .find(sig_prefix)
         .unwrap_or_else(|| panic!("fn not found: {sig_prefix}"));
@@ -56,6 +101,10 @@ fn fn_body(src: &str, sig_prefix: &str) -> String {
             _ => {}
         }
     }
+    assert!(
+        depth == 0 && end > brace,
+        "unbalanced braces while scanning fn body for `{sig_prefix}`"
+    );
     src[brace..end].to_string()
 }
 
