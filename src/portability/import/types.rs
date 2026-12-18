@@ -322,7 +322,7 @@ pub struct ImportReport {
 /// path.
 ///
 /// Returns the row's ORIGINAL `metadata.agent_id` claim, which
-/// [`apply_import_attestation`] needs for the federation re-attribution rule
+/// [`super::attestation::apply_import_attestation`] needs for the federation re-attribution rule
 /// (`apply_inbound_write_attestation`).
 ///
 /// **Why the archived lane needs it too (#3150):** an archived row's

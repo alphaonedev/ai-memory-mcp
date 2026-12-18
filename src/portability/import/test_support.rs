@@ -39,7 +39,6 @@ pub(super) fn append_row(conn: &Connection, i: usize) {
 
 /// The explicit operator-trusted-backup posture (#2211) — the legacy
 /// verbatim behaviour the byte-exact round-trip tests exercise.
-
 pub(super) fn opts_trusted() -> ImportOptions {
     ImportOptions {
         trust_source: true,
@@ -48,6 +47,7 @@ pub(super) fn opts_trusted() -> ImportOptions {
     }
 }
 
+/// The DEFAULT (L1-parity) posture: restamp identity, never clobber.
 pub(super) fn opts_default() -> ImportOptions {
     ImportOptions {
         trust_source: false,
@@ -56,6 +56,7 @@ pub(super) fn opts_default() -> ImportOptions {
     }
 }
 
+/// A minimal durable memory fixture carrying a (claimed) author id.
 pub(super) fn memory_fixture(id: &str, title: &str, agent_id: &str) -> crate::models::Memory {
     // #3422 — canonical storage-stable `created_at` (a `…Z` rendering is
     // refused by `attest::sign_memory_write`).

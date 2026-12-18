@@ -85,12 +85,47 @@ pub use types::{
 
 /// Import the full v2 envelope into `conn`, FAIL-CLOSED and ALL-OR-NOTHING.
 ///
-/// Thin root entry point delegating to [`pipeline::import_full_envelope`] so
-/// `src/portability/import.rs::import_full_envelope` remains anchored here.
+/// Returns a per-class [`ImportReport`] ONLY when the whole bundle landed and
+/// the imported signed spine re-verified. Idempotent at the row level (every
+/// raw insert is `INSERT OR IGNORE` on the primary key; memories are id-keyed
+/// skip-if-present), so re-importing the same envelope is a no-op. Never
+/// re-signs; preserves every signed byte.
 ///
 /// # Errors
-/// See [`pipeline::import_full_envelope`] for the complete fail-closed error
-/// contract.
+/// Returns `Err` (and applies ZERO rows — the transaction rolls back) when:
+/// - the envelope's `spec_version` is not the supported `"2"`, or its
+///   `db_schema_version` is NEWER than the destination's applied schema
+///   (#2210 — a newer-producer bundle must refuse loudly, never partially
+///   ingest);
+/// - a DTO cannot be reconstructed (a closed-vocabulary slug outside its enum —
+///   a malformed / tampered bundle);
+/// - a row insert hits a DB fault;
+/// - the imported audit spine does not re-verify (a tampered / truncated /
+///   malformed bundle) — the fail-closed spine gate;
+/// - the staged `memory_revisions` chain does not replay (#2209 — a tampered
+///   revision row, a duplicate/gapped sequence from merging a foreign chain
+///   into a non-empty destination, or a broken `prev_hash` link);
+/// - the staged `agent_lineage` succession chains verify as FORGED (#2209 —
+///   a tampered lineage record, or a bundle chain that forks the
+///   destination's existing key-succession history);
+/// - a RAW `INSERT OR IGNORE` lane's insert was suppressed by a DIVERGENT
+///   surviving row at the same key (#3149 — a `forget_tombstones` erasure
+///   receipt or a write-once `model_attestations` TOFU pin whose destination
+///   twin carries different bytes). Silently keeping the destination row while
+///   REPORTING the bundle's as staged would falsify the report, so the import
+///   refuses instead.
+///
+/// The `#2571` lanes (`archived_memories`, `archived_memory_links`,
+/// `namespace_meta`) are deliberately NOT in that list. A same-key row there
+/// is a MERGE outcome between two independently-running nodes, not evidence
+/// that the bundle is corrupt — two nodes that each edited a federated memory
+/// hold different `in_place_edit` snapshots under the same id as a matter of
+/// course. Refusing the bundle would make a repeat restore permanently red on
+/// a steady-state condition (the same objection-O9 reasoning `cli::io`'s
+/// import exit code already records), so #3151 gives them the LIVE lane's
+/// disposition instead: keep the destination's row, do NOT count it as
+/// staged, and emit a per-row WARN + a `*_skipped_divergent` counter so the
+/// drop is never silent.
 pub fn import_full_envelope(
     conn: &rusqlite::Connection,
     env: &crate::portability::emit::ExportEnvelope,
