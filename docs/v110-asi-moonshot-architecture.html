@@ -1,0 +1,1249 @@
+<!DOCTYPE html>
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+  PROPOSED v1.1.0 ARCHITECTURE BLUEPRINT (Issue #10765) — PLANNING ONLY.
+  Current shipped release is v1.0.2 (Patch 2, schema v109).
+  Theme: shared landing-page tokens in assets/site-theme.css (#4420).
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>ai-memory · Proposed v1.1.0 JEPA / ASI Moonshot Architecture Blueprint (#10765)</title>
+<meta name="description" content="Proposed ai-memory v1.1.0 JEPA / ASI outer-loop substrate architecture blueprint (Issue #10765, planning only; current shipped release is v1.0.2): dual-representation latents, 3-tier Rust vector storage, world-model trajectories &amp; CoW rollouts, Arrow Flight / gRPC data plane, PG FORCE RLS, E2E ciphertext federation, hybrid PQC, and machine-verifiable posture proofs.">
+<meta name="theme-color" content="#0c0b08">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/v110-asi-moonshot-architecture.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="assets/site-theme.css">
+<style>
+.prop-banner{
+  background:var(--accent-soft);
+  color:var(--ink);
+  border-bottom:2px solid var(--accent);
+  padding:11px 18px;
+  font:600 12.5px/1.45 var(--mono);
+  text-align:center;
+}
+.prop-banner b{color:var(--accent-ink);letter-spacing:.04em}
+.prop-banner a{color:var(--accent-ink);border-bottom:1px solid currentColor;text-decoration:none}
+.prop-banner .sep{opacity:.4;margin:0 10px}
+.toc-bar{
+  display:flex;flex-wrap:wrap;gap:8px;margin-top:24px;
+}
+.toc-bar a{
+  font-family:var(--mono);font-size:12px;color:var(--ink-mid);
+  background:var(--panel);border:1px solid var(--line);
+  border-radius:8px;padding:6px 12px;
+}
+.toc-bar a:hover{border-color:var(--accent);color:var(--accent-ink);text-decoration:none}
+.pillar-head{
+  display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:10px;
+}
+.ac-box{
+  background:var(--raise);border:1px solid var(--line);border-left:3px solid var(--teal);
+  border-radius:0 12px 12px 0;padding:14px 18px;margin-top:16px;font-size:13.5px;color:var(--ink-mid);
+}
+.ac-box b{color:var(--ink)}
+.ac-box ul{margin:8px 0 0;padding-left:18px}
+.ac-box li{margin:4px 0}
+.dg .t-xs{font-size:9.5px;fill:var(--ink-mid)}
+.dg .t-badge{font-size:9.5px;font-weight:700;letter-spacing:.08em}
+.dg .zone.bad{fill:var(--dg-bad-soft);stroke:var(--critical);stroke-dasharray:6 4}
+</style>
+</head>
+<body class="am-page">
+<a class="am-skip" href="#main">Skip to content</a>
+
+<div class="prop-banner" role="note" aria-label="Proposal status notice">
+  <b>PROPOSED v1.1.0 ARCHITECTURE BLUEPRINT (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10765" target="_blank" rel="noopener">ISSUE #10765</a>) &mdash; PLANNING ONLY</b>
+  <span class="sep">|</span>
+  <span>Current shipped release is <b><a href="whats-new-v10.html">v1.0.2 (Patch 2)</a></b> (schema <code>v109</code>) &mdash; zero <code>v1.1.0</code> feature code is shipped or lands before <code>v1.0.5</code> releases &amp; operator sign-off.</span>
+</div>
+
+<header class="am-nav"><div class="am-nav-in">
+  <a class="am-brand" href="index.html" aria-label="ai-memory home">
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2l9 5.2v9.6L12 22 3 16.8V7.2z" stroke="var(--accent)" stroke-width="1.5"/><circle cx="12" cy="12" r="2.4" fill="var(--accent)"/><path d="M12 9.6V4.5M12 14.4v5.1M14.4 12h5M4.9 12h5" stroke="var(--accent)" stroke-width="1.1"/></svg>
+    ai-memory <span class="am-crumb">/ v1.1.0-blueprint</span>
+  </a>
+  <nav class="am-links" aria-label="Primary">
+    <a href="architectures.html">Architectures</a>
+    <a href="v110-asi-moonshot-architecture.html" aria-current="page">v1.1.0 Blueprint</a>
+    <a href="north-star-moonshot.html">North Star</a>
+    <a href="testing/">Test Results</a>
+    <div class="am-dd">
+      <button type="button" aria-haspopup="true">Diagrams &#x25BE;</button>
+      <div class="am-dd-menu">
+        <a href="#diagram-1">1. Master Blueprint<span>inner-loop HBM vs. outer-loop substrate</span></a>
+        <a href="#diagram-2">2. Dual-Rep &amp; Encoders<span>canonical anchor, epochs &amp; re-projection</span></a>
+        <a href="#diagram-3">3. JEPA Critic &amp; Rollouts<span>trajectories, CoW forks &amp; causal KG</span></a>
+        <a href="#diagram-4">4. Zero-Plaintext Hive<span>N &ge; 16, FORCE RLS, PQC &amp; prove-posture</span></a>
+        <a href="#diagram-5">5. Release Runway<span>v1.0.3&ndash;v1.0.5 gate &rarr; Waves A / B / C</span></a>
+      </div>
+    </div>
+    <div class="am-dd">
+      <button type="button" aria-haspopup="true">Current v1.0.2 &#x25BE;</button>
+      <div class="am-dd-menu">
+        <a href="whats-new-v10.html">What's New (v1.0.2)<span>shipped Patch 2 highlights</span></a>
+        <a href="benchmarks.html">Benchmarks Suite<span>bare-metal Linux &amp; macOS</span></a>
+        <a href="enterprise-federation-pg19.html">Enterprise PG 19<span>certified v1.0.x data tier</span></a>
+        <a href="singleton-mcp-sqlite.html">Singleton SQLite<span>portable T1 endpoint guide</span></a>
+        <a href="ARCHITECTURAL_LIMITS.html">Architectural Limits<span>honest ceilings today</span></a>
+      </div>
+    </div>
+  </nav>
+  <details class="am-mnav"><summary>Menu</summary><div class="am-mnav-pane">
+    <a href="index.html">Home</a>
+    <a href="architectures.html">Current Architectures (v1.0.2)</a>
+    <a href="north-star-moonshot.html">North Star &amp; Moonshot</a>
+    <div class="am-g">v1.1.0 Diagrams</div>
+    <a href="#diagram-1">1. Master Blueprint</a>
+    <a href="#diagram-2">2. Dual-Rep &amp; Encoders</a>
+    <a href="#diagram-3">3. JEPA Critic &amp; Rollouts</a>
+    <a href="#diagram-4">4. Zero-Plaintext Hive</a>
+    <a href="#diagram-5">5. Release Runway</a>
+    <div class="am-g">Sections</div>
+    <a href="#brass-tacks">Brass-Tacks &amp; K1&ndash;K4</a>
+    <a href="#vector-tiers">3-Tier Rust Vector Matrix</a>
+    <a href="#pillars">Five Pillars &amp; Acceptance</a>
+    <a href="#permanence">§3.6 Permanence Pivot</a>
+  </div></details>
+  <a class="am-cta" href="https://github.com/alphaonedev/ai-memory-mcp/issues/10765" target="_blank" rel="noopener">Issue #10765</a>
+</div></header>
+
+<main id="main">
+
+<!-- HERO -->
+<section class="am-hero"><div class="am-wrap">
+  <span class="am-pill"><i></i>Proposed Architecture &middot; Issue #10765 &middot; Planning Only (Shipped: v1.0.2)</span>
+  <h1 class="am-h1">The <span class="a">v1.1.0</span> JEPA &amp; ASI Outer-Loop Substrate Blueprint.</h1>
+  <p class="am-sub">A publication-grade architectural, functional, and operational design for evolving <b>ai-memory</b> from a text-first governed memory engine (<b>v1.0.2</b> shipped) into a <b>machine-speed, dual-representation, world-model-native, cryptographically provable outer-loop substrate</b> &mdash; without pretending to own sub-millisecond GPU scratchpads or sacrificing our lean Apache-2.0 Rust + PostgreSQL + SQLite core.</p>
+  <div class="am-btns">
+    <a class="am-btn primary" href="#diagram-1">Inspect Master Blueprint</a>
+    <a class="am-btn" href="#brass-tacks">Kill-Risks K1&ndash;K4</a>
+    <a class="am-btn" href="#vector-tiers">3-Tier Vector Ruling</a>
+    <a class="am-btn" href="#pillars">5 Engineering Pillars</a>
+    <a class="am-btn" href="#diagram-5">Release Runway</a>
+  </div>
+  <div class="toc-bar" aria-label="Quick diagram jump">
+    <a href="#diagram-1">Diagram 1 &middot; Master Blueprint</a>
+    <a href="#diagram-2">Diagram 2 &middot; Dual-Rep &amp; Encoders</a>
+    <a href="#diagram-3">Diagram 3 &middot; JEPA Critic &amp; CoW Rollouts</a>
+    <a href="#diagram-4">Diagram 4 &middot; N&ge;16 Hive &amp; Prove-Posture</a>
+    <a href="#diagram-5">Diagram 5 &middot; v1.0.x &rarr; v1.1.0 Runway</a>
+  </div>
+  <div class="am-proof">
+    <span><b>Status:</b> Proposed / Planning Only (#10765)</span>
+    <span><b>Parent:</b> #10357 &middot; Stress Test #4404</span>
+    <span><b>License:</b> 100% Apache-2.0 / Permissive</span>
+    <span><b>Core:</b> Sovereign PostgreSQL 19 + Portable SQLite</span>
+    <span><b>Gate:</b> After v1.0.5 GREEN + Operator Approval</span>
+  </div>
+</div></section>
+
+<!-- BRASS TACKS & K1-K4 -->
+<section class="am-sec" id="brass-tacks"><div class="am-wrap">
+  <div class="am-sec-h">
+    <span class="am-eyebrow">Executive Brass-Tacks &middot; No Fluff</span>
+    <h2>What stays <span class="a">100% permanent</span> &mdash; and the 4 kill-risks we must close.</h2>
+    <p>If frontier AI shifts from text-only autoregressive tokens toward <b>JEPA world models</b>, continuous multimodal latent states, and autonomous ASI fleets, the <i>governance problem</i> becomes more load-bearing &mdash; while a text-only, JSON-speed store gets bypassed. Honest architecture starts by separating what never changes from what breaks under latent-first cognition.</p>
+  </div>
+
+  <div class="am-grid two" style="margin-bottom:24px">
+    <div class="am-card teal">
+      <span class="am-k">100% Permanent &middot; Survives JEPA &amp; ASI</span>
+      <h3>Why the problem space stays load-bearing</h3>
+      <ul>
+        <li><b>Untrusted boundaries never vanish:</b> separate ASIs, enterprises, jurisdictions, and regulators do not share model weights or internal GPU/HBM scratchpads.</li>
+        <li><b>Encoders churn faster than reality:</b> legal commitments, causal history, contracts, and cryptographic provenance must outlive encoder and world-model swaps.</li>
+        <li><b>Non-poisoned self-improvement &amp; structural stoppability:</b> world-model critics degrade on self-echoing or poisoned experience; governed external memory with structural vetoes stays mandatory.</li>
+        <li><b>Edge endpoint topology:</b> pushing frontier world models onto phones, robots, vehicles, and edge controllers makes a portable Rust endpoint binary + federated PostgreSQL core <i>more</i> essential, not less.</li>
+      </ul>
+    </div>
+    <div class="am-card limit">
+      <span class="am-k">Honest Scope Boundary &middot; Zero Overclaiming</span>
+      <h3>Inner-Loop HBM vs. Outer-Loop Substrate</h3>
+      <ul>
+        <li><b>OUT OF SCOPE (never owned by ai-memory):</b> Sub-millisecond (<code>&lt; 1 ms</code>) inner-loop GPU/HBM working memory &mdash; CEM planning rollouts inside GPU registers, receding-horizon frame buffers, active KV-caches, and in-episode activation scratchpads.</li>
+        <li><b>100% OWNED BY ai-memory (<code>ms</code>&ndash;<code>seconds</code> outer loop):</b> Cross-episode persistent, episodic, semantic, causal, trajectory, and federated memory; world-model critic training corpora; cross-agent shared state; and cryptographic endpoint governance.</li>
+        <li><b>Cold truth on shipped v1.0.x:</b> Staying text-only (<code>384</code>/<code>768</code> dims, hard-capped at <code>2,000</code> dims) and JSON/MCP-only would demote <code>ai-memory</code> to a sidecar compliance logger while real latent memory routes around it.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="am-tablewrap">
+    <table class="am-table">
+      <thead>
+        <tr>
+          <th style="width:58px">Risk</th>
+          <th style="width:210px">Verified Kill-Risk (v1.0.x)</th>
+          <th>Concrete Failure Mode Under JEPA / ASI</th>
+          <th style="width:260px">Proposed v1.1.0 Closure Pillar</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="am-badge lim">K1</span></td>
+          <td><b>Text-only lock-in</b></td>
+          <td><code>memory_store</code> &amp; HTTP create force text + a single <code>384</code>/<code>768</code>-dim text embedding (<code>&gt; 2,000</code> dims refused at boot). Decoding continuous latents to prose destroys JEPA's efficiency win.</td>
+          <td><b>Pillar 1</b> &mdash; Dual-Representation Records (Canonical Anchor + Typed Latent Attachments) + 3-tier Rust vector engine (<code>ai-memory-index</code>, <code>pgvector 1.0.0</code> + <code>pgvectorscale</code>, opt-in <code>ai-memory-cold-lance</code>).</td>
+        </tr>
+        <tr>
+          <td><span class="am-badge lim">K2</span></td>
+          <td><b>Encoder-version rot</b></td>
+          <td>Raw latents from Encoder v1 are geometrically meaningless to Encoder v2 or peers on another world model; current <code>embedding_space</code> tracks text spaces only; rolling re-embedding (<code>#2169</code>) was previously closed not-planned.</td>
+          <td><b>Pillar 1</b> &mdash; Mandatory <code>(encoder_id, encoder_version, adapter_digest, dim, dtype, modality, canonical_anchor_uri)</code> descriptors, immutable epochs, fail-closed mismatch refusal, and <code>memory_latent_reproject</code>.</td>
+        </tr>
+        <tr>
+          <td><span class="am-badge lim">K3</span></td>
+          <td><b>Missing world-model &amp; causal primitives</b></td>
+          <td>No <code>(state_latent, action, next_state_latent, cost/outcome)</code> trajectory record (<code>confidence</code> is epistemic, not cost/reward); none of the 9 v1.0.x link relations are causal/action-outcome; no Copy-on-Write speculative rollout branching.</td>
+          <td><b>Pillar 2</b> &mdash; First-Class <code>memory_trajectories</code> Records, 6 Causal/Counterfactual KG Link Relations, and Copy-on-Write Speculative Rollout Branches.</td>
+        </tr>
+        <tr>
+          <td><span class="am-badge lim">K4</span></td>
+          <td><b>Speed, parity &amp; autonomous ASI-selection proof gaps</b></td>
+          <td>JSON/MCP bottlenecks batch latent I/O; <code>13/97</code> unique HTTP paths return <code>501</code> on PG (<code>#2803</code>); stdio MCP is SQLite-only (<code>#1675</code>); cross-host federation measured only at 2 nodes; PG RLS unshipped (<code>#2647</code>); relay peers store plaintext (<code>#8278</code> partial); PQC unshipped (<code>#10521</code>); §2.6 reflection is policy, not substrate-enforced.</td>
+          <td><b>Pillar 3</b> (Arrow Flight / gRPC + 0&times; <code>501</code> + stdio PG) &amp; <b>Pillar 4</b> (PG <code>FORCE RLS</code>, E2E ciphertext federation, <code>N &ge; 16</code> bench, §2.6 quorum, hybrid PQC, <code>prove-posture --json</code>).</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div></section>
+
+<!-- DIAGRAM 1: MASTER ARCHITECTURAL BLUEPRINT -->
+<section class="am-sec alt" id="diagram-1"><div class="am-wrap">
+  <div class="am-sec-h">
+    <span class="am-eyebrow">Diagram 1 &middot; Master Architectural Blueprint</span>
+    <h2>From sub-ms GPU cognition to a <span class="a">governed outer-loop substrate</span>.</h2>
+    <p>Every layer below respects a single hard architectural boundary: <b>sub-millisecond GPU/HBM working memory stays inside the model runtime</b>, while <b>every cross-episode, cross-agent, and cross-jurisdiction memory crosses into ai-memory's dual transport planes, cryptographic governance gate, dual-representation world-model core, and 3-tier sovereign storage</b>.</p>
+  </div>
+  <div class="am-legend">
+    <span><i></i>data / control plane flow</span>
+    <span><i class="teal"></i>cryptographic governance / attestation</span>
+    <span><i class="slate"></i>storage &amp; federation tier</span>
+    <span><i class="dash"></i>opt-in cold outbox</span>
+    <span><i class="bad"></i>out-of-scope / hard tier boundary</span>
+  </div>
+  <figure class="am-fig" style="--fig-min:960px">
+    <svg class="dg" viewBox="0 0 1120 790" role="img" aria-labelledby="d1-title" aria-describedby="d1-desc" xmlns="http://www.w3.org/2000/svg">
+      <title id="d1-title">Master Architectural Blueprint for Proposed ai-memory v1.1.0 JEPA / ASI Outer-Loop Substrate</title>
+      <desc id="d1-desc">Layered architecture showing out-of-scope sub-millisecond inner-loop GPU/HBM cognition above a hard tier boundary, connected via async episodic flush and zero-copy latent batch I/O to dual transport planes (MCP/HTTP control plane and Apache Arrow Flight / gRPC binary data plane), passing through cryptographic governance (mTLS, hybrid PQC, N-of-M decorrelated multi-reflector quorum, and prove-posture), into the dual-representation record and world-model trajectory core, backed by 3 storage tiers (SQLite + ai-memory-index edge, sovereign PostgreSQL 19 + pgvector 1.0.0 + pgvectorscale + AGE + FORCE RLS enterprise hot/warm, and strictly opt-in ai-memory-cold-lance S3 cold lake).</desc>
+      <defs>
+        <marker id="d1-aa" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow acc"/></marker>
+        <marker id="d1-at" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow teal"/></marker>
+        <marker id="d1-as" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow slate"/></marker>
+        <marker id="d1-ab" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow bad"/></marker>
+      </defs>
+
+      <!-- LAYER 0: INNER-LOOP (OUT OF SCOPE) -->
+      <g class="rise">
+        <rect class="zone bad" x="24" y="16" width="1072" height="102" rx="16"/>
+        <text class="t-k t-bad" x="44" y="38">INNER-LOOP COGNITION  ·  &lt;1ms GPU / HBM  ·  OUT OF SCOPE (NEVER OWNED BY ai-memory)</text>
+        <rect class="box" x="44" y="50" width="466" height="54" rx="10"/>
+        <text class="t-h" x="62" y="72">JEPA / World-Model Predictors</text>
+        <text class="t-s" x="62" y="91">V-JEPA2 · Multimodal Encoders · In-Episode Activation Scratchpads</text>
+        <rect class="box" x="610" y="50" width="466" height="54" rx="10"/>
+        <text class="t-h" x="628" y="72">Receding-Horizon CEM Planning</text>
+        <text class="t-s" x="628" y="91">Frame Buffers · Active KV-Cache · Sub-ms Working Memory</text>
+        <path class="wire ghost" d="M510 77 H608" marker-start="url(#d1-ab)" marker-end="url(#d1-ab)"/>
+        <text class="t-xs" x="560" y="70" text-anchor="middle">HBM bus</text>
+      </g>
+
+      <!-- HARD TIER BOUNDARY -->
+      <path class="wire" d="M276 118 V142" marker-end="url(#d1-aa)"/>
+      <path class="flow" d="M276 118 V142"/>
+      <path class="wire" d="M844 118 V142" marker-end="url(#d1-aa)"/>
+      <path class="flow" d="M844 118 V142"/>
+      <g class="rise" style="--d:0.08s">
+        <rect class="box bad" x="24" y="144" width="1072" height="36" rx="9"/>
+        <text class="t-m t-bad" x="560" y="166" text-anchor="middle">HARD TIER BOUNDARY  ·  Sub-ms GPU/HBM Scratchpad   &#x2194;   ms-to-Seconds Governed Outer-Loop Substrate (100% OWNED)</text>
+      </g>
+      <path class="wire" d="M276 180 V206" marker-end="url(#d1-aa)"/>
+      <path class="flow" d="M276 180 V206"/>
+      <path class="dot" pathLength="100" d="M276 180 V206"/>
+      <path class="wire" d="M844 180 V206" marker-end="url(#d1-aa)"/>
+      <path class="flow" d="M844 180 V206"/>
+      <path class="dot" pathLength="100" d="M844 180 V206" style="--d:0.4s"/>
+      <text class="t-xs" x="435" y="197" text-anchor="middle">Async Episodic Flush &amp; Tool Control</text>
+      <text class="t-xs" x="710" y="197" text-anchor="middle">Zero-Copy Latent Tensor Batch I/O</text>
+
+      <!-- LAYER 1: DUAL TRANSPORT PLANES -->
+      <g class="rise" style="--d:0.15s">
+        <rect class="zone gold" x="24" y="208" width="1072" height="96" rx="16"/>
+        <text class="t-k t-a" x="44" y="230">LAYER 1  ·  DUAL TRANSPORT &amp; ACCESS PLANES (PILLAR 3 — PROPOSED)</text>
+        <rect class="box" x="44" y="242" width="496" height="50" rx="10"/>
+        <text class="t-h" x="62" y="263">Control &amp; Tool Plane (MCP + REST HTTP)</text>
+        <text class="t-s" x="62" y="281">MCP stdio PG+SQLite (#1675) · REST /api/v1/* (0x 501 PG Parity #2803)</text>
+        <rect class="box acc" x="564" y="242" width="512" height="50" rx="10"/>
+        <text class="t-h" x="582" y="263">Machine-Speed Binary Data Plane (Apache-2.0)</text>
+        <text class="t-s" x="582" y="281">Apache Arrow Flight (Zero-Copy Tensors) + gRPC / Protobuf (Point &amp; Forks)</text>
+      </g>
+
+      <!-- LAYER 1 -> LAYER 2 WIRES -->
+      <path class="wire" d="M292 304 V328" marker-end="url(#d1-at)"/>
+      <path class="flow teal" d="M292 304 V328"/>
+      <path class="wire" d="M560 304 V328" marker-end="url(#d1-at)"/>
+      <path class="flow teal" d="M560 304 V328"/>
+      <path class="wire" d="M820 304 V328" marker-end="url(#d1-at)"/>
+      <path class="flow teal" d="M820 304 V328"/>
+
+      <!-- LAYER 2: GOVERNANCE & SEPARATION-OF-POWERS GATE -->
+      <g class="rise" style="--d:0.22s">
+        <rect class="zone teal" x="24" y="330" width="1072" height="106" rx="16"/>
+        <text class="t-k t-teal" x="44" y="352">LAYER 2  ·  CRYPTOGRAPHIC GOVERNANCE &amp; SEPARATION-OF-POWERS GATE (PILLAR 4 — IDENTICAL ON HTTP, MCP, FLIGHT &amp; gRPC)</text>
+        <rect class="box teal" x="44" y="364" width="328" height="60" rx="10"/>
+        <text class="t-m t-teal" x="60" y="384">Identity &amp; Hybrid PQC (#10521)</text>
+        <text class="t-s" x="60" y="400">mTLS Principal Binding · Ed25519+ML-DSA</text>
+        <text class="t-s" x="60" y="415">ML-KEM Envelopes · Dual-Verify Window</text>
+
+        <rect class="box teal" x="396" y="364" width="328" height="60" rx="10"/>
+        <text class="t-m t-teal" x="412" y="384">Substrate §2.6 Reflector Quorum</text>
+        <text class="t-s" x="412" y="400">N-of-M Distinct Lineages (N &ge; 3 strict)</text>
+        <text class="t-s" x="412" y="415">Refuses Same-Family Self-Reflection</text>
+
+        <rect class="box teal" x="748" y="364" width="328" height="60" rx="10"/>
+        <text class="t-m t-teal" x="764" y="384">Machine-Verifiable Posture Proof</text>
+        <text class="t-s" x="764" y="400">ai-memory prove-posture --json</text>
+        <text class="t-s" x="764" y="415">Signed RLS + E2E + PQC + V-4 Root</text>
+      </g>
+
+      <!-- LAYER 2 -> LAYER 3 WIRES -->
+      <path class="wire" d="M208 436 V460" marker-end="url(#d1-aa)"/>
+      <path class="flow" d="M208 436 V460"/>
+      <path class="wire" d="M560 436 V460" marker-end="url(#d1-aa)"/>
+      <path class="flow" d="M560 436 V460"/>
+      <path class="wire" d="M912 436 V460" marker-end="url(#d1-aa)"/>
+      <path class="flow" d="M912 436 V460"/>
+
+      <!-- LAYER 3: DUAL-REPRESENTATION & WORLD-MODEL CORE -->
+      <g class="rise" style="--d:0.3s">
+        <rect class="zone solid" x="24" y="462" width="1072" height="114" rx="16"/>
+        <text class="t-k" x="44" y="484">LAYER 3  ·  DUAL-REPRESENTATION &amp; WORLD-MODEL CORE (PILLARS 1 &amp; 2 — ZERO TEXT-ONLY LOCK-IN)</text>
+
+        <rect class="box acc" x="44" y="496" width="324" height="68" rx="10"/>
+        <text class="t-m t-a" x="60" y="516">Canonical Anchor + Latent Epochs</text>
+        <text class="t-s" x="60" y="532">canonical_anchor_uri + memory_latents</text>
+        <text class="t-s" x="60" y="547">Set-Union + Supersession (No LWW Blend)</text>
+
+        <rect class="box acc" x="398" y="496" width="324" height="68" rx="10"/>
+        <text class="t-m t-a" x="414" y="516">World-Model Trajectory Engine</text>
+        <text class="t-s" x="414" y="532">(state, action, next_state, cost, outcome)</text>
+        <text class="t-s" x="414" y="547">cost != confidence · CoW Rollout Forks</text>
+
+        <rect class="box acc" x="752" y="496" width="324" height="68" rx="10"/>
+        <text class="t-m t-a" x="768" y="516">Causal &amp; Counterfactual KG</text>
+        <text class="t-s" x="768" y="532">caused · prevented · transitioned_to</text>
+        <text class="t-s" x="768" y="547">action_outcome · counterfactual_of</text>
+
+        <path class="wire" d="M368 530 H396" marker-start="url(#d1-aa)" marker-end="url(#d1-aa)"/>
+        <path class="wire" d="M722 530 H750" marker-start="url(#d1-aa)" marker-end="url(#d1-aa)"/>
+      </g>
+
+      <!-- LAYER 3 -> LAYER 4 WIRES -->
+      <path class="wire" d="M196 576 V600" marker-end="url(#d1-as)"/>
+      <path class="flow slate" d="M196 576 V600"/>
+      <path class="wire" d="M560 576 V600" marker-end="url(#d1-aa)"/>
+      <path class="flow" d="M560 576 V600"/>
+      <path class="dot" pathLength="100" d="M560 576 V600" style="--d:1.0s"/>
+
+      <!-- LAYER 4: 3-TIER STORAGE SUBSTRATE -->
+      <g class="rise" style="--d:0.38s">
+        <rect class="zone slate" x="24" y="602" width="1072" height="172" rx="16"/>
+        <text class="t-k t-slate" x="44" y="624">LAYER 4  ·  3-TIER PURE-RUST &amp; SOVEREIGN POSTGRESQL STORAGE SUBSTRATE (PILLAR 1B/1C + PILLAR 4A)</text>
+
+        <!-- TIER 1 -->
+        <rect class="box" x="44" y="638" width="308" height="122" rx="11"/>
+        <text class="t-k" x="60" y="657">TIER 1 · EDGE / MOBILE / ROBOTICS</text>
+        <text class="t-h" x="60" y="677">SQLite + ai-memory-index</text>
+        <text class="t-s" x="60" y="697">· Pure-Rust ArcSwap SoA-HNSW + SIMD</text>
+        <text class="t-s" x="60" y="713">· mmap Binary / Scalar Quantization</text>
+        <text class="t-s" x="60" y="729">· Tiny Binary · Zero DataFusion Bloat</text>
+        <text class="t-s t-teal" x="60" y="747">DEFAULT PORTABLE ENDPOINT</text>
+
+        <!-- TIER 2 -->
+        <rect class="box acc" x="374" y="638" width="376" height="122" rx="11"/>
+        <text class="t-k t-a" x="390" y="657">TIER 2 · ENTERPRISE HOT/WARM (0 &#x2192; 500M)</text>
+        <text class="t-h" x="390" y="677">Sovereign PostgreSQL 19 (1 ACID TX)</text>
+        <text class="t-s" x="390" y="697">· pgvector 1.0 (vector&le;2k, halfvec&le;4k, bit&le;64k)</text>
+        <text class="t-s" x="390" y="713">· Pure-Rust pgvectorscale (StreamingDiskANN)</text>
+        <text class="t-s" x="390" y="729">· FORCE RLS (SET LOCAL principal) + AGE 1.7 + V-4</text>
+        <text class="t-s t-a" x="390" y="747">PRIMARY ENTERPRISE SCALE TIER (~98% WORKLOADS)</text>
+
+        <!-- TIER 3 -->
+        <rect class="box ghost" x="786" y="638" width="290" height="122" rx="11"/>
+        <text class="t-k" x="802" y="657">TIER 3 · OPT-IN S3 COLD LAKE (&gt;500M)</text>
+        <text class="t-h" x="802" y="677">ai-memory-cold-lance (#8223)</text>
+        <text class="t-s" x="802" y="697">· Feature-Gated Rust lance Crate</text>
+        <text class="t-s" x="802" y="713">· Petabyte Raw Video / Audio / 1B+ Vecs</text>
+        <text class="t-s" x="802" y="729">· Deterministic #3795 Erasure Outbox</text>
+        <text class="t-s t-slate" x="802" y="747">STRICTLY OPT-IN (0 CORE BLOAT)</text>
+
+        <!-- Outbox wire Tier 2 -> Tier 3 -->
+        <path class="wire ghost" d="M750 699 H784" marker-end="url(#d1-as)"/>
+        <text class="t-xs" x="767" y="691" text-anchor="middle">outbox</text>
+      </g>
+    </svg>
+  </figure>
+  <p class="am-figcap"><b>Reading Diagram 1 top-down.</b> Sub-millisecond inner-loop GPU/HBM cognition stays outside <code>ai-memory</code>. Everything crossing the hard tier boundary enters either the MCP/HTTP control plane or the Arrow Flight / gRPC binary data plane, clears the identical cryptographic governance and §2.6 multi-reflector quorum gate, updates dual-representation anchors/epochs/trajectories/causal edges, and lands in Tier 1 (SQLite + <code>ai-memory-index</code>) or Tier 2 (Sovereign PostgreSQL 19 + <code>pgvector 1.0.0</code> + <code>pgvectorscale</code> + <code>FORCE RLS</code>), with strictly opt-in outbox offload to Tier 3 (<code>ai-memory-cold-lance</code>).</p>
+</div></section>
+
+<!-- DIAGRAM 2: DUAL-REPRESENTATION & ENCODER MIGRATION -->
+<section class="am-sec" id="diagram-2"><div class="am-wrap">
+  <div class="am-sec-h">
+    <span class="am-eyebrow">Diagram 2 &middot; Functional Architecture (Pillar 1 &mdash; Closes K1 &amp; K2)</span>
+    <h2>Dual-representation records &amp; <span class="a">encoder-migration lifecycle</span>.</h2>
+    <p>Continuous latent vectors are <b>not commutative under CRDT merge</b> and become geometrically meaningless across encoder generations. Pillar 1 binds every latent epoch to an encoder-independent <code>canonical_anchor_uri</code> + content digest, stores immutable attachments in <code>memory_latents</code> merged strictly by <b>set-union + attested supersession</b> (never LWW averaging), routes dimensionality across native PostgreSQL types, refuses mismatched encoder queries fail-closed, and rolls forward via <code>memory_latent_reproject</code>.</p>
+  </div>
+  <div class="am-legend">
+    <span><i></i>canonical / active latent path</span>
+    <span><i class="teal"></i>rolling v1 &rarr; v2 cutover</span>
+    <span><i class="slate"></i>dimensionality routing</span>
+    <span><i class="bad"></i>fail-closed invariant / refusal</span>
+  </div>
+  <figure class="am-fig" style="--fig-min:960px">
+    <svg class="dg" viewBox="0 0 1120 595" role="img" aria-labelledby="d2-title" aria-describedby="d2-desc" xmlns="http://www.w3.org/2000/svg">
+      <title id="d2-title">Dual-Representation Record and Encoder-Migration Lifecycle</title>
+      <desc id="d2-desc">Functional flow showing how a canonical memory record holds an encoder-independent canonical_anchor_uri and content digest linked to multiple immutable content-addressed latent epochs in memory_latents (never LWW vector averaging), how memory_latent_reproject performs a rolling v1 to v2 cutover without latent graveyards, how dimensionality routes across vector, halfvec, bit/pgvectorscale, and opt-in S3 Lance, and how cross-encoder recall fails closed without an explicit alignment bridge.</desc>
+      <defs>
+        <marker id="d2-aa" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow acc"/></marker>
+        <marker id="d2-at" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow teal"/></marker>
+        <marker id="d2-as" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow slate"/></marker>
+        <marker id="d2-ab" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow bad"/></marker>
+      </defs>
+
+      <!-- TOP LEFT: CANONICAL ANCHOR -->
+      <g class="rise">
+        <rect class="box acc" x="24" y="24" width="318" height="238" rx="14"/>
+        <text class="t-k t-a" x="42" y="46">1. CANONICAL ANCHOR (IMMUTABLE)</text>
+        <text class="t-h" x="42" y="68">Canonical Memory Record</text>
+        <rect class="box" x="42" y="82" width="282" height="28" rx="6"/>
+        <text class="t-s" x="52" y="100">memory_id · namespace · content_digest</text>
+        <rect class="box" x="42" y="118" width="282" height="28" rx="6"/>
+        <text class="t-s" x="52" y="136">canonical_anchor_uri (source blob / URI)</text>
+        <rect class="box" x="42" y="154" width="282" height="28" rx="6"/>
+        <text class="t-s" x="52" y="172">optional symbolic / text summary</text>
+        <rect class="box teal" x="42" y="190" width="282" height="28" rx="6"/>
+        <text class="t-s t-teal" x="52" y="208">V-4 signed_events cryptographic anchor</text>
+        <text class="t-xs t-a" x="42" y="244">OUTLIVES ALL ENCODER &amp; MODEL SWAPS</text>
+      </g>
+
+      <!-- ARROW 1 -> 2 -->
+      <path class="wire" d="M342 142 H374" marker-end="url(#d2-aa)"/>
+      <path class="flow" d="M342 142 H374"/>
+
+      <!-- TOP CENTER: IMMUTABLE LATENT EPOCHS -->
+      <g class="rise" style="--d:0.12s">
+        <rect class="zone solid" x="376" y="24" width="382" height="238" rx="14"/>
+        <text class="t-k" x="394" y="46">2. memory_latents · IMMUTABLE EPOCHS</text>
+
+        <rect class="box" x="394" y="58" width="346" height="54" rx="9"/>
+        <text class="t-m" x="410" y="77">Epoch 1 · encoder_v1 (V-JEPA2 / 1024d f16)</text>
+        <text class="t-s" x="410" y="95">(encoder_id, ver, adapter_digest, epoch=1) · sig</text>
+
+        <rect class="box teal" x="394" y="122" width="346" height="54" rx="9"/>
+        <text class="t-m t-teal" x="410" y="141">Epoch 2 · encoder_v2 (4096d halfvec · ACTIVE)</text>
+        <text class="t-s" x="410" y="159">attested supersession edge · isolated from text space</text>
+
+        <rect class="box bad" x="394" y="186" width="346" height="60" rx="9"/>
+        <text class="t-m t-bad" x="410" y="206">NO LWW VECTOR AVERAGING (CRDT RULE)</text>
+        <text class="t-s" x="410" y="223">Continuous latents do not commute under merge.</text>
+        <text class="t-s" x="410" y="238">Merge strictly by set-union + attested supersession.</text>
+      </g>
+
+      <!-- ARROW 2 -> 3 -->
+      <path class="wire" d="M758 142 H790" marker-end="url(#d2-at)"/>
+      <path class="flow teal" d="M758 142 H790"/>
+      <path class="dot teal" pathLength="100" d="M758 142 H790" style="--d:0.6s"/>
+
+      <!-- TOP RIGHT: ROLLING RE-PROJECTION -->
+      <g class="rise" style="--d:0.22s">
+        <rect class="zone teal" x="792" y="24" width="304" height="238" rx="14"/>
+        <text class="t-k t-teal" x="810" y="46">3. ROLLING CUTOVER (#2169)</text>
+        <text class="t-h" x="810" y="68">memory_latent_reproject</text>
+        <rect class="box" x="810" y="82" width="268" height="30" rx="7"/>
+        <text class="t-s" x="822" y="101">01 · Read canonical_anchor_uri</text>
+        <rect class="box" x="810" y="120" width="268" height="30" rx="7"/>
+        <text class="t-s" x="822" y="139">02 · Encode v2 or verified MLP adapter</text>
+        <rect class="box" x="810" y="158" width="268" height="30" rx="7"/>
+        <text class="t-s" x="822" y="177">03 · Attest &amp; append Epoch 2 (resumable)</text>
+        <rect class="box teal" x="810" y="196" width="268" height="30" rx="7"/>
+        <text class="t-s t-teal" x="822" y="215">04 · Drain readers &#x2192; retire encoder_v1</text>
+        <text class="t-xs t-teal" x="810" y="246">ZERO WRITE-ONLY LATENT GRAVEYARDS</text>
+      </g>
+
+      <!-- DOWN ARROWS TO ROUTING & GATE -->
+      <path class="wire" d="M510 262 V298" marker-end="url(#d2-as)"/>
+      <path class="flow slate" d="M510 262 V298"/>
+      <path class="wire" d="M910 262 V298" marker-end="url(#d2-ab)"/>
+      <path class="flow bad" d="M910 262 V298"/>
+
+      <!-- BOTTOM LEFT: DIMENSIONALITY ROUTING -->
+      <g class="rise" style="--d:0.32s">
+        <rect class="zone slate" x="24" y="300" width="676" height="272" rx="14"/>
+        <text class="t-k t-slate" x="42" y="322">4. DIMENSIONALITY ROUTING (LIFTS 384/768 &amp; 2,000-DIM BOOT CAP FOR TYPED LATENTS)</text>
+
+        <!-- Row 1 -->
+        <rect class="box" x="42" y="338" width="166" height="44" rx="8"/>
+        <text class="t-m" x="125" y="357" text-anchor="middle">&le; 2,000 dims</text>
+        <text class="t-xs" x="125" y="373" text-anchor="middle">f32 dense / text</text>
+        <path class="wire" d="M208 360 H238" marker-end="url(#d2-as)"/>
+        <rect class="box" x="240" y="338" width="442" height="44" rx="8"/>
+        <text class="t-s" x="254" y="357">pgvector 1.0.0 vector (AVX-512F) · iterative HNSW strict_order</text>
+        <text class="t-xs" x="254" y="373">Single PostgreSQL ACID TX · per-(namespace, encoder) partial index</text>
+
+        <!-- Row 2 -->
+        <rect class="box acc" x="42" y="394" width="166" height="44" rx="8"/>
+        <text class="t-m t-a" x="125" y="413" text-anchor="middle">2,001 .. 4,000d</text>
+        <text class="t-xs" x="125" y="429" text-anchor="middle">JEPA / multimodal f16</text>
+        <path class="wire" d="M208 416 H238" marker-end="url(#d2-aa)"/>
+        <rect class="box acc" x="240" y="394" width="442" height="44" rx="8"/>
+        <text class="t-s" x="254" y="413">pgvector 1.0.0 halfvec (F16C) + async index I/O · 100% ACID &amp; RLS</text>
+        <text class="t-xs" x="254" y="429">Zero prose decoding required · 2x smaller index footprint than f32</text>
+
+        <!-- Row 3 -->
+        <rect class="box teal" x="42" y="450" width="166" height="44" rx="8"/>
+        <text class="t-m t-teal" x="125" y="469" text-anchor="middle">4,001 .. 64,000d</text>
+        <text class="t-xs" x="125" y="485" text-anchor="middle">ultra-wide / 500M NVMe</text>
+        <path class="wire" d="M208 472 H238" marker-end="url(#d2-at)"/>
+        <rect class="box teal" x="240" y="450" width="442" height="44" rx="8"/>
+        <text class="t-s" x="254" y="469">pgvector 1.0 bit (BQ + exact rerank) + pure-Rust pgvectorscale</text>
+        <text class="t-xs" x="254" y="485">StreamingDiskANN SSD Vamana graph + SBQ inside sovereign PG TX</text>
+
+        <!-- Row 4 -->
+        <rect class="box ghost" x="42" y="506" width="166" height="48" rx="8"/>
+        <text class="t-m" x="125" y="526" text-anchor="middle">&gt; 500M / Raw</text>
+        <text class="t-xs" x="125" y="542" text-anchor="middle">video / audio tensors</text>
+        <path class="wire ghost" d="M208 530 H238" marker-end="url(#d2-as)"/>
+        <rect class="box ghost" x="240" y="506" width="442" height="48" rx="8"/>
+        <text class="t-s" x="254" y="526">Opt-in ai-memory-cold-lance (Rust lance crate on S3, #8223)</text>
+        <text class="t-xs" x="254" y="542">Outbox-fed + deterministic #3795 erasure · zero bloat when disabled</text>
+      </g>
+
+      <!-- BOTTOM RIGHT: FAIL-CLOSED MISMATCH GATE -->
+      <g class="rise" style="--d:0.4s">
+        <rect class="zone bad" x="724" y="300" width="372" height="272" rx="14"/>
+        <text class="t-k t-bad" x="742" y="322">5. FAIL-CLOSED CROSS-ENCODER GATE</text>
+        <text class="t-h" x="742" y="346">Never Silent Cosine Garbage</text>
+
+        <rect class="box" x="742" y="362" width="336" height="42" rx="8"/>
+        <text class="t-s" x="756" y="380">Incoming Recall Query carries:</text>
+        <text class="t-s t-a" x="756" y="396">(encoder_id, encoder_version, adapter_digest)</text>
+
+        <path class="wire" d="M840 404 V434" marker-end="url(#d2-at)"/>
+        <path class="wire" d="M980 404 V434" marker-end="url(#d2-ab)"/>
+
+        <rect class="box teal" x="742" y="436" width="160" height="72" rx="9"/>
+        <text class="t-m t-teal" x="822" y="458" text-anchor="middle">EXACT MATCH</text>
+        <text class="t-xs" x="822" y="476" text-anchor="middle">or verified alignment</text>
+        <text class="t-xs" x="822" y="492" text-anchor="middle">&#x2192; ANN Recall OK</text>
+
+        <rect class="box bad" x="914" y="436" width="164" height="72" rx="9"/>
+        <text class="t-m t-bad" x="996" y="458" text-anchor="middle">MISMATCH</text>
+        <text class="t-xs" x="996" y="476" text-anchor="middle">v1 vs. v2 unbridged</text>
+        <text class="t-xs t-bad" x="996" y="492" text-anchor="middle">&#x2192; REFUSE (Typed Err)</text>
+
+        <text class="t-xs" x="742" y="534">Text callers keep 100% unchanged v1.0.x</text>
+        <text class="t-xs" x="742" y="550">memory_store / memory_recall defaults.</text>
+      </g>
+    </svg>
+  </figure>
+  <p class="am-figcap"><b>Key invariant:</b> Every latent epoch is immutable, content-addressed, and tied back to an encoder-independent canonical anchor. When an organization upgrades from Encoder v1 to Encoder v2, <code>memory_latent_reproject</code> backfills Epoch 2 in the background while cross-encoder queries without an explicit alignment bridge fail closed.</p>
+</div></section>
+
+<!-- 3-TIER RUST VECTOR ARCHITECTURAL RULING -->
+<section class="am-sec alt" id="vector-tiers"><div class="am-wrap">
+  <div class="am-sec-h">
+    <span class="am-eyebrow">Storage Engineering Decision &middot; Pillar 1B &amp; 1C</span>
+    <h2>The 3-tier pure-Rust vector ruling &mdash; <span class="a">why LanceDB is never baked into core</span>.</h2>
+    <p>While LanceDB's engine (<code>lance</code> / <code>lancedb</code> crates, Apache-2.0) is written in Rust, pulling it into the default <code>ai-memory</code> binary drags in <b>Apache DataFusion + Arrow + Parquet + <code>object_store</code> (~300+ transitive crates)</b> &mdash; unacceptable binary and compile bloat for edge, mobile, and robotics endpoints &mdash; <b>and</b> stores vectors outside PostgreSQL's ACID transaction and <code>FORCE ROW LEVEL SECURITY</code> boundary. Instead, <code>v1.1.0</code> uses three clean, non-overlapping tiers:</p>
+  </div>
+
+  <div class="am-tablewrap">
+    <table class="am-table">
+      <thead>
+        <tr>
+          <th style="width:225px">Requirement</th>
+          <th><code>pgvector 1.0.0</code><br><span style="font-weight:400">(C, PG Extension)</span></th>
+          <th><code>pgvector 1.0.0</code> + <code>pgvectorscale</code><br><span style="font-weight:400">(100% Rust <code>pgrx</code>, PG License)</span></th>
+          <th>Lance (<code>lance</code> Rust Crate)<br><span style="font-weight:400">(Apache-2.0, Opt-In Tier 3)</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>High-dim JEPA latents</b></td>
+          <td><span class="y">YES</span> &mdash; <code>vector</code> &le; 2,000d (AVX-512F), <code>halfvec</code> &le; <b>4,000d</b> (F16C), <code>bit</code> &le; <b>64,000d</b> (BQ + rerank; stores up to 16,000d <code>vector</code>)</td>
+          <td><span class="y">YES</span> &mdash; same types + <b>Statistical Binary Quantization (SBQ)</b></td>
+          <td><span class="y">YES</span> &mdash; arbitrary dims + raw multimodal blobs</td>
+        </tr>
+        <tr>
+          <td><b>Filtered multi-tenant recall + ACID + RLS</b></td>
+          <td><span class="y">YES</span> &mdash; iterative HNSW ON by default + async index I/O + single-TX PG <code>FORCE RLS</code></td>
+          <td><span class="y">YES</span> &mdash; single-TX PostgreSQL ACID + <code>FORCE RLS</code> + <b>zero outbox drift</b></td>
+          <td><span class="n">NO</span> &mdash; outbox-synced outside PG TX &amp; RLS boundary</td>
+        </tr>
+        <tr>
+          <td><b>Scale past RAM (<code>50M&ndash;500M</code> vectors on NVMe)</b></td>
+          <td><span class="n">NO</span> &mdash; HNSW degrades once graph exceeds RAM</td>
+          <td><span class="y">YES</span> &mdash; pure-Rust <b>StreamingDiskANN</b> (SSD-backed Vamana graph inside PG)</td>
+          <td><span class="y">YES</span> &mdash; disk/S3 IVF-PQ</td>
+        </tr>
+        <tr>
+          <td><b>Petabyte S3 / object-storage cold lake (<code>1B+</code> / raw video-audio)</b></td>
+          <td><span class="n">NO</span></td>
+          <td><span class="n">NO</span> &mdash; NVMe PG tablespace</td>
+          <td><span class="y">YES</span> &mdash; the <b>only</b> tier where Lance uniquely wins (feature-gated <code>ai-memory-cold-lance</code>, <code>#8223</code>)</td>
+        </tr>
+        <tr>
+          <td><b>Edge / mobile / robotics endpoint binary</b></td>
+          <td><span class="o">N/A (PG only)</span></td>
+          <td><span class="o">N/A (PG only)</span></td>
+          <td><span class="n">NO</span> &mdash; DataFusion bloat; <b>first-party pure-Rust <code>ai-memory-index</code></b> (SoA-HNSW + SIMD + <code>mmap</code> quant) wins</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="am-note">
+    <h3>Bottom line of the 3-tier ruling</h3>
+    <p><b>Tier 1 (<code>ai-memory-index</code> on SQLite)</b> keeps edge/mobile/robotics binaries tiny with zero external dependencies. <b>Tier 2 (<code>pgvector 1.0.0</code> + pure-Rust <code>pgvectorscale</code> inside PostgreSQL 19)</b> covers ~98% of enterprise &amp; JEPA scale (<code>0 &rarr; 500M</code> vectors) inside one ACID transaction with <code>FORCE RLS</code>, Apache AGE, backups, and <code>#3795</code> crypto-erasure. <b>Tier 3 (<code>ai-memory-cold-lance</code>)</b> is strictly feature-gated &amp; opt-in for petabyte S3 cold lakes, incurring zero compile or binary cost when disabled.</p>
+  </div>
+</div></section>
+
+<!-- DIAGRAM 3: JEPA CRITIC LOOP & COW ROLLOUT BRANCHING -->
+<section class="am-sec" id="diagram-3"><div class="am-wrap">
+  <div class="am-sec-h">
+    <span class="am-eyebrow">Diagram 3 &middot; Functional Architecture (Pillar 2 &mdash; Closes K3)</span>
+    <h2>JEPA world-model critic loop &amp; <span class="a">CoW speculative rollout branching</span>.</h2>
+    <p>World-model planners and energy-based critics need native transition tuples, causal/counterfactual links, and lightweight speculative workspaces. Pillar 2 strictly separates <b>world-model <code>cost_value</code> / <code>outcome_value</code></b> from <b>epistemic <code>confidence</code></b>, lets planners fork isolated Copy-on-Write rollout branches (<code>branch_1..branch_16</code>), promotes only the attested winning branch into the V-4 <code>signed_events</code> chain, and discards losing branches with <b>zero canonical pollution</b>.</p>
+  </div>
+  <div class="am-legend">
+    <span><i></i>transition &amp; rollout flow</span>
+    <span><i class="teal"></i>winning attested commit</span>
+    <span><i class="slate"></i>causal &amp; counterfactual KG edges</span>
+    <span><i class="bad"></i>zero-pollution branch discard</span>
+  </div>
+  <figure class="am-fig" style="--fig-min:960px">
+    <svg class="dg" viewBox="0 0 1120 580" role="img" aria-labelledby="d3-title" aria-describedby="d3-desc" xmlns="http://www.w3.org/2000/svg">
+      <title id="d3-title">JEPA World-Model Critic Loop and Copy-on-Write Speculative Rollout Branching</title>
+      <desc id="d3-desc">Four-stage world-model pipeline: 1. Episode transition ingestion into memory_trajectories separating world-model cost_value and outcome_value from epistemic confidence; 2. Copy-on-Write parallel speculative rollout branches branch_1 through branch_16 scored by a critic; 3. Attested promotion of the winning branch into canonical memory and V-4 signed_events versus zero-pollution discard of 15 losing branches; 4. Six first-class causal and counterfactual knowledge-graph link relations with SQLite and PostgreSQL/AGE parity.</desc>
+      <defs>
+        <marker id="d3-aa" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow acc"/></marker>
+        <marker id="d3-at" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow teal"/></marker>
+        <marker id="d3-as" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow slate"/></marker>
+        <marker id="d3-ab" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow bad"/></marker>
+      </defs>
+
+      <!-- STAGE 1: TRAJECTORY INGESTION -->
+      <g class="rise">
+        <rect class="zone solid" x="24" y="24" width="302" height="332" rx="14"/>
+        <text class="t-k" x="42" y="46">1. EPISODE TRANSITION INGESTION</text>
+        <rect class="box acc" x="42" y="60" width="266" height="150" rx="10"/>
+        <text class="t-h" x="58" y="82">memory_trajectories</text>
+        <text class="t-s" x="58" y="102">· trajectory_id · episode_id · step</text>
+        <text class="t-s" x="58" y="119">· state_latent_ref + action_payload</text>
+        <text class="t-s" x="58" y="136">· next_state_latent_ref + terminal</text>
+        <text class="t-s" x="58" y="153">· cost_value · outcome_value · unit</text>
+        <text class="t-s" x="58" y="170">· model_attestation + producer_sig</text>
+        <text class="t-xs t-a" x="58" y="194">batch append + episode-window query</text>
+
+        <rect class="box teal" x="42" y="226" width="266" height="112" rx="10"/>
+        <text class="t-k t-teal" x="58" y="246">STRICT SEMANTIC SEPARATION</text>
+        <text class="t-m t-teal" x="58" y="268">cost / outcome  &#x2260;  confidence</text>
+        <text class="t-s" x="58" y="288">· cost / outcome = energy, reward,</text>
+        <text class="t-s" x="58" y="303">  safety penalty, task objective</text>
+        <text class="t-s" x="58" y="321">· confidence = epistemic certainty</text>
+      </g>
+
+      <!-- ARROW 1 -> 2 -->
+      <path class="wire" d="M326 188 H358" marker-end="url(#d3-aa)"/>
+      <path class="flow" d="M326 188 H358"/>
+      <path class="dot" pathLength="100" d="M326 188 H358"/>
+
+      <!-- STAGE 2: COW SPECULATIVE ROLLOUT FORKS -->
+      <g class="rise" style="--d:0.14s">
+        <rect class="zone gold" x="360" y="24" width="388" height="332" rx="14"/>
+        <text class="t-k t-a" x="378" y="46">2. CoW SPECULATIVE ROLLOUT FORKS (ISOLATED)</text>
+
+        <rect class="box" x="378" y="60" width="352" height="44" rx="9"/>
+        <text class="t-m" x="554" y="79" text-anchor="middle">Canonical Read-Snapshot Origin</text>
+        <text class="t-xs" x="554" y="95" text-anchor="middle">parent_branch_id · fork_seq · zero write lock on main</text>
+
+        <!-- Fan-out wires -->
+        <path class="wire" d="M448 104 V134" marker-end="url(#d3-aa)"/>
+        <path class="wire" d="M554 104 V134" marker-end="url(#d3-at)"/>
+        <path class="wire" d="M660 104 V134" marker-end="url(#d3-aa)"/>
+
+        <!-- Branch 1 -->
+        <rect class="box" x="378" y="136" width="352" height="58" rx="9"/>
+        <text class="t-m" x="394" y="156">branch_1  (isolated branch_id)</text>
+        <text class="t-s" x="394" y="174">Speculative rollout &#x2192; Critic: high energy / cost</text>
+        <text class="t-badge t-bad" x="716" y="156" text-anchor="end">LOSER</text>
+
+        <!-- Branch k (WINNER) -->
+        <rect class="box teal" x="378" y="206" width="352" height="64" rx="9"/>
+        <text class="t-m t-teal" x="394" y="226">branch_k  (optimal rollout trajectory)</text>
+        <text class="t-s" x="394" y="244">Critic score: minimal cost · zero safety penalty</text>
+        <text class="t-xs t-teal" x="394" y="260">Selected for attested promotion to canonical spine</text>
+        <text class="t-badge t-teal" x="716" y="226" text-anchor="end">WINNER</text>
+
+        <!-- Branch 16 -->
+        <rect class="box" x="378" y="282" width="352" height="58" rx="9"/>
+        <text class="t-m" x="394" y="302">branch_16  (isolated branch_id)</text>
+        <text class="t-s" x="394" y="320">Speculative rollout &#x2192; Critic: constraint breach</text>
+        <text class="t-badge t-bad" x="716" y="302" text-anchor="end">LOSER</text>
+      </g>
+
+      <!-- ARROWS 2 -> 3 (COMMIT & DISCARD) -->
+      <path class="wire" d="M730 238 H764 V120 H786" marker-end="url(#d3-at)"/>
+      <path class="flow teal" d="M730 238 H764 V120 H786"/>
+      <path class="dot teal" pathLength="100" d="M730 238 H764 V120 H786" style="--d:0.5s"/>
+
+      <path class="wire" d="M730 165 H752 V282 H786" marker-end="url(#d3-ab)"/>
+      <path class="wire" d="M730 311 H786" marker-end="url(#d3-ab)"/>
+      <path class="flow bad slow" d="M730 311 H786"/>
+
+      <!-- STAGE 3: COMMIT VS DISCARD -->
+      <g class="rise" style="--d:0.26s">
+        <rect class="zone teal" x="788" y="24" width="308" height="176" rx="14"/>
+        <text class="t-k t-teal" x="806" y="46">3A. ATTESTED BRANCH COMMIT</text>
+        <text class="t-h" x="806" y="70">Promote Winning Branch</text>
+        <rect class="box teal" x="806" y="84" width="272" height="44" rx="8"/>
+        <text class="t-s t-teal" x="818" y="102">Atomic promote into canonical store</text>
+        <text class="t-xs" x="818" y="118">Preserves branch_id provenance edge</text>
+        <rect class="box" x="806" y="138" width="272" height="44" rx="8"/>
+        <text class="t-s" x="818" y="156">Appends V-4 signed_events record</text>
+        <text class="t-xs" x="818" y="172">Cryptographic audit chain intact</text>
+
+        <rect class="zone bad" x="788" y="216" width="308" height="140" rx="14"/>
+        <text class="t-k t-bad" x="806" y="238">3B. ZERO-POLLUTION DISCARD</text>
+        <text class="t-h" x="806" y="262">Drop 15 Losing Branches</text>
+        <text class="t-s" x="806" y="286">· 0 leaked rows in canonical memory</text>
+        <text class="t-s" x="806" y="304">· 0 audit-chain or index pollution</text>
+        <text class="t-s t-bad" x="806" y="324">· Instant CoW namespace reclamation</text>
+      </g>
+
+      <!-- DOWN ARROW TO CAUSAL KG -->
+      <path class="wire" d="M942 200 V212 M175 356 V384" marker-end="url(#d3-as)"/>
+      <path class="wire" d="M554 356 V384" marker-end="url(#d3-as)"/>
+
+      <!-- STAGE 4: CAUSAL & COUNTERFACTUAL KG -->
+      <g class="rise" style="--d:0.36s">
+        <rect class="zone slate" x="24" y="386" width="1072" height="172" rx="14"/>
+        <text class="t-k t-slate" x="42" y="408">4. FIRST-CLASS CAUSAL &amp; COUNTERFACTUAL KNOWLEDGE GRAPH (SQLite + PostgreSQL / Apache AGE PARITY)</text>
+
+        <rect class="box acc" x="42" y="424" width="156" height="58" rx="9"/>
+        <text class="t-m t-a" x="120" y="448" text-anchor="middle">caused</text>
+        <text class="t-xs" x="120" y="467" text-anchor="middle">state &#x2192; effect</text>
+
+        <rect class="box teal" x="214" y="424" width="156" height="58" rx="9"/>
+        <text class="t-m t-teal" x="292" y="448" text-anchor="middle">prevented</text>
+        <text class="t-xs" x="292" y="467" text-anchor="middle">veto / hazard block</text>
+
+        <rect class="box" x="386" y="424" width="168" height="58" rx="9"/>
+        <text class="t-m" x="470" y="448" text-anchor="middle">transitioned_to</text>
+        <text class="t-xs" x="470" y="467" text-anchor="middle">step t &#x2192; step t+1</text>
+
+        <rect class="box acc" x="570" y="424" width="164" height="58" rx="9"/>
+        <text class="t-m t-a" x="652" y="448" text-anchor="middle">action_outcome</text>
+        <text class="t-xs" x="652" y="467" text-anchor="middle">do(a) &#x2192; cost / reward</text>
+
+        <rect class="box slate" x="750" y="424" width="164" height="58" rx="9"/>
+        <text class="t-m t-slate" x="832" y="448" text-anchor="middle">counterfactual_of</text>
+        <text class="t-xs" x="832" y="467" text-anchor="middle">alt-action branch</text>
+
+        <rect class="box slate" x="930" y="424" width="148" height="58" rx="9"/>
+        <text class="t-m t-slate" x="1004" y="448" text-anchor="middle">rollout_branch_of</text>
+        <text class="t-xs" x="1004" y="467" text-anchor="middle">CoW fork lineage</text>
+
+        <rect class="box" x="42" y="496" width="1036" height="46" rx="9"/>
+        <text class="t-s" x="60" y="516">Optional structural intervention metadata: <tspan class="t-a">do_action_ref</tspan> &amp; <tspan class="t-a">cost_delta</tspan> · Causal <tspan class="t-teal">find_paths</tspan> parity across SQLite &amp; PG/AGE.</text>
+        <text class="t-xs" x="60" y="533">100% backwards-compatible with all 9 shipped v1.0.x MemoryLink relations (related_to, supersedes, contradicts, derived_from, reflects_on, derives_from, decomposes_into, depends_on, advances).</text>
+      </g>
+    </svg>
+  </figure>
+  <p class="am-figcap"><b>Acceptance proof target (Pillar 2):</b> End-to-end JEPA critic loop across both SQLite and PostgreSQL &mdash; ingest <code>10,000</code> transitions across <code>500</code> episodes, fork <code>16</code> parallel speculative rollout branches, score cost/outcome trajectories, commit the winning branch, discard <code>15</code> losing branches, and verify <code>0</code> leaked rows with an intact V-4 <code>signed_events</code> hash chain.</p>
+</div></section>
+
+<!-- DIAGRAM 4: MULTI-NODE ZERO-PLAINTEXT HIVE & ASI POSTURE -->
+<section class="am-sec alt" id="diagram-4"><div class="am-wrap">
+  <div class="am-sec-h">
+    <span class="am-eyebrow">Diagram 4 &middot; Operational Architecture (Pillar 4 &mdash; Closes K4 Trust &amp; Scale Gaps)</span>
+    <h2>Multi-node <code>N &ge; 16</code> zero-plaintext hive &amp; <span class="a">machine-verifiable ASI posture</span>.</h2>
+    <p>An autonomous ASI selecting its own memory substrate verifies <b>cryptographic proofs, not marketing prose</b>. Pillar 4 adds PostgreSQL <code>FORCE ROW LEVEL SECURITY</code> as an independent second enforcement plane, closes <code>#8278</code> with client-origin reader-scoped E2E ciphertext envelopes (<code>0</code> plaintext bytes on relay peers), migrates to hybrid Post-Quantum Cryptography (<code>Ed25519 + ML-DSA</code> / <code>ML-KEM</code>, <code>#10521</code>), enforces §2.6 decorrelated multi-reflector quorum in the substrate, benchmarks real cross-host federation at <code>4 / 8 / 16+</code> nodes, and emits one signed attestation bundle via <code>ai-memory prove-posture --json</code>.</p>
+  </div>
+  <div class="am-legend">
+    <span><i></i>ML-KEM sealed E2E ciphertext sync</span>
+    <span><i class="teal"></i>cryptographic proof / quorum verification</span>
+    <span><i class="bad"></i>untrusted relay (0 plaintext bytes)</span>
+  </div>
+  <figure class="am-fig" style="--fig-min:960px">
+    <svg class="dg" viewBox="0 0 1120 600" role="img" aria-labelledby="d4-title" aria-describedby="d4-desc" xmlns="http://www.w3.org/2000/svg">
+      <title id="d4-title">Multi-Node Zero-Plaintext Federated Hive and Machine-Verifiable ASI Posture</title>
+      <desc id="d4-desc">Operational trust-boundary diagram showing Org/ASI Peer A with client-origin reader-scoped E2E envelopes, hybrid PQC, and PostgreSQL FORCE RLS syncing ML-KEM sealed ciphertext through Untrusted Relay / Jurisdiction B (which stores 0 plaintext bytes) to Auditor / Regulator / ASI Peer C across N greater than or equal to 16 nodes; below, substrate-enforced section 2.6 N-of-M decorrelated multi-reflector quorum and the signed ai-memory prove-posture --json manifest.</desc>
+      <defs>
+        <marker id="d4-aa" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow acc"/></marker>
+        <marker id="d4-at" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow teal"/></marker>
+        <marker id="d4-ab" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow bad"/></marker>
+      </defs>
+
+      <!-- TOP HEADER -->
+      <text class="t-k" x="560" y="24" text-anchor="middle">CROSS-ASI · CROSS-ENTERPRISE · CROSS-JURISDICTION FEDERATED HIVE (BENCHMARKED AT N = 4, 8, 16+ NODES)</text>
+
+      <!-- BOUNDARY A -->
+      <g class="rise">
+        <rect class="zone teal" x="24" y="40" width="328" height="254" rx="15"/>
+        <text class="t-k t-teal" x="42" y="62">TRUST BOUNDARY A · ORG / ASI PEER</text>
+        <text class="t-h" x="42" y="84">Origin Writer Cluster</text>
+
+        <rect class="box teal" x="42" y="98" width="292" height="44" rx="8"/>
+        <text class="t-s t-teal" x="54" y="116">Reader-Scoped E2E Key Envelopes (#8278)</text>
+        <text class="t-xs" x="54" y="132">Encrypts payload + latents before wire</text>
+
+        <rect class="box" x="42" y="150" width="292" height="44" rx="8"/>
+        <text class="t-s" x="54" y="168">Hybrid PQC (#10521): Ed25519 + ML-DSA</text>
+        <text class="t-xs" x="54" y="184">ML-KEM (FIPS 203) envelope + mTLS wrap</text>
+
+        <rect class="box acc" x="42" y="202" width="292" height="76" rx="8"/>
+        <text class="t-s t-a" x="54" y="220">PG FORCE ROW LEVEL SECURITY (#2647)</text>
+        <text class="t-xs" x="54" y="236">SET LOCAL app.principal_id / namespaces</text>
+        <text class="t-xs" x="54" y="251">Non-superuser, non-BYPASSRLS DB role</text>
+        <text class="t-xs t-teal" x="54" y="266">Raw SQL bypass test &#x2192; 0 rows / denied</text>
+      </g>
+
+      <!-- SYNC WIRE A <-> B -->
+      <path class="wire" d="M352 162 H394" marker-start="url(#d4-aa)" marker-end="url(#d4-aa)"/>
+      <path class="flow" d="M352 162 H394"/>
+      <path class="dot" pathLength="100" d="M352 162 H394"/>
+      <text class="t-xs t-a" x="373" y="148" text-anchor="middle">ML-KEM</text>
+      <text class="t-xs" x="373" y="182" text-anchor="middle">E2E sync</text>
+
+      <!-- BOUNDARY B: UNTRUSTED RELAY -->
+      <g class="rise" style="--d:0.12s">
+        <rect class="zone bad" x="396" y="40" width="328" height="254" rx="15"/>
+        <text class="t-k t-bad" x="414" y="62">BOUNDARY B · UNTRUSTED RELAY</text>
+        <text class="t-h" x="414" y="84">Relay / Foreign Jurisdiction</text>
+
+        <rect class="box bad" x="414" y="98" width="292" height="58" rx="9"/>
+        <text class="t-m t-bad" x="560" y="121" text-anchor="middle">0 PLAINTEXT BYTES ON DISK</text>
+        <text class="t-xs" x="560" y="140" text-anchor="middle">Opaque ciphertext + encrypted latent blobs</text>
+
+        <rect class="box" x="414" y="166" width="292" height="50" rx="8"/>
+        <text class="t-s" x="426" y="185">Signed Routing &amp; Provenance Only</text>
+        <text class="t-xs" x="426" y="202">Verifies peer sigs · never holds reader DEKs</text>
+
+        <rect class="box" x="414" y="226" width="292" height="52" rx="8"/>
+        <text class="t-s" x="426" y="245">Adversarial DB Storage Proof</text>
+        <text class="t-xs" x="426" y="262">Raw non-reader DB scan = 0 bytes recoverable</text>
+      </g>
+
+      <!-- SYNC WIRE B <-> C -->
+      <path class="wire" d="M724 162 H766" marker-start="url(#d4-aa)" marker-end="url(#d4-aa)"/>
+      <path class="flow" d="M724 162 H766"/>
+      <path class="dot" pathLength="100" d="M724 162 H766" style="--d:0.8s"/>
+      <text class="t-xs t-a" x="745" y="148" text-anchor="middle">ML-KEM</text>
+      <text class="t-xs" x="745" y="182" text-anchor="middle">E2E sync</text>
+
+      <!-- BOUNDARY C: AUDITOR / REGULATOR / PEER ASI -->
+      <g class="rise" style="--d:0.24s">
+        <rect class="zone gold" x="768" y="40" width="328" height="254" rx="15"/>
+        <text class="t-k t-a" x="786" y="62">TRUST BOUNDARY C · AUDITOR / PEER</text>
+        <text class="t-h" x="786" y="84">External ASI / Regulator</text>
+
+        <rect class="box acc" x="786" y="98" width="292" height="50" rx="8"/>
+        <text class="t-s t-a" x="798" y="117">Independent Cryptographic Audit</text>
+        <text class="t-xs" x="798" y="134">Verifies V-4 chain + PQC sigs offline</text>
+
+        <rect class="box" x="786" y="158" width="292" height="50" rx="8"/>
+        <text class="t-s" x="798" y="177">Scoped Reader Decryption Only</text>
+        <text class="t-xs" x="798" y="194">Epoch rotation + revocation enforced</text>
+
+        <rect class="box teal" x="786" y="218" width="292" height="60" rx="8"/>
+        <text class="t-s t-teal" x="798" y="237">No Shared Weights · No Shared HBM</text>
+        <text class="t-xs" x="798" y="253">Evaluates signed prove-posture --json</text>
+        <text class="t-xs" x="798" y="268">Real RTT/loss partition-heal N &ge; 16</text>
+      </g>
+
+      <!-- BOTTOM LEFT: §2.6 MULTI-REFLECTOR QUORUM -->
+      <g class="rise" style="--d:0.34s">
+        <rect class="zone solid" x="24" y="324" width="522" height="252" rx="15"/>
+        <text class="t-k" x="42" y="346">SUBSTRATE-ENFORCED §2.6 MULTI-REFLECTOR QUORUM (PILLAR 4D)</text>
+
+        <rect class="box teal" x="42" y="364" width="146" height="52" rx="8"/>
+        <text class="t-s t-teal" x="115" y="384" text-anchor="middle">Reflector 1</text>
+        <text class="t-xs" x="115" y="401" text-anchor="middle">Lineage Family A</text>
+
+        <rect class="box acc" x="42" y="426" width="146" height="52" rx="8"/>
+        <text class="t-s t-a" x="115" y="446" text-anchor="middle">Reflector 2</text>
+        <text class="t-xs" x="115" y="463" text-anchor="middle">Lineage Family B</text>
+
+        <rect class="box slate" x="42" y="488" width="146" height="52" rx="8"/>
+        <text class="t-s t-slate" x="115" y="508" text-anchor="middle">Reflector 3</text>
+        <text class="t-xs" x="115" y="525" text-anchor="middle">Lineage Family C</text>
+
+        <path class="wire" d="M188 390 H220 V452 H238" marker-end="url(#d4-at)"/>
+        <path class="wire" d="M188 452 H238" marker-end="url(#d4-at)"/>
+        <path class="wire" d="M188 514 H220 V452 H238" marker-end="url(#d4-at)"/>
+
+        <rect class="box teal" x="240" y="378" width="286" height="90" rx="10"/>
+        <text class="t-m t-teal" x="256" y="399">N-of-M Quorum Gate (N &ge; 3 strict)</text>
+        <text class="t-s" x="256" y="418">Distinct (model_provider_key, digest)</text>
+        <text class="t-xs" x="256" y="435">+ empirical decorrelation probe</text>
+        <text class="t-xs t-teal" x="256" y="453">&#x2192; Accepts bias_displaced = true</text>
+
+        <rect class="box bad" x="240" y="480" width="286" height="76" rx="10"/>
+        <text class="t-m t-bad" x="256" y="501">STRUCTURAL REFUSAL ON ECHO</text>
+        <text class="t-s" x="256" y="520">Same-family / below-quorum reflection</text>
+        <text class="t-xs t-bad" x="256" y="538">&#x2192; QuorumNotMet / SameLineageRefused</text>
+      </g>
+
+      <!-- BOTTOM RIGHT: PROVE-POSTURE MANIFEST -->
+      <g class="rise" style="--d:0.42s">
+        <rect class="zone teal" x="574" y="324" width="522" height="252" rx="15"/>
+        <text class="t-k t-teal" x="592" y="346">MACHINE-VERIFIABLE ASI SELECTION PROOF (PILLAR 4F)</text>
+        <text class="t-h" x="592" y="370">ai-memory prove-posture --json</text>
+        <text class="t-s" x="592" y="390">Single cryptographically signed JSON attestation verified without trusting prose:</text>
+
+        <rect class="box" x="592" y="404" width="234" height="44" rx="8"/>
+        <text class="t-s t-teal" x="604" y="422">1. PG FORCE RLS Proof</text>
+        <text class="t-xs" x="604" y="438">non-BYPASSRLS role verified</text>
+
+        <rect class="box" x="842" y="404" width="234" height="44" rx="8"/>
+        <text class="t-s t-teal" x="854" y="422">2. E2E Ciphertext Proof</text>
+        <text class="t-xs" x="854" y="438">0 plaintext bytes on relay peer</text>
+
+        <rect class="box" x="592" y="458" width="234" height="44" rx="8"/>
+        <text class="t-s t-a" x="604" y="476">3. Hybrid PQC Suite Proof</text>
+        <text class="t-xs" x="604" y="492">Ed25519+ML-DSA &amp; ML-KEM</text>
+
+        <rect class="box" x="842" y="458" width="234" height="44" rx="8"/>
+        <text class="t-s t-a" x="854" y="476">4. §2.6 Quorum Policy</text>
+        <text class="t-xs" x="854" y="492">attested N-of-M family rule</text>
+
+        <rect class="box acc" x="592" y="512" width="484" height="46" rx="8"/>
+        <text class="t-s" x="606" y="531">5. V-4 Hash-Chain Root  +  6. Pinned CI &amp; Benchmark Commit Digests</text>
+        <text class="t-xs t-a" x="606" y="547">Signed by daemon identity key · verifiable offline by any external ASI or auditor</text>
+      </g>
+
+      <!-- CONNECTOR FROM PEER C DOWN TO PROVE-POSTURE -->
+      <path class="wire" d="M932 294 V322" marker-end="url(#d4-at)"/>
+      <path class="flow teal" d="M932 294 V322"/>
+    </svg>
+  </figure>
+  <p class="am-figcap"><b>Adversarial CI verification (Pillar 4):</b> All six controls ship with red-first adversarial tests &mdash; raw-SQL PG RLS bypass probe, non-reader peer raw storage byte scan, 16-node partition/heal convergence run, same-family single-reflector refusal test, hybrid PQC sign/verify + downgrade refusal test, and offline verification of <code>ai-memory prove-posture --json</code>.</p>
+</div></section>
+
+<!-- FIVE PILLARS TECHNICAL BREAKDOWN -->
+<section class="am-sec" id="pillars"><div class="am-wrap">
+  <div class="am-sec-h">
+    <span class="am-eyebrow">Detailed Engineering Specification &middot; Issue #10765</span>
+    <h2>All five proposed <span class="a">v1.1.0</span> pillars &amp; acceptance criteria.</h2>
+    <p>Every item below is tracked under <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10765" target="_blank" rel="noopener"><code>#10765</code></a> (parent umbrella <code>#10357</code>) with explicit, testable, fail-closed acceptance criteria. Precursor groundwork in <code>#10749</code> (<code>v1.0.3</code>&ndash;<code>v1.0.5</code>) delivers <code>pgvector 1.0.0</code>, the 13-crate workspace decomposition, and <code>#8278</code> pre-wiring ahead of <code>v1.1.0</code> kickoff.</p>
+  </div>
+
+  <div class="am-grid two">
+    <!-- PILLAR 1 -->
+    <div class="am-card gold">
+      <div class="pillar-head">
+        <span class="am-badge gold">Pillar 1</span>
+        <span class="am-badge lim">Closes K1 &amp; K2</span>
+      </div>
+      <h3>Dual-Representation Records &amp; High-Dim Latent Tier</h3>
+      <ul>
+        <li><b>1A. Canonical Anchor + <code>memory_latents</code> (<code>v110</code>+ SQLite &amp; PG parity):</b> Pairs every canonical memory (<code>canonical_anchor_uri</code>, content digest, optional summary) with multi-space typed vectors (<code>f32</code>, <code>f16</code>/<code>halfvec</code>, <code>bf16</code>, <code>i8</code>/<code>binary</code>), isolated from text <code>embedding_space</code>.</li>
+        <li><b>Append-only epochs:</b> Immutable content-addressed <code>(encoder_id, encoder_version, adapter_digest, epoch)</code> rows merged strictly by set-union + attested supersession &mdash; never LWW vector blending.</li>
+        <li><b>1B &amp; 1C. 3-Tier Vector Engine:</b> Edge <code>ai-memory-index</code> (SQLite), Enterprise <code>pgvector 1.0.0</code> (<code>&le; 2k</code> <code>vector</code>, <code>&le; 4k</code> <code>halfvec</code>, <code>&le; 64k</code> <code>bit</code>) + pure-Rust <code>pgvectorscale</code> StreamingDiskANN inside one PG ACID/RLS TX, and opt-in feature-gated <code>ai-memory-cold-lance</code> (<code>#8223</code>).</li>
+        <li><b>1D. Rolling Re-Projection (supersedes <code>#2169</code>):</b> <code>encoder_registry</code> + resumable, attested <code>memory_latent_reproject</code> cutover with fail-closed cross-encoder mismatch refusal.</li>
+      </ul>
+      <div class="ac-box">
+        <b>Acceptance Criteria:</b>
+        <ul>
+          <li>Store &amp; ANN-recall <code>1024</code>, <code>2048</code>, <code>4096</code> (<code>halfvec</code>), and <code>8192+</code> latents with zero text decoding.</li>
+          <li>Unbridged cross-encoder recall fails closed with a typed error.</li>
+          <li><code>forget</code> erases latents across all active tiers; default builds carry zero DataFusion/Lance bloat.</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- PILLAR 2 -->
+    <div class="am-card gold">
+      <div class="pillar-head">
+        <span class="am-badge gold">Pillar 2</span>
+        <span class="am-badge lim">Closes K3</span>
+      </div>
+      <h3>World-Model Trajectories, Causal KG &amp; CoW Rollouts</h3>
+      <ul>
+        <li><b>2A. <code>memory_trajectories</code>:</b> Native attested transition tuple <code>(trajectory_id, episode_id, step_index, state_ref, state_latent_ref, action_payload, action_latent_ref, next_state_ref, next_state_latent_ref, cost_value, outcome_value, outcome_unit, terminal, model_attestation, producer_sig)</code> with batch append &amp; episode-window queries.</li>
+        <li><b>Semantic separation:</b> Strictly separates world-model <code>cost</code>/<code>outcome</code> (energy, reward, safety penalty) from epistemic <code>confidence</code>.</li>
+        <li><b>2B. 6 Causal &amp; Counterfactual KG Edges:</b> Adds <code>caused</code>, <code>prevented</code>, <code>transitioned_to</code>, <code>action_outcome</code>, <code>counterfactual_of</code>, and <code>rollout_branch_of</code> with optional <code>(do_action_ref, cost_delta)</code> metadata across SQLite + PostgreSQL/AGE while keeping all 9 <code>v1.0.x</code> relations intact.</li>
+        <li><b>2C. Copy-on-Write Speculative Rollout Forks:</b> Isolated <code>branch_id</code> / <code>parent_branch_id</code> / <code>fork_seq</code> workspaces supporting atomic attested <code>commit</code> or zero-pollution <code>discard</code>.</li>
+      </ul>
+      <div class="ac-box">
+        <b>Acceptance Criteria:</b>
+        <ul>
+          <li>JEPA critic loop (SQLite &amp; PG): ingest <code>10,000</code> transitions / <code>500</code> episodes, fork <code>16</code> parallel branches, commit winner, discard <code>15</code> losers &rarr; <code>0</code> leaked rows &amp; intact V-4 chain.</li>
+          <li>Causal <code>find_paths</code> parity across SQLite &harr; PostgreSQL + AGE.</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- PILLAR 3 -->
+    <div class="am-card teal">
+      <div class="pillar-head">
+        <span class="am-badge teal">Pillar 3</span>
+        <span class="am-badge lim">Closes K4 Transport</span>
+      </div>
+      <h3>Machine-Speed Binary Wire Plane &amp; Control Parity</h3>
+      <ul>
+        <li><b>3A. Apache Arrow Flight &amp; gRPC / Protobuf (Apache-2.0):</b> Dedicated binary data plane (<code>ai-memory-flight</code> / <code>ai-memory-grpc</code>) for zero-copy columnar tensor batch streams and low-latency point ops / rollout forks, while keeping MCP and REST HTTP intact as the human/tool control plane.</li>
+        <li><b>3B. Zero Auth Bypass Surface:</b> Identical mTLS client-cert identity binding, Ed25519/PQC write signatures, namespace/RBAC authorization, rate/quota checks, and V-4 <code>signed_events</code> logging enforced across HTTP, MCP, Arrow Flight, and gRPC (gated by a CI route/RPC parity matrix).</li>
+        <li><b>3C. Close Control-Plane Cliffs:</b> Retire all remaining <code>13/97</code> <code>501</code> PostgreSQL unique HTTP path parity gaps (<code>#2803</code>) and add PostgreSQL backend support to stdio MCP (<code>#1675</code>).</li>
+      </ul>
+      <div class="ac-box">
+        <b>Acceptance Criteria:</b>
+        <ul>
+          <li>Bare-metal benchmark proves <code>&ge; 10&times;</code> throughput and <code>&ge; 5&times;</code> lower p99 serialization latency vs. JSON/HTTP for <code>1,000</code>-row <code>1024d</code>/<code>4096d</code> latent &amp; trajectory batches.</li>
+          <li>Security parity matrix proves identical caller-binding, tenant isolation, and refusal semantics on binary RPCs.</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- PILLAR 4 -->
+    <div class="am-card teal">
+      <div class="pillar-head">
+        <span class="am-badge teal">Pillar 4</span>
+        <span class="am-badge lim">Closes K4 Proof Gaps</span>
+      </div>
+      <h3>Enterprise &amp; Autonomous ASI-Selection Proofs</h3>
+      <ul>
+        <li><b>4A. PostgreSQL <code>FORCE ROW LEVEL SECURITY</code> (<code>#2647</code>):</b> Independent second enforcement plane via <code>SET LOCAL app.principal_id</code> / <code>allowed_namespaces</code> / <code>role</code> under a non-superuser, non-<code>BYPASSRLS</code> runtime role.</li>
+        <li><b>4B. E2E Ciphertext Federation (completes <code>#8278</code>):</b> Client-origin reader-scoped envelope keys with epoch rotation &amp; revocation; relay peers store <code>0</code> plaintext bytes.</li>
+        <li><b>4C. Multi-Node Federation Bench (<code>N &ge; 16</code>):</b> Reproducible RTT/loss-shaped harness measuring throughput, convergence p50/p95/p99, and audit integrity at <code>4</code>, <code>8</code>, and <code>16+</code> nodes.</li>
+        <li><b>4D. Substrate §2.6 Quorum:</b> <code>N</code>-of-<code>M</code> (<code>N &ge; 3</code> strict) distinct attested <code>(model_provider_key, model_digest)</code> reflectors; refuses same-lineage reflection structurally (adjudicated with <code>#1171</code> panel).</li>
+        <li><b>4E. Hybrid PQC (<code>#10521</code>):</b> <code>Ed25519 + ML-DSA</code> (FIPS 204) signatures + <code>ML-KEM</code> (FIPS 203) key encapsulation with dual-verify migration windows.</li>
+        <li><b>4F. <code>ai-memory prove-posture --json</code>:</b> Signed machine-verifiable JSON posture manifest bundling RLS, E2E, PQC, §2.6 quorum, V-4 root, and pinned commit digests.</li>
+      </ul>
+      <div class="ac-box">
+        <b>Acceptance Criteria:</b>
+        <ul>
+          <li>6 red-first adversarial CI proofs: raw-SQL RLS bypass (0 rows), non-reader DB ciphertext scan (0 bytes), 16-node partition/heal convergence, same-family single-reflector refusal, PQC downgrade refusal, and offline <code>prove-posture --json</code> verification.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div></section>
+
+<!-- PILLAR 5: §3.6 PERMANENCE PIVOT -->
+<section class="am-sec alt" id="permanence"><div class="am-wrap">
+  <div class="am-sec-h">
+    <span class="am-eyebrow">Pillar 5 &middot; Strategic Anchor Truthfulness (docs/strategy/moonshot-synthesis.md §3.6)</span>
+    <h2>Replacing brittle LLM assumptions with <span class="a">architecture-invariant truths</span>.</h2>
+    <p>In <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/strategy/moonshot-synthesis.md" target="_blank" rel="noopener"><code>docs/strategy/moonshot-synthesis.md</code></a> §3.6, the original permanence premise leaned on <i>"context-is-volatile, weights-are-frozen, knowledge-cutoff-is-a-wall."</i> Online continual learning, JEPA world models, and mutable-weight ASI can invalidate frozen-weights assumptions. Pillar 5 anchors the substrate on four computational truths that remain invariant regardless of model architecture (reviewed with the <code>#1171</code> heterogeneous evaluator panel):</p>
+  </div>
+
+  <div class="am-grid">
+    <div class="am-card gold">
+      <span class="am-k">Truth 01 &middot; Plurality</span>
+      <h3>Multi-agent plurality</h3>
+      <p>Instances and species of intelligence are plural, never one monolithic weight matrix. Coordination, leases, provenance, and shared causal history require an external substrate owned by no single model instance.</p>
+    </div>
+    <div class="am-card teal">
+      <span class="am-k">Truth 02 &middot; Trust Boundaries</span>
+      <h3>Untrusted &amp; jurisdictional boundaries</h3>
+      <p>Two competing ASIs, two enterprises, or an ASI and a regulator will never merge internal weights or HBM scratchpads. Every cross-boundary interaction requires cryptographic envelopes, RLS, and verifiable proofs.</p>
+    </div>
+    <div class="am-card gold">
+      <span class="am-k">Truth 03 &middot; Continuity</span>
+      <h3>Cross-architecture &amp; cross-generation continuity</h3>
+      <p>Encoders, world models, and cognitive architectures churn faster than physical, legal, and causal reality. Anchored dual-representation records and rolling re-projection preserve continuity across model generations.</p>
+    </div>
+    <div class="am-card teal">
+      <span class="am-k">Truth 04 &middot; Structural Safety</span>
+      <h3>Non-poisoned self-improvement &amp; structural stoppability</h3>
+      <p>External governed experience, substrate-enforced §2.6 decorrelated multi-reflector quorum, and cryptographic non-repudiation survive where behavioral alignment alone fails.</p>
+    </div>
+  </div>
+</div></section>
+
+<!-- DIAGRAM 5: RELEASE RUNWAY & 3-SWARM EXECUTION MAP -->
+<section class="am-sec" id="diagram-5"><div class="am-wrap">
+  <div class="am-sec-h">
+    <span class="am-eyebrow">Diagram 5 &middot; Operational Execution Map &amp; Governance Gate</span>
+    <h2>Strict release runway: <span class="a">v1.0.x precursor &rarr; Operator Gate &rarr; v1.1.0 Waves A / B / C</span>.</h2>
+    <p>Strict release discipline protects production stability: <b>zero <code>v1.1.0</code> feature code enters <code>v1.0.3</code>, <code>v1.0.4</code>, or <code>v1.0.5</code></b>. Only the <code>#10749</code> precursor foundation (<code>pgvector 1.0.0</code>, the 13-crate workspace decomposition, and <code>#8278</code> pre-wiring seams) ships in <code>v1.0.x</code>. Execution of <code>v1.1.0</code> begins only after <code>v1.0.5</code> publishes green across all 7 channels, <code>#10749</code> closes, and the biologic operator explicitly authorizes kickoff.</p>
+  </div>
+  <div class="am-legend">
+    <span><i></i>precursor v1.0.x runway (#10749)</span>
+    <span><i class="bad"></i>hard biologic operator approval gate</span>
+    <span><i class="teal"></i>3-swarm parallel v1.1.0 waves (#10765)</span>
+  </div>
+  <figure class="am-fig" style="--fig-min:960px">
+    <svg class="dg" viewBox="0 0 1120 468" role="img" aria-labelledby="d5-title" aria-describedby="d5-desc" xmlns="http://www.w3.org/2000/svg">
+      <title id="d5-title">Release Runway and 3-Swarm Parallel Execution Map for v1.1.0</title>
+      <desc id="d5-desc">Sequencing map showing the v1.0.2 shipped baseline through v1.0.3 (pgvector 1.0.0 and 13-crate workspace), v1.0.4 (stabilization), and v1.0.5 (#8278 key-envelope seams) under #10749, followed by a hard biologic operator approval gate, and then v1.1.0 Waves A (Foundation and Contracts), B (Data Plane and World Model), and C (Crypto, Scale, and 4-Pillar Certification) executing in 3 parallel swarms.</desc>
+      <defs>
+        <marker id="d5-aa" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow acc"/></marker>
+        <marker id="d5-at" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow teal"/></marker>
+        <marker id="d5-ab" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow bad"/></marker>
+      </defs>
+
+      <!-- LEFT TRACK: PRECURSOR v1.0.x -->
+      <g class="rise">
+        <rect class="zone solid" x="24" y="24" width="296" height="356" rx="15"/>
+        <text class="t-k" x="42" y="46">PRECURSOR RUNWAY (#10749)</text>
+
+        <rect class="box teal" x="42" y="60" width="260" height="58" rx="9"/>
+        <text class="t-m t-teal" x="56" y="80">v1.0.2  ·  SHIPPED (2026-12-18)</text>
+        <text class="t-xs" x="56" y="97">PG 19 hot paths · WAL pool · O(L&#xB2;) fix</text>
+        <text class="t-xs t-teal" x="56" y="110">92.72% cov (708/708) · 43/43 CI</text>
+
+        <path class="wire" d="M172 118 V134" marker-end="url(#d5-aa)"/>
+
+        <rect class="box acc" x="42" y="136" width="260" height="54" rx="9"/>
+        <text class="t-m t-a" x="56" y="156">v1.0.3  ·  Patch 3 (In Progress)</text>
+        <text class="t-xs" x="56" y="173">pgvector 1.0.0 + 13-Crate Workspace</text>
+
+        <path class="wire" d="M172 190 V206" marker-end="url(#d5-aa)"/>
+
+        <rect class="box" x="42" y="208" width="260" height="50" rx="9"/>
+        <text class="t-m" x="56" y="228">v1.0.4  ·  Patch 4</text>
+        <text class="t-xs" x="56" y="245">Modularization &amp; Parity Hardening</text>
+
+        <path class="wire" d="M172 258 V274" marker-end="url(#d5-aa)"/>
+
+        <rect class="box" x="42" y="276" width="260" height="54" rx="9"/>
+        <text class="t-m" x="56" y="296">v1.0.5  ·  Patch 5 (#10749 Close)</text>
+        <text class="t-xs" x="56" y="313">#8278 Key-Envelope Seams Pre-Wired</text>
+
+        <text class="t-xs t-bad" x="172" y="360" text-anchor="middle">ZERO v1.1.0 FEATURE CODE IN v1.0.x</text>
+      </g>
+
+      <!-- WIRE TRACK -> GATE -->
+      <path class="wire" d="M320 202 H352" marker-end="url(#d5-ab)"/>
+      <path class="flow bad" d="M320 202 H352"/>
+
+      <!-- CENTER: HARD BIOLOGIC OPERATOR GATE -->
+      <g class="rise" style="--d:0.15s">
+        <rect class="box bad" x="354" y="24" width="126" height="356" rx="15"/>
+        <text class="t-badge t-bad" x="417" y="64" text-anchor="middle">HARD</text>
+        <text class="t-badge t-bad" x="417" y="82" text-anchor="middle">OPERATOR</text>
+        <text class="t-badge t-bad" x="417" y="100" text-anchor="middle">APPROVAL</text>
+        <text class="t-badge t-bad" x="417" y="118" text-anchor="middle">GATE</text>
+        <line x1="374" y1="138" x2="460" y2="138" stroke="var(--critical)" stroke-width="1.2" stroke-dasharray="3 3"/>
+        <text class="t-xs" x="417" y="168" text-anchor="middle">1. v1.0.5 GREEN</text>
+        <text class="t-xs" x="417" y="184" text-anchor="middle">all 7 channels</text>
+        <text class="t-xs" x="417" y="216" text-anchor="middle">2. #10749</text>
+        <text class="t-xs" x="417" y="232" text-anchor="middle">epic closed</text>
+        <text class="t-xs" x="417" y="264" text-anchor="middle">3. Biologic</text>
+        <text class="t-xs" x="417" y="280" text-anchor="middle">operator</text>
+        <text class="t-xs t-bad" x="417" y="296" text-anchor="middle">explicit GO</text>
+        <circle class="pulse" cx="417" cy="340" r="6"/>
+        <circle class="ring" cx="417" cy="340" r="10"/>
+      </g>
+
+      <!-- WIRE GATE -> WAVES -->
+      <path class="wire" d="M480 202 H512" marker-end="url(#d5-at)"/>
+      <path class="flow teal" d="M480 202 H512"/>
+      <path class="dot teal" pathLength="100" d="M480 202 H512" style="--d:0.6s"/>
+
+      <!-- RIGHT TRACK: 3-SWARM PARALLEL WAVES -->
+      <g class="rise" style="--d:0.26s">
+        <rect class="zone gold" x="514" y="24" width="582" height="356" rx="15"/>
+        <text class="t-k t-a" x="534" y="46">v1.1.0 EXECUTION  ·  3-SWARM PARALLEL WAVES (PROPOSED #10765)</text>
+
+        <!-- WAVE A -->
+        <rect class="box" x="534" y="64" width="542" height="82" rx="10"/>
+        <text class="t-h" x="552" y="87">Wave A &middot; Foundation &amp; Contracts</text>
+        <text class="t-s" x="552" y="108">· Pillar 5: moonshot-synthesis.md §3.6 + #1171 heterogeneous panel review</text>
+        <text class="t-s" x="552" y="125">· Pillar 1A/1B: dual-rep schema + pgvector 1.0 halfvec · 4A: PG FORCE RLS · 4D: §2.6 spec</text>
+
+        <path class="wire" d="M805 146 V164" marker-end="url(#d5-aa)"/>
+        <path class="flow" d="M805 146 V164"/>
+
+        <!-- WAVE B -->
+        <rect class="box acc" x="534" y="166" width="542" height="86" rx="10"/>
+        <text class="t-h" x="552" y="189">Wave B &middot; Binary Data Plane &amp; World Model</text>
+        <text class="t-s" x="552" y="210">· Pillar 1B/1C/1D: pgvectorscale DiskANN + opt-in cold-lance (#8223) + reproject</text>
+        <text class="t-s" x="552" y="227">· Pillar 2: trajectories, 6 causal edges, CoW forks · Pillar 3: Arrow Flight/gRPC + parity</text>
+
+        <path class="wire" d="M805 252 V270" marker-end="url(#d5-at)"/>
+        <path class="flow teal" d="M805 252 V270"/>
+
+        <!-- WAVE C -->
+        <rect class="box teal" x="534" y="272" width="542" height="90" rx="10"/>
+        <text class="t-h" x="552" y="295">Wave C &middot; Crypto, Scale &amp; 4-Pillar Certification</text>
+        <text class="t-s" x="552" y="316">· Pillar 4B: E2E ciphertext federation (#8278) · Pillar 4E: hybrid PQC (#10521)</text>
+        <text class="t-s" x="552" y="333">· Pillar 4C: N &ge; 16 cross-host bench · Pillar 4F: prove-posture --json + 4-Pillar Cert</text>
+      </g>
+
+      <!-- GOVERNANCE FOOTER STRIP -->
+      <g class="rise" style="--d:0.36s">
+        <rect class="box" x="24" y="400" width="1072" height="46" rx="10"/>
+        <text class="t-s" x="560" y="421" text-anchor="middle"><tspan class="t-a">Related Issues:</tspan> Parent #10357 · Stress Test #4404 · Panel #1171 · Cold Lake #8223 · PQC #10521 · PG Parity #2803 · Stdio PG #1675</text>
+        <text class="t-xs" x="560" y="437" text-anchor="middle">Predecessors &amp; Precursors: #2647 (PG RLS) · #2169 (Encoder Re-Projection) · #8278 (E2E Envelopes) · #10749 (v1.0.x Refactor Epic)</text>
+      </g>
+    </svg>
+  </figure>
+  <p class="am-figcap"><b>Governance contract:</b> This blueprint tracks proposed <code>v1.1.0</code> architecture only. Every shipped production capability today lives in <b><code>v1.0.2</code> (Patch 2)</b> &mdash; see <a href="whats-new-v10.html">What's New in v1.0.2</a>, <a href="architectures.html">Current Architectures</a>, and <a href="ARCHITECTURAL_LIMITS.html">Honest Architectural Limits</a>.</p>
+</div></section>
+
+</main>
+
+<footer class="am-foot"><div class="am-wrap">
+  <span>&copy; 2026 AlphaOne LLC &middot; Apache-2.0 &middot; Shipped release: ai-memory v1.0.2 &middot; Proposed v1.1.0 Blueprint (#10765)</span>
+  <span><a href="https://github.com/alphaonedev/ai-memory-mcp">source</a> &middot; <a href="index.html">home</a> &middot; <a href="architectures.html">architectures</a> &middot; <a href="north-star-moonshot.html">north star</a> &middot; <a href="ARCHITECTURAL_LIMITS.html">limits</a></span>
+</div></footer>
+
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability, Data Loss/Destruction, Lawful Use &amp; Indemnification (Apache-2.0 &sect;&sect;8&ndash;9)</h5>
+      <p>To the maximum extent permitted by applicable law, in no event and under no legal theory (whether in tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, goodwill, business interruption, system failure, security breach, or any <strong>data loss, data corruption, data erasure, or data destruction</strong> — arising out of or relating to the use, inability to use, or reliance on the software, automated AI agent actions, or documentation, even if advised of the possibility of such damages. By downloading, deploying, or using ai-memory, you assume <strong>sole and full responsibility</strong> for testing, validating, securing, backing up, operating, and ensuring the strictly <strong>lawful use</strong> of every deployment in compliance with all applicable laws and regulations, and — to the fullest extent permitted by applicable law — you agree to <strong>indemnify, defend, and hold harmless</strong> AlphaOne LLC, its officers, affiliates, contributors, and maintainers from and against any claims, damages, liabilities, losses, and expenses arising out of your use, misuse, deployment, data loss or destruction, or violation of applicable law.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>This page describes a proposed <code>v1.1.0</code> architecture (Issue <code>#10765</code>) for planning only. Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, Apache Arrow, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+  <p class="age-provenance" style="font-size:0.8em;opacity:0.8;margin-top:0.75rem;"><strong>Certified v1.0.x data-tier provenance:</strong> PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7.</p>
+</div></section>
+
+<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle light or dark theme">theme</button>
+<script>
+(function(){var d=document.documentElement;try{var s=localStorage.getItem('aim-site-theme');if(s)d.setAttribute('data-theme',s);}catch(e){}
+var b=document.getElementById('am-themetog');if(!b)return;b.addEventListener('click',function(){var c=d.getAttribute('data-theme');var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');d.setAttribute('data-theme',n);try{localStorage.setItem('aim-site-theme',n);}catch(e){}});})();
+</script>
+</body>
+</html>
