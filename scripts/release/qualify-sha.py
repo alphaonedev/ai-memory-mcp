@@ -211,10 +211,11 @@ def main() -> int:
     if not ok:
         print(
             "qualify-sha: REFUSED — this commit was not qualified by CI. While the release branch tip "
-            "is this SHA, dispatch any missing gating workflow with "
-            "`gh workflow run <file> --ref <release branch>` (ci.yml, c8-precheck.yml, coverage.yml, "
+            "is this SHA, dispatch any missing workflow_dispatch-enabled gating workflow with "
+            "`gh workflow run <file> --ref <release branch>` (ci.yml, coverage.yml, "
             "cert-postgres-age.yml, or postgres-ignored.yml — a dispatch always classifies "
-            "docs_only=false). Re-run any failed workflow, then re-dispatch the release.",
+            "docs_only=false; c8-precheck.yml runs automatically on push to release/** and on PRs). "
+            "Re-run any failed workflow, then re-dispatch the release.",
             file=sys.stderr,
         )
         return 1

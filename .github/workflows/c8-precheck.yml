@@ -65,7 +65,7 @@ on:
   # Statically enforced from here on by rule (d) of
   # scripts/check-required-contexts.sh, which runs in this very workflow.
   push:
-    branches: [main, develop]
+    branches: [main, develop, "release/**"]
   # #5447: rehearsal/** is a PR BASE here (the batch landing line). It is added to
   # pull_request.branches ONLY, never to push.branches: #2506 (both lists edited
   # together), #2523 and #2508 (push must not overlap a PR head such as

@@ -1337,7 +1337,7 @@ ON_PINS: Dict[str, str] = {
     'release.yml':
         '{"workflow_dispatch":{"inputs":{"dry_run":{"default":"true","type":"boolean"},"tag":{"required":"true"}}}}',
     'c8-precheck.yml':
-        '{"merge_group":{"types":"checks_requested"},"pull_request":{"branches":"main, develop, \\"release/**\\", \\"rehearsal/**\\", \\"chain/**\\""},"push":{"branches":"main, develop"}}',
+        '{"merge_group":{"types":"checks_requested"},"pull_request":{"branches":"main, develop, \\"release/**\\", \\"rehearsal/**\\", \\"chain/**\\""},"push":{"branches":"main, develop, \\"release/**\\""}}',
     'publish-ci-image.yml':
         '{"push":{"branches":"\\"release/**\\"","paths":[".github/Dockerfile.ci",".github/workflows/publish-ci-image.yml","deploy/docker-1461/provision/lib.sh","deploy/docker-1461/provision/apply_age_patch.py","deploy/docker-1461/provision/patches/**"]},"workflow_dispatch":null}',
 }
