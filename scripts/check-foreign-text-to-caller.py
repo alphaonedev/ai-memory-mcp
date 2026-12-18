@@ -1089,7 +1089,7 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         if side == 'err':
             ec = callee_err_class(g)
             if ec == 'own': return CLEAN
-            if g.file == 'src/validate.rs': return CLEAN     # the validation module speaks only about the caller's own input
+            if g.file == 'src/validate.rs' or g.file.split('/', 2)[:2] == ['src', 'validate']: return CLEAN     # the validation module speaks only about the caller's own input
             if ec == 'driver': return T(kind_of_type(g.sig), f'{g.name}() returns the driver\'s own error type @ ' + '>'.join(trail))
             # error type String / anyhow / an own enum that CAN wrap a driver error: judged at the callee's
             # own Err SITES — a `?` propagated from a foreign producer, or an `Err(..)` built from one.
@@ -1334,6 +1334,15 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
                 if mm: yield ('deny-reason', mm.group(1) or 'reason', m.start())
 
     # S7: functions whose Err(String) is persisted into a caller-readable record
+    def same_module_tree(a, b):
+        if a == b: return True
+        def mod_root(path):
+            parts = path.split('/')
+            if len(parts) >= 2 and parts[0] == 'src':
+                return parts[1][:-3] if parts[1].endswith('.rs') else parts[1]
+            return path
+        return mod_root(a) == mod_root(b)
+
     RECORD_FNS = set()
     for p, d in files.items():
         text = d['text']
@@ -1347,7 +1356,11 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
                 subj = match_subject(body, arm.start())
                 if subj:
                     for c in re.finditer(r'(?<![A-Za-z0-9_])([a-z_][a-z0-9_]*)\s*\(', subj):
-                        if fns_by_name.get(c.group(1)): RECORD_FNS.add((p, c.group(1)))
+                        cands = fns_by_name.get(c.group(1), [])
+                        same_file = [g for g in cands if g.file == p]
+                        matched = same_file or [g for g in cands if same_module_tree(p, g.file)]
+                        for g in matched:
+                            RECORD_FNS.add((g.file, g.name))
 
     def record_sinks(p):
         text = files[p]['text']
