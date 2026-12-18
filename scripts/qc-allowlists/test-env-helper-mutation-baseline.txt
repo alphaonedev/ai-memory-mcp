@@ -11,7 +11,7 @@
 # reviewable widening -- justify it in review.
 # See the arm (e) header in scripts/check-test-env-lock.sh for the
 # full wrapper enumeration and the documented-exempt fixtures.
-2 src/cli/agents.rs
+2 src/cli/agents/pending_tests.rs
 2 src/cli/doctor.rs
 11 src/cli/recall.rs
 1 src/cli/test_utils.rs

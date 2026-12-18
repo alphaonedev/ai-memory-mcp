@@ -73,7 +73,13 @@ const WHY_TEST_FIXTURE: &str = "integration test fixture: seeds or tampers a san
 /// `(path, sites before the first #[cfg(test)] module, all sites, reason)`.
 const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ("src/background/memories_gauge.rs", 0, 1, WHY_TEST_FIXTURE),
-    ("src/cli/backup.rs", 1, 3, WHY_LOCK),
+    ("src/cli/backup.rs", 1, 1, WHY_LOCK),
+    (
+        concat!("src", "/cli/backup/tests/restore_tests.rs"),
+        2,
+        2,
+        WHY_TEST_FILE,
+    ),
     ("src/cli/boot.rs", 0, 5, WHY_TEST_FIXTURE),
     ("src/cli/doctor.rs", 0, 6, WHY_TEST_FIXTURE),
     ("src/cli/governance_check_action.rs", 0, 2, WHY_TEST_FIXTURE),
@@ -83,8 +89,20 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         10,
         WHY_TEST_FIXTURE,
     ),
-    ("src/cli/identity.rs", 0, 1, WHY_TEST_FIXTURE),
-    ("src/cli/rules.rs", 0, 14, WHY_TEST_FIXTURE),
+    ("src/cli/identity/lineage_tests.rs", 1, 1, WHY_TEST_FILE),
+    ("src/cli/rules/commands_tests.rs", 3, 3, WHY_TEST_FILE),
+    (
+        concat!("src", "/cli/rules/keygen_tests.rs"),
+        4,
+        4,
+        WHY_TEST_FILE,
+    ),
+    (
+        concat!("src", "/cli/rules/signing_tests.rs"),
+        7,
+        7,
+        WHY_TEST_FILE,
+    ),
     ("src/cli/schema_init.rs", 1, 2, WHY_READ_ONLY),
     ("src/confidence/calibrate.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/confidence/decay.rs", 0, 2, WHY_TEST_FIXTURE),

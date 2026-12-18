@@ -1524,7 +1524,7 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
      * write the REAL key, not the mask) plus their fixture land the file at
      * MEASURED 3_558; ceiling 3_500 -> 3_600 (+42 headroom, lockstep, never
      * lowered). */
-    ("src/cli/install.rs", 3_900),
+    ("src/cli/install.rs", 500), /* v1.0.3 Phase 3B cli-core decomposition: split into cli/install/{types,snippets,targets,*_tests}.rs (3,831 -> 383 LOC; ceiling ratcheted 3_900 -> 500). */
     // 2026-06-05 — bumped 3_500 → 3_700 by the #1508 v0.6.4→v0.7.0
     // migration-capability work: the operator-directed in-process
     // pre-migration DB snapshot (`snapshot_before_migration` +

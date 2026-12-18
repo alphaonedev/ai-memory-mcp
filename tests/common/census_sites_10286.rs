@@ -112,14 +112,14 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/background/fts_integrity.rs", &[
         "7d3dade133e7fc180348890fbd4596aa",
     ]),
-    ("src/cli/agents.rs", &[
+    ("src/cli/agents/pending.rs", &[
         "544c82b037f2b620790b45ea0bd7c0e7",
         "544c82b037f2b620790b45ea0bd7c0e7",
     ]),
     ("src/cli/archive.rs", &[
         "dec95bfb1b9dfeada54b1ced78a1f675",
     ]),
-    ("src/cli/audit.rs", &[
+    ("src/cli/audit/witness_isolation_10117_tests.rs", &[
         "062ce5dda8422008273dd0b5923b61d6",
         "062ce5dda8422008273dd0b5923b61d6",
         "6e353bdaf9921226fafb1594c86a94c9",
@@ -229,19 +229,14 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "544c82b037f2b620790b45ea0bd7c0e7",
         "544c82b037f2b620790b45ea0bd7c0e7",
     ]),
-    ("src/cli/curator.rs", &[
-        "c80f7d4933ef95b2a3ca6947e5f5c6bc",
-        "847569960b016e854a0a5da710dacac2",
-        "847569960b016e854a0a5da710dacac2",
-        "847569960b016e854a0a5da710dacac2",
-        "3dc56656a561fa5e1eedaeb519f593f9",
-        "3dc56656a561fa5e1eedaeb519f593f9",
+    ("src/cli/curator/sweep_tests.rs", &[
+        "57954c9caf756ddf93a314f0c83b1185",
+        "57954c9caf756ddf93a314f0c83b1185",
+        "53e90ff969736f6180a353a597e460a1",
+        "53e90ff969736f6180a353a597e460a1",
         "b175cd1ca62904034171061e8709f416",
         "b175cd1ca62904034171061e8709f416",
         "b175cd1ca62904034171061e8709f416",
-        "baeb786d822a2fcf0bea0bffbe5b304c",
-        "0479a738567081f4569ff1bcd9669c5a",
-        "baeb786d822a2fcf0bea0bffbe5b304c",
     ]),
     ("src/cli/doctor.rs", &[
         "2d356a46faf07eae887bce3449537fed",
@@ -274,12 +269,12 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "a43053ea01f2a54b283437acfbe57241",
         "a43053ea01f2a54b283437acfbe57241",
     ]),
-    ("src/cli/identity.rs", &[
+    ("src/cli/identity/recovery_tests.rs", &[
         "60ee7720435c400b149d2c0be03d8d5f",
         "3f2c7202c73e279204116532d58d3b4a",
         "459e8b4939cb9ad1dc07b235611e8bf9",
         "459e8b4939cb9ad1dc07b235611e8bf9",
-        "e11f2781135ed78203b641cb3a040bab",
+        "e297a7956d6ddeb8f5e457076647fa97",
         "cb0a6526e55081b47bac7407cceb4c53",
         "ec1db093b80f28cd591d610eb3332d9e",
         "540e28973bf2c4cdcc9f840bf661abfc",
@@ -289,7 +284,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "5441cd2e1e85789faa5711caebe1fc5c",
         "5441cd2e1e85789faa5711caebe1fc5c",
     ]),
-    ("src/cli/install.rs", &[
+    ("src/cli/install/apply_tests.rs", &[
         "23209e694abed853b0c90e7aa8e0dad5",
         "b0f330dd4f7b53689c27caf431f72188",
     ]),
@@ -419,12 +414,11 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "544c82b037f2b620790b45ea0bd7c0e7",
     ]),
     ("src/cli/rules.rs", &[
-        "09ec27ae81219369d3256a4790aa1e86",
-        "09ec27ae81219369d3256a4790aa1e86",
         "cb99b812fcfd6200c86672091316a5e2",
-        "e2fb0938a0087882685aaf2bf427de84",
-        "e2fb0938a0087882685aaf2bf427de84",
-        "23209e694abed853b0c90e7aa8e0dad5",
+        "09ec27ae81219369d3256a4790aa1e86",
+        "09ec27ae81219369d3256a4790aa1e86",
+        "0a5dea7a83f70db6e6df7c1d61cfb30f",
+        "eb8e5936c9eb251d6d86e19ae5d32203",
     ]),
     ("src/cli/shell.rs", &[
         "a1a8adec24acf72e080fa2bd9e5fb4e9",
