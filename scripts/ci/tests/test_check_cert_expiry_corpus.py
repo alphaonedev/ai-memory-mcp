@@ -1210,9 +1210,9 @@ class Cells(CorpusBase):
     @expect(GREEN)
     def cell_h3_nested_signing_check_path_red(self):
         s = self.scene()
-        rel = "src/handlers/federation_signing_check/verify.rs"
+        rel = f"{SIGNING_CHECK_RS.removesuffix('.rs')}/verify.rs"
         nested = s.edit(rel, "fn verify() {}\n", "violate: nested signing_check path")
-        self.t.expect_red("h3", "nested src/handlers/federation_signing_check/verify.rs",
+        self.t.expect_red("h3", f"nested {rel}",
                           s.repo, s.base, nested,
                           [(rel, "did not name the nested signing_check watched path")])
         self.settle()

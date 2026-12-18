@@ -10,8 +10,7 @@ THE DEFECT CLASS THIS CLOSES. docs/compliance/ENTERPRISE-FEDERATION-
 CERTIFICATION.md section 7 states that the certification "expires on any
 change to the federation wire path (`src/federation/**`,
 `src/handlers/federation_receive.rs`,
-`src/handlers/federation_signing_check.rs`,
-`src/handlers/federation_signing_check/**`) or the `AI_MEMORY_FED_*`
+`src/handlers/federation_signing_check{.rs,/**}`) or the `AI_MEMORY_FED_*`
 env surface" and that any such change "requires re-running 5.4(2)-(5) and
 re-issuing this document against the new SHA." Until this gate that sentence
 was prose-only: a federation-wire change could merge through green CI while
@@ -26,8 +25,7 @@ FAILS when that diff touches ANY of:
 
   * src/federation/**  (the directory itself or any path under it)
   * src/handlers/federation_receive.rs
-  * src/handlers/federation_signing_check.rs
-  * src/handlers/federation_signing_check/**  (the directory itself or any path under it)
+  * src/handlers/federation_signing_check{.rs,/**}  (file, dir, or any path under it)
   * added / removed / renamed `AI_MEMORY_FED_[A-Z0-9_]+` identifiers anywhere
     in src/  (names new to the judged commit, and names gone from it or
     that lost an occurrence line, keyed on (identifier, trimmed line text), at
@@ -423,6 +421,7 @@ def resolve_merge_base(repo, a, b):
 
 
 _FED_RECV_STEM = "src/handlers/federation_receive"
+_FED_SIGN_STEM = "src/handlers/federation_signing_check"
 
 
 def is_watched_path(path):
@@ -433,9 +432,9 @@ def is_watched_path(path):
         or path == _FED_RECV_STEM
         or path == _FED_RECV_STEM + ".rs"
         or path.startswith(_FED_RECV_STEM + "/")
-        or path == "src/handlers/federation_signing_check.rs"
-        or path == "src/handlers/federation_signing_check"
-        or path.startswith("src/handlers/federation_signing_check/")
+        or path == _FED_SIGN_STEM
+        or path == _FED_SIGN_STEM + ".rs"
+        or path.startswith(_FED_SIGN_STEM + "/")
     )
 
 
