@@ -45,7 +45,18 @@ run_check() { # $1 = END revision (tests read there; or WORKTREE); $2 = START re
 import re, sys, subprocess
 endrev = sys.argv[1]
 diff = open(sys.argv[2], encoding='utf-8', errors='replace').read()
-MOD_TESTS = re.compile(r'^\s*(?:#\[cfg\((?:test|all\(test\b[^)]*\))\)\]|(?:pub )?mod tests\b)', re.M)
+MOD_TESTS = re.compile(r'^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+(?:tests|\w*_tests)\b', re.M)
+def find_test_region_start(text):
+    """First line index (1-based) of a test module declaration, skipping #[cfg(test)] use/fn seams."""
+    lines = text.splitlines()
+    for i, l in enumerate(lines):
+        if MOD_TESTS.match(l):
+            if l.lstrip().startswith(('mod tests', 'pub mod tests', 'pub(')):
+                return i + 1
+            for j in range(i - 1, max(-1, i - 4), -1):
+                if lines[j].strip().startswith(('#[cfg(test', '#[cfg(all(test')):
+                    return j + 1
+    return None
 _batch = None
 def read_at(path):
     """File text at endrev. One `git cat-file --batch` process serves every read."""
@@ -69,8 +80,10 @@ def is_test_path(p):
 def split_regions(path, text):
     """(production_text, test_text) for a file at endrev."""
     if is_test_path(path): return '', text
-    m = MOD_TESTS.search(text)
-    return (text, '') if not m else (text[:m.start()], text[m.start():])
+    start = find_test_region_start(text)
+    if start is None: return text, ''
+    lines = text.splitlines(True)
+    return ''.join(lines[:start - 1]), ''.join(lines[start - 1:])
 LIT = re.compile(r'"((?:[^"\\]|\\.){8,}?)"')
 def fragments(lit):
     out = []
@@ -85,9 +98,7 @@ def old_test_start(path):
     if startrev == 'WORKTREE': r = subprocess.run(['git','show',f'HEAD:{path}'], capture_output=True, text=True)
     else: r = subprocess.run(['git','show',f'{startrev}:{path}'], capture_output=True, text=True)
     if r.returncode != 0: return None
-    for i, l in enumerate(r.stdout.splitlines(), 1):
-        if MOD_TESTS.match(l): return i
-    return None
+    return find_test_region_start(r.stdout)
 cur = None; old_path = None; removed = {}; oldno = 0; test_from = None
 HUNK = re.compile(r'^@@ -(\d+)(?:,\d+)? ')
 for ln in diff.splitlines():

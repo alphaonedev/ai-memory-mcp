@@ -68,6 +68,23 @@ macro_rules! pg_sub {
     };
 }
 
+macro_rules! storage_sub {
+    ($f:expr) => {
+        concat!("src/storage/", $f)
+    };
+}
+
+macro_rules! store_sub {
+    ($f:expr) => {
+        concat!("src/store/", $f)
+    };
+}
+
+const STORAGE_MOD: &str = storage_sub!("mod.rs");
+const STORAGE_LIFECYCLE_TESTS: &str = storage_sub!("lifecycle_erasure_tests.rs");
+const STORE_TRAITS: &str = store_sub!("traits.rs");
+const SQLITE_TRAIT_IMPL: &str = store_sub!("sqlite/trait_impl.rs");
+
 const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
     // --- serve (funnelled through admit_rows) ---
     (
@@ -83,22 +100,22 @@ const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
     ),
     // --- store definitions ---
     (
-        "src/storage/mod.rs",
+        STORAGE_MOD,
         14,
         "the SQLite read definitions (including PR-P1-8 cursor tie-break variant memories_updated_since_cursor_counted) and their unit tests",
     ),
     (
-        "src/storage/lifecycle_erasure_tests.rs",
+        STORAGE_LIFECYCLE_TESTS,
         2,
         "SQLite lifecycle-erasure unit tests split out of storage/mod.rs",
     ),
     (
-        "src/store/traits.rs",
+        STORE_TRAITS,
         5,
         "the MemoryStore trait methods, their default arms, and pull-read unit test",
     ),
     (
-        "src/store/sqlite/trait_impl.rs",
+        SQLITE_TRAIT_IMPL,
         6,
         "the SQLite adapter delegates and pull-read unit test",
     ),

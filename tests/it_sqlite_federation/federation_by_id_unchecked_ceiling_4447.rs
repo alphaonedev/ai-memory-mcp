@@ -41,24 +41,22 @@ use token_scan::{ident_offsets, mask};
 /// `(token, &[(file, pinned count, disposition)])`.
 type Ledger = &'static [(&'static str, &'static [(&'static str, usize, &'static str)])];
 
-const STORE_MOD: &str = "src/store/mod.rs";
+const STORE_TRAITS: &str = "src/store/traits.rs";
+const SQLITE_TRAIT_IMPL: &str = "src/store/sqlite/trait_impl.rs";
+const PG_STORE_IMPL: &str = "src/store/postgres/memory_store_impl.rs";
 
 const LEDGER: Ledger = &[
     (
         "apply_remote_deletion",
         &[
             (
-                "src/store/traits.rs",
+                STORE_TRAITS,
                 1,
                 "the `MemoryStore::apply_remote_deletion` trait default",
             ),
+            (SQLITE_TRAIT_IMPL, 1, "the sqlite adapter impl"),
             (
-                "src/store/sqlite/trait_impl.rs",
-                1,
-                "the sqlite adapter impl",
-            ),
-            (
-                "src/store/postgres/memory_store_impl.rs",
+                PG_STORE_IMPL,
                 1,
                 "the postgres adapter impl (forwards to the inner body with None)",
             ),
@@ -68,60 +66,36 @@ const LEDGER: Ledger = &[
         "apply_remote_archive",
         &[
             (
-                "src/store/traits.rs",
+                STORE_TRAITS,
                 1,
                 "the `MemoryStore::apply_remote_archive` trait default",
             ),
-            (
-                "src/store/sqlite/trait_impl.rs",
-                1,
-                "the sqlite adapter impl",
-            ),
-            (
-                "src/store/postgres/memory_store_impl.rs",
-                1,
-                "the postgres adapter impl",
-            ),
+            (SQLITE_TRAIT_IMPL, 1, "the sqlite adapter impl"),
+            (PG_STORE_IMPL, 1, "the postgres adapter impl"),
         ],
     ),
     (
         "apply_remote_restore",
         &[
             (
-                "src/store/traits.rs",
+                STORE_TRAITS,
                 1,
                 "the `MemoryStore::apply_remote_restore` trait default",
             ),
-            (
-                "src/store/sqlite/trait_impl.rs",
-                1,
-                "the sqlite adapter impl",
-            ),
-            (
-                "src/store/postgres/memory_store_impl.rs",
-                1,
-                "the postgres adapter impl",
-            ),
+            (SQLITE_TRAIT_IMPL, 1, "the sqlite adapter impl"),
+            (PG_STORE_IMPL, 1, "the postgres adapter impl"),
         ],
     ),
     (
         "apply_remote_link",
         &[
             (
-                "src/store/traits.rs",
+                STORE_TRAITS,
                 1,
                 "the `MemoryStore::apply_remote_link` trait default",
             ),
-            (
-                "src/store/sqlite/trait_impl.rs",
-                1,
-                "the sqlite adapter impl",
-            ),
-            (
-                "src/store/postgres/memory_store_impl.rs",
-                1,
-                "the postgres adapter impl",
-            ),
+            (SQLITE_TRAIT_IMPL, 1, "the sqlite adapter impl"),
+            (PG_STORE_IMPL, 1, "the postgres adapter impl"),
         ],
     ),
     (
