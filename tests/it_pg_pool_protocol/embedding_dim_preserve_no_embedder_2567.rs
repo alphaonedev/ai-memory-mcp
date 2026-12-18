@@ -200,19 +200,35 @@ fn pg_auto_migrate_gates_destructive_null_on_embedder_available_2567() {
 /// the second backend.
 #[test]
 fn sqlite_has_no_destructive_embedding_dim_migrate_2567() {
-    let sqlite = read_source(SQLITE_ADAPTER_PATH);
-    assert!(
-        !sqlite.contains("migrate_embedding_dim"),
-        "#2567/#2488: the SQLite adapter ({SQLITE_ADAPTER_PATH}) must NOT contain a \
-         `migrate_embedding_dim` destructive-dim path — SQLite stores embeddings as a \
-         dim-agnostic BLOB and must never gain a boot-time 'NULL every embedding on a dim \
-         mismatch' funnel. If one is added, it MUST be gated on embedder-availability the same \
-         way the postgres funnel is, and this guard extended to assert it."
-    );
-    assert!(
-        !sqlite.contains(AUTO_MIGRATE_FN),
-        "#2567/#2488: the SQLite adapter ({SQLITE_ADAPTER_PATH}) must NOT grow an \
-         `{AUTO_MIGRATE_FN}` funnel — the destructive auto-migrate is a postgres-only path by \
-         design (SqliteStore::open takes no dim and never mass-mutates the embedding column)."
-    );
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = vec![root.join(SQLITE_ADAPTER_PATH)];
+    let sibling_dir = root.join(SQLITE_ADAPTER_PATH).with_extension("");
+    if let Ok(entries) = std::fs::read_dir(&sibling_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                paths.push(p);
+            }
+        }
+    }
+    for path in paths {
+        let sqlite = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+            .replace("\r\n", "\n");
+        let label = path.display();
+        assert!(
+            !sqlite.contains("migrate_embedding_dim"),
+            "#2567/#2488: the SQLite adapter ({label}) must NOT contain a \
+             `migrate_embedding_dim` destructive-dim path — SQLite stores embeddings as a \
+             dim-agnostic BLOB and must never gain a boot-time 'NULL every embedding on a dim \
+             mismatch' funnel. If one is added, it MUST be gated on embedder-availability the same \
+             way the postgres funnel is, and this guard extended to assert it."
+        );
+        assert!(
+            !sqlite.contains(AUTO_MIGRATE_FN),
+            "#2567/#2488: the SQLite adapter ({label}) must NOT grow an \
+             `{AUTO_MIGRATE_FN}` funnel — the destructive auto-migrate is a postgres-only path by \
+             design (SqliteStore::open takes no dim and never mass-mutates the embedding column)."
+        );
+    }
 }

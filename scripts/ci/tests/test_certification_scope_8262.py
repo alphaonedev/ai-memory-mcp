@@ -376,7 +376,7 @@ TRUST_PEER_MENTIONS = [
     ('docs/enterprise-deployment.md', 'd54f2b0e1a3a798b'),  # - [ ] `AI_MEMORY_FED_TRUST_BODY_AGENT_ID` and `A
     ('docs/federation-identity.md', 'd38d59bf99575bfb'),  # | `AI_MEMORY_FED_SYNC_TRUST_PEER` / `AI_MEMORY_F
     ('docs/reference/ARCHITECTURE_REFERENCE.md', '29a27e586033795a'),  # | 25 | `AI_MEMORY_FED_SYNC_TRUST_PEER` | bool (`
-    ('docs/reference/ARCHITECTURE_REFERENCE.md', 'bdb3764974a9ef48'),  # | 147 | `AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SC
+    ('docs/reference/ARCHITECTURE_REFERENCE.md', 'a9458627dd044481'),  # | 147 | `AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SC
 ]
 
 # ---- normalisation and character refusal ----

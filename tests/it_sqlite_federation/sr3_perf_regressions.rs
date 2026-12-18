@@ -243,9 +243,9 @@ fn sr3_1097_dispatch_uses_list_by_event() {
 
 #[test]
 fn sr3_1079_touch_after_recall_uses_touch_many() {
-    let source = lf(include_str!("../../src/store/sqlite.rs"));
+    let source = lf(include_str!("../../src/store/sqlite/recall_notify.rs"));
     let fn_body = source
-        .split("async fn touch_after_recall(")
+        .split("async fn touch_after_recall_impl(")
         .nth(1)
         .expect("touch_after_recall fn body");
     let end = fn_body.find("\n    }\n").expect("touch_after_recall end");

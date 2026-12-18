@@ -303,11 +303,14 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             "maps the typed error `db::insert_as` / `insert_no_overwrite_as` (routed) returned",
         ),
         (
-            ("src/store/sqlite.rs", "restore_or_conflict"),
+            ("src/store/sqlite/crud.rs", "restore_or_conflict_impl"),
             "delegates to `db::insert_restore_same_id` (the routed `insert_inner`, RestoreSameId arm) and maps its error",
         ),
         (
-            ("src/store/sqlite.rs", "store_with_embedding_no_overwrite"),
+            (
+                "src/store/sqlite/crud.rs",
+                "store_with_embedding_no_overwrite_impl",
+            ),
             "delegates to `db::insert_no_overwrite` (the routed `insert_inner`, Refuse arm) and maps its error",
         ),
         (
@@ -342,7 +345,7 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             "#7111 the destination admission runs in `consolidate_dest::admit_destination` (via `title_slot_holder` + `title_slot_disposition`) BEFORE any source is touched; this function only turns a no-row `RETURNING` of the guarded upsert (a slot taken by a hidden holder between probe and write) into the same unnamed refusal",
         ),
         (
-            ("src/store/sqlite.rs", "slot_conflict_or_backend"),
+            ("src/store/sqlite/errors.rs", "slot_conflict_or_backend"),
             "#7099 / #7111 mapper of the typed `ConflictError` that the routed `insert_inner` / consolidate destination admission already decided onto `StoreError::Conflict`; the id is carried verbatim (empty for a hidden holder), nothing is decided here",
         ),
         (
@@ -350,11 +353,11 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             "a `leases` row conflict, not a `memories` title collision",
         ),
         (
-            ("src/store/sqlite.rs", "lease_acquire"),
+            ("src/store/sqlite/coordination.rs", "lease_acquire_impl"),
             "a `leases` row conflict, not a `memories` title collision",
         ),
         (
-            ("src/store/sqlite.rs", "notify_inner"),
+            ("src/store/sqlite/recall_notify.rs", "notify_inner"),
             "#8487 sender idempotency-key payload conflict (same sender, target and key, different content digest); carries only the original notify row id, never a `(title, namespace)` slot",
         ),
         (
@@ -384,7 +387,7 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             "#10410 link-attestation CAS conflict on memory_links; not a `memories` title collision",
         ),
         (
-            ("src/store/sqlite.rs", "raise_link_attestation"),
+            ("src/store/sqlite/kg.rs", "raise_link_attestation_impl"),
             "#10410 maps RaiseLinkAttestError::Conflict to StoreError::Conflict on memory_links; not a `memories` title collision",
         ),
     ])

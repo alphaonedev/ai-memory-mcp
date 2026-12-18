@@ -252,7 +252,7 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: deprecated-key row",
     ),
     (
-        "src/store/mod.rs",
+        "src/store/query.rs",
         ".get(&self.key)",
         "unrelated: metadata map key",
     ),
@@ -262,7 +262,7 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: metadata row",
     ),
     (
-        "src/store/sqlite.rs",
+        "src/store/sqlite/crud.rs",
         ".map(|m| (m.key.as_str(), m.value.as_str()));",
         "unrelated: metadata row",
     ),

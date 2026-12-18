@@ -87,11 +87,15 @@ const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
         "SQLite lifecycle-erasure unit tests split out of storage/mod.rs",
     ),
     (
-        "src/store/mod.rs",
+        "src/store/traits.rs",
         5,
-        "the MemoryStore trait methods and their default arms",
+        "the MemoryStore trait methods, their default arms, and pull-read unit test",
     ),
-    ("src/store/sqlite.rs", 6, "the SQLite adapter delegates"),
+    (
+        "src/store/sqlite/trait_impl.rs",
+        6,
+        "the SQLite adapter delegates and pull-read unit test",
+    ),
     ("src/store/postgres.rs", 3, "the Postgres adapter"),
     // --- tests (each calls the read to check what the store returns) ---
     (

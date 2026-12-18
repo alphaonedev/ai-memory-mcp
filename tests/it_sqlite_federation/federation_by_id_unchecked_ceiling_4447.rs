@@ -46,11 +46,15 @@ const LEDGER: Ledger = &[
         "apply_remote_deletion",
         &[
             (
-                "src/store/mod.rs",
+                "src/store/traits.rs",
                 1,
                 "the `MemoryStore::apply_remote_deletion` trait default",
             ),
-            ("src/store/sqlite.rs", 1, "the sqlite adapter impl"),
+            (
+                "src/store/sqlite/trait_impl.rs",
+                1,
+                "the sqlite adapter impl",
+            ),
             (
                 "src/store/postgres.rs",
                 1,
@@ -62,11 +66,15 @@ const LEDGER: Ledger = &[
         "apply_remote_archive",
         &[
             (
-                "src/store/mod.rs",
+                "src/store/traits.rs",
                 1,
                 "the `MemoryStore::apply_remote_archive` trait default",
             ),
-            ("src/store/sqlite.rs", 1, "the sqlite adapter impl"),
+            (
+                "src/store/sqlite/trait_impl.rs",
+                1,
+                "the sqlite adapter impl",
+            ),
             ("src/store/postgres.rs", 1, "the postgres adapter impl"),
         ],
     ),
@@ -74,11 +82,15 @@ const LEDGER: Ledger = &[
         "apply_remote_restore",
         &[
             (
-                "src/store/mod.rs",
+                "src/store/traits.rs",
                 1,
                 "the `MemoryStore::apply_remote_restore` trait default",
             ),
-            ("src/store/sqlite.rs", 1, "the sqlite adapter impl"),
+            (
+                "src/store/sqlite/trait_impl.rs",
+                1,
+                "the sqlite adapter impl",
+            ),
             ("src/store/postgres.rs", 1, "the postgres adapter impl"),
         ],
     ),
@@ -86,11 +98,15 @@ const LEDGER: Ledger = &[
         "apply_remote_link",
         &[
             (
-                "src/store/mod.rs",
+                "src/store/traits.rs",
                 1,
                 "the `MemoryStore::apply_remote_link` trait default",
             ),
-            ("src/store/sqlite.rs", 1, "the sqlite adapter impl"),
+            (
+                "src/store/sqlite/trait_impl.rs",
+                1,
+                "the sqlite adapter impl",
+            ),
             ("src/store/postgres.rs", 1, "the postgres adapter impl"),
         ],
     ),
@@ -108,7 +124,7 @@ const LEDGER: Ledger = &[
                 "`create_link_inbound_authorized` delegates after its in-tx re-check",
             ),
             (
-                "src/store/sqlite.rs",
+                "src/store/sqlite/identity_federation.rs",
                 1,
                 "the sqlite adapter's unchecked `apply_remote_link` delegation",
             ),

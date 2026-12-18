@@ -106,6 +106,11 @@ const SKIPPED_DIR_NAMES: &[(&str, &str)] = &[(
 /// swallowed `src/`) fails instead of passing on an empty tree.
 const MIN_FILES_SCANNED: usize = 1500;
 
+/// Shared path constants for files appearing in multiple tables below.
+const PG_ARCHIVE_PURGE_FILE: &str = "src/store/postgres/archive_purge_9945.rs";
+const PG_PUBKEY_HISTORY_FILE: &str = "src/store/postgres/pubkey_history.rs";
+const PG_INBOX_TESTS_FILE: &str = "src/store/postgres_inbox_tests.rs";
+
 /// Every permitted site: (path, exact token count, reason).
 const ALLOWED: &[(&str, usize, &str)] = &[
     (
@@ -114,20 +119,35 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the ONLY production caller: the admin HTTP purge with an explicit AllRows bound",
     ),
     (
-        "src/store/mod.rs",
-        4,
-        "the trait method, its default body, two doc links and its refusal test",
+        "src/store/traits.rs",
+        3,
+        "the trait method, its default body, and retention_purge doc link",
+    ),
+    (
+        "src/store/mod_tests/trait_defaults_core_tests.rs",
+        1,
+        "the trait-default refusal unit test",
     ),
     ("src/store/postgres.rs", 1, "the PostgresStore trait impl"),
     (
-        "src/store/postgres/archive_purge_9945.rs",
+        PG_ARCHIVE_PURGE_FILE,
         2,
         "module docs of the gated pg helper",
     ),
     (
-        "src/store/sqlite.rs",
-        4,
-        "the SqliteStore trait impl, a doc link and its unit test",
+        "src/store/sqlite/trait_impl.rs",
+        1,
+        "the SqliteStore trait impl",
+    ),
+    (
+        "src/store/sqlite/quarantine_archive.rs",
+        1,
+        "doc link on SqliteStore::archive_purge_bounded",
+    ),
+    (
+        "src/store/sqlite/sqlite_tests/federation_and_archive_tests.rs",
+        2,
+        "the SqliteStore unit test",
     ),
     (
         "tests/it_pg_pool_core/archive_purge_unset_bound_9945.rs",
@@ -501,14 +521,14 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "SQLite purge primitive; the all-rows predicate comes only from ArchivePurgeBound::AllRows (#9945)",
     ),
     (
-        "src/store/postgres/archive_purge_9945.rs",
+        PG_ARCHIVE_PURGE_FILE,
         "archive_purge_bounded",
         1,
         "PostgreSQL purge; the unpredicated arm is ArchivePurgeBound::AllRows, the explicit admin purge (#9945)",
     ),
     // --- Prose: a doc comment, a comment or a document, never executed. ---
     (
-        "src/store/postgres/archive_purge_9945.rs",
+        PG_ARCHIVE_PURGE_FILE,
         NO_SYMBOL,
         1,
         "module doc describing the #9945 defect",
@@ -811,19 +831,19 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test guard drops its own scratch database (#9466)",
     ),
     (
-        "src/store/postgres/pubkey_history.rs",
+        PG_PUBKEY_HISTORY_FILE,
         "append_pubkey_version_tx_flat_only_same_key_returns_backfill_unchanged_10231",
         1,
         "test drops table in its own scratch database (#10231)",
     ),
     (
-        "src/store/postgres/pubkey_history.rs",
+        PG_PUBKEY_HISTORY_FILE,
         "append_pubkey_version_tx_same_key_decided_by_authorize_layer_10109",
         1,
         "test drops table in its own scratch database (#10109)",
     ),
     (
-        "src/store/postgres/pubkey_history.rs",
+        PG_PUBKEY_HISTORY_FILE,
         "history_write_gate_does_not_reacquire_exhausted_pool_3464",
         1,
         "test drops table in its own scratch database (#3464)",
@@ -853,13 +873,13 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "cfg(test) cleanup of per-run uuid scratch tables",
     ),
     (
-        "src/store/postgres_inbox_tests.rs",
+        PG_INBOX_TESTS_FILE,
         "create",
         1,
         "test fixture: replaces its own scratch database",
     ),
     (
-        "src/store/postgres_inbox_tests.rs",
+        PG_INBOX_TESTS_FILE,
         "destroy",
         1,
         "test fixture: drops its own scratch database",
