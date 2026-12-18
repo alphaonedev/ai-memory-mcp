@@ -43,6 +43,25 @@ mod calibration_t0;
 #[allow(clippy::doc_markdown, clippy::too_many_lines)]
 mod capture_turn_security_integrity;
 mod codeql_cleartext_msgs_6581_6587;
+#[allow(clippy::needless_update)]
+#[allow(
+    clippy::too_many_lines,
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::needless_pass_by_value,
+    clippy::similar_names,
+    clippy::items_after_statements,
+    clippy::let_and_return,
+    clippy::map_unwrap_or,
+    clippy::ignored_unit_patterns,
+    clippy::redundant_closure_for_method_calls,
+    clippy::ptr_arg,
+    clippy::wildcard_imports,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+mod cov1100_backfill;
 #[cfg(feature = "sal")]
 #[allow(clippy::redundant_closure_for_method_calls)]
 mod cov_fupb_system_parity;
@@ -258,24 +277,6 @@ mod store_no_overwrite_orphan_3280;
     clippy::wildcard_imports
 )]
 mod store_residuum_coverage;
-#[allow(clippy::needless_update)]
-#[allow(
-    clippy::too_many_lines,
-    clippy::doc_markdown,
-    clippy::missing_panics_doc,
-    clippy::needless_pass_by_value,
-    clippy::similar_names,
-    clippy::items_after_statements,
-    clippy::let_and_return,
-    clippy::map_unwrap_or,
-    clippy::ignored_unit_patterns,
-    clippy::redundant_closure_for_method_calls,
-    clippy::ptr_arg,
-    clippy::wildcard_imports,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
 mod store_synthesis_error_paths;
 #[allow(clippy::needless_update)]
 mod tier_fail_closed_3130;

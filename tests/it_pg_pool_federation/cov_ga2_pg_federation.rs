@@ -247,7 +247,11 @@ async fn pg_router(url: &str) -> axum::Router {
 /// federation_signing_check.rs). The `OllamaClient` is built no-health-check so
 /// construction never touches the network; `space_fingerprint()` /`dim()` are
 /// pure. Returns `(router, active_fingerprint, dim)`.
-async fn pg_router_with_embedder(url: &str, model: &str) -> (axum::Router, String, usize) {
+async fn pg_router_with_embedder_url(
+    url: &str,
+    model: &str,
+    ollama_url: &str,
+) -> (axum::Router, String, usize) {
     let conn = ai_memory::db::open(std::path::Path::new(":memory:")).expect("scratch sqlite");
     let db: Db = Arc::new(Mutex::new((
         conn,
@@ -267,7 +271,7 @@ async fn pg_router_with_embedder(url: &str, model: &str) -> (axum::Router, Strin
         .and_then(|d| usize::try_from(d).ok())
         .unwrap_or(768);
     let store: Arc<dyn MemoryStore> = Arc::new(pg);
-    let client = OllamaClient::new_with_url_no_health_check("http://127.0.0.1:1", model)
+    let client = OllamaClient::new_with_url_no_health_check(ollama_url, model)
         .expect("build no-health-check embed client");
     let embedder = Embedder::new_remote(Arc::new(client), model.to_string(), dim);
     let active_fp = embedder.space_fingerprint();
@@ -323,6 +327,10 @@ async fn pg_router_with_embedder(url: &str, model: &str) -> (axum::Router, Strin
         active_fp,
         dim,
     )
+}
+
+async fn pg_router_with_embedder(url: &str, model: &str) -> (axum::Router, String, usize) {
+    pg_router_with_embedder_url(url, model, "http://127.0.0.1:1").await
 }
 
 async fn decode(router: &axum::Router, req: Request<Body>) -> (StatusCode, Value) {
@@ -1212,4 +1220,665 @@ fn private_tempdir() -> tempfile::TempDir {
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
     builder.tempdir().expect("private tempdir")
+}
+
+/// #10764 pure-`tests/` coverage backfill for `handlers/federation_signing_check.rs`
+/// and `store/postgres.rs`: drives mixed invalid-memory, tampered-link,
+/// missing-archive/restore, and valid enrolled-signed+nonce pushes under a
+/// thread-local `INFO` tracing subscriber (`WithSubscriber`, never global),
+/// lighting up multi-line `tracing::{info,warn,error}!` argument lines counted
+/// by `rustc 1.100.1` LLVM coverage mapping.
+#[tokio::test]
+async fn pg_sync_push_via_store_tracing_and_link_arms_cov1100() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let _g = FED_ENV_LOCK.lock().await;
+    let Some(url) = pg_url() else {
+        eprintln!("SKIP pg_sync_push_via_store_tracing_and_link_arms_cov1100: env unset");
+        return;
+    };
+    let sub = || {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(std::io::sink)
+            .finish()
+    };
+    clear_fed_env();
+
+    let observer = uniq("ai:cov1100-pg-obs");
+    let (_obs_dir, obs_sk) = enroll_peer(&observer);
+    // SAFETY: this test holds FED_ENV_LOCK for the duration.
+    unsafe {
+        std::env::set_var(ai_memory::federation::signing::REQUIRE_SIG_ENV, "0");
+        std::env::set_var(
+            ai_memory::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV,
+            "1",
+        );
+    }
+    let r = pg_router(&url).await;
+    let peer = uniq("ai:cov1100-pg-mix");
+    let ns = uniq("cov1100-pg-mix");
+    let _scope = NamespaceScopeGuard::new(&peer, &ns);
+    let now = chrono::Utc::now().to_rfc3339();
+
+    let mut bad_mem = memory_json(&uniq("cov1100-bad-m"), &ns, &peer);
+    bad_mem["title"] = json!("");
+    bad_mem["content"] = json!("");
+    let ok_id = uniq("cov1100-ok-m");
+    let wrong_link = ai_memory::identity::sign::SignableLink {
+        src_id: "wrong-src-cov1100",
+        dst_id: "wrong-tgt-cov1100",
+        relation: "related_to",
+        observed_by: Some(observer.as_str()),
+        created_at: None,
+        valid_from: None,
+        valid_until: None,
+    };
+    let bad_sig = ai_memory::identity::sign::sign(
+        &ai_memory::identity::keypair::AgentKeypair {
+            agent_id: observer.clone(),
+            public: obs_sk.verifying_key(),
+            private: Some(obs_sk),
+        },
+        &wrong_link,
+    )
+    .expect("sign");
+    let body = serde_json::to_vec(&json!({
+        "sender_agent_id": peer,
+        "sender_clock": {"entries": {}},
+        "memories": [bad_mem, memory_json(&ok_id, &ns, &peer)],
+        "links": [
+            {
+                "source_id": "real-src-cov1100",
+                "target_id": "real-tgt-cov1100",
+                "relation": "related_to",
+                "created_at": now,
+                "signature": bad_sig,
+                "observed_by": observer,
+                "valid_from": null,
+                "valid_until": null,
+                "attest_level": null
+            },
+            {
+                "source_id": ok_id,
+                "target_id": uniq("cov1100-missing-tgt"),
+                "relation": "related_to",
+                "created_at": now,
+                "signature": null,
+                "observed_by": null,
+                "valid_from": null,
+                "valid_until": null,
+                "attest_level": null
+            }
+        ],
+        "archives": [uniq("cov1100-arch")],
+        "restores": [uniq("cov1100-res")]
+    }))
+    .unwrap();
+    let (status, b) = decode(&r, push_req(&body, &[(PEER_HEADER, peer.as_str())]))
+        .with_subscriber(sub())
+        .await;
+    clear_fed_env();
+    assert!(status.is_success(), "mixed tracing push acks: {status} {b}");
+    assert_eq!(b["applied"].as_i64().unwrap_or(0), 1, "body={b}");
+    assert!(b["skipped"].as_i64().unwrap_or(0) >= 2, "body={b}");
+}
+
+/// #10764 pure-`tests/` coverage backfill for `store/postgres.rs`
+/// (`drain_kg_projection_outbox` unprojection-marker live-row drop arm,
+/// `L14804-14819`) under a thread-local INFO tracing subscriber.
+#[tokio::test]
+async fn pg_drain_kg_outbox_drops_unproject_marker_for_live_row_cov1100() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let _g = FED_ENV_LOCK.lock().await;
+    let Some(url) = pg_url() else {
+        eprintln!("SKIP pg_drain_kg_outbox_drops_unproject_marker_for_live_row_cov1100: env unset");
+        return;
+    };
+    let pg = PostgresStore::connect(&url).await.expect("connect pg");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .expect("connect sqlx pool");
+
+    let ns = uniq("cov1100-outbox");
+    let mem_id = uniq("cov1100-live");
+    let mem = ai_memory::models::Memory {
+        id: mem_id.clone(),
+        tier: ai_memory::models::Tier::Long,
+        namespace: ns.clone(),
+        title: "live unproject guard".to_string(),
+        content: "must survive stale unprojection marker".to_string(),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
+        ..Default::default()
+    };
+    let ctx = ai_memory::store::CallerContext::for_agent("ai:cov1100-outbox");
+    pg.store(&ctx, &mem).await.expect("store live memory");
+
+    let (marker_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO kg_projection_outbox (source_id, target_id, relation) \
+         VALUES ($1, $1, '__ai_memory_unproject__') RETURNING id",
+    )
+    .bind(&mem_id)
+    .fetch_one(&pool)
+    .await
+    .expect("insert unproject marker");
+
+    let sub = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(std::io::sink)
+        .finish();
+    let _drained = pg
+        .drain_kg_projection_outbox(100)
+        .with_subscriber(sub)
+        .await
+        .expect("drain outbox");
+
+    let (projected_at_set,): (bool,) =
+        sqlx::query_as("SELECT projected_at IS NOT NULL FROM kg_projection_outbox WHERE id = $1")
+            .bind(marker_id)
+            .fetch_one(&pool)
+            .await
+            .expect("check marker");
+    assert!(
+        projected_at_set,
+        "stale unprojection marker for a live memory must be dropped (marked projected)"
+    );
+    let _ = sqlx::query("DELETE FROM kg_projection_outbox WHERE id = $1")
+        .bind(marker_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM memories WHERE id = $1")
+        .bind(&mem_id)
+        .execute(&pool)
+        .await;
+}
+
+/// #10764 pure-`tests/` coverage backfill for `handlers/federation_signing_check.rs`:
+/// drives `audit::emit` (`L1145-1165`), `spawn_deferred_embedding_refresh_via_store`
+/// (`L2685-2719`), enrolled peer signed-link verification (`L1452-1464`),
+/// third-party attestation author lookup (`L747-761`), and invalid rewind
+/// intent rejection (`L430-431`).
+#[tokio::test]
+async fn pg_sync_push_deferred_embed_and_signed_link_cov1100() {
+    use ai_memory::identity::keypair::{KEY_DIR_ENV, generate, save_public_only};
+    use ai_memory::identity::sign::{SignableLink, sign as sign_link};
+    use tracing::instrument::WithSubscriber as _;
+
+    let _g = FED_ENV_LOCK.lock().await;
+    let Some(url) = pg_url() else {
+        eprintln!("SKIP pg_sync_push_deferred_embed_and_signed_link_cov1100: env unset");
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let audit_path = tmp.path().join("audit.jsonl");
+    let _ = ai_memory::audit::init(&audit_path, false, false);
+
+    let key_dir = tmp.path().join("keys");
+    std::fs::create_dir_all(&key_dir).expect("mkdir key_dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700 key_dir");
+    }
+
+    let inspect = PostgresStore::connect(&url)
+        .await
+        .expect("connect inspect store");
+    let dim = inspect
+        .current_embedding_dim()
+        .await
+        .ok()
+        .flatten()
+        .and_then(|d| usize::try_from(d).ok())
+        .unwrap_or(768);
+    let mut unit = vec![0.0_f32; dim];
+    unit[0] = 1.0;
+
+    let embed_app = axum::Router::new().route(
+        "/api/embed",
+        axum::routing::post({
+            let unit = unit.clone();
+            move || {
+                let unit = unit.clone();
+                async move { axum::Json(json!({ "embeddings": [unit] })) }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock embedder");
+    let embed_addr = listener.local_addr().expect("embed addr");
+    let embed_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, embed_app).await;
+    });
+
+    clear_fed_env();
+    let key_dir_str = key_dir.to_str().expect("utf8 key_dir");
+    let _env_guard = crate::common::MultiEnvVarGuard::apply(&[
+        (KEY_DIR_ENV, Some(key_dir_str)),
+        (ai_memory::federation::signing::REQUIRE_SIG_ENV, Some("0")),
+        (
+            ai_memory::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV,
+            Some("1"),
+        ),
+    ]);
+    let model = "test-deferred-embed-1100";
+    let ollama_url = format!("http://{embed_addr}");
+    let (r, active_fp, _dim) = pg_router_with_embedder_url(&url, model, &ollama_url).await;
+
+    let peer = uniq("ai:cov1100-link-peer");
+    let author = uniq("ai:cov1100-third-author");
+    let ns = uniq("cov1100-def-ns");
+    let _scope = NamespaceScopeGuard::new(&peer, &ns);
+    let peer_kp = generate(&peer).expect("generate peer keypair");
+    save_public_only(&peer_kp, &key_dir).expect("save peer pubkey");
+
+    let m1 = uniq("cov1100-def-m1");
+    let m2 = uniq("cov1100-def-m2");
+    let m_third = uniq("cov1100-third-m");
+    let now = chrono::Utc::now().to_rfc3339();
+    let sig_bytes = sign_link(
+        &peer_kp,
+        &SignableLink {
+            src_id: &m1,
+            dst_id: &m2,
+            relation: "related_to",
+            observed_by: Some(peer.as_str()),
+            created_at: Some(now.as_str()),
+            valid_from: None,
+            valid_until: None,
+        },
+    )
+    .expect("sign link");
+    let sig_json: Vec<Value> = sig_bytes.iter().map(|b| json!(*b)).collect();
+
+    let mut third_mem = memory_json(&m_third, &ns, &author);
+    third_mem["metadata"] = json!({
+        "agent_id": author,
+        "write_signature": "00".repeat(64)
+    });
+
+    let body = serde_json::to_vec(&json!({
+        "sender_agent_id": peer,
+        "sender_clock": {"entries": {}},
+        "memories": [
+            memory_json(&m1, &ns, &peer),
+            memory_json(&m2, &ns, &peer),
+            third_mem
+        ],
+        "links": [
+            {
+                "source_id": m1,
+                "target_id": m2,
+                "relation": "related_to",
+                "created_at": now,
+                "signature": sig_json,
+                "observed_by": peer,
+                "valid_from": null,
+                "valid_until": null,
+                "attest_level": null
+            }
+        ],
+        "rewind_intents": [
+            {
+                "intent_id": uniq("cov1100-rw"),
+                "origin_node_id": "node-bad",
+                "root_id": m1,
+                "max_depth": 1,
+                "include_recall_consumers": false,
+                "reason": "cov1100 invalid signature",
+                "issued_at": now,
+                "signer_key_id": peer,
+                "ed25519_sig": "ed25519=AAAA"
+            }
+        ]
+    }))
+    .unwrap();
+    let sub = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(std::io::sink)
+        .finish();
+    let (status, b) = decode(&r, push_req(&body, &[(PEER_HEADER, peer.as_str())]))
+        .with_subscriber(sub)
+        .await;
+    assert!(
+        status.is_success(),
+        "deferred-embed push acks: {status} {b}"
+    );
+    assert!(b["applied"].as_i64().unwrap_or(0) >= 2, "body={b}");
+
+    // Wait for `spawn_deferred_embedding_refresh_via_store` to embed & persist `m1`.
+    let got = wait_for_pg_embedding_space(&inspect, &m1, Duration::from_secs(5)).await;
+    assert_eq!(
+        got.as_deref(),
+        Some(active_fp.as_str()),
+        "deferred embedder must persist active fingerprint; got {got:?}"
+    );
+    // Also drive dry_run link + invalid link (L1352-1357) and invalid fleet_record_stop (L372).
+    let dry_body = serde_json::to_vec(&json!({
+        "sender_agent_id": peer,
+        "sender_clock": {"entries": {}},
+        "dry_run": true,
+        "memories": [],
+        "links": [
+            {
+                "source_id": m1,
+                "target_id": m2,
+                "relation": "related_to",
+                "created_at": now,
+                "signature": null,
+                "observed_by": null,
+                "valid_from": null,
+                "valid_until": null,
+                "attest_level": null
+            },
+            {
+                "source_id": "",
+                "target_id": m2,
+                "relation": "related_to",
+                "created_at": now,
+                "signature": null,
+                "observed_by": null,
+                "valid_from": null,
+                "valid_until": null,
+                "attest_level": null
+            }
+        ],
+        "fleet_record_stops": [
+            {
+                "stop_id": uniq("cov1100-stop"),
+                "origin_node_id": "node-bad",
+                "action": "engage",
+                "freeze_reads": false,
+                "reason": "cov1100 invalid stop",
+                "issued_at": now,
+                "signer_key_id": peer,
+                "ed25519_sig": "ed25519=AAAA"
+            }
+        ]
+    }))
+    .unwrap();
+    let (dry_status, _) = decode(&r, push_req(&dry_body, &[(PEER_HEADER, peer.as_str())])).await;
+    assert!(
+        dry_status.is_success(),
+        "dry_run link push acks: {dry_status}"
+    );
+
+    // Drive deferred embedder HTTP error arm (L2697-2699).
+    let err_app = axum::Router::new().route(
+        "/api/embed",
+        axum::routing::post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+    );
+    let err_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind err embedder");
+    let err_addr = err_listener.local_addr().expect("err addr");
+    let err_srv = tokio::spawn(async move {
+        let _ = axum::serve(err_listener, err_app).await;
+    });
+    let (r_err, _, _) =
+        pg_router_with_embedder_url(&url, model, &format!("http://{err_addr}")).await;
+    let m_err = uniq("cov1100-def-err");
+    let err_body = serde_json::to_vec(&json!({
+        "sender_agent_id": peer,
+        "sender_clock": {"entries": {}},
+        "memories": [memory_json(&m_err, &ns, &peer)]
+    }))
+    .unwrap();
+    let (e_status, _) = decode(&r_err, push_req(&err_body, &[(PEER_HEADER, peer.as_str())])).await;
+    assert!(e_status.is_success(), "err-embed push acks: {e_status}");
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    err_srv.abort();
+
+    embed_srv.abort();
+    drop(_env_guard);
+    clear_fed_env();
+
+    let ctx = ai_memory::store::CallerContext::for_agent(&peer);
+    let _ = inspect.forget(&ctx, Some(&ns), None, None, true).await;
+}
+
+/// #10764 pure-`tests/` coverage backfill for `store/postgres.rs` non-tracing arms:
+/// - `update_with_expected_version` missing-row & version-conflict arms (`L9357-9370`)
+/// - `verify_audit_trail(Some(since), None)` with `floor > 0` (`L17207-17234`)
+/// - `touch_after_recall` per-namespace half-life `QueryBuilder` CASE (`L10683-10705`)
+#[tokio::test]
+async fn pg_store_cov1100_non_tracing_arms() {
+    use ai_memory::confidence::decay::{ENV_DECAY, set_namespace_half_life_overrides};
+    use ai_memory::store::UpdatePatch;
+
+    let _g = FED_ENV_LOCK.lock().await;
+    let Some(url) = pg_url() else {
+        eprintln!("SKIP pg_store_cov1100_non_tracing_arms: env unset");
+        return;
+    };
+    let pg = PostgresStore::connect(&url).await.expect("connect pg");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .expect("connect sqlx pool");
+
+    let ns = uniq("cov1100-store-ns");
+    let mem_id = uniq("cov1100-store-m");
+    let ctx = ai_memory::store::CallerContext::for_agent("ai:cov1100-store");
+    let mem = ai_memory::models::Memory {
+        id: mem_id.clone(),
+        tier: ai_memory::models::Tier::Long,
+        namespace: ns.clone(),
+        title: "cov1100 store".to_string(),
+        content: "cov1100 body".to_string(),
+        metadata: serde_json::json!({ "agent_id": "ai:cov1100-store" }),
+        created_at: (chrono::Utc::now() - chrono::Duration::days(10)).to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
+        ..Default::default()
+    };
+    pg.store(&ctx, &mem).await.expect("store memory");
+
+    // 1. update_with_expected_version: missing row -> NotFound; wrong version -> IntegrityFailed.
+    let patch = UpdatePatch {
+        title: Some("updated".to_string()),
+        ..Default::default()
+    };
+    let missing_err = pg
+        .update_with_expected_version(&ctx, &uniq("cov1100-no-such"), patch.clone(), Some(1))
+        .await
+        .expect_err("missing row must error");
+    assert!(
+        matches!(missing_err, ai_memory::store::StoreError::NotFound { .. }),
+        "expected NotFound, got {missing_err:?}"
+    );
+    let conflict_err = pg
+        .update_with_expected_version(&ctx, &mem_id, patch, Some(999))
+        .await
+        .expect_err("stale expected_version must error");
+    assert!(
+        matches!(
+            conflict_err,
+            ai_memory::store::StoreError::IntegrityFailed { .. }
+        ),
+        "expected IntegrityFailed, got {conflict_err:?}"
+    );
+
+    // 2. touch_after_recall with per-namespace half-life overrides (L10683-10705).
+    let _decay_guard = crate::common::MultiEnvVarGuard::apply(&[(ENV_DECAY, Some("1"))]);
+    let mut overrides = std::collections::HashMap::new();
+    overrides.insert(ns.clone(), 7.0);
+    set_namespace_half_life_overrides(overrides);
+    pg.touch_after_recall(std::slice::from_ref(&mem_id))
+        .await
+        .expect("touch_after_recall with overrides");
+
+    // 3. verify_audit_trail(Some(since), None) with floor > 0 (L17207-17234).
+    //    Ensure a sequenced `signed_events` row exists strictly before `since`.
+    let existing_first: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT timestamp FROM signed_events WHERE sequence = 1 LIMIT 1")
+            .fetch_optional(&pool)
+            .await
+            .expect("read genesis signed_event timestamp");
+    let mut inserted_ev_id: Option<String> = None;
+    let first_ts = match existing_first {
+        Some(ts) => ts,
+        None => {
+            let ev_id = uniq("cov1100-se");
+            let ts = chrono::Utc::now() - chrono::Duration::hours(1);
+            sqlx::query(
+                "INSERT INTO signed_events \
+                 (id, agent_id, event_type, payload_hash, signature, attest_level, \
+                  timestamp, prev_hash, sequence) \
+                 VALUES ($1, $2, $3, $4, NULL, 'unsigned', $5, $6, 1)",
+            )
+            .bind(&ev_id)
+            .bind("ai:cov1100-store")
+            .bind("memory.created")
+            .bind(vec![0u8; 32])
+            .bind(ts)
+            .bind(vec![0u8; 32])
+            .execute(&pool)
+            .await
+            .expect("seed signed_events seq 1");
+            inserted_ev_id = Some(ev_id);
+            ts
+        }
+    };
+    let since = (first_ts + chrono::Duration::milliseconds(1)).to_rfc3339();
+    let _report = pg
+        .verify_audit_trail(Some(&since), None)
+        .await
+        .expect("verify_audit_trail with floor > 0");
+    if let Some(ev_id) = inserted_ev_id {
+        let _ = sqlx::query("DELETE FROM signed_events WHERE id = $1")
+            .bind(&ev_id)
+            .execute(&pool)
+            .await;
+    }
+
+    let _ = sqlx::query("DELETE FROM memories WHERE id = $1")
+        .bind(&mem_id)
+        .execute(&pool)
+        .await;
+}
+
+/// #10764 pure-`tests/` coverage backfill for `store/postgres.rs`
+/// `pg_refuse_unapproved_destination_store` (`L22194-22208`, `L22214-22225`,
+/// `L22264-22305`): exercises `Registered`, `Owner`, and `Approve` refusal
+/// arms during approved cross-namespace `promote` replay.
+#[tokio::test]
+async fn pg_promote_destination_refused_cov1100() {
+    use ai_memory::config::{
+        PermissionsMode, active_permissions_mode, set_active_permissions_mode,
+    };
+    use ai_memory::models::{GovernedAction, Memory, Tier};
+    use ai_memory::store::CallerContext;
+
+    struct PermGuard(PermissionsMode);
+    impl Drop for PermGuard {
+        fn drop(&mut self) {
+            set_active_permissions_mode(self.0);
+        }
+    }
+
+    let _g = FED_ENV_LOCK.lock().await;
+    let _perm_guard = PermGuard(active_permissions_mode());
+    set_active_permissions_mode(PermissionsMode::Enforce);
+    let Some(url) = pg_url() else {
+        eprintln!("SKIP pg_promote_destination_refused_cov1100: env unset");
+        return;
+    };
+    let pg = PostgresStore::connect(&url).await.expect("connect pg");
+    let owner = uniq("ai:cov1100-owner");
+    let requester = uniq("ai:cov1100-unreg");
+    let approver = uniq("human:cov1100-approver");
+    let admin = CallerContext::for_admin(&owner);
+    let approver_ctx = CallerContext::for_admin(&approver);
+    let src_ns = uniq("cov1100-dst") + "/child";
+    let base_ns = src_ns.split('/').next().unwrap().to_string();
+
+    let now = chrono::Utc::now().to_rfc3339();
+    for (agent_id, agent_type) in [
+        (owner.as_str(), "ai:generic"),
+        (approver.as_str(), "human:operator"),
+    ] {
+        pg.register_agent(
+            &admin,
+            &ai_memory::models::AgentRegistration {
+                agent_id: agent_id.to_string(),
+                agent_type: agent_type.to_string(),
+                capabilities: Vec::new(),
+                registered_at: now.clone(),
+                last_seen_at: now.clone(),
+            },
+        )
+        .await
+        .expect("register principal");
+    }
+    let src = Memory {
+        id: uniq("cov1100-src-prom"),
+        tier: Tier::Long,
+        namespace: src_ns.clone(),
+        title: "promote source".to_string(),
+        content: "content".to_string(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+        metadata: json!({ "agent_id": requester }),
+        ..Memory::default()
+    };
+    let src_id = pg.store(&admin, &src).await.expect("store src");
+
+    for write_level in ["registered", "owner", "approve"] {
+        let std_mem = Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            namespace: format!("_standards/{base_ns}"),
+            title: format!("std-{write_level}-{}", uuid::Uuid::new_v4().simple()),
+            content: "governance standard".to_string(),
+            tier: Tier::Long,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            metadata: json!({
+                "agent_id": owner,
+                "governance": { "write": write_level, "promote": "any", "delete": "any" }
+            }),
+            ..Memory::default()
+        };
+        let std_id = pg.store(&admin, &std_mem).await.expect("store std");
+        pg.set_namespace_standard(&admin, &base_ns, &std_id, None)
+            .await
+            .expect("bind std");
+
+        let payload = json!({ "to_namespace": base_ns });
+        let pid = pg
+            .queue_pending_action(
+                &admin,
+                GovernedAction::Promote.into(),
+                &src_ns,
+                Some(&src_id),
+                &requester,
+                &payload,
+            )
+            .await
+            .expect("queue promote");
+        let out = pg
+            .approve_with_approver_type(&approver_ctx, &pid, &approver)
+            .await
+            .expect("approve promote");
+        assert!(
+            matches!(out, ai_memory::store::ApproveOutcome::Approved),
+            "write_level={write_level}: expected Approved, got {out:?}"
+        );
+        let err = pg
+            .execute_pending_action(&approver_ctx, &pid)
+            .await
+            .expect_err("destination write must refuse");
+        let msg = err.to_string();
+        assert!(
+            matches!(err, ai_memory::store::StoreError::InvalidInput { .. })
+                && (msg.contains("destination write") || msg.contains("requires approval")),
+            "write_level={write_level}: expected destination refusal, got {err:?}"
+        );
+    }
 }
