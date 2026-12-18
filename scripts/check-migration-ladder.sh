@@ -369,6 +369,15 @@ collect_ladder_added_columns() {
         inputs+=("$f")
     done < <(find "$mig_dir/$backend" -maxdepth 1 -type f -name '*.sql' | LC_ALL=C sort)
     [[ -f "$ladder_rs" ]] && inputs+=("$ladder_rs")
+    local ladder_sub="${ladder_rs%.rs}"
+    if [[ ! -d "$ladder_sub" && "$backend" == "sqlite" && -d "$ROOT/src/storage/migrations" ]]; then
+        ladder_sub="$ROOT/src/storage/migrations"
+    fi
+    if [[ -d "$ladder_sub" ]]; then
+        while IFS= read -r f; do
+            inputs+=("$f")
+        done < <(find "$ladder_sub" -maxdepth 1 -type f -name '*.rs' ! -name '*_tests.rs' | LC_ALL=C sort)
+    fi
     (( ${#inputs[@]} == 0 )) && return 0
 
     strip_comments "${inputs[@]}" | awk '
@@ -400,10 +409,21 @@ extract_bootstrap() {
     if [[ "$backend" == "postgres" ]]; then
         [[ -f "$pg_sql" ]] && cat "$pg_sql"
     else
-        [[ -f "$sqlite_rs" ]] || return 0
+        local schema_src=""
+        if [[ -n "${LADDER_SQLITE_SCHEMA_RS:-}" && -f "${LADDER_SQLITE_SCHEMA_RS}" ]]; then
+            schema_src="${LADDER_SQLITE_SCHEMA_RS}"
+        elif [[ -f "$sqlite_rs" ]] && grep -qE 'const SCHEMA: *&str *= *r"' "$sqlite_rs"; then
+            schema_src="$sqlite_rs"
+        elif [[ -f "${sqlite_rs%.rs}/schema.rs" ]]; then
+            schema_src="${sqlite_rs%.rs}/schema.rs"
+        elif [[ -f "$ROOT/src/storage/migrations/schema.rs" ]]; then
+            schema_src="$ROOT/src/storage/migrations/schema.rs"
+        else
+            return 0
+        fi
         awk '/const SCHEMA: *&str *= *r"/ { inblock = 1; next }
              inblock && /^";$/          { inblock = 0; next }
-             inblock                    { print }' "$sqlite_rs"
+             inblock                    { print }' "$schema_src"
     fi
 }
 
@@ -681,13 +701,15 @@ run_gate() {
     done
     # include_str! arms referencing a missing file (compiler-enforced; belt).
     local ref_path
+    local -a inc_targets=("$mig_rs" "$pg_rs")
+    [[ -f "${mig_rs%.rs}/sql_consts.rs" ]] && inc_targets+=("${mig_rs%.rs}/sql_consts.rs")
     while IFS= read -r ref_path; do
         [[ -z "$ref_path" ]] && continue
         if [[ ! -f "$mig_dir/${ref_path#migrations/}" ]]; then
             echo "❌ migration-ladder: RULE (e) include_str! references a missing file: $ref_path" >&2
             violations=$((violations + 1))
         fi
-    done < <(grep -rhoE 'include_str!\("[^"]*migrations/(sqlite|postgres)/[0-9]{4}_[A-Za-z0-9_]+\.sql"\)' "$mig_rs" "$pg_rs" 2>/dev/null \
+    done < <(grep -rhoE 'include_str!\("[^"]*migrations/(sqlite|postgres)/[0-9]{4}_[A-Za-z0-9_]+\.sql"\)' "${inc_targets[@]}" 2>/dev/null \
                 | grep -oE 'migrations/(sqlite|postgres)/[0-9]{4}_[A-Za-z0-9_]+\.sql' | LC_ALL=C sort -u || true)
 
     # ---- Rule (f): BOOTSTRAP↔LADDER forward reference (#2424) ---------------
@@ -947,13 +969,15 @@ run_self_test() {
     # (f2) SQLITE — the same class on the other adapter (#1861's original
     #      shape): re-plant `idx_memories_cid` inside the bootstrap `SCHEMA`
     #      const. Proves rule (f) is not postgres-only.
+    local mig_schema_src="$ROOT/src/storage/migrations.rs"
+    [[ -f "$ROOT/src/storage/migrations/schema.rs" ]] && mig_schema_src="$ROOT/src/storage/migrations/schema.rs"
     local mig_rs_f2="$scratch/migrations_cid_shape.rs"
     awk '{ print }
          /^CREATE INDEX IF NOT EXISTS idx_memories_tier ON memories\(tier\);$/ {
              print "CREATE INDEX IF NOT EXISTS idx_memories_cid ON memories(cid);"
-         }' "$ROOT/src/storage/migrations.rs" > "$mig_rs_f2"
+         }' "$mig_schema_src" > "$mig_rs_f2"
     local out_f2
-    if out_f2="$(LADDER_MIGRATIONS_RS="$mig_rs_f2" run_gate 2>&1)"; then
+    if out_f2="$(LADDER_SQLITE_SCHEMA_RS="$mig_rs_f2" run_gate 2>&1)"; then
         echo "  [f2] #1861/#2424 sqlite bootstrap-inline index: NOT CAUGHT (gate passed) — FAIL" >&2
         fail=1
     elif grep -q 'migration-ladder \[sqlite\]: RULE (f) BOOTSTRAP.*idx_memories_cid' <<<"$out_f2"; then

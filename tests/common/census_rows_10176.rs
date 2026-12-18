@@ -461,7 +461,7 @@ pub(crate) const ENV_NAME_ROWS: &[(&str, usize, &str)] = &[
     ("src/reranker.rs", 2, R_ENV_NAME),
     ("src/security_profile.rs", 9, R_ENV_NAME),
     ("src/stop_signal.rs", 1, R_ENV_NAME),
-    ("src/storage/migrations.rs", 1, R_ENV_NAME),
+    ("src/storage/migrations/migrations_tests/mid_ladder_tests.rs", 1, R_ENV_NAME),
     ("src/storage/schema_guard.rs", 5, R_ENV_NAME),
     ("src/store/postgres/delete_link_owner_9466_tests.rs", 1, R_ENV_NAME),
     ("src/test_support.rs", 17, R_ENV_NAME),

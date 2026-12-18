@@ -1220,7 +1220,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "c132e965ca149dcd17543a8c2d96ffa3",
         "c132e965ca149dcd17543a8c2d96ffa3",
     ]),
-    ("src/storage/migrations.rs", &[
+    ("src/storage/migrations/migrations_tests/mid_ladder_tests.rs", &[
         "9e64a637a30f24e7aa3d7bbd86aaef23",
     ]),
     ("src/storage/row_attest/seal.rs", &[

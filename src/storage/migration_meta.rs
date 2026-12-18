@@ -632,13 +632,66 @@ mod tests {
             })
     }
 
+    const RUNGS_SRCS: &[(&str, &str)] = &[
+        ("rungs_v02_v35", include_str!("migrations/rungs_v02_v35.rs")),
+        ("rungs_v36_v63", include_str!("migrations/rungs_v36_v63.rs")),
+        ("rungs_v64_v89", include_str!("migrations/rungs_v64_v89.rs")),
+        (
+            "rungs_v90_v109",
+            include_str!("migrations/rungs_v90_v109.rs"),
+        ),
+    ];
+    const SQL_CONSTS_SRC: &str = include_str!("migrations/sql_consts.rs");
+
+    /// Extract the body of a `pub(super) fn <name>(` inside `src`.
+    fn extract_helper_fn_body<'a>(src: &'a str, fn_name: &str) -> Option<&'a str> {
+        let marker = format!("pub(super) fn {fn_name}(");
+        let pos = src.find(&marker)?;
+        let tail = &src[pos..];
+        let end = tail.find("\n}\n").map_or(tail.len(), |e| e + 2);
+        Some(&tail[..end])
+    }
+
     /// Append the definition of every `MIGRATION_V*` const the arm
-    /// references, so a name grounded in the migration FILENAME (e.g. v20
-    /// `ADD_AUDIT_LOG_TABLE` -> `0014_v064_audit_log.sql`) still resolves.
+    /// references (following `rungs_*::apply_*` delegates and `migrate_v*`
+    /// helpers), so a name grounded in the arm body or migration FILENAME
+    /// (e.g. v20 `ADD_AUDIT_LOG_TABLE` -> `0014_v064_audit_log.sql`) still
+    /// resolves.
     fn arm_haystack(body: &str) -> String {
-        let mut haystack = body.to_ascii_lowercase();
+        let mut expanded = body.to_string();
+        for (mod_name, mod_src) in RUNGS_SRCS {
+            let prefix = format!("{mod_name}::");
+            if let Some(pos) = body.find(&prefix) {
+                let after = &body[pos + prefix.len()..];
+                let fn_name: String = after
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if let Some(fn_body) = extract_helper_fn_body(mod_src, &fn_name) {
+                    expanded.push('\n');
+                    expanded.push_str(fn_body);
+                }
+            }
+        }
+        // Also expand `migrate_vN(` helpers defined in `sql_consts.rs`.
+        let mut search_from = 0usize;
+        while let Some(rel) = expanded[search_from..].find("migrate_v") {
+            let start = search_from + rel;
+            let fn_name: String = expanded[start..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            search_from = start + fn_name.len();
+            if let Some(fn_body) = extract_helper_fn_body(SQL_CONSTS_SRC, &fn_name) {
+                expanded.push('\n');
+                expanded.push_str(fn_body);
+                break;
+            }
+        }
+
+        let mut haystack = expanded.to_ascii_lowercase();
         let mut consts: BTreeSet<String> = BTreeSet::new();
-        let bytes: Vec<char> = body.chars().collect();
+        let bytes: Vec<char> = expanded.chars().collect();
         let needle: Vec<char> = "MIGRATION_V".chars().collect();
         let mut i = 0usize;
         while i + needle.len() <= bytes.len() {
@@ -655,11 +708,14 @@ mod tests {
         }
         for name in consts {
             let marker = format!("const {name}:");
-            if let Some(pos) = LADDER_SRC.find(&marker) {
-                let tail = &LADDER_SRC[pos..];
-                let end = tail.find(";\n").map_or(tail.len(), |e| e + 1);
-                haystack.push('\n');
-                haystack.push_str(&tail[..end].to_ascii_lowercase());
+            for src in [LADDER_SRC, SQL_CONSTS_SRC] {
+                if let Some(pos) = src.find(&marker) {
+                    let tail = &src[pos..];
+                    let end = tail.find(";\n").map_or(tail.len(), |e| e + 1);
+                    haystack.push('\n');
+                    haystack.push_str(&tail[..end].to_ascii_lowercase());
+                    break;
+                }
             }
         }
         haystack

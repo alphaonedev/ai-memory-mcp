@@ -376,7 +376,7 @@ the WAL but not yet checkpoint-fsync'd.
 `EXTRA`) to fsync the WAL at **every commit**, so an acknowledged
 (`Ok`-returning) write survives a power cut — at a throughput cost.
 Ladder: `AI_MEMORY_DB_SYNCHRONOUS` env > compiled default `NORMAL`
-(SSOT: `src/storage/connection.rs::db_synchronous`). The `asi-hard`
+(SSOT: `src/storage/connection/synchronous.rs::db_synchronous`). The `asi-hard`
 hardened profile (below) pins this to `FULL`.
 
 **Durability class per level (#3553).** `PRAGMA synchronous` is a
@@ -387,7 +387,7 @@ store. The table below is the declaration the certification standard's
 §0.2 durability class is `local-only` at every level (`quorum W-of-N`
 and `replicated+backup` are federation properties, tracked under #3555),
 and the level decides the fsync cadence INSIDE that class. SSOT:
-`src/storage/connection.rs::SynchronousLevel`.
+`src/storage/connection/synchronous.rs::SynchronousLevel`.
 
 | Level | Durability class | fsync cadence (WAL) | RPO on POWER LOSS (not a process crash) | Certified envelope (§0.1 / §5) |
 |---|---|---|---|---|
