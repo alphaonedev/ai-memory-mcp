@@ -3,8 +3,6 @@
 
 //! Core curator sweep, reflection-pass, and report tests.
 
-use super::reports::*;
-use super::sweep::*;
 use super::types::*;
 use super::*;
 

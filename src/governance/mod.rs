@@ -35,9 +35,9 @@ use std::sync::RwLock;
 
 use crate::config::{PermissionsMode, active_permissions_mode};
 use crate::hooks::decision::HookDecision;
-use crate::hooks::events::MemoryDelta;
 
 mod types;
+use types::MemoryDelta;
 pub use types::{Decision, GOVERNANCE_GATE_TRACE_TARGET};
 pub(crate) use types::{GOVERNANCE_RULES_TRACE_TARGET, GOVERNANCE_TRACE_TARGET};
 

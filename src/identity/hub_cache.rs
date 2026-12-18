@@ -6,12 +6,15 @@
 use anyhow::{Context as _, Result};
 use std::path::Path;
 
-use crate::wake_hub::allowlist_cache::{
-    ALLOWLIST_FILE_VERSION, AllowlistEntry, AllowlistFile, DAEMON_KEY_DIR_AUTHORITY,
+use crate::wake_hub::{
+    allowlist_cache::{
+        ALLOWLIST_FILE_VERSION, AllowlistEntry, AllowlistFile, DAEMON_KEY_DIR_AUTHORITY,
+    },
+    limits::MAX_CACHE_AGE_SECS as WAKE_HUB_MAX_CACHE_AGE_SECS,
 };
 
 /// Maximum age of a public identity snapshot; refresh before this expires.
-pub use crate::wake_hub::limits::MAX_CACHE_AGE_SECS;
+pub const MAX_CACHE_AGE_SECS: i64 = WAKE_HUB_MAX_CACHE_AGE_SECS;
 /// Audit event for an exported allow decision.
 pub const HUB_ALLOW_EVENT: &str = "identity.hub_allow";
 /// Audit event for removal of a previously exported allow decision.

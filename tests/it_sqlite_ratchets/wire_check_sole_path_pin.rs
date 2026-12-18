@@ -33,8 +33,8 @@
 //! `tests/governance_wire_points.rs` (refuse path) and
 //! `tests/governance_storage_insert_hook.rs` (`PRE_WRITE` path).
 
-#[path = "common/pathpin.rs"]
-mod pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::path::{Path, PathBuf};
 

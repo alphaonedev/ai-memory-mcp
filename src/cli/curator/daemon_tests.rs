@@ -6,7 +6,6 @@
 use super::reports::*;
 use super::sweep::*;
 use super::sweep_tests::*;
-use super::types::*;
 use super::*;
 use crate::cli::test_utils::TestEnv;
 
@@ -413,7 +412,7 @@ async fn store_url_sqlite_once_json_runs_sweep() {
 // is only reachable by injecting a deterministic AutonomyLlm stub —
 // the same pattern the reflection_pass unit suite uses.
 #[cfg(feature = "sal")]
-struct CovStubLlm;
+pub(super) struct CovStubLlm;
 #[cfg(feature = "sal")]
 impl crate::autonomy::AutonomyLlm for CovStubLlm {
     fn auto_tag(&self, _title: &str, _content: &str) -> anyhow::Result<Vec<String>> {

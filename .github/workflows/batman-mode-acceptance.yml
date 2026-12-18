@@ -36,7 +36,7 @@ name: Batman Mode acceptance gate
 #   - tests/issue_800_batman_mode.rs
 #
 # Also runs on every PR to main/develop/release branches to catch
-# tertiary regressions where a refactor in src/governance/ breaks the
+# tertiary regressions where a governance-module refactor breaks the
 # round-trip without touching the immediate file list.
 
 on:

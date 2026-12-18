@@ -4,7 +4,7 @@
 production_lines () {
     local f="$1" stem
     stem="$(basename "$f" .rs)"
-    if [[ "$stem" =~ (^|_)tests?(_|$) ]]; then
+    if [[ "$stem" =~ (^|_)tests?(_|$) ]] || [[ "$f" == */tests/*.rs ]]; then
         return 0
     fi
     "${AWK_BIN:-awk}" -f "${ROOT}/scripts/lib/production-lines.awk" "$f"

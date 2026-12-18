@@ -31,8 +31,8 @@
 //! last-word head noun of [`NON_SECRET_LAST_PARTS`] aside); and a missing
 //! class root or root prefix fails the run instead of scanning nothing.
 
-#[path = "common/pathpin.rs"]
-mod pathpin;
+#[allow(unused_imports)]
+use crate::pathpin;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

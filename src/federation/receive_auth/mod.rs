@@ -26,8 +26,8 @@ pub(crate) mod lanes;
 mod namespace;
 mod transition;
 
-pub use flags::*;
 pub(crate) use flags::resolve_fed_sig_flag_value;
+pub use flags::*;
 pub use lanes::*;
 pub use namespace::*;
 #[cfg(test)]

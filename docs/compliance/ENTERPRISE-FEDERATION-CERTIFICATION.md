@@ -2351,7 +2351,9 @@ ruling, ratified under adversarial review.
 
 ### Amendment 2026-12-16
 
+- id: AI_MEMORY_FED_CERT_PEER_BINDING_MAP
 - id: AI_MEMORY_FED_DLQ_DEPTH_WARN_THRESHOLD
+- id: AI_MEMORY_FED_REQUIRE_SIG
 - path: src/federation/config.rs
 - path: src/federation/constants.rs
 - path: src/federation/embedding.rs

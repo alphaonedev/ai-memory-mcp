@@ -45,7 +45,7 @@ run_check() { # $1 = END revision (tests read there; or WORKTREE); $2 = START re
 import re, sys, subprocess
 endrev = sys.argv[1]
 diff = open(sys.argv[2], encoding='utf-8', errors='replace').read()
-MOD_TESTS = re.compile(r'^\s*(pub )?mod tests\b', re.M)
+MOD_TESTS = re.compile(r'^\s*(?:#\[cfg\((?:test|all\(test\b[^)]*\))\)\]|(?:pub )?mod tests\b)', re.M)
 _batch = None
 def read_at(path):
     """File text at endrev. One `git cat-file --batch` process serves every read."""
@@ -88,10 +88,13 @@ def old_test_start(path):
     for i, l in enumerate(r.stdout.splitlines(), 1):
         if MOD_TESTS.match(l): return i
     return None
-cur = None; removed = {}; oldno = 0; test_from = None
+cur = None; old_path = None; removed = {}; oldno = 0; test_from = None
 HUNK = re.compile(r'^@@ -(\d+)(?:,\d+)? ')
 for ln in diff.splitlines():
-    if ln.startswith('+++ b/'): cur = ln[6:]; test_from = old_test_start(cur); continue
+    if ln.startswith('--- a/'): old_path = ln[6:]; continue
+    if ln.startswith('--- /dev/null'): old_path = None; continue
+    if ln.startswith('+++ b/'): cur = ln[6:]; test_from = old_test_start(old_path or cur); continue
+    if ln.startswith('+++ /dev/null'): cur = old_path; test_from = old_test_start(old_path) if old_path else None; continue
     m = HUNK.match(ln)
     if m: oldno = int(m.group(1)); continue
     if cur is None or ln.startswith('---'): continue

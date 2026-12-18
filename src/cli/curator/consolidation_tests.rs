@@ -7,7 +7,6 @@ use super::daemon_tests::*;
 use super::reports::*;
 use super::sweep::*;
 use super::sweep_tests::*;
-use super::types::*;
 use super::*;
 use crate::cli::test_utils::TestEnv;
 use crate::identity::keypair as identity_keypair;
