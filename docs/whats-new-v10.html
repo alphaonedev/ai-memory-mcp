@@ -163,7 +163,7 @@ tr:last-child td{border-bottom:none}
       <div class="card vital">
         <span class="tag">PostgreSQL 19.0 Hot Paths (#10749, PR #10760)</span>
         <h3>CTE <code>find_paths</code> 3.44&times; &middot; <code>UNNEST</code> 1.77&times; &middot; Parallel Hybrid 1.31&times;</h3>
-        <p>Measured bare-metal Linux against <code>v1.0.1</code> on PG 19.0 + AGE 1.7.0 + pgvector 1.0.0 (TLS <code>verify-full</code>): 4-hop CTE <code>find_paths</code> drops <code>5.99 ms &rarr; 1.74 ms</code> p50 (<strong>3.44&times;</strong>), 100-row <code>UNNEST</code> <code>store_batch</code> drops <code>173.55 ms &rarr; 97.87 ms</code> (<strong>1.77&times;</strong>, <code>1,022 rows/s</code>), 50-row <code>get_batch</code> drops <code>9.92 ms &rarr; 7.13 ms</code> (<strong>1.39&times;</strong>), and parallel <code>FTS || ANN</code> hybrid recall drops <code>13.87 ms &rarr; 10.61 ms</code> (<strong>1.31&times;</strong>). See <a href="benchmarks.html#v102-phase1">v1.0.2 Benchmarks</a>.</p>
+        <p>Measured bare-metal Linux against <code>v1.0.1</code> on PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 (TLS <code>verify-full</code>): 4-hop CTE <code>find_paths</code> drops <code>5.99 ms &rarr; 1.74 ms</code> p50 (<strong>3.44&times;</strong>), 100-row <code>UNNEST</code> <code>store_batch</code> drops <code>173.55 ms &rarr; 97.87 ms</code> (<strong>1.77&times;</strong>, <code>1,022 rows/s</code>), 50-row <code>get_batch</code> drops <code>9.92 ms &rarr; 7.13 ms</code> (<strong>1.39&times;</strong>), and parallel <code>FTS || ANN</code> hybrid recall drops <code>13.87 ms &rarr; 10.61 ms</code> (<strong>1.31&times;</strong>). See <a href="benchmarks.html#v102-phase1">v1.0.2 Benchmarks</a>.</p>
       </div>
       <div class="card accent">
         <span class="tag">DoS Hardening &amp; SQLite Concurrency (#10749, PR #10760)</span>
@@ -188,7 +188,7 @@ tr:last-child td{border-bottom:none}
       <div class="card vital">
         <span class="tag">Bare-Metal Performance</span>
         <h3>PG 19.0 10K Recall: 3.84 ms / 17.27 ms</h3>
-        <p>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 10K-corpus recall P95 reaches <strong>3.84 ms</strong> on Apple Silicon macOS and <strong>17.27 ms</strong> on Linux x86_64 at <strong>100% R@5</strong> (eliminating GIN pending-list stalls and Stage-2 <code>ts_rank</code> bottlenecks). See <a href="benchmarks.html">Benchmarks Suite</a> &amp; <a href="performance-tuning.html">Performance Tuning</a>.</p>
+        <p>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 10K-corpus recall P95 reaches <strong>3.84 ms</strong> on Apple Silicon macOS and <strong>17.27 ms</strong> on Linux x86_64 at <strong>100% R@5</strong> (eliminating GIN pending-list stalls and Stage-2 <code>ts_rank</code> bottlenecks). See <a href="benchmarks.html">Benchmarks Suite</a> &amp; <a href="performance-tuning.html">Performance Tuning</a>.</p>
       </div>
       <div class="card accent">
         <span class="tag">Recall Quality &amp; API</span>
@@ -268,7 +268,7 @@ tr:last-child td{border-bottom:none}
       <div class="card vital">
         <span class="tag">Stage 2 &middot; #10684 CLOSED</span>
         <h3>Live PG 19 Enterprise Federation &amp; Batman Forms 1&ndash;7</h3>
-        <p>Two-node <code>Linux x86_64 &harr; macOS arm64</code> cluster on PG 19.0 + AGE 1.7.0 + pgvector 1.0.0 (<code>sslmode=verify-full</code>, <code>asi-hard</code>, mTLS + 4-role separation): <strong>25/25</strong> posture on both nodes, <strong>69/69</strong> cluster/security/DR + <strong>12/12</strong> MCP Batman-Active Mode / <code>#9926</code> session signer / mTLS <code>sync-daemon</code> / native signed PG 19 backup PASS; Bug #4 fixed in PR <a href="https://github.com/alphaonedev/ai-memory-mcp/pull/10685"><code>#10685</code></a> (<code>0</code> audit chain/sig failures).</p>
+        <p>Two-node <code>Linux x86_64 &harr; macOS arm64</code> cluster on PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 (<code>sslmode=verify-full</code>, <code>asi-hard</code>, mTLS + 4-role separation): <strong>25/25</strong> posture on both nodes, <strong>69/69</strong> cluster/security/DR + <strong>12/12</strong> MCP Batman-Active Mode / <code>#9926</code> session signer / mTLS <code>sync-daemon</code> / native signed PG 19 backup PASS; Bug #4 fixed in PR <a href="https://github.com/alphaonedev/ai-memory-mcp/pull/10685"><code>#10685</code></a> (<code>0</code> audit chain/sig failures).</p>
       </div>
       <div class="card accent">
         <span class="tag">Stage 3 &middot; 5/5 GA Standards &amp; Phase 2/3 Cloud V&amp;V</span>
@@ -353,7 +353,7 @@ tr:last-child td{border-bottom:none}
   <div class="container">
     <span class="eyebrow teal">Enterprise Federation Data Tier</span>
     <h2>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 &amp; Exact Route Parity</h2>
-    <p class="lede">v1.0.0 GA is validated against <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</strong> with <code>sslmode=verify-full</code> and ECDSA P-256 SCRAM-SHA-256-PLUS channel binding. Out of <strong>111 HTTP route registrations (97 unique paths)</strong>, <strong>97 registrations (84 unique paths)</strong> run natively on PostgreSQL via SAL — including memories, search, recall, knowledge graph, archive, federation sync, A2A 1.0, quarantine &amp; subtree release, corroboration, contradiction conservation, live cost, admin record-stop, and swarm rewind.</p>
+    <p class="lede">v1.0.0 GA is validated against <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong> with <code>sslmode=verify-full</code> and ECDSA P-256 SCRAM-SHA-256-PLUS channel binding. Out of <strong>111 HTTP route registrations (97 unique paths)</strong>, <strong>97 registrations (84 unique paths)</strong> run natively on PostgreSQL via SAL — including memories, search, recall, knowledge graph, archive, federation sync, A2A 1.0, quarantine &amp; subtree release, corroboration, contradiction conservation, live cost, admin record-stop, and swarm rewind.</p>
     <div class="callout teal">
       <span class="clabel">Exact 13 Fail-Closed HTTP 501 Paths on PostgreSQL (14 Registrations)</span>
       <p>The PostgreSQL route gate (<code>src/handlers/postgres_gate.rs</code>) returns structured fail-closed HTTP <code>501 Not Implemented</code> on exactly these 13 un-migrated paths so requests never silently fall through to a scratch SQLite file:</p>

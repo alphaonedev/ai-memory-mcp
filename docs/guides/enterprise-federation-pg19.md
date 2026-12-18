@@ -21,7 +21,7 @@ This is the complete, source-verified operator runbook for standing up a certifi
 
 1. [Certified Stack & Architecture Overview](#1-certified-stack--architecture-overview)
 2. [Building the Binary](#2-building-the-binary)
-3. [PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 Setup](#3-postgresql-190--apache-age-170--pgvector-087-setup)
+3. [PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 Setup](#3-postgresql-190--apache-age-170--pgvector-100-setup)
 4. [TLS PKI, P-256 SCRAM-SHA-256-PLUS Channel Binding, and mTLS Pinning](#4-tls-pki-p-256-scram-sha-256-plus-channel-binding-and-mtls-pinning)
 5. [Ed25519 Custody Keys, Role Separation, and Zero-Touch Peer Enrollment](#5-ed25519-custody-keys-role-separation-and-zero-touch-peer-enrollment)
 6. [Inbound & Outbound Namespace Scope Confinement](#6-inbound--outbound-namespace-scope-confinement)
@@ -544,7 +544,7 @@ Setting `AI_MEMORY_SECURITY_PROFILE=asi-hard` automatically pins all **32** knob
 
 ## 11. Fleet Anti-Poisoning, Cross-Node Incident Containment & Cost Telemetry
 
-Enterprise Federation nodes ship full PostgreSQL `19.0` parity for every swarm anti-poisoning, incident-containment, and cost-observability control (measured across 500–1,000 synthetic agents on live TLS PG `19.0` + AGE `1.7.0` + pgvector `1.0.0` in [swarm-bench-500-v1.0.0.md](../bench/swarm-bench-500-v1.0.0.md)):
+Enterprise Federation nodes ship full PostgreSQL `19.0` parity for every swarm anti-poisoning, incident-containment, and cost-observability control (measured across 500–1,000 synthetic agents on live TLS PG `19.0` + AGE `1.7.0` + pgvector `0.8.7` in [swarm-bench-500-v1.0.0.md](../bench/swarm-bench-500-v1.0.0.md)):
 
 ### 11.1 Automated Circuit Breakers (`[swarm_guard]`) & Federation Taint Hardening
 
