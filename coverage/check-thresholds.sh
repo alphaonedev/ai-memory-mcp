@@ -25,6 +25,9 @@
 
 set -eu
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
 THRESHOLDS_TOML="${1:-coverage/thresholds.toml}"
 COV_JSON="${2:-coverage/current.json}"
 
@@ -97,28 +100,35 @@ lookup_pct() {
   # Exact file match first; if <dir>.rs was decomposed into <dir>/mod.rs +
   # submodules (#10749 Phase 3B), compute the exact line-weighted aggregate
   # across all <dir>/**/*.rs files (failing closed with ZERO_COUNT if count == 0).
-  printf '%s\n' "$cov_table" | awk -F'\t' -v p="$1" '
+  # Pure re-export <dir>/mod.rs files have zero executable functions and are
+  # omitted from `cargo llvm-cov --json`, so trigger aggregation on ANY
+  # `<dir>/**/*.rs` entry in `cov_table` OR an on-disk `src/<dir>/mod.rs`.
+  local p="$1"
+  local mod_on_disk=0
+  if [[ "$p" == *.rs && "$p" != "mod.rs" && "$p" != */mod.rs && -f "${REPO_ROOT}/src/${p%.rs}/mod.rs" ]]; then
+    mod_on_disk=1
+  fi
+  printf '%s\n' "$cov_table" | awk -F'\t' -v p="$p" -v mod_on_disk="$mod_on_disk" '
     BEGIN {
       exact = "";
       is_rs = (p ~ /\.rs$/ && p !~ /(^|\/)mod\.rs$/);
       stem = p;
       sub(/\.rs$/, "", stem);
-      mod_file = stem "/mod.rs";
       dir_prefix = stem "/";
-      has_mod = 0;
+      has_dir_files = 0;
       sum_cov = 0;
       sum_cnt = 0;
     }
     $1 == p { exact = $2; found_exact = 1; exit }
-    is_rs && $1 == mod_file { has_mod = 1 }
     is_rs && index($1, dir_prefix) == 1 && $1 ~ /\.rs$/ {
+      has_dir_files = 1;
       sum_cov += $3;
       sum_cnt += $4;
     }
     END {
       if (found_exact) {
         print exact;
-      } else if (has_mod) {
+      } else if (is_rs && (has_dir_files || mod_on_disk)) {
         if (sum_cnt <= 0) {
           print "ZERO_COUNT";
         } else {
