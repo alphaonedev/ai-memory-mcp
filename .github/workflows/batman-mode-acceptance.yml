@@ -52,6 +52,7 @@ on:
       - 'src/cli/namespace.rs'
       - 'src/cli/mod.rs'
       - 'src/daemon_runtime.rs'
+      - 'src/daemon_runtime/**'
       - 'src/mcp/tools/namespace.rs'
       - 'src/mcp/tools/persona.rs'
       - 'scripts/install-batman-active.sh'
