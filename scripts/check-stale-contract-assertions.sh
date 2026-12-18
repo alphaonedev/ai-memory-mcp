@@ -45,18 +45,118 @@ run_check() { # $1 = END revision (tests read there; or WORKTREE); $2 = START re
 import re, sys, subprocess
 endrev = sys.argv[1]
 diff = open(sys.argv[2], encoding='utf-8', errors='replace').read()
-MOD_TESTS = re.compile(r'^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+(?:tests|\w*_tests)\b', re.M)
-def find_test_region_start(text):
-    """First line index (1-based) of a test module declaration, skipping #[cfg(test)] use/fn seams."""
-    lines = text.splitlines()
-    for i, l in enumerate(lines):
-        if MOD_TESTS.match(l):
-            if l.lstrip().startswith(('mod tests', 'pub mod tests', 'pub(')):
-                return i + 1
-            for j in range(i - 1, max(-1, i - 4), -1):
-                if lines[j].strip().startswith(('#[cfg(test', '#[cfg(all(test')):
-                    return j + 1
-    return None
+def inline_test_line_ranges(text):
+    """Return sorted (start_line, end_line) 1-based inclusive ranges of inline test mod blocks.
+
+    Skips out-of-line `#[cfg(test)] mod foo_tests;` declarations and `#[cfg(test)] use/fn` seams,
+    and requires `#[cfg(test` / `#[cfg(all(test` above `mod *_tests {` or `pub(...) mod ... {`.
+    """
+    lines = text.splitlines(True)
+    if not lines: return []
+    ranges = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        ln = lines[i]
+        stripped = ln.lstrip()
+        if not re.match(r'(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+[A-Za-z_][A-Za-z0-9_]*\b', stripped):
+            i += 1
+            continue
+        # Look backwards up to 3 lines for #[cfg(test...)]
+        cfg_line = None
+        for j in range(i - 1, max(-1, i - 4), -1):
+            sj = lines[j].strip()
+            if sj.startswith(('#[cfg(test', '#[cfg(all(test')):
+                cfg_line = j
+                break
+            if sj.startswith('#[') or sj == '' or sj.startswith('//'):
+                continue
+            break
+        is_plain_mod_tests = bool(re.match(r'(?:pub[ \t]+)?mod[ \t]+tests\b', stripped))
+        if cfg_line is None and not is_plain_mod_tests:
+            i += 1
+            continue
+        # Scan forward until ';' (out-of-line) or '{' (inline block)
+        k = i
+        found_brace = False
+        is_external = False
+        while k < n and k <= i + 4:
+            if ';' in lines[k] and ('{' not in lines[k] or lines[k].index(';') < lines[k].index('{')):
+                is_external = True
+                break
+            if '{' in lines[k]:
+                found_brace = True
+                break
+            k += 1
+        if is_external or not found_brace:
+            i += 1
+            continue
+        # Brace-balanced scan across lines: tracks line/block comments, normal strings,
+        # raw strings (r#"..."# / br#"..."#), and char literals ('{' / '}').
+        depth = 0
+        opened = False
+        in_str = False
+        raw_hashes = None
+        block_depth = 0
+        end = k
+        while end < n:
+            s = lines[end]
+            idx = 0
+            slen = len(s)
+            while idx < slen:
+                ch = s[idx]
+                if block_depth > 0:
+                    if ch == '/' and idx + 1 < slen and s[idx + 1] == '*':
+                        block_depth += 1; idx += 2; continue
+                    if ch == '*' and idx + 1 < slen and s[idx + 1] == '/':
+                        block_depth -= 1; idx += 2; continue
+                    idx += 1; continue
+                if raw_hashes is not None:
+                    if ch == '"' and s[idx + 1:idx + 1 + raw_hashes] == '#' * raw_hashes:
+                        idx += 1 + raw_hashes
+                        raw_hashes = None
+                        continue
+                    idx += 1; continue
+                if in_str:
+                    if ch == '\\':
+                        idx += 2; continue
+                    if ch == '"':
+                        in_str = False
+                    idx += 1; continue
+                if ch == '/' and idx + 1 < slen and s[idx + 1] == '/':
+                    break
+                if ch == '/' and idx + 1 < slen and s[idx + 1] == '*':
+                    block_depth = 1; idx += 2; continue
+                if ch == 'r' or (ch == 'b' and idx + 1 < slen and s[idx + 1] == 'r'):
+                    prev = s[idx - 1] if idx > 0 else ' '
+                    if not (prev.isalnum() or prev == '_'):
+                        p = idx + (2 if ch == 'b' else 1)
+                        h = 0
+                        while p + h < slen and s[p + h] == '#':
+                            h += 1
+                        if p + h < slen and s[p + h] == '"':
+                            raw_hashes = h
+                            idx = p + h + 1
+                            continue
+                if ch == '"' :
+                    in_str = True; idx += 1; continue
+                if ch == "'":
+                    if idx + 2 < slen and s[idx + 2] == "'":
+                        idx += 3; continue
+                    if idx + 3 < slen and s[idx + 1] == '\\' and s[idx + 3] == "'":
+                        idx += 4; continue
+                if ch == '{':
+                    depth += 1; opened = True
+                elif ch == '}':
+                    depth -= 1
+                idx += 1
+            if opened and depth == 0:
+                break
+            end += 1
+        start_idx = cfg_line if cfg_line is not None else i
+        ranges.append((start_idx + 1, end + 1))
+        i = end + 1
+    return ranges
 _batch = None
 def read_at(path):
     """File text at endrev. One `git cat-file --batch` process serves every read."""
@@ -80,10 +180,19 @@ def is_test_path(p):
 def split_regions(path, text):
     """(production_text, test_text) for a file at endrev."""
     if is_test_path(path): return '', text
-    start = find_test_region_start(text)
-    if start is None: return text, ''
+    ranges = inline_test_line_ranges(text)
+    if not ranges: return text, ''
     lines = text.splitlines(True)
-    return ''.join(lines[:start - 1]), ''.join(lines[start - 1:])
+    prod = []; test = []
+    ri = 0
+    for ln_no, ln in enumerate(lines, 1):
+        while ri < len(ranges) and ln_no > ranges[ri][1]:
+            ri += 1
+        if ri < len(ranges) and ranges[ri][0] <= ln_no <= ranges[ri][1]:
+            test.append(ln)
+        else:
+            prod.append(ln)
+    return ''.join(prod), ''.join(test)
 LIT = re.compile(r'"((?:[^"\\]|\\.){8,}?)"')
 def fragments(lit):
     out = []
@@ -93,25 +202,27 @@ def fragments(lit):
     return out
 # 1. literals on REMOVED production lines of src/ in the diff
 startrev = sys.argv[3]
-def old_test_start(path):
-    """Line where the OLD file's `mod tests` begins (None = no in-file test region)."""
+def old_test_ranges(path):
+    """1-based inclusive line ranges where the OLD file's inline test blocks live."""
     if startrev == 'WORKTREE': r = subprocess.run(['git','show',f'HEAD:{path}'], capture_output=True, text=True)
     else: r = subprocess.run(['git','show',f'{startrev}:{path}'], capture_output=True, text=True)
-    if r.returncode != 0: return None
-    return find_test_region_start(r.stdout)
-cur = None; old_path = None; removed = {}; oldno = 0; test_from = None
+    if r.returncode != 0: return []
+    return inline_test_line_ranges(r.stdout)
+def in_ranges(line_no, ranges):
+    return any(lo <= line_no <= hi for lo, hi in ranges)
+cur = None; old_path = None; removed = {}; oldno = 0; test_ranges = []
 HUNK = re.compile(r'^@@ -(\d+)(?:,\d+)? ')
 for ln in diff.splitlines():
     if ln.startswith('--- a/'): old_path = ln[6:]; continue
     if ln.startswith('--- /dev/null'): old_path = None; continue
-    if ln.startswith('+++ b/'): cur = ln[6:]; test_from = old_test_start(old_path or cur); continue
-    if ln.startswith('+++ /dev/null'): cur = old_path; test_from = old_test_start(old_path) if old_path else None; continue
+    if ln.startswith('+++ b/'): cur = ln[6:]; test_ranges = old_test_ranges(old_path or cur); continue
+    if ln.startswith('+++ /dev/null'): cur = old_path; test_ranges = old_test_ranges(old_path) if old_path else []; continue
     m = HUNK.match(ln)
     if m: oldno = int(m.group(1)); continue
     if cur is None or ln.startswith('---'): continue
     if ln.startswith('-'):
-        # a removed line at OLD line `oldno`: skip it if it sat in the old file's test region
-        if not (test_from and oldno >= test_from):
+        # a removed line at OLD line `oldno`: skip it if it sat in an inline test block
+        if not (is_test_path(cur) or in_ranges(oldno, test_ranges)):
             removed.setdefault(cur, []).append(ln[1:])
         oldno += 1
     elif ln.startswith('+'):
@@ -259,14 +370,44 @@ if [ "$SELF_TEST" -eq 1 ]; then
     printf 'pub fn e() -> String { ProviderError::Pull2.to_string() }\n' > src/p.rs
     printf 'fn t() { assert!(e().contains("provider pull")); }\n'        > tests/p.rs
     git commit -q -am "fix: bounded ProviderError and its pins"
+    # (3) out-of-line `#[cfg(test)] mod foo_tests;` above prod code MUST NOT blind stale-contract scan
+    printf '#[cfg(test)]\nmod foo_tests;\npub fn e2() -> String { "pinned server certificate mismatch detected".into() }\n' > src/q.rs
+    printf 'fn t2() { assert!(e2().contains("pinned server certificate mismatch detected")); }\n' > tests/q.rs
+    git add -A && git commit -q -m "base with out-of-line mod decl"
+    printf '#[cfg(test)]\nmod foo_tests;\npub fn e2() -> String { "completely renamed error wording".into() }\n' > src/q.rs
+    git commit -q -am "rename prod string below out-of-line test mod decl"
+    # (4) mid-file inline `#[cfg(test)] mod helper_tests { ... }` MUST NOT blind trailing prod code
+    printf '#[cfg(test)]\nmod helper_tests {\n    fn h() { let _ = "{"; }\n}\npub fn e3() -> String { "trailing contract wording after inline tests".into() }\n' > src/r.rs
+    printf 'fn t3() { assert!(e3().contains("trailing contract wording after inline tests")); }\n' > tests/r.rs
+    git add -A && git commit -q -m "base with mid-file inline test mod"
+    printf '#[cfg(test)]\nmod helper_tests {\n    fn h() { let _ = "{"; }\n}\npub fn e3() -> String { "different trailing error wording".into() }\n' > src/r.rs
+    git commit -q -am "rename prod string after mid-file inline test mod"
+    # (5) `pub(crate) mod bar_tests { ... }` WITHOUT #[cfg(test)] stays production
+    printf 'pub(crate) mod bar_tests {\n    pub fn e4() -> String { "non-test pub crate module contract".into() }\n}\n' > src/s.rs
+    printf 'fn t4() { assert!(e4().contains("non-test pub crate module contract")); }\n' > tests/s.rs
+    git add -A && git commit -q -m "base with non-cfg-test pub(crate) mod"
+    printf 'pub(crate) mod bar_tests {\n    pub fn e4() -> String { "renamed non-test pub crate module".into() }\n}\n' > src/s.rs
+    git commit -q -am "rename prod string in non-cfg-test pub(crate) mod"
   ) || { echo "stale-contract-assertions self-test: FAIL — fixture setup"; rm -rf "$T"; exit 1; }
-  neg=$( cd "$T" && git diff HEAD~2..HEAD~1 | run_check HEAD~1 HEAD~2 ); nrc=$?
+  neg=$( cd "$T" && git diff HEAD~8..HEAD~7 | run_check HEAD~7 HEAD~8 ); nrc=$?
   if [ $nrc -ne 1 ] || ! printf '%s' "$neg" | grep -q 'Ollama pull failed'; then
     echo "stale-contract-assertions self-test: FAIL — did not flag the stale pin (rc=$nrc): $neg"; rm -rf "$T"; exit 1
   fi
-  pos=$( cd "$T" && git diff HEAD~1..HEAD | run_check HEAD HEAD~1 ); prc=$?
+  pos=$( cd "$T" && git diff HEAD~7..HEAD~6 | run_check HEAD~6 HEAD~7 ); prc=$?
   if [ $prc -ne 0 ]; then
     echo "stale-contract-assertions self-test: FAIL — flagged the repair commit: $pos"; rm -rf "$T"; exit 1
+  fi
+  ool=$( cd "$T" && git diff HEAD~5..HEAD~4 | run_check HEAD~4 HEAD~5 ); orc=$?
+  if [ $orc -ne 1 ] || ! printf '%s' "$ool" | grep -q 'pinned server certificate mismatch detected'; then
+    echo "stale-contract-assertions self-test: FAIL — out-of-line #[cfg(test)] mod foo_tests; blinded prod scan (rc=$orc): $ool"; rm -rf "$T"; exit 1
+  fi
+  mid=$( cd "$T" && git diff HEAD~3..HEAD~2 | run_check HEAD~2 HEAD~3 ); mrc=$?
+  if [ $mrc -ne 1 ] || ! printf '%s' "$mid" | grep -q 'trailing contract wording after inline tests'; then
+    echo "stale-contract-assertions self-test: FAIL — mid-file inline test mod blinded trailing prod scan (rc=$mrc): $mid"; rm -rf "$T"; exit 1
+  fi
+  pubc=$( cd "$T" && git diff HEAD~1..HEAD | run_check HEAD HEAD~1 ); crc=$?
+  if [ $crc -ne 1 ] || ! printf '%s' "$pubc" | grep -q 'non-test pub crate module contract'; then
+    echo "stale-contract-assertions self-test: FAIL — pub(crate) mod bar_tests without #[cfg(test)] was treated as test code (rc=$crc): $pubc"; rm -rf "$T"; exit 1
   fi
   rm -rf "$T"
   # REFUSAL LEGS (Conductor ruling, #3688 c5660422072): "clean" must mean examined-and-found-nothing,
