@@ -220,8 +220,8 @@
         <p style="margin-top:6px">When real-time human prompt supervision vanishes, the <b>only</b> durable controls across untrusted ASI, corporate, or jurisdictional boundaries are: <b>(a)</b> cryptographic V-4 + PQC attestation on latent A2A packets, <b>(b)</b> substrate-enforced §2.6 decorrelated quorum &amp; structural stoppability, and <b>(c)</b> asynchronous, off-hot-path forensic interpretability.</p>
       </div>
       <div class="am-card gold" style="padding:14px 16px">
-        <span class="am-k">3 &middot; Closing the Final 15% (Pillar 3D)</span>
-        <p style="margin-top:6px">Shipped <code>v1.0.x</code> A2A (<code>memory_signal_*</code>, <code>memory_notify</code>, <code>wake-hub</code>) is <b>100% UTF-8 JSON text</b>. Pillars 1&ndash;3C covered persistent latents &amp; binary I/O (~85%); <b><a href="#diagram-6">Pillar 3D</a></b> adds native binary latent A2A, fail-closed <code>AlignmentContract</code> basis handshakes, and async §2.6 forensic projection hooks to reach <b>100%</b>.</p>
+        <span class="am-k">3 &middot; Post-Unicode Payloads + Pillar 3D</span>
+        <p style="margin-top:6px">Shipped <code>v1.0.x</code> forces <code>memories.content TEXT NOT NULL</code> and 100% UTF-8 JSON A2A. <code>v1.1.0</code> lifts the text-only primary payload constraint via native <code>payload_bytes</code> (<code>BLOB</code>/<code>BYTEA</code>) + <code>payload_encoding</code> (<code>content = NULL</code>, zero-UTF-8 BLAKE3/V-4 binary hashing, automatic FTS5/<code>to_tsvector</code> bypass) and adds <b><a href="#diagram-6">Pillar 3D</a></b> binary latent A2A + <code>AlignmentContract</code> + async §2.6 forensic hooks to reach <b>100%</b>.</p>
       </div>
     </div>
   </div>
@@ -303,7 +303,7 @@
     <span><i class="bad"></i>out-of-scope / hard tier boundary</span>
   </div>
   <figure class="am-fig" style="--fig-min:960px">
-    <svg class="dg" viewBox="0 0 1120 820" role="img" aria-labelledby="d1-title" aria-describedby="d1-desc" xmlns="http://www.w3.org/2000/svg">
+    <svg class="dg" viewBox="0 0 1120 838" role="img" aria-labelledby="d1-title" aria-describedby="d1-desc" xmlns="http://www.w3.org/2000/svg">
       <title id="d1-title">Master Architectural Blueprint for Proposed ai-memory v1.1.0 JEPA / ASI Outer-Loop Substrate</title>
       <desc id="d1-desc">Layered architecture showing out-of-scope sub-millisecond inner-loop GPU/HBM cognition above a hard tier boundary, connected via async episodic flush and zero-copy latent batch I/O to 3 transport lanes (MCP/HTTP control plane, Apache Arrow Flight / gRPC binary data plane, and Pillar 3D post-language binary latent A2A with AlignmentContract and async forensic projection), passing through cryptographic governance (mTLS, hybrid PQC, N-of-M decorrelated multi-reflector quorum, and prove-posture), into the dual-representation record and world-model trajectory core, backed by 3 storage tiers (SQLite + ai-memory-index edge, sovereign PostgreSQL 19 + pgvector 1.0.0 + opt-in pgvectorscale DiskANN SBQ up to 16k dims + AGE + FORCE RLS enterprise hot/warm, and strictly opt-in ai-memory-cold-lance S3 cold lake).</desc>
       <defs>
@@ -409,70 +409,74 @@
 
       <!-- LAYER 3: DUAL-REPRESENTATION & WORLD-MODEL CORE -->
       <g class="rise" style="--d:0.3s">
-        <rect class="zone solid" x="24" y="480" width="1072" height="114" rx="16"/>
-        <text class="t-k" x="44" y="502">LAYER 3  ·  DUAL-REPRESENTATION &amp; WORLD-MODEL CORE (PILLARS 1 &amp; 2 — ZERO TEXT-ONLY LOCK-IN)</text>
+        <rect class="zone solid" x="24" y="480" width="1072" height="132" rx="16"/>
+        <text class="t-k" x="44" y="502">LAYER 3  ·  POST-UNICODE DUAL-REPRESENTATION &amp; WORLD-MODEL CORE (PILLARS 1 &amp; 2 — ZERO TEXT LOCK-IN)</text>
 
-        <rect class="box acc" x="44" y="514" width="324" height="68" rx="10"/>
-        <text class="t-m t-a" x="60" y="534">Canonical Anchor + Latent Epochs</text>
-        <text class="t-s" x="60" y="550">canonical_anchor_uri + memory_latents</text>
-        <text class="t-s" x="60" y="565">Set-Union + Supersession (No LWW Blend)</text>
+        <rect class="box acc" x="44" y="514" width="324" height="86" rx="10"/>
+        <text class="t-m t-a" x="58" y="533">Native Binary + Latent Epochs</text>
+        <text class="t-xs" x="58" y="549">payload_bytes (BLOB/BYTEA) + encoding</text>
+        <text class="t-xs" x="58" y="564">content: Option&lt;String&gt; (NULL ok)</text>
+        <text class="t-xs" x="58" y="579">Zero-UTF-8 BLAKE3/V-4 · FTS bypass</text>
+        <text class="t-xs t-teal" x="58" y="593">memory_latents · No LWW Blending</text>
 
-        <rect class="box acc" x="398" y="514" width="324" height="68" rx="10"/>
-        <text class="t-m t-a" x="414" y="534">World-Model Trajectory Engine</text>
-        <text class="t-s" x="414" y="550">(state, action, next_state, cost, outcome)</text>
-        <text class="t-s" x="414" y="565">cost != confidence · CoW Rollout Forks</text>
+        <rect class="box acc" x="398" y="514" width="324" height="86" rx="10"/>
+        <text class="t-m t-a" x="412" y="533">World-Model Trajectory Engine</text>
+        <text class="t-s" x="412" y="552">(state, action, next_state, cost, outcome)</text>
+        <text class="t-s" x="412" y="570">cost != confidence · CoW Rollout Forks</text>
+        <text class="t-xs t-teal" x="412" y="588">branch_1..N · Attested Winner Commit</text>
 
-        <rect class="box acc" x="752" y="514" width="324" height="68" rx="10"/>
-        <text class="t-m t-a" x="768" y="534">Causal &amp; Counterfactual KG</text>
-        <text class="t-s" x="768" y="550">caused · prevented · transitioned_to</text>
-        <text class="t-s" x="768" y="565">action_outcome · counterfactual_of</text>
+        <rect class="box acc" x="752" y="514" width="324" height="86" rx="10"/>
+        <text class="t-m t-a" x="766" y="533">Causal &amp; Counterfactual KG</text>
+        <text class="t-s" x="766" y="552">caused · prevented · transitioned_to</text>
+        <text class="t-s" x="766" y="570">action_outcome · counterfactual_of</text>
+        <text class="t-xs t-teal" x="766" y="588">rollout_branch_of · SQLite + PG AGE</text>
 
-        <path class="wire" d="M368 548 H396" marker-start="url(#d1-aa)" marker-end="url(#d1-aa)"/>
-        <path class="wire" d="M722 548 H750" marker-start="url(#d1-aa)" marker-end="url(#d1-aa)"/>
+        <path class="wire" d="M368 557 H396" marker-start="url(#d1-aa)" marker-end="url(#d1-aa)"/>
+        <path class="wire" d="M722 557 H750" marker-start="url(#d1-aa)" marker-end="url(#d1-aa)"/>
       </g>
 
       <!-- LAYER 3 -> LAYER 4 WIRES -->
-      <path class="wire" d="M196 594 V618" marker-end="url(#d1-as)"/>
-      <path class="flow slate" d="M196 594 V618"/>
-      <path class="wire" d="M560 594 V618" marker-end="url(#d1-aa)"/>
-      <path class="flow" d="M560 594 V618"/>
-      <path class="dot" pathLength="100" d="M560 594 V618" style="--d:1.0s"/>
+      <path class="wire" d="M196 612 V636" marker-end="url(#d1-as)"/>
+      <path class="flow slate" d="M196 612 V636"/>
+      <path class="wire" d="M560 612 V636" marker-end="url(#d1-aa)"/>
+      <path class="flow" d="M560 612 V636"/>
+      <path class="dot" pathLength="100" d="M560 612 V636" style="--d:1.0s"/>
 
       <!-- LAYER 4: 3-TIER STORAGE SUBSTRATE -->
       <g class="rise" style="--d:0.38s">
-        <rect class="zone slate" x="24" y="620" width="1072" height="184" rx="16"/>
-        <text class="t-k t-slate" x="44" y="642">LAYER 4  ·  3-TIER PURE-RUST &amp; SOVEREIGN POSTGRESQL STORAGE SUBSTRATE (PILLAR 1B/1C + PILLAR 4A)</text>
+        <rect class="zone slate" x="24" y="638" width="1072" height="184" rx="16"/>
+        <text class="t-k t-slate" x="44" y="660">LAYER 4  ·  3-TIER PURE-RUST &amp; SOVEREIGN POSTGRESQL STORAGE SUBSTRATE (PILLAR 1B/1C + PILLAR 4A)</text>
 
         <!-- TIER 1 -->
-        <rect class="box" x="44" y="656" width="298" height="134" rx="11"/>
-        <text class="t-k" x="60" y="675">TIER 1 · EDGE / MOBILE / ROBOTICS</text>
-        <text class="t-h" x="60" y="695">SQLite + ai-memory-index</text>
-        <text class="t-s" x="60" y="715">· Pure-Rust ArcSwap SoA-HNSW + SIMD</text>
-        <text class="t-s" x="60" y="732">· mmap Binary / Scalar Quantization</text>
-        <text class="t-s" x="60" y="749">· Tiny Binary · Zero DataFusion Bloat</text>
-        <text class="t-s t-teal" x="60" y="773">DEFAULT PORTABLE ENDPOINT</text>
+        <rect class="box" x="44" y="674" width="298" height="134" rx="11"/>
+        <text class="t-k" x="60" y="693">TIER 1 · EDGE / MOBILE / ROBOTICS</text>
+        <text class="t-h" x="60" y="713">SQLite + ai-memory-index</text>
+        <text class="t-s" x="60" y="733">· Pure-Rust ArcSwap SoA-HNSW + SIMD</text>
+        <text class="t-s" x="60" y="750">· mmap Binary / Scalar Quantization</text>
+        <text class="t-s" x="60" y="767">· Tiny Binary · Zero DataFusion Bloat</text>
+        <text class="t-s t-teal" x="60" y="791">DEFAULT PORTABLE ENDPOINT</text>
 
         <!-- TIER 2 -->
-        <rect class="box acc" x="362" y="656" width="398" height="134" rx="11"/>
-        <text class="t-k t-a" x="378" y="675">TIER 2 · ENTERPRISE HOT/WARM (0 &#x2192; 500M)</text>
-        <text class="t-h" x="378" y="695">Sovereign PostgreSQL 19 (1 ACID TX)</text>
-        <text class="t-s" x="378" y="715">· pgvector 1.0 (vector&le;2k, halfvec&le;4k, bit&le;64k)</text>
-        <text class="t-s" x="378" y="732">· pgvectorscale SBQ &le;16k (opt-in post-#276/#295)</text>
-        <text class="t-s" x="378" y="749">· FORCE RLS (SET LOCAL principal) + AGE + V-4</text>
-        <text class="t-s t-a" x="378" y="773">PRIMARY ENTERPRISE TIER (~98% WORKLOADS)</text>
+        <rect class="box acc" x="362" y="674" width="398" height="134" rx="11"/>
+        <text class="t-k t-a" x="378" y="693">TIER 2 · ENTERPRISE HOT/WARM (0 &#x2192; 500M)</text>
+        <text class="t-h" x="378" y="713">Sovereign PostgreSQL 19 (1 ACID TX)</text>
+        <text class="t-s" x="378" y="733">· pgvector 1.0 (vector&le;2k, halfvec&le;4k, bit&le;64k)</text>
+        <text class="t-s" x="378" y="750">· pgvectorscale SBQ &le;16k (opt-in post-#276/#295)</text>
+        <text class="t-s" x="378" y="767">· FORCE RLS (SET LOCAL principal) + AGE + V-4</text>
+        <text class="t-s t-a" x="378" y="791">PRIMARY ENTERPRISE TIER (~98% WORKLOADS)</text>
 
         <!-- TIER 3 -->
-        <rect class="box ghost" x="794" y="656" width="282" height="134" rx="11"/>
-        <text class="t-k" x="810" y="675">TIER 3 · OPT-IN S3 LAKE (&gt;500M)</text>
-        <text class="t-h" x="810" y="695">ai-memory-cold-lance (#8223)</text>
-        <text class="t-s" x="810" y="715">· Feature-Gated Rust lance Crate</text>
-        <text class="t-s" x="810" y="732">· Petabyte Video / Audio / 1B+ Vecs</text>
-        <text class="t-s" x="810" y="749">· Deterministic #3795 Erasure Outbox</text>
-        <text class="t-s t-slate" x="810" y="773">STRICTLY OPT-IN (0 CORE BLOAT)</text>
+        <rect class="box ghost" x="794" y="674" width="282" height="134" rx="11"/>
+        <text class="t-k" x="810" y="693">TIER 3 · OPT-IN S3 LAKE (&gt;500M)</text>
+        <text class="t-h" x="810" y="713">ai-memory-cold-lance (#8223)</text>
+        <text class="t-s" x="810" y="733">· Feature-Gated Rust lance Crate</text>
+        <text class="t-s" x="810" y="750">· Petabyte Video / Audio / 1B+ Vecs</text>
+        <text class="t-s" x="810" y="767">· Deterministic #3795 Erasure Outbox</text>
+        <text class="t-s t-slate" x="810" y="791">STRICTLY OPT-IN (0 CORE BLOAT)</text>
 
         <!-- Outbox wire Tier 2 -> Tier 3 -->
-        <path class="wire ghost" d="M760 723 H792" marker-end="url(#d1-as)"/>
-        <text class="t-xs" x="776" y="714" text-anchor="middle">outbox</text>
+        <path class="wire ghost" d="M760 741 H792" marker-end="url(#d1-as)"/>
+        <text class="t-xs" x="776" y="732" text-anchor="middle">outbox</text>
       </g>
     </svg>
   </figure>
@@ -484,7 +488,7 @@
   <div class="am-sec-h">
     <span class="am-eyebrow">Diagram 2 &middot; Functional Architecture (Pillar 1 &mdash; Closes K1 &amp; K2)</span>
     <h2>Dual-representation records &amp; <span class="a">encoder-migration lifecycle</span>.</h2>
-    <p>Continuous latent vectors are <b>not commutative under CRDT merge</b> and become geometrically meaningless across encoder generations. Pillar 1 binds every latent epoch to an encoder-independent <code>canonical_anchor_uri</code> + content digest, stores immutable attachments in <code>memory_latents</code> merged strictly by <b>set-union + attested supersession</b> (never LWW averaging), routes dimensionality across native PostgreSQL types, refuses mismatched encoder queries fail-closed, and rolls forward via <code>memory_latent_reproject</code>.</p>
+    <p>In a post-language JEPA/ASI universe, a memory's <b>primary payload itself</b> is non-ASCII / non-Unicode binary (<code>payload_bytes BLOB/BYTEA</code> + <code>payload_encoding</code>, lifting <code>v1.0.x</code>'s <code>memories.content TEXT NOT NULL</code> via nullable <code>content: Option&lt;String&gt;</code>, zero-UTF-8 BLAKE3/V-4 canonical binary hashing, and automatic FTS5/<code>to_tsvector</code> bypass). Pillar 1 pairs that native binary record and <code>canonical_anchor_uri</code> with immutable epochs in <code>memory_latents</code> merged strictly by <b>set-union + attested supersession</b> (never LWW averaging), routes dimensionality across native PostgreSQL types, refuses mismatched encoder queries fail-closed, and rolls forward via <code>memory_latent_reproject</code>.</p>
   </div>
   <div class="am-legend">
     <span><i></i>canonical / active latent path</span>
@@ -493,9 +497,9 @@
     <span><i class="bad"></i>fail-closed invariant / refusal</span>
   </div>
   <figure class="am-fig" style="--fig-min:960px">
-    <svg class="dg" viewBox="0 0 1120 595" role="img" aria-labelledby="d2-title" aria-describedby="d2-desc" xmlns="http://www.w3.org/2000/svg">
-      <title id="d2-title">Dual-Representation Record and Encoder-Migration Lifecycle</title>
-      <desc id="d2-desc">Functional flow showing how a canonical memory record holds an encoder-independent canonical_anchor_uri and content digest linked to multiple immutable content-addressed latent epochs in memory_latents (never LWW vector averaging), how memory_latent_reproject performs a rolling v1 to v2 cutover without latent graveyards, how dimensionality routes across vector, halfvec, bit/pgvectorscale, and opt-in S3 Lance, and how cross-encoder recall fails closed without an explicit alignment bridge.</desc>
+    <svg class="dg" viewBox="0 0 1120 638" role="img" aria-labelledby="d2-title" aria-describedby="d2-desc" xmlns="http://www.w3.org/2000/svg">
+      <title id="d2-title">Post-Unicode Dual-Representation Record and Encoder-Migration Lifecycle</title>
+      <desc id="d2-desc">Functional flow showing how a canonical memory record holds native binary payload_bytes (BLOB/BYTEA), payload_encoding (utf8_text, arrow_ipc, flatbuf_tensor, raw_f16_le, raw_bf16_le, raw_f8_e4m3, raw_i8_quant, raw_bit_packed, cbor_binary), nullable content Option String, zero-UTF-8 BLAKE3/V-4 canonical binary hashing, automatic FTS5/to_tsvector bypass, and canonical_anchor_uri linked to immutable latent epochs in memory_latents (never LWW vector averaging), rolling v1 to v2 re-projection, dimensionality routing, and fail-closed cross-encoder recall.</desc>
       <defs>
         <marker id="d2-aa" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow acc"/></marker>
         <marker id="d2-at" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow teal"/></marker>
@@ -503,143 +507,153 @@
         <marker id="d2-ab" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrow bad"/></marker>
       </defs>
 
-      <!-- TOP LEFT: CANONICAL ANCHOR -->
+      <!-- TOP LEFT: POST-UNICODE CANONICAL RECORD -->
       <g class="rise">
-        <rect class="box acc" x="24" y="24" width="318" height="238" rx="14"/>
-        <text class="t-k t-a" x="42" y="46">1. CANONICAL ANCHOR (IMMUTABLE)</text>
-        <text class="t-h" x="42" y="68">Canonical Memory Record</text>
-        <rect class="box" x="42" y="82" width="282" height="28" rx="6"/>
-        <text class="t-s" x="52" y="100">memory_id · namespace · content_digest</text>
-        <rect class="box" x="42" y="118" width="282" height="28" rx="6"/>
-        <text class="t-s" x="52" y="136">canonical_anchor_uri (source blob / URI)</text>
-        <rect class="box" x="42" y="154" width="282" height="28" rx="6"/>
-        <text class="t-s" x="52" y="172">optional symbolic / text summary</text>
-        <rect class="box teal" x="42" y="190" width="282" height="28" rx="6"/>
-        <text class="t-s t-teal" x="52" y="208">V-4 signed_events cryptographic anchor</text>
-        <text class="t-xs t-a" x="42" y="244">OUTLIVES ALL ENCODER &amp; MODEL SWAPS</text>
+        <rect class="box acc" x="24" y="24" width="326" height="282" rx="14"/>
+        <text class="t-k t-a" x="40" y="45">1. POST-UNICODE CANONICAL RECORD</text>
+        <text class="t-h" x="40" y="66">Native Binary Memory Anchor</text>
+
+        <rect class="box" x="40" y="78" width="294" height="38" rx="6"/>
+        <text class="t-s t-a" x="50" y="94">payload_bytes (BLOB / BYTEA)</text>
+        <text class="t-xs" x="50" y="109">payload_encoding · zero base64/JSON bloat</text>
+
+        <rect class="box" x="40" y="122" width="294" height="40" rx="6"/>
+        <text class="t-xs" x="50" y="138">utf8_text | arrow_ipc | flatbuf_tensor |</text>
+        <text class="t-xs" x="50" y="153">raw_f16/bf16/f8/i8/bit_packed | cbor_binary</text>
+
+        <rect class="box" x="40" y="168" width="294" height="38" rx="6"/>
+        <text class="t-s" x="50" y="184">content: Option&lt;String&gt; (NULL ok)</text>
+        <text class="t-xs" x="50" y="199">canonical_anchor_uri · auto FTS5/tsvector skip</text>
+
+        <rect class="box teal" x="40" y="212" width="294" height="38" rx="6"/>
+        <text class="t-s t-teal" x="50" y="228">Zero-UTF-8 BLAKE3 / V-4 Binary Hash</text>
+        <text class="t-xs" x="50" y="243">signed_events + PQC anchor on raw bytes</text>
+
+        <text class="t-xs t-a" x="40" y="274">OUTLIVES ALL ENCODER &amp; MODEL SWAPS</text>
+        <text class="t-xs" x="40" y="290">Lifts v1.0.x content TEXT NOT NULL</text>
       </g>
 
       <!-- ARROW 1 -> 2 -->
-      <path class="wire" d="M342 142 H374" marker-end="url(#d2-aa)"/>
-      <path class="flow" d="M342 142 H374"/>
+      <path class="wire" d="M350 162 H376" marker-end="url(#d2-aa)"/>
+      <path class="flow" d="M350 162 H376"/>
 
       <!-- TOP CENTER: IMMUTABLE LATENT EPOCHS -->
       <g class="rise" style="--d:0.12s">
-        <rect class="zone solid" x="376" y="24" width="382" height="238" rx="14"/>
-        <text class="t-k" x="394" y="46">2. memory_latents · IMMUTABLE EPOCHS</text>
+        <rect class="zone solid" x="378" y="24" width="380" height="282" rx="14"/>
+        <text class="t-k" x="396" y="45">2. memory_latents · IMMUTABLE EPOCHS</text>
 
-        <rect class="box" x="394" y="58" width="346" height="54" rx="9"/>
-        <text class="t-m" x="410" y="77">Epoch 1 · encoder_v1 (V-JEPA2 / 1024d f16)</text>
-        <text class="t-s" x="410" y="95">(encoder_id, ver, adapter_digest, epoch=1) · sig</text>
+        <rect class="box" x="396" y="62" width="344" height="60" rx="9"/>
+        <text class="t-m" x="412" y="83">Epoch 1 · encoder_v1 (V-JEPA2 / 1024d f16)</text>
+        <text class="t-s" x="412" y="103">(encoder_id, ver, adapter_digest, epoch=1) · sig</text>
 
-        <rect class="box teal" x="394" y="122" width="346" height="54" rx="9"/>
-        <text class="t-m t-teal" x="410" y="141">Epoch 2 · encoder_v2 (4096d halfvec · ACTIVE)</text>
-        <text class="t-s" x="410" y="159">attested supersession edge · isolated from text space</text>
+        <rect class="box teal" x="396" y="136" width="344" height="60" rx="9"/>
+        <text class="t-m t-teal" x="412" y="157">Epoch 2 · encoder_v2 (4096d halfvec · ACTIVE)</text>
+        <text class="t-s" x="412" y="177">attested supersession edge · isolated from text</text>
 
-        <rect class="box bad" x="394" y="186" width="346" height="60" rx="9"/>
-        <text class="t-m t-bad" x="410" y="206">NO LWW VECTOR AVERAGING (CRDT RULE)</text>
-        <text class="t-s" x="410" y="223">Continuous latents do not commute under merge.</text>
-        <text class="t-s" x="410" y="238">Merge strictly by set-union + attested supersession.</text>
+        <rect class="box bad" x="396" y="210" width="344" height="78" rx="9"/>
+        <text class="t-m t-bad" x="412" y="232">NO LWW VECTOR AVERAGING (CRDT RULE)</text>
+        <text class="t-s" x="412" y="252">Continuous latents do not commute under merge.</text>
+        <text class="t-s" x="412" y="270">Merge strictly by set-union + attested supersession.</text>
       </g>
 
       <!-- ARROW 2 -> 3 -->
-      <path class="wire" d="M758 142 H790" marker-end="url(#d2-at)"/>
-      <path class="flow teal" d="M758 142 H790"/>
-      <path class="dot teal" pathLength="100" d="M758 142 H790" style="--d:0.6s"/>
+      <path class="wire" d="M758 162 H790" marker-end="url(#d2-at)"/>
+      <path class="flow teal" d="M758 162 H790"/>
+      <path class="dot teal" pathLength="100" d="M758 162 H790" style="--d:0.6s"/>
 
       <!-- TOP RIGHT: ROLLING RE-PROJECTION -->
       <g class="rise" style="--d:0.22s">
-        <rect class="zone teal" x="792" y="24" width="304" height="238" rx="14"/>
-        <text class="t-k t-teal" x="810" y="46">3. ROLLING CUTOVER (#2169)</text>
+        <rect class="zone teal" x="792" y="24" width="304" height="282" rx="14"/>
+        <text class="t-k t-teal" x="810" y="45">3. ROLLING CUTOVER (#2169)</text>
         <text class="t-h" x="810" y="68">memory_latent_reproject</text>
-        <rect class="box" x="810" y="82" width="268" height="30" rx="7"/>
-        <text class="t-s" x="822" y="101">01 · Read canonical_anchor_uri</text>
-        <rect class="box" x="810" y="120" width="268" height="30" rx="7"/>
-        <text class="t-s" x="822" y="139">02 · Encode v2 or verified MLP adapter</text>
-        <rect class="box" x="810" y="158" width="268" height="30" rx="7"/>
-        <text class="t-s" x="822" y="177">03 · Attest &amp; append Epoch 2 (resumable)</text>
-        <rect class="box teal" x="810" y="196" width="268" height="30" rx="7"/>
-        <text class="t-s t-teal" x="822" y="215">04 · Drain readers &#x2192; retire encoder_v1</text>
-        <text class="t-xs t-teal" x="810" y="246">ZERO WRITE-ONLY LATENT GRAVEYARDS</text>
+        <rect class="box" x="810" y="86" width="268" height="36" rx="7"/>
+        <text class="t-s" x="822" y="108">01 · Read payload_bytes / anchor_uri</text>
+        <rect class="box" x="810" y="132" width="268" height="36" rx="7"/>
+        <text class="t-s" x="822" y="154">02 · Encode v2 or verified MLP adapter</text>
+        <rect class="box" x="810" y="178" width="268" height="36" rx="7"/>
+        <text class="t-s" x="822" y="200">03 · Attest &amp; append Epoch 2 (resumable)</text>
+        <rect class="box teal" x="810" y="224" width="268" height="36" rx="7"/>
+        <text class="t-s t-teal" x="822" y="246">04 · Drain readers &#x2192; retire encoder_v1</text>
+        <text class="t-xs t-teal" x="810" y="286">ZERO WRITE-ONLY LATENT GRAVEYARDS</text>
       </g>
 
       <!-- DOWN ARROWS TO ROUTING & GATE -->
-      <path class="wire" d="M510 262 V298" marker-end="url(#d2-as)"/>
-      <path class="flow slate" d="M510 262 V298"/>
-      <path class="wire" d="M910 262 V298" marker-end="url(#d2-ab)"/>
-      <path class="flow bad" d="M910 262 V298"/>
+      <path class="wire" d="M510 306 V340" marker-end="url(#d2-as)"/>
+      <path class="flow slate" d="M510 306 V340"/>
+      <path class="wire" d="M910 306 V340" marker-end="url(#d2-ab)"/>
+      <path class="flow bad" d="M910 306 V340"/>
 
       <!-- BOTTOM LEFT: DIMENSIONALITY ROUTING -->
       <g class="rise" style="--d:0.32s">
-        <rect class="zone slate" x="24" y="300" width="676" height="272" rx="14"/>
-        <text class="t-k t-slate" x="42" y="322">4. DIMENSIONALITY ROUTING (LIFTS 384/768 &amp; 2,000-DIM BOOT CAP FOR TYPED LATENTS)</text>
+        <rect class="zone slate" x="24" y="342" width="676" height="272" rx="14"/>
+        <text class="t-k t-slate" x="42" y="364">4. DIMENSIONALITY ROUTING (LIFTS 384/768 &amp; 2,000-DIM BOOT CAP FOR TYPED LATENTS)</text>
 
         <!-- Row 1 -->
-        <rect class="box" x="42" y="338" width="166" height="44" rx="8"/>
-        <text class="t-m" x="125" y="357" text-anchor="middle">&le; 2,000 dims</text>
-        <text class="t-xs" x="125" y="373" text-anchor="middle">f32 dense / text</text>
-        <path class="wire" d="M208 360 H238" marker-end="url(#d2-as)"/>
-        <rect class="box" x="240" y="338" width="442" height="44" rx="8"/>
-        <text class="t-s" x="254" y="357">pgvector 1.0.0 vector (AVX-512F) · iterative HNSW strict_order</text>
-        <text class="t-xs" x="254" y="373">Single PostgreSQL ACID TX · per-(namespace, encoder) partial index</text>
+        <rect class="box" x="42" y="380" width="166" height="44" rx="8"/>
+        <text class="t-m" x="125" y="399" text-anchor="middle">&le; 2,000 dims</text>
+        <text class="t-xs" x="125" y="415" text-anchor="middle">f32 dense / text</text>
+        <path class="wire" d="M208 402 H238" marker-end="url(#d2-as)"/>
+        <rect class="box" x="240" y="380" width="442" height="44" rx="8"/>
+        <text class="t-s" x="254" y="399">pgvector 1.0.0 vector (AVX-512F) · iterative HNSW strict_order</text>
+        <text class="t-xs" x="254" y="415">Single PostgreSQL ACID TX · per-(namespace, encoder) partial index</text>
 
         <!-- Row 2 -->
-        <rect class="box acc" x="42" y="394" width="166" height="44" rx="8"/>
-        <text class="t-m t-a" x="125" y="413" text-anchor="middle">2,001 .. 4,000d</text>
-        <text class="t-xs" x="125" y="429" text-anchor="middle">JEPA / multimodal f16</text>
-        <path class="wire" d="M208 416 H238" marker-end="url(#d2-aa)"/>
-        <rect class="box acc" x="240" y="394" width="442" height="44" rx="8"/>
-        <text class="t-s" x="254" y="413">pgvector 1.0.0 halfvec (F16C) + async index I/O · 100% ACID &amp; RLS</text>
-        <text class="t-xs" x="254" y="429">Zero prose decoding required · 2x smaller index footprint than f32</text>
+        <rect class="box acc" x="42" y="436" width="166" height="44" rx="8"/>
+        <text class="t-m t-a" x="125" y="455" text-anchor="middle">2,001 .. 4,000d</text>
+        <text class="t-xs" x="125" y="471" text-anchor="middle">JEPA / multimodal f16</text>
+        <path class="wire" d="M208 458 H238" marker-end="url(#d2-aa)"/>
+        <rect class="box acc" x="240" y="436" width="442" height="44" rx="8"/>
+        <text class="t-s" x="254" y="455">pgvector 1.0.0 halfvec (F16C) + async index I/O · 100% ACID &amp; RLS</text>
+        <text class="t-xs" x="254" y="471">Zero prose decoding required · 2x smaller index footprint than f32</text>
 
         <!-- Row 3 -->
-        <rect class="box teal" x="42" y="450" width="166" height="44" rx="8"/>
-        <text class="t-m t-teal" x="125" y="469" text-anchor="middle">4,001 .. 64,000d</text>
-        <text class="t-xs" x="125" y="485" text-anchor="middle">ultra-wide / 500M NVMe</text>
-        <path class="wire" d="M208 472 H238" marker-end="url(#d2-at)"/>
-        <rect class="box teal" x="240" y="450" width="442" height="44" rx="8"/>
-        <text class="t-s" x="254" y="469">pgvector 1.0 bit (BQ + exact rerank) + pure-Rust pgvectorscale</text>
-        <text class="t-xs" x="254" y="485">StreamingDiskANN SSD Vamana graph + SBQ inside sovereign PG TX</text>
+        <rect class="box teal" x="42" y="492" width="166" height="44" rx="8"/>
+        <text class="t-m t-teal" x="125" y="511" text-anchor="middle">4,001 .. 64,000d</text>
+        <text class="t-xs" x="125" y="527" text-anchor="middle">ultra-wide / 500M NVMe</text>
+        <path class="wire" d="M208 514 H238" marker-end="url(#d2-at)"/>
+        <rect class="box teal" x="240" y="492" width="442" height="44" rx="8"/>
+        <text class="t-s" x="254" y="511">pgvector 1.0 bit (BQ + exact rerank) + pure-Rust pgvectorscale</text>
+        <text class="t-xs" x="254" y="527">StreamingDiskANN SSD Vamana graph + SBQ inside sovereign PG TX</text>
 
         <!-- Row 4 -->
-        <rect class="box ghost" x="42" y="506" width="166" height="48" rx="8"/>
-        <text class="t-m" x="125" y="526" text-anchor="middle">&gt; 500M / Raw</text>
-        <text class="t-xs" x="125" y="542" text-anchor="middle">video / audio tensors</text>
-        <path class="wire ghost" d="M208 530 H238" marker-end="url(#d2-as)"/>
-        <rect class="box ghost" x="240" y="506" width="442" height="48" rx="8"/>
-        <text class="t-s" x="254" y="526">Opt-in ai-memory-cold-lance (Rust lance crate on S3, #8223)</text>
-        <text class="t-xs" x="254" y="542">Outbox-fed + deterministic #3795 erasure · zero bloat when disabled</text>
+        <rect class="box ghost" x="42" y="548" width="166" height="48" rx="8"/>
+        <text class="t-m" x="125" y="568" text-anchor="middle">&gt; 500M / Raw</text>
+        <text class="t-xs" x="125" y="584" text-anchor="middle">video / audio tensors</text>
+        <path class="wire ghost" d="M208 572 H238" marker-end="url(#d2-as)"/>
+        <rect class="box ghost" x="240" y="548" width="442" height="48" rx="8"/>
+        <text class="t-s" x="254" y="568">Opt-in ai-memory-cold-lance (Rust lance crate on S3, #8223)</text>
+        <text class="t-xs" x="254" y="584">Outbox-fed + deterministic #3795 erasure · zero bloat when disabled</text>
       </g>
 
       <!-- BOTTOM RIGHT: FAIL-CLOSED MISMATCH GATE -->
       <g class="rise" style="--d:0.4s">
-        <rect class="zone bad" x="724" y="300" width="372" height="272" rx="14"/>
-        <text class="t-k t-bad" x="742" y="322">5. FAIL-CLOSED CROSS-ENCODER GATE</text>
-        <text class="t-h" x="742" y="346">Never Silent Cosine Garbage</text>
+        <rect class="zone bad" x="724" y="342" width="372" height="272" rx="14"/>
+        <text class="t-k t-bad" x="742" y="364">5. FAIL-CLOSED CROSS-ENCODER GATE</text>
+        <text class="t-h" x="742" y="388">Never Silent Cosine Garbage</text>
 
-        <rect class="box" x="742" y="362" width="336" height="42" rx="8"/>
-        <text class="t-s" x="756" y="380">Incoming Recall Query carries:</text>
-        <text class="t-s t-a" x="756" y="396">(encoder_id, encoder_version, adapter_digest)</text>
+        <rect class="box" x="742" y="404" width="336" height="42" rx="8"/>
+        <text class="t-s" x="756" y="422">Incoming Recall Query carries:</text>
+        <text class="t-s t-a" x="756" y="438">(encoder_id, encoder_version, adapter_digest)</text>
 
-        <path class="wire" d="M840 404 V434" marker-end="url(#d2-at)"/>
-        <path class="wire" d="M980 404 V434" marker-end="url(#d2-ab)"/>
+        <path class="wire" d="M840 446 V476" marker-end="url(#d2-at)"/>
+        <path class="wire" d="M980 446 V476" marker-end="url(#d2-ab)"/>
 
-        <rect class="box teal" x="742" y="436" width="160" height="72" rx="9"/>
-        <text class="t-m t-teal" x="822" y="458" text-anchor="middle">EXACT MATCH</text>
-        <text class="t-xs" x="822" y="476" text-anchor="middle">or verified alignment</text>
-        <text class="t-xs" x="822" y="492" text-anchor="middle">&#x2192; ANN Recall OK</text>
+        <rect class="box teal" x="742" y="478" width="160" height="72" rx="9"/>
+        <text class="t-m t-teal" x="822" y="500" text-anchor="middle">EXACT MATCH</text>
+        <text class="t-xs" x="822" y="518" text-anchor="middle">or verified alignment</text>
+        <text class="t-xs" x="822" y="534" text-anchor="middle">&#x2192; ANN Recall OK</text>
 
-        <rect class="box bad" x="914" y="436" width="164" height="72" rx="9"/>
-        <text class="t-m t-bad" x="996" y="458" text-anchor="middle">MISMATCH</text>
-        <text class="t-xs" x="996" y="476" text-anchor="middle">v1 vs. v2 unbridged</text>
-        <text class="t-xs t-bad" x="996" y="492" text-anchor="middle">&#x2192; REFUSE (Typed Err)</text>
+        <rect class="box bad" x="914" y="478" width="164" height="72" rx="9"/>
+        <text class="t-m t-bad" x="996" y="500" text-anchor="middle">MISMATCH</text>
+        <text class="t-xs" x="996" y="518" text-anchor="middle">v1 vs. v2 unbridged</text>
+        <text class="t-xs t-bad" x="996" y="534" text-anchor="middle">&#x2192; REFUSE (Typed Err)</text>
 
-        <text class="t-xs" x="742" y="534">Text callers keep 100% unchanged v1.0.x</text>
-        <text class="t-xs" x="742" y="550">memory_store / memory_recall defaults.</text>
+        <text class="t-xs" x="742" y="576">Text callers keep 100% unchanged v1.0.x</text>
+        <text class="t-xs" x="742" y="592">memory_store / memory_recall defaults.</text>
       </g>
     </svg>
   </figure>
-  <p class="am-figcap"><b>Key invariant:</b> Every latent epoch is immutable, content-addressed, and tied back to an encoder-independent canonical anchor. When an organization upgrades from Encoder v1 to Encoder v2, <code>memory_latent_reproject</code> backfills Epoch 2 in the background while cross-encoder queries without an explicit alignment bridge fail closed.</p>
+  <p class="am-figcap"><b>Key invariant:</b> Machine-native memories store raw non-ASCII/non-Unicode <code>payload_bytes</code> (<code>BLOB</code>/<code>BYTEA</code>) with explicit <code>payload_encoding</code>, nullable <code>content = NULL</code>, zero-UTF-8 BLAKE3/V-4 canonical binary hashing (zero base64/JSON inflation), and automatic FTS5/<code>to_tsvector</code> bypass, while every latent epoch stays immutable and tied to <code>canonical_anchor_uri</code> so <code>memory_latent_reproject</code> upgrades encoders cleanly.</p>
 </div></section>
 
 <!-- 3-TIER RUST VECTOR ARCHITECTURAL RULING -->
@@ -1228,7 +1242,7 @@
       </div>
       <h3>Dual-Representation Records &amp; High-Dim Latent Tier</h3>
       <ul>
-        <li><b>1A. Canonical Anchor + <code>memory_latents</code> (<code>v110</code>+ SQLite &amp; PG parity):</b> Pairs every canonical memory (<code>canonical_anchor_uri</code>, content digest, optional summary) with multi-space typed vectors (<code>f32</code>, <code>f16</code>/<code>halfvec</code>, <code>bf16</code>, <code>i8</code>/<code>binary</code>), isolated from text <code>embedding_space</code>.</li>
+        <li><b>1A. Post-Unicode Native Binary Payloads + Canonical Anchor + <code>memory_latents</code> (<code>v110</code>+ SQLite &amp; PG parity):</b> Lifts <code>v1.0.x</code>'s <code>memories.content TEXT NOT NULL</code> via native <code>payload_bytes</code> (<code>BLOB</code>/<code>BYTEA</code>) + explicit <code>payload_encoding</code> (<code>utf8_text | arrow_ipc | flatbuf_tensor | raw_f16_le | raw_bf16_le | raw_f8_e4m3 | raw_i8_quant | raw_bit_packed | cbor_binary</code>) and nullable <code>content: Option&lt;String&gt;</code>, with <b>zero-UTF-8 BLAKE3 / V-4 canonical binary hashing</b> (zero base64/JSON inflation) and <b>automatic FTS5 / <code>to_tsvector</code> bypass</b> when <code>payload_encoding != utf8_text</code>. Pairs <code>canonical_anchor_uri</code> with multi-space typed vectors in <code>memory_latents</code>, strictly isolated from text <code>embedding_space</code>.</li>
         <li><b>Append-only epochs:</b> Immutable content-addressed <code>(encoder_id, encoder_version, adapter_digest, epoch)</code> rows merged strictly by set-union + attested supersession &mdash; never LWW vector blending.</li>
         <li><b>1B &amp; 1C. 3-Tier Vector Engine:</b> Edge <code>ai-memory-index</code> (SQLite), Enterprise <code>pgvector 1.0.0</code> (<code>&le; 2k</code> <code>vector</code>, <code>&le; 4k</code> <code>halfvec</code>, <code>&le; 64k</code> <code>bit</code>) + pure-Rust <code>pgvectorscale</code> StreamingDiskANN inside one PG ACID/RLS TX, and opt-in feature-gated <code>ai-memory-cold-lance</code> (<code>#8223</code>).</li>
         <li><b>1D. Rolling Re-Projection (supersedes <code>#2169</code>):</b> <code>encoder_registry</code> + resumable, attested <code>memory_latent_reproject</code> cutover with fail-closed cross-encoder mismatch refusal.</li>
@@ -1236,6 +1250,7 @@
       <div class="ac-box">
         <b>Acceptance Criteria:</b>
         <ul>
+          <li>ASI stores, V-4/PQC-signs, E2E-replicates, and recalls raw non-ASCII/non-Unicode binary memories (<code>payload_bytes</code>, <code>content = NULL</code>, FTS5/<code>to_tsvector</code> bypassed) across SQLite &amp; PostgreSQL without ever translating to UTF-8 text.</li>
           <li>Store &amp; ANN-recall <code>1024</code>, <code>2048</code>, <code>4096</code> (<code>halfvec</code>), and <code>8192+</code> latents with zero text decoding.</li>
           <li>Unbridged cross-encoder recall fails closed with a typed error.</li>
           <li><code>forget</code> erases latents across all active tiers; default builds carry zero DataFusion/Lance bloat.</li>
