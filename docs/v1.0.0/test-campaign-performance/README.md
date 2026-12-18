@@ -35,7 +35,7 @@ The first request wave is apportioned across all operation kinds: at 50 clients,
 through the full mix. Store acknowledgements are written to a private journal
 for reconciliation.
 HTTP 201 store receipts are counted separately from 200 (the production create
-handler returns 201 at `src/handlers/create.rs:1073,1627`).
+handler returns 201 at `src/handlers/create/sqlite_stages.rs::fanout_and_assemble_create_response` and `src/handlers/create/postgres_stages.rs::assemble_pg_create_response`).
 
 One CPU worker per available core minus one and one bounded fsync writer supply
 the stress. Children run at nice 19 and idle I/O priority. The tier has a
