@@ -437,7 +437,9 @@ fn skip_path(rel: &str) -> bool {
         || rel.starts_with("src/governance/")
         || rel.starts_with("src/handlers/")
         || rel.starts_with("src/transcripts/")
-        || rel.starts_with("src/subscriptions.rs")
+        || (rel.starts_with("src/subscriptions")
+            && !rel.ends_with("/audit_status.rs")
+            && !rel.ends_with("/scan_failure.rs"))
         || rel.starts_with("src/vectorlite.rs")
         || rel.starts_with("src/revisions.rs")
 }

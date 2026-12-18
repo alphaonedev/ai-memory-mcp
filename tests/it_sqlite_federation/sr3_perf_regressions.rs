@@ -154,7 +154,7 @@ fn sr3_1105_mcp_dispatch_is_hashmap_lookup() {
 
 #[test]
 fn sr3_1072_subscription_dispatch_reuses_worker_conn() {
-    let source = lf(include_str!("../../src/subscriptions.rs"));
+    let source = lf(include_str!("../../src/subscriptions/dispatch.rs"));
     // The post-#1072 worker thread opens ONE Connection at entry and
     // routes all four sqlite writes (record_subscription_event,
     // update_event_status, record_dispatch, record_dlq) through the
@@ -207,7 +207,7 @@ fn sr3_1072_subscription_dispatch_reuses_worker_conn() {
 
 #[test]
 fn sr3_1097_dispatch_uses_list_by_event() {
-    let source = lf(include_str!("../../src/subscriptions.rs"));
+    let source = lf(include_str!("../../src/subscriptions/dispatch.rs"));
     let dispatch_fn = source
         .split("pub fn dispatch_event_with_details(")
         .nth(1)

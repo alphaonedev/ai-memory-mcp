@@ -191,7 +191,6 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         2,
         WHY_TEST_FILE,
     ),
-    ("src/subscriptions.rs", 0, 45, WHY_TEST_FIXTURE),
     ("src/subscriptions/audit_status.rs", 0, 6, WHY_TEST_FIXTURE),
     ("src/subscriptions/unstarted.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/vectorlite.rs", 2, 2, WHY_VECTORLITE),

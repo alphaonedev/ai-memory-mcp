@@ -1372,7 +1372,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/transit_encryption.rs", &[
         "22761753e9ac4052ce0be3c5ed99a741",
     ]),
-    ("src/validate.rs", &[
+    ("src/validate/validate_tests/proptest_and_temporal_tests.rs", &[
         "0286ff41b5fd36d7b136f7ccc4ac2dd4",
         "a8e5f3e8522bdf3c0791474881cfd053",
         "35d4257d8749bb414d6ee4470112d4bb",
