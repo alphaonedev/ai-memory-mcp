@@ -189,13 +189,13 @@ FOUNDATIONAL_PATTERNS = (
     # #3503: binding, authorization and visibility changes must run every
     # acceptance/attestation/pubkey/federation suite, including explicitly
     # named Cargo.toml targets under tests/acceptance/.
-    "src/handlers/admin.rs", "src/handlers/identity_binding.rs",
+    "src/handlers/admin[./]*", "src/handlers/identity_binding.rs",
     "src/visibility.rs",
     # Federation RECEIVE authorization surface (#2488/#2491): the two
     # `/sync/push` funnels and the shared verdict they both route through.
     # A refused item is a counter bump inside an HTTP 200, so the token
     # heuristic cannot be trusted to select the federation binaries.
-    "src/handlers/federation_receive.rs",
+    "src/handlers/federation_receive[./]*",
     "src/handlers/federation_signing_check.rs",
     # #3503 broadens the receive-auth pin to the entire federation tree.
     "src/federation/*",

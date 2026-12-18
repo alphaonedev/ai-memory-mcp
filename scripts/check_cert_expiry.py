@@ -420,12 +420,17 @@ def resolve_merge_base(repo, a, b):
 # ---------------------------------------------------------------------------
 
 
+_FED_RECV_STEM = "src/handlers/federation_receive"
+
+
 def is_watched_path(path):
     """True iff `path` is on the section 7 federation-wire surface."""
     return (
         path == "src/federation"
         or path.startswith("src/federation/")
-        or path == "src/handlers/federation_receive.rs"
+        or path == _FED_RECV_STEM
+        or path == _FED_RECV_STEM + ".rs"
+        or path.startswith(_FED_RECV_STEM + "/")
         or path == "src/handlers/federation_signing_check.rs"
     )
 

@@ -858,13 +858,13 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "12a35acd84ba30621ba5c03739d7cf48",
         "1a56087feea9c8dd99917bc7946cfd2a",
     ]),
-    ("src/handlers/federation_receive.rs", &[
+    ("src/handlers/federation_receive/tests/mod.rs", &[
         "bf510efd058236c0fd26da3415fbd32b",
         "c4cbb3a06dfed406bf5688706df72000",
         "0cff021be2bf20bafe2d5d5a202a4d4f",
         "0cff021be2bf20bafe2d5d5a202a4d4f",
     ]),
-    ("src/handlers/tests.rs", &[
+    ("src/handlers/tests/harness.rs", &[
         "7dfa8ebb8e2862914bc14ad30315f5a3",
         "3ca1ecc8ef8d6c9b0806cf1e681bc962",
         "ca8f7feb62772c5c0b731e188602cf8d",

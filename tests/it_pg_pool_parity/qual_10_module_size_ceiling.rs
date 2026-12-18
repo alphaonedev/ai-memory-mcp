@@ -1817,3 +1817,56 @@ fn qual_10_ceiling_table_is_aspirational_not_ratcheting_up() {
     }
     // Always passes; the print is the load-bearing signal.
 }
+
+/// Phase 3B (#10750 follow-up) — per-submodule size ceilings for the 10
+/// decomposed `handlers/` directory modules so no extracted submodule can grow
+/// back into a god-file. Resolved via [`pathpin::pin_files`] (fail-closed on
+/// missing/moved directories, zero hard-coded source-path literals per #7260).
+const DECOMPOSED_HANDLER_DIR_CEILINGS: &[(&str, usize, usize)] = &[
+    // (subdir under handlers/, min_rs_files, max_lines_per_file)
+    ("admin", 6, 950),
+    ("agent_api_key", 5, 950),
+    ("bulk", 7, 650),
+    ("federation_receive", 11, 1_150),
+    ("kg", 4, 850),
+    ("links", 7, 850),
+    ("memories", 6, 850),
+    ("postgres_gate", 5, 950),
+    ("route_1111", 6, 750),
+    ("tests", 17, 1_450),
+];
+
+#[test]
+fn qual_10_decomposed_handler_submodules_stay_bounded() {
+    let handlers_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("handlers");
+    let mut violations = Vec::new();
+    for (subdir, min_files, max_lines) in DECOMPOSED_HANDLER_DIR_CEILINGS {
+        let dir = handlers_root.join(subdir);
+        let mut files = pathpin::pin_files(&dir, pathpin::RS_GLOB, *min_files);
+        let facade = dir.with_extension("rs");
+        if facade.is_file() {
+            files.push(pathpin::pin_file(facade));
+        }
+        for file in files {
+            let content = fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+            let line_count = content.lines().count();
+            if line_count > *max_lines {
+                let rel = file
+                    .strip_prefix(env!("CARGO_MANIFEST_DIR"))
+                    .unwrap_or(&file);
+                violations.push(format!(
+                    "  {}: actual {line_count} LOC > ceiling {max_lines} LOC",
+                    rel.display()
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "QUAL-10: decomposed handler submodule size ceiling exceeded:\n{}",
+        violations.join("\n"),
+    );
+}

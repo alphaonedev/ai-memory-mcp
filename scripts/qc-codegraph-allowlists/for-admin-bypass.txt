@@ -64,7 +64,8 @@ src/handlers/federation_signing_check.rs:probe_principal
 # owner-blind sqlite receive loop; every call site runs after the lane's receive_auth
 # verdict on a peer/operator surface.
 src/handlers/federation_signing_check.rs:receive_principal
-src/handlers/admin.rs:DAEMON_PRINCIPAL
+src/handlers/admin/agents.rs:DAEMON_PRINCIPAL
+src/handlers/admin/export.rs:DAEMON_PRINCIPAL
 # #3464 (v1.0.0, security-high) — proof-of-possession bind challenge issuer
 # (`issue_bind_challenge`): the durable single-use challenge row is written with
 # the DAEMON_PRINCIPAL admin ctx (bound to the local `issuer` name) because the
@@ -73,7 +74,7 @@ src/handlers/admin.rs:DAEMON_PRINCIPAL
 # this call, the candidate key is issuer-pinned in the row, and the bind that
 # consumes it re-checks the (agent, key) tuple under the same admin gate. Adds no
 # read privilege. SECURITY APPROVAL 2026-09-05 (Fable, #3464 review): JUSTIFIED.
-src/handlers/admin.rs:issuer
+src/handlers/admin/agents.rs:issuer
 src/handlers/hook_subscribers.rs:AI_HTTP_INTERNAL
 src/handlers/http.rs:AI_HTTP_INTERNAL
 src/handlers/subscriptions.rs:SUBSCRIPTION_DISPATCH
@@ -99,8 +100,9 @@ src/recover/line_file.rs:cfg_agent_id
 # Each context is scoped to this one lookup, never
 # passed to traversal or mutation, and the returned row is checked before use.
 # Candidate exceptions for Fable's code/security review on #3498.
-src/handlers/kg.rs:caller
-src/handlers/links.rs:caller
+src/handlers/kg/timeline.rs:caller
+src/handlers/links/create.rs:caller
+src/handlers/links/mutate.rs:caller
 
 # #955 SECURITY-medium (Track A QC sweep, 2026-05-20), surfaced 2026-09-12 by
 # #3623's precheck rewrite — NOT a new bypass. `resolve_namespace_standard` on

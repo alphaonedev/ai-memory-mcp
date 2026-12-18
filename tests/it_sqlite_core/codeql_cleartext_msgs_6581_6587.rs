@@ -31,6 +31,9 @@
 //! last-word head noun of [`NON_SECRET_LAST_PARTS`] aside); and a missing
 //! class root or root prefix fails the run instead of scanning nothing.
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -50,7 +53,7 @@ const SCANNED_FILES: &[&str] = &[
     "src/federation/receive_auth.rs",
     "src/handlers/errors.rs",
     "src/handlers/skills.rs",
-    "src/handlers/agent_api_key.rs",
+    "src/handlers/agent_api_key",
     "src/cli/capability.rs",
     "src/cli/rules.rs",
     concat!("src", "/cli/agents/types.rs"),
@@ -1584,11 +1587,32 @@ fn cleartext_msgs_class_leak_echo_roots() {
 /// Table cell: the full secret-binding check over every scanned file, with
 /// the binding lists named in `SECRET_VALUE_BINDINGS` and
 /// `SECRET_BEARING_DEBUG_BINDINGS`.
+fn expand_scanned_entry(rel: &str) -> Vec<String> {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+    if p.is_dir() {
+        let mut out: Vec<String> = pathpin::pin_files(&p, pathpin::RS_GLOB, 1)
+            .into_iter()
+            .map(|fp| {
+                fp.strip_prefix(env!("CARGO_MANIFEST_DIR"))
+                    .expect("strip")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        out.sort();
+        out
+    } else {
+        vec![rel.to_string()]
+    }
+}
+
 #[test]
 fn cleartext_msgs_class_secret_bindings_scanned_files() {
     let mut findings = Vec::new();
-    for rel in SCANNED_FILES {
-        findings.extend(scan_text(rel, &read_src(rel), true));
+    for entry in SCANNED_FILES {
+        for rel in expand_scanned_entry(entry) {
+            findings.extend(scan_text(&rel, &read_src(&rel), true));
+        }
     }
     assert_no_findings(&findings);
 }
@@ -1604,7 +1628,11 @@ macro_rules! sibling_cell {
                 "{} is not in SCANNED_FILES",
                 $rel
             );
-            assert_no_findings(&scan_text($rel, &read_src($rel), true));
+            let mut findings = Vec::new();
+            for rel in expand_scanned_entry($rel) {
+                findings.extend(scan_text(&rel, &read_src(&rel), true));
+            }
+            assert_no_findings(&findings);
         }
     };
 }
@@ -1651,7 +1679,7 @@ sibling_cell!(
 );
 sibling_cell!(
     cleartext_msgs_sibling_handlers_agent_api_key,
-    "src/handlers/agent_api_key.rs"
+    "src/handlers/agent_api_key"
 );
 sibling_cell!(
     cleartext_msgs_sibling_cli_capability,

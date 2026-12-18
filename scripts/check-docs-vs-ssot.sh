@@ -1485,7 +1485,7 @@ check_env_var_census_rule() {
     _census_production_lines() {
         find "$REPO_ROOT/src" -name '*.rs' \
             ! -name 'tests.rs' ! -name '*_test.rs' ! -name '*_tests.rs' \
-            ! -name 'test_*.rs' -print0 2>/dev/null \
+            ! -name 'test_*.rs' ! -path '*/tests/*' -print0 2>/dev/null \
         | xargs -0 -r awk '
             FNR==1 { skip=0; depth=0; armed=0 }
             !skip && /^[[:space:]]*#\[cfg\(test\)\]/ { skip=1; armed=0; depth=0; next }

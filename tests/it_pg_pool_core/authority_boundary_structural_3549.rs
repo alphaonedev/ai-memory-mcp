@@ -554,7 +554,7 @@ fn http_route_registrations_live_only_in_the_router_builder_3549() {
             }
             continue;
         }
-        if rel(f).ends_with("/tests.rs") {
+        if rel(f).ends_with("/tests.rs") || rel(f).contains("/tests/") {
             continue;
         }
         if prod.contains(".route(") {

@@ -131,7 +131,7 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
             if not f.endswith('.rs'): continue
             p = os.path.relpath(os.path.join(dp, f), ROOT)
             base = os.path.basename(p)
-            if base == 'tests.rs' or 'test' in base and base != 'attest.rs' and re.search(r'(_|^)tests?(_|\.)', base): continue
+            if base == 'tests.rs' or '/tests/' in p or 'test' in base and base != 'attest.rs' and re.search(r'(_|^)tests?(_|\.)', base): continue
             raw = open(os.path.join(ROOT, p), encoding='utf-8', errors='replace').read()
             txt = strip_comments(raw)
             # #3760 — a CHAR literal (`'"'`, `'\\''`) is blanked at load (length-preserving): a lone `"`
@@ -1365,11 +1365,16 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
 
     # ------------------------------------------------------------- funnel arms
     def funnel_findings():
-        p = 'src/handlers/postgres_gate.rs'
-        if p not in files: return
+        prefix = 'src/handlers/postgres_gate'
+        candidates = [
+            q for q in sorted(files)
+            if (q == prefix + '.rs' or q.startswith(prefix + '/'))
+            and any(g.name == 'store_err_to_response' for g in fns_by_file[q])
+        ]
+        if not candidates: return
+        p = candidates[0]
         text = files[p]['text']
         fn = [g for g in fns_by_file[p] if g.name == 'store_err_to_response']
-        if not fn: return
         g = fn[0]; body = text[g.body_start:g.end]
         # variant text fields from the enum definition
         enum_fields = {}
