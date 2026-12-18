@@ -517,8 +517,8 @@ const CLAIM_READ_SITES: &[(&str, &str, ClaimClass, &str)] = &[
         "sync/push: the peer is authenticated by key + signature",
     ),
     (
-        "src/handlers/federation_signing_check.rs",
-        "sync_push_via_store",
+        "src/handlers/federation_signing_check/push_memories.rs",
+        "apply_memories",
         ClaimClass::Exempt,
         "sync/push: the peer is authenticated by key + signature",
     ),

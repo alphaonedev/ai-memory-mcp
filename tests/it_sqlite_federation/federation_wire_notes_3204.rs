@@ -236,6 +236,8 @@ fn federation_handler_wire_notes_name_no_knob_3204() {
     let files = [
         "src/handlers/federation_receive.rs",
         "src/handlers/federation_signing_check.rs",
+        "src/handlers/federation_signing_check/nonce.rs",
+        "src/handlers/federation_signing_check/verify.rs",
         "src/handlers/federation_sync_since.rs",
     ];
     let mut module_sites = 0usize;

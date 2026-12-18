@@ -2355,3 +2355,7 @@ ruling, ratified under adversarial review.
 - path: src/federation/receive_auth.rs
 - path: src/federation/signing.rs
 - path: src/handlers/federation_signing_check.rs
+
+### Amendment 2026-12-18
+
+- path: src/handlers/federation_signing_check.rs
