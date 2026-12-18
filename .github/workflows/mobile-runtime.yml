@@ -114,25 +114,41 @@ jobs:
           # #9681: a pull_request or merge_group run restores, never writes.
           save-if: ${{ github.event_name == 'push' }}
 
-      # Build the mobile-runtime test binary for the simulator.
-      # `cargo test --no-run` produces the binary under
-      # target/<triple>/debug/deps/ — we locate it dynamically since
-      # the file name carries a content hash.
+      # Build the mobile-runtime test binary for the simulator and capture its
+      # exact executable path from Cargo's JSON artifact stream (layout-agnostic
+      # across Cargo 1.98 / 1.99 / 1.100.1+ build-dir changes).
       - name: Build mobile_runtime test binary for iOS Simulator
         run: |
           set -euo pipefail
-          cargo test --locked \
+          BIN=$(cargo test --locked \
             --no-run \
+            --message-format=json \
             --no-default-features \
             --features sqlite-bundled \
             --target aarch64-apple-ios-sim \
-            --test mobile_runtime
-          # cargo emits artifacts under
-          # target/aarch64-apple-ios-sim/debug/deps/mobile_runtime-<hash>
-          BIN=$(ls -t target/aarch64-apple-ios-sim/debug/deps/mobile_runtime-* | grep -v '\.d$' | head -1)
-          test -x "$BIN" || {
+            --test mobile_runtime | python3 -I -c '
+          import json, sys
+          exe = ""
+          for line in sys.stdin:
+              line = line.strip()
+              if not line.startswith("{"):
+                  continue
+              try:
+                  msg = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if (
+                  msg.get("reason") == "compiler-artifact"
+                  and msg.get("target", {}).get("name") == "mobile_runtime"
+                  and msg.get("executable")
+              ):
+                  exe = msg["executable"]
+          if not exe or "\n" in exe or "\r" in exe:
+              sys.exit(1)
+          print(exe)
+          ')
+          test -n "$BIN" && test -x "$BIN" || {
             echo "::error::mobile_runtime test binary not produced"
-            ls -la target/aarch64-apple-ios-sim/debug/deps/ | tail -20
             exit 1
           }
           echo "MOBILE_TEST_BIN=$BIN" >> "$GITHUB_ENV"
@@ -326,16 +342,35 @@ jobs:
       - name: Build mobile_runtime test binary for Android (x86_64)
         run: |
           set -euo pipefail
-          cargo test --locked \
+          BIN=$(cargo test --locked \
             --no-run \
+            --message-format=json \
             --no-default-features \
             --features sqlite-bundled \
             --target x86_64-linux-android \
-            --test mobile_runtime
-          BIN=$(ls -t target/x86_64-linux-android/debug/deps/mobile_runtime-* | grep -v '\.d$' | head -1)
-          test -x "$BIN" || {
+            --test mobile_runtime | python3 -I -c '
+          import json, sys
+          exe = ""
+          for line in sys.stdin:
+              line = line.strip()
+              if not line.startswith("{"):
+                  continue
+              try:
+                  msg = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if (
+                  msg.get("reason") == "compiler-artifact"
+                  and msg.get("target", {}).get("name") == "mobile_runtime"
+                  and msg.get("executable")
+              ):
+                  exe = msg["executable"]
+          if not exe or "\n" in exe or "\r" in exe:
+              sys.exit(1)
+          print(exe)
+          ')
+          test -n "$BIN" && test -x "$BIN" || {
             echo "::error::mobile_runtime test binary not produced"
-            ls -la target/x86_64-linux-android/debug/deps/ | tail -20
             exit 1
           }
           echo "MOBILE_TEST_BIN=$BIN" >> "$GITHUB_ENV"
