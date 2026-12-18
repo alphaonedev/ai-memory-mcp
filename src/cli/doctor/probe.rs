@@ -318,7 +318,7 @@ pub struct DoctorArgs {
     /// #2815 — client-key PEM. Must pair with [`Self::client_cert`].
     pub client_key: Option<PathBuf>,
     /// #2815 — `X-API-Key` presented to an api-key-protected daemon. Resolved
-    /// by [`super::resolve_doctor_api_key`], which prefers the non-argv
+    /// by `resolve_doctor_api_key`, which prefers the non-argv
     /// [`Self::api_key_file`] (#1927: a key on argv is world-readable via
     /// `/proc/<pid>/cmdline`).
     pub api_key: Option<String>,
@@ -374,15 +374,12 @@ pub(super) const TOKENS_SCHEMA_VERSION: &str = "v0.6.4-tokens-1";
 /// One cohesive diagnostic probe evaluated by `ai-memory doctor` (#7265).
 ///
 /// Each domain submodule (`sections_config`, `sections_storage`,
-/// `sections_security`, `sections_federation`, `sections_reachability`,
-/// `sections_postgres`) implements `DiagnosticProbe` so `doctor::run_local`
-/// orchestrates a uniform probe pipeline while keeping every domain's checks
-/// isolated in its own leaf module with zero circular imports.
-pub(crate) trait DiagnosticProbe {
-    /// Human-readable section name emitted by this probe.
-    #[allow(dead_code)]
-    fn name(&self) -> &'static str;
-
+/// `sections_security`, `sections_identity_governance`, `sections_federation`,
+/// `sections_reachability`) implements `DiagnosticProbe` so
+/// `local::run_local_with_hooks` orchestrates a uniform probe pipeline while
+/// keeping every domain's checks isolated in its own leaf module with zero
+/// circular imports.
+pub(super) trait DiagnosticProbe {
     /// Evaluate this probe and return its [`ReportSection`].
     fn run(&self) -> ReportSection;
 }
@@ -421,7 +418,7 @@ pub(super) fn append_note(note: &mut Option<String>, extra: &str) {
 /// Return the higher-severity value of `a` and `b`.
 /// Defined pub(super) so the reflection-health helpers in this module
 /// can share the ordering logic without duplicating the `rank` table.
-pub(crate) fn severity_max(a: Severity, b: Severity) -> Severity {
+pub(super) fn severity_max(a: Severity, b: Severity) -> Severity {
     if Report::rank(b) > Report::rank(a) {
         b
     } else {

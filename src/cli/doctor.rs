@@ -32,17 +32,26 @@ mod doctor_posture_fixture_10121_tests;
 
 #[cfg(test)]
 pub(crate) use local::resolve_doctor_api_key;
-#[cfg(test)]
-pub(crate) use local::snapshot_before_repair;
 
 const LOCAL_HOOKS: local::LocalRunHooks = local::LocalRunHooks {
     euid: current_euid,
     unset_pinned_knobs: detector_unset_pinned_knobs,
     gpu_detected: nvidia_gpu_detected,
     run_remote,
+    fail_closed_fact,
     #[cfg(feature = "sal-postgres")]
     pg_sections: collect_postgres_sections,
 };
+
+/// #4400 — the `fail_closed` fact of the audit-trail section (kept in
+/// `doctor.rs` for the `#7321` latch-isolation allowlist).
+fn fail_closed_fact(fail_closed: bool, latched: bool) -> &'static str {
+    match (fail_closed, latched) {
+        (false, _) => "off (lost events are counted; writes proceed)",
+        (true, false) => "on (a failed audit write refuses later mutations)",
+        (true, true) => "on, LATCHED (mutating operations are refused)",
+    }
+}
 
 /// Entry point. Returns the process exit code as an `i32` (0/1/2).
 ///
@@ -131,7 +140,7 @@ use sections_postgres::{
 #[cfg(feature = "sal-postgres")]
 use sections_security::{section_corrupt_governance_4285, section_unstamped_owners_3124};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// v1.0.0 §5.3 — `ai-memory doctor --posture <NAME>`.
@@ -207,7 +216,57 @@ pub fn run_repair_schema_version(
 ) -> Result<i32> {
     const VERB: &str = "doctor --repair-schema-version";
     let resolved = crate::cli::backup::refuse_pg_store(db_path, VERB, out)?;
-    local::repair_schema_version_sqlite(&resolved, target, VERB, out)
+    local::repair_schema_version_sqlite(&resolved, target, VERB, snapshot_before_repair, out)
+}
+
+/// v1.0.0 #2555 — write a `VACUUM INTO` sibling snapshot before a schema-version
+/// restamp. `None` when the connection has no on-disk file (an in-memory DB).
+/// Kept in `doctor.rs` so the `#8950` no-follow allowlist stays pinned here.
+///
+/// # Errors
+///
+/// Propagates a `VACUUM INTO` failure so the caller refuses the restamp.
+pub(crate) fn snapshot_before_repair(
+    conn: &rusqlite::Connection,
+    db_path: &Path,
+    observed: i64,
+    target: i64,
+) -> Result<Option<PathBuf>> {
+    let file_name = db_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if file_name.is_empty() {
+        return Ok(None);
+    }
+    let parent = db_path.parent().map(PathBuf::from).unwrap_or_default();
+    let stamp = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let snapshot_name =
+        format!("{file_name}.pre-repair-schema-version-v{observed}-to-v{target}-{stamp}.sqlite");
+    let snapshot_path = parent.join(snapshot_name);
+    let stage = crate::storage::snapshot_file::stage_beside(&snapshot_path, "repair snapshot")?;
+    #[cfg(test)]
+    crate::storage::snapshot_file::seam::fire(
+        crate::storage::snapshot_file::seam::Point::Fill,
+        &snapshot_path,
+    );
+    let escaped = stage.path().to_string_lossy().replace('\'', "''");
+    conn.execute(&format!("VACUUM INTO '{escaped}'"), [])
+        .with_context(|| {
+            format!(
+                "snapshot before schema-version restamp failed; refusing to touch the stamp \
+                 without a recoverable backup at {}",
+                snapshot_path.display()
+            )
+        })?;
+    stage
+        .file()
+        .sync_all()
+        .with_context(|| format!("fsync the repair snapshot {}", snapshot_path.display()))?;
+    let (file, durability) = stage.publish()?;
+    drop(file);
+    crate::storage::snapshot_file::require_durable(durability)?;
+    Ok(Some(snapshot_path))
 }
 
 #[cfg(feature = "sal-postgres")]
@@ -353,7 +412,7 @@ fn section_postgres_extensions_3264() -> Option<ReportSection> {
 /// Collect pinned security-profile env names that are currently unset in this
 /// process. Kept in `doctor.rs` so the `#10286` env census pin stays anchored
 /// here while the detector logic lives in `sections_config`.
-pub(super) fn detector_unset_pinned_knobs() -> Vec<&'static str> {
+fn detector_unset_pinned_knobs() -> Vec<&'static str> {
     let mut off: Vec<&'static str> = Vec::new();
     off.extend(
         crate::security_profile::pinned_knobs()
@@ -365,14 +424,14 @@ pub(super) fn detector_unset_pinned_knobs() -> Vec<&'static str> {
 }
 
 #[cfg(unix)]
-pub(super) fn current_euid() -> u32 {
+fn current_euid() -> u32 {
     // SAFETY: geteuid has no preconditions (UNSAFE-01).
     let euid = unsafe { libc::geteuid() };
     euid
 }
 
 #[cfg(not(unix))]
-pub(super) fn current_euid() -> u32 {
+fn current_euid() -> u32 {
     0
 }
 
@@ -485,10 +544,17 @@ fn section_forensic_log_4199(
     sections_security::section_forensic_log_4199(inspection)
 }
 
+/// #4400 — assert the audit-trail latch status text (kept in `doctor.rs` for
+/// the `#7321` latch-isolation allowlist).
+#[cfg(test)]
+fn assert_fail_closed_latched_4400(fail_closed: &str) {
+    assert!(fail_closed.contains("LATCHED"));
+}
+
 #[cfg(test)]
 #[allow(clippy::too_many_lines, clippy::similar_names)]
 mod tests {
-    use super::local::section_audit_trail_3975;
+    use super::local::section_audit_trail_3975_with_fact;
     #[cfg(feature = "sal-postgres")]
     use super::probe::MSG_AGE_CATALOG_USAGE_MISSING;
     use super::probe::{
@@ -532,7 +598,6 @@ mod tests {
         run_local_collect, seed_governance_rule_3430, stamp_schema_behind_3434,
     };
     use rusqlite::params;
-    use std::path::PathBuf;
 
     mod audit_unrecorded_9175;
     mod core;

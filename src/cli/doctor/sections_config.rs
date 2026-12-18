@@ -565,10 +565,6 @@ pub(super) fn section_atomisation_curator_2985(conn: &rusqlite::Connection) -> R
 pub(super) struct ConfigHealthProbe;
 
 impl DiagnosticProbe for ConfigHealthProbe {
-    fn name(&self) -> &'static str {
-        "Configuration"
-    }
-
     fn run(&self) -> ReportSection {
         section_config_health_3166()
     }
@@ -581,10 +577,6 @@ pub(super) struct DeploymentShapeDetectorProbe<'a> {
 }
 
 impl DiagnosticProbe for DeploymentShapeDetectorProbe<'_> {
-    fn name(&self) -> &'static str {
-        SECTION_DEPLOYMENT_SHAPE_DETECTOR
-    }
-
     fn run(&self) -> ReportSection {
         section_deployment_shape_detector_3700_with(self.registered_agents, self.unset_pinned_knobs)
     }
@@ -594,10 +586,6 @@ impl DiagnosticProbe for DeploymentShapeDetectorProbe<'_> {
 pub(super) struct RecallLocalProbe;
 
 impl DiagnosticProbe for RecallLocalProbe {
-    fn name(&self) -> &'static str {
-        "Recall"
-    }
-
     fn run(&self) -> ReportSection {
         section_recall_local()
     }
@@ -607,10 +595,6 @@ impl DiagnosticProbe for RecallLocalProbe {
 pub(super) struct CapabilitiesLocalProbe;
 
 impl DiagnosticProbe for CapabilitiesLocalProbe {
-    fn name(&self) -> &'static str {
-        "Capabilities"
-    }
-
     fn run(&self) -> ReportSection {
         section_capabilities_local()
     }
@@ -620,10 +604,6 @@ impl DiagnosticProbe for CapabilitiesLocalProbe {
 pub(super) struct ReflectionHealthProbe<'a>(pub(super) &'a rusqlite::Connection);
 
 impl DiagnosticProbe for ReflectionHealthProbe<'_> {
-    fn name(&self) -> &'static str {
-        "Reflection Health"
-    }
-
     fn run(&self) -> ReportSection {
         section_reflection_health(self.0)
     }
@@ -633,10 +613,6 @@ impl DiagnosticProbe for ReflectionHealthProbe<'_> {
 pub(super) struct AtomisationCuratorProbe<'a>(pub(super) &'a rusqlite::Connection);
 
 impl DiagnosticProbe for AtomisationCuratorProbe<'_> {
-    fn name(&self) -> &'static str {
-        "Atomisation / Curator"
-    }
-
     fn run(&self) -> ReportSection {
         section_atomisation_curator_2985(self.0)
     }

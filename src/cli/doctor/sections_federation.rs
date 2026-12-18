@@ -472,10 +472,6 @@ pub(super) fn section_webhook(conn: &rusqlite::Connection) -> ReportSection {
 pub(super) struct PeerAllowlistProbe<'a>(pub(super) &'a crate::federation::peer_posture::Report);
 
 impl DiagnosticProbe for PeerAllowlistProbe<'_> {
-    fn name(&self) -> &'static str {
-        "Federation Peer Allowlist"
-    }
-
     fn run(&self) -> ReportSection {
         section_peer_allowlist_3582(self.0)
     }
@@ -485,10 +481,6 @@ impl DiagnosticProbe for PeerAllowlistProbe<'_> {
 pub(super) struct SyncProbe<'a>(pub(super) &'a rusqlite::Connection);
 
 impl DiagnosticProbe for SyncProbe<'_> {
-    fn name(&self) -> &'static str {
-        "Sync"
-    }
-
     fn run(&self) -> ReportSection {
         section_sync(self.0)
     }
@@ -498,10 +490,6 @@ impl DiagnosticProbe for SyncProbe<'_> {
 pub(super) struct WebhookProbe<'a>(pub(super) &'a rusqlite::Connection);
 
 impl DiagnosticProbe for WebhookProbe<'_> {
-    fn name(&self) -> &'static str {
-        "Webhook"
-    }
-
     fn run(&self) -> ReportSection {
         section_webhook(self.0)
     }

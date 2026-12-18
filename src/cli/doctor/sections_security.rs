@@ -883,10 +883,6 @@ pub(super) fn section_audit_trail_3975_with(
 pub(super) struct TransitEncryptionProbe<'a>(pub(super) Option<&'a rusqlite::Connection>);
 
 impl DiagnosticProbe for TransitEncryptionProbe<'_> {
-    fn name(&self) -> &'static str {
-        SECTION_TRANSIT_ENCRYPTION
-    }
-
     fn run(&self) -> ReportSection {
         section_transit_encryption_3705(self.0)
     }
@@ -896,10 +892,6 @@ impl DiagnosticProbe for TransitEncryptionProbe<'_> {
 pub(super) struct KeyPostureProbe<'a>(pub(super) Option<&'a str>);
 
 impl DiagnosticProbe for KeyPostureProbe<'_> {
-    fn name(&self) -> &'static str {
-        SECTION_KEY_POSTURE
-    }
-
     fn run(&self) -> ReportSection {
         section_key_posture_3717(self.0)
     }
@@ -909,10 +901,6 @@ impl DiagnosticProbe for KeyPostureProbe<'_> {
 pub(super) struct ForensicLogProbe<'a>(pub(super) &'a crate::governance::audit::ForensicTailReport);
 
 impl DiagnosticProbe for ForensicLogProbe<'_> {
-    fn name(&self) -> &'static str {
-        SECTION_FORENSIC_LOG
-    }
-
     fn run(&self) -> ReportSection {
         section_forensic_log_4199(self.0)
     }
@@ -922,10 +910,6 @@ impl DiagnosticProbe for ForensicLogProbe<'_> {
 pub(super) struct LoggingPipelineProbe<'a>(pub(super) &'a crate::logging::LogPipelineStatus);
 
 impl DiagnosticProbe for LoggingPipelineProbe<'_> {
-    fn name(&self) -> &'static str {
-        "Logging Pipeline"
-    }
-
     fn run(&self) -> ReportSection {
         section_logging_pipeline_3651(self.0)
     }
@@ -939,10 +923,6 @@ pub(super) struct AuditTrailProbe<'a> {
 }
 
 impl DiagnosticProbe for AuditTrailProbe<'_> {
-    fn name(&self) -> &'static str {
-        "Audit Trail"
-    }
-
     fn run(&self) -> ReportSection {
         section_audit_trail_3975_with(self.status, self.configured_enabled, self.fail_closed_text)
     }

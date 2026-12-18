@@ -596,10 +596,6 @@ pub(super) fn finish_embeddings_section(
 pub(super) struct LlmReachabilityProbe<'a>(pub(super) Option<&'a Path>);
 
 impl DiagnosticProbe for LlmReachabilityProbe<'_> {
-    fn name(&self) -> &'static str {
-        SECTION_LLM_REACHABILITY
-    }
-
     fn run(&self) -> ReportSection {
         section_llm_reachability_1146(self.0)
     }
@@ -612,10 +608,6 @@ pub(super) struct EmbeddingsReachabilityProbe<'a> {
 }
 
 impl DiagnosticProbe for EmbeddingsReachabilityProbe<'_> {
-    fn name(&self) -> &'static str {
-        SECTION_EMBEDDINGS_REACHABILITY
-    }
-
     fn run(&self) -> ReportSection {
         section_embeddings_reachability_1598(self.audit_db, self.gpu_detected)
     }

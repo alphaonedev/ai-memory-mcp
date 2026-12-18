@@ -196,7 +196,7 @@ pub(super) fn assemble_postgres_extensions_section_3264(
 }
 
 /// v1.0.0 (#3264) — the PURE severity table behind
-/// [`section_postgres_extensions_3264`], split out so every arm is
+/// `section_postgres_extensions_3264`, split out so every arm is
 /// unit-testable without a live PostgreSQL (in particular the AGE
 /// `ag_catalog`-USAGE WARN, which needs a bespoke role to reproduce).
 ///
@@ -279,7 +279,8 @@ pub(super) fn dsn_floor_refusal_section(
             ("error".into(), refused.to_string()),
         ],
         note: Some(
-            "the configured postgres store is below the transit-encryption floor              (#3705): doctor REFUSED to connect — the daemon refuses the same DSN"
+            "the configured postgres store is below the transit-encryption floor \
+             (#3705): doctor REFUSED to connect — the daemon refuses the same DSN"
                 .into(),
         ),
     }

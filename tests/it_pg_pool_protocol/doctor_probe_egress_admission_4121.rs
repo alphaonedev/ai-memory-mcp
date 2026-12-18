@@ -387,9 +387,9 @@ fn loopback_only_admits_a_loopback_endpoint_4121() {
 
 /// The body of top-level `fn <name>(` in `src`, up to its closing `}` line.
 fn fn_body<'a>(src: &'a str, name: &str) -> &'a str {
-    let start = src
-        .find(&format!("fn {name}("))
-        .unwrap_or_else(|| panic!("fn {name} not found in doctor.rs"));
+    let start = src.find(&format!("fn {name}(")).unwrap_or_else(|| {
+        panic!("fn {name} not found in src/cli/doctor/sections_reachability.rs")
+    });
     let rest = &src[start..];
     let end = rest.find("\n}\n").map_or(rest.len(), |e| e + 3);
     &rest[..end]
@@ -404,7 +404,7 @@ fn doctor_builds_no_inference_client_around_the_gate_4121() {
     let src = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/doctor/sections_reachability.rs"),
     )
-    .expect("read doctor.rs");
+    .expect("read src/cli/doctor/sections_reachability.rs");
     for probe_fn in [
         "section_llm_reachability_from_resolved",
         "section_embeddings_reachability_1598",

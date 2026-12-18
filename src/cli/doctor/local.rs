@@ -25,7 +25,7 @@ use super::sections_storage;
 use crate::cli::CliOutput;
 use crate::db;
 use anyhow::{Context, Result};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Dependency-injected root callbacks so `local` never imports back from the
 /// `doctor` module root (keeps the module graph strictly acyclic).
@@ -35,6 +35,7 @@ pub(super) struct LocalRunHooks {
     pub(super) unset_pinned_knobs: fn() -> Vec<&'static str>,
     pub(super) gpu_detected: fn() -> bool,
     pub(super) run_remote: fn(&str, &Path, &RemoteAuth) -> Report,
+    pub(super) fail_closed_fact: fn(bool, bool) -> &'static str,
     #[cfg(feature = "sal-postgres")]
     pub(super) pg_sections: fn() -> Vec<ReportSection>,
 }
@@ -136,79 +137,20 @@ pub(super) fn run_with_hooks(
     Ok(code)
 }
 
-/// v1.0.0 #2555 — write a `VACUUM INTO` sibling snapshot before a schema-version
-/// restamp. `None` when the connection has no on-disk file (an in-memory DB).
-///
-/// `VACUUM INTO` (not a raw file copy) produces a transactionally-consistent,
-/// openable image that folds in any pending WAL frames and inherits the
-/// source connection's SQLCipher keying — the same choice
-/// `snapshot_before_migration` makes.
-///
-/// # Errors
-///
-/// Propagates a `VACUUM INTO` failure so the caller REFUSES the restamp — a
-/// repair that could not be backed up must not proceed.
-pub(crate) fn snapshot_before_repair(
-    conn: &rusqlite::Connection,
-    db_path: &Path,
-    observed: i64,
-    target: i64,
-) -> Result<Option<PathBuf>> {
-    let file_name = db_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    if file_name.is_empty() {
-        return Ok(None);
-    }
-    let parent = db_path.parent().map(PathBuf::from).unwrap_or_default();
-    let stamp = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
-    let snapshot_name =
-        format!("{file_name}.pre-repair-schema-version-v{observed}-to-v{target}-{stamp}.sqlite");
-    let snapshot_path = parent.join(snapshot_name);
-    // v1.0.0 #8950 — staged privately and published by a link that never
-    // follows or replaces an entry planted at the snapshot name.
-    let stage = crate::storage::snapshot_file::stage_beside(&snapshot_path, "repair snapshot")?;
-    #[cfg(test)]
-    crate::storage::snapshot_file::seam::fire(
-        crate::storage::snapshot_file::seam::Point::Fill,
-        &snapshot_path,
-    );
-    // Single-quote-escape the target for the SQL string literal (crate-derived
-    // path, but doubling quotes is the correct hygiene).
-    let escaped = stage.path().to_string_lossy().replace('\'', "''");
-    conn.execute(&format!("VACUUM INTO '{escaped}'"), [])
-        .with_context(|| {
-            format!(
-                "snapshot before schema-version restamp failed; refusing to touch the stamp \
-                 without a recoverable backup at {}",
-                snapshot_path.display()
-            )
-        })?;
-    stage
-        .file()
-        .sync_all()
-        .with_context(|| format!("fsync the repair snapshot {}", snapshot_path.display()))?;
-    // #10214: a snapshot whose directory fsync failed IS written (it stays
-    // for the operator) but is no proven recovery point, so the restamp is
-    // refused with the "written, not confirmed durable" error.
-    let (file, durability) = stage.publish()?;
-    drop(file);
-    crate::storage::snapshot_file::require_durable(durability)?;
-    Ok(Some(snapshot_path))
-}
-
 pub(super) fn repair_schema_version_sqlite(
     resolved: &Path,
     target: i64,
     verb: &str,
+    snapshot_fn: fn(&rusqlite::Connection, &Path, i64, i64) -> Result<Option<std::path::PathBuf>>,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
     let supported = crate::storage::migrations::current_schema_version();
     if !(1..=supported).contains(&target) {
         writeln!(
             out.stderr,
-            "ai-memory {verb}: target {target} is out of range — it must be between 1 and              {supported} (the schema this binary understands). Restamp to the version this              database was last migrated to."
+            "ai-memory {verb}: target {target} is out of range — it must be between 1 and \
+             {supported} (the schema this binary understands). Restamp to the version this \
+             database was last migrated to."
         )?;
         return Ok(2);
     }
@@ -228,7 +170,7 @@ pub(super) fn repair_schema_version_sqlite(
             |r| r.get(0),
         )
         .context("read current schema_version")?;
-    let snapshot = snapshot_before_repair(&conn, resolved, observed, target)
+    let snapshot = snapshot_fn(&conn, resolved, observed, target)
         .context("snapshot-first backup before restamping schema_version")?;
     {
         let tx = crate::storage::connection::WriteTxn::begin(&conn)
@@ -244,7 +186,10 @@ pub(super) fn repair_schema_version_sqlite(
     }
     writeln!(
         out.stdout,
-        "ai-memory {verb}: restamped {path}\n  observed schema_version: {observed}\n           repaired schema_version: {target}\n  snapshot: {snap}\n  next: run `ai-memory boot`          (or `ai-memory doctor`) to confirm the database now opens; the next open applies the          pending migration ladder.",
+        "ai-memory {verb}: restamped {path}\n  observed schema_version: {observed}\n  \
+         repaired schema_version: {target}\n  snapshot: {snap}\n  next: run `ai-memory boot` \
+         (or `ai-memory doctor`) to confirm the database now opens; the next open applies the \
+         pending migration ladder.",
         path = resolved.display(),
         snap = snapshot.as_deref().map_or_else(
             || "(in-memory — none)".to_string(),
@@ -327,7 +272,7 @@ pub(super) fn run_local_with_hooks(
     let audit_probe = sections_security::AuditTrailProbe {
         status: &audit_status,
         configured_enabled: audit_configured_enabled_3975(),
-        fail_closed_text: fail_closed_fact(audit_status.fail_closed, audit_status.latched),
+        fail_closed_text: (hooks.fail_closed_fact)(audit_status.fail_closed, audit_status.latched),
     };
     let peer_probe = sections_federation::PeerAllowlistProbe(&peer_report);
     let forensic_probe = sections_security::ForensicLogProbe(&forensic_inspection);
@@ -596,22 +541,14 @@ pub(super) fn section_identity_3147_hook(
 }
 
 #[cfg(test)]
-pub(super) fn section_audit_trail_3975(
+pub(super) fn section_audit_trail_3975_with_fact(
     status: &crate::audit::AuditTrailStatus,
     configured_enabled: bool,
+    fail_closed_fact: fn(bool, bool) -> &'static str,
 ) -> ReportSection {
     sections_security::section_audit_trail_3975_with(
         status,
         configured_enabled,
         fail_closed_fact(status.fail_closed, status.latched),
     )
-}
-
-/// #4400 — the `fail_closed` fact of the audit-trail section.
-pub(super) fn fail_closed_fact(fail_closed: bool, latched: bool) -> &'static str {
-    match (fail_closed, latched) {
-        (false, _) => "off (lost events are counted; writes proceed)",
-        (true, false) => "on (a failed audit write refuses later mutations)",
-        (true, true) => "on, LATCHED (mutating operations are refused)",
-    }
 }

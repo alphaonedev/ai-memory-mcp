@@ -602,10 +602,6 @@ pub(super) struct StorageProbe<'a> {
 }
 
 impl DiagnosticProbe for StorageProbe<'_> {
-    fn name(&self) -> &'static str {
-        "Storage"
-    }
-
     fn run(&self) -> ReportSection {
         section_storage(self.conn, self.db_path)
     }
@@ -615,10 +611,6 @@ impl DiagnosticProbe for StorageProbe<'_> {
 pub(super) struct IndexProbe<'a>(pub(super) &'a rusqlite::Connection);
 
 impl DiagnosticProbe for IndexProbe<'_> {
-    fn name(&self) -> &'static str {
-        "Index"
-    }
-
     fn run(&self) -> ReportSection {
         section_index(self.0)
     }
@@ -628,10 +620,6 @@ impl DiagnosticProbe for IndexProbe<'_> {
 pub(super) struct EmbeddingSpaceCensusProbe<'a>(pub(super) &'a rusqlite::Connection);
 
 impl DiagnosticProbe for EmbeddingSpaceCensusProbe<'_> {
-    fn name(&self) -> &'static str {
-        "Embedding Space"
-    }
-
     fn run(&self) -> ReportSection {
         section_embedding_space_census_2167(self.0)
     }
@@ -641,10 +629,6 @@ impl DiagnosticProbe for EmbeddingSpaceCensusProbe<'_> {
 pub(super) struct RecallIndexCoverageProbe<'a>(pub(super) &'a rusqlite::Connection);
 
 impl DiagnosticProbe for RecallIndexCoverageProbe<'_> {
-    fn name(&self) -> &'static str {
-        "Recall Index Coverage"
-    }
-
     fn run(&self) -> ReportSection {
         section_recall_index_coverage_1964(self.0)
     }
@@ -654,10 +638,6 @@ impl DiagnosticProbe for RecallIndexCoverageProbe<'_> {
 pub(super) struct CorpusLifecycleProbe<'a>(pub(super) &'a rusqlite::Connection);
 
 impl DiagnosticProbe for CorpusLifecycleProbe<'_> {
-    fn name(&self) -> &'static str {
-        "Corpus Lifecycle"
-    }
-
     fn run(&self) -> ReportSection {
         section_corpus_lifecycle_1965(self.0)
     }

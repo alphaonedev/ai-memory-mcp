@@ -13,7 +13,7 @@ use std::path::Path;
 /// Accumulator for the Identity doctor section.
 pub(super) type IdentityAcc = (Vec<(String, String)>, Severity, Vec<String>);
 
-/// Filesystem half of [`section_identity_3147`]: key-dir posture + daemon
+/// Filesystem half of [`section_identity_3147_with_euid`]: key-dir posture + daemon
 /// pub/priv presence. Never generates a key and never rewrites modes.
 pub(super) fn identity_keystore_facts(euid: u32) -> IdentityAcc {
     let mut facts = Vec::new();
@@ -629,10 +629,6 @@ pub(super) struct IdentityProbe<'a> {
 }
 
 impl DiagnosticProbe for IdentityProbe<'_> {
-    fn name(&self) -> &'static str {
-        SECTION_IDENTITY
-    }
-
     fn run(&self) -> ReportSection {
         section_identity_3147_with_euid(self.conn, self.db_path, self.caller_agent_id, self.euid)
     }
@@ -642,10 +638,6 @@ impl DiagnosticProbe for IdentityProbe<'_> {
 pub(super) struct GovernanceProbe<'a>(pub(super) &'a rusqlite::Connection);
 
 impl DiagnosticProbe for GovernanceProbe<'_> {
-    fn name(&self) -> &'static str {
-        "Governance"
-    }
-
     fn run(&self) -> ReportSection {
         section_governance(self.0)
     }

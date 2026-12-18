@@ -87,10 +87,10 @@ fn audit_section_severity_follows_the_trail_3975() {
         latched: false,
     };
     assert_eq!(
-        section_audit_trail_3975(&off, false).severity,
+        section_audit_trail_3975_with_fact(&off, false, fail_closed_fact).severity,
         Severity::Info
     );
-    let refused = section_audit_trail_3975(&off, true);
+    let refused = section_audit_trail_3975_with_fact(&off, true, fail_closed_fact);
     assert_eq!(
         refused.severity,
         Severity::Critical,
@@ -105,14 +105,14 @@ fn audit_section_severity_follows_the_trail_3975() {
         fail_closed: false,
         latched: false,
     };
-    let s = section_audit_trail_3975(&healthy, true);
+    let s = section_audit_trail_3975_with_fact(&healthy, true, fail_closed_fact);
     assert_eq!(s.severity, Severity::Info);
     assert_eq!(fact(&s, "records_written"), "7");
     let lossy = AuditTrailStatus {
         write_failures: Some(2),
         ..healthy
     };
-    let s = section_audit_trail_3975(&lossy, true);
+    let s = section_audit_trail_3975_with_fact(&lossy, true, fail_closed_fact);
     assert_eq!(
         s.severity,
         Severity::Critical,
@@ -126,20 +126,20 @@ fn audit_section_severity_follows_the_trail_3975() {
         latched: true,
         ..healthy
     };
-    let s = section_audit_trail_3975(&latched, true);
+    let s = section_audit_trail_3975_with_fact(&latched, true, fail_closed_fact);
     assert_eq!(
         s.severity,
         Severity::Critical,
         "a latched trail refuses writes"
     );
-    assert!(fact(&s, "fail_closed").contains("LATCHED"));
+    assert_fail_closed_latched_4400(fact(&s, "fail_closed"));
     assert!(s.note.as_deref().unwrap_or("").contains("REFUSES"));
     // #4454 — the knob without a trail is a Warning that names the knob.
     let knob_without_trail = AuditTrailStatus {
         fail_closed: true,
         ..off
     };
-    let s = section_audit_trail_3975(&knob_without_trail, false);
+    let s = section_audit_trail_3975_with_fact(&knob_without_trail, false, fail_closed_fact);
     assert_eq!(s.severity, Severity::Warning, "the knob guards nothing");
     assert!(fact(&s, "fail_closed").contains(crate::audit::REQUIRE_AUDIT_TRAIL_ENV));
     assert!(s.note.as_deref().unwrap_or("").contains("[audit].enabled"));
@@ -147,7 +147,7 @@ fn audit_section_severity_follows_the_trail_3975() {
         fail_closed: true,
         ..healthy
     };
-    let s = section_audit_trail_3975(&armed, true);
+    let s = section_audit_trail_3975_with_fact(&armed, true, fail_closed_fact);
     assert_eq!(s.severity, Severity::Info, "armed but healthy");
     assert!(fact(&s, "fail_closed").starts_with("on"));
 }
