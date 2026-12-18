@@ -2351,6 +2351,13 @@ ruling, ratified under adversarial review.
 
 ### Amendment 2026-12-16
 
+- path: src/federation/peer_attestation.rs
+- path: src/federation/receive_auth.rs
+- path: src/federation/signing.rs
+- path: src/handlers/federation_signing_check.rs
+
+### Amendment 2026-12-18
+
 - id: AI_MEMORY_FED_CERT_PEER_BINDING_MAP
 - id: AI_MEMORY_FED_DLQ_DEPTH_WARN_THRESHOLD
 - id: AI_MEMORY_FED_REQUIRE_SIG
@@ -2367,7 +2374,6 @@ ruling, ratified under adversarial review.
 - path: src/federation/outbound_scope/mod.rs
 - path: src/federation/outbound_scope/policy.rs
 - path: src/federation/peer.rs
-- path: src/federation/peer_attestation.rs
 - path: src/federation/peer_id.rs
 - path: src/federation/pull_cursor.rs
 - path: src/federation/pull_seq.rs
@@ -2410,10 +2416,6 @@ ruling, ratified under adversarial review.
 - path: src/federation/tests/mod.rs
 - path: src/federation/tests/quorum_broadcast.rs
 - path: src/federation/tests/quorum_drift_retry.rs
-- path: src/handlers/federation_signing_check.rs
-
-### Amendment 2026-12-17
-
 - path: src/handlers/federation_receive.rs
 - path: src/handlers/federation_receive/attestation.rs
 - path: src/handlers/federation_receive/auth_gates.rs

@@ -77,20 +77,56 @@ pass_count=0
 fail_count=0
 warn_count=0
 
-# Read coverage JSON once and produce a tabbed (path \t pct) stream we can
-# look up cheaply. We anchor on '/src/<path>' so the relative key in the
-# toml matches whether the workspace path is /Users/.../src/foo.rs or
+# Read coverage JSON once and produce a tabbed (path \t pct \t covered \t count)
+# stream we can look up cheaply. We anchor on '/src/<path>' so the relative key
+# in the toml matches whether the workspace path is /Users/.../src/foo.rs or
 # /home/runner/.../src/foo.rs.
 cov_table=$(jq -r '
   .data[0].files[]
-  | [(.filename | sub(".*/src/"; "")), (.summary.lines.percent)]
+  | [
+      (.filename | sub(".*/src/"; "")),
+      (.summary.lines.percent),
+      (.summary.lines.covered),
+      (.summary.lines.count)
+    ]
   | @tsv
 ' "$COV_JSON")
 
 lookup_pct() {
   # $1: module path (relative to src/)
-  printf '%s\n' "$cov_table" \
-    | awk -F'\t' -v p="$1" '$1 == p { print $2; exit }'
+  # Exact file match first; if <dir>.rs was decomposed into <dir>/mod.rs +
+  # submodules (#10749 Phase 3B), compute the exact line-weighted aggregate
+  # across all <dir>/**/*.rs files (failing closed with ZERO_COUNT if count == 0).
+  printf '%s\n' "$cov_table" | awk -F'\t' -v p="$1" '
+    BEGIN {
+      exact = "";
+      is_rs = (p ~ /\.rs$/ && p !~ /(^|\/)mod\.rs$/);
+      stem = p;
+      sub(/\.rs$/, "", stem);
+      mod_file = stem "/mod.rs";
+      dir_prefix = stem "/";
+      has_mod = 0;
+      sum_cov = 0;
+      sum_cnt = 0;
+    }
+    $1 == p { exact = $2; found_exact = 1; exit }
+    is_rs && $1 == mod_file { has_mod = 1 }
+    is_rs && index($1, dir_prefix) == 1 && $1 ~ /\.rs$/ {
+      sum_cov += $3;
+      sum_cnt += $4;
+    }
+    END {
+      if (found_exact) {
+        print exact;
+      } else if (has_mod) {
+        if (sum_cnt <= 0) {
+          print "ZERO_COUNT";
+        } else {
+          printf "%.6f\n", (100.0 * sum_cov) / sum_cnt;
+        }
+      }
+    }
+  '
 }
 
 while IFS= read -r line; do
@@ -108,6 +144,13 @@ while IFS= read -r line; do
     if [ -z "$current" ]; then
       printf 'WARN: %-44s not in coverage report (skipping)\n' "$path"
       warn_count=$((warn_count + 1))
+      continue
+    fi
+
+    if [ "$current" = "ZERO_COUNT" ]; then
+      printf 'FAIL: %-44s decomposed directory module has 0 instrumented lines (fail-closed)\n' "$path"
+      fail_count=$((fail_count + 1))
+      exit_code=1
       continue
     fi
 
