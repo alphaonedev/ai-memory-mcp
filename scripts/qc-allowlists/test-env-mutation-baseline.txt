@@ -54,7 +54,8 @@
 0 3 src/handlers/federation_receive/tests/mod.rs
 0 45 src/handlers/federation_signing_check.rs
 0 5 src/handlers/tests/harness.rs
-0 4 src/hnsw.rs
+0 4 src/hnsw/v1005_tests.rs
+0 2 src/hooks/post_reflect/auto_export.rs
 0 4 src/hooks/timeouts.rs
 0 1 src/identity/attest.rs
 0 3 src/identity/keypair.rs
