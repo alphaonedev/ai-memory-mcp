@@ -79,7 +79,7 @@ fn touch_many_call_sites_are_pinned() {
         // phase-2 writer + storage/mod.rs's db::recall /
         // apply_recall_post_ops), which were gated on the
         // now-deleted recall_touch_sync_enabled().
-        ("src/store/sqlite.rs".to_string(), 1),
+        ("src/store/sqlite/recall_notify.rs".to_string(), 1),
         // governance/read_snapshot_guard_5235_tests.rs — cfg(test) module
         // testing the read-snapshot guard, not a recall path.
         (
@@ -100,12 +100,18 @@ fn touch_many_call_sites_are_pinned() {
 fn touch_after_recall_call_sites_are_pinned() {
     let got = census(".touch_after_recall(", &["async fn touch_after_recall("]);
     let expected: BTreeMap<String, usize> = [
-        // store/mod.rs — trait-default unit test.
-        ("src/store/mod.rs".to_string(), 1),
+        // store/mod_tests/trait_defaults_core_tests.rs — trait-default unit test.
+        (
+            "src/store/mod_tests/trait_defaults_core_tests.rs".to_string(),
+            1,
+        ),
         // store/postgres.rs — live_ explicit-verb tests (4 calls).
         ("src/store/postgres.rs".to_string(), 4),
-        // store/sqlite.rs — explicit-verb unit tests (2 calls).
-        ("src/store/sqlite.rs".to_string(), 2),
+        // store/sqlite/sqlite_tests/federation_and_archive_tests.rs — explicit-verb unit tests (2 calls).
+        (
+            "src/store/sqlite/sqlite_tests/federation_and_archive_tests.rs".to_string(),
+            2,
+        ),
     ]
     .into();
     // v1.0.0 (#1953) removed the ONLY recall-path caller

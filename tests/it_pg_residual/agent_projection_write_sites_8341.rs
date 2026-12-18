@@ -127,7 +127,11 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         "update_with_expected_version_gated",
         1,
     ),
-    ("store/sqlite.rs", "reclassify_memory_kind", 1),
+    (
+        "store/sqlite/embeddings_meta.rs",
+        "reclassify_memory_kind_impl",
+        1,
+    ),
     ("store/sqlite/owner_gate_txn_3957.rs", "arm_interloper", 1),
 ];
 /// Total of [`PINNED_WRITE_SITES_8341`]; a second pin so a table edit that

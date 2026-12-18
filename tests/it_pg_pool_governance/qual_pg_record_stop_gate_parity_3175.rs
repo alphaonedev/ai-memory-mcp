@@ -124,7 +124,7 @@ fn read(rel: &str) -> String {
 
 #[test]
 fn every_sqlite_record_stop_gated_method_is_gated_on_postgres_3175() {
-    let sqlite = methods(&read("src/store/sqlite.rs"));
+    let sqlite = methods(&read("src/store/sqlite/trait_impl.rs"));
     let postgres = pg_methods();
 
     let sqlite_gated: BTreeSet<&String> = sqlite

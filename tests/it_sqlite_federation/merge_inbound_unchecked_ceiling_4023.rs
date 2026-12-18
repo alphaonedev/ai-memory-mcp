@@ -52,12 +52,12 @@ use token_scan::{ident_offsets, mask};
 /// `(file, pinned count of the bare token `merge_inbound`, disposition)`.
 const ALLOWED: &[(&str, usize, &str)] = &[
     (
-        "src/store/mod.rs",
+        "src/store/traits.rs",
         1,
         "the `MemoryStore::merge_inbound` trait declaration",
     ),
     (
-        "src/store/sqlite.rs",
+        "src/store/sqlite/trait_impl.rs",
         2,
         "the sqlite adapter's `merge_inbound` impl + its `db::merge_inbound` delegation",
     ),
