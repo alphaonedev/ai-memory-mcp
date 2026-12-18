@@ -557,8 +557,7 @@ async fn create_basic(router: &axum::Router, ns: &str, title: &str) -> (StatusCo
     let id = payload
         .get("id")
         .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .unwrap_or_default();
+        .map_or_default(str::to_string);
     (status, id)
 }
 

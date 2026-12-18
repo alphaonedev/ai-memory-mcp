@@ -133,12 +133,11 @@ fn recall(
     resp["memories"]
         .as_array()
         .or_else(|| resp["results"].as_array())
-        .map(|a| {
+        .map_or_default(|a| {
             a.iter()
                 .filter_map(|m| m["id"].as_str().map(str::to_string))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// THE REPORTED DEFECT. An unscoped recall on a shared store returned other

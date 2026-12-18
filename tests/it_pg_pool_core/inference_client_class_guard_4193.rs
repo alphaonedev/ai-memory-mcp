@@ -844,8 +844,7 @@ fn decl_targets(file: &str, decl: &ModDecl) -> Vec<String> {
     }
     let stem = path
         .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|s| s.to_string_lossy().into_owned());
     let base = if matches!(stem.as_str(), "mod" | "lib" | "main") {
         parent.to_path_buf()
     } else {

@@ -154,14 +154,11 @@ async fn get(router: &axum::Router, uri: &str) -> (StatusCode, Value) {
 }
 
 fn ids_of(page: &Value) -> Vec<String> {
-    page["memories"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|m| m["id"].as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+    page["memories"].as_array().map_or_default(|a| {
+        a.iter()
+            .filter_map(|m| m["id"].as_str().map(str::to_string))
+            .collect()
+    })
 }
 
 fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {

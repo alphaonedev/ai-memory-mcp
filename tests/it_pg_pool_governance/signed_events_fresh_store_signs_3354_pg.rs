@@ -163,7 +163,7 @@ struct Daemon {
 
 impl Daemon {
     fn stderr_tail(&self) -> String {
-        let buf = self.stderr.lock().map(|b| b.clone()).unwrap_or_default();
+        let buf = self.stderr.lock().map_or_default(|b| b.clone());
         let start = buf.len().saturating_sub(16 * 1024);
         String::from_utf8_lossy(&buf[start..]).into_owned()
     }

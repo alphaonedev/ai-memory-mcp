@@ -10,7 +10,7 @@
 #   DOCKER_BUILDKIT=0 docker build -f Dockerfile.tier2-trackb \
 #     -t ai-memory:v0.7.0-tier2-trackb .
 
-FROM rust:1.99.1-bookworm@sha256:9181b56c2a21ab1d5e73cffe04fc762426d30aa7fac3c91141dd033f49a7fc8b AS builder
+FROM rust:1.100.1-bookworm@sha256:348bbd81d9ca743b08e1093f830fb4c0460cedbf34e99689bb8f68872a33efd8 AS builder
 
 ARG CARGO_FEATURES=sal,sal-postgres
 ENV CARGO_TARGET_DIR=/opt/ai-memory-src/target

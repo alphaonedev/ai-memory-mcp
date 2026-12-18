@@ -124,7 +124,7 @@ What the guard closes (`CLOSED_CLASSES`; each is a class that a round 4 to 15 re
    `.config/nextest.toml` keeps today's tables and keys (a filter or override can skip the census test). A
    workspace table (`[workspace]`, any key) is rejected (`default-members` or `exclude` changes what a bare `cargo test` compiles), and
    rust-toolchain.toml is read (missing fails closed): only `[toolchain]` with `channel` equal to the current pin
-   (1.99.1) and `profile`, no `path` key, and no legacy `rust-toolchain` file.
+   (1.100.1) and `profile`, no `path` key, and no legacy `rust-toolchain` file.
 11. crate-local use targets: every crate-local path of the pinned `use` lines (`crate::test_support::{EnvGuard,
    env_lock}` and `scope::{RecordBinding, SCOPE_ENVELOPE_VERSION}`) is resolved to its module file the way rustc does
    (src/lib.rs top-level `mod NAME;` exactly once, `src/NAME.rs` or `src/NAME/mod.rs`, none or both present fails
@@ -2241,6 +2241,12 @@ NEXTEST_PINNED_OVERRIDES = (
         'slow-timeout = { period = "180s", terminate-after = 4 }'
     ),
     (
+        "[[profile.ci.overrides]]\n"
+        "filter = 'binary(it_pg_pool_governance) & "
+        "test(=signed_events_legacy_cutoff_10074_pg::c6_cutoff_over_a_multi_page_prefix_agrees_10106)'\n"
+        'slow-timeout = { period = "180s", terminate-after = 4 }'
+    ),
+    (
         "[[profile.ci-pg-pool.overrides]]\n"
         "filter = 'all()'\n"
         "test-group = 'pg-pool'"
@@ -2249,6 +2255,12 @@ NEXTEST_PINNED_OVERRIDES = (
         "[[profile.ci-pg-pool.overrides]]\n"
         "filter = 'test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'\n"
         "threads-required = 'num-test-threads'"
+    ),
+    (
+        "[[profile.ci-pg-pool.overrides]]\n"
+        "filter = 'binary(it_pg_pool_governance) & "
+        "test(=signed_events_legacy_cutoff_10074_pg::c6_cutoff_over_a_multi_page_prefix_agrees_10106)'\n"
+        'slow-timeout = { period = "180s", terminate-after = 4 }'
     ),
     (
         "[[profile.ci-pg-pool.scripts]]\n"
@@ -2264,6 +2276,12 @@ NEXTEST_PINNED_OVERRIDES = (
         "[[profile.ci-pg-pool-macos.overrides]]\n"
         "filter = 'test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'\n"
         "threads-required = 'num-test-threads'"
+    ),
+    (
+        "[[profile.ci-pg-pool-macos.overrides]]\n"
+        "filter = 'binary(it_pg_pool_governance) & "
+        "test(=signed_events_legacy_cutoff_10074_pg::c6_cutoff_over_a_multi_page_prefix_agrees_10106)'\n"
+        'slow-timeout = { period = "180s", terminate-after = 4 }'
     ),
     (
         "[[profile.ci-pg-pool-macos.scripts]]\n"
@@ -2897,7 +2915,7 @@ def reject_nextest_config(overrides):
 
 TOOLCHAIN_FILE = "rust-toolchain.toml"
 TOOLCHAIN_LEGACY = "rust-toolchain"
-TOOLCHAIN_CHANNEL = "1.99.1"
+TOOLCHAIN_CHANNEL = "1.100.1"
 TOOLCHAIN_KEYS = ("channel", "profile")
 
 
@@ -4715,7 +4733,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
             Census(self.text, overrides={NEXTEST_CONFIG: merge_toml(read(NEXTEST_CONFIG),
                                                                     '[profile.default]\n"ret\\u0072ies" = 9\n')})
         with self.assertRaisesRegex(AssertionError, r"an escaped TOML key is not read by this guard"):
-            Census(self.text, overrides={TOOLCHAIN_FILE: '[toolchain]\n"chan\\u006eel" = "1.99.1"\n'})
+            Census(self.text, overrides={TOOLCHAIN_FILE: '[toolchain]\n"chan\\u006eel" = "1.100.1"\n'})
 
     def test_live_toml_inputs_carry_no_escaped_key_and_literal_keys_are_still_read(self):
         """code r10 L2: the fail-closed rule costs the live files nothing; a single-quoted (literal) key is exact."""
@@ -4789,16 +4807,16 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
         live = read(TOOLCHAIN_FILE)
         entries = dict((p, v) for p, v in toml_entries(live, TOOLCHAIN_FILE) if v is not None)
         self.assertEqual(unquote(entries[("toolchain", "channel")]), TOOLCHAIN_CHANNEL)
-        self.assertEqual(TOOLCHAIN_CHANNEL, "1.99.1")
+        self.assertEqual(TOOLCHAIN_CHANNEL, "1.100.1")
         Census(self.text, overrides={TOOLCHAIN_FILE: live})
-        for code, shown in (('[toolchain]\nchannel = "1.99.1"\npath = "/elsewhere"\n', r"`\[toolchain\] path`"),
+        for code, shown in (('[toolchain]\nchannel = "1.100.1"\npath = "/elsewhere"\n', r"`\[toolchain\] path`"),
                             ('[toolchain]\nchannel = "1.97.0"\n', r"channel is '1\.97\.0'"),
                             ('[toolchain]\nchannel = "nightly"\n', r"channel is 'nightly'"),
                             ('[toolchain]\nprofile = "minimal"\n', r"channel is None"),
-                            ('[toolchain]\nchannel = "1.99.1"\ncomponents = ["rustfmt"]\n', r"`\[toolchain\] components`"),
-                            ('[toolchain]\nchannel = "1.99.1"\n[other]\nx = 1\n', r"the table `\[other\]`"),
-                            ('channel = "1.99.1"\n[toolchain]\nchannel = "1.99.1"\n', r"outside the `\[toolchain\]` keys"),
-                            ('[toolchain.sub]\nchannel = "1.99.1"\n', r"the table `\[toolchain\.sub\]`")):
+                            ('[toolchain]\nchannel = "1.100.1"\ncomponents = ["rustfmt"]\n', r"`\[toolchain\] components`"),
+                            ('[toolchain]\nchannel = "1.100.1"\n[other]\nx = 1\n', r"the table `\[other\]`"),
+                            ('channel = "1.100.1"\n[toolchain]\nchannel = "1.100.1"\n', r"outside the `\[toolchain\]` keys"),
+                            ('[toolchain.sub]\nchannel = "1.100.1"\n', r"the table `\[toolchain\.sub\]`")):
             with self.subTest(code=code):
                 with self.assertRaisesRegex(AssertionError, shown):
                     Census(self.text, overrides={TOOLCHAIN_FILE: code})
@@ -5023,7 +5041,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
             with self.subTest(rel=rel):
                 self.refused(re.escape(rel) + r" has the key `build\.jobs` twice", {rel: "[build]\njobs = 1\njobs = 2\n"})
         self.refused(r"rust-toolchain\.toml has the key `toolchain\.channel` twice",
-                     {TOOLCHAIN_FILE: '[toolchain]\nchannel = "1.99.1"\nchannel = "1.99.1"\n'})
+                     {TOOLCHAIN_FILE: '[toolchain]\nchannel = "1.100.1"\nchannel = "1.100.1"\n'})
         # array tables legitimately repeat their keys: the live manifest (several `[[test]]` / `[[bench]]`) still parses
         names = [path for path, value in toml_entries(manifest, MANIFEST) if value is None and path[:1] in (("test",), ("bench",))]
         self.assertGreater(len(names), 1, "the live manifest should hold several [[test]] / [[bench]] tables")

@@ -74,7 +74,7 @@ LEGS = (
 )
 LINUX_FED_TIMEOUT_300 = '            timeout: 300\n          - leg: macos-fed,sqlite\n'
 MACOS_FED_TIMEOUT_160 = '            timeout: 160\n    steps:\n'
-INSTALL_RUST_STEP = '      - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)\n'
+INSTALL_RUST_STEP = '      - name: Install Rust 1.100.1 (matches rust-toolchain.toml pin)\n'
 INSTALL_RUST_IF = (
     "        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && "
     + TIER_GUARD + "\n"

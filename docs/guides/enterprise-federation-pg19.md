@@ -53,7 +53,7 @@ An Enterprise Federation node enforces defense-in-depth across every hop and tru
 
 ## 2. Building the Binary
 
-Build `ai-memory` (Rust `1.99.1` toolchain, `MSRV 1.98`) with the Storage Abstraction Layer and PostgreSQL backend enabled (note: the Cargo feature is `sal-postgres`; there is no `--features postgres` or `--features federation` flag):
+Build `ai-memory` (Rust `1.100.1` toolchain, `MSRV 1.98`) with the Storage Abstraction Layer and PostgreSQL backend enabled (note: the Cargo feature is `sal-postgres`; there is no `--features postgres` or `--features federation` flag):
 
 ```bash
 cargo build --release --locked --features sal,sal-postgres

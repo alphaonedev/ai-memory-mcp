@@ -391,11 +391,11 @@ EXPECTED_STEPS_IGNORED = (
     "        if: runner.environment != 'github-hosted' && steps.docs.outputs.docs_only != 'true'",
     '        shell: bash',
     '        run: |',
-    '      - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)',
+    '      - name: Install Rust 1.100.1 (matches rust-toolchain.toml pin)',
     "        if: steps.docs.outputs.docs_only != 'true'",
     '        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable',
     '        with:',
-    '          toolchain: 1.99.1',
+    '          toolchain: 1.100.1',
     '      - name: Configure mold linker (Linux)',
     "        if: steps.docs.outputs.docs_only != 'true'",
     '        run: python3 -I scripts/ci/setup_mold.py --env-file "$GITHUB_ENV" --path-file "$GITHUB_PATH"',
@@ -440,11 +440,11 @@ EXPECTED_STEPS_CERT = (
     "        if: runner.environment != 'github-hosted' && steps.docs.outputs.docs_only != 'true'",
     '        shell: bash',
     '        run: |',
-    '      - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)',
+    '      - name: Install Rust 1.100.1 (matches rust-toolchain.toml pin)',
     "        if: steps.docs.outputs.docs_only != 'true'",
     '        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable',
     '        with:',
-    '          toolchain: 1.99.1',
+    '          toolchain: 1.100.1',
     '          components: clippy',
     '      - name: Point at the native enterprise-fed tier (per-job ephemeral db)',
     "        if: steps.docs.outputs.docs_only != 'true'",
@@ -1907,7 +1907,7 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
     # Round 12 rows (code r11 F1 F2 F3, security r11 F1 F2): a deep continuation line above steps:, the whole
     # step list, and the Unicode line breaks YAML honours but the LF split keeps inside one line.
     ASSERT_HEAD = "      - name: Assert rustup is provisioned (self-hosted; fail-closed #3128)\n"
-    INSTALL_HEAD = "      - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)\n"
+    INSTALL_HEAD = "      - name: Install Rust 1.100.1 (matches rust-toolchain.toml pin)\n"
     JOB_IF = (
         "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name"
         " == github.repository\n"
@@ -2010,7 +2010,7 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
                 base = WORKFLOWS[idx].read_text(encoding="utf-8")
                 got = heal_defects(base.replace(self._install_block(idx), "", 1).split("\n"), WORKFLOWS[idx].name)
                 self.assertTrue(
-                    any(d.startswith("step-list line removed") and "Install Rust 1.99.1" in d for d in got), got
+                    any(d.startswith("step-list line removed") and "Install Rust 1.100.1" in d for d in got), got
                 )
 
     def test_m82_changed_uses_ref_is_refused(self):
@@ -2025,7 +2025,7 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
     def test_m83_changed_with_entry_of_an_earlier_step_is_refused(self):
         """code r11 F2: a ``with:`` entry of the Install Rust step (changed in cert, added in ignored)."""
         for idx, old, new in (
-            (0, "          toolchain: 1.99.1\n", "          toolchain: 1.99.1\n          components: rust-src\n"),
+            (0, "          toolchain: 1.100.1\n", "          toolchain: 1.100.1\n          components: rust-src\n"),
             (1, "          components: clippy\n", "          components: clippy, rust-src\n"),
         ):
             with self.subTest(workflow=WORKFLOWS[idx].name):

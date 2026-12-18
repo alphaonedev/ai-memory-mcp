@@ -70,8 +70,7 @@ fn form_6_row_names_every_memory_kind_7274() {
         let mut chars = name.chars();
         let capitalised: String = chars
             .next()
-            .map(|c| c.to_ascii_uppercase().to_string() + chars.as_str())
-            .unwrap_or_default();
+            .map_or_default(|c| c.to_ascii_uppercase().to_string() + chars.as_str());
         assert!(
             row.contains(&format!("`{capitalised}`")),
             "Form 6 row does not name the {capitalised} variant"

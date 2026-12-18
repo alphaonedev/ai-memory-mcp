@@ -171,8 +171,7 @@ fn every_macro_form_is_red_without_its_row_10287() {
         census_macros::FORMS
             .iter()
             .find(|(k, _)| *k == f)
-            .map(|(_, w)| *w)
-            .unwrap_or_default()
+            .map_or_default(|(_, w)| *w)
     };
     let rows: Vec<(String, Vec<(usize, &str)>)> = vec![
         (n2b, vec![(3, "<$t"), (6, "hot-arg")]),

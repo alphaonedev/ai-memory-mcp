@@ -3523,8 +3523,7 @@ fn b7_map_err_real_sites_are_listed_9414() {
     record_stop_write_sql_fns_are_gated_or_allowlisted_b7();
     let mut sites = MAP_ERR_LISTING
         .with(|l| l.borrow_mut().take())
-        .map(|(_, s)| s)
-        .unwrap_or_default();
+        .map_or_default(|(_, s)| s);
     sites.sort();
     sites.dedup();
     for s in &sites {

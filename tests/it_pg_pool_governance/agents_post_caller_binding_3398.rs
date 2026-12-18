@@ -331,8 +331,7 @@ async fn sqlite_cross_register_by_a_non_admin_is_refused_and_leaves_the_roster_i
     );
     let caps: Vec<&str> = entry["capabilities"]
         .as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+        .map_or_default(|a| a.iter().filter_map(Value::as_str).collect());
     assert_eq!(
         caps,
         vec!["read"],

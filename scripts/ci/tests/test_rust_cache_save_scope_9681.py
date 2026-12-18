@@ -78,15 +78,15 @@ RUST_CACHE_SITES: dict[str, dict[str, int]] = {
 # Push-trigger branches of every touched workflow. No PR-time workflow gains chain/**: a push
 # there would start the fed self-hosted legs and the PG coverage suite a second time.
 PUSH_BRANCHES: dict[str, tuple[str, ...]] = {
-    "ci.yml": ("main", "develop", "release/**"),
-    "coverage.yml": ("main", "develop", "feat/v0.7.0-grand-slam", "release/**"),
-    "batman-mode-acceptance.yml": ("main", "develop", "release/**"),
-    "bench.yml": ("main", "develop", "release/**"),
+    "ci.yml": ("main", "develop"),
+    "coverage.yml": ("main", "develop", "feat/v0.7.0-grand-slam"),
+    "batman-mode-acceptance.yml": ("main", "develop"),
+    "bench.yml": ("main", "develop"),
     "cert-postgres-age.yml": ("release/**",),
     "mobile-runtime.yml": ("release/**",),
     "release-shape.yml": ("release/**",),
     "session-boot-lifetime.yml": ("main", "release/**"),
-    "token-budget.yml": ("main", "develop", "release/**"),
+    "token-budget.yml": ("main", "develop"),
     WARM: ("chain/**",),
 }
 
@@ -334,13 +334,13 @@ MIRRORED_STEPS: dict[tuple[str, str], tuple[str, ...]] = {
         "Free disk before tests (hosted image only,",
         "actions/setup-python",
         "actions/setup-node",
-        "Install Rust 1.99.1 (matches rust-toolchain.toml pin)",
+        "Install Rust 1.100.1 (matches rust-toolchain.toml pin)",
         "Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)",
         "Configure mold linker (Linux)",
     ),
     ("coverage.yml", "coverage-shard"): (
         "Free disk + add swap (#1148 belt-and-suspenders, aggressive)",
-        "Install Rust 1.99.1",
+        "Install Rust 1.100.1",
         "Install mold linker (#1148, pinned+bounded",
         "Install cargo-llvm-cov",
     ),
@@ -3714,8 +3714,8 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
                 "Free disk before tests (hosted image only,", {"if": (CI_IF_HOSTED, None)}),
             Row("actions/setup-python", "actions/setup-python", {"if": (CI_IF_HOSTED, None)}),
             Row("actions/setup-node", "actions/setup-node", {"if": (CI_IF_HOSTED, None)}),
-            Row("Install Rust 1.99.1 (matches rust-toolchain.toml pin)",
-                "Install Rust 1.99.1 (matches rust-toolchain.toml pin)",
+            Row("Install Rust 1.100.1 (matches rust-toolchain.toml pin)",
+                "Install Rust 1.100.1 (matches rust-toolchain.toml pin)",
                 {"if": (CI_IF_RUNS, None)}),
             Row(RUST_CACHE, RUST_CACHE, CI_RUST_CACHE_ALLOWED),
             Row("Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)",
@@ -3784,7 +3784,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             Row("Purge runner TMPDIR leftovers (#7748)", "Purge runner TMPDIR leftovers (#7748)"),
             Row("Free disk + add swap (#1148 belt-and-suspenders, aggressive)",
                 "Free disk + add swap (#1148 belt-and-suspenders, aggressive)"),
-            Row("Install Rust 1.99.1", "Install Rust 1.99.1"),
+            Row("Install Rust 1.100.1", "Install Rust 1.100.1"),
             Row("Install mold linker (#1148, pinned+bounded",
                 "Install mold linker (#1148, pinned+bounded"),
             Row(RUST_CACHE, RUST_CACHE, COV_RUST_CACHE_ALLOWED),
@@ -4011,11 +4011,11 @@ FIXTURE_EXTRA_STEP = "Extra step 9770"
 PAIR_STEP_NAMES_9770 = {
     "ci.yml": ("Run tests (impact-aware)", "Build the test targets (no run)",
                "Free disk before tests (hosted image only,",
-               "Install Rust 1.99.1 (matches rust-toolchain.toml pin)"),
+               "Install Rust 1.100.1 (matches rust-toolchain.toml pin)"),
     "coverage.yml": ("Run sharded llvm-cov nextest sweep (#10749)",
                      "Build the instrumented coverage targets (no test runs)",
                      "Free disk + add swap (#1148 belt-and-suspenders, aggressive)",
-                     "Install Rust 1.99.1"),
+                     "Install Rust 1.100.1"),
 }
 # Keys that neither cargo step of a pair may carry. ci.yml's PR cargo step carries
 # `timeout-minutes` since #9852 (pinned by its Row), so that one pair is exempt for that key
@@ -4472,7 +4472,7 @@ class PairMirrorFixtures9770(unittest.TestCase):
         ci = PAIR_TABLES[("ci.yml", "check")]
         self.assertEqual(ci.row_for(RUST_CACHE).allowed["if"], (ci_if_hosted, None))
         self.assertEqual(ci.row_for(RUST_CACHE).allowed["id"], (None, "rust-cache"))
-        self.assertEqual(ci.row_for("Install Rust 1.99.1 (matches rust-toolchain.toml pin)")
+        self.assertEqual(ci.row_for("Install Rust 1.100.1 (matches rust-toolchain.toml pin)")
                          .allowed["if"], (ci_if_runs, None))
         self.assertEqual(ci.row_for("Run tests (impact-aware)").allowed["shell"], ("bash", None))
         self.assertEqual(ci.row_for("Run tests (impact-aware)").allowed["if"],
