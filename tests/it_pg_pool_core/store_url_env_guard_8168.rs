@@ -4902,7 +4902,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/identity/session_signer.rs",
         "SESSION_SIGNER",
-        "type=ee355834 src::identity::keypair::AgentKeypair=e5642726 src::identity::session_signer::SessionSigner=7c8667f6",
+        "type=ee355834 src::identity::keypair::store::AgentKeypair=e5642726 src::identity::session_signer::SessionSigner=7c8667f6",
         r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
         "an ed25519 SigningKey: key bytes, no lock",
     ),
@@ -5028,21 +5028,21 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "tests/it_pg_pool_federation/fed_checkpoint_lane_3075_pg.rs",
         "DIR",
-        "type=2f6c6e47 src::identity::keypair::AgentKeypair=e5642726",
+        "type=2f6c6e47 src::identity::keypair::store::AgentKeypair=e5642726",
         r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
         "a PathBuf and an AgentKeypair whose foreign leaf is an ed25519 SigningKey",
     ),
     (
         "tests/it_sqlite_federation/federation_1936_checkpoint_fed.rs",
         "DIR",
-        "type=2f6c6e47 src::identity::keypair::AgentKeypair=e5642726",
+        "type=2f6c6e47 src::identity::keypair::store::AgentKeypair=e5642726",
         r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
         "a PathBuf and an AgentKeypair whose foreign leaf is an ed25519 SigningKey",
     ),
     (
         "tests/it_sqlite_federation/federation_checkpoint_ns_scope_2708.rs",
         "DIR",
-        "type=2f6c6e47 src::identity::keypair::AgentKeypair=e5642726",
+        "type=2f6c6e47 src::identity::keypair::store::AgentKeypair=e5642726",
         r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
         "a PathBuf and an AgentKeypair whose foreign leaf is an ed25519 SigningKey",
     ),

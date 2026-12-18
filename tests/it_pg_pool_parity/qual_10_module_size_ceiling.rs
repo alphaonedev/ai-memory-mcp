@@ -1768,6 +1768,43 @@ const FEDERATION_MODULE_CEILINGS: &[(&str, usize)] = &[
     ("sync/broadcast_control.rs", 960),
 ];
 
+/// Wave-2 Phase 3B Batch C: decomposed `identity` root facades and submodules
+/// (all 23 files strictly <= 1,000 LOC, each pinned via `pathpin::pin_file`).
+const IDENTITY_SUBMODULE_CEILINGS: &[(&str, usize)] = &[
+    ("keypair.rs", 930),
+    ("keypair/fs_ops.rs", 865),
+    ("keypair/store.rs", 715),
+    ("keypair/a_tests.rs", 550),
+    ("keypair/b_tests.rs", 605),
+    ("sign.rs", 965),
+    ("sign/envelope_tests.rs", 785),
+    ("sign/envelopes.rs", 865),
+    ("sign/lineage_tests.rs", 520),
+    ("sign/primitives.rs", 115),
+    ("sign/test_fixtures.rs", 115),
+    ("attest.rs", 945),
+    ("attest/admission.rs", 385),
+    ("attest/import.rs", 375),
+    ("attest/core_tests.rs", 605),
+    ("attest/import_tests.rs", 480),
+    ("attest/timestamp.rs", 160),
+    ("attest/write_sign.rs", 350),
+    ("lineage.rs", 820),
+    ("lineage/check.rs", 160),
+    ("lineage/record.rs", 810),
+    ("lineage/record_tests.rs", 640),
+    ("lineage/recovery_tests.rs", 440),
+];
+
+/// Resolve a path under the crate's `identity` module tree without adding
+/// duplicate source-path literals to the `#7260` ratchet.
+fn identity_manifest_path(rel: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("identity")
+        .join(rel)
+}
+
 /// A ceiling-table path resolved against the crate root (not the cwd).
 fn manifest_path(rel: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
@@ -1821,6 +1858,19 @@ fn qual_10_no_module_exceeds_size_ceiling() {
             violations.push(format!(
                 "  {label}: actual {line_count} LOC > ceiling {ceiling} LOC \
                  (bump ceiling in lockstep or split the module)",
+            ));
+        }
+    }
+    for (rel, ceiling) in IDENTITY_SUBMODULE_CEILINGS {
+        let full = identity_manifest_path(rel);
+        let content = fs::read_to_string(pathpin::pin_file(&full))
+            .unwrap_or_else(|e| panic!("read {}: {e}", full.display()));
+        let line_count = content.lines().count();
+        if line_count > *ceiling {
+            violations.push(format!(
+                "  {}: actual {line_count} LOC > ceiling {ceiling} LOC \
+                 (bump ceiling in lockstep or split the module)",
+                full.display(),
             ));
         }
     }

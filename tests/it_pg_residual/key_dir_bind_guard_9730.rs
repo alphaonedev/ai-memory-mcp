@@ -193,6 +193,8 @@ const PY_HOME: &str = "scripts\x2fci\x2ftests\x2ftest_key_dir_name_mentions_9730
 
 /// The one definition of the variable name.
 const DEFINE: &str = "the public constant that defines the variable name for the crate";
+/// Path of the keypair facade reused across its pinned site rows (#7260).
+const KEYPAIR_RS: &str = "src/identity/keypair.rs";
 /// The production reader of the variable.
 const READER: &str = "the production reader of the override in the key-dir resolver";
 /// The shared test bind helpers.
@@ -548,44 +550,50 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: PROCESS,
     },
     SiteRow {
-        file: "src/identity/keypair.rs",
+        file: KEYPAIR_RS,
         site: "mod identity::mod keypair::#[cfg(test)] mod tests::fn default_key_dir_ends_in_ai_memory_keys",
         op: Op::Write,
         reason: PROCESS,
     },
     SiteRow {
-        file: "src/identity/keypair.rs",
+        file: KEYPAIR_RS,
         site: "mod identity::mod keypair::#[cfg(test)] mod tests::fn default_key_dir_honours_env_override",
         op: Op::Use,
         reason: PROCESS,
     },
     SiteRow {
-        file: "src/identity/keypair.rs",
+        file: KEYPAIR_RS,
         site: "mod identity::mod keypair::#[cfg(test)] mod tests::fn default_key_dir_honours_env_override",
         op: Op::Write,
         reason: PROCESS,
     },
     SiteRow {
-        file: "src/identity/keypair.rs",
-        site: "mod identity::mod keypair::const @C@",
+        file: KEYPAIR_RS,
+        site: "mod identity::mod keypair::use",
         op: Op::Use,
         reason: DEFINE,
     },
     SiteRow {
-        file: "src/identity/keypair.rs",
-        site: "mod identity::mod keypair::fn default_key_dir::#[cfg(any(test, feature = \"test-support\"))] stmt",
+        file: "src/identity/keypair/fs_ops.rs",
+        site: "mod identity::mod keypair::mod fs_ops::const @C@",
+        op: Op::Use,
+        reason: DEFINE,
+    },
+    SiteRow {
+        file: "src/identity/keypair/fs_ops.rs",
+        site: "mod identity::mod keypair::mod fs_ops::fn default_key_dir::#[cfg(any(test, feature = \"test-support\"))] stmt",
         op: Op::Use,
         reason: SANDBOX_GATE,
     },
     SiteRow {
-        file: "src/identity/keypair.rs",
-        site: "mod identity::mod keypair::fn key_dir_env_override",
+        file: "src/identity/keypair/fs_ops.rs",
+        site: "mod identity::mod keypair::mod fs_ops::fn key_dir_env_override",
         op: Op::Read,
         reason: READER,
     },
     SiteRow {
-        file: "src/identity/keypair.rs",
-        site: "mod identity::mod keypair::fn resolved_default_key_dir_path::#[cfg(any(test, feature = \"test-support\"))] stmt",
+        file: "src/identity/keypair/fs_ops.rs",
+        site: "mod identity::mod keypair::mod fs_ops::fn resolved_default_key_dir_path::#[cfg(any(test, feature = \"test-support\"))] stmt",
         op: Op::Use,
         reason: SANDBOX_GATE,
     },
@@ -2714,7 +2722,7 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: SANDBOX_USER,
     },
     SiteRow {
-        file: "src/identity/keypair.rs",
+        file: KEYPAIR_RS,
         site: "mod identity::mod keypair::#[cfg(test)] mod tests::fn tmp_dir",
         op: Op::Use,
         reason: SANDBOX_USER,
@@ -6142,7 +6150,7 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 455;
+const ALLOWED_SITES_COUNT: usize = 456;
 /// Rows of `ALLOWED_FRAGMENTS`.
 const ALLOWED_FRAGMENTS_COUNT: usize = 47;
 /// Rows of `NON_RUST`.

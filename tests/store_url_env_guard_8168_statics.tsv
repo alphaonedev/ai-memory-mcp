@@ -196,8 +196,8 @@ src/hooks/timeouts.rs	TIMEOUT_VIOLATIONS	atomic: atomic value; single atomic ope
 src/identity/attest.rs	ONCE	once: value computed once; no lock is held after init (#1751/#1985 — pin the parallel lib-test binary to the explicit permissive opt-out ...)
 src/identity/attest.rs	REQUIRE_ATTESTATION_TEST_OVERRIDE	atomic: atomic value; single atomic operations, not a lock over the environment
 src/identity/keypair.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Test-only process-wide guard for tests that mutate `AI_MEMORY_KEY_DIR`.)
-src/identity/keypair.rs	NON_UNIX_KEY_PERM_WARN_ONCE	once: value computed once; no lock is held after init (Non-Unix:)
-src/identity/keypair.rs	SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (A private, unique sibling of `path` in the SAME directory (so the later `rename` is a same-filesystem, atomic ...)
+src/identity/keypair/fs_ops.rs	NON_UNIX_KEY_PERM_WARN_ONCE	once: value computed once; no lock is held after init (Non-Unix:)
+src/identity/keypair/fs_ops.rs	SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (A private, unique sibling of `path` in the SAME directory (so the later `rename` is a same-filesystem, atomic ...)
 src/identity/lineage.rs	TEST_RECOVERY_POLICY_OVERRIDE	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/identity/mod.rs	ADMIN_AGENT_IDS	once: value computed once; no lock is held after init (v1.0.0 #3383 — the operator-configured admin allowlist, seeded ONCE at process boot for the surfaces that ...)
 src/identity/mod.rs	CONFIG_ANONYMIZE_DEFAULT	atomic: atomic value; single atomic operations, not a lock over the environment (Process-private fallback for `[identity].anonymize_default = true` when `EffectivePolicy` is not installed (#10749).)
