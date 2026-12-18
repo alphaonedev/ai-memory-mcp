@@ -148,7 +148,7 @@ FOUNDATIONAL_PATTERNS = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
     "build.rs", "deny.toml", "rustfmt.toml", "clippy.toml", ".cargo/*",
     # Library / dispatch root + cross-cutting validation
-    "src/lib.rs", "src/main.rs", "src/validate.rs", "src/profile.rs",
+    *(f"src/{rel}" for rel in ("lib.rs", "main.rs", "validate.rs", "validate/*", "profile.rs")),
     "src/errors.rs", "src/identity.rs", "src/identity/*",
     # Configuration + boot
     "src/config.rs", "src/config/*", "src/daemon_runtime.rs",
@@ -470,6 +470,7 @@ def run_self_test():
     check("Cargo.toml is foundational", "yes", yes_no(is_foundational("Cargo.toml")))
     check("src/lib.rs is foundational", "yes", yes_no(is_foundational("src/lib.rs")))
     check("src/validate.rs is foundational", "yes", yes_no(is_foundational("src/validate.rs")))
+    check("src/validate/identity.rs is foundational", "yes", yes_no(is_foundational("src/validate/identity.rs")))
     check("migrations.rs is foundational", "yes", yes_no(is_foundational("src/storage/migrations.rs")))
     check("handlers/memories.rs is NOT foundational", "no", yes_no(is_foundational("src/handlers/memories.rs")))
     check("handlers/admin.rs IS foundational", "yes", yes_no(is_foundational("src/handlers/admin.rs")))

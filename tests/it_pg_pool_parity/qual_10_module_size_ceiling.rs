@@ -1509,7 +1509,7 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
     // the two growths STACK on the resolved tree; MEASURED 4_962 by `wc -l` here (the Conductor's
     // rule: take the maximum, then set the ceiling from the measured actual, never carry either
     // branch's number). Ceiling 5_050 (+88 headroom, lockstep, never lower).
-    ("src/subscriptions.rs", 1_000), /* 2026-12-18 (Wave 2 Phase 3B split): extracted types/crud/dispatch/delivery/url_guard/dlq + subscriptions_tests submodules; root MEASURED 923 (`wc -l`). */
+    ("src/subscriptions.rs", 1_000), /* 2026-12-18 (Wave 2 Phase 3B split): extracted types/crud/dispatch/delivery/url_guard/dlq + subscriptions_tests submodules; root MEASURED 936 (`wc -l`). */
     /* 2026-09-10 (#3587 U5a, swarm anti-drift scaffolding): 3_600 -> 3_900
      * so U4 `install claude-code --hook capture` (Stop entry builder +
      * command fn + apply/remove pair + docs; audit-B ≈ 90–140 LOC) and the
