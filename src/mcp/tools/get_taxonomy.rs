@@ -4,7 +4,7 @@
 //! MCP `memory_get_taxonomy` handler.
 
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::field_names;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -36,7 +36,7 @@ pub struct GetTaxonomyTool;
 
 impl McpTool for GetTaxonomyTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_GET_TAXONOMY
+        crate::mcp::tool_schema::tool_names::MEMORY_GET_TAXONOMY
     }
     fn description() -> &'static str {
         "Return a hierarchical tree of namespaces with memory counts."
@@ -45,7 +45,7 @@ impl McpTool for GetTaxonomyTool {
         "Pillar 1 / Stream A: namespace tree (live rows only). Each node has count + subtree_count. Response includes total_count and truncated flag."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<GetTaxonomyRequest>()
+        crate::mcp::tool_schema::input_schema_for::<GetTaxonomyRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Graph.name()

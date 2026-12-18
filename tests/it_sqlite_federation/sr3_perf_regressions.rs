@@ -57,7 +57,7 @@ fn lf(source: &str) -> String {
 
 #[test]
 fn sr3_1077_tool_definitions_has_oncelock_cache() {
-    let source = lf(include_str!("../../src/mcp/registry.rs"));
+    let source = lf(include_str!("../../src/mcp/registry_wire.rs"));
     // The bare `tool_definitions()` function must memoize the catalog.
     assert!(
         source.contains("static CACHE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();"),
@@ -121,7 +121,7 @@ fn sr3_1093_eviction_ring_is_vecdeque_not_vec() {
 
 #[test]
 fn sr3_1105_mcp_dispatch_is_hashmap_lookup() {
-    let source = lf(include_str!("../../src/mcp/mod.rs"));
+    let source = lf(include_str!("../../src/mcp/dispatch_wrappers.rs"));
     // The post-#1105 implementation builds a `HashMap` via
     // `OnceLock` and looks up via `map.get(tool_name).copied()`.
     assert!(

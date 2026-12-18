@@ -147,7 +147,7 @@ pub fn run_check_attributed(
     // namespace is empty. Inert when no gate is installed (also covers
     // the CLI `governance check-action` reuse of this funnel — the CLI
     // process never installs the gate).
-    crate::mcp::consult_pre_governance_decision_gate("", kind, agent_id, None)?;
+    crate::mcp::governance_gates::consult_pre_governance_decision_gate("", kind, agent_id, None)?;
     let (decision, policy) = crate::governance::agent_action::check_agent_action_attributed(
         conn, None, agent_id, action,
     )
@@ -270,7 +270,7 @@ pub const MCP_MUTATION_DISABLED_ERROR: &str = "governance.not_available_over_mcp
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_check_agent_action ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -332,7 +332,7 @@ pub struct CheckAgentActionTool;
 
 impl McpTool for CheckAgentActionTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_CHECK_AGENT_ACTION
+        crate::mcp::tool_schema::tool_names::MEMORY_CHECK_AGENT_ACTION
     }
     fn description() -> &'static str {
         "Check action vs governance_rules (#691); Allow/Refuse/Warn."
@@ -341,7 +341,7 @@ impl McpTool for CheckAgentActionTool {
         "#691: read-only rule check. Harness PreToolUse hook calls on every Bash/Write/Edit. Rule MUTATION over MCP is disabled — use `ai-memory rules --sign` CLI or signed HTTP admin endpoints."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<CheckAgentActionRequest>()
+        crate::mcp::tool_schema::input_schema_for::<CheckAgentActionRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

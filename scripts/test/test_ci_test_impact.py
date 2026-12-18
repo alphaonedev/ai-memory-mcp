@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the real selector and CI classifier against committed fixture diffs."""
 
+import ast
 import os
 from pathlib import Path
 import subprocess
@@ -93,6 +94,30 @@ class TestCiTestImpact(unittest.TestCase):
                 result = self.select(base, "HEAD")
                 self.assertEqual(result["test_impact"], "__ALL__")
                 self.assertEqual(result["test_impact_reason"], f"foundational:{path}")
+
+    def test_extracted_mcp_core_modules_run_full_suite(self):
+        tree = ast.parse((ROOT / SELECTOR_REL).read_text(encoding="utf-8"))
+        consts = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                if node.targets[0].id in ("MCP_DIR", "MCP_CORE_FILES"):
+                    consts[node.targets[0].id] = ast.literal_eval(node.value)
+        mcp_dir = consts["MCP_DIR"]
+        mcp_core_files = consts["MCP_CORE_FILES"]
+        self.assertGreaterEqual(len(mcp_core_files), 19)
+        for name in mcp_core_files:
+            path = f"{mcp_dir}/{name}"
+            with self.subTest(path=path):
+                base = self.run_command("git", "rev-parse", "HEAD").strip()
+                self.commit({path: "// core mcp change\n"})
+                result = self.select(base, "HEAD")
+                self.assertEqual(result["test_impact"], "__ALL__")
+                self.assertEqual(result["test_impact_reason"], f"foundational:{path}")
+        leaf = f"{mcp_dir}/tools/recall.rs"
+        base = self.run_command("git", "rev-parse", "HEAD").strip()
+        self.commit({leaf: "// leaf tool change\n"})
+        result = self.select(base, "HEAD")
+        self.assertNotEqual(result["test_impact"], "__ALL__")
 
     def test_docs_only_still_short_circuits(self):
         self.commit({"docs/guide.txt": "docs\n", "README.md": "docs\n"})

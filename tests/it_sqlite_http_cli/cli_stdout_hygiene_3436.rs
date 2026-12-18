@@ -62,7 +62,7 @@ const CONSOLE_SUBSCRIBER_SURFACES: &[(&str, &str)] = &[
     ("src/daemon_runtime.rs", "serve / boot posture reports"),
     ("src/cli/sync.rs", "sync-daemon"),
     (
-        "src/mcp/mod.rs",
+        "src/mcp/server.rs",
         "mcp stdio (stdout is the JSON-RPC channel)",
     ),
 ];

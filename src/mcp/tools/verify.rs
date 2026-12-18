@@ -4,7 +4,7 @@
 //! MCP `memory_verify` handler.
 
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::field_names;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -40,7 +40,7 @@ pub struct VerifyTool;
 
 impl McpTool for VerifyTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_VERIFY
+        crate::mcp::tool_schema::tool_names::MEMORY_VERIFY
     }
     fn description() -> &'static str {
         "Re-verify a stored memory_links row's Ed25519 signature on demand."
@@ -49,7 +49,7 @@ impl McpTool for VerifyTool {
         "H4: re-verify link signature. Returns {signature_verified, attest_level, signed_by, signed_at}. Pass link_id composite ('source--relation-->target') or explicit triple."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<VerifyRequest>()
+        crate::mcp::tool_schema::input_schema_for::<VerifyRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Graph.name()

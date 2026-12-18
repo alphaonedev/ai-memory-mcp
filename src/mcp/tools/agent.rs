@@ -158,7 +158,7 @@ pub(super) fn handle_agent_list(conn: &rusqlite::Connection) -> Result<Value, St
 
 // --- D1.5 (#986): per-tool McpTool impls for the 2 meta-family agent tools ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -197,7 +197,7 @@ pub struct AgentRegisterTool;
 
 impl McpTool for AgentRegisterTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_AGENT_REGISTER
+        crate::mcp::tool_schema::tool_names::MEMORY_AGENT_REGISTER
     }
     fn description() -> &'static str {
         "Register an agent in the reserved _agents namespace."
@@ -206,7 +206,7 @@ impl McpTool for AgentRegisterTool {
         "Register agent (agent_type, capabilities) in _agents. Refreshes last_seen_at; preserves registered_at. agent_id is CLAIMED, not attested — pair with attestation for security boundary."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<AgentRegisterRequest>()
+        crate::mcp::tool_schema::input_schema_for::<AgentRegisterRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Meta.name()
@@ -225,7 +225,7 @@ pub struct AgentListTool;
 
 impl McpTool for AgentListTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_AGENT_LIST
+        crate::mcp::tool_schema::tool_names::MEMORY_AGENT_LIST
     }
     fn description() -> &'static str {
         "List every registered agent."
@@ -234,7 +234,7 @@ impl McpTool for AgentListTool {
         "List agents (ordered by registered_at)."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<AgentListRequest>()
+        crate::mcp::tool_schema::input_schema_for::<AgentListRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Meta.name()

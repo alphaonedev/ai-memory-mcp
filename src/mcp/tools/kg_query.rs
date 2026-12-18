@@ -3,7 +3,7 @@
 
 //! MCP `memory_kg_query` handler.
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::field_names;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -59,7 +59,7 @@ pub struct KgQueryTool;
 
 impl McpTool for KgQueryTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_KG_QUERY
+        crate::mcp::tool_schema::tool_names::MEMORY_KG_QUERY
     }
     fn description() -> &'static str {
         "Outbound KG traversal from a source memory (<=5 hops)."
@@ -68,7 +68,7 @@ impl McpTool for KgQueryTool {
         "Pillar 2 / Stream C: BFS/CTE traversal with cycle detection. Each row carries valid_from/valid_until/observed_by + target title/namespace. Filters chain across every hop. max_depth ceiling 5."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<KgQueryRequest>()
+        crate::mcp::tool_schema::input_schema_for::<KgQueryRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Graph.name()

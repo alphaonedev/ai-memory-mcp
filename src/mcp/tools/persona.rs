@@ -239,7 +239,7 @@ fn persona_error_to_string(e: PersonaError) -> String {
 
 // --- D1.5 (#986): per-tool McpTool impls for memory_persona + memory_persona_generate ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -261,7 +261,7 @@ pub struct PersonaTool;
 
 impl McpTool for PersonaTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_PERSONA
+        crate::mcp::tool_schema::tool_names::MEMORY_PERSONA
     }
     fn description() -> &'static str {
         "Fetch the latest Persona artefact for an entity (read-only)."
@@ -270,7 +270,7 @@ impl McpTool for PersonaTool {
         "QW-2: latest MemoryKind::Persona for (entity_id, namespace). Returns envelope {id, entity_id, namespace, body_md, sources, generated_at, version, attest_level}. null when none. Pair with memory_persona_generate."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<PersonaRequest>()
+        crate::mcp::tool_schema::input_schema_for::<PersonaRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -298,7 +298,7 @@ pub struct PersonaGenerateTool;
 
 impl McpTool for PersonaGenerateTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_PERSONA_GENERATE
+        crate::mcp::tool_schema::tool_names::MEMORY_PERSONA_GENERATE
     }
     fn description() -> &'static str {
         "Generate/regen a Persona artefact for an entity."
@@ -307,7 +307,7 @@ impl McpTool for PersonaGenerateTool {
         "QW-2 / #848: synthesise MemoryKind::Persona from top-K Reflection memories. Omit namespace (or pass null) for cross-namespace aggregation (#848 — persona lands in 'global'); pass a namespace string for single-namespace scope. Response includes namespace_scope=single|cross_namespace."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<PersonaGenerateRequest>()
+        crate::mcp::tool_schema::input_schema_for::<PersonaGenerateRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

@@ -5,8 +5,7 @@
 
 use crate::config::{RerankerMode, ResolvedModels, TierConfig};
 use crate::db;
-use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::reranker::BatchedReranker;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -66,7 +65,7 @@ pub struct CapabilitiesTool;
 
 impl McpTool for CapabilitiesTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_CAPABILITIES
+        crate::mcp::tool_schema::tool_names::MEMORY_CAPABILITIES
     }
 
     fn description() -> &'static str {
@@ -83,7 +82,7 @@ impl McpTool for CapabilitiesTool {
     fn input_schema() -> Value {
         // Use schemars 0.8's `schema_for!` to derive the schema from the
         // `CapabilitiesRequest` struct, then convert to `serde_json::Value`.
-        crate::mcp::registry::input_schema_for::<CapabilitiesRequest>()
+        crate::mcp::tool_schema::input_schema_for::<CapabilitiesRequest>()
     }
 
     fn family() -> &'static str {
@@ -543,7 +542,7 @@ pub fn build_capabilities_summary(profile: &crate::profile::Profile) -> String {
     // user-facing sentence: for `--profile full` both report
     // `Profile::full().expected_tool_count() - ALWAYS_ON_TOOLS.len()`
     // callable memory tools, one fewer than the advertised-entry count
-    // `crate::mcp::registry::tool_names::ALL.len()`. At v1.0.0 that is
+    // `crate::mcp::tool_schema::tool_names::ALL.len()`. At v1.0.0 that is
     // 103 callable / 104 advertised (#2782 corrected the stale "73 /
     // 74 at v0.7.0" literals this comment used to carry). The F13 pin
     // guards against the off-by-one where the summary count would
@@ -756,7 +755,7 @@ pub fn build_capabilities_tools(
 #[must_use]
 pub fn tool_examples(name: &str) -> Vec<crate::config::ToolExample> {
     use crate::config::ToolExample;
-    use crate::mcp::registry::tool_names as tn;
+    use crate::mcp::tool_schema::tool_names as tn;
     use crate::models::Tier;
     use serde_json::json;
     let ex = |call: serde_json::Value, desc: &str| ToolExample {
@@ -1001,124 +1000,6 @@ pub fn effective_tier_label(has_llm: bool, has_embedder: bool, has_reranker: boo
     }
 }
 
-/// Round-2 F13 — overlay per-tool `inputSchema` and/or `docstring`
-/// onto the top-level `tools[]` array of a v2/v3 capabilities
-/// response. Called on the no-family path when `include_schema=true`
-/// and/or `verbose=true` is set on the top-level
-/// `memory_capabilities` invocation. Without an overlay, those
-/// flags were inert at the top level (only the family drilldown
-/// honoured them).
-///
-/// `include_schema=true` — inject the canonical
-/// `crate::mcp::tool_definitions()[name].inputSchema` for every tool entry.
-/// `verbose=true` — inject `docstring` (sourced from the long-form
-/// `docs` field on `crate::mcp::tool_definitions()`).
-///
-/// Tools that aren't currently loaded under the active profile (i.e.
-/// `loaded=false` in the v3 `tools[]`) get the same overlay so a
-/// caller can decide whether to drill in via
-/// `memory_load_family`/`memory_smart_load`.
-pub fn overlay_tool_payloads(
-    obj: &mut serde_json::Map<String, Value>,
-    _profile: &crate::profile::Profile,
-    include_schema: bool,
-    verbose: bool,
-) {
-    if !include_schema && !verbose {
-        return;
-    }
-
-    // Build a name → (docs, inputSchema) lookup from the canonical
-    // tool catalog. Done once per call; cheap (~50 entries).
-    //
-    // v0.7.0 #1059 (Agent-4 F5) — when `verbose=false` the caller is
-    // asking for the trimmed wire shape. Pre-#1059 this function
-    // injected the FULL unstripped schemars `inputSchema` regardless
-    // of the verbose flag — including schemars-only metadata
-    // (top-level `description`, `$schema`, `title`, nested
-    // `definitions.*.description`, per-property `description`,
-    // `default: null`) that the bare `tools/list` payload strips via
-    // `strip_docs_from_tools`. The asymmetric gate meant a caller
-    // sending `include_schema=true, verbose=false` got a noisier
-    // payload than the bare `tools/list` they would have received
-    // with no overlay.
-    //
-    // Post-#1059 the lookup runs through `strip_docs_from_tools`
-    // when `verbose=false` so the overlay matches the bare wire
-    // contract. When `verbose=true` the caller is explicitly asking
-    // for the prose surface — preserve the un-stripped schemas.
-    let defs = if verbose {
-        crate::mcp::tool_definitions()
-    } else {
-        let mut defs = crate::mcp::tool_definitions();
-        if let Some(arr) = defs.get_mut("tools").and_then(Value::as_array_mut) {
-            crate::mcp::registry::strip_docs_from_tools(arr);
-        }
-        defs
-    };
-    let lookup: std::collections::HashMap<String, (Option<Value>, Option<Value>)> = defs
-        .get("tools")
-        .and_then(Value::as_array)
-        .map(|tools| {
-            tools
-                .iter()
-                .filter_map(|t| {
-                    let name = t
-                        .get(param_names::NAME)
-                        .and_then(Value::as_str)?
-                        .to_string();
-                    let docs = t.get("docs").cloned();
-                    let schema = t.get("inputSchema").cloned();
-                    Some((name, (docs, schema)))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    // The v3 response carries a top-level `tools` array of
-    // `ToolEntry` objects; the v2 response does not. For v2 callers
-    // passing include_schema/verbose, synthesize a parallel
-    // `tool_payloads` array so the overlay is still discoverable
-    // without disturbing the v2 wire shape.
-    if let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut) {
-        for tool in tools.iter_mut() {
-            let Some(tool_obj) = tool.as_object_mut() else {
-                continue;
-            };
-            let Some(name) = tool_obj.get(param_names::NAME).and_then(Value::as_str) else {
-                continue;
-            };
-            let Some((docs, schema)) = lookup.get(name) else {
-                continue;
-            };
-            if include_schema && let Some(s) = schema {
-                tool_obj.insert("inputSchema".to_string(), s.clone());
-            }
-            if verbose && let Some(d) = docs {
-                tool_obj.insert("docstring".to_string(), d.clone());
-            }
-        }
-    } else {
-        // v2 path — no `tools` field exists. Synthesize a flat
-        // `tool_payloads` array so the overlay is still on the wire.
-        let payloads: Vec<Value> = lookup
-            .iter()
-            .map(|(name, (docs, schema))| {
-                let mut entry = serde_json::Map::new();
-                entry.insert("name".to_string(), Value::String(name.clone()));
-                if include_schema && let Some(s) = schema {
-                    entry.insert("inputSchema".to_string(), s.clone());
-                }
-                if verbose && let Some(d) = docs {
-                    entry.insert("docstring".to_string(), d.clone());
-                }
-                Value::Object(entry)
-            })
-            .collect();
-        obj.insert("tool_payloads".to_string(), Value::Array(payloads));
-    }
-}
-
 /// Compute the live `recall_mode_active` tag from the configured tier
 /// and the runtime embedder-loaded signal. P1 honesty patch.
 ///
@@ -1152,7 +1033,7 @@ mod example_validity_1606_tests {
 
     #[test]
     fn recall_example_payload_parses_1606() {
-        let examples = super::tool_examples(crate::mcp::registry::tool_names::MEMORY_RECALL);
+        let examples = super::tool_examples(crate::mcp::tool_schema::tool_names::MEMORY_RECALL);
         assert!(
             !examples.is_empty(),
             "memory_recall must carry a worked example (#803)"
@@ -1236,7 +1117,7 @@ mod example_validity_1644_tests {
     /// that is the class guard.
     #[test]
     fn issue_1644_every_example_round_trips_through_its_parser() {
-        use crate::mcp::registry::tool_names as tn;
+        use crate::mcp::tool_schema::tool_names as tn;
         for name in example_bearing_tools() {
             for example in &super::tool_examples(&name) {
                 let call = &example.call;
@@ -1382,7 +1263,7 @@ mod example_validity_1644_tests {
     /// cannot regress.
     #[test]
     fn issue_1644_return_shape_claims_are_truthful() {
-        use crate::mcp::registry::tool_names as tn;
+        use crate::mcp::tool_schema::tool_names as tn;
         let store = super::tool_examples(tn::MEMORY_STORE);
         assert!(
             store[0]
@@ -1474,7 +1355,7 @@ mod d1_2_983_tests {
     /// [`crate::mcp::registry::tool_definitions`]. This is the
     /// source-of-truth we're migrating away from in D1.6 (#987).
     fn legacy_properties() -> serde_json::Map<String, Value> {
-        let defs = crate::mcp::registry::tool_definitions();
+        let defs = crate::mcp::registry_wire::tool_definitions();
         let tools = defs
             .get("tools")
             .and_then(Value::as_array)

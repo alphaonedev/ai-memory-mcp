@@ -23,7 +23,7 @@ use crate::hnsw::VectorSearchIndex;
 use crate::models::Memory;
 use crate::{db, models::AutoAtomiseMode};
 
-use super::AUTONOMY_MIN_CONTENT_LEN;
+use super::types::AUTONOMY_MIN_CONTENT_LEN;
 
 /// Decide whether to skip the source embed because Form 2 synchronous
 /// atomisation will run the per-atom embed path instead. Mirrors the

@@ -4,7 +4,7 @@
 //! MCP pending-approval handlers and decision recording.
 
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::field_names;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -32,7 +32,7 @@ pub struct PendingListTool;
 
 impl McpTool for PendingListTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_PENDING_LIST
+        crate::mcp::tool_schema::tool_names::MEMORY_PENDING_LIST
     }
     fn description() -> &'static str {
         "List pending governance-queued actions."
@@ -43,7 +43,7 @@ impl McpTool for PendingListTool {
          status=\"pending\" for the open queue."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<PendingListRequest>()
+        crate::mcp::tool_schema::input_schema_for::<PendingListRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Governance.name()
@@ -95,7 +95,7 @@ pub struct PendingApproveTool;
 
 impl McpTool for PendingApproveTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_PENDING_APPROVE
+        crate::mcp::tool_schema::tool_names::MEMORY_PENDING_APPROVE
     }
     fn description() -> &'static str {
         "Approve a pending action."
@@ -104,7 +104,7 @@ impl McpTool for PendingApproveTool {
         "Task 1.9 approve. decided_by = caller. remember once|session (this process); forever refused (#3394)."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<PendingApproveRequest>()
+        crate::mcp::tool_schema::input_schema_for::<PendingApproveRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Governance.name()
@@ -134,7 +134,7 @@ pub struct PendingRejectTool;
 
 impl McpTool for PendingRejectTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_PENDING_REJECT
+        crate::mcp::tool_schema::tool_names::MEMORY_PENDING_REJECT
     }
     fn description() -> &'static str {
         "Reject a pending action."
@@ -143,7 +143,7 @@ impl McpTool for PendingRejectTool {
         "Task 1.9 reject. decided_by = caller. remember once|session (this process); forever refused (#3394)."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<PendingRejectRequest>()
+        crate::mcp::tool_schema::input_schema_for::<PendingRejectRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Governance.name()
@@ -611,7 +611,7 @@ pub struct SubscriptionDlqListTool;
 
 impl McpTool for SubscriptionDlqListTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SUBSCRIPTION_DLQ_LIST
+        crate::mcp::tool_schema::tool_names::MEMORY_SUBSCRIPTION_DLQ_LIST
     }
     fn description() -> &'static str {
         "List subscription_dlq rows (exhausted retry ladder)."
@@ -620,7 +620,7 @@ impl McpTool for SubscriptionDlqListTool {
         "K7: DLQ inspector."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SubscriptionDlqListRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SubscriptionDlqListRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

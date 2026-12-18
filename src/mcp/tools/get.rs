@@ -3,7 +3,7 @@
 
 //! MCP `memory_get` handler.
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::{db, validate};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -31,7 +31,7 @@ pub struct GetTool;
 
 impl McpTool for GetTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_GET
+        crate::mcp::tool_schema::tool_names::MEMORY_GET
     }
     fn description() -> &'static str {
         "Get a specific memory by ID, including its links."
@@ -40,7 +40,7 @@ impl McpTool for GetTool {
         "Memory row + linked ids (in+out). Use memory_get_links for full link rows with attestation."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<GetRequest>()
+        crate::mcp::tool_schema::input_schema_for::<GetRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Core.name()

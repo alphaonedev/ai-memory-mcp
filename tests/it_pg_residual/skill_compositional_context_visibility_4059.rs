@@ -194,7 +194,7 @@ fn compositional_context_is_funnelled_not_allowlisted_4059() {
         "the compositional handler must call the canonical read funnel"
     );
     // The MCP dispatch must hand the resolved read caller to the handler.
-    let mcp = std::fs::read_to_string(root.join("src/mcp/mod.rs")).expect("read mcp");
+    let mcp = std::fs::read_to_string(root.join("src/mcp/dispatch_wrappers.rs")).expect("read mcp");
     let arm = mcp
         .split("fn dispatch_memory_skill_compositional_context(")
         .nth(1)

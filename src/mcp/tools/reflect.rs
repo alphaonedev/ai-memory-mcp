@@ -855,7 +855,7 @@ pub fn handle_reflect_caller(
     // events on top of this baseline.
     crate::subscriptions::dispatch_event(
         conn,
-        crate::mcp::registry::tool_names::MEMORY_STORE,
+        crate::mcp::tool_schema::tool_names::MEMORY_STORE,
         &outcome.id,
         &outcome.namespace,
         Some(&input.agent_id),
@@ -872,7 +872,7 @@ pub fn handle_reflect_caller(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_reflect ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -940,7 +940,7 @@ pub struct ReflectTool;
 
 impl McpTool for ReflectTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_REFLECT
+        crate::mcp::tool_schema::tool_names::MEMORY_REFLECT
     }
     fn description() -> &'static str {
         "Persist a reflection memory plus reflects_on provenance links to each source."
@@ -949,7 +949,7 @@ impl McpTool for ReflectTool {
         "Task 4/8 (#655): substrate-native recursive-learning primitive. reflection_depth = max(source_depths)+1; gated by namespace governance.max_reflection_depth (Task 2/8) — refusal returns REFLECTION_DEPTH_EXCEEDED. New memory + N reflects_on links land in one atomic txn."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ReflectRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ReflectRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

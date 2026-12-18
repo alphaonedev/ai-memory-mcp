@@ -31,7 +31,38 @@ use crate::errors::msg;
 use crate::models::field_names;
 use crate::models::namespace::MemoryScope;
 
-use super::skill_register::{compute_skill_digest, resource_digest};
+use sha2::{Digest, Sha256};
+
+// ---------------------------------------------------------------------------
+// Digest computation
+// ---------------------------------------------------------------------------
+
+/// Compute the canonical SHA-256 digest over the skill's signing surface:
+///   `canonical_frontmatter_json_bytes || body_bytes || sorted_resource_digests`
+///
+/// `resource_digests` is a sorted list of per-resource SHA-256 hashes
+/// (empty when no resources are attached).
+pub(super) fn compute_skill_digest(
+    canonical_fm: &[u8],
+    body_bytes: &[u8],
+    mut resource_digests: Vec<Vec<u8>>,
+) -> Vec<u8> {
+    resource_digests.sort();
+    let mut hasher = Sha256::new();
+    hasher.update(canonical_fm);
+    hasher.update(body_bytes);
+    for rd in &resource_digests {
+        hasher.update(rd);
+    }
+    hasher.finalize().to_vec()
+}
+
+/// Compute a per-resource SHA-256 over decompressed bytes.
+pub(super) fn resource_digest(content: &[u8]) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    hasher.update(content);
+    hasher.finalize().to_vec()
+}
 
 /// #8832 — metadata key carrying a skill's scope binding
 /// (`{"scope": <scope>, "agent_id": <owner>}`). It is part of the signed

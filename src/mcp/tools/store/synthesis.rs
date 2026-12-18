@@ -37,7 +37,7 @@ use crate::mcp::param_names;
 use crate::models::{GovernancePolicy, Memory, MemoryLinkRelation};
 use crate::{db, hnsw::VectorSearchIndex};
 
-use super::AUTONOMY_MIN_CONTENT_LEN;
+use super::types::{AUTONOMY_MIN_CONTENT_LEN, IncomingAttestation};
 
 /// #3173 — `allow_inbox` for every synthesis-plane ownership check.
 ///
@@ -410,7 +410,7 @@ pub(super) fn apply_synthesis_updates_and_deletes(
     outcome: &SynthesisOutcome,
     active_keypair: Option<&AgentKeypair>,
     caller: Option<&str>,
-    incoming: super::IncomingAttestation,
+    incoming: IncomingAttestation,
     agent_id: &str,
 ) -> Result<Option<Value>, String> {
     let primary_update = outcome.updates.first().cloned();

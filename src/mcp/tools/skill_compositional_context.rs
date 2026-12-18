@@ -358,7 +358,7 @@ fn recall_score(access_count: i64) -> f64 {
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_skill_compositional_context ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -382,7 +382,7 @@ pub struct SkillCompositionalContextTool;
 
 impl McpTool for SkillCompositionalContextTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SKILL_COMPOSITIONAL_CONTEXT
+        crate::mcp::tool_schema::tool_names::MEMORY_SKILL_COMPOSITIONAL_CONTEXT
     }
     fn description() -> &'static str {
         "Skill body + composes_with_reflections (bounded by max_reflection_depth)."
@@ -391,7 +391,7 @@ impl McpTool for SkillCompositionalContextTool {
         "L2-7 (#672): compose skill activation with reflections from SKILL.md composes_with_reflections list. Per-entry min_depth filter; per-namespace max_reflection_depth is the authoritative ceiling (CANNOT bypass bounded-recursion). Reflections ranked recency + recall_count; budget_tokens caps cumulative reflection content (default 4000, max 32000)."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SkillCompositionalContextRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SkillCompositionalContextRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Other.name()

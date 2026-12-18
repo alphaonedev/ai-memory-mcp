@@ -4,7 +4,7 @@
 //! MCP `memory_find_paths` handler.
 
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::{db, validate};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -41,7 +41,7 @@ pub struct FindPathsTool;
 
 impl McpTool for FindPathsTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_FIND_PATHS
+        crate::mcp::tool_schema::tool_names::MEMORY_FIND_PATHS
     }
     fn description() -> &'static str {
         "Enumerate up to N paths through the KG between two memories (BFS, max_depth<=7)."
@@ -50,7 +50,7 @@ impl McpTool for FindPathsTool {
         "J7: undirected BFS over memory_links with cycle detection. Returns id chains source-first. max_depth<=7, max_results<=50."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<FindPathsRequest>()
+        crate::mcp::tool_schema::input_schema_for::<FindPathsRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Graph.name()

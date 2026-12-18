@@ -352,7 +352,7 @@ async fn live_pg_source_admission_3380() {
 
 #[test]
 fn mcp_and_cli_consolidation_remain_sqlite_only_3380() {
-    let source = include_str!("../../src/mcp/mod.rs");
+    let source = include_str!("../../src/mcp/dispatch_wrappers.rs");
     let dispatch = source
         .split("fn dispatch_memory_consolidate(")
         .nth(1)

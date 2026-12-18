@@ -34,7 +34,7 @@ use serde_json::Value;
 /// Pull the legacy hand-coded `inputSchema.properties` map for a
 /// named tool out of [`crate::mcp::registry::tool_definitions`].
 pub fn legacy_props(tool_name: &str) -> serde_json::Map<String, Value> {
-    let defs = crate::mcp::registry::tool_definitions();
+    let defs = crate::mcp::registry_wire::tool_definitions();
     let tools = defs
         .get("tools")
         .and_then(Value::as_array)

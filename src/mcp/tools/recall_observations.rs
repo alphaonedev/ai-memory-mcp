@@ -55,7 +55,7 @@ pub fn handle_recall_observations(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_recall_observations ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -90,7 +90,7 @@ pub struct RecallObservationsTool;
 
 impl McpTool for RecallObservationsTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_RECALL_OBSERVATIONS
+        crate::mcp::tool_schema::tool_names::MEMORY_RECALL_OBSERVATIONS
     }
     fn description() -> &'static str {
         "List recall_observations (#886)."
@@ -99,7 +99,7 @@ impl McpTool for RecallObservationsTool {
         "Gap 3 (#886): recall-consumption ledger filter."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<RecallObservationsRequest>()
+        crate::mcp::tool_schema::input_schema_for::<RecallObservationsRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Meta.name()

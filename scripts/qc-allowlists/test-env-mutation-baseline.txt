@@ -63,7 +63,7 @@
 0 2 src/identity/test_key_dir.rs
 0 11 src/llm.rs
 0 3 src/main.rs
-0 9 src/mcp/mod.rs
+0 9 src/mcp/tests/reflect_and_verify_tests.rs
 3 4 src/mcp/tools/action.rs
 0 4 src/mcp/tools/capture_turn.rs
 0 8 src/mcp/tools/checkpoint.rs
@@ -74,7 +74,7 @@
 3 4 src/mcp/tools/namespace.rs
 5 10 src/mcp/tools/pending.rs
 5 10 src/mcp/tools/promote.rs
-0 9 src/mcp/tools/recall.rs
+0 9 src/mcp/tools/recall_tests.rs
 0 2 src/mcp/tools/rule_list.rs
 0 1 src/observations/gc.rs
 0 6 src/recover/durability.rs

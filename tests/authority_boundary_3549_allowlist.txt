@@ -52,7 +52,7 @@ read	memory_archive_list	owner-scoped *_for_caller twin over archived_memories (
 read	memory_archive_stats	owner-scoped aggregate over archived_memories (#3382)
 read	memory_inbox	own-inbox only: handle_inbox_with_policy binds the inbox to the resolved caller (#1557/#3356)
 read	memory_pending_list	pending_actions rows bound to the resolved subject (#3363); not memory rows
-read	memory_namespace_get_standard	the bound standard row is gated by is_readable_on_query in mcp::lookup_namespace_standard (src/mcp/mod.rs, #2537), outside the handler file
+read	memory_namespace_get_standard	the bound standard row is gated by is_readable_on_query in mcp::lookup_namespace_standard (src/mcp/namespace_standard.rs, #2537), outside the handler file
 # (d) UNGATED memory-row reads surfaced BY this inventory — ALL CLOSED (#3596–#3601):
 #     every read-only tool that reads memory rows now calls is_readable_on_query; a
 #     future ungated tool fails the structural guard and must be tracked here to closure.

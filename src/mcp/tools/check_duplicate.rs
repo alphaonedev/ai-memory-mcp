@@ -106,7 +106,7 @@ pub fn handle_check_duplicate(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_check_duplicate ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -135,7 +135,7 @@ pub struct CheckDuplicateTool;
 
 impl McpTool for CheckDuplicateTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_CHECK_DUPLICATE
+        crate::mcp::tool_schema::tool_names::MEMORY_CHECK_DUPLICATE
     }
     fn description() -> &'static str {
         "Pre-write near-duplicate check via cosine over stored embeddings."
@@ -144,7 +144,7 @@ impl McpTool for CheckDuplicateTool {
         "Pillar 2 / Stream D: pre-write near-dup check. Embeds title+content, returns highest-cosine match + is_duplicate + suggested_merge. Threshold floor 0.5. Requires semantic tier+."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<CheckDuplicateRequest>()
+        crate::mcp::tool_schema::input_schema_for::<CheckDuplicateRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

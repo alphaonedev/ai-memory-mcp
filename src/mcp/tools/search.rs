@@ -4,7 +4,7 @@
 //! MCP `memory_search` handler.
 
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::Tier;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -56,7 +56,7 @@ pub struct SearchTool;
 
 impl McpTool for SearchTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SEARCH
+        crate::mcp::tool_schema::tool_names::MEMORY_SEARCH
     }
     fn description() -> &'static str {
         "Search memories by exact keyword match (AND semantics)."
@@ -65,7 +65,7 @@ impl McpTool for SearchTool {
         "Exact keyword AND search. Deterministic; no fuzzy/semantic. Filters: namespace, tier, agent_id, as_agent (scope position that only narrows; never an ownership identity). Private/inbox rows require an enforced caller when as_agent is supplied. WT-1-E: atomised sources hidden by default."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SearchRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SearchRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Core.name()

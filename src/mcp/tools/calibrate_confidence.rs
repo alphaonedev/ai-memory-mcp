@@ -75,7 +75,7 @@ pub fn handle_calibrate_confidence(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_calibrate_confidence ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -101,7 +101,7 @@ pub struct CalibrateConfidenceTool;
 
 impl McpTool for CalibrateConfidenceTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_CALIBRATE_CONFIDENCE
+        crate::mcp::tool_schema::tool_names::MEMORY_CALIBRATE_CONFIDENCE
     }
     fn description() -> &'static str {
         // First sentence MUST be ≤32 bytes (purpose): `wire_compact_descriptions`
@@ -116,7 +116,7 @@ impl McpTool for CalibrateConfidenceTool {
         "Form 5 (#758): read-only calibration sweep over shadow-mode observations (AI_MEMORY_CONFIDENCE_SHADOW=1). Returns CalibrationReport {window_days, total_observations, baselines:[{namespace, source, count, median, mean, buckets}]}. Default window 30d. Family::Power — refuses on keyword tier. output_format is IGNORED (#3171/#3397) — the response is always the JSON envelope; the field stays declared so existing clients are not refused. The field description is stripped from tools/list and compact_description MAX=32 keeps only the purpose sentence, so this docs() sentence is the load-bearing IGNORED disclosure."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<CalibrateConfidenceRequest>()
+        crate::mcp::tool_schema::input_schema_for::<CalibrateConfidenceRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
