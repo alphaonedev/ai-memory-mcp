@@ -275,7 +275,11 @@ pub(super) async fn sync_push_via_store(
             "dry_run": body.dry_run,
             "receiver_agent_id": body.sender_agent_id,
             (field_names::STORAGE_BACKEND): "postgres",
-            "note": "every /sync/push subcollection round-trips via the SAL trait on                      this backend (#3075): memories / deletions / links / signals /                      action_transitions / archives / restores / namespace_meta /                      namespace_meta_clears / checkpoints / pendings /                      pending_decisions",
+            "note": "every /sync/push subcollection round-trips via the SAL trait on \
+                     this backend (#3075): memories / deletions / links / signals / \
+                     action_transitions / archives / restores / namespace_meta / \
+                     namespace_meta_clears / checkpoints / pendings / \
+                     pending_decisions",
         })),
     )
         .into_response()

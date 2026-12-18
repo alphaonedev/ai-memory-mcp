@@ -12,7 +12,7 @@ use super::push_types::{PushCounters, PushEnv};
 /// #2478 / #3075 — postgres PROBE half of the pending effect-namespace gate.
 ///
 /// The DECISION lives once in
-/// [`super::federation_receive::pending_namespaces_authorized_resolved`]; this
+/// [`super::super::federation_receive::pending_namespaces_authorized_resolved`]; this
 /// function only resolves, through the SAL trait, the stored namespaces of the
 /// rows a pending action's EXECUTION would touch by id. The sqlite twin does
 /// the same through `db::namespace_by_id`, so the two backends differ only in

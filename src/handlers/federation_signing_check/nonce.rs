@@ -115,7 +115,7 @@ pub(super) fn nonce_oversize_refusal(
 
 /// #9192 — the response for a nonce the store could not decide (C3): 503,
 /// never a replay 401 and never an admission.
-pub(crate) fn nonce_store_unavailable_response() -> Response {
+fn nonce_store_unavailable_response() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         Json(json!({

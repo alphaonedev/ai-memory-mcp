@@ -298,7 +298,7 @@ pub(in crate::handlers) fn canonical_get_bytes(method: &str, path: &str, query: 
     fed_signing::canonical_get_bytes(method, path, query)
 }
 
-/// What [`verify_get_signature_or_reject`] established about a request it
+/// What [`super::verify_get_signature_or_reject`] established about a request it
 /// let through (#9596).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::handlers) enum GetSignatureOutcome {

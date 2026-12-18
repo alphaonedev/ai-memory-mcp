@@ -233,17 +233,38 @@ fn read_literal(src: &str, start: usize) -> String {
 #[test]
 fn federation_handler_wire_notes_name_no_knob_3204() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let files = [
-        "src/handlers/federation_receive.rs",
-        "src/handlers/federation_signing_check.rs",
-        "src/handlers/federation_signing_check/nonce.rs",
-        "src/handlers/federation_signing_check/verify.rs",
-        "src/handlers/federation_sync_since.rs",
+    let mut files = vec![
+        "src/handlers/federation_receive.rs".to_string(),
+        "src/handlers/federation_signing_check.rs".to_string(),
+        "src/handlers/federation_sync_since.rs".to_string(),
     ];
+    let mut submodules = std::fs::read_dir(root.join("src/handlers/federation_signing_check"))
+        .expect("read federation_signing_check dir")
+        .map(|entry| entry.expect("read dir entry").path())
+        .filter(|path| path.extension().and_then(|s| s.to_str()) == Some("rs"))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|name| !name.ends_with("_tests.rs"))
+        })
+        .map(|path| {
+            path.strip_prefix(root)
+                .expect("strip manifest root")
+                .to_str()
+                .expect("utf-8 path")
+                .replace('\\', "/")
+        })
+        .collect::<Vec<_>>();
+    submodules.sort();
+    assert!(
+        !submodules.is_empty(),
+        "expected production submodules under src/handlers/federation_signing_check/"
+    );
+    files.extend(submodules);
     let mut module_sites = 0usize;
     let mut inline_sites = 0usize;
     for rel in files {
-        let path = root.join(rel);
+        let path = root.join(&rel);
         let src = std::fs::read_to_string(&path).expect("read handler source");
         let mut from = 0usize;
         while let Some(pos) = src[from..].find("\"note\":") {
