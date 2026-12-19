@@ -130,6 +130,12 @@ h1.hero-h .a{color:var(--accent)}
 .proof a{color:var(--accent-ink);font-weight:600}
 .proof a:hover{text-decoration:underline;text-underline-offset:3px}
 
+/* use-case CTA strip directly below hero */
+.uc-banner{background:linear-gradient(90deg,color-mix(in srgb,var(--teal) 10%,var(--bg)),color-mix(in srgb,var(--accent) 10%,var(--bg)));border-bottom:1px solid var(--line);padding:18px 0}
+.uc-banner-in{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:14px}
+.uc-banner-lbl{font-family:var(--mono);font-size:11.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft)}
+.uc-banner .btn{padding:13px 22px;font-size:15px;box-shadow:0 8px 22px -14px rgba(0,0,0,.35)}
+
 /* sections */
 section{padding:64px 0;border-bottom:1px solid var(--line)}
 section.alt{background:var(--bg2)}
@@ -340,6 +346,13 @@ section.alt{background:var(--bg2)}
     <span><b>32</b> ASI-Hard knobs &middot; <b>25</b> EF checks</span>
     <span>Rust <b>1.100.1</b></span>
   </div>
+</div></div>
+
+<!-- TOP FEDERAL & COMMERCIAL USE CASES -->
+<div class="uc-banner" aria-label="Explore Top Use Cases"><div class="wrap uc-banner-in">
+  <span class="uc-banner-lbl">Explore Use Cases &middot; Incl. Robotics, Drones &amp; AV</span>
+  <a class="btn teal" href="./top-federal-use-cases.html">Top Federal Use Cases &rarr;</a>
+  <a class="btn primary" href="./top-commercial-use-cases.html">Top Commercial Use Cases &rarr;</a>
 </div></div>
 
 <!-- MACHINE-READABLE AGENT-FIRST SETUP -->
