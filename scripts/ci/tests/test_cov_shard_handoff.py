@@ -500,6 +500,361 @@ class CovShardHandoffTests(unittest.TestCase):
         self.assertEqual((got_tot["count"], got_tot["covered"]), (ref_tot["count"], ref_tot["covered"]))
         self.assertAlmostEqual(got_tot["percent"], ref_tot["percent"], places=6)
 
+    def _make_cov_doc(self, rel_path: str, covered: bool) -> dict[str, object]:
+        cnt = 1 if covered else 0
+        return {
+            "type": "llvm.coverage.json.export",
+            "version": "3.1.0",
+            "data": [{
+                "files": [{
+                    "filename": f"/home/runner/actions-runner-2/_work/repo/repo{rel_path}",
+                    "segments": [[1, 1, cnt, True, True, False]],
+                    "summary": {"lines": {"count": 1, "covered": cnt, "percent": 100.0 if covered else 0.0}},
+                }],
+                "functions": [{
+                    "name": f"_RNvCs1234567890_4test{len(rel_path)}",
+                    "filenames": [f"/home/runner/actions-runner-2/_work/repo/repo{rel_path}"],
+                    "regions": [[1, 1, 1, 10, cnt, 0, 0, 0]],
+                }],
+                "totals": {"lines": {"count": 1, "covered": cnt, "percent": 100.0 if covered else 0.0}},
+            }],
+        }
+
+    def _publish_json_shard(
+        self, run_id: str, attempt: str, shard: int, shards: int, doc: dict[str, object]
+    ) -> None:
+        jpath = self.root / f"j_{run_id}_{attempt}_{shard}.json"
+        jpath.write_text(json.dumps(doc), encoding="utf-8")
+        art = self.root / f"a_{run_id}_{attempt}_{shard}.json.gz"
+        rc = handoff.main([
+            "publish-json",
+            "--run-id", run_id,
+            "--attempt", attempt,
+            "--shard", str(shard),
+            "--shards", str(shards),
+            "--json-in", str(jpath),
+            "--artifact-out", str(art),
+            "--cache-root", str(self.cache_root),
+        ])
+        self.assertEqual(rc, handoff.EXIT_OK)
+
+    def _publish_profraw_shard(
+        self, run_id: str, attempt: str, shard: int, shards: int, payload: bytes
+    ) -> None:
+        src = self.root / f"p_{run_id}_{attempt}_{shard}"
+        src.mkdir(exist_ok=True)
+        (src / f"s{shard}.profraw").write_bytes(payload)
+        art = self.root / f"p_{run_id}_{attempt}_{shard}.tar.gz"
+        rc = handoff.main([
+            "publish",
+            "--run-id", run_id,
+            "--attempt", attempt,
+            "--shard", str(shard),
+            "--shards", str(shards),
+            "--profraw-dir", str(src),
+            "--artifact-out", str(art),
+            "--cache-root", str(self.cache_root),
+        ])
+        self.assertEqual(rc, handoff.EXIT_OK)
+
+    def test_merge_json_falls_back_to_prior_attempt_for_missing_shard_only(self) -> None:
+        # Attempt 1: shard 1 passed, shard 2 failed.
+        self._publish_json_shard("50001", "1", 1, 2, self._make_cov_doc("/src/s1.rs", True))
+        # Attempt 2: only shard 2 reran and passed.
+        self._publish_json_shard("50001", "2", 2, 2, self._make_cov_doc("/src/s2.rs", True))
+
+        out = self.root / "merged_fallback.json"
+        rc = handoff.main([
+            "merge-json",
+            "--run-id", "50001",
+            "--attempt", "2",
+            "--shards", "2",
+            "--out", str(out),
+            "--cache-root", str(self.cache_root),
+        ])
+        self.assertEqual(rc, handoff.EXIT_OK)
+        merged = json.loads(out.read_text(encoding="utf-8"))
+        by_file = {f["filename"]: f["summary"]["lines"]["covered"] for f in merged["data"][0]["files"]}
+        self.assertEqual(by_file, {"/src/s1.rs": 1, "/src/s2.rs": 1})
+
+        # Multi-hop: attempt 3 has no dir yet (merge-only rerun); shard 1 comes from attempt 1,
+        # shard 2 comes from attempt 2 (skipping attempt 2 for shard 1).
+        out3 = self.root / "merged_multihop.json"
+        rc3 = handoff.main([
+            "merge-json",
+            "--run-id", "50001",
+            "--attempt", "3",
+            "--shards", "2",
+            "--out", str(out3),
+            "--cache-root", str(self.cache_root),
+        ])
+        self.assertEqual(rc3, handoff.EXIT_OK)
+        merged3 = json.loads(out3.read_text(encoding="utf-8"))
+        by_file3 = {f["filename"]: f["summary"]["lines"]["covered"] for f in merged3["data"][0]["files"]}
+        self.assertEqual(by_file3, {"/src/s1.rs": 1, "/src/s2.rs": 1})
+
+    def test_merge_json_same_attempt_and_highest_prior_attempt_win(self) -> None:
+        # Attempt 1: shard 1 uncovered.
+        self._publish_json_shard("50002", "1", 1, 2, self._make_cov_doc("/src/s1.rs", False))
+        # Attempt 2: shard 1 covered, shard 2 uncovered.
+        self._publish_json_shard("50002", "2", 1, 2, self._make_cov_doc("/src/s1.rs", True))
+        self._publish_json_shard("50002", "2", 2, 2, self._make_cov_doc("/src/s2.rs", False))
+        # Attempt 3: shard 2 covered -> shard 1 MUST come from attempt 2 (covered), not attempt 1.
+        self._publish_json_shard("50002", "3", 2, 2, self._make_cov_doc("/src/s2.rs", True))
+
+        out = self.root / "merged_highest.json"
+        rc = handoff.main([
+            "merge-json",
+            "--run-id", "50002",
+            "--attempt", "3",
+            "--shards", "2",
+            "--out", str(out),
+            "--cache-root", str(self.cache_root),
+        ])
+        self.assertEqual(rc, handoff.EXIT_OK)
+        merged = json.loads(out.read_text(encoding="utf-8"))
+        by_file = {f["filename"]: f["summary"]["lines"]["covered"] for f in merged["data"][0]["files"]}
+        self.assertEqual(by_file, {"/src/s1.rs": 1, "/src/s2.rs": 1})
+
+        # Now publish shard 1 in attempt 3 as uncovered -> current attempt 3 MUST win over attempt 2.
+        self._publish_json_shard("50002", "3", 1, 2, self._make_cov_doc("/src/s1.rs", False))
+        out_cur = self.root / "merged_current_wins.json"
+        rc_cur = handoff.main([
+            "merge-json",
+            "--run-id", "50002",
+            "--attempt", "3",
+            "--shards", "2",
+            "--out", str(out_cur),
+            "--cache-root", str(self.cache_root),
+        ])
+        self.assertEqual(rc_cur, handoff.EXIT_OK)
+        merged_cur = json.loads(out_cur.read_text(encoding="utf-8"))
+        by_file_cur = {f["filename"]: f["summary"]["lines"]["covered"] for f in merged_cur["data"][0]["files"]}
+        self.assertEqual(by_file_cur, {"/src/s1.rs": 0, "/src/s2.rs": 1})
+
+    def test_fallback_refuses_tampered_current_or_highest_prior_attempt(self) -> None:
+        self._publish_json_shard("50003", "1", 1, 2, self._make_cov_doc("/src/s1.rs", True))
+        self._publish_json_shard("50003", "2", 1, 2, self._make_cov_doc("/src/s1.rs", True))
+        self._publish_json_shard("50003", "3", 2, 2, self._make_cov_doc("/src/s2.rs", True))
+
+        # Tamper attempt 2's shard-1 checksum -> attempt 3 MUST fail closed, never downgrade to attempt 1.
+        sha2 = self.cache_root / "50003_2" / "shard-1.json.gz.sha256"
+        sha2.write_text("0" * 64 + "\n", encoding="utf-8")
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "50003", "--attempt", "3", "--shards", "2",
+                "--out", str(self.root / "bad_prior_sha.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+
+        # Restore attempt 2, then plant a tampered current-attempt shard-1 in attempt 3 -> MUST NOT fall back!
+        self._publish_json_shard("50003", "2", 1, 2, self._make_cov_doc("/src/s1.rs", True))
+        self._publish_json_shard("50003", "3", 1, 2, self._make_cov_doc("/src/s1.rs", False))
+        sha3 = self.cache_root / "50003_3" / "shard-1.json.gz.sha256"
+        sha3.write_text("f" * 64 + "\n", encoding="utf-8")
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "50003", "--attempt", "3", "--shards", "2",
+                "--out", str(self.root / "bad_cur_sha.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+
+        # Dangling symlink in current attempt also blocks fallback (strictly authoritative).
+        gz3 = self.cache_root / "50003_3" / "shard-1.json.gz"
+        gz3.unlink()
+        sha3.unlink()
+        gz3.symlink_to(self.root / "does_not_exist.json.gz")
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "50003", "--attempt", "3", "--shards", "2",
+                "--out", str(self.root / "dangling_cur.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+
+    def test_fallback_refuses_different_run_id_and_bad_metadata(self) -> None:
+        # Shard 1 exists only under run_id 60001 attempt 1; run_id 60002 attempt 2 MUST fail closed.
+        self._publish_json_shard("60001", "1", 1, 2, self._make_cov_doc("/src/s1.rs", True))
+        self._publish_json_shard("60002", "2", 2, 2, self._make_cov_doc("/src/s2.rs", True))
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "60002", "--attempt", "2", "--shards", "2",
+                "--out", str(self.root / "cross_run.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+
+        # Copying run 60001's shard 1 into 60002_1/ MUST still fail closed via metadata run_id check.
+        spoof_dir = self.cache_root / "60002_1"
+        shutil.copytree(self.cache_root / "60001_1", spoof_dir)
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "60002", "--attempt", "2", "--shards", "2",
+                "--out", str(self.root / "spoof_run.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+
+        # Missing metadata on fallback MUST fail closed.
+        meta_path = spoof_dir / "shard-1.meta.json"
+        meta_obj = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta_path.unlink()
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "60002", "--attempt", "2", "--shards", "2",
+                "--out", str(self.root / "missing_meta.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+
+        # Mismatched attempt / shard / shards / sha256 / format MUST each fail closed.
+        for key, bad_val in (
+            ("attempt", "99"),
+            ("shard", 2),
+            ("shards", 3),
+            ("sha256", "a" * 64),
+            ("format", "other"),
+        ):
+            bad_meta = dict(meta_obj)
+            bad_meta["run_id"] = "60002"
+            bad_meta[key] = bad_val
+            meta_path.write_text(json.dumps(bad_meta), encoding="utf-8")
+            self.assertEqual(
+                handoff.main([
+                    "merge-json", "--run-id", "60002", "--attempt", "2", "--shards", "2",
+                    "--out", str(self.root / f"bad_meta_{key}.json"), "--cache-root", str(self.cache_root),
+                ]),
+                handoff.EXIT_ERROR,
+                f"expected EXIT_ERROR for mismatched metadata field {key}",
+            )
+
+    def test_fallback_refuses_symlinks_in_prior_attempt(self) -> None:
+        self._publish_json_shard("70001", "1", 1, 2, self._make_cov_doc("/src/s1.rs", True))
+        self._publish_json_shard("70001", "2", 2, 2, self._make_cov_doc("/src/s2.rs", True))
+        prior_dir = self.cache_root / "70001_1"
+        real_dir = self.root / "real_prior_70001_1"
+        shutil.move(str(prior_dir), str(real_dir))
+
+        # 1. Symlinked prior-attempt directory -> refused.
+        prior_dir.symlink_to(real_dir)
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "70001", "--attempt", "2", "--shards", "2",
+                "--out", str(self.root / "sym_dir.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+        prior_dir.unlink()
+
+        # 2. Symlinked fallback payload, checksum, or metadata -> each refused.
+        for name in ("shard-1.json.gz", "shard-1.json.gz.sha256", "shard-1.meta.json"):
+            prior_dir.mkdir()
+            for f in ("shard-1.json.gz", "shard-1.json.gz.sha256", "shard-1.meta.json"):
+                if f == name:
+                    (prior_dir / f).symlink_to(real_dir / f)
+                else:
+                    shutil.copy2(real_dir / f, prior_dir / f)
+            self.assertEqual(
+                handoff.main([
+                    "merge-json", "--run-id", "70001", "--attempt", "2", "--shards", "2",
+                    "--out", str(self.root / f"sym_{name}.json"), "--cache-root", str(self.cache_root),
+                ]),
+                handoff.EXIT_ERROR,
+                f"expected EXIT_ERROR for symlinked {name}",
+            )
+            shutil.rmtree(prior_dir)
+
+    def test_collect_falls_back_to_prior_attempt_and_non_numeric_does_not(self) -> None:
+        self._publish_profraw_shard("80001", "1", 1, 2, b"PROFRAW_ATTEMPT_1")
+        self._publish_profraw_shard("80001", "2", 2, 2, b"PROFRAW_ATTEMPT_2")
+
+        dest = self.root / "collect_fallback"
+        rc = handoff.main([
+            "collect",
+            "--run-id", "80001",
+            "--attempt", "2",
+            "--shards", "2",
+            "--dest-dir", str(dest),
+            "--cache-root", str(self.cache_root),
+        ])
+        self.assertEqual(rc, handoff.EXIT_OK)
+        self.assertEqual((dest / "s1_s1.profraw").read_bytes(), b"PROFRAW_ATTEMPT_1")
+        self.assertEqual((dest / "s2_s2.profraw").read_bytes(), b"PROFRAW_ATTEMPT_2")
+
+        # Non-numeric attempt token does NOT fall back to numeric prior attempts.
+        self._publish_profraw_shard("80001", "retry", 2, 2, b"PROFRAW_RETRY")
+        rc_nonnum = handoff.main([
+            "collect",
+            "--run-id", "80001",
+            "--attempt", "retry",
+            "--shards", "2",
+            "--dest-dir", str(self.root / "collect_nonnum"),
+            "--cache-root", str(self.cache_root),
+        ])
+        self.assertEqual(rc_nonnum, handoff.EXIT_ERROR)
+
+    def test_orphan_meta_blocks_fallback_and_leading_zero_attempt_refused(self) -> None:
+        self._publish_json_shard("81001", "1", 1, 2, self._make_cov_doc("/src/s1.rs", True))
+        self._publish_json_shard("81001", "2", 2, 2, self._make_cov_doc("/src/s2.rs", True))
+
+        # Orphan .meta.json in current attempt (no payload/checksum) blocks fallback.
+        orphan_meta = self.cache_root / "81001_2" / "shard-1.meta.json"
+        orphan_meta.write_text("{}\n", encoding="utf-8")
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "81001", "--attempt", "2", "--shards", "2",
+                "--out", str(self.root / "orphan_cur_meta.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+        orphan_meta.unlink()
+
+        # Orphan .meta.json in attempt 2 blocks downgrade to attempt 1 from attempt 3.
+        self._publish_json_shard("81001", "3", 2, 2, self._make_cov_doc("/src/s2.rs", True))
+        orphan_meta.write_text("{}\n", encoding="utf-8")
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "81001", "--attempt", "3", "--shards", "2",
+                "--out", str(self.root / "orphan_prior_meta.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+
+        # Non-canonical leading-zero attempt "02" does not fall back to attempt 1.
+        self._publish_json_shard("81001", "02", 2, 2, self._make_cov_doc("/src/s2.rs", True))
+        self.assertEqual(
+            handoff.main([
+                "merge-json", "--run-id", "81001", "--attempt", "02", "--shards", "2",
+                "--out", str(self.root / "leading_zero.json"), "--cache-root", str(self.cache_root),
+            ]),
+            handoff.EXIT_ERROR,
+        )
+
+    def test_huge_attempt_number_uses_scandir_and_invalid_utf8_sha_returns_handoff_error(self) -> None:
+        self._publish_json_shard("82001", "1", 1, 2, self._make_cov_doc("/src/s1.rs", True))
+        self._publish_json_shard("82001", "999999999999", 2, 2, self._make_cov_doc("/src/s2.rs", True))
+
+        out = self.root / "huge_attempt.json"
+        rc = handoff.main([
+            "merge-json",
+            "--run-id", "82001",
+            "--attempt", "999999999999",
+            "--shards", "2",
+            "--out", str(out),
+            "--cache-root", str(self.cache_root),
+        ])
+        self.assertEqual(rc, handoff.EXIT_OK)
+
+        # Invalid UTF-8 bytes in checksum file fail cleanly with HandoffError (EXIT_ERROR).
+        sha_path = self.cache_root / "82001_999999999999" / "shard-2.json.gz.sha256"
+        sha_path.write_bytes(b"\xff\xfe\x00bad")
+        with self.assertRaises(handoff.HandoffError) as ctx:
+            handoff._read_expected_sha(sha_path, 2)
+        self.assertEqual(ctx.exception.exit_code, handoff.EXIT_ERROR)
+        self.assertIn("UTF-8", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
