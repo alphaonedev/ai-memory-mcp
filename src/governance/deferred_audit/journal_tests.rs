@@ -452,7 +452,7 @@ fn journal_rejects_fifo_event_without_opening_it() {
     let journal_path = dir.path().join("fifo-event.journal");
     let journal = DeferredAuditJournal::open(&journal_path).unwrap();
     let event_fifo = journal.spool_dir.join("hostile.event");
-    let status = super::spool_fs::test_os_helpers::make_fifo_for_test(&event_fifo);
+    let status = super::spool_fs::make_fifo_for_test(&event_fifo);
     assert!(status.success());
     drop(journal);
 

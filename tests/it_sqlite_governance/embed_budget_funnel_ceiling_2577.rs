@@ -34,10 +34,10 @@ use crate::cfg_test_modules;
 const FUNNEL: &str = "recall_query_embedding";
 
 /// The only files permitted to call `embed_query` directly: the split
-/// implementation of `src/embeddings.rs` that DEFINES the funnel and trait.
+/// implementation of the `embeddings` module that DEFINES the funnel and trait.
 const FUNNEL_OWNERS: &[&str] = &[
-    "src/embeddings/similarity_and_fetch.rs",
-    "src/embeddings/codec.rs",
+    "/embeddings/similarity_and_fetch.rs",
+    "/embeddings/codec.rs",
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {

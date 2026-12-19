@@ -570,15 +570,22 @@ fn bulk_write_funnel_embeds_2594() {
     let (funnel_path, mut src) =
         funnel.expect("`pub async fn bulk_create` must be defined somewhere");
     // When `bulk_create` lives inside a split module directory (e.g.
-    // `src/handlers/bulk/write.rs`), scan all sibling `.rs` files in that
-    // module so the #2594 check spans post-commit embedding + both backends.
+    // `handlers/bulk/write.rs`), scan all production sibling `.rs` files in
+    // that module so the #2594 check spans post-commit embedding + both backends.
     if let Some(mod_dir) = funnel_path.parent()
         && mod_dir.file_name().is_some_and(|n| n == "bulk")
     {
         let mut siblings: Vec<std::path::PathBuf> = std::fs::read_dir(mod_dir)
             .expect("read bulk module dir")
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p != &funnel_path && p.extension().is_some_and(|e| e == "rs"))
+            .filter(|p| {
+                p != &funnel_path
+                    && p.extension().is_some_and(|e| e == "rs")
+                    && !p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n == "tests.rs" || n.ends_with("_tests.rs"))
+            })
             .collect();
         siblings.sort();
         for sibling in siblings {

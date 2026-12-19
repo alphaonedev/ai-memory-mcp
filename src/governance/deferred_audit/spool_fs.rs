@@ -722,39 +722,31 @@ pub(super) fn set_umask_for_test(mask: libc::mode_t) -> libc::mode_t {
     unsafe { libc::umask(mask) }
 }
 
-#[cfg(test)]
-pub(super) mod test_os_helpers {
-    #[cfg(any(unix, target_os = "macos"))]
-    use std::path::Path;
+#[cfg(all(test, unix))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool mkfifo, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
+pub(super) fn make_fifo_for_test(path: &Path) -> std::process::ExitStatus {
+    std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("run mkfifo")
+}
 
-    #[cfg(unix)]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "runs the system tool mkfifo, a binary not built from this repo, so outside the #10176 isolation gate"
-    )]
-    pub(in crate::governance::deferred_audit) fn make_fifo_for_test(
-        path: &Path,
-    ) -> std::process::ExitStatus {
-        std::process::Command::new("mkfifo")
-            .arg(path)
-            .status()
-            .expect("run mkfifo")
-    }
-
-    #[cfg(target_os = "macos")]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "runs the system tool chmod, a binary not built from this repo, so outside the #10176 isolation gate"
-    )]
-    pub(in crate::governance::deferred_audit) fn run_chmod_for_test(
-        args: &[&str],
-        path: &Path,
-    ) -> std::io::Result<std::process::ExitStatus> {
-        std::process::Command::new("chmod")
-            .args(args)
-            .arg(path)
-            .status()
-    }
+#[cfg(all(test, target_os = "macos"))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool chmod, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
+pub(super) fn run_chmod_for_test(
+    args: &[&str],
+    path: &Path,
+) -> std::io::Result<std::process::ExitStatus> {
+    std::process::Command::new("chmod")
+        .args(args)
+        .arg(path)
+        .status()
 }
 
 /// v1.0.0 #3140 — reap a spawned test child under a deadline.

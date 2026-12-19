@@ -16,7 +16,7 @@ struct AclGuard(PathBuf);
 #[cfg(target_os = "macos")]
 impl Drop for AclGuard {
     fn drop(&mut self) {
-        let _ = super::spool_fs::test_os_helpers::run_chmod_for_test(&["-N"], &self.0);
+        let _ = super::spool_fs::run_chmod_for_test(&["-N"], &self.0);
     }
 }
 
@@ -24,8 +24,7 @@ impl Drop for AclGuard {
 /// and return the guard that removes it.
 #[cfg(target_os = "macos")]
 fn add_acl(path: &Path, entry: &str) -> AclGuard {
-    let status = super::spool_fs::test_os_helpers::run_chmod_for_test(&["+a", entry], path)
-        .expect("run chmod +a");
+    let status = super::spool_fs::run_chmod_for_test(&["+a", entry], path).expect("run chmod +a");
     assert!(status.success(), "chmod +a {entry:?} {}", path.display());
     AclGuard(path.to_path_buf())
 }
