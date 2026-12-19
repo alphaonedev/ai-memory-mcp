@@ -2860,13 +2860,13 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: SANDBOX_USER,
     },
     SiteRow {
-        file: "tests/it_pg_residual/federation_nonce_claims_9192.rs",
+        file: "tests/it_pg_pool_federation/federation_nonce_claims_9192.rs",
         site: "mod federation_nonce_claims_9192::fn enrol_alice",
         op: Op::Write,
         reason: PROCESS,
     },
     SiteRow {
-        file: "tests/it_pg_residual/federation_nonce_claims_9192.rs",
+        file: "tests/it_pg_pool_federation/federation_nonce_claims_9192.rs",
         site: "mod federation_nonce_claims_9192::fn reenrol_as",
         op: Op::Write,
         reason: PROCESS,

@@ -513,7 +513,7 @@ tests/it_pg_residual/auto_atomise/core.rs	INSTALLED	once: value computed once; n
 tests/it_pg_residual/auto_atomise/core.rs	M	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialise tests.)
 tests/it_pg_residual/auto_atomise/core.rs	SHARED	once: value computed once; no lock is held after init (The dispatch's `db_path` is fixed at install time.)
 tests/it_pg_residual/child_stdin_write_report_8734.rs	SPAWN_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (One lock held across every spawn in this binary.)
-tests/it_pg_residual/federation_nonce_claims_9192.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
+tests/it_pg_pool_federation/federation_nonce_claims_9192.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/it_pg_residual/federation_sync_seq_9082.rs	ENV_LOCK	lock: shared state behind a lock; guards test env serialisation, not the store-url environment
 tests/it_pg_residual/federation_sync_seq_9082.rs	KEYS	lock: foreign or crate type held in OnceLock; test fixture keys, not a store-url env lock
 tests/it_pg_residual/identity_lineage_succession.rs	SQLITE_RACE_BARRIERS_10141	lock: thread-local RefCell holding test-only race Barriers; orders nothing across unrelated tests

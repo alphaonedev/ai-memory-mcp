@@ -112,7 +112,7 @@ JOBS: dict[str, dict[str, str]] = {
     },
     "coverage.yml": {
         "classify": "Coverage classify (docs-only short-circuit)",
-        "coverage-shard": "Coverage shard (${{ matrix.shard }}/2)",
+        "coverage-shard": "Coverage shard (${{ matrix.shard }}/3)",
         "per-module-thresholds": "Per-Module Coverage Thresholds",
     },
     "batman-mode-acceptance.yml": {
@@ -1564,7 +1564,7 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
     ("coverage.yml", "coverage-shard",
      ('cargo llvm-cov nextest --locked --no-report --config-file coverage/nextest-cov.toml '
       '--features sal,sal-postgres --lib --tests --workspace --no-tests=pass '
-      '--partition "count:${{ matrix.shard }}/2"')): (
+      '--partition "count:${{ matrix.shard }}/3"')): (
         ("cargo llvm-cov nextest --locked --no-report --config-file coverage/nextest-cov.toml --features "
          "sal,sal-postgres --lib --tests --workspace --no-tests=pass"),
         ("sharded nextest run: --partition selects a subset of tests from the exact same instrumented "

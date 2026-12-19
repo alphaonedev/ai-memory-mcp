@@ -148,6 +148,9 @@ mod federation_lane_dlq_2667;
 mod federation_merge_scope_recheck_4023;
 #[cfg(feature = "sal")]
 mod federation_merge_version_lost_update_4216;
+#[allow(clippy::too_many_lines)]
+#[allow(clippy::await_holding_lock)]
+mod federation_nonce_claims_9192;
 #[cfg(feature = "sal")]
 #[allow(clippy::too_many_lines)]
 #[allow(

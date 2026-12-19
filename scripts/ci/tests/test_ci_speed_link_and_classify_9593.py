@@ -75,6 +75,7 @@ EXPECTED_CARGO_DEBUG: dict = {
     ("ci.yml", "vectorlite-feature", ""): (_H, _LTO, _LTO),
     ("coverage.yml", "coverage-shard", "1"): (_S, "0", "0"),
     ("coverage.yml", "coverage-shard", "2"): (_S, "0", "0"),
+    ("coverage.yml", "coverage-shard", "3"): (_S, "0", "0"),
     ("fuzz.yml", "fuzz", ""): (_H, "", ""),
     ("mobile-runtime.yml", "ios-simulator", ""): (_H, "", ""),
     ("mobile-runtime.yml", "android-emulator", ""): (_H, "", ""),

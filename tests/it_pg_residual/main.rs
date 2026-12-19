@@ -122,9 +122,6 @@ mod failure_injection_sigkill;
 )]
 #[cfg(feature = "sal")]
 mod fed_push_fanout_8741;
-#[allow(clippy::too_many_lines)]
-#[allow(clippy::await_holding_lock)]
-mod federation_nonce_claims_9192;
 mod federation_pull_read_sites_10037;
 #[allow(clippy::too_many_lines)]
 #[allow(clippy::doc_markdown)]

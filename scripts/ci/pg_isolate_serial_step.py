@@ -626,6 +626,12 @@ def pg_pool_active(env: dict) -> bool:
 
 
 RESIDUAL_LIST_FILE = HERE / 'pg_isolate_serial_residual.txt'
+# Wall-clock budget test inside `it_pg_residual` that must run solo after concurrent
+# PgTestPool + residual phases drain (zero CPU contention, #10749).
+BUDGET_ISOLATED_RESIDUAL_TESTS = (
+    'row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040',
+)
+BUDGET_ISOLATED_RESIDUAL_BINARY = 'it_pg_residual'
 
 
 def _load_static_residual(path: Path) -> set[str]:
@@ -669,22 +675,65 @@ def _run_pg_pool(host, env, temp, targets, residual, selection, watchdog):
     say('PgTestPool active: prefix=%s slots=%s poolable=%d residual=%d'
         % (pool_prefix, slots, len(poolable), len(res_list)))
     failures: list[str] = []
+    pool_argv: list[str] | None = None
+    pool_env: dict | None = None
     if poolable:
         pool_sel = [part for name in poolable for part in ('--test', name)]
-        argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci-pg-pool',
-                           '--no-fail-fast'] + FEATURES + pool_sel
-        rc_pool = host.run(argv, _child_env(env, **{FLAG_VAR: '0'}))
-        if rc_pool != 0:
-            failures.append('pg-pool nextest failed (exit %d)' % rc_pool)
+        pool_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci-pg-pool',
+                                '--no-fail-fast'] + FEATURES + pool_sel
+        pool_env = _child_env(env, **{FLAG_VAR: '0'})
+    run_parallel = getattr(host, 'run_parallel', None)
+    can_parallel = callable(run_parallel)
+    res_argv: list[str] | None = None
+    res_solo_argv: list[str] | None = None
+    res_env: dict | None = None
     if res_list:
         res_sel = [part for name in res_list for part in ('--test', name)]
-        argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci',
-                           '--no-fail-fast', '--test-threads', '1'] + FEATURES + res_sel
         res_env = _child_env(env, **{FLAG_VAR: '0'})
         res_env.pop(PG_POOL_PREFIX_VAR, None)
-        rc_res = host.run(argv, res_env)
+        split_budget = (
+            can_parallel
+            and BUDGET_ISOLATED_RESIDUAL_BINARY in res_list
+            and bool(BUDGET_ISOLATED_RESIDUAL_TESTS)
+            and pool_argv is not None
+        )
+        if split_budget:
+            excl = ' & '.join('not test(=%s)' % name for name in BUDGET_ISOLATED_RESIDUAL_TESTS)
+            incl = ' | '.join('test(=%s)' % name for name in BUDGET_ISOLATED_RESIDUAL_TESTS)
+            res_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci',
+                                   '--no-fail-fast', '--test-threads', '1',
+                                   '-E', excl] + FEATURES + res_sel
+            res_solo_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci',
+                                        '--no-fail-fast', '--test-threads', '1',
+                                        '-E', incl] + FEATURES + ['--test', BUDGET_ISOLATED_RESIDUAL_BINARY]
+        else:
+            res_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci',
+                                   '--no-fail-fast', '--test-threads', '1'] + FEATURES + res_sel
+    if pool_argv is not None and res_argv is not None and can_parallel:
+        say('PgTestPool executing poolable (%d) and residual (%d) concurrently'
+            % (len(poolable), len(res_list)))
+        rc_pool, rc_res = run_parallel([
+            ('pg-pool', pool_argv, pool_env),
+            ('residual', res_argv, res_env),
+        ])
+        if rc_pool != 0:
+            failures.append('pg-pool nextest failed (exit %d)' % rc_pool)
         if rc_res != 0:
             failures.append('pg-pool residual nextest failed (exit %d)' % rc_res)
+    else:
+        if pool_argv is not None:
+            rc_pool = host.run(pool_argv, pool_env)
+            if rc_pool != 0:
+                failures.append('pg-pool nextest failed (exit %d)' % rc_pool)
+        if res_argv is not None:
+            rc_res = host.run(res_argv, res_env)
+            if rc_res != 0:
+                failures.append('pg-pool residual nextest failed (exit %d)' % rc_res)
+    if res_solo_argv is not None:
+        say('PgTestPool executing budget-isolated residual test(s) solo')
+        rc_solo = host.run(res_solo_argv, res_env)
+        if rc_solo != 0:
+            failures.append('pg-pool residual budget-isolated nextest failed (exit %d)' % rc_solo)
     say('PgTestPool serial shard step wall time: %ds, slots=%s, binaries=%d'
         % (int(host.now() - started), slots, len(targets)))
     if failures:
@@ -942,6 +991,46 @@ class Host:
             finally:
                 pump.join(timeout=PUMP_JOIN_SECS)
         return rc
+
+    def run_parallel(self, jobs: list[tuple[str, list[str], dict]]) -> list[int]:
+        """Run ``(label, argv, env)`` children concurrently, streaming redacted prefixed lines."""
+        print_lock = threading.Lock()
+        children: list[tuple[subprocess.Popen, threading.Thread]] = []
+        try:
+            for label, argv, env in jobs:
+                child = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                prefix = '[%s] ' % label
+
+                def _emit(line: str, p: str = prefix) -> None:
+                    with print_lock:
+                        _print_line(p + line)
+
+                pump = threading.Thread(target=redact_lines, args=(child.stdout.readline, _emit), daemon=True)
+                pump.start()
+                children.append((child, pump))
+            return [child.wait() for child, _ in children]
+        except StepCancelled:
+            for child, _ in children:
+                if child.poll() is None:
+                    try:
+                        child.send_signal(signal.SIGTERM)
+                    except OSError:
+                        pass
+            deadline = time.time() + TERM_WAIT_SECS
+            for child, _ in children:
+                if child.poll() is None:
+                    rem = max(0.0, deadline - time.time())
+                    try:
+                        child.wait(timeout=rem)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait()
+            raise
+        finally:
+            for child, pump in children:
+                pump.join(timeout=PUMP_JOIN_SECS)
+                if child.stdout is not None:
+                    child.stdout.close()
 
     def leftovers(self, env: dict, db: str, run_id: str) -> tuple[int, int]:
         w = wrapper()
