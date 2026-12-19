@@ -115,6 +115,7 @@ COUNT_NONE = "0"
 DEFAULT_HEAD = "HEAD"
 SELF_TEST_FLAG = "--self-test"
 TESTS_DIR = "tests"
+SRC_DIR = "src"
 CONSOLIDATION_MAP_REL = "scripts/ci/tests_consolidation_map.json"
 MIN_TOKEN_LEN = 3
 TOKEN_SEPARATORS = "_./-"
@@ -184,7 +185,7 @@ FOUNDATIONAL_PATTERNS = (
     # Core data model (every test depends on Memory shape)
     "src/models/memory.rs", "src/models/link.rs", "src/models/mod.rs",
     # HTTP topology (every handler depends on transport)
-    "src/handlers/transport.rs", "src/handlers/mod.rs",
+    "src/handlers/transport.rs", f"{SRC_DIR}/handlers/transport/*", "src/handlers/mod.rs",
     "src/handlers/http.rs",
     # #3503: binding, authorization and visibility changes must run every
     # acceptance/attestation/pubkey/federation suite, including explicitly
@@ -519,6 +520,11 @@ def run_self_test():
         ("visibility_other.rs", "no"),
     ):
         check(f"{rel} foundational={expected}", expected, yes_no(is_foundational("src/" + rel)))
+    check(
+        "handlers/transport/auth_helpers.rs IS foundational",
+        "yes",
+        yes_no(is_foundational(f"{SRC_DIR}/handlers/transport/auth_helpers.rs")),
+    )
 
     check("tokenise(memories_query) -> split + denoised", "handlers memories query",
           " ".join(tokenise("src/handlers/memories_query.rs")))
