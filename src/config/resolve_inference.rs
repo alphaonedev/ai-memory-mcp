@@ -567,11 +567,11 @@ pub(super) fn resolve_compaction_cosine_threshold_inner(curator: Option<&Curator
 
 /// #1691/n14 — resolve the recall-reranker score floor. Uniform
 /// ladder: `AI_MEMORY_RERANK_SCORE_FLOOR` env > `[reranker].score_floor`
-/// config > compiled default ([`crate::reranker::RerankerScoreFloor::Off`]).
+/// config > compiled default ([`super::RerankerScoreFloor::Off`]).
 /// Unparseable values at any layer fall through to the next.
 ///
 /// Kept as a dedicated resolver (rather than a field on
-/// [`ResolvedReranker`]) because [`crate::reranker::RerankerScoreFloor`]
+/// [`ResolvedReranker`]) because [`super::RerankerScoreFloor`]
 /// carries an `f64` and is therefore `PartialEq`-only, while
 /// `ResolvedReranker` / `ResolvedModels` derive `Eq`. Fed to
 /// [`crate::reranker::BatchedReranker::with_score_floor`] at the
@@ -581,18 +581,18 @@ pub(super) fn resolve_compaction_cosine_threshold_inner(curator: Option<&Curator
 #[must_use]
 pub(super) fn resolve_reranker_score_floor_inner(
     reranker: Option<&RerankerSection>,
-) -> crate::reranker::RerankerScoreFloor {
+) -> super::RerankerScoreFloor {
     std::env::var(ENV_RERANK_SCORE_FLOOR)
         .ok()
         .as_deref()
-        .and_then(crate::reranker::RerankerScoreFloor::parse)
+        .and_then(super::RerankerScoreFloor::parse)
         .or_else(|| {
             reranker
                 .as_ref()
                 .and_then(|r| r.score_floor.as_deref())
-                .and_then(crate::reranker::RerankerScoreFloor::parse)
+                .and_then(super::RerankerScoreFloor::parse)
         })
-        .unwrap_or(crate::reranker::RerankerScoreFloor::Off)
+        .unwrap_or(super::RerankerScoreFloor::Off)
 }
 
 /// #1671 — whether `curator --reflect --all-namespaces` should

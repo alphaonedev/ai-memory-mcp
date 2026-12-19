@@ -46,10 +46,6 @@ docs/security/build-script-vetting.md src/inner.rs                 #2629 no such
 docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md scripts/recapture-cert-eba96b307-posture.sh #4829 retired historical cert shell harness (frozen doc history)
 docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md scripts/recapture-cert-f32c-posture.sh      #4829 retired historical cert shell harness (frozen doc history)
 docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/config.rs:3592                          #6124 pre-P3B line anchor in frozen cert doc history (now src/config/sections.rs)
-docs/reference/ARCHITECTURE_REFERENCE.md src/config.rs::ENV_LOG_SYSLOG_TRANSPORT                     #8262 pinned facade re-export from src/config/env_consts.rs
-docs/reference/ARCHITECTURE_REFERENCE.md src/config.rs::ENV_HTTP_ATTESTED_IDENTITY                   #8262 pinned facade re-export from src/config/env_consts.rs
-docs/reference/ARCHITECTURE_REFERENCE.md src/config.rs::HttpIdentityMode                             #8262 pinned facade re-export from src/config/runtime_modes.rs
-docs/reference/ARCHITECTURE_REFERENCE.md src/config.rs::http_attested_identity_mode                  #8262 pinned facade re-export from src/config/runtime_modes.rs
 docs/compliance/evidence/cert-92209ad91/SANITIZATION.md scripts/recapture-cert-9220-posture.sh     #4829 retired historical cert shell harness (frozen MANIFEST.sha256)
 docs/compliance/evidence/cert-92209ad91/SANITIZATION.md scripts/recapture-cert-f32c-posture.sh     #4829 retired historical cert shell harness (frozen MANIFEST.sha256)
 docs/compliance/evidence/cert-eba96b307/SANITIZATION.md scripts/recapture-cert-eba96b307-posture.sh #4829 retired historical cert shell harness (frozen MANIFEST.sha256)

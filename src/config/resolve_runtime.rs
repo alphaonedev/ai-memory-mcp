@@ -728,7 +728,7 @@ pub(super) fn resolve_pg_pool_inner(
     postgres_pool_max_connections: Option<u32>,
     postgres_pool_min_connections: Option<u32>,
     postgres_acquire_timeout_secs: Option<u64>,
-) -> crate::store::PoolConfig {
+) -> super::PoolConfig {
     fn env_pos_u32(name: &str) -> Option<u32> {
         read_env_var(name)
             .ok()
@@ -742,7 +742,7 @@ pub(super) fn resolve_pg_pool_inner(
             .filter(|n| *n > 0)
     }
 
-    let defaults = crate::store::PoolConfig::default();
+    let defaults = super::PoolConfig::default();
 
     let max_connections = env_pos_u32(ENV_PG_POOL_MAX)
         .or_else(|| postgres_pool_max_connections.filter(|n| *n > 0))
@@ -756,7 +756,7 @@ pub(super) fn resolve_pg_pool_inner(
         .or_else(|| postgres_acquire_timeout_secs.filter(|n| *n > 0))
         .unwrap_or(defaults.acquire_timeout_secs);
 
-    crate::store::PoolConfig {
+    super::PoolConfig {
         max_connections,
         min_connections,
         acquire_timeout_secs,

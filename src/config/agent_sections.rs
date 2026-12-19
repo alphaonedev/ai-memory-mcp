@@ -165,14 +165,14 @@ pub struct HooksConfig {
     /// `AI_MEMORY_HOOKS_ENFORCE_MODE` (see [`crate::config::ENV_HOOKS_ENFORCE_MODE`]).
     /// `None` / omitted → compiled default `off` (byte-identical to today).
     #[serde(default)]
-    pub enforce_mode: Option<crate::hooks::HookEnforceMode>,
+    pub enforce_mode: Option<super::HookEnforceMode>,
     /// #1734 PE-1 — events that MUST have an enabled hook present. Default
     /// EMPTY (an empty set is a hard no-op even under `enforce` — the
     /// self-DOS guard). Only pre-* mutation / governance events are eligible;
     /// ineligible entries are dropped with a WARN by
     /// [`crate::config::AppConfig::resolve_required_events`].
     #[serde(default)]
-    pub required_events: Option<Vec<crate::hooks::HookEvent>>,
+    pub required_events: Option<Vec<super::HookEvent>>,
 }
 
 /// `[hooks.subscription]` sub-block. K7 ships one knob today

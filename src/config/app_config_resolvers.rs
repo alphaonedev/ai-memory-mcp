@@ -66,7 +66,7 @@ impl AppConfig {
     /// [`Self::effective_permissions_mode`]. Default `off` makes the presence
     /// check a no-op (byte-identical to pre-#1734).
     #[must_use]
-    pub fn resolve_hooks_enforce_mode(&self) -> crate::hooks::HookEnforceMode {
+    pub fn resolve_hooks_enforce_mode(&self) -> super::HookEnforceMode {
         resolve_runtime::resolve_hooks_enforce_mode_inner(self.hooks.as_ref())
     }
 
@@ -133,7 +133,7 @@ impl AppConfig {
     /// log-only, so "required presence" is meaningless there). The boot
     /// banner + `ai-memory doctor` pre-flight surface the resolved set.
     #[must_use]
-    pub fn resolve_required_events(&self) -> Vec<crate::hooks::HookEvent> {
+    pub fn resolve_required_events(&self) -> Vec<super::HookEvent> {
         resolve_runtime::resolve_required_events_inner(self.hooks.as_ref())
     }
 
@@ -546,7 +546,7 @@ impl AppConfig {
     /// capability is finally operator-reachable (it was dead config
     /// before #1691/n14).
     #[must_use]
-    pub fn resolve_reranker_score_floor(&self) -> crate::reranker::RerankerScoreFloor {
+    pub fn resolve_reranker_score_floor(&self) -> super::RerankerScoreFloor {
         resolve_inference::resolve_reranker_score_floor_inner(self.reranker.as_ref())
     }
 
@@ -651,7 +651,7 @@ impl AppConfig {
     /// `0` `max_connections` can never collapse the pool to unusable).
     #[cfg(feature = "sal")]
     #[must_use]
-    pub fn resolve_pg_pool(&self) -> crate::store::PoolConfig {
+    pub fn resolve_pg_pool(&self) -> super::PoolConfig {
         resolve_runtime::resolve_pg_pool_inner(
             self.postgres_pool_max_connections,
             self.postgres_pool_min_connections,
