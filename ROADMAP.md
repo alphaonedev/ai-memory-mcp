@@ -429,7 +429,7 @@ host, #1983); local GPU re-run reopenable post-v1.0.
 #### Budgets that are actually pinned and exercised
 
 These are the budgets `ai-memory bench` measures against, single-sourced in
-`src/bench.rs::Operation::target_p95_ms` and mechanically pinned to
+`src/bench/types.rs::Operation::target_p95_ms` and mechanically pinned to
 `PERFORMANCE.md` by `operation_targets_match_performance_md`. Every row here
 has a real `Operation` variant behind it.
 

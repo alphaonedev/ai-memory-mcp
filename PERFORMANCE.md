@@ -13,7 +13,7 @@ when any measured p95 exceeds its target by more than the published 10%
 tolerance (`P95_TOLERANCE = 1.10`, `src/bench.rs`), and the workflow
 propagates that exit code (`--report-only` suppresses the non-zero exit:
 it measures and prints the same FAIL status but always exits 0 —
-`src/bench.rs::verdict`).
+`src/bench/report.rs::verdict`).
 
 > **The Bench workflow is ADVISORY — it does not block a merge.** Its own
 > header says so verbatim ("Bench is advisory (not in required-status-checks)",
@@ -37,7 +37,7 @@ Every row below sits in **exactly one** of four buckets, marked inline:
 - **(no marker)** — exercised by `ai-memory bench` in the advisory Bench
   workflow on every non-docs PR + trunk push. These rows have a real
   `Operation` variant in `src/bench.rs` and a budget mirrored in
-  `src/bench.rs::Operation::target_p95_ms`. The mirror is **discipline,
+  `src/bench/types.rs::Operation::target_p95_ms`. The mirror is **discipline,
   not mechanism**: `operation_targets_match_performance_md` asserts the
   Rust consts against hardcoded literals and never parses this file, so a
   one-sided edit to the table is not detected by any gate.
@@ -257,7 +257,7 @@ ai-memory bench --scale 10000 --verified --json
 ai-memory bench --scale 1000000 --verified --json
 ```
 
-Appended operations (SSOT: `src/bench.rs::Operation::{VerifiedStore,VerifiedRecall}`):
+Appended operations (SSOT: `src/bench/types.rs::Operation::{VerifiedStore,VerifiedRecall}`):
 
 | Operation | Timed path | Budget derivation |
 |---|---|---|
@@ -772,7 +772,7 @@ non-zero when any p95 exceeds its budget by more than the published
 10% tolerance — the same subcommand the advisory `bench.yml` workflow
 runs (`--report-only` suppresses the non-zero exit: it measures and
 prints the same FAIL status but always exits 0 —
-`src/bench.rs::verdict`).
+`src/bench/report.rs::verdict`).
 
 Two caveats before you compare your run to the published table:
 
