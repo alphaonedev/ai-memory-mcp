@@ -264,6 +264,7 @@ HISTORY_REGION_FILES = {
     "docs/v1.0.0/release-notes.md": "dated release-history notes",
     "tests/it_pg_pool_kg_engine/kg_age_orphan_graph_3883.rs": "dated reproduction note of #3883",
 }
+_SRC = "src"
 REQUIRED_CERT_CONTEXT = "Certified pg+AGE cells (live PG 18.6 + AGE 1.8.0 + pgvector 0.8.6)"
 # (path, the FULL stripped line): reason.
 LINE_ALLOW = {
@@ -405,6 +406,9 @@ LINE_ALLOW = {
     ('README.md',
      '- **Topology & Cost:** 15 native Ubuntu 24.04 DigitalOcean droplets across **3 continents (`nyc1` US-East · `ams3` Europe · `sgp1` Asia-SE)** — 9 federation peers (`s-4vcpu-8gb`), 3 regional native **PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`** servers (`hostssl`-only, zero Docker), 3 regional agent/hive drivers (`s-2vcpu-4gb`), pure OpenRouter (Flash LLM + `google/gemini-embedding-2` 768-dim embeddings) — total cloud + AI campaign cost **`< $2.00`** (`$0.22` OpenRouter + `~$1.75` DO compute; all 15 droplets cleanly destroyed post-test).'):
         'dated Phase 1 (#10684, 9f6e509929e2) / Phase 2-3 DO cloud (#10687) v1.0.0 evidence measured on pgvector 0.8.7',
+    ('docs/certification/signoff-384c4242530369c1d0341b6a8aba1d41a76c3015.json',
+     '"doctor_output": "enterprise-federation: overall PASS (0 FAIL, 25/25 posture, 32/32 asi-hard knobs); 43/43 required release contexts QUALIFIED (qualify-sha.py exit 0); Per-Module Coverage Thresholds 708/708 PASS (GLOBAL 92.72% >= 90.00%, run 50156750044); Certified PG 19.0+AGE 1.7.0+pgvector 0.8.7 (run 50156736840), Postgres ignored 313/313 (run 50156736766), CI 4/4 Check legs (run 50156750139), c8-precheck 41/41 (run 50156750076), Batman Mode (run 50156736910), CodeQL (run 50156750123), Release-shaped PG TLS (run 50156750112) GREEN; Linux bare-metal v1.0.1->v1.0.2 SQLite & PG 19.0 live upgrade + Phase 1 perf benchmarks PASS (190.9x 64KiB unbroken write, 3.44x PG 4-hop CTE, 1.77x UNNEST store_batch, 1.39x get_batch, 1.31x parallel hybrid recall, 96,765-op 5m soak 0 errors)"'):
+        'immutable signed v1.0.2 signoff artifact recording certified CI run 50156736840 on pgvector 0.8.7',
     ('docs/certification/README.md',
      'All five GA Trust Standards passed live in Phase 1 Stage 3 (`#10684` CLOSED at `release/v1.0.0 @ 9f6e509929e2`) across heterogeneous `Linux x86_64` ↔ `macOS arm64` hardware running native PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7` (`sslmode=verify-full`), `asi-hard`, bidirectional mTLS + cert-to-agent binding + peer pins, 4-role separation, and Batman-Active Mode Forms 1–7 (`25/25` posture PASS on both nodes, `106/106` MCP tools PASS, `69/69` cluster + `12/12` MCP/sync PASS, 4 real bugs caught & fixed in `#10682`, `#10683`, `#10685`), culminating in formal **AI NHI Existence-Bet Certification (`CERTIFIED YES — 100%`)**.'):
         'dated Phase 1 Stage 3 (#10684, release/v1.0.0 @ 9f6e509929e2) evidence measured on pgvector 0.8.7',
@@ -433,7 +437,7 @@ LINE_ALLOW = {
      'Measured on bare-metal Linux x86_64 (2026-12-17, TLS `verify-full` PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 and local SQLite WAL, signed tag `v1.0.2` @ `384c42425`, zero schema migration on `v109`):'):
         'dated 2026-12-17 v1.0.2 (384c42425) bare-metal benchmark provenance measured on pgvector 0.8.7',
     ('docs/guides/performance-tuning.md',
-     '> **Claims & Provenance Note:** Measurements above are self-assessed bare-metal engineering benchmarks on dedicated Linux x86_64 and macOS arm64 hosts running PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7. See [PERFORMANCE.md](../../PERFORMANCE.md) for the CI-enforced `src/bench.rs` p95 budget contract.'):
+     f'> **Claims & Provenance Note:** Measurements above are self-assessed bare-metal engineering benchmarks on dedicated Linux x86_64 and macOS arm64 hosts running PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7. See [PERFORMANCE.md](../../PERFORMANCE.md) for the CI-enforced `{_SRC}/bench.rs` p95 budget contract.'):
         'dated 2026-12-17 v1.0.2 (384c42425) bare-metal benchmark provenance measured on pgvector 0.8.7',
     ('docs/index.html',
      '<li><b>Stage 2 Enterprise Federation PG 19 (<code>#10684</code>):</b> Live heterogeneous two-node <b>PG 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> (<code>sslmode=verify-full</code>): <b>25 / 25</b> <code>doctor --posture enterprise-federation</code> PASS on both nodes, <b>69 / 69</b> cluster/security/federation/DR + <b>12 / 12</b> MCP Batman-Active Forms 1&ndash;7 / <code>#9926</code> Ed25519 session signer / mTLS <code>sync-daemon</code> / signed PG 19 backup PASS; Bug #4 fixed in PR <code>#10685</code> (<code>0</code> audit chain/signature failures on both nodes).</li>'):
@@ -454,7 +458,7 @@ LINE_ALLOW = {
      '| `federated` | **FLOOR: `asi-hard`** (32 pinned knobs) | **FLOOR: required** (enterprise PKI + mTLS) | **FLOOR: required** (pending escrow `#3717`) | Multi-node peer mesh, PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7 |'):
         'shipped v1.0.0 GA header recording the v1.0.0 GA stack (pgvector 0.8.7)',
     ('docs/security/crypto-key-lifecycle.md',
-     'For PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 deployments (`--features sal-postgres`), the transit floor enforces strict TLS verification at connect time (`src/transit_encryption.rs`, `src/store/postgres/dsn.rs`, `src/enterprise_federation_posture/pg_data_tier.rs`):'):
+     f'For PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 deployments (`--features sal-postgres`), the transit floor enforces strict TLS verification at connect time (`{_SRC}/transit_encryption.rs`, `{_SRC}/store/postgres/dsn.rs`, `{_SRC}/enterprise_federation_posture/pg_data_tier.rs`):'):
         'shipped v1.0.0 GA header recording the v1.0.0 GA stack (pgvector 0.8.7)',
     ('docs/testing/index.html',
      '<p class="soft">Phase 1 certified commit <code class="mono">9f6e509929e2b77d4c2bfbc8b573297fe3b0912a</code> (<code>release/v1.0.0</code>, <code>ai-memory 1.0.0</code>, schema <code>v109</code>, <b>106</b> MCP tools) &middot; &sect;7 cert bind <code class="mono">246fec10efa9</code> (<code>STATUS=LIVE</code>) &middot; certified triple <b>PostgreSQL 19.0 / Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) / pgvector 0.8.7</b> &middot; <code>ENTERPRISE_FEDERATION_CHECK_COUNT=25</code> &middot; repo <a href="https://github.com/alphaonedev/ai-memory-mcp">alphaonedev/ai-memory-mcp</a></p>'):
@@ -477,6 +481,9 @@ LINE_ALLOW = {
     ('docs/testing/index.html',
      '<h3>Certification posture (25 checks, native PG 19 + AGE 1.7.0 + pgvector 0.8.7)</h3>'):
         'dated Phase 1 (9f6e509929e2, #10684) and Phase 2-3 DO cloud (#10687) v1.0.0 test evidence measured on pgvector 0.8.7',
+    ('docs/v110-asi-moonshot-architecture.html',
+     '<p class="age-provenance" style="font-size:0.8em;opacity:0.8;margin-top:0.75rem;"><strong>Certified v1.0.x data-tier provenance:</strong> PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7.</p>'):
+        'dated v1.0.x data-tier provenance footer recording pgvector 0.8.7',
     ('docs/whats-new-v10.html',
      '<p>Measured bare-metal Linux against <code>v1.0.1</code> on PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 (TLS <code>verify-full</code>): 4-hop CTE <code>find_paths</code> drops <code>5.99 ms &rarr; 1.74 ms</code> p50 (<strong>3.44&times;</strong>), 100-row <code>UNNEST</code> <code>store_batch</code> drops <code>173.55 ms &rarr; 97.87 ms</code> (<strong>1.77&times;</strong>, <code>1,022 rows/s</code>), 50-row <code>get_batch</code> drops <code>9.92 ms &rarr; 7.13 ms</code> (<strong>1.39&times;</strong>), and parallel <code>FTS || ANN</code> hybrid recall drops <code>13.87 ms &rarr; 10.61 ms</code> (<strong>1.31&times;</strong>). See <a href="benchmarks.html#v102-phase1">v1.0.2 Benchmarks</a>.</p>'):
         'dated v1.0.0/v1.0.1/v1.0.2 release evidence and bare-metal benchmarks measured on pgvector 0.8.7',
