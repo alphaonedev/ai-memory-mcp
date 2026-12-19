@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 mod sql_constants;
-#[cfg(any(test, feature = "sal-postgres"))]
+#[cfg(feature = "sal-postgres")]
 pub(crate) use sql_constants::render_valid_until_stamp;
 pub(crate) use sql_constants::{
     MEMORY_METADATA_BY_ID_SQL, SQL_UPDATE_METADATA_AND_UPDATED_AT_BY_ID, TABLE_ARCHIVED_MEMORIES,
@@ -636,7 +636,7 @@ pub use archive_restore::{
     restore_archived_authorized_unless_tombstoned, restore_archived_for_caller,
     restore_archived_unless_tombstoned,
 };
-#[cfg(any(test, feature = "sal"))]
+#[cfg(feature = "sal")]
 pub(crate) use archive_undo::caller_may_mutate_live_row;
 use archive_undo::restore_links_for_memory;
 #[cfg(feature = "sal")]
@@ -660,7 +660,7 @@ pub use embeddings_space::{
     get_all_embeddings, reown, reown_audit_payload, reown_plan_push, set_embeddings_batch_reembed,
     stamp_embedding_space_attested,
 };
-#[cfg(any(test, feature = "sal-postgres"))]
+#[cfg(feature = "sal-postgres")]
 pub(crate) use embeddings_write::resolve_embeddable_content;
 pub use embeddings_write::{
     EmbeddableScan, EmbeddingDimMismatch, SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED,
@@ -752,7 +752,7 @@ pub(crate) use lineage_rewind::{
     SWARM_REWIND_MARKER_KEY, SWARM_REWIND_ROUTINES_FROZEN_KEY, SWARM_REWIND_TARGET_KIND_KEY,
     stamp_contaminated_descendants_as, swarm_rewind_audit_payload,
 };
-#[cfg(any(test, feature = "sal-postgres"))]
+#[cfg(feature = "sal-postgres")]
 pub(crate) use link_validate::evaluate_link_permission;
 pub use link_validate::validate_link_pre_create;
 pub(crate) use link_validate::{StoredMemoryCid, read_memory_cid, read_memory_cid_presence};
@@ -799,7 +799,7 @@ pub use proactive_conflict::{
     ProactiveConflict, check_duplicate_with_text, proactive_conflict_check,
     proactive_conflict_check_candidates, proactive_conflict_check_with_index,
 };
-#[cfg(any(test, feature = "sal-postgres"))]
+#[cfg(feature = "sal-postgres")]
 pub(crate) use recall::{build_promotion_clone, validate_promotion_target};
 pub use recall::{find_by_title_namespace, next_versioned_title, promote_to_namespace, recall};
 use recall::{same_id_hidden_row_under_key, title_slot_holder};
@@ -809,7 +809,7 @@ use recall_hybrid_stages::{fts_keyword_phase, prepare_hybrid_query, semantic_pha
 pub use recall_hybrid_telemetry::{
     recall_hybrid_with_telemetry, recall_hybrid_with_telemetry_precomputed_hnsw,
 };
-#[cfg(any(test, feature = "sal-postgres"))]
+#[cfg(feature = "sal-postgres")]
 pub(crate) use row_decode::{
     DecryptFailurePolicy, UNDECRYPTABLE_ROW_SKIPPED_MSG, UNDECRYPTABLE_ROW_TRACE_TARGET,
 };
@@ -842,13 +842,13 @@ pub use tokens::{
     count_tokens_cl100k, estimate_memory_tokens, recall_with_telemetry, soft_loser_penalty,
     warm_token_counter,
 };
-#[cfg(any(test, feature = "sal"))]
+#[cfg(feature = "sal")]
 pub(crate) use turn_capture::ERR_MEMORY_INSERT;
 use turn_capture::insert_with_conflict_inner;
 pub use turn_capture::{
     capture_turn_idempotent, capture_turn_idempotent_auto, recover_turn_idempotent,
 };
-#[cfg(any(test, feature = "sal-postgres"))]
+#[cfg(feature = "sal-postgres")]
 pub(crate) use update_delete::namespace_standard_severed_signable_bytes;
 pub(crate) use update_delete::sever_namespace_standards;
 pub use update_delete::{

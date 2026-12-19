@@ -1733,7 +1733,7 @@ const MCP_MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
 
 /// Phase 3B (v1.0.3) — federation god-file decomposition ceilings (paths
 /// relative to the pinned federation source directory). Every decomposed facade
-/// and production submodule stays well below 1_100 LOC.
+/// and production submodule stays well below `1_100` LOC.
 const FEDERATION_MODULE_CEILINGS: &[(&str, usize)] = &[
     ("mod.rs", 200),
     ("config.rs", 85),

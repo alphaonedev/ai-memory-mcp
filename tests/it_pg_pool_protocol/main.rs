@@ -38,7 +38,7 @@ mod key_dir_sandbox;
 #[path = "../common/pathpin.rs"]
 mod pathpin;
 
-#[allow(dead_code, unused_imports)]
+#[allow(unused_imports)]
 #[path = "../common/pg_sources.rs"]
 mod pg_sources;
 
