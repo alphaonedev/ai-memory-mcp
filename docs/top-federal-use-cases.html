@@ -1,0 +1,809 @@
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+  Served verbatim (no YAML front matter).
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Top Federal Use Cases — ai-memory</title>
+<meta name="description" content="Top 35 Federal use cases for ai-memory, including 10 legal non-lethal humanoid robotics, drone, and autonomous vehicle use cases.">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/top-federal-use-cases.html">
+<meta name="theme-color" content="#0c0b08">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<style>
+:root{
+  --bg:#f4f0e8; --bg2:#ebe4d6; --panel:#fcf9f3; --raise:#f8f4ec;
+  --ink:#1a1712; --ink-soft:#7a7161; --ink-mid:#544b3d; --line:#ddd4c2; --line-soft:#e9e2d4;
+  --accent:#b07d10; --accent-soft:#f2e8cf; --accent-ink:#6e4f0f;
+  --teal:#1c5245; --teal-soft:#dfeae3; --teal-ink:#134034; --on-accent:#211a0a;
+  --vital:#2f7d5b; --vital-soft:#dbeee5; --vital-ink:#1f6547;
+  --disp:'Archivo',system-ui,sans-serif; --sans:'IBM Plex Sans',system-ui,sans-serif; --mono:'IBM Plex Mono',ui-monospace,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0c0b08; --bg2:#120f0a; --panel:#15130e; --raise:#191610;
+  --ink:#f3eee3; --ink-soft:#988f7f; --ink-mid:#bdb2a0; --line:#2a2619; --line-soft:#1f1c13;
+  --accent:#e3ad33; --accent-soft:#241c0c; --accent-ink:#f2c968;
+  --teal:#3d7565; --teal-soft:#12251f; --teal-ink:#8fd0bd; --on-accent:#1a1207;
+  --vital:#4cba86; --vital-soft:#12251f; --vital-ink:#7ceab9;
+}}
+:root[data-theme="dark"]{
+  --bg:#0c0b08; --bg2:#120f0a; --panel:#15130e; --raise:#191610;
+  --ink:#f3eee3; --ink-soft:#988f7f; --ink-mid:#bdb2a0; --line:#2a2619; --line-soft:#1f1c13;
+  --accent:#e3ad33; --accent-soft:#241c0c; --accent-ink:#f2c968;
+  --teal:#3d7565; --teal-soft:#12251f; --teal-ink:#8fd0bd; --on-accent:#1a1207;
+  --vital:#4cba86; --vital-soft:#12251f; --vital-ink:#7ceab9;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.58;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1180px;margin:0 auto;padding:0 24px}
+a{color:var(--accent-ink);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+h1,h2,h3{font-family:var(--disp);margin:0;line-height:1.1;letter-spacing:-.025em}
+.nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.nav-in{display:flex;align-items:center;justify-content:space-between;gap:14px;height:64px;max-width:1180px;margin:0 auto;padding:0 24px}
+.brand{display:flex;align-items:center;gap:10px;font-family:var(--disp);font-weight:800;font-size:17px;color:var(--ink)}
+.nav-links{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.nav-links a{color:var(--ink-mid);font-size:13.5px;font-weight:600}
+.nav-links a.active,.nav-links a:hover{color:var(--ink);text-decoration:none}
+.themetog{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px;color:var(--ink);font-family:var(--mono);font-size:11px;cursor:pointer}
+.nav-cta{font-family:var(--mono);font-size:12px;font-weight:600;padding:8px 13px;border-radius:8px;background:var(--accent);color:var(--on-accent)}
+.nav-cta:hover{text-decoration:none;filter:brightness(1.06)}
+
+.hero{padding:54px 0 38px;border-bottom:1px solid var(--line);background:
+  radial-gradient(ellipse 900px 380px at 85% -10%,color-mix(in srgb,var(--accent) 16%,transparent),transparent 70%),
+  radial-gradient(ellipse 700px 320px at 10% 10%,color-mix(in srgb,var(--teal) 14%,transparent),transparent 70%)}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;font-family:var(--mono);font-size:11.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;border:1px solid var(--line);background:var(--panel);color:var(--accent-ink);margin-bottom:18px}
+.pill.teal{background:var(--teal-soft);color:var(--teal-ink);border-color:color-mix(in srgb,var(--teal) 35%,var(--line))}
+.pill.gold{background:var(--accent-soft);color:var(--accent-ink);border-color:color-mix(in srgb,var(--accent) 35%,var(--line))}
+.eyebrow{font-family:var(--mono);font-size:11.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--accent);font-weight:600;margin-bottom:10px}
+.hero h1{font-size:clamp(32px,5vw,54px);font-weight:900;max-width:22ch}
+.hero h1 .a{color:var(--accent)}
+.hero h1 .t{color:var(--teal-ink)}
+.hero-sub{font-size:17px;color:var(--ink-mid);max-width:76ch;margin:16px 0 22px;line-height:1.6}
+.cta-row{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:22px}
+.btn{font-family:var(--sans);font-size:14px;font-weight:700;border-radius:10px;padding:11px 18px;border:1px solid transparent;display:inline-flex;align-items:center;gap:6px;cursor:pointer;transition:.15s}
+.btn:hover{text-decoration:none;filter:brightness(1.06)}
+.btn.primary{background:var(--accent);color:var(--on-accent)}
+.btn.teal{background:var(--teal);color:#f3eee3}
+.btn.ghost{background:var(--panel);color:var(--ink);border-color:var(--line);font-weight:600}
+.btn.ghost:hover{border-color:var(--accent);color:var(--accent-ink)}
+
+.rigor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:10px;margin-top:16px}
+.rcard{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.rv{font-family:var(--disp);font-size:24px;font-weight:900;line-height:1.1}
+.rv.vital{color:var(--vital)}
+.rl{font-family:var(--mono);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink);margin-top:4px}
+.rs{font-size:12px;color:var(--ink-soft);margin-top:3px}
+
+.note{margin-top:14px;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:10px;padding:12px 16px;font-size:13px;color:var(--ink-mid)}
+.note.robot-note{border-left-color:var(--teal);background:color-mix(in srgb,var(--teal-soft) 45%,var(--panel))}
+.note b{color:var(--ink)}
+
+.controls{position:sticky;top:64px;z-index:30;background:color-mix(in srgb,var(--bg2) 94%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);padding:14px 0}
+.ctrl-in{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+.chips{display:flex;flex-wrap:wrap;gap:7px}
+.chip{font-family:var(--mono);font-size:11.5px;font-weight:600;padding:7px 11px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink-mid);cursor:pointer;transition:.15s}
+.chip:hover{border-color:var(--accent);color:var(--ink)}
+.chip.chip-robot{border-color:color-mix(in srgb,var(--teal) 50%,var(--line));color:var(--teal-ink)}
+.chip.active{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.chip.chip-robot.active{background:var(--teal);color:#f3eee3;border-color:var(--teal)}
+.search{font-family:var(--sans);font-size:13.5px;padding:8px 13px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);min-width:250px;flex:0 1 300px}
+.search:focus{outline:none;border-color:var(--accent)}
+.count-lbl{font-family:var(--mono);font-size:11.5px;color:var(--ink-soft);margin-top:8px}
+
+.grid-sec{padding:32px 0 60px}
+.uc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(345px,1fr));gap:16px}
+.uc-card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:10px;transition:.18s}
+.uc-card.robot{border-color:color-mix(in srgb,var(--teal) 45%,var(--line));background:linear-gradient(180deg,color-mix(in srgb,var(--teal-soft) 28%,var(--panel)),var(--panel))}
+.uc-card:hover{border-color:var(--accent);box-shadow:0 14px 32px -22px var(--accent)}
+.uc-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.uc-num{font-family:var(--mono);font-size:13px;font-weight:700;color:var(--accent)}
+.uc-card.robot .uc-num{color:var(--teal-ink)}
+.uc-badges{display:flex;flex-wrap:wrap;gap:5px;justify-content:flex-end}
+.badge{font-family:var(--mono);font-size:10.5px;font-weight:600;padding:3px 8px;border-radius:999px;border:1px solid var(--line);background:var(--bg2);color:var(--ink-mid)}
+.badge.robot-b{background:var(--teal-soft);color:var(--teal-ink);border-color:color-mix(in srgb,var(--teal) 45%,var(--line))}
+.badge.topo-fed{background:var(--teal-soft);color:var(--teal-ink);border-color:color-mix(in srgb,var(--teal) 35%,var(--line))}
+.badge.topo-edge{background:var(--accent-soft);color:var(--accent-ink);border-color:color-mix(in srgb,var(--accent) 35%,var(--line))}
+.badge.topo-hybrid{background:var(--vital-soft);color:var(--vital-ink);border-color:color-mix(in srgb,var(--vital) 35%,var(--line))}
+.uc-card h3{font-size:18.5px;font-weight:800;letter-spacing:-.015em}
+.uc-card p{margin:0;font-size:13.5px;color:var(--ink-mid);line-height:1.52}
+.uc-card p b{color:var(--ink);font-weight:600}
+.uc-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--line-soft);display:grid;gap:7px;font-size:12.5px;color:var(--ink-mid)}
+.uc-foot span{font-family:var(--mono);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);margin-right:6px}
+.uc-out span{color:var(--vital-ink)}
+.uc-card.hidden{display:none}
+
+.cta-bottom{background:var(--bg2);border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:44px 0}
+.cta-box{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:30px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:18px}
+.cta-box h2{font-size:clamp(22px,3vw,30px);font-weight:800}
+.cta-box p{margin:8px 0 0;color:var(--ink-mid);max-width:58ch;font-size:14.5px}
+footer{padding:28px 0;font-family:var(--mono);font-size:12px;color:var(--ink-soft)}
+.foot-in{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
+@media(max-width:720px){
+  .uc-grid{grid-template-columns:1fr}
+  .search{min-width:100%}
+  .controls{position:static}
+}
+@media print{
+  .nav,.controls,.themetog,.cta-bottom{display:none!important}
+  body{background:#fff;color:#000}
+  .uc-card{break-inside:avoid;border:1px solid #ccc;box-shadow:none}
+}
+</style>
+</head>
+<body>
+<div class="nav"><div class="nav-in">
+  <a class="brand" href="./index.html">ai-memory</a>
+  <nav class="nav-links" aria-label="Primary">
+    <a href="./index.html">Home</a>
+    <a href="./top-federal-use-cases.html" class="active">Federal Use Cases</a>
+    <a href="./top-commercial-use-cases.html" class="">Commercial Use Cases</a>
+    <a href="./enterprise-federation-pg19.html">Enterprise PG 19</a>
+    <a href="./benchmarks.html">Benchmarks</a>
+    <button type="button" class="themetog" id="themetog" aria-label="Toggle color theme">Theme</button>
+    <a class="nav-cta" href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
+  </nav>
+</div></div>
+
+<header class="hero"><div class="wrap">
+  <div class="pill teal">Apache 2.0 · Air-Gapped to Federated · Robotics &amp; Drones Ready</div>
+  <div class="eyebrow">Federal &amp; Public Sector Portfolio · v1.0.2 GA · 2027+ Autonomy Ready</div>
+  <h1>Top Federal <span class="t">Use Cases</span></h1>
+  <p class="hero-sub">From <b>DDIL air-gapped tactical edge</b> to <b>3-leg mTLS Enterprise Federation</b> on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 &mdash; now expanded with <b>10 legal, non-lethal humanoid robotics, drone, and autonomous-vehicle</b> (cars, trucks, planes, boats) use cases.</p>
+  <div class="cta-row">
+    <a class="btn primary" href="./index.html#install">Install v1.0.2</a>
+    <a class="btn ghost" href="./top-commercial-use-cases.html">Top Commercial Use Cases &rarr;</a>
+    <a class="btn ghost" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/TOP-FEDERAL-USE-CASES.md">Markdown Edition</a>
+    <a class="btn ghost" href="./enterprise-federation-pg19.html">Enterprise Federation (PG 19)</a>
+    <a class="btn ghost" href="./singleton-mcp-sqlite.html">Singleton SQLite Guide</a>
+  </div>
+  <div class="rigor-grid">
+        <div class="rcard"><div class="rv ">35</div><div class="rl">Mission Use Cases</div><div class="rs">Incl. 10 peaceful Robotics, Drones &amp; AV</div></div>
+        <div class="rcard"><div class="rv vital">92.72%</div><div class="rl">Line Coverage</div><div class="rs">708/708 module floors PASS (v1.0.2)</div></div>
+        <div class="rcard"><div class="rv ">32 + 25</div><div class="rl">Hardening Checks</div><div class="rs">ASI-Hard knobs + EF posture checks</div></div>
+        <div class="rcard"><div class="rv vital">Zero</div><div class="rl">Vendor Lock-In</div><div class="rs">Apache 2.0 · swap models/OEMs freely</div></div>
+  </div>
+  <div class="note robot-note"><b>2027+ Robotics, Drones &amp; Autonomous Vehicles (Legal, Non-Lethal):</b> Includes 10 legal, non-lethal, non-warfare AI NHI-controlled humanoid robotics, drone, and autonomous-vehicle (cars, trucks, planes, boats) mission use cases (items #26–#35). ai-memory owns the outer-loop persistent, episodic, safety-provenance, and fleet memory layer (milliseconds-to-seconds) — sub-millisecond motor, actuator, and flight-control loops remain strictly local on-vehicle.</div>
+  <div class="note"><b>Data-Tier Provenance:</b> Enterprise Federation runs on PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0.</div>
+  <div class="note"><b>Compliance &amp; Evidence Note:</b> ai-memory is open-source Apache-2.0 software with self-assessed, CI-reproducible security controls (32 ASI-Hard knobs, 25 Enterprise Federation checks, 43/43 CI gates). It is designed to help agencies and integrators pursue Authorization to Operate (ATO) and zero-trust alignment — it does not claim FedRAMP Authorization, DoD IL5/IL6 accreditation, or formal third-party certification.</div>
+</div></header>
+
+<div class="controls"><div class="wrap">
+  <div class="ctrl-in">
+    <div class="chips" role="tablist" aria-label="Filter use cases by category">
+      <button type="button" class="chip active" data-cat="ALL">All 35</button><button type="button" class="chip" data-cat="Defense &amp; Intel">Defense &amp; Intel (5)</button><button type="button" class="chip" data-cat="Cyber &amp; Zero Trust">Cyber &amp; Zero Trust (6)</button><button type="button" class="chip" data-cat="Acquisition &amp; Legal">Acquisition &amp; Legal (4)</button><button type="button" class="chip" data-cat="Civilian &amp; Health">Civilian &amp; Health (5)</button><button type="button" class="chip" data-cat="Science &amp; Infra">Science &amp; Infra (3)</button><button type="button" class="chip" data-cat="Oversight &amp; FOIA">Oversight &amp; FOIA (2)</button><button type="button" class="chip chip-robot" data-cat="Robotics, Drones &amp; AV">Robotics, Drones &amp; AV (10)</button>
+    </div>
+    <input class="search" id="uc-search" type="search" placeholder="Filter by keyword, robotics, drone, control..." aria-label="Search use cases">
+  </div>
+  <div class="count-lbl" id="uc-count">Showing 35 of 35 use cases</div>
+</div></div>
+
+<main class="grid-sec"><div class="wrap">
+  <div class="uc-grid" id="uc-grid">
+      <article class="uc-card" data-cat="Defense &amp; Intel" data-search="1 defense &amp; intel ddil &amp; air-gapped tactical edge memory topology 1 (sqlite singleton) disconnected, denied, intermittent, and limited-bandwidth (ddil) edge nodes lose operational context every time models rotate or power cycles, and cannot reach cloud memory apis. runs as a single zero-dependency rust + sqlite binary with offline embeddings, local schema v109, zero-touch aes-256-gcm/sqlcipher sealing, and store-and-forward federation once links return. local at-rest encryption, ed25519 signed events, zero egress, deterministic offline boot. continuous tactical ai mission state across outages with zero cloud dependency.">
+        <div class="uc-head">
+          <div class="uc-num">#01</div>
+          <div class="uc-badges">
+            <span class="badge cat">Defense &amp; Intel</span>
+            <span class="badge topo-edge">Topology 1 (SQLite Singleton)</span>
+          </div>
+        </div>
+        <h3>DDIL &amp; Air-Gapped Tactical Edge Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Disconnected, denied, intermittent, and limited-bandwidth (DDIL) edge nodes lose operational context every time models rotate or power cycles, and cannot reach cloud memory APIs.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Runs as a single zero-dependency Rust + SQLite binary with offline embeddings, local schema v109, zero-touch AES-256-GCM/SQLCipher sealing, and store-and-forward federation once links return.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Local at-rest encryption, Ed25519 signed events, zero egress, deterministic offline boot.</div>
+          <div class="uc-out"><span>Outcome</span> Continuous tactical AI mission state across outages with zero cloud dependency.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Defense &amp; Intel" data-search="2 defense &amp; intel coalition &amp; cross-boundary federated intel sharing topology 2 (enterprise federation) allied or multi-agency teams must share verified findings without sharing model weights, internal prompts, or giving peers unrestricted write access to local records. replicates signed, hash-chained records over 3-leg mtls across sovereign postgresql 19 + apache age + pgvector nodes with explicit namespace scoping and peer enrollment. mutual tls, signed provenance chains, scoped peer replication, quarantine-at-the-door. auditable intelligence continuity across untrusted organizational boundaries.">
+        <div class="uc-head">
+          <div class="uc-num">#02</div>
+          <div class="uc-badges">
+            <span class="badge cat">Defense &amp; Intel</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Coalition &amp; Cross-Boundary Federated Intel Sharing</h3>
+        <p class="uc-prob"><b>Challenge:</b> Allied or multi-agency teams must share verified findings without sharing model weights, internal prompts, or giving peers unrestricted write access to local records.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Replicates signed, hash-chained records over 3-leg mTLS across sovereign PostgreSQL 19 + Apache AGE + pgvector nodes with explicit namespace scoping and peer enrollment.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Mutual TLS, signed provenance chains, scoped peer replication, quarantine-at-the-door.</div>
+          <div class="uc-out"><span>Outcome</span> Auditable intelligence continuity across untrusted organizational boundaries.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Defense &amp; Intel" data-search="3 defense &amp; intel persistent joint operational planning &amp; after-action recall topology 2 (enterprise federation) multi-week planning cells and shift handoffs lose rationale behind rejected courses of action (coas), constraints, and evolving commander intent. stores typed decision records, linked entity timelines, and supersession chains so incoming planners query why choices were made and what superseded them. knowledge-graph lineage, bi-temporal validity windows, signed approval records. faster shift handoffs and full historical traceability across long-running campaigns.">
+        <div class="uc-head">
+          <div class="uc-num">#03</div>
+          <div class="uc-badges">
+            <span class="badge cat">Defense &amp; Intel</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Persistent Joint Operational Planning &amp; After-Action Recall</h3>
+        <p class="uc-prob"><b>Challenge:</b> Multi-week planning cells and shift handoffs lose rationale behind rejected courses of action (COAs), constraints, and evolving commander intent.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Stores typed decision records, linked entity timelines, and supersession chains so incoming planners query why choices were made and what superseded them.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Knowledge-graph lineage, bi-temporal validity windows, signed approval records.</div>
+          <div class="uc-out"><span>Outcome</span> Faster shift handoffs and full historical traceability across long-running campaigns.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Defense &amp; Intel" data-search="4 defense &amp; intel c4isr sensor-to-analyst context continuity topology 1 → 2 (hybrid) edge analysts and automated triage pipelines process recurring alerts without remembering false-positive patterns or prior correlation rules from earlier shifts. combines local fast retrieval at edge workstations with centralized federated correlation history, surfacing prior analyst notes and linked entity aliases. confidence calibration, namespace isolation, append-only audit trail. reduced alert fatigue and faster verified triage across dispersed analyst cells.">
+        <div class="uc-head">
+          <div class="uc-num">#04</div>
+          <div class="uc-badges">
+            <span class="badge cat">Defense &amp; Intel</span>
+            <span class="badge topo-hybrid">Topology 1 → 2 (Hybrid)</span>
+          </div>
+        </div>
+        <h3>C4ISR Sensor-to-Analyst Context Continuity</h3>
+        <p class="uc-prob"><b>Challenge:</b> Edge analysts and automated triage pipelines process recurring alerts without remembering false-positive patterns or prior correlation rules from earlier shifts.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Combines local fast retrieval at edge workstations with centralized federated correlation history, surfacing prior analyst notes and linked entity aliases.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Confidence calibration, namespace isolation, append-only audit trail.</div>
+          <div class="uc-out"><span>Outcome</span> Reduced alert fatigue and faster verified triage across dispersed analyst cells.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Defense &amp; Intel" data-search="5 defense &amp; intel multi-agent mission simulation &amp; wargame memory topology 2 (enterprise federation) autonomous red/blue/white-cell agents repeat tactics or forget rules-of-engagement adjustments across extended training exercises. provides isolated per-team namespaces, shared adjudication ledgers, and a2a wake-plane coordination with strict principal boundaries so teams never peek across fences. per-principal rbac, namespace acls, signed event log, structural record_stop veto. reproducible, replayable exercise transcripts with measurable learning across runs.">
+        <div class="uc-head">
+          <div class="uc-num">#05</div>
+          <div class="uc-badges">
+            <span class="badge cat">Defense &amp; Intel</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Multi-Agent Mission Simulation &amp; Wargame Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Autonomous red/blue/white-cell agents repeat tactics or forget rules-of-engagement adjustments across extended training exercises.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Provides isolated per-team namespaces, shared adjudication ledgers, and A2A wake-plane coordination with strict principal boundaries so teams never peek across fences.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Per-principal RBAC, namespace ACLs, signed event log, structural record_stop veto.</div>
+          <div class="uc-out"><span>Outcome</span> Reproducible, replayable exercise transcripts with measurable learning across runs.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Cyber &amp; Zero Trust" data-search="6 cyber &amp; zero trust soc tier-1/2/3 autonomous incident memory topology 2 (enterprise federation) soc ai copilots re-investigate known iocs, forget playbook exceptions, and lack tamper-evident evidence chains during high-tempo incident response. retains signed ioc linkages, remediation outcomes, and forensic bundle exports so every automated triage action links back to verifiable source evidence. ed25519 signed ledger, forensic export bundles, batman mode active defense, secret screening. shorter mean-time-to-investigate and court-ready incident chronology.">
+        <div class="uc-head">
+          <div class="uc-num">#06</div>
+          <div class="uc-badges">
+            <span class="badge cat">Cyber &amp; Zero Trust</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>SOC Tier-1/2/3 Autonomous Incident Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> SOC AI copilots re-investigate known IOCs, forget playbook exceptions, and lack tamper-evident evidence chains during high-tempo incident response.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Retains signed IOC linkages, remediation outcomes, and forensic bundle exports so every automated triage action links back to verifiable source evidence.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Ed25519 signed ledger, forensic export bundles, Batman Mode active defense, secret screening.</div>
+          <div class="uc-out"><span>Outcome</span> Shorter mean-time-to-investigate and court-ready incident chronology.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Cyber &amp; Zero Trust" data-search="7 cyber &amp; zero trust continuous ato (cato) evidence &amp; control memory topology 2 (enterprise federation) security engineers assemble ato artifacts manually every cycle because rationale for waivers, poa&amp;ms, and compensating controls disappears in chat threads. indexes control mappings, exception approvals, test outcomes, and expiration dates as versioned, signed memory records queryable by issos and automation. hash-chained provenance, ttl/expiry tracking, multi-stage approval workflows, audit export. always-current audit evidence supporting teams pursuing cato workflows.">
+        <div class="uc-head">
+          <div class="uc-num">#07</div>
+          <div class="uc-badges">
+            <span class="badge cat">Cyber &amp; Zero Trust</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Continuous ATO (cATO) Evidence &amp; Control Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Security engineers assemble ATO artifacts manually every cycle because rationale for waivers, POA&amp;Ms, and compensating controls disappears in chat threads.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Indexes control mappings, exception approvals, test outcomes, and expiration dates as versioned, signed memory records queryable by ISSOs and automation.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Hash-chained provenance, TTL/expiry tracking, multi-stage approval workflows, audit export.</div>
+          <div class="uc-out"><span>Outcome</span> Always-current audit evidence supporting teams pursuing cATO workflows.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Cyber &amp; Zero Trust" data-search="8 cyber &amp; zero trust zero-trust ai agent identity &amp; non-human identity (nhi) governance topology 2 (enterprise federation) agencies deploying dozens of agentic workflows struggle to attribute which agent wrote, modified, or acted on sensitive operational state. binds every write to a cryptographic ed25519 agent identity with role-grounded capability checks, anti-spoofing enforcement, and separate key lifecycles. key registration &amp; rotation, reserved identity enforcement, 32 asi-hard knobs, 25 ef checks. verifiable non-repudiation for every ai-generated state transition.">
+        <div class="uc-head">
+          <div class="uc-num">#08</div>
+          <div class="uc-badges">
+            <span class="badge cat">Cyber &amp; Zero Trust</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Zero-Trust AI Agent Identity &amp; Non-Human Identity (NHI) Governance</h3>
+        <p class="uc-prob"><b>Challenge:</b> Agencies deploying dozens of agentic workflows struggle to attribute which agent wrote, modified, or acted on sensitive operational state.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Binds every write to a cryptographic Ed25519 agent identity with role-grounded capability checks, anti-spoofing enforcement, and separate key lifecycles.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Key registration &amp; rotation, reserved identity enforcement, 32 ASI-Hard knobs, 25 EF checks.</div>
+          <div class="uc-out"><span>Outcome</span> Verifiable non-repudiation for every AI-generated state transition.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Cyber &amp; Zero Trust" data-search="9 cyber &amp; zero trust active defense against prompt-injection &amp; memory poisoning topology 1 or 2 + batman mode adversarial inputs in emails, web fetches, or tickets can poison an agent&#x27;s long-term memory, subtly altering future tool calls and recommendations. screens inbound writes at the door, quarantines untrusted content, blocks secret leaks, and applies batman mode active defense with deterministic kill-switch stoppability. quarantine-at-the-door, secret detector screening, structural record_stop veto, batman mode forms 1-7. hardened long-term memory resistant to indirect injection and self-echo drift.">
+        <div class="uc-head">
+          <div class="uc-num">#09</div>
+          <div class="uc-badges">
+            <span class="badge cat">Cyber &amp; Zero Trust</span>
+            <span class="badge topo-hybrid">Topology 1 or 2 + Batman Mode</span>
+          </div>
+        </div>
+        <h3>Active Defense Against Prompt-Injection &amp; Memory Poisoning</h3>
+        <p class="uc-prob"><b>Challenge:</b> Adversarial inputs in emails, web fetches, or tickets can poison an agent&#x27;s long-term memory, subtly altering future tool calls and recommendations.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Screens inbound writes at the door, quarantines untrusted content, blocks secret leaks, and applies Batman Mode active defense with deterministic kill-switch stoppability.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Quarantine-at-the-door, secret detector screening, structural record_stop veto, Batman Mode Forms 1-7.</div>
+          <div class="uc-out"><span>Outcome</span> Hardened long-term memory resistant to indirect injection and self-echo drift.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Cyber &amp; Zero Trust" data-search="10 cyber &amp; zero trust vulnerability triage &amp; patch-exception recall topology 2 (enterprise federation) appsec teams lose track of why specific cves were mitigated, accepted, or deferred across sprawling microservice portfolios and contract teams. maintains linked vulnerability-to-service-to-waiver graphs across postgresql + apache age with expiration alerts and superseding remediation history. bi-temporal history, graph path tracing, signed exception approvals, rbac. eliminates duplicate triage cycles and flags expired risk acceptances automatically.">
+        <div class="uc-head">
+          <div class="uc-num">#10</div>
+          <div class="uc-badges">
+            <span class="badge cat">Cyber &amp; Zero Trust</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Vulnerability Triage &amp; Patch-Exception Recall</h3>
+        <p class="uc-prob"><b>Challenge:</b> AppSec teams lose track of why specific CVEs were mitigated, accepted, or deferred across sprawling microservice portfolios and contract teams.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Maintains linked vulnerability-to-service-to-waiver graphs across PostgreSQL + Apache AGE with expiration alerts and superseding remediation history.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Bi-temporal history, graph path tracing, signed exception approvals, RBAC.</div>
+          <div class="uc-out"><span>Outcome</span> Eliminates duplicate triage cycles and flags expired risk acceptances automatically.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Cyber &amp; Zero Trust" data-search="11 cyber &amp; zero trust insider-threat &amp; cross-session behavioral baseline context topology 2 (enterprise federation) alert-review agents need longitudinal context on approved maintenance windows, travel waivers, and prior false-positive adjudications without exposing raw pii. stores scoped, encrypted summaries with ttl retention and strict compartmented namespaces so investigators review only authorized policy context. zero-touch at-rest encryption, compartmented namespaces, cryptographic erasure, audit logs. fewer false escalations while preserving strict least-privilege separation.">
+        <div class="uc-head">
+          <div class="uc-num">#11</div>
+          <div class="uc-badges">
+            <span class="badge cat">Cyber &amp; Zero Trust</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Insider-Threat &amp; Cross-Session Behavioral Baseline Context</h3>
+        <p class="uc-prob"><b>Challenge:</b> Alert-review agents need longitudinal context on approved maintenance windows, travel waivers, and prior false-positive adjudications without exposing raw PII.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Stores scoped, encrypted summaries with TTL retention and strict compartmented namespaces so investigators review only authorized policy context.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Zero-touch at-rest encryption, compartmented namespaces, cryptographic erasure, audit logs.</div>
+          <div class="uc-out"><span>Outcome</span> Fewer false escalations while preserving strict least-privilege separation.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Acquisition &amp; Legal" data-search="12 acquisition &amp; legal far/dfars contracting &amp; source-selection continuity topology 2 (enterprise federation) multi-year procurements span turnover of cos, cors, and evaluators, losing justification behind q&amp;a clarifications, amendments, and evaluation criteria. captures dated solicitation interpretations, amendment lineage, and signed reviewer determinations inside tamper-evident procurement namespaces. append-only revision ledger, signed attestations, namespace acls, forensic export. defensible procurement record reducing protest risk and onboarding delays.">
+        <div class="uc-head">
+          <div class="uc-num">#12</div>
+          <div class="uc-badges">
+            <span class="badge cat">Acquisition &amp; Legal</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>FAR/DFARS Contracting &amp; Source-Selection Continuity</h3>
+        <p class="uc-prob"><b>Challenge:</b> Multi-year procurements span turnover of COs, CORs, and evaluators, losing justification behind Q&amp;A clarifications, amendments, and evaluation criteria.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Captures dated solicitation interpretations, amendment lineage, and signed reviewer determinations inside tamper-evident procurement namespaces.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Append-only revision ledger, signed attestations, namespace ACLs, forensic export.</div>
+          <div class="uc-out"><span>Outcome</span> Defensible procurement record reducing protest risk and onboarding delays.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Acquisition &amp; Legal" data-search="13 acquisition &amp; legal contracting officer representative (cor) deliverable tracking topology 1 or 2 cors oversee multiple task orders and vendor deliverables across pdfs, emails, and status meetings where missed sla nuances compound silently. links contract clauses, acceptance criteria, milestone approvals, and deficiency notices in a single recallable graph queried via mcp or cli. typed action state machine, approval gates, deadline ttl metadata, audit trail. tighter vendor accountability and faster invoice/deliverable verification.">
+        <div class="uc-head">
+          <div class="uc-num">#13</div>
+          <div class="uc-badges">
+            <span class="badge cat">Acquisition &amp; Legal</span>
+            <span class="badge topo-hybrid">Topology 1 or 2</span>
+          </div>
+        </div>
+        <h3>Contracting Officer Representative (COR) Deliverable Tracking</h3>
+        <p class="uc-prob"><b>Challenge:</b> CORs oversee multiple task orders and vendor deliverables across PDFs, emails, and status meetings where missed SLA nuances compound silently.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Links contract clauses, acceptance criteria, milestone approvals, and deficiency notices in a single recallable graph queried via MCP or CLI.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Typed action state machine, approval gates, deadline TTL metadata, audit trail.</div>
+          <div class="uc-out"><span>Outcome</span> Tighter vendor accountability and faster invoice/deliverable verification.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Acquisition &amp; Legal" data-search="14 acquisition &amp; legal general counsel &amp; agency policy interpretation precedent topology 2 (enterprise federation) legal counsel answers recurring questions about ethics, privacy, and statutory authority without a consistent, versioned repository of prior opinions. preserves signed legal determinations with supersession links so when a rule or executive order updates, older interpretations remain auditable but flagged superseded. supersession lineage, citation-backed recall, access-controlled namespaces. consistent agency-wide guidance with zero silent citation of outdated opinions.">
+        <div class="uc-head">
+          <div class="uc-num">#14</div>
+          <div class="uc-badges">
+            <span class="badge cat">Acquisition &amp; Legal</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>General Counsel &amp; Agency Policy Interpretation Precedent</h3>
+        <p class="uc-prob"><b>Challenge:</b> Legal counsel answers recurring questions about ethics, privacy, and statutory authority without a consistent, versioned repository of prior opinions.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Preserves signed legal determinations with supersession links so when a rule or executive order updates, older interpretations remain auditable but flagged superseded.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Supersession lineage, citation-backed recall, access-controlled namespaces.</div>
+          <div class="uc-out"><span>Outcome</span> Consistent agency-wide guidance with zero silent citation of outdated opinions.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Acquisition &amp; Legal" data-search="15 acquisition &amp; legal legislative analysis &amp; appropriations traceability topology 1 or 2 budget and policy analysts cross-reference bill language, committee reports, and prior-year execution constraints across tight congressional turnaround windows. ingests structured policy memos with source provenance links, enabling multi-hop semantic + graph recall with exact citation grounding. source-backed memory records, semantic + fts hybrid search, read-only mcp profile. accelerated congressional response drafting grounded in verified agency positions.">
+        <div class="uc-head">
+          <div class="uc-num">#15</div>
+          <div class="uc-badges">
+            <span class="badge cat">Acquisition &amp; Legal</span>
+            <span class="badge topo-hybrid">Topology 1 or 2</span>
+          </div>
+        </div>
+        <h3>Legislative Analysis &amp; Appropriations Traceability</h3>
+        <p class="uc-prob"><b>Challenge:</b> Budget and policy analysts cross-reference bill language, committee reports, and prior-year execution constraints across tight congressional turnaround windows.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Ingests structured policy memos with source provenance links, enabling multi-hop semantic + graph recall with exact citation grounding.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Source-backed memory records, semantic + FTS hybrid search, read-only MCP profile.</div>
+          <div class="uc-out"><span>Outcome</span> Accelerated congressional response drafting grounded in verified agency positions.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Civilian &amp; Health" data-search="16 civilian &amp; health veteran &amp; citizen case-continuity memory topology 2 (enterprise federation) long-running benefits, disability, or licensing cases stall when staff or assisting ai agents re-read hundreds of pages from scratch at every touchpoint. stores structured case milestones, determination rationales, and cryptographic erasure markers inside encrypted, access-controlled case namespaces. encryption at rest, namespace scoping, cryptographic erasure, immutable access audit. faster, more consistent case progression with full decision explainability.">
+        <div class="uc-head">
+          <div class="uc-num">#16</div>
+          <div class="uc-badges">
+            <span class="badge cat">Civilian &amp; Health</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Veteran &amp; Citizen Case-Continuity Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Long-running benefits, disability, or licensing cases stall when staff or assisting AI agents re-read hundreds of pages from scratch at every touchpoint.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Stores structured case milestones, determination rationales, and cryptographic erasure markers inside encrypted, access-controlled case namespaces.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Encryption at rest, namespace scoping, cryptographic erasure, immutable access audit.</div>
+          <div class="uc-out"><span>Outcome</span> Faster, more consistent case progression with full decision explainability.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Civilian &amp; Health" data-search="17 civilian &amp; health clinical research &amp; regulatory submission institutional memory topology 2 (enterprise federation) public-health agencies and research labs lose rationale behind protocol deviations, assay calibrations, and safety-signal evaluations across multi-year studies. maintains signed protocol histories, linked adverse-event investigations, and reproducible methodology records across collaborating research groups. ed25519 provenance, versioned entity timelines, exportable forensic archives. faster regulatory review cycles and stronger reproducibility of findings.">
+        <div class="uc-head">
+          <div class="uc-num">#17</div>
+          <div class="uc-badges">
+            <span class="badge cat">Civilian &amp; Health</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Clinical Research &amp; Regulatory Submission Institutional Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Public-health agencies and research labs lose rationale behind protocol deviations, assay calibrations, and safety-signal evaluations across multi-year studies.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Maintains signed protocol histories, linked adverse-event investigations, and reproducible methodology records across collaborating research groups.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Ed25519 provenance, versioned entity timelines, exportable forensic archives.</div>
+          <div class="uc-out"><span>Outcome</span> Faster regulatory review cycles and stronger reproducibility of findings.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Civilian &amp; Health" data-search="18 civilian &amp; health disaster response &amp; emergency operations center (eoc) memory topology 1 → 2 (hybrid) during hurricanes, wildfires, or public-health emergencies, rotating eoc shifts lose track of resource requests, shelter capacities, and mutual-aid agreements. deployable offline on field laptops via sqlite singleton and synchronized into regional postgresql clusters whenever comms stabilize. offline-first resilience, signed handoff entries, conflict-preserving sync, ttl expiry. reliable cross-shift situational awareness under degraded infrastructure.">
+        <div class="uc-head">
+          <div class="uc-num">#18</div>
+          <div class="uc-badges">
+            <span class="badge cat">Civilian &amp; Health</span>
+            <span class="badge topo-hybrid">Topology 1 → 2 (Hybrid)</span>
+          </div>
+        </div>
+        <h3>Disaster Response &amp; Emergency Operations Center (EOC) Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> During hurricanes, wildfires, or public-health emergencies, rotating EOC shifts lose track of resource requests, shelter capacities, and mutual-aid agreements.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Deployable offline on field laptops via SQLite singleton and synchronized into regional PostgreSQL clusters whenever comms stabilize.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Offline-first resilience, signed handoff entries, conflict-preserving sync, TTL expiry.</div>
+          <div class="uc-out"><span>Outcome</span> Reliable cross-shift situational awareness under degraded infrastructure.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Civilian &amp; Health" data-search="19 civilian &amp; health cross-agency fraud, waste &amp; abuse investigation graph topology 2 (enterprise federation) investigators miss cross-program patterns because ai assistants reviewing grants or claims cannot traverse linked entities across separate silos. leverages postgresql + apache age graph traversal with strict rbac and provenance so authorized analysts uncover entity links and shared anomalies. graph path queries, strict caller-context gating, signed audit ledger, secret redaction. earlier detection of coordinated billing, grant, or contractor anomalies.">
+        <div class="uc-head">
+          <div class="uc-num">#19</div>
+          <div class="uc-badges">
+            <span class="badge cat">Civilian &amp; Health</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Cross-Agency Fraud, Waste &amp; Abuse Investigation Graph</h3>
+        <p class="uc-prob"><b>Challenge:</b> Investigators miss cross-program patterns because AI assistants reviewing grants or claims cannot traverse linked entities across separate silos.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Leverages PostgreSQL + Apache AGE graph traversal with strict RBAC and provenance so authorized analysts uncover entity links and shared anomalies.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Graph path queries, strict caller-context gating, signed audit ledger, secret redaction.</div>
+          <div class="uc-out"><span>Outcome</span> Earlier detection of coordinated billing, grant, or contractor anomalies.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Civilian &amp; Health" data-search="20 civilian &amp; health grant lifecycle &amp; sub-recipient compliance memory topology 1 or 2 program officers juggle thousands of awards, progress reports, and audit findings across multi-year periods of performance with frequent staff rotation. tracks grantee risk flags, corrective-action commitments, and historical site-visit notes inside durable, searchable award namespaces. typed action transitions, owner scoping, immutable audit history, exportable bundles. cleaner single-audit outcomes and fewer lost compliance follow-ups.">
+        <div class="uc-head">
+          <div class="uc-num">#20</div>
+          <div class="uc-badges">
+            <span class="badge cat">Civilian &amp; Health</span>
+            <span class="badge topo-hybrid">Topology 1 or 2</span>
+          </div>
+        </div>
+        <h3>Grant Lifecycle &amp; Sub-Recipient Compliance Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Program officers juggle thousands of awards, progress reports, and audit findings across multi-year periods of performance with frequent staff rotation.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Tracks grantee risk flags, corrective-action commitments, and historical site-visit notes inside durable, searchable award namespaces.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Typed action transitions, owner scoping, immutable audit history, exportable bundles.</div>
+          <div class="uc-out"><span>Outcome</span> Cleaner single-audit outcomes and fewer lost compliance follow-ups.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Science &amp; Infra" data-search="21 science &amp; infra national lab &amp; hpc experiment reproducibility ledger topology 1 or 2 autonomous lab agents and researchers run thousands of simulations without a durable record linking hyperparameters, software versions, failures, and results. stores compact structured experiment memories, negative results, and causal links across model upgrades so teams stop repeating dead-end runs. model-neutral storage, content hashing, multi-agent namespace isolation. higher compute roi and reproducible scientific provenance across teams.">
+        <div class="uc-head">
+          <div class="uc-num">#21</div>
+          <div class="uc-badges">
+            <span class="badge cat">Science &amp; Infra</span>
+            <span class="badge topo-hybrid">Topology 1 or 2</span>
+          </div>
+        </div>
+        <h3>National Lab &amp; HPC Experiment Reproducibility Ledger</h3>
+        <p class="uc-prob"><b>Challenge:</b> Autonomous lab agents and researchers run thousands of simulations without a durable record linking hyperparameters, software versions, failures, and results.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Stores compact structured experiment memories, negative results, and causal links across model upgrades so teams stop repeating dead-end runs.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Model-neutral storage, content hashing, multi-agent namespace isolation.</div>
+          <div class="uc-out"><span>Outcome</span> Higher compute ROI and reproducible scientific provenance across teams.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Science &amp; Infra" data-search="22 science &amp; infra critical infrastructure ot/it maintenance &amp; asset history topology 1 (edge/air-gapped) grid, water, rail, and facility technicians rely on tribal knowledge of legacy controllers, recurring faults, and safe lockout/tagout quirks. runs completely air-gapped on ruggedized edge hardware or enclave servers, giving diagnostic agents instant recall of site-specific repair history. zero external dependencies, offline operation, read-only field profile, signed edits. faster fault isolation and preserved institutional knowledge as experts retire.">
+        <div class="uc-head">
+          <div class="uc-num">#22</div>
+          <div class="uc-badges">
+            <span class="badge cat">Science &amp; Infra</span>
+            <span class="badge topo-edge">Topology 1 (Edge/Air-Gapped)</span>
+          </div>
+        </div>
+        <h3>Critical Infrastructure OT/IT Maintenance &amp; Asset History</h3>
+        <p class="uc-prob"><b>Challenge:</b> Grid, water, rail, and facility technicians rely on tribal knowledge of legacy controllers, recurring faults, and safe lockout/tagout quirks.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Runs completely air-gapped on ruggedized edge hardware or enclave servers, giving diagnostic agents instant recall of site-specific repair history.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Zero external dependencies, offline operation, read-only field profile, signed edits.</div>
+          <div class="uc-out"><span>Outcome</span> Faster fault isolation and preserved institutional knowledge as experts retire.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Science &amp; Infra" data-search="23 science &amp; infra space &amp; autonomous systems telemetry context topology 1 → 2 (hybrid) ground-segment copilots analyze recurring spacecraft anomalies and command constraints across decades-long missions with evolving ground software. separates durable mission-rule memory from swappable ai models, linking anomaly signatures, flight-rule waivers, and verified recovery procedures. append-only history, deterministic schema v109, cryptographic verification. long-horizon mission continuity immune to llm vendor churn.">
+        <div class="uc-head">
+          <div class="uc-num">#23</div>
+          <div class="uc-badges">
+            <span class="badge cat">Science &amp; Infra</span>
+            <span class="badge topo-hybrid">Topology 1 → 2 (Hybrid)</span>
+          </div>
+        </div>
+        <h3>Space &amp; Autonomous Systems Telemetry Context</h3>
+        <p class="uc-prob"><b>Challenge:</b> Ground-segment copilots analyze recurring spacecraft anomalies and command constraints across decades-long missions with evolving ground software.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Separates durable mission-rule memory from swappable AI models, linking anomaly signatures, flight-rule waivers, and verified recovery procedures.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Append-only history, deterministic schema v109, cryptographic verification.</div>
+          <div class="uc-out"><span>Outcome</span> Long-horizon mission continuity immune to LLM vendor churn.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Oversight &amp; FOIA" data-search="24 oversight &amp; foia foia, inspector general &amp; litigation hold readiness topology 2 (enterprise federation) responding to foia requests, ig audits, or congressional inquiries fails when ai assistant reasoning and source references vanish after a session ends. captures every recalled reference, decision record, and redaction/erasure event in verifiable, exportable forensic bundles with deterministic timestamps. forensic export bundles, hash-chained audit trail, cryptographic erasure proofs. dramatically lower discovery burden and defensible public-records responses.">
+        <div class="uc-head">
+          <div class="uc-num">#24</div>
+          <div class="uc-badges">
+            <span class="badge cat">Oversight &amp; FOIA</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>FOIA, Inspector General &amp; Litigation Hold Readiness</h3>
+        <p class="uc-prob"><b>Challenge:</b> Responding to FOIA requests, IG audits, or congressional inquiries fails when AI assistant reasoning and source references vanish after a session ends.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Captures every recalled reference, decision record, and redaction/erasure event in verifiable, exportable forensic bundles with deterministic timestamps.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Forensic export bundles, hash-chained audit trail, cryptographic erasure proofs.</div>
+          <div class="uc-out"><span>Outcome</span> Dramatically lower discovery burden and defensible public-records responses.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Oversight &amp; FOIA" data-search="25 oversight &amp; foia model-neutral federal ai vendor independence topology 1 &amp; 2 agencies risk lock-in when institutional memory lives inside a single commercial llm vendor&#x27;s proprietary chat history or cloud assistant. decouples durable organizational memory from inference models via open apache-2.0 mcp/http/cli/sdk interfaces — swap local or approved frontier models freely. open apache-2.0 license, standard mcp protocol, portable sqlite/postgresql storage, cyclonedx sbom. zero vendor lock-in and long-term data sovereignty across model generations.">
+        <div class="uc-head">
+          <div class="uc-num">#25</div>
+          <div class="uc-badges">
+            <span class="badge cat">Oversight &amp; FOIA</span>
+            <span class="badge topo-hybrid">Topology 1 &amp; 2</span>
+          </div>
+        </div>
+        <h3>Model-Neutral Federal AI Vendor Independence</h3>
+        <p class="uc-prob"><b>Challenge:</b> Agencies risk lock-in when institutional memory lives inside a single commercial LLM vendor&#x27;s proprietary chat history or cloud assistant.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Decouples durable organizational memory from inference models via open Apache-2.0 MCP/HTTP/CLI/SDK interfaces — swap local or approved frontier models freely.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Open Apache-2.0 license, standard MCP protocol, portable SQLite/PostgreSQL storage, CycloneDX SBOM.</div>
+          <div class="uc-out"><span>Outcome</span> Zero vendor lock-in and long-term data sovereignty across model generations.</div>
+        </div>
+      </article>
+      <article class="uc-card robot" data-cat="Robotics, Drones &amp; AV" data-search="26 robotics, drones &amp; av search-and-rescue (sar) humanoid robots &amp; drone swarms topology 1 → 2 (hybrid) after earthquakes, collapses, or floods, rotating sar robot teams and autonomous drones lose track of already-cleared structures, hazard zones, and weak-signal survivor clues when comms drop. stores outer-loop mission state, cleared-grid records, structural-hazard notes, and battery/sensor quirks locally on sqlite edge binaries and syncs signed updates to command hubs when links return (real-time flight/motor control stays local on-robot). offline-first sqlite edge, signed handoff events, conflict-preserving sync, zero cloud dependency. faster, safer peaceful survivor recovery with zero duplicated search grids.">
+        <div class="uc-head">
+          <div class="uc-num">#26 · NEW 2027+</div>
+          <div class="uc-badges">
+            <span class="badge cat robot-b">Robotics, Drones &amp; AV</span>
+            <span class="badge topo-hybrid">Topology 1 → 2 (Hybrid)</span>
+          </div>
+        </div>
+        <h3>Search-and-Rescue (SAR) Humanoid Robots &amp; Drone Swarms</h3>
+        <p class="uc-prob"><b>Challenge:</b> After earthquakes, collapses, or floods, rotating SAR robot teams and autonomous drones lose track of already-cleared structures, hazard zones, and weak-signal survivor clues when comms drop.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Stores outer-loop mission state, cleared-grid records, structural-hazard notes, and battery/sensor quirks locally on SQLite edge binaries and syncs signed updates to command hubs when links return (real-time flight/motor control stays local on-robot).</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Offline-first SQLite edge, signed handoff events, conflict-preserving sync, zero cloud dependency.</div>
+          <div class="uc-out"><span>Outcome</span> Faster, safer peaceful survivor recovery with zero duplicated search grids.</div>
+        </div>
+      </article>
+      <article class="uc-card robot" data-cat="Robotics, Drones &amp; AV" data-search="27 robotics, drones &amp; av wildfire mapping, containment support &amp; aerial inspection drones topology 1 → 2 (hybrid) wildland-fire aviation and autonomous mapping drones rotate crews across multi-week incidents, forgetting wind-corridor anomalies, spot-fire history, and temporary flight-restriction updates. retains timestamped hotspot histories, retardant-drop outcomes, airspace notices, and drone airframe calibration notes in durable namespaces shared across agencies. bi-temporal validity windows, provenance links, ttl expiry for temporary tfrs, read-only mcp field profile. stronger interagency situational awareness for firefighters and safer airspace coordination.">
+        <div class="uc-head">
+          <div class="uc-num">#27 · NEW 2027+</div>
+          <div class="uc-badges">
+            <span class="badge cat robot-b">Robotics, Drones &amp; AV</span>
+            <span class="badge topo-hybrid">Topology 1 → 2 (Hybrid)</span>
+          </div>
+        </div>
+        <h3>Wildfire Mapping, Containment Support &amp; Aerial Inspection Drones</h3>
+        <p class="uc-prob"><b>Challenge:</b> Wildland-fire aviation and autonomous mapping drones rotate crews across multi-week incidents, forgetting wind-corridor anomalies, spot-fire history, and temporary flight-restriction updates.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Retains timestamped hotspot histories, retardant-drop outcomes, airspace notices, and drone airframe calibration notes in durable namespaces shared across agencies.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Bi-temporal validity windows, provenance links, TTL expiry for temporary TFRs, read-only MCP field profile.</div>
+          <div class="uc-out"><span>Outcome</span> Stronger interagency situational awareness for firefighters and safer airspace coordination.</div>
+        </div>
+      </article>
+      <article class="uc-card robot" data-cat="Robotics, Drones &amp; AV" data-search="28 robotics, drones &amp; av bridge, dam, rail &amp; grid infrastructure inspection drones &amp; crawlers topology 2 (enterprise federation) public-works inspection robots detect cracks, corrosion, or insulator wear across thousands of assets, but year-over-year comparisons vanish across vendor software silos. links asset ids, crack-progression notes, repair tickets, and sensor-model metadata in postgresql + apache age + pgvector so inspection agents spot compounding degradation early. model-neutral vendor independence, append-only revision history, signed engineering sign-offs. earlier preventive maintenance on civilian bridges, dams, power lines, and transit rail.">
+        <div class="uc-head">
+          <div class="uc-num">#28 · NEW 2027+</div>
+          <div class="uc-badges">
+            <span class="badge cat robot-b">Robotics, Drones &amp; AV</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Bridge, Dam, Rail &amp; Grid Infrastructure Inspection Drones &amp; Crawlers</h3>
+        <p class="uc-prob"><b>Challenge:</b> Public-works inspection robots detect cracks, corrosion, or insulator wear across thousands of assets, but year-over-year comparisons vanish across vendor software silos.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Links asset IDs, crack-progression notes, repair tickets, and sensor-model metadata in PostgreSQL + Apache AGE + pgvector so inspection agents spot compounding degradation early.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Model-neutral vendor independence, append-only revision history, signed engineering sign-offs.</div>
+          <div class="uc-out"><span>Outcome</span> Earlier preventive maintenance on civilian bridges, dams, power lines, and transit rail.</div>
+        </div>
+      </article>
+      <article class="uc-card robot" data-cat="Robotics, Drones &amp; AV" data-search="29 robotics, drones &amp; av humanitarian disaster-relief logistics &amp; supply-drop aircraft topology 1 → 2 (hybrid) autonomous cargo planes, evtols, and relief drones delivering food, water, and medicine lose track of damaged landing zones, shelter needs, and cold-chain constraints across shifting teams. maintains durable depot-to-shelter demand graphs, verified landing-zone clearances, and signed delivery proofs syncing over intermittent satellite/mesh links. zero-touch at-rest sealing, ed25519 delivery attestations, offline resilience, namespace acls. higher on-time humanitarian aid delivery with auditable chain-of-custody.">
+        <div class="uc-head">
+          <div class="uc-num">#29 · NEW 2027+</div>
+          <div class="uc-badges">
+            <span class="badge cat robot-b">Robotics, Drones &amp; AV</span>
+            <span class="badge topo-hybrid">Topology 1 → 2 (Hybrid)</span>
+          </div>
+        </div>
+        <h3>Humanitarian Disaster-Relief Logistics &amp; Supply-Drop Aircraft</h3>
+        <p class="uc-prob"><b>Challenge:</b> Autonomous cargo planes, eVTOLs, and relief drones delivering food, water, and medicine lose track of damaged landing zones, shelter needs, and cold-chain constraints across shifting teams.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Maintains durable depot-to-shelter demand graphs, verified landing-zone clearances, and signed delivery proofs syncing over intermittent satellite/mesh links.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Zero-touch at-rest sealing, Ed25519 delivery attestations, offline resilience, namespace ACLs.</div>
+          <div class="uc-out"><span>Outcome</span> Higher on-time humanitarian aid delivery with auditable chain-of-custody.</div>
+        </div>
+      </article>
+      <article class="uc-card robot" data-cat="Robotics, Drones &amp; AV" data-search="30 robotics, drones &amp; av maritime safety, harbor buoy &amp; environmental survey boats topology 1 → 2 (hybrid) uncrewed surface vessels (usvs) and harbor-safety boats conducting legal buoy checks, hydrographic surveys, or oil-spill monitoring lose long-horizon sea-state and submerged-hazard notes. equips vessels with edge sqlite recall that syncs signed hazard advisories, spill-drift observations, and propulsion maintenance logs back to shore-side agencies. zero external dependencies at sea, tamper-evident logs, scoped peer replication. safer civilian waterways, faster environmental response, and lower survey costs.">
+        <div class="uc-head">
+          <div class="uc-num">#30 · NEW 2027+</div>
+          <div class="uc-badges">
+            <span class="badge cat robot-b">Robotics, Drones &amp; AV</span>
+            <span class="badge topo-hybrid">Topology 1 → 2 (Hybrid)</span>
+          </div>
+        </div>
+        <h3>Maritime Safety, Harbor Buoy &amp; Environmental Survey Boats</h3>
+        <p class="uc-prob"><b>Challenge:</b> Uncrewed surface vessels (USVs) and harbor-safety boats conducting legal buoy checks, hydrographic surveys, or oil-spill monitoring lose long-horizon sea-state and submerged-hazard notes.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Equips vessels with edge SQLite recall that syncs signed hazard advisories, spill-drift observations, and propulsion maintenance logs back to shore-side agencies.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Zero external dependencies at sea, tamper-evident logs, scoped peer replication.</div>
+          <div class="uc-out"><span>Outcome</span> Safer civilian waterways, faster environmental response, and lower survey costs.</div>
+        </div>
+      </article>
+      <article class="uc-card robot" data-cat="Robotics, Drones &amp; AV" data-search="31 robotics, drones &amp; av autonomous public transit, campus shuttles &amp; depot vehicles topology 2 (enterprise federation) municipal autonomous buses, airport shuttles, and ada-assistive vans repeat edge-case routing hiccups (construction detours, curb cuts, weather quirks) across separate depot fleets. shares verified outer-loop route advisories, curb-accessibility notes, and maintenance follow-ups across municipal transit agencies via signed federated namespaces. role-scoped rbac, ttl expiry for temporary detours, immutable safety-review audit trail. smoother, safer public mobility and faster fleet-wide rollout of verified route fixes.">
+        <div class="uc-head">
+          <div class="uc-num">#31 · NEW 2027+</div>
+          <div class="uc-badges">
+            <span class="badge cat robot-b">Robotics, Drones &amp; AV</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Autonomous Public Transit, Campus Shuttles &amp; Depot Vehicles</h3>
+        <p class="uc-prob"><b>Challenge:</b> Municipal autonomous buses, airport shuttles, and ADA-assistive vans repeat edge-case routing hiccups (construction detours, curb cuts, weather quirks) across separate depot fleets.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Shares verified outer-loop route advisories, curb-accessibility notes, and maintenance follow-ups across municipal transit agencies via signed federated namespaces.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Role-scoped RBAC, TTL expiry for temporary detours, immutable safety-review audit trail.</div>
+          <div class="uc-out"><span>Outcome</span> Smoother, safer public mobility and faster fleet-wide rollout of verified route fixes.</div>
+        </div>
+      </article>
+      <article class="uc-card robot" data-cat="Robotics, Drones &amp; AV" data-search="32 robotics, drones &amp; av va &amp; federal hospital assistive humanoid &amp; delivery robotics topology 2 (enterprise federation) hospital delivery robots and assistive humanoids moving linens, labs, or equipment forget ward-specific peak congestion, elevator quirks, and approved quiet-hour rules across shifts. captures facility-specific workflows, infection-control protocols, and maintenance calibration history in encrypted, on-prem agency namespaces with zero public-cloud leak. on-prem data sovereignty, encryption at rest, cryptographic erasure, quarantine-at-the-door. more reliable bedside logistics freeing clinical staff for direct patient care.">
+        <div class="uc-head">
+          <div class="uc-num">#32 · NEW 2027+</div>
+          <div class="uc-badges">
+            <span class="badge cat robot-b">Robotics, Drones &amp; AV</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>VA &amp; Federal Hospital Assistive Humanoid &amp; Delivery Robotics</h3>
+        <p class="uc-prob"><b>Challenge:</b> Hospital delivery robots and assistive humanoids moving linens, labs, or equipment forget ward-specific peak congestion, elevator quirks, and approved quiet-hour rules across shifts.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Captures facility-specific workflows, infection-control protocols, and maintenance calibration history in encrypted, on-prem agency namespaces with zero public-cloud leak.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> On-prem data sovereignty, encryption at rest, cryptographic erasure, quarantine-at-the-door.</div>
+          <div class="uc-out"><span>Outcome</span> More reliable bedside logistics freeing clinical staff for direct patient care.</div>
+        </div>
+      </article>
+      <article class="uc-card robot" data-cat="Robotics, Drones &amp; AV" data-search="33 robotics, drones &amp; av national park, wildlife conservation &amp; environmental drones/boats topology 1 → 2 (hybrid) non-lethal conservation drones, autonomous survey boats, and trail robots track invasive species, watershed health, and habitat recovery over years of shifting seasonal researchers. preserves longitudinal site observations, sensor-version provenance, and negative-result surveys independent of which ai vision model analyzed the imagery. model-neutral schema v109, provenance lineage, open apache-2.0 storage, long-horizon durability. compounding multi-decade environmental science unaffected by vendor churn.">
+        <div class="uc-head">
+          <div class="uc-num">#33 · NEW 2027+</div>
+          <div class="uc-badges">
+            <span class="badge cat robot-b">Robotics, Drones &amp; AV</span>
+            <span class="badge topo-hybrid">Topology 1 → 2 (Hybrid)</span>
+          </div>
+        </div>
+        <h3>National Park, Wildlife Conservation &amp; Environmental Drones/Boats</h3>
+        <p class="uc-prob"><b>Challenge:</b> Non-lethal conservation drones, autonomous survey boats, and trail robots track invasive species, watershed health, and habitat recovery over years of shifting seasonal researchers.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Preserves longitudinal site observations, sensor-version provenance, and negative-result surveys independent of which AI vision model analyzed the imagery.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Model-neutral schema v109, provenance lineage, open Apache-2.0 storage, long-horizon durability.</div>
+          <div class="uc-out"><span>Outcome</span> Compounding multi-decade environmental science unaffected by vendor churn.</div>
+        </div>
+      </article>
+      <article class="uc-card robot" data-cat="Robotics, Drones &amp; AV" data-search="34 robotics, drones &amp; av postal, remote rural &amp; campus-logistics autonomous trucks &amp; vans topology 1 → 2 (hybrid) peaceful cargo trucks, rural supply vans, and campus delivery robots lose site-specific loading-dock constraints, gate codes (screened!), weather diversions, and fleet fault patterns. screens secrets at the door while retaining structured dock rules, seasonal road closures, and predictive maintenance alerts across distributed hubs. inbound secret screening, signed operational entries, hub-to-hub mtls replication. higher on-time civilian logistics and lower per-mile operating cost.">
+        <div class="uc-head">
+          <div class="uc-num">#34 · NEW 2027+</div>
+          <div class="uc-badges">
+            <span class="badge cat robot-b">Robotics, Drones &amp; AV</span>
+            <span class="badge topo-hybrid">Topology 1 → 2 (Hybrid)</span>
+          </div>
+        </div>
+        <h3>Postal, Remote Rural &amp; Campus-Logistics Autonomous Trucks &amp; Vans</h3>
+        <p class="uc-prob"><b>Challenge:</b> Peaceful cargo trucks, rural supply vans, and campus delivery robots lose site-specific loading-dock constraints, gate codes (screened!), weather diversions, and fleet fault patterns.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Screens secrets at the door while retaining structured dock rules, seasonal road closures, and predictive maintenance alerts across distributed hubs.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Inbound secret screening, signed operational entries, hub-to-hub mTLS replication.</div>
+          <div class="uc-out"><span>Outcome</span> Higher on-time civilian logistics and lower per-mile operating cost.</div>
+        </div>
+      </article>
+      <article class="uc-card robot" data-cat="Robotics, Drones &amp; AV" data-search="35 robotics, drones &amp; av federal robotics &amp; av safety-incident, waiver &amp; provenance ledger topology 2 (enterprise federation) regulators and civil fleet operators reviewing non-lethal robot, drone, car, truck, plane, or boat incidents struggle to reconstruct prior anomalies, airspace waivers, and software-version lineage. provides a tamper-evident, hash-chained outer-loop record tying every waiver, near-miss, inspection, and approval to signed ed25519 agent identities and exportable forensic bundles. ed25519 signing, forensic export bundles, structural record_stop veto, 32 asi-hard knobs. transparent, auditable civil robotics &amp; av safety governance supporting regulatory review.">
+        <div class="uc-head">
+          <div class="uc-num">#35 · NEW 2027+</div>
+          <div class="uc-badges">
+            <span class="badge cat robot-b">Robotics, Drones &amp; AV</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Federal Robotics &amp; AV Safety-Incident, Waiver &amp; Provenance Ledger</h3>
+        <p class="uc-prob"><b>Challenge:</b> Regulators and civil fleet operators reviewing non-lethal robot, drone, car, truck, plane, or boat incidents struggle to reconstruct prior anomalies, airspace waivers, and software-version lineage.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Provides a tamper-evident, hash-chained outer-loop record tying every waiver, near-miss, inspection, and approval to signed Ed25519 agent identities and exportable forensic bundles.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Ed25519 signing, forensic export bundles, structural record_stop veto, 32 ASI-Hard knobs.</div>
+          <div class="uc-out"><span>Outcome</span> Transparent, auditable civil robotics &amp; AV safety governance supporting regulatory review.</div>
+        </div>
+      </article>
+  </div>
+</div></main>
+
+<section class="cta-bottom"><div class="wrap">
+  <div class="cta-box">
+    <div>
+      <h2>Deploy in minutes. Own your memory forever.</h2>
+      <p>Apache License 2.0 &middot; Single Rust binary on laptops, robots, drones, vehicles &amp; air-gapped edge, up to federated PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0.</p>
+    </div>
+    <div class="cta-row" style="margin:0">
+      <a class="btn primary" href="./index.html#install">Install v1.0.2</a>
+      <a class="btn teal" href="./top-commercial-use-cases.html">Top Commercial Use Cases</a>
+    </div>
+  </div>
+</div></section>
+
+<footer><div class="wrap foot-in">
+  <span>ai-memory &middot; Apache License 2.0 &middot; AlphaOne LLC</span>
+  <span><a href="./index.html">Home</a> &middot; <a href="./benchmarks.html">Benchmarks</a> &middot; <a href="./batman-mode.html">Batman Mode</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a></span>
+</div></footer>
+
+<script>
+(function(){
+  var chips = Array.prototype.slice.call(document.querySelectorAll('.chip'));
+  var cards = Array.prototype.slice.call(document.querySelectorAll('.uc-card'));
+  var search = document.getElementById('uc-search');
+  var countEl = document.getElementById('uc-count');
+  var activeCat = 'ALL';
+  function apply(){
+    var q = (search.value || '').trim().toLowerCase();
+    var shown = 0;
+    cards.forEach(function(c){
+      var okCat = activeCat === 'ALL' || c.getAttribute('data-cat') === activeCat;
+      var okQ = !q || (c.getAttribute('data-search') || '').indexOf(q) !== -1;
+      var show = okCat && okQ;
+      c.classList.toggle('hidden', !show);
+      if (show) shown++;
+    });
+    countEl.textContent = 'Showing ' + shown + ' of ' + cards.length + ' use cases';
+  }
+  chips.forEach(function(ch){
+    ch.addEventListener('click', function(){
+      activeCat = ch.getAttribute('data-cat');
+      chips.forEach(function(x){ x.classList.toggle('active', x === ch); });
+      apply();
+    });
+  });
+  search.addEventListener('input', apply);
+  var tt = document.getElementById('themetog');
+  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+  if(tt){tt.addEventListener('click',function(){
+    var cur=document.documentElement.getAttribute('data-theme');
+    var n=cur==='dark'?'light':cur==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+    document.documentElement.setAttribute('data-theme',n);
+    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+  });}
+})();
+</script>
+</body>
+</html>
