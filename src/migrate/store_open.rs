@@ -5,7 +5,9 @@ use anyhow::{Context, Result};
 
 use crate::store::{MemoryStore, sqlite::SqliteStore};
 
-use super::types::{SQLITE_URL_SCHEME, is_postgres_url};
+use super::types::SQLITE_URL_SCHEME;
+#[cfg(feature = "sal-postgres")]
+use super::types::is_postgres_url;
 
 pub async fn open_store(url: &str) -> Result<Box<dyn MemoryStore>> {
     if let Some(path) = url.strip_prefix(SQLITE_URL_SCHEME) {

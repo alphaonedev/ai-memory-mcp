@@ -3,8 +3,6 @@
 
 //! Unit tests for `pg_extensions_verdict_3264`.
 
-#![cfg(feature = "sal-postgres")]
-
 use super::*;
 
 use crate::store::postgres::PgvectorPreflight;

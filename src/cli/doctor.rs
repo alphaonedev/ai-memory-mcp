@@ -533,10 +533,7 @@ fn section_capabilities_remote(url: &str, auth: &RemoteAuth) -> ReportSection {
 /// Doc-anchor wrapper delegating to [`sections_security::section_forensic_log_4199`].
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "doc-symbol anchor for docs/reference/ARCHITECTURE_REFERENCE.md"
-    )
+    expect(dead_code, reason = "doc-symbol anchor for architecture reference")
 )]
 fn section_forensic_log_4199(
     inspection: &crate::governance::audit::ForensicTailReport,

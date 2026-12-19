@@ -413,9 +413,12 @@ class CovShardHandoffTests(unittest.TestCase):
         """Compile identical Rust code in two distinct runner paths and prove exact llvm-cov parity."""
         if not shutil.which("rustc"):
             self.skipTest("rustc not on PATH")
+        profdata = None
         try:
             profdata = handoff.locate_llvm_profdata()
         except handoff.HandoffError:
+            self.skipTest("llvm-profdata not installed")
+        if profdata is None:
             self.skipTest("llvm-profdata not installed")
         llvm_cov = profdata.with_name("llvm-cov")
         if not llvm_cov.is_file():

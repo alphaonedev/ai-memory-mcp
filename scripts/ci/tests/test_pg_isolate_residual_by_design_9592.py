@@ -27,7 +27,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 RESIDUAL = REPO / 'scripts' / 'ci' / 'pg_isolate_serial_residual.txt'
-POSTGRES_RS = REPO / 'src' / 'store' / 'postgres.rs'
+POSTGRES_RS = REPO / 'src' / 'store' / 'postgres' / 'connect.rs'
 
 # name -> (test file, the source text that makes isolation impossible by design)
 # Note: pg_health_probe_constant_cost_2617 now seeds its own SEED_CORPUS rows

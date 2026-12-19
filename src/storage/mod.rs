@@ -660,7 +660,7 @@ pub use embeddings_space::{
     get_all_embeddings, reown, reown_audit_payload, reown_plan_push, set_embeddings_batch_reembed,
     stamp_embedding_space_attested,
 };
-#[cfg(feature = "sal-postgres")]
+#[cfg(feature = "sal")]
 pub(crate) use embeddings_write::resolve_embeddable_content;
 pub use embeddings_write::{
     EmbeddableScan, EmbeddingDimMismatch, SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED,

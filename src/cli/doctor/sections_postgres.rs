@@ -3,8 +3,6 @@
 
 //! PostgreSQL probe runner and extension/transition-identity verdict formatters.
 
-#![cfg(feature = "sal-postgres")]
-
 use super::probe::{
     FACT_ACTION_TRANSITION_NONCES, FACT_AGE_VERSION_VERDICT, KG_BACKEND_NOTE_KEY,
     MSG_AGE_CATALOG_USAGE_MISSING, MSG_AGE_NOT_INSTALLED, MSG_PG_PROBE_PANIC, MSG_PG_PROBE_RUNTIME,

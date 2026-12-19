@@ -58,6 +58,7 @@ mod migrate_extra_tests;
 mod migrate_tests;
 
 pub use allowlist::{MIGRATE_COPIED_TABLES, MIGRATE_OMITTED_TABLES_ALLOWLIST};
+#[cfg(feature = "sal-postgres")]
 pub(crate) use allowlist::{TABLE_ATTESTED_WRITE_LEDGER, TABLE_PENDING_ACTIONS};
 pub(crate) use store_open::unrecognised_store_url;
 pub use store_open::{open_source_store, open_store};

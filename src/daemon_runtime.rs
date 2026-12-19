@@ -4626,7 +4626,7 @@ fn _imports_in_use(_: Instant, _: Duration) {}
 #[path = "daemon_runtime_shutdown_tests.rs"]
 mod daemon_runtime_shutdown_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sal-postgres"))]
 #[path = "daemon_runtime_1579_tests.rs"]
 mod daemon_runtime_1579_tests;
 
