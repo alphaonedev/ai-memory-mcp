@@ -66,6 +66,7 @@ mod coverage_uplift_3885;
 mod data_integrity_v17;
 #[allow(clippy::doc_markdown, clippy::similar_names)]
 mod detect_contradiction_3387;
+#[cfg(feature = "sal")]
 #[allow(
     clippy::doc_markdown,
     clippy::missing_panics_doc,
@@ -161,6 +162,7 @@ mod packaging_exec_lines_parse_3971;
 #[allow(clippy::needless_update)]
 #[allow(clippy::doc_lazy_continuation)]
 mod permissions_mode_gate;
+#[cfg(feature = "sal")]
 #[allow(
     clippy::doc_markdown,
     clippy::missing_panics_doc,

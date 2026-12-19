@@ -230,7 +230,7 @@ async fn pg_inbound_taint_and_stamp_descendants_cover_all_ops() {
     assert_eq!(found_anc.as_deref(), Some("taint-parent"));
 
     // PropagateLink along derives_from propagates taint from parent to child.
-    let prop = store
+    let propagated = store
         .inbound_taint_op(InboundTaintOp::PropagateLink {
             source_id: "taint-child",
             target_id: "taint-parent",
@@ -238,7 +238,7 @@ async fn pg_inbound_taint_and_stamp_descendants_cover_all_ops() {
         })
         .await
         .expect("propagate derives_from");
-    assert_eq!(prop.as_deref(), Some("taint-child"));
+    assert_eq!(propagated.as_deref(), Some("taint-child"));
 
     // Depth above supported ceiling (5) is rejected cleanly.
     let err = store
