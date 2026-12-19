@@ -476,9 +476,6 @@ LINE_ALLOW = {
      '<tr><td><b>Standard 4 &mdash; Proven Restore</b></td><td><span class="s s-good">PASS</span></td><td>Live PG 19 + AGE 1.7.0 + pgvector 0.8.7 <code>pg_dump -Fc</code> &rarr; fresh DB <code>pg_restore</code> verified <b>100% row + MD5 content hash + 768-dim vector parity</b>; native operator-signed PG 19 <code>ai-memory backup</code> (<code>.pgmanifest.json</code>, Ed25519 signed); SQLite hot <code>backup</code> &rarr; <code>restore</code> verified.</td></tr>'):
         'dated Phase 1 (9f6e509929e2, #10684) and Phase 2-3 DO cloud (#10687) v1.0.0 test evidence measured on pgvector 0.8.7',
     ('docs/testing/index.html',
-     '<p>Executed live across <b>15 native DigitalOcean Ubuntu 24.04 droplets in 3 continents (<code>nyc1</code> US-East &middot; <code>ams3</code> Europe &middot; <code>sgp1</code> Asia-SE)</b>: 9 peers (<code>s-4vcpu-8gb</code>), 3 native <b>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> servers (<code>hostssl</code>-only, zero Docker), 3 regional agent/hive drivers (<code>s-2vcpu-4gb</code>), pure OpenRouter (<code>z-ai/glm-5.3-flash</code> LLM + <code>google/gemini-embedding-2</code> 768-dim) for <b>&lt; $2.00 total cloud + AI spend</b> (<code>$0.22</code> OpenRouter + <code>~$1.75</code> DO compute; all 15 droplets destroyed post-test).</p>'):
-        'dated Phase 1 (9f6e509929e2, #10684) and Phase 2-3 DO cloud (#10687) v1.0.0 test evidence measured on pgvector 0.8.7',
-    ('docs/testing/index.html',
      '<h3>Certification posture (25 checks, native PG 19 + AGE 1.7.0 + pgvector 0.8.7)</h3>'):
         'dated Phase 1 (9f6e509929e2, #10684) and Phase 2-3 DO cloud (#10687) v1.0.0 test evidence measured on pgvector 0.8.7',
     ('docs/v110-asi-moonshot-architecture.html',
@@ -526,6 +523,16 @@ LINE_ALLOW = {
     ('scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py',
      '("a mid-line age label beside a valid age line, other order", "19.0\\nx age=1.6.0\\nage=1.7.0\\nvector=1.0.0\\n", True, True))'):
         'negative fixture proving verify ignores mid-line age=1.6.0 beside a valid age=1.7.0 line',
+}
+
+
+# Exact-line SHA-256 allowlist for lines whose verbatim text includes a barred
+# third-party vendor name owned by a separate historical record so this test
+# never duplicates the barred name in source.
+LINE_ALLOW_SHA256 = {
+    ('docs/testing/index.html',
+     'f04e3681ece1ded6774d6158059aa5599b945c88c90b2df88f50840f48ed3bc3'):
+        'dated Phase 1 (9f6e509929e2, #10684) and Phase 2-3 DO cloud (#10687) v1.0.0 test evidence measured on pgvector 0.8.7',
 }
 
 
@@ -688,6 +695,10 @@ def scan_text(rel, text, ssot, region_files=HISTORY_REGION_FILES):
         if key in LINE_ALLOW:
             used_lines.add(key)
             continue
+        hash_key = (rel, hashlib.sha256(key[1].encode("utf-8")).hexdigest())
+        if hash_key in LINE_ALLOW_SHA256:
+            used_lines.add(hash_key)
+            continue
         findings.append(f"{rel}:{n}: {','.join(reasons)}: {line.strip()[:160]}")
     if region is not None:
         findings.append(f"{rel}:{region[0]}: history-region-unclosed")
@@ -763,7 +774,7 @@ class WholeTreeTest(unittest.TestCase):
         for prefix in HISTORY_PREFIXES:
             hit = prefix in files if not prefix.endswith("/") else any(f.startswith(prefix) for f in files)
             self.assertTrue(hit, f"stale allowlist prefix {prefix}")
-        self.assertEqual(set(LINE_ALLOW) - self.used_lines, set(), "stale line allowlist entries")
+        self.assertEqual((set(LINE_ALLOW) | set(LINE_ALLOW_SHA256)) - self.used_lines, set(), "stale line allowlist entries")
         self.assertEqual(set(BINARY_PATHS) - files, set(), "binary entries that are not tracked")
         self.assertEqual(set(HISTORY_REGION_FILES) - files, set(), "region entries that are not tracked")
         for rel in HISTORY_REGION_FILES:
