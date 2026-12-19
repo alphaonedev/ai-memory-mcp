@@ -4967,7 +4967,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/storage/mod.rs",
         "GOVERNANCE_PRE_WRITE",
-        "type=cb90d06c src::models::memory::Citation=08fa7958 src::models::memory::ConfidenceSignals=0158db0c src::models::memory::ConfidenceSource=df4862e7 src::models::memory::LifecycleState=d4d75c03 src::models::memory::Memory=9c680e1a src::models::memory::MemoryKind=5c963448 src::models::memory::SourceSpan=299aecab src::models::memory::Tier=7773f0eb",
+        "type=cb90d06c src::models::memory::confidence::Citation=08fa7958 src::models::memory::confidence::ConfidenceSignals=0158db0c src::models::memory::confidence::ConfidenceSource=df4862e7 src::models::memory::lifecycle::LifecycleState=d4d75c03 src::models::memory::Memory=9c680e1a src::models::memory::kinds::MemoryKind=5c963448 src::models::memory::confidence::SourceSpan=299aecab src::models::memory::tier::Tier=7773f0eb",
         "TraitObject",
         "a boxed dyn Fn hook installed once by serve; the closures read config, they hold no lock",
     ),
