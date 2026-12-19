@@ -147,7 +147,7 @@
   },
   "hook_events": {
     "variant_count": 22,
-    "authority_source": "src/hooks/events.rs:92 + src/config.rs:1051 HOOK_EVENTS_COUNT=22",
+    "authority_source": "src/hooks/events.rs:92 + src/config/capabilities_core.rs:726 HOOK_EVENTS_COUNT=22",
     "live_events_at_v1_0_0": [
       "PreStore",
       "PostStore",
@@ -722,10 +722,10 @@
       ],
       "verified_at_paths": [
         "src/hooks/events.rs:92 (pub enum HookEvent)",
-        "src/config.rs:1051 (HOOK_EVENTS_COUNT = 22)",
+        "src/config/capabilities_core.rs:726 (HOOK_EVENTS_COUNT = 22)",
         "src/hooks/mod.rs (decision contract: Allow / Modify / Deny / AskUser)"
       ],
-      "factual_description": "The substrate fires hook events at memory lifecycle transitions. HOOK_EVENTS_COUNT is 22 at v1.0.0 (src/config.rs:1051), down from the v0.7.0 inventory's 25: #2637+#2758 removed five never-fired events (PreRecall, PreSearch, PreArchive, PreTranscriptStore, PostTranscriptStore) after they were catalogued but never dispatched; v0.8.0 added PreSignalSend + PostSignalAck for the coordination substrate. Hooks fire only when configured. Decision contract supports veto (Deny), modification (Modify), and human-approval gating (AskUser). PE-1 (#1734) + #1885/#1924 wired required-event presence enforcement (AI_MEMORY_HOOKS_ENFORCE_MODE).",
+      "factual_description": "The substrate fires hook events at memory lifecycle transitions. HOOK_EVENTS_COUNT is 22 at v1.0.0 (src/config/capabilities_core.rs:726), down from the v0.7.0 inventory's 25: #2637+#2758 removed five never-fired events (PreRecall, PreSearch, PreArchive, PreTranscriptStore, PostTranscriptStore) after they were catalogued but never dispatched; v0.8.0 added PreSignalSend + PostSignalAck for the coordination substrate. Hooks fire only when configured. Decision contract supports veto (Deny), modification (Modify), and human-approval gating (AskUser). PE-1 (#1734) + #1885/#1924 wired required-event presence enforcement (AI_MEMORY_HOOKS_ENFORCE_MODE).",
       "verified_in_v0_7_0": true,
       "verified_in_v1_0_0": true,
       "issue_references": [

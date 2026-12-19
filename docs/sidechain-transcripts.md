@@ -48,12 +48,13 @@ default_ttl_secs    = 3600            # 1 hour
 archive_grace_secs  = 300             # 5 minutes
 ```
 
-Schema: [`TranscriptsConfig`](../src/config.rs) and
-[`TranscriptNamespaceConfig`](../src/config.rs), both in
-[`src/config.rs`](../src/config.rs).
+Schema: [`TranscriptsConfig`](../src/config/ttl_scoring.rs) and
+[`TranscriptNamespaceConfig`](../src/config/ttl_scoring.rs), both in
+[`src/config/ttl_scoring.rs`](../src/config/ttl_scoring.rs) (re-exported from
+[`src/config.rs`](../src/config.rs)).
 
 **Precedence** (resolved by
-[`src/config.rs::TranscriptsConfig::resolve`](../src/config.rs)):
+[`src/config/ttl_scoring.rs::TranscriptsConfig::resolve`](../src/config/ttl_scoring.rs)):
 
 1. Exact match in `namespaces` (e.g. `"team/audit"`).
 2. Longest matching prefix pattern ending in `/*` (e.g. `"team/*"`

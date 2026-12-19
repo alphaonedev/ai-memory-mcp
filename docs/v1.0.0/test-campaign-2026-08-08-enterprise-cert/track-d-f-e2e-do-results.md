@@ -51,7 +51,7 @@ defects were root-caused, fixed live, and are corrected in `infra/do-hive/` in t
    the git branch is `release/PG16/1.6.0`). Under `set -e` it aborted the entire provision → bare
    substrate. **Fixed** (`cloud-init-memory.yaml.tpl`).
 2. **#2852** — fed-bootstrap writes the minted `api_key` config to `$XDG_CONFIG_HOME/...`, but
-   `AppConfig::config_path()` (`src/config.rs:7072`) reads `$HOME/.config/...` and **ignores XDG**,
+   `AppConfig::config_path()` (`src/config.rs:150`) reads `$HOME/.config/...` and **ignores XDG**,
    so the api_key was unread → serve fail-closed on the `0.0.0.0` bind (exit 75, 114 restarts).
    **Fixed** — write to the daemon-read path.
 3. **#2853** — base unit has no `WorkingDirectory`; the daemon's local sqlite `ai-memory.db`

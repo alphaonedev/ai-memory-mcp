@@ -4835,6 +4835,9 @@ fn brackets(t: &[Tok]) -> (Vec<Option<usize>>, Vec<bool>) {
 /// the row admits ([`why_text`] of the static's `Why`, or
 /// [`MACRO_BODY_WHY`]); a static whose live reason is another, or whose
 /// type reaches a name the pin cannot read, does not take the row.
+const PERMISSIONS_STATE_RS: &str = "src/config/permissions_state.rs";
+const RESOLVED_STORAGE_LIMITS_RS: &str = "src/config/resolved_storage_limits.rs";
+
 const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/approvals.rs",
@@ -4844,7 +4847,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a tokio broadcast Sender: a channel handle, never acquired as a lock",
     ),
     (
-        "src/config.rs",
+        PERMISSIONS_STATE_RS,
         "DISABLED",
         "type=381fd1dd src::governance::capability::CapabilityConfig=1c73fcb7 src::governance::capability::IssuerConfig=4a856305 src::governance::capability::OpLevel=985b095c",
         r#"Foreign { root: "ed25519_dalek", name: "VerifyingKey" }"#,
@@ -4923,7 +4926,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/logging.rs",
         "INSTALLED_PIPELINE",
-        "type=5ea7aa50 src::config::LogSink=bf13c837 src::logging::DeliveryStats=b3b0a375 src::logging::InstalledPipeline=f096f93a",
+        "type=5ea7aa50 src::config::runtime_modes::LogSink=bf13c837 src::logging::DeliveryStats=b3b0a375 src::logging::InstalledPipeline=f096f93a",
         r#"Foreign { root: "tracing_appender", name: "ErrorCounter" }"#,
         "the log pipeline; its foreign leaf is a tracing_appender ErrorCounter, an atomic count",
     ),
@@ -6529,12 +6532,13 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/cli/install.rs", "LOCK"),
     ("src/cli/install.rs", "PATH_LOCK"),
     ("src/cli/shell.rs", "STDIN_LOCK"),
-    ("src/config.rs", "ACTIVE_CAPABILITY_CONFIG"),
-    ("src/config.rs", "ACTIVE_PERMISSIONS_MODE"),
-    ("src/config.rs", "CAP_LOCK"),
-    ("src/config.rs", "CONFIGURED_DEFAULT_NAMESPACE"),
-    ("src/config.rs", "GATE_LOCK"),
     ("src/config.rs", "LOCK"),
+    (PERMISSIONS_STATE_RS, "ACTIVE_CAPABILITY_CONFIG"),
+    (PERMISSIONS_STATE_RS, "ACTIVE_PERMISSIONS_MODE"),
+    (PERMISSIONS_STATE_RS, "CAP_LOCK"),
+    (PERMISSIONS_STATE_RS, "GATE_LOCK"),
+    (RESOLVED_STORAGE_LIMITS_RS, "CONFIGURED_DEFAULT_NAMESPACE"),
+    (RESOLVED_STORAGE_LIMITS_RS, "GATE_LOCK"),
     ("src/config/shape/detector.rs", "BOOT_ASSESSMENT"),
     ("src/corroboration/config.rs", "BOOT_CONFIG"),
     ("src/embeddings.rs", "ACTIVE_EMBEDDING_SPACE"),
@@ -7638,7 +7642,7 @@ fn lock_rows_are_the_hand_written_set_10251() {
         .map(|r| (r.path.as_str(), r.name.as_str()))
         .collect();
     let want: BTreeSet<(&str, &str)> = LOCK_ROWS.iter().copied().collect();
-    assert_eq!(want.len(), 374, "LOCK_ROWS holds a duplicate");
+    assert_eq!(want.len(), 375, "LOCK_ROWS holds a duplicate");
     let extra: Vec<_> = got.difference(&want).collect();
     let lost: Vec<_> = want.difference(&got).collect();
     assert_eq!((extra, lost), (Vec::new(), Vec::new()));

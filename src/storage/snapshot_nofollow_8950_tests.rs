@@ -372,7 +372,7 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/cli/offload.rs", 5),
     ("src/cli/rules.rs", 13),
     ("src/cli/wake_hub.rs", 1),
-    ("src/config.rs", 19),
+    ("src/config.rs", 2),
     ("src/daemon_runtime.rs", 8),
     ("src/embeddings.rs", 1),
     ("src/encryption/escrow.rs", 3),
