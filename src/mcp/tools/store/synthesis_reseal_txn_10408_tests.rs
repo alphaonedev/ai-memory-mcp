@@ -17,13 +17,8 @@ use crate::db;
 use crate::identity::{attest, keypair, session_signer};
 use crate::models::{Memory, Tier};
 
-mod synthesis_reseal_txn_10408_pending_tests {
-    include!("synthesis_reseal_txn_10408_pending_tests.rs");
-}
-
-mod synthesis_reseal_txn_10408_store_tests {
-    include!("synthesis_reseal_txn_10408_store_tests.rs");
-}
+mod synthesis_reseal_txn_10408_pending_tests;
+mod synthesis_reseal_txn_10408_store_tests;
 
 const AGENT_SYNTH_10408: &str = "ai:synth-reseal-10408";
 

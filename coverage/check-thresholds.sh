@@ -97,7 +97,7 @@ cov_table=$(jq -r '
 
 # Read every quoted module key in thresholds.toml once so */mod.rs aggregation
 # can exclude descendants owned by their own floor entry (no double-counting).
-tracked_keys=$(awk '
+tracked_modules=$(awk '
   /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
   match($0, /^[[:space:]]*"[^"]+"[[:space:]]*=[[:space:]]*[0-9]+(\.[0-9]+)?/) {
     s = substr($0, RSTART, RLENGTH)
@@ -125,7 +125,7 @@ lookup_pct() {
   elif [[ "$p" == */mod.rs && -f "${REPO_ROOT}/src/${p}" ]]; then
     mod_on_disk=1
   fi
-  printf '%s\n' "$cov_table" | TRACKED_KEYS="$tracked_keys" awk -F'\t' -v p="$p" -v mod_on_disk="$mod_on_disk" '
+  printf '%s\n' "$cov_table" | TRACKED_MODULES="$tracked_modules" awk -F'\t' -v p="$p" -v mod_on_disk="$mod_on_disk" '
     function is_excluded_descendant(path,    i, ex) {
       for (i = 1; i <= n_excl_exact; i++) {
         if (path == excl_exact[i]) return 1;
@@ -153,7 +153,7 @@ lookup_pct() {
       n_excl_exact = 0;
       n_excl_pref = 0;
       if (is_rs || is_dir_mod) {
-        n_keys = split(ENVIRON["TRACKED_KEYS"], all_keys, "\n");
+        n_keys = split(ENVIRON["TRACKED_MODULES"], all_keys, "\n");
         for (i = 1; i <= n_keys; i++) {
           k = all_keys[i];
           if (k == "" || k == p) continue;
