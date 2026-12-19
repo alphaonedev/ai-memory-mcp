@@ -482,3 +482,168 @@ fn persist_helpers_refuse_non_object_metadata() {
     persist_auto_tags(&conn, &ok_mem, &["t".to_string()])
         .expect("object metadata must still persist");
 }
+
+#[test]
+fn run_once_records_persist_and_adjacent_errors_without_aborting() {
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let conn = db::open(tmp.path()).unwrap();
+
+    // Two eligible rows in the same namespace with non-object metadata so both
+    // persist_auto_tags and persist_contradiction fail inside run_once and get
+    // recorded into report.errors.
+    let mut m1 = make_eligible_memory("err-ns", "bad-meta-1");
+    m1.metadata = serde_json::json!([1, 2]);
+    let mut m2 = make_eligible_memory("err-ns", "bad-meta-2");
+    m2.metadata = serde_json::json!([3, 4]);
+    db::insert(&conn, &m1).unwrap();
+    db::insert(&conn, &m2).unwrap();
+
+    let server = FakeOllama::start(FakeOllamaCfg {
+        tag_response: "alpha\nbeta".to_string(),
+        contradiction_answer: "yes".to_string(),
+        ..FakeOllamaCfg::default()
+    });
+    let llm = ollama_for(&server);
+    let cfg = CuratorConfig {
+        dry_run: false,
+        max_ops_per_cycle: 10,
+        ..CuratorConfig::default()
+    };
+    let report = run_once(&conn, Some(&llm), &cfg, None).unwrap();
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("auto_tag persist failed")),
+        "expected auto_tag persist error in {:?}",
+        report.errors
+    );
+    assert_eq!(report.auto_tagged, 0);
+
+    // Retry with valid tags failing only contradiction persist via trigger on
+    // metadata containing "contradictions".
+    let tmp2 = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let conn2 = db::open(tmp2.path()).unwrap();
+    let mut a = make_eligible_memory("err-ns", "contra-a");
+    a.content = "deployment strategy configuration alpha enabled for production cluster rollout"
+        .to_string();
+    let mut b = make_eligible_memory("err-ns", "contra-b");
+    b.content = "deployment strategy configuration beta disabled for production cluster rollout"
+        .to_string();
+    db::insert(&conn2, &a).unwrap();
+    db::insert(&conn2, &b).unwrap();
+    conn2
+        .execute_batch(
+            "CREATE TRIGGER block_contra_update BEFORE UPDATE ON memories
+             WHEN NEW.metadata LIKE '%contradictions%'
+             BEGIN
+                 SELECT RAISE(ABORT, 'synthetic contra persist failure');
+             END;",
+        )
+        .unwrap();
+    let report2 = run_once(&conn2, Some(&llm), &cfg, None).unwrap();
+    assert!(
+        report2
+            .errors
+            .iter()
+            .any(|e| e.contains("contradiction persist failed")),
+        "expected contradiction persist error in {:?}",
+        report2.errors
+    );
+}
+
+#[test]
+fn run_daemon_handles_unopenable_schema_ahead_and_gc_paths() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let run_one_shot = |path: std::path::PathBuf| {
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&shutdown);
+        let cfg = CuratorConfig {
+            interval_secs: 60,
+            dry_run: true,
+            ..CuratorConfig::default()
+        };
+        let handle = std::thread::spawn(move || {
+            super::run_daemon(path, None, cfg, flag, None, false);
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        shutdown.store(true, Ordering::Relaxed);
+        handle.join().expect("daemon thread exited cleanly");
+    };
+
+    // 1. Unopenable DB path (parent does not exist).
+    let dir = tempfile::tempdir().unwrap();
+    run_one_shot(dir.path().join("missing-parent").join("curator.db"));
+
+    // 2. Schema-ahead DB is refused without panicking.
+    let ahead_path = dir.path().join("ahead.db");
+    {
+        let conn = db::open(&ahead_path).unwrap();
+        let future_ver = crate::storage::migrations::current_schema_version() + 1;
+        conn.execute(
+            "UPDATE schema_version SET version = ?1",
+            rusqlite::params![future_ver],
+        )
+        .unwrap();
+    }
+    run_one_shot(ahead_path);
+
+    // 3. Expired memory is reaped by gc_if_needed during the daemon cycle.
+    let gc_path = dir.path().join("gc.db");
+    {
+        let conn = db::open(&gc_path).unwrap();
+        let mut expired = make_eligible_memory("gc-ns", "already-expired");
+        expired.tier = crate::models::Tier::Short;
+        let id = db::insert(&conn, &expired).unwrap();
+        conn.execute(
+            "UPDATE memories SET expires_at = '2000-01-01T00:00:00Z' WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+        let saved_exp: Option<String> = conn
+            .query_row(
+                "SELECT expires_at FROM memories WHERE id = ?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(saved_exp.as_deref(), Some("2000-01-01T00:00:00Z"));
+    }
+    {
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&shutdown);
+        let cfg = CuratorConfig {
+            interval_secs: 60,
+            dry_run: true,
+            ..CuratorConfig::default()
+        };
+        let path = gc_path.clone();
+        let handle = std::thread::spawn(move || {
+            super::run_daemon(path, None, cfg, flag, None, false);
+        });
+        let probe = db::open(&gc_path).unwrap();
+        let mut remaining = 1i64;
+        for _ in 0..50 {
+            remaining = probe
+                .query_row(
+                    "SELECT COUNT(*) FROM memories WHERE namespace = 'gc-ns'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            if remaining == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        shutdown.store(true, Ordering::Relaxed);
+        handle.join().expect("daemon thread exited cleanly");
+        assert_eq!(
+            remaining, 0,
+            "expired row must be reaped by curator daemon GC"
+        );
+    }
+}
