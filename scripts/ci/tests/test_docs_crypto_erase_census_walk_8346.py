@@ -2218,7 +2218,7 @@ NEXTEST_HEADERS = frozenset({("profile", "default"), ("profile", "default", "jun
                              ("test-groups",)})
 NEXTEST_KEYS = frozenset({"retries", "fail-fast", "slow-timeout", "status-level", "final-status-level",
                           "test-threads", "path", "period", "terminate-after",
-                          "pg-lib-serial", "pg-pool", "pg-pool-macos", "max-threads"})
+                          "pg-lib-serial", "pg-pool", "pg-pool-macos", "g11-detector", "max-threads"})
 # Exact pinned override/wrapper blocks in .config/nextest.toml (#7259 serialisation, #10749 PgTestPool; never skip/filter out census).
 NEXTEST_PINNED_OVERRIDES = (
     'experimental = ["wrapper-scripts"]',
@@ -2261,6 +2261,17 @@ NEXTEST_PINNED_OVERRIDES = (
         "[[profile.ci.overrides]]\n"
         "filter = 'binary(it_pg_pool_governance) & "
         "test(=signed_events_legacy_cutoff_10074_pg::c6_cutoff_over_a_multi_page_prefix_agrees_10106)'\n"
+        'slow-timeout = { period = "180s", terminate-after = 4 }'
+    ),
+    (
+        "[[profile.ci.overrides]]\n"
+        "filter = 'binary(it_sqlite_kg_engine) & test(~g11_auto_link_detector::)'\n"
+        "test-group = 'g11-detector'"
+    ),
+    (
+        "[[profile.ci.overrides]]\n"
+        "filter = 'binary(it_sqlite_core) & test(~e2_post_ship_dry_run::)'\n"
+        "threads-required = 'num-cpus'\n"
         'slow-timeout = { period = "180s", terminate-after = 4 }'
     ),
     (
