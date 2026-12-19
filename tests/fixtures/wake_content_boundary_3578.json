@@ -33,7 +33,19 @@
     "path": "src/wake_hub/frame.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "5d237fbc52e5fff0a8cd7746517c146cb60881d8d3c45ac9644bce173e813d3f"
+    "sha256": "f9b8b7a35d36f6d62faf71004d80a6d5263b02f8c6ed58a183f3a26814f156f0"
+  },
+  {
+    "path": "src/wake_hub/frame/payloads.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "e5832e46ef1fc7603c18f1adf3470d8971262e8faeac1ef53c28c292985e6c8d"
+  },
+  {
+    "path": "src/wake_hub/frame/wire.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "36b8bbf7d3dc25002f762a1a7f628fcee73f9049d0566e7ef1add1d1a15f79f1"
   },
   {
     "path": "src/wake_hub/health.rs",
