@@ -131,10 +131,11 @@ h1.hero-h .a{color:var(--accent)}
 .proof a:hover{text-decoration:underline;text-underline-offset:3px}
 
 /* use-case CTA strip directly below hero */
-.uc-banner{background:linear-gradient(90deg,color-mix(in srgb,var(--teal) 10%,var(--bg)),color-mix(in srgb,var(--accent) 10%,var(--bg)));border-bottom:1px solid var(--line);padding:18px 0}
-.uc-banner-in{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:14px}
-.uc-banner-lbl{font-family:var(--mono);font-size:11.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft)}
-.uc-banner .btn{padding:13px 22px;font-size:15px;box-shadow:0 8px 22px -14px rgba(0,0,0,.35)}
+.uc-banner{background:linear-gradient(180deg,color-mix(in srgb,var(--teal) 10%,var(--bg)),color-mix(in srgb,var(--accent) 10%,var(--bg)));border-bottom:1px solid var(--line);padding:44px 0}
+.uc-banner-in{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;text-align:center}
+.uc-banner-lbl{font-family:var(--disp);font-size:clamp(26px,3.4vw,40px);font-weight:900;letter-spacing:-.025em;line-height:1.12;color:var(--ink);margin:0;text-wrap:balance}
+.uc-banner-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:14px;width:100%}
+.uc-banner .btn{padding:14px 24px;font-size:15.5px;font-weight:700;min-width:250px;text-align:center;box-shadow:0 8px 22px -14px rgba(0,0,0,.35)}
 
 /* sections */
 section{padding:64px 0;border-bottom:1px solid var(--line)}
@@ -357,12 +358,14 @@ section.alt{background:var(--bg2)}
 </div></div>
 
 <!-- TOP FEDERAL, COMMERCIAL & GAMING USE CASES -->
-<div class="uc-banner" aria-label="Explore Top Use Cases"><div class="wrap uc-banner-in">
-  <span class="uc-banner-lbl">Explore Use Cases &middot; Incl. Robotics, Drones, AV &amp; Gaming</span>
-  <a class="btn teal" href="./top-federal-use-cases.html">Top Federal Use Cases &rarr;</a>
-  <a class="btn primary" href="./top-commercial-use-cases.html">Top Commercial Use Cases &rarr;</a>
-  <a class="btn ghost" href="./top-gaming-use-cases.html">Top Gaming Use Cases &rarr;</a>
-</div></div>
+<section class="uc-banner" aria-labelledby="uc-section-title"><div class="wrap uc-banner-in">
+  <h2 id="uc-section-title" class="uc-banner-lbl">Explore Use Cases &middot; Incl. Robotics, Drones, AV &amp; Gaming</h2>
+  <div class="uc-banner-row">
+    <a class="btn teal" href="./top-federal-use-cases.html">Top Federal Use Cases &rarr;</a>
+    <a class="btn primary" href="./top-commercial-use-cases.html">Top Commercial Use Cases &rarr;</a>
+    <a class="btn ghost" href="./top-gaming-use-cases.html">Top Gaming Use Cases &rarr;</a>
+  </div>
+</div></section>
 
 <!-- MACHINE-READABLE AGENT-FIRST SETUP -->
 <section id="for-ai-agents" class="alt"><div class="wrap">
