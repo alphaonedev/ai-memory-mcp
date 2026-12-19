@@ -33,9 +33,12 @@ use crate::cfg_test_modules;
 /// The single bounded funnel every read-path query embedding crosses.
 const FUNNEL: &str = "recall_query_embedding";
 
-/// The only file permitted to call `embed_query` directly: it DEFINES the
-/// funnel and the trait, so its internal calls are the implementation.
-const FUNNEL_OWNER: &str = "embeddings.rs";
+/// The only files permitted to call `embed_query` directly: the split
+/// implementation of `src/embeddings.rs` that DEFINES the funnel and trait.
+const FUNNEL_OWNERS: &[&str] = &[
+    "src/embeddings/similarity_and_fetch.rs",
+    "src/embeddings/codec.rs",
+];
 
 fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -66,9 +69,10 @@ fn every_production_embed_query_goes_through_the_bounded_funnel_2577() {
     let mut violations: Vec<String> = Vec::new();
 
     for file in &files {
-        if file
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy() == FUNNEL_OWNER)
+        let normalized = file.to_string_lossy().replace('\\', "/");
+        if FUNNEL_OWNERS
+            .iter()
+            .any(|owner| normalized.ends_with(owner))
         {
             continue;
         }

@@ -545,22 +545,48 @@ fn bulk_write_funnel_embeds_2594() {
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/handlers")),
         1,
     );
-    let mut funnel: Option<(String, String)> = None;
-    for entry in std::fs::read_dir(&handlers).expect("src/handlers") {
-        let path = entry.expect("dir entry").path();
-        if path.extension().is_none_or(|e| e != "rs") {
-            continue;
-        }
-        let src = std::fs::read_to_string(&path).expect("read");
-        if src.contains("pub async fn bulk_create(") {
-            assert!(
-                funnel.is_none(),
-                "exactly one module may define the bulk write funnel"
-            );
-            funnel = Some((path.display().to_string(), src));
+    let mut funnel: Option<(std::path::PathBuf, String)> = None;
+    let mut stack = vec![handlers];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("src/handlers") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).expect("read");
+            if src.contains("pub async fn bulk_create(") {
+                assert!(
+                    funnel.is_none(),
+                    "exactly one module may define the bulk write funnel"
+                );
+                funnel = Some((path, src));
+            }
         }
     }
-    let (path, src) = funnel.expect("`pub async fn bulk_create` must be defined somewhere");
+    let (funnel_path, mut src) =
+        funnel.expect("`pub async fn bulk_create` must be defined somewhere");
+    // When `bulk_create` lives inside a split module directory (e.g.
+    // `src/handlers/bulk/write.rs`), scan all sibling `.rs` files in that
+    // module so the #2594 check spans post-commit embedding + both backends.
+    if let Some(mod_dir) = funnel_path.parent()
+        && mod_dir.file_name().is_some_and(|n| n == "bulk")
+    {
+        let mut siblings: Vec<std::path::PathBuf> = std::fs::read_dir(mod_dir)
+            .expect("read bulk module dir")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p != &funnel_path && p.extension().is_some_and(|e| e == "rs"))
+            .collect();
+        siblings.sort();
+        for sibling in siblings {
+            src.push('\n');
+            src.push_str(&std::fs::read_to_string(&sibling).expect("read bulk sibling"));
+        }
+    }
+    let path = funnel_path.display().to_string();
     for needle in [
         // #2594 — the funnel must consult the embedder at all. At the parent
         // commit `grep -n embedder src/handlers/memories_query.rs` returned a

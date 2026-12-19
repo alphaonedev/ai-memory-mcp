@@ -88,7 +88,9 @@ fn walk_rs_files(dir: &Path, visit: &mut dyn FnMut(&Path, &str)) {
             let is_test_only_file = path
                 .file_stem()
                 .and_then(|s| s.to_str())
-                .is_some_and(|stem| stem.ends_with("_tests") || stem == "tests");
+                .is_some_and(|stem| {
+                    stem.ends_with("_tests") || stem == "tests" || stem.starts_with("tests_")
+                });
             if is_test_only_file {
                 continue;
             }

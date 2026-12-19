@@ -146,10 +146,7 @@ pub fn host_is_loopback(host: &str) -> bool {
     config::host_is_loopback(host)
 }
 
-/// Forwarding wrapper; implementation lives in [`config::validate_peer_url_scheme`].
-pub fn validate_peer_url_scheme(raw: &str) -> Result<(), String> {
-    config::validate_peer_url_scheme(raw)
-}
+pub use config::validate_peer_url_scheme;
 
 /// Forwarding wrapper; implementation lives in [`config::cert_peer_binding_mode`].
 pub fn cert_peer_binding_mode() -> CertPeerBindingMode {

@@ -46,7 +46,7 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         "sqlite_finalize_and_disposition",
         1,
     ),
-    ("handlers/memories.rs", "promote_memory", 1),
+    ("handlers/memories/promote.rs", "promote_memory", 1),
     ("identity/session_signer_funnel.rs", "seal_stored_row", 1),
     ("portability/atom_columns.rs", "apply", 1),
     ("storage/consolidate_dest.rs", "CONSOLIDATE_UPSERT_SQL", 1),
@@ -182,6 +182,7 @@ fn is_test_file(rel: &str) -> bool {
     name.ends_with("tests.rs")
         || name.contains("_test")
         || name.starts_with("test_")
+        || name.starts_with("tests_")
         || rel.split('/').any(|part| part == "tests")
 }
 

@@ -568,33 +568,48 @@ fn apply_remote_memory_wrapper_delegates_9147() {
 /// write-funnel body (`db::insert_if_newer`), and a synthetic second-body
 /// mutant must fail the assertion.
 fn sqlite_adapter_source() -> String {
-    let path = pathpin::pin_file(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join("store")
-            .join("sqlite.rs"),
-    );
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("store")
+        .join("sqlite");
+    let mut out = String::new();
+    for file in ["trait_impl.rs", "identity_federation.rs"] {
+        let path = pathpin::pin_file(dir.join(file));
+        out.push_str(
+            &std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
+        );
+        out.push('\n');
+    }
+    out
 }
 
 fn assert_sqlite_apply_remote_memory_wrapper_delegates(src: &str) {
     let wrapper =
         fn_span(src, "apply_remote_memory").expect("SqliteStore::apply_remote_memory must exist");
+    let target = if wrapper.contains("self.apply_remote_memory_impl(") {
+        fn_span(src, "apply_remote_memory_impl")
+            .expect("SqliteStore::apply_remote_memory_impl must exist")
+    } else {
+        wrapper
+    };
     assert!(
-        wrapper.contains("self.apply_remote_memory_outcome("),
+        target.contains("self.apply_remote_memory_outcome("),
         "#9253: SqliteStore::apply_remote_memory must delegate to apply_remote_memory_outcome \
-         so there is only one write-funnel body. Got: {wrapper}"
+         so there is only one write-funnel body. Got: {target}"
     );
     for forbidden in [
         "db::insert_if_newer(",
         "self.state.lock()",
         "gate_record_stop",
     ] {
-        assert!(
-            !wrapper.contains(forbidden),
-            "#9253: SqliteStore::apply_remote_memory wrapper must carry no body of its own \
-             (found `{forbidden}`); the logic lives in apply_remote_memory_outcome"
-        );
+        for span in [wrapper, target] {
+            assert!(
+                !span.contains(forbidden),
+                "#9253: SqliteStore::apply_remote_memory wrapper must carry no body of its own \
+                 (found `{forbidden}`); the logic lives in apply_remote_memory_outcome"
+            );
+        }
     }
 }
 

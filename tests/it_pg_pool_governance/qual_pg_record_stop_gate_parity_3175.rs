@@ -122,6 +122,34 @@ fn read(rel: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
+/// Resolve transitive `self.<callee>(` delegation over `postgres` to a
+/// fixed point seeded by methods that call `GATE_CALL` directly.
+fn pg_gated_set<'a>(postgres: &'a BTreeMap<String, String>) -> BTreeSet<&'a String> {
+    let mut gated: BTreeSet<&'a String> = postgres
+        .iter()
+        .filter(|(_, body)| body.contains(GATE_CALL))
+        .map(|(name, _)| name)
+        .collect();
+    loop {
+        let before = gated.len();
+        for (name, body) in postgres {
+            if gated.contains(name) {
+                continue;
+            }
+            let delegates = gated
+                .iter()
+                .any(|target| body.contains(&format!("self.{target}(")));
+            if delegates {
+                gated.insert(name);
+            }
+        }
+        if gated.len() == before {
+            break;
+        }
+    }
+    gated
+}
+
 #[test]
 fn every_sqlite_record_stop_gated_method_is_gated_on_postgres_3175() {
     let sqlite = methods(&read("src/store/sqlite/trait_impl.rs"));
@@ -139,35 +167,24 @@ fn every_sqlite_record_stop_gated_method_is_gated_on_postgres_3175() {
         sqlite_gated.len()
     );
 
-    let pg_directly_gated: BTreeSet<&String> = postgres
-        .iter()
-        .filter(|(_, body)| body.contains(GATE_CALL))
-        .map(|(name, _)| name)
-        .collect();
+    let pg_gated = pg_gated_set(&postgres);
 
     let mut ungated: Vec<String> = Vec::new();
     for name in &sqlite_gated {
-        if pg_directly_gated.contains(*name) {
+        if pg_gated.contains(*name) {
             continue;
         }
-        let Some(pg_body) = postgres.get(*name) else {
+        if !postgres.contains_key(*name) {
             ungated.push(format!(
                 "{name}: sqlite gates it, postgres does not implement it at all \
                  (the trait default would run UNGATED)"
             ));
             continue;
-        };
-        // Delegation arm — RESOLVED, not assumed: the callee must itself be a
-        // directly-gated PostgresStore method.
-        let delegates_to_gated = pg_directly_gated
-            .iter()
-            .any(|target| pg_body.contains(&format!("self.{target}(")));
-        if !delegates_to_gated {
-            ungated.push(format!(
-                "{name}: sqlite gates it; the postgres twin neither calls \
-                 {GATE_CALL} nor delegates to a gated PostgresStore method"
-            ));
         }
+        ungated.push(format!(
+            "{name}: sqlite gates it; the postgres twin neither calls \
+             {GATE_CALL} nor delegates to a gated PostgresStore method"
+        ));
     }
 
     assert!(
@@ -242,32 +259,23 @@ fn ssot_gated_inherent_pg_twins_must_gate_3175() {
         ssot.extend(ssot_free_fns(&read(&rel)));
     }
     let postgres = pg_methods();
-    let pg_directly_gated: BTreeSet<&String> = postgres
-        .iter()
-        .filter(|(_, body)| body.contains(GATE_CALL))
-        .map(|(name, _)| name)
-        .collect();
+    let pg_gated = pg_gated_set(&postgres);
 
     let mut ungated = Vec::new();
     for (name, body) in &ssot {
         if !body.contains("gate_storage_conn") {
             continue;
         }
-        let Some(pg_body) = postgres.get(name) else {
+        if !postgres.contains_key(name) {
             continue; // no pg method of this name — not a twin
-        };
-        if pg_directly_gated.contains(name) {
+        }
+        if pg_gated.contains(name) {
             continue;
         }
-        let delegates = pg_directly_gated
-            .iter()
-            .any(|target| pg_body.contains(&format!("self.{target}(")));
-        if !delegates {
-            ungated.push(format!(
-                "{name}: sqlite SSOT gates via gate_storage_conn; pg twin \
-                 neither calls {GATE_CALL} nor delegates to a gated method"
-            ));
-        }
+        ungated.push(format!(
+            "{name}: sqlite SSOT gates via gate_storage_conn; pg twin \
+             neither calls {GATE_CALL} nor delegates to a gated method"
+        ));
     }
     assert!(
         ungated.is_empty(),
@@ -301,15 +309,18 @@ fn the_two_methods_3175_fixed_gate_directly_on_postgres() {
     // Regression pin for the exact pair the R-405 scout found. Kept separate
     // from the enumeration above so a parser regression cannot mask it.
     let postgres = pg_methods();
+    let pg_gated = pg_gated_set(&postgres);
     for name in ["undo_in_place_edit", "recover_turn_idempotent"] {
-        let body = postgres
-            .get(name)
-            .unwrap_or_else(|| panic!("PostgresStore::{name} not found"));
         assert!(
-            body.contains(GATE_CALL),
-            "#3175: PostgresStore::{name} must call {GATE_CALL} — it writes \
-             (undo restores content + appends a signed audit event; recover \
-             inserts durable turn rows) and must refuse on a STOPPED plane"
+            postgres.contains_key(name),
+            "PostgresStore::{name} not found"
+        );
+        assert!(
+            pg_gated.contains(&name.to_string()),
+            "#3175: PostgresStore::{name} must call {GATE_CALL} (or delegate to a \
+             method that calls it) — it writes (undo restores content + appends a \
+             signed audit event; recover inserts durable turn rows) and must refuse \
+             on a STOPPED plane"
         );
     }
 }

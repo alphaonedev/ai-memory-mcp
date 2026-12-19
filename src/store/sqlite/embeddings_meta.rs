@@ -97,6 +97,7 @@ impl SqliteStore {
         id: &str,
         new_kind: crate::models::MemoryKind,
     ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
         let ctx = ctx.clone();
         let id = id.to_string();
         self.with_write(move |conn| {

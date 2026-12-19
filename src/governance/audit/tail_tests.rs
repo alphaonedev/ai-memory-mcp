@@ -482,7 +482,7 @@ fn a_row_and_its_newline_are_one_write_4304() {
 fn head_anchor_reader_refuses_a_fifo_and_links_promptly_4303() {
     let tmp = TempDir::new().unwrap();
     let fifo = tmp.path().join("fifo.log");
-    let status = super::forensic_io::make_fifo_for_test(&fifo);
+    let status = super::forensic_io::test_os_helpers::make_fifo_for_test(&fifo);
     assert!(status.success());
     let (tx, rx) = std::sync::mpsc::channel();
     let p = fifo.clone();

@@ -342,16 +342,23 @@ pub(super) fn read_witness_key_dir_env() -> std::result::Result<String, std::env
     std::env::var(super::constants::WITNESS_KEY_DIR_ENV)
 }
 
-#[cfg(all(test, unix))]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "runs the system tool mkfifo, a binary not built from this repo, so outside the #10176 isolation gate"
-)]
-pub(super) fn make_fifo_for_test(path: &Path) -> std::process::ExitStatus {
-    std::process::Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .expect("run mkfifo")
+#[cfg(test)]
+pub(super) mod test_os_helpers {
+    use std::path::Path;
+
+    #[cfg(unix)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "runs the system tool mkfifo, a binary not built from this repo, so outside the #10176 isolation gate"
+    )]
+    pub(in crate::governance::audit) fn make_fifo_for_test(
+        path: &Path,
+    ) -> std::process::ExitStatus {
+        std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("run mkfifo")
+    }
 }
 
 #[cfg(test)]

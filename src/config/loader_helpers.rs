@@ -331,31 +331,34 @@ pub(super) fn warn_legacy_schema_drift_inner(
 pub(super) fn validate_secret_handling_inner(
     llm: Option<&LlmSection>,
     embeddings: Option<&EmbeddingsSection>,
-) -> Result<(), String> {
+) -> anyhow::Result<()> {
     if let Some(llm) = &llm {
         // Rejection 1 — inline api_key literal.
         if llm.api_key.is_some() {
-            return Err("inline `api_key = \"<literal>\"` in [llm] is forbidden — \
+            anyhow::bail!(
+                "inline `api_key = \"<literal>\"` in [llm] is forbidden — \
                  use `api_key_env = \"<ENV_VAR_NAME>\"` to reference a \
                  process env var, or `api_key_file = \"/path/to/key\"` to \
                  reference a file (mode 0400 enforced). Inline secrets in \
                  config.toml (typically world-readable) are a credential \
                  leak."
-                .to_string());
+            );
         }
         // Rejection 2 — env vs file mutex.
         if llm.api_key_env.is_some() && llm.api_key_file.is_some() {
-            return Err("[llm].api_key_env and [llm].api_key_file are mutually \
+            anyhow::bail!(
+                "[llm].api_key_env and [llm].api_key_file are mutually \
                  exclusive — set exactly one (or neither, to fall back \
                  to the per-vendor env-var chain)."
-                .to_string());
+            );
         }
         // Rejection 3 — auto_tag env vs file mutex.
         if let Some(auto_tag) = &llm.auto_tag {
             if auto_tag.api_key_env.is_some() && auto_tag.api_key_file.is_some() {
-                return Err("[llm.auto_tag].api_key_env and \
+                anyhow::bail!(
+                    "[llm.auto_tag].api_key_env and \
                      [llm.auto_tag].api_key_file are mutually exclusive."
-                    .to_string());
+                );
             }
         }
     }
@@ -363,23 +366,21 @@ pub(super) fn validate_secret_handling_inner(
         // #1598 Rejection 4 — inline [embeddings].api_key literal
         // (mirrors the [llm] rejection above).
         if embeddings.api_key.is_some() {
-            return Err(
+            anyhow::bail!(
                 "inline `api_key = \"<literal>\"` in [embeddings] is forbidden — \
                  use `api_key_env = \"<ENV_VAR_NAME>\"` to reference a \
                  process env var, or `api_key_file = \"/path/to/key\"` to \
                  reference a file (mode 0400 enforced). Inline secrets in \
                  config.toml (typically world-readable) are a credential \
                  leak."
-                    .to_string(),
             );
         }
         // #1598 Rejection 5 — [embeddings] env vs file mutex.
         if embeddings.api_key_env.is_some() && embeddings.api_key_file.is_some() {
-            return Err(
+            anyhow::bail!(
                 "[embeddings].api_key_env and [embeddings].api_key_file are \
                  mutually exclusive — set exactly one (or neither, to fall \
                  back to the per-vendor env-var chain)."
-                    .to_string(),
             );
         }
     }

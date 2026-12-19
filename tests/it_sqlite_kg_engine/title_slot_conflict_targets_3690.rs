@@ -537,7 +537,7 @@ fn v100_rungs_and_bootstrap_agree_on_the_predicate_3690() {
     }
     for (rel, name) in [
         ("src/store/postgres_schema.sql", "memories_title_ns_uidx"),
-        ("src/storage/migrations.rs", "idx_memories_title_ns"),
+        ("src/storage/migrations/schema.rs", "idx_memories_title_ns"),
     ] {
         let text = read(rel);
         let start = text

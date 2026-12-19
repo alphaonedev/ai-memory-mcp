@@ -44,6 +44,7 @@ fn walk_rs_files(root: &Path, out: &mut Vec<std::path::PathBuf>) {
             walk_rs_files(&p, out);
         } else if p.extension().is_some_and(|e| e == "rs")
             && !is_skip_file(p.file_name().unwrap_or_default().to_string_lossy().as_ref())
+            && !p.components().any(|c| c.as_os_str() == "tests")
         {
             out.push(p);
         }

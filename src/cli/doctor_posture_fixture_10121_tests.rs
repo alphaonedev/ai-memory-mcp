@@ -130,18 +130,16 @@ fn scan(source: &str) -> Vec<Violation> {
 }
 
 /// Recursively collect every `.rs` file under `dir`, failing closed on I/O errors.
-fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))?;
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| anyhow::anyhow!("read_dir {}: {e}", dir.display()))?;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("dir entry in {}: {e}", dir.display()))?;
+        let entry = entry.map_err(|e| anyhow::anyhow!("dir entry in {}: {e}", dir.display()))?;
         let path = entry.path();
         let meta = std::fs::symlink_metadata(&path)
-            .map_err(|e| format!("stat {}: {e}", path.display()))?;
+            .map_err(|e| anyhow::anyhow!("stat {}: {e}", path.display()))?;
         if meta.file_type().is_symlink() {
-            return Err(format!(
-                "refusing symlink inside doctor tree: {}",
-                path.display()
-            ));
+            anyhow::bail!("refusing symlink inside doctor tree: {}", path.display());
         }
         if meta.is_dir() {
             collect_rs_files(&path, out)?;
@@ -194,7 +192,7 @@ fn scan_doctor_tree(repo_root: &Path) -> Result<Vec<(String, Violation)>, String
         ));
     }
     let mut sub_files = Vec::new();
-    collect_rs_files(&sub_dir, &mut sub_files)?;
+    collect_rs_files(&sub_dir, &mut sub_files).map_err(|e| e.to_string())?;
     sub_files.sort();
     for file in sub_files {
         let rel = file

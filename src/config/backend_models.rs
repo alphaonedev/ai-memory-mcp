@@ -404,7 +404,7 @@ fn resolve_api_key_ladder(
         };
         // Mode 0400 enforcement (#1055-style escape hatch).
         if let Err(reason) = enforce_api_key_file_perms(&file, &path, &field) {
-            return (None, KeySource::Error(reason));
+            return (None, KeySource::Error(reason.to_string()));
         }
 
         let mut contents = String::new();
@@ -450,12 +450,12 @@ fn enforce_api_key_file_perms(
     file: &std::fs::File,
     path: &Path,
     field: &str,
-) -> Result<(), String> {
+) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let metadata = file.metadata().map_err(|e| {
-            format!(
+            anyhow::anyhow!(
                 "{field} = {:?} could not be stat'd for perms check: {e}",
                 path.display(),
             )
@@ -471,7 +471,7 @@ fn enforce_api_key_file_perms(
                     matches!(t.as_str(), "1" | "true" | "yes" | "on")
                 });
             if !opt_in {
-                return Err(format!(
+                anyhow::bail!(
                     "{field} = {:?} has lax permissions \
                      (mode = {:o}; expected 0400 or stricter). Run \
                      `chmod 0400 {}` to fix, or set \
@@ -480,7 +480,7 @@ fn enforce_api_key_file_perms(
                     path.display(),
                     mode & 0o777,
                     path.display()
-                ));
+                );
             }
             tracing::warn!(
                 "{field} = {:?} has lax permissions (mode = {:o}); \

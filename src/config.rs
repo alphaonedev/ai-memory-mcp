@@ -446,10 +446,8 @@ impl AppConfig {
     /// without the misconfigured secret rather than refusing to start
     /// entirely.
     pub(crate) fn validate_secret_handling(&self) -> Result<(), String> {
-        loader_helpers::validate_secret_handling_inner(
-            self.llm.as_ref(),
-            self.embeddings.as_ref(),
-        )?;
+        loader_helpers::validate_secret_handling_inner(self.llm.as_ref(), self.embeddings.as_ref())
+            .map_err(|e| e.to_string())?;
         self.validate_inference_endpoint_transit()
             .map_err(|e| e.to_string())
     }
