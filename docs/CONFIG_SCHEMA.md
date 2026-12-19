@@ -325,11 +325,11 @@ parser or prove a future schema is supported.
 There is exactly one deserialization on this path: `AppConfig::from_toml_contents`
 runs the deprecation and unknown-key validation
 (`src/config.rs::refuse_unknown_keys`) and then a single
-`toml::from_str` (`src/config.rs:8605`) for every marker value. The
-inspected version predicate (`src/config.rs:8664`) selects only the drift
-WARN, and `AppConfig::resolve_llm` (`src/config.rs:9450`) resolves sectioned
+`toml::from_str` (`src/config/loader_helpers.rs:107`) for every marker value. The
+inspected version predicate (`src/config/loader_helpers.rs:275`) selects only the drift
+WARN, and `AppConfig::resolve_llm` (`src/config/app_config_resolvers.rs:404`) resolves sectioned
 `[llm]` values without consulting the marker at all. The field is
-`Option<u32>` (`src/config.rs:3533`), so omitting it is not the same as
+`Option<u32>` (`src/config/app_config.rs:370`), so omitting it is not the same as
 storing the integer `1`.
 
 ### `[identity]` — identity-resolution fallback (#198)
@@ -541,9 +541,9 @@ methods:
 
 - `AppConfig::resolve_llm(cli_backend, cli_model, cli_base_url)`
 - `AppConfig::resolve_llm_auto_tag()` — the one EXCEPTION to the sentence
-  above: at v1.0.0 it has no production caller (test-only, `src/config.rs:14055`
+  above: at v1.0.0 it has no production caller (test-only, `src/config/sections_tests.rs:638`
   / `:14067` / `:14083`, all inside the `#[cfg(test)] mod tests` block at
-  `src/config.rs:10681`). Production consumes only `[llm.auto_tag].model`,
+  `src/config.rs:576`). Production consumes only `[llm.auto_tag].model`,
   threaded through the PRIMARY `[llm]` client; its `backend` / `base_url` /
   `api_key_env` / `api_key_file` are parsed, WARNed about at boot, and
   otherwise ignored (#3808, #3902).
@@ -679,7 +679,7 @@ flat and its `[storage]` form are parsed and carried for compatibility
 but enforce **no memory or storage limit** and emit a warning: the
 resolver carries the value and fires a one-shot WARN on `target:
 config.max_memory_mb` whenever it is set (`src/config.rs:213`, fired
-from `src/config.rs:10109`), and the deprecated-key ledger records the
+from `src/config/app_config_resolvers.rs:613`), and the deprecated-key ledger records the
 same exception (`src/config/deprecated_keys.rs:103`). Use
 `[limits].max_storage_bytes` / `AI_MEMORY_MAX_STORAGE_BYTES` for a
 per-agent storage quota; it is **not** a process RAM limit. Nothing
@@ -771,11 +771,11 @@ operator does not override:
 
 Alias URLs for `[llm]` are resolved from the same canonical table as the
 environment-based client. At v1.0.0 that resolution reaches production for
-`[llm]` ONLY: `AppConfig::resolve_llm_auto_tag` (`src/config.rs:9546`) does
+`[llm]` ONLY: `AppConfig::resolve_llm_auto_tag` (`src/config/app_config_resolvers.rs:429`) does
 resolve an alias URL from the same canonical table for `[llm.auto_tag]`, but
 it has no production caller — its only callers are test cells inside the
-`#[cfg(test)] mod tests` block that begins at `src/config.rs:10681`
-(`src/config.rs:14055`, `:14067`, `:14083`). Production threads only the
+`#[cfg(test)] mod tests` block that begins at `src/config.rs:576`
+(`src/config/sections_tests.rs:638`, `:655`, `:671`). Production threads only the
 `[llm.auto_tag].model` string through the PRIMARY `[llm]` client, so setting
 `[llm.auto_tag].base_url` — or an aliased `[llm.auto_tag].backend` — does NOT
 point auto-tagging at a different endpoint, and the daemon WARNs at boot that
@@ -948,7 +948,7 @@ limit are all compiled invariants. The hub carries no durable truth — the
 ai-memory inbox row is the record and the `<=60 s` backstop poll is the
 guarantee — so every limit here degrades wake latency and never correctness.
 
-Source: `src/config.rs::WakeHubConfig` + `src/wake_hub/limits.rs`;
+Source: `src/config/agent_sections.rs::WakeHubConfig` + `src/wake_hub/limits.rs`;
 `ai-memory wake-hub --posture --json` prints the resolved values.
 
 ## Boot contract — what happens to a config the daemon cannot honour

@@ -32,7 +32,14 @@
 0 3 src/confidence/decay.rs
 0 4 src/confidence/mod.rs
 0 9 src/confidence/shadow.rs
-0 141 src/config.rs
+0 32 src/config/caps_and_tiers_tests.rs
+0 1 src/config/env_consts.rs
+0 6 src/config/macos_and_boot_tests.rs
+0 30 src/config/paths_tests.rs
+0 14 src/config/recall_purity_tests.rs
+0 20 src/config/resolve_embed_tests.rs
+0 20 src/config/resolve_llm_tests.rs
+0 15 src/config/sections_tests.rs
 0 7 src/config/shape.rs
 1 2 src/coordination_guard.rs
 0 67 src/daemon_runtime.rs
