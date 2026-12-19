@@ -95,32 +95,93 @@ cov_table=$(jq -r '
   | @tsv
 ' "$COV_JSON")
 
+# Read every quoted module key in thresholds.toml once so */mod.rs aggregation
+# can exclude descendants owned by their own floor entry (no double-counting).
+tracked_keys=$(awk '
+  /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+  match($0, /^[[:space:]]*"[^"]+"[[:space:]]*=[[:space:]]*[0-9]+(\.[0-9]+)?/) {
+    s = substr($0, RSTART, RLENGTH)
+    sub(/^[[:space:]]*"/, "", s)
+    sub(/".*$/, "", s)
+    print s
+  }
+' "$THRESHOLDS_TOML")
+
 lookup_pct() {
   # $1: module path (relative to src/)
-  # Exact file match first; if <dir>.rs was decomposed into <dir>/mod.rs +
-  # submodules (#10749 Phase 3B), compute the exact line-weighted aggregate
-  # across all <dir>/**/*.rs files (failing closed with ZERO_COUNT if count == 0).
-  # Pure re-export <dir>/mod.rs files have zero executable functions and are
-  # omitted from `cargo llvm-cov --json`, so trigger aggregation on ANY
-  # `<dir>/**/*.rs` entry in `cov_table` OR an on-disk `src/<dir>/mod.rs`.
+  # Exact file match ALWAYS wins when present so instrumented namespace facades
+  # (e.g. `handlers/mod.rs`, `store/mod.rs`) and files with pre-existing
+  # untracked sibling subdirs (e.g. `cli/backup.rs` + `cli/backup/pg_native.rs`)
+  # never regress on unrelated files.
+  # When the exact file is absent (e.g. replaced by `<dir>/mod.rs` + submodules
+  # or a pure re-export `mod.rs` omitted by `cargo llvm-cov --json`), fall back
+  # to the exact line-weighted aggregate across `<dir>/**/*.rs`, symmetrically
+  # excluding any descendant owned by another entry in `thresholds.toml`.
+  # Fails closed with ZERO_COUNT if the fallback directory has count == 0.
   local p="$1"
   local mod_on_disk=0
   if [[ "$p" == *.rs && "$p" != "mod.rs" && "$p" != */mod.rs && -f "${REPO_ROOT}/src/${p%.rs}/mod.rs" ]]; then
     mod_on_disk=1
+  elif [[ "$p" == */mod.rs && -f "${REPO_ROOT}/src/${p}" ]]; then
+    mod_on_disk=1
   fi
-  printf '%s\n' "$cov_table" | awk -F'\t' -v p="$p" -v mod_on_disk="$mod_on_disk" '
+  printf '%s\n' "$cov_table" | TRACKED_KEYS="$tracked_keys" awk -F'\t' -v p="$p" -v mod_on_disk="$mod_on_disk" '
+    function is_excluded_descendant(path,    i, ex) {
+      for (i = 1; i <= n_excl_exact; i++) {
+        if (path == excl_exact[i]) return 1;
+      }
+      for (i = 1; i <= n_excl_pref; i++) {
+        ex = excl_pref[i];
+        if (index(path, ex) == 1) return 1;
+      }
+      return 0;
+    }
     BEGIN {
       exact = "";
+      found_exact = 0;
       is_rs = (p ~ /\.rs$/ && p !~ /(^|\/)mod\.rs$/);
-      stem = p;
-      sub(/\.rs$/, "", stem);
-      dir_prefix = stem "/";
+      is_dir_mod = (p ~ /\/mod\.rs$/);
+      dir_prefix = "";
+      if (is_rs) {
+        stem = p;
+        sub(/\.rs$/, "", stem);
+        dir_prefix = stem "/";
+      } else if (is_dir_mod) {
+        dir_prefix = p;
+        sub(/mod\.rs$/, "", dir_prefix);
+      }
+      n_excl_exact = 0;
+      n_excl_pref = 0;
+      if (is_rs || is_dir_mod) {
+        n_keys = split(ENVIRON["TRACKED_KEYS"], all_keys, "\n");
+        for (i = 1; i <= n_keys; i++) {
+          k = all_keys[i];
+          if (k == "" || k == p) continue;
+          if (index(k, dir_prefix) != 1) continue;
+          if (k ~ /\/mod\.rs$/) {
+            kdir = k;
+            sub(/mod\.rs$/, "", kdir);
+            excl_exact[++n_excl_exact] = k;
+            excl_pref[++n_excl_pref] = kdir;
+          } else if (k ~ /\.rs$/) {
+            kstem = k;
+            sub(/\.rs$/, "", kstem);
+            excl_exact[++n_excl_exact] = k;
+            excl_pref[++n_excl_pref] = kstem "/";
+          }
+        }
+      }
       has_dir_files = 0;
       sum_cov = 0;
       sum_cnt = 0;
     }
-    $1 == p { exact = $2; found_exact = 1; exit }
-    is_rs && index($1, dir_prefix) == 1 && $1 ~ /\.rs$/ {
+    $1 == p {
+      exact = $2;
+      found_exact = 1;
+      exit;
+    }
+    (is_rs || is_dir_mod) && index($1, dir_prefix) == 1 && $1 ~ /\.rs$/ {
+      if (is_excluded_descendant($1)) next;
       has_dir_files = 1;
       sum_cov += $3;
       sum_cnt += $4;
@@ -128,7 +189,7 @@ lookup_pct() {
     END {
       if (found_exact) {
         print exact;
-      } else if (is_rs && (has_dir_files || mod_on_disk)) {
+      } else if ((is_rs || is_dir_mod) && (has_dir_files || mod_on_disk)) {
         if (sum_cnt <= 0) {
           print "ZERO_COUNT";
         } else {
