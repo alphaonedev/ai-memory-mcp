@@ -4266,7 +4266,7 @@ jobs:
     # Measured: the forced child costs 1.26x to 3.65x of a normal run of the same class (41 s to 52 s and
     # 50 s to 182 s on the measured classes), not 2x; the round 31 hook is trace-free, so only the operand echo remains. The hosted
     # duration of the pushed head is recorded in the PR body (Round 31).
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:

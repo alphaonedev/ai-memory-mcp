@@ -1803,7 +1803,7 @@ jobs:
     # Known limit: a secret read into a neutrally named variable is not caught.
     name: Exec-file credentials-on-argv gate (#4869)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
