@@ -2252,7 +2252,7 @@ NEXTEST_PINNED_OVERRIDES = (
     ),
     (
         "[[profile.ci.overrides]]\n"
-        "filter = 'binary(it_pg_residual) & "
+        "filter = 'binary(it_pg_pool_federation) & "
         "test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'\n"
         'slow-timeout = { period = "180s", terminate-after = 4 }'
     ),
@@ -2279,6 +2279,12 @@ NEXTEST_PINNED_OVERRIDES = (
         'slow-timeout = { period = "180s", terminate-after = 4 }'
     ),
     (
+        "[[profile.ci-pg-pool.overrides]]\n"
+        "filter = 'binary(it_pg_pool_federation) & "
+        "test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'\n"
+        'slow-timeout = { period = "180s", terminate-after = 4 }'
+    ),
+    (
         "[[profile.ci-pg-pool.scripts]]\n"
         "filter = 'all()'\n"
         "run-wrapper = 'pg-pool-slot'"
@@ -2297,6 +2303,12 @@ NEXTEST_PINNED_OVERRIDES = (
         "[[profile.ci-pg-pool-macos.overrides]]\n"
         "filter = 'binary(it_pg_pool_governance) & "
         "test(=signed_events_legacy_cutoff_10074_pg::c6_cutoff_over_a_multi_page_prefix_agrees_10106)'\n"
+        'slow-timeout = { period = "180s", terminate-after = 4 }'
+    ),
+    (
+        "[[profile.ci-pg-pool-macos.overrides]]\n"
+        "filter = 'binary(it_pg_pool_federation) & "
+        "test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'\n"
         'slow-timeout = { period = "180s", terminate-after = 4 }'
     ),
     (

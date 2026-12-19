@@ -418,19 +418,20 @@ def is_protected_base(section: dict, base_ref: str) -> bool:
         or any(base_ref.startswith(p) for p in section["full_ci_base_prefixes"])))
 
 
-def full_ci_reason(section: dict, event_name: str, base_ref: str) -> Optional[str]:
+def full_ci_reason(section: dict, event_name: str, base_ref: str, ref: str = "") -> Optional[str]:
     """Return the reason a run must be full whatever the diff, else None.
 
-    Every push and merge_group event runs the whole pipeline unconditionally
-    (3-agent vote 6def5ab6 point 7; code review r1 F2, #8328). Any other
-    non-empty event besides pull_request (workflow_dispatch, schedule,
-    pull_request_target, etc.) also fails closed unconditionally even when
-    base_ref is empty (#10749). Protected bases (release branches, main,
-    develop) also force full CI when event_name is empty; on pull_request
-    they only allow the verified docs-only short-circuit (never
-    scripts/ci/tests/**) after every symlink, gitlink, odd-path and read-set
-    guard passes (#10749).
+    Every merge_group and non-pull_request event runs the whole pipeline
+    unconditionally (3-agent vote 6def5ab6 point 7; code review r1 F2, #8328;
+    #10749). On push, only refs/heads/main is allowed to proceed to the strict
+    docs-only check (never scripts/ci/tests/**; release/*, develop, tags, and
+    every code push still run full CI). Protected bases (release branches, main,
+    develop) also force full CI when event_name is empty; on pull_request they
+    only allow the verified docs-only short-circuit (never scripts/ci/tests/**)
+    after every symlink, gitlink, odd-path and read-set guard passes (#10749).
     """
+    if event_name == "push" and ref == "refs/heads/main":
+        return None
     if event_name in section["full_ci_events"]:
         return REASON_MERGE_GROUP if event_name == "merge_group" else REASON_EVENT
     if event_name and event_name != common.EVENT_PULL_REQUEST:
@@ -460,7 +461,8 @@ def odd_path(path: str) -> bool:
 def classify(section: dict, paths: List[str], event_name: str = "",
              base_ref: str = "", repo: Optional[Path] = None,
              truncated: bool = False,
-             max_paths: int = MAX_PATHS) -> Dict[str, str]:
+             max_paths: int = MAX_PATHS,
+             ref: str = "") -> Dict[str, str]:
     """Return the three output values for the changed `paths`.
 
     With `repo` set, any tracked symlink, any tracked gitlink or a symlinked
@@ -473,7 +475,7 @@ def classify(section: dict, paths: List[str], event_name: str = "",
     MAX_PATHS; the docs-only gate (#9683) passes its own, larger, bound.
     """
     version = "cargo_skip-rules-v%s" % section["version"]
-    forced = full_ci_reason(section, event_name, base_ref)
+    forced = full_ci_reason(section, event_name, base_ref, ref=ref)
     if forced:
         return verdict(FALSE, FALSE, "%s %s" % (forced, version))
     if truncated:
@@ -507,6 +509,8 @@ def classify(section: dict, paths: List[str], event_name: str = "",
     if docs_only:
         return verdict(TRUE, TRUE, "%s %s" % (REASON_DOCS, version))
     if skip:
+        if event_name == "push":
+            return verdict(FALSE, FALSE, "%s %s" % (REASON_EVENT, version))
         if is_protected_base(section, base_ref):
             return verdict(FALSE, FALSE, "%s %s" % (REASON_BASE, version))
         return verdict(FALSE, TRUE, "%s %s" % (REASON_TESTS, version))
@@ -575,6 +579,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--base-ref", default="",
                         help="github.base_ref; release/*, main and develop run in full "
                              "unless a pull_request changes only verified docs (#10749)")
+    parser.add_argument("--ref", default="",
+                        help="github.ref; on push, only refs/heads/main may short-circuit "
+                             "for verified docs-only diffs (#10749)")
     parser.add_argument("--judge-answer", metavar="FILE", default=None,
                         help="judge the three-line answer FILE byte-wise with answer_shape "
                              "(exit 0 accept and print it, 1 reject and print one reason "
@@ -603,7 +610,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             parser.error("give --stdin, --stdin0 or --base")
         emit(classify(section, paths, args.event_name, args.base_ref,
-                      Path(args.repo), truncated))
+                      Path(args.repo), truncated, ref=args.ref))
     except TypeError as exc:
         # A structurally wrong rules file (null, a non-list glob set): say so
         # and exit 1 with no verdict; the workflow then keeps both outputs false.

@@ -672,5 +672,86 @@ class Termination(Base):
         self.assertEqual(host.leftover_checks, 1)
 
 
+class ConcurrentPgPool(Base):
+    """#10749: PgTestPool runs poolable and residual concurrently, isolating budget test solo."""
+
+    def test_poolable_and_residual_run_concurrently_with_budget_test_solo(self):
+        import os
+        e = self.e
+        events = []
+
+        class PoolHost(FakeHost):
+            def run_parallel(self, jobs):
+                events.append(('parallel', [(label, list(argv), dict(env)) for label, argv, env in jobs]))
+                return [0 for _ in jobs]
+
+            def run(self, argv, env):
+                events.append(('solo', list(argv), dict(env)))
+                return 0
+
+        env = dict(os.environ)
+        env.update(self.env)
+        env['AI_MEMORY_PG_POOL_PREFIX'] = 'ai_memory_p_test'
+        env['AI_MEMORY_PG_POOL_SLOTS'] = '10'
+        env['CI_PG_POOL_OFF'] = '0'
+        env['AI_MEMORY_TEST_PG_ISOLATE'] = '1'
+        host = PoolHost(e)
+        rc = e._run_pg_pool(
+            host, env, self.root,
+            ['it_pg_pool_federation', 'it_pg_residual'],
+            set(),
+            ['--test', 'it_pg_pool_federation', '--test', 'it_pg_residual'],
+            ['timeout', '--signal=TERM', '--kill-after=60', '1800'],
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(events), 3)  # prebuild (solo), concurrent pair, budget test (solo)
+        self.assertEqual(events[0][0], 'solo')
+        self.assertIn('--no-run', events[0][1])
+        self.assertEqual(events[1][0], 'parallel')
+        labels = [j[0] for j in events[1][1]]
+        self.assertEqual(labels, ['pg-pool', 'residual'])
+        pool_argv, pool_env = events[1][1][0][1], events[1][1][0][2]
+        res_argv, res_env = events[1][1][1][1], events[1][1][1][2]
+        self.assertIn('ci-pg-pool', pool_argv)
+        self.assertEqual(pool_env['AI_MEMORY_TEST_PG_ISOLATE'], '0')
+        self.assertNotIn('AI_MEMORY_PG_POOL_PREFIX', res_env)
+        self.assertIn('-E', res_argv)
+        self.assertIn('not test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040)', res_argv)
+        self.assertEqual(events[2][0], 'solo')
+        self.assertIn('test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040)', events[2][1])
+
+    def test_host_run_parallel_streams_both_children(self):
+        import os
+        host = self.e.Host()
+        rcs = host.run_parallel([
+            ('a', [sys.executable, '-c', 'print("hello-a")'], dict(os.environ)),
+            ('b', [sys.executable, '-c', 'import sys; sys.exit(7)'], dict(os.environ)),
+        ])
+        self.assertEqual(rcs, [0, 7])
+
+    def test_host_run_parallel_cleans_first_child_when_second_popen_fails(self):
+        import os
+        from unittest.mock import patch
+        host = self.e.Host()
+        spawned = []
+        real_popen = self.e.subprocess.Popen
+
+        def fake_popen(argv, **kwargs):
+            if len(spawned) == 1:
+                raise FileNotFoundError('missing second binary')
+            proc = real_popen(argv, **kwargs)
+            spawned.append(proc)
+            return proc
+
+        with patch.object(self.e.subprocess, 'Popen', side_effect=fake_popen):
+            with self.assertRaises(FileNotFoundError):
+                host.run_parallel([
+                    ('sleep', [sys.executable, '-c', 'import time; time.sleep(30)'], dict(os.environ)),
+                    ('missing', ['no-such-binary-9592'], dict(os.environ)),
+                ])
+        self.assertEqual(len(spawned), 1)
+        self.assertIsNotNone(spawned[0].poll())
+
+
 if __name__ == '__main__':
     unittest.main()

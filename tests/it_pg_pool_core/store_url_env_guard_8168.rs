@@ -7001,7 +7001,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "ENV_LOCK",
     ),
     (
-        "tests/it_pg_residual/federation_nonce_claims_9192.rs",
+        "tests/it_pg_pool_federation/federation_nonce_claims_9192.rs",
         "LOCK",
     ),
     (

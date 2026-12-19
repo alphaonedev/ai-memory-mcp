@@ -128,6 +128,7 @@ jobs:
         shell: bash
         env:
           COV_EVENT_NAME: ${{ github.event_name }}
+          COV_EVENT_REF: ${{ github.ref }}
           COV_BASE_REF: ${{ github.base_ref }}
           COV_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           COV_PUSH_BEFORE: ${{ github.event.before }}
@@ -250,7 +251,7 @@ jobs:
             reason="trusted-classifier-missing-in-base-fail-closed"
           elif [ -n "$ci_edit" ]; then
             reason="classifier-or-workflow-edited-fail-closed"
-          elif python3 -I "$trust_impact/cargo_skip.py" --stdin0 --rules "$trust_impact/rules.json" --event-name "$COV_EVENT_NAME" --base-ref "$COV_BASE_REF" < "$paths_z" > "$skip_out"; then
+          elif ref_args=(); grep -q -- '--ref' "$trust_impact/cargo_skip.py" && ref_args=(--ref "$COV_EVENT_REF"); python3 -I "$trust_impact/cargo_skip.py" --stdin0 --rules "$trust_impact/rules.json" --event-name "$COV_EVENT_NAME" --base-ref "$COV_BASE_REF" ${ref_args[@]+"${ref_args[@]}"} < "$paths_z" > "$skip_out"; then
             # #9263 / #9815: ONE byte test in Python judges the answer and names
             # the reason (answer_shape.py, loaded from the merge-base tree with
             # the decider). No grep, tr, sed or wc computes a reason here: their
@@ -323,8 +324,8 @@ jobs:
             echo "::notice::coverage RUN ($reason) — full coverage pipeline"
           fi
 
-  # #10749 Phase 2.4 — 2-shard parallel `llvm-cov nextest --no-report` execution.
-  # Each shard runs half the test suite (`--partition count:<shard>/2`) against
+  # #10749 Phase 2.4 — 3-shard parallel `llvm-cov nextest --no-report` execution.
+  # Each shard runs one-third of the test suite (`--partition count:<shard>/3`) against
   # its own shard-unique ephemeral TLS PG16+AGE+pgvector container and a 6-slot
   # native `PgTestPool` (`coverage/nextest-cov.toml`: `pg-pool = { max-threads = 6 }`),
   # exports its own per-shard `llvm-cov report --json` against its own compiled
@@ -332,7 +333,7 @@ jobs:
   # SHA-256-verified `.json.gz` bundle for the fast `Per-Module Coverage Thresholds`
   # merge/gate job below.
   coverage-shard:
-    name: Coverage shard (${{ matrix.shard }}/2)
+    name: Coverage shard (${{ matrix.shard }}/3)
     runs-on: [self-hosted, Linux, X64, fed]
     needs: classify
     if: needs.classify.outputs.cargo_skip != 'true'
@@ -343,6 +344,7 @@ jobs:
         include:
           - shard: 1
           - shard: 2
+          - shard: 3
     env:
       RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -634,7 +636,7 @@ jobs:
             --lib --tests \
             --workspace \
             --no-tests=pass \
-            --partition "count:${COV_SHARD}/2"
+            --partition "count:${COV_SHARD}/3"
           python3 -I scripts/ci/prune_corrupt_profraw.py --dir target/llvm-cov-target
           if [ "$COV_SHARD" = "1" ]; then
             # #3496 — aggregate the ignored live-PG embedding-dim conversion proof
@@ -661,7 +663,7 @@ jobs:
             --run-id "$GITHUB_RUN_ID" \
             --attempt "$GITHUB_RUN_ATTEMPT" \
             --shard "$COV_SHARD" \
-            --shards 2 \
+            --shards 3 \
             --json-in "coverage/cov-shard-${COV_SHARD}.json" \
             --artifact-out "coverage/cov-shard-${COV_SHARD}.json.gz"
 
@@ -726,7 +728,7 @@ jobs:
 
       - name: Generate coverage JSON
         id: sweep
-        # #10749 Phase 2.4 Option A — collect + SHA-256-verify the 2 per-shard
+        # #10749 Phase 2.4 Option A — collect + SHA-256-verify the 3 per-shard
         # `llvm-cov report --json` exports (each generated against its shard's
         # own compiled binaries so LLVM function hashes & integration objects
         # match 100%) and merge them directly into `coverage/current.json`.
@@ -735,7 +737,7 @@ jobs:
           python3 -I scripts/ci/cov_shard_handoff.py merge-json \
             --run-id "$GITHUB_RUN_ID" \
             --attempt "$GITHUB_RUN_ATTEMPT" \
-            --shards 2 \
+            --shards 3 \
             --out coverage/current.json
 
       - name: Record the coverage sweep end (#9263)

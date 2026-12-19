@@ -997,7 +997,7 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test guard drops its own scratch database (#8744)",
     ),
     (
-        "tests/it_pg_residual/federation_nonce_claims_9192.rs",
+        "tests/it_pg_pool_federation/federation_nonce_claims_9192.rs",
         "break_store",
         1,
         "test drops nonce table in its own temp database (#9192)",

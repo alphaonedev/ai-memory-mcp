@@ -91,10 +91,10 @@ filter = 'test(=row_attestations_10040::operational_tables_supersede_and_stay_in
 threads-required = 'num-cpus'
 
 # #9192 / #10749 — 100k-row PG nonce-claim bound test carries an explicit
-# BULK_CEILING = 600s assertion; give nextest 180s x 4 = 720s headroom (< 2100s
-# watchdog) so the test's own 600s assertion governs instead of SIGTERM at 360s.
+# BULK_CEILING = 720s assertion; give nextest 180s x 4 = 720s headroom (< 2100s
+# watchdog) to match the test's own 720s assertion instead of SIGTERM at 360s.
 [[profile.ci.overrides]]
-filter = 'binary(it_pg_residual) & test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'
+filter = 'binary(it_pg_pool_federation) & test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'
 slow-timeout = { period = "180s", terminate-after = 4 }
 
 # #10106 / #10762 — multi-page legacy cutoff PG prefix parity test can exceed
@@ -128,6 +128,10 @@ threads-required = 'num-test-threads'
 filter = 'binary(it_pg_pool_governance) & test(=signed_events_legacy_cutoff_10074_pg::c6_cutoff_over_a_multi_page_prefix_agrees_10106)'
 slow-timeout = { period = "180s", terminate-after = 4 }
 
+[[profile.ci-pg-pool.overrides]]
+filter = 'binary(it_pg_pool_federation) & test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'
+slow-timeout = { period = "180s", terminate-after = 4 }
+
 [[profile.ci-pg-pool.scripts]]
 filter = 'all()'
 run-wrapper = 'pg-pool-slot'
@@ -150,6 +154,10 @@ threads-required = 'num-test-threads'
 
 [[profile.ci-pg-pool-macos.overrides]]
 filter = 'binary(it_pg_pool_governance) & test(=signed_events_legacy_cutoff_10074_pg::c6_cutoff_over_a_multi_page_prefix_agrees_10106)'
+slow-timeout = { period = "180s", terminate-after = 4 }
+
+[[profile.ci-pg-pool-macos.overrides]]
+filter = 'binary(it_pg_pool_federation) & test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'
 slow-timeout = { period = "180s", terminate-after = 4 }
 
 [[profile.ci-pg-pool-macos.scripts]]
