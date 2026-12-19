@@ -162,7 +162,7 @@ def main():
                                  {"X-API-Key": hdr_god["X-API-Key"], "X-Agent-Id": "ai:swarm-worker"})
     rec("leg1_crypto_neg", "mtls_agent_binding_8357_spoof_refused", st_spoof in (401, 403), f"st={st_spoof} body={str(b_spoof)[:120]}")
 
-    # Leg 3: Verify ALL 3 regional PG 19 nodes have SSL active, 0 plaintext conns, PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 + memory_graph
+    # Leg 3: Verify ALL 3 regional PG 19 nodes have SSL active, 0 plaintext conns, PG 19.0 + AGE 1.7.0 + pgvector 1.0.0 + memory_graph
     for pg_h, pg_i in pgs:
         r = ssh_run(pg_i["public_ip"], """sudo -u postgres psql -tAqc "
 SELECT current_setting('server_version')
@@ -174,7 +174,7 @@ SELECT current_setting('server_version')
 " -d ai_memory""")
         out = r.stdout.strip()
         parts = out.split("|")
-        ok = (len(parts) == 6 and parts[0].startswith("19.0") and parts[1] == "1.7.0" and parts[2] == "0.8.7"
+        ok = (len(parts) == 6 and parts[0].startswith("19.0") and parts[1] == "1.7.0" and parts[2] == "1.0.0"
               and int(parts[3]) >= 1 and int(parts[4]) >= 3 and int(parts[5]) == 0)
         rec("leg3_pg19_tier", f"pg19_age_pgvector_ssl_only_{pg_h}", ok, f"got={out}")
 

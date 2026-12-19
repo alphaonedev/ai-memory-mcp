@@ -2,11 +2,11 @@
 Copyright 2026 AlphaOne LLC
 SPDX-License-Identifier: Apache-2.0
 -->
-# Enterprise Federation Full-Security Deployment Guide (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7)
+# Enterprise Federation Full-Security Deployment Guide (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0)
 
 > **Open Source · Apache License 2.0 · v1.0.2 (Patch 2)** — Licensed under [Apache-2.0](../../LICENSE) ([NOTICE](../../NOTICE) · [SECURITY.md](../../SECURITY.md)). Security controls and posture assessments are self-assessed engineering baselines that operate only when properly provisioned, monitored, and maintained by the operator. See [What's New in v1.0.2 (Patch 2) & v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html).
 
-This is the complete, source-verified operator runbook for standing up a certified **Enterprise Federation** `ai-memory` **v1.0.2 (Patch 2)** deployment (zero-migration drop-in over `v1.0.0` GA, schema `v109`, `51` PostgreSQL tables + Apache AGE `1.7.0` + pgvector `0.8.7`, **`106` full-profile MCP tools**, **`84` of `97` unique HTTP paths / `97` of `111` route registrations PG-supported**, including `POST /api/v1/memories/detect-contradiction`, `POST /api/v1/memories/{id}/corroborate`, `GET /api/v1/cost`, `GET`/`POST /api/v1/admin/record-stop`, and `POST /api/v1/admin/quarantine/{id}/release-subtree` with canonical sanitized `503 RECORD_STOPPED` PG quarantine parity per `#10675`) and achieving **25/25 `PASS`** on `ai-memory doctor --posture enterprise-federation`.
+This is the complete, source-verified operator runbook for standing up a certified **Enterprise Federation** `ai-memory` **v1.0.2 (Patch 2)** deployment (zero-migration drop-in over `v1.0.0` GA, schema `v109`, `51` PostgreSQL tables + Apache AGE `1.7.0` + pgvector `1.0.0`, **`106` full-profile MCP tools**, **`84` of `97` unique HTTP paths / `97` of `111` route registrations PG-supported**, including `POST /api/v1/memories/detect-contradiction`, `POST /api/v1/memories/{id}/corroborate`, `GET /api/v1/cost`, `GET`/`POST /api/v1/admin/record-stop`, and `POST /api/v1/admin/quarantine/{id}/release-subtree` with canonical sanitized `503 RECORD_STOPPED` PG quarantine parity per `#10675`) and achieving **25/25 `PASS`** on `ai-memory doctor --posture enterprise-federation`.
 
 > **§7 Enterprise-Federation Live Re-Certification (`#10698`):** **`STATUS=LIVE as of 2026-12-08`**, bound to post-Boid commit `246fec10efa98ecbf7564f24898e310aedb015bc` ([`docs/compliance/evidence/cert-246fec10e/`](../compliance/evidence/cert-246fec10e/), `MANIFEST.sha256` `12/12` verified): `25/25` posture `PASS` (4 release-build legs exiting `2/2/1/0`), `196/196` acceptance battery + `65/65` `sal-postgres` coverage `PASS`, `15/15` removal proofs `PROVEN`, and live PostgreSQL `19.0` bootstrap gate `PASS`.
 
@@ -21,7 +21,7 @@ This is the complete, source-verified operator runbook for standing up a certifi
 
 1. [Certified Stack & Architecture Overview](#1-certified-stack--architecture-overview)
 2. [Building the Binary](#2-building-the-binary)
-3. [PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 Setup](#3-postgresql-190--apache-age-170--pgvector-087-setup)
+3. [PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 Setup](#3-postgresql-190--apache-age-170--pgvector-100-setup)
 4. [TLS PKI, P-256 SCRAM-SHA-256-PLUS Channel Binding, and mTLS Pinning](#4-tls-pki-p-256-scram-sha-256-plus-channel-binding-and-mtls-pinning)
 5. [Ed25519 Custody Keys, Role Separation, and Zero-Touch Peer Enrollment](#5-ed25519-custody-keys-role-separation-and-zero-touch-peer-enrollment)
 6. [Inbound & Outbound Namespace Scope Confinement](#6-inbound--outbound-namespace-scope-confinement)
@@ -39,7 +39,7 @@ An Enterprise Federation node enforces defense-in-depth across every hop and tru
 
 | Layer | Certified v1.0.0 GA Component / Control |
 |---|---|
-| **Data tier** | **PostgreSQL 19.0** (`51` tables) + **Apache AGE 1.7.0** (built from upstream PG19 branch commit `c6b043d` + fix `06ce678d`, `apache/age#2581`) + **pgvector 0.8.7** |
+| **Data tier** | **PostgreSQL 19.0** (`51` tables) + **Apache AGE 1.7.0** (built from upstream PG19 branch commit `c6b043d` + fix `06ce678d`, `apache/age#2581`) + **pgvector 1.0.0** |
 | **HTTP API parity** | **`84` of `97` unique paths (`97` of `111` route registrations) PG-supported via SAL**; exact `13` un-migrated paths (`14` method handlers: `POST /api/v1/share`, `memory_check_agent_action`, `memory_rule_list`, `memory_subscription_dlq_list`, `memory_subscription_replay`, and all `8` `/api/v1/skill/*` paths) fail closed with HTTP `501` |
 | **Store transport** | TLS 1.3 `hostssl`-only, `sslmode=verify-full` + `sslrootcert`, **ECDSA P-256** (or RSA-SHA256) certs for `SCRAM-SHA-256-PLUS` `tls-server-end-point` channel binding, plus client-cert mTLS |
 | **Store at-rest** | Encrypted PostgreSQL storage volume/tablespace (LUKS/dm-crypt, cloud KMS volume encryption, or TDE) attested via `AI_MEMORY_PG_AT_REST_ATTESTED=1` (compensating control #15), plus optional app-level ChaCha20-Poly1305 `[encryption].at_rest = true` |
@@ -77,11 +77,11 @@ ai-memory schema-init --help
 
 ---
 
-## 3. PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 Setup
+## 3. PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 Setup
 
 ### 3.1 Extensions and Database Initialization
 
-Use the canonical image definition at `deploy/docker-1461/Dockerfile.pg-age-vector` (or build PG 19.0 + Apache AGE 1.7.0 from PG19 commit `c6b043d` + `06ce678d` + pgvector 0.8.7 on your target OS).
+Use the canonical image definition at `deploy/docker-1461/Dockerfile.pg-age-vector` (or build PG 19.0 + Apache AGE 1.7.0 from PG19 commit `c6b043d` + `06ce678d` + pgvector 1.0.0 on your target OS).
 
 In `postgresql.conf`, enforce TLS 1.3, `SCRAM-SHA-256` password encryption, durable commits, and Apache AGE shared preload:
 
@@ -497,7 +497,7 @@ ai-memory verify-audit-trail
 | 22 | `backup manifest signing` | Operator public key resolves **AND** any local `operator.key` matches it (checked on SQLite and `sal-postgres` builds). | Provision `operator.key.pub` (and matching `operator.key` if signing locally). |
 | 23 | `federation outbound scope` | Posture gate armed, `AI_MEMORY_FED_QUORUM_PEERS` non-empty, `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE` narrows every peer (no unscoped peers, no `"**"`, no orphan keys). | Configure `AI_MEMORY_FED_QUORUM_PEERS` + narrowed `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE`; restart daemon after edits. |
 | 24 | `row attestation trust anchor` | `TrustAnchor::from_key_dir()` loads anchored (`>= 1` valid agent `.pub` key in the key directory). | Provision agent `.pub` keys in the key directory. |
-| 25 | `data tier` | **Postgres:** DSN pins `sslmode=verify-full` (reporting `sslrootcert` explicit-or-unix vs `system-ca`) **AND** live 5s probe confirms both `vector` and `age` extensions are installed. | Pin `sslmode=verify-full&sslrootcert=<ca.crt>` against PostgreSQL 19.0 with `vector` (0.8.7) and `age` (1.7.0) installed. |
+| 25 | `data tier` | **Postgres:** DSN pins `sslmode=verify-full` (reporting `sslrootcert` explicit-or-unix vs `system-ca`) **AND** live 5s probe confirms both `vector` and `age` extensions are installed. | Pin `sslmode=verify-full&sslrootcert=<ca.crt>` against PostgreSQL 19.0 with `vector` (1.0.0) and `age` (1.7.0) installed. |
 
 ---
 

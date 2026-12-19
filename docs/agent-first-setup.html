@@ -86,7 +86,7 @@ th{background:var(--accent-soft);font-weight:700}
     </div>
     <div class="card">
       <h3>Track 2 &mdash; Enterprise Federation + Full Security + Batman</h3>
-      <p><b>For:</b> Multi-agent clusters, swarms, hives, cross-host fleets. Native <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7</b>, <code>asi-hard</code> (<code>32/32</code> knobs), <code>25/25</code> posture gate, mTLS + Ed25519 PoP, 4-role separation, Google A2A 1.0, and dual-surface <code>106</code>-tool MCP.</p>
+      <p><b>For:</b> Multi-agent clusters, swarms, hives, cross-host fleets. Native <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0</b>, <code>asi-hard</code> (<code>32/32</code> knobs), <code>25/25</code> posture gate, mTLS + Ed25519 PoP, 4-role separation, Google A2A 1.0, and dual-surface <code>106</code>-tool MCP.</p>
       <p><a href="#track-2">Jump to Track 2 commands &rarr;</a></p>
     </div>
   </div>
@@ -149,7 +149,7 @@ ai-memory doctor --json</code></pre>
   <h2 id="track-2">Track 2: Enterprise Federation Full Profile + Full Security (<code>asi-hard</code>) + Batman Mode</h2>
 
   <div class="callout">
-    <b>Certified Data Tier &amp; Docker Boundary:</b> Native <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7</b>. Mint PostgreSQL TLS certs with <b>ECDSA P-256</b> (never Ed25519) for <code>SCRAM-SHA-256-PLUS</code> channel binding, keep <code>public</code> before <code>ag_catalog</code> on <code>search_path</code>, and store the DSN in a mode-<code>0400</code> <code>AI_MEMORY_STORE_URL_FILE</code>. If deploying via Docker, <code>ghcr.io/alphaonedev/ai-memory:1.0.2</code> already includes <code>sal,sal-postgres</code>, <code>asi-hard</code>, and Batman Forms 1&ndash;7, but does <b>not</b> bundle PostgreSQL 19 inside the app container &mdash; pair it with <code>deploy/docker-1461/Dockerfile.pg-age-vector</code> and mount keys/certs + env (see <a href="./docker-deployment.html">Docker Deployment Guide</a>).
+    <b>Certified Data Tier &amp; Docker Boundary:</b> Native <b>PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0</b>. Mint PostgreSQL TLS certs with <b>ECDSA P-256</b> (never Ed25519) for <code>SCRAM-SHA-256-PLUS</code> channel binding, keep <code>public</code> before <code>ag_catalog</code> on <code>search_path</code>, and store the DSN in a mode-<code>0400</code> <code>AI_MEMORY_STORE_URL_FILE</code>. If deploying via Docker, <code>ghcr.io/alphaonedev/ai-memory:1.0.2</code> already includes <code>sal,sal-postgres</code>, <code>asi-hard</code>, and Batman Forms 1&ndash;7, but does <b>not</b> bundle PostgreSQL 19 inside the app container &mdash; pair it with <code>deploy/docker-1461/Dockerfile.pg-age-vector</code> and mount keys/certs + env (see <a href="./docker-deployment.html">Docker Deployment Guide</a>).
   </div>
 
   <h3>1. Build With PostgreSQL SAL &amp; Initialize Schema v109</h3>

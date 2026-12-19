@@ -126,16 +126,16 @@ write_files:
           && [ "$(git -C "$2" rev-parse HEAD)" = "$3" ] \
           || { echo "pin mismatch: $1 did not resolve to $3"; return 1; }
       }
-      # pgvector v0.8.7 (git ls-remote https://github.com/pgvector/pgvector.git
-      # refs/tags/v0.8.7).
-      PGVECTOR_COMMIT=f37c13f68b57d2c3472b2214fbcff699d6d34876
+      # pgvector v1.0.0 (git ls-remote https://github.com/pgvector/pgvector.git
+      # refs/tags/v1.0.0).
+      PGVECTOR_COMMIT=5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc
       # Apache AGE 1.7.0 for PG19 = tag PG19/1.7.0 (AGE tags every release
       # X.Y.Z-rc0; docs/v1.0.0/release-notes.md:322), the release the certified
       # pgdg 1.7.0 package ships (git ls-remote
       # https://github.com/apache/age.git refs/tags/PG19/1.7.0).
       AGE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958
 
-      # --- build + install pgvector 0.8.7 (commit PGVECTOR_COMMIT, tag v0.8.7) against PG19 ---
+      # --- build + install pgvector 1.0.0 (commit PGVECTOR_COMMIT, tag v1.0.0) against PG19 ---
       if [ ! -f "$(/usr/bin/pg_config --pkglibdir)/vector.so" ]; then
         fetch_pinned https://github.com/pgvector/pgvector.git /opt/pgvector-src "$PGVECTOR_COMMIT"
         cd /opt/pgvector-src

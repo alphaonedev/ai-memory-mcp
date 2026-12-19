@@ -35,7 +35,7 @@ difference from the SSH-coupled hive topology).
 |-------------------------|------|----------------|------------------------------------------------------------|
 | `docker-1461-peer-1`    | peer | `127.0.0.1:19280` | federated `ai-memory serve` (HTTPS+mTLS on `:19077`)    |
 | `docker-1461-peer-2`    | peer | `127.0.0.1:19281` | federated `ai-memory serve` (HTTPS+mTLS on `:19077`)    |
-| `docker-1461-pg-age`    | data | `127.0.0.1:15433` | PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 (the certified tier, `provision/lib.sh`); per-peer schema (`ic_peer_1`, `ic_peer_2`) |
+| `docker-1461-pg-age`    | data | `127.0.0.1:15433` | PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 (the certified tier, `provision/lib.sh`); per-peer schema (`ic_peer_1`, `ic_peer_2`) |
 
 The 2 peers form a `W=2`-of-`N=2` write-quorum mesh on the `docker-1461-mesh`
 bridge (`172.31.80.0/24`, a distinct subnet so it co-exists with other local
@@ -108,7 +108,7 @@ CA and per-peer keys are minted once and reused on re-runs for stable trust.
 - **Pinned artifacts** (`provision/lib.sh`): version `0.7.0`, schema `v57`,
   `EMBED_DIM=768`, the official `postgres` image (`PG_BASE_IMAGE`) at PostgreSQL
   `19.0` (pinned `PG_APT_VERSION`) + Apache AGE `1.7.0` built from source at the
-  pinned `AGE_SOURCE_COMMIT` + pgvector `0.8.7` (pinned `PGVECTOR_APT_VERSION`),
+  pinned `AGE_SOURCE_COMMIT` + pgvector `1.0.0` (pinned `PGVECTOR_APT_VERSION`),
   embedder/LLM model ids,
   every port/name/path — all single-source constants, env-overridable for forks,
   with **no hostname/region/vendor literal baked into any variable name**.

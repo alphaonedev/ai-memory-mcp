@@ -6,7 +6,7 @@
   against the shipping codebase (schema v109, zero schema migration from v1.0.0/v1.0.1,
   106 full / 7 core MCP tools, 111 HTTP route registrations / 97 unique paths
   with 84/97 PG-supported, 99 default / 101 sal CLI subcommands, PostgreSQL 19.0
-  + Apache AGE 1.7.0 + pgvector 0.8.7, Rust 1.99.1).
+  + Apache AGE 1.7.0 + pgvector 1.0.0, Rust 1.99.1).
 -->
 <!DOCTYPE html>
 <html lang="en">
@@ -237,7 +237,7 @@ tr:last-child td{border-bottom:none}
         <thead><tr><th>Dimension</th><th>v0.9.0 Baseline</th><th>v1.0.0 GA Canonical</th><th>Rust Source Anchor</th></tr></thead>
         <tbody>
           <tr><td><strong>Schema Version</strong></td><td><code>v78</code></td><td><strong><code>v109</code></strong> (<code>56</code> SQLite / <code>51</code> PG tables + AGE + pgvector)</td><td><code>src/storage/migrations.rs</code></td></tr>
-          <tr><td><strong>Certified PostgreSQL Stack</strong></td><td>PG 16–18</td><td><strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong></td><td><code>.github/workflows/cert-postgres-age.yml</code></td></tr>
+          <tr><td><strong>Certified PostgreSQL Stack</strong></td><td>PG 16–18</td><td><strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</strong></td><td><code>.github/workflows/cert-postgres-age.yml</code></td></tr>
           <tr><td><strong>MCP Tools</strong></td><td><code>101</code> full / <code>7</code> core</td><td><strong><code>106</code> full / <code>7</code> core</strong> (+ always-on <code>memory_capabilities</code> = 8 advertised; <code>54</code> RO / <code>52</code> mutating)</td><td><code>src/mcp/registry.rs</code>, <code>src/profile.rs</code></td></tr>
           <tr><td><strong>HTTP Routes / Unique Paths</strong></td><td><code>92</code> / <code>78</code></td><td><strong><code>111</code> registrations / <code>97</code> unique paths</strong> (<code>97</code> regs / <code>84</code> paths PG-supported)</td><td><code>src/lib.rs</code>, <code>src/handlers/postgres_gate.rs</code></td></tr>
           <tr><td><strong>CLI Subcommands</strong></td><td><code>87</code> default / <code>89</code> sal</td><td><strong><code>99</code> default / <code>101</code> sal</strong> (<code>+2</code>: <code>migrate</code>, <code>schema-init</code>; includes <code>ai-memory cost</code>)</td><td><code>src/daemon_runtime.rs</code></td></tr>
@@ -352,7 +352,7 @@ tr:last-child td{border-bottom:none}
 <section id="pg-parity" class="alt">
   <div class="container">
     <span class="eyebrow teal">Enterprise Federation Data Tier</span>
-    <h2>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 &amp; Exact Route Parity</h2>
+    <h2>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 &amp; Exact Route Parity</h2>
     <p class="lede">v1.0.0 GA is validated against <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong> with <code>sslmode=verify-full</code> and ECDSA P-256 SCRAM-SHA-256-PLUS channel binding. Out of <strong>111 HTTP route registrations (97 unique paths)</strong>, <strong>97 registrations (84 unique paths)</strong> run natively on PostgreSQL via SAL — including memories, search, recall, knowledge graph, archive, federation sync, A2A 1.0, quarantine &amp; subtree release, corroboration, contradiction conservation, live cost, admin record-stop, and swarm rewind.</p>
     <div class="callout teal">
       <span class="clabel">Exact 13 Fail-Closed HTTP 501 Paths on PostgreSQL (14 Registrations)</span>
@@ -433,7 +433,7 @@ tr:last-child td{border-bottom:none}
           <tr><td><code>sqlite-bundled</code></td><td>Yes (via <code>default</code>)</td><td>Compiles bundled SQLite directly into <code>ai-memory</code>.</td></tr>
           <tr><td><code>sqlcipher</code></td><td>No</td><td>Full-database SQLCipher encryption via vendored OpenSSL.</td></tr>
           <tr><td><code>sal</code></td><td>No</td><td>Storage Abstraction Layer + <code>migrate</code> and <code>schema-init</code> CLI subcommands (99 &rarr; 101).</td></tr>
-          <tr><td><code>sal-postgres</code></td><td>No (implies <code>sal</code>)</td><td>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 backend.</td></tr>
+          <tr><td><code>sal-postgres</code></td><td>No (implies <code>sal</code>)</td><td>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 backend.</td></tr>
           <tr><td><code>syslog</code></td><td>No</td><td>Remote syslog sink (RFC 5424 TCP / RFC 5425 rustls TLS).</td></tr>
           <tr><td><code>fs-notify</code></td><td>No</td><td>Opt-in OS filesystem watcher for <code>ai-memory watch</code> (falls back to std poll loop).</td></tr>
           <tr><td><code>vectorlite</code></td><td>No</td><td>Opt-in SQLite loadable extension seam (fails closed to pure-Rust HNSW).</td></tr>

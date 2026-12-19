@@ -42,7 +42,7 @@ docker run --rm ghcr.io/alphaonedev/ai-memory:1.0.2 features
 Before deploying in Docker, note two deliberate architecture boundaries:
 
 1. **No database is bundled inside the `ai-memory` app container:**
-   `ghcr.io/alphaonedev/ai-memory:1.0.2` is a lean `debian:bookworm-slim` runtime containing only `/usr/local/bin/ai-memory` and `ca-certificates` (for SQLite local-first mode, embedded SQLite lives inside `/data/ai-memory.db`). For containerized **PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7**, pair the app container with the companion data-tier image in `deploy/docker-1461/Dockerfile.pg-age-vector` and `deploy/docker-1461/docker-compose.yml` (or connect to native PostgreSQL 19 hosts).
+   `ghcr.io/alphaonedev/ai-memory:1.0.2` is a lean `debian:bookworm-slim` runtime containing only `/usr/local/bin/ai-memory` and `ca-certificates` (for SQLite local-first mode, embedded SQLite lives inside `/data/ai-memory.db`). For containerized **PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0**, pair the app container with the companion data-tier image in `deploy/docker-1461/Dockerfile.pg-age-vector` and `deploy/docker-1461/docker-compose.yml` (or connect to native PostgreSQL 19 hosts).
 2. **Hardened security posture is activated via mounted keys/certs + env (never baked into the public image):**
    The image default is `ENTRYPOINT ["ai-memory"]`, `CMD ["serve", "--host", "0.0.0.0"]`, and `AI_MEMORY_DB=/data/ai-memory.db`. Because `ai-memory` fails closed on keyless non-loopback binds (`0.0.0.0`), running `docker run` without mounting credentials/TLS or overriding the command is refused by design. Activate Track 1 or Track 2 explicitly as shown below.
 
@@ -104,7 +104,7 @@ docker run -d --name ai-memory-curator --stop-timeout 90 -v ai-memory-data:/data
 
 ## 4. Track 2 in Docker: Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode
 
-Pair `ghcr.io/alphaonedev/ai-memory:1.0.2` with a separate **PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7** service built from `deploy/docker-1461/Dockerfile.pg-age-vector` (complete reference stack in `deploy/docker-1461/docker-compose.yml`).
+Pair `ghcr.io/alphaonedev/ai-memory:1.0.2` with a separate **PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0** service built from `deploy/docker-1461/Dockerfile.pg-age-vector` (complete reference stack in `deploy/docker-1461/docker-compose.yml`).
 
 ### 4.1 Build the Companion PG 19 + AGE + pgvector Data-Tier Image
 

@@ -16,7 +16,7 @@ Read the machine-readable playbooks first:
 Choose your topology:
 
 - **Track 1 — Singleton MCP (SQLite, single agent/node):** Run `ai-memory mcp --tier autonomous --profile core` (`8` advertised tools: `7` core tools + `memory_capabilities` schema discovery) or `--profile full` (`106` tools) with optional Batman-Active Mode (Forms 1–7).
-- **Track 2 — Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode (clusters, swarms, hives):** Pair native PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 0.8.7 (`sslmode=verify-full`, `SCRAM-SHA-256-PLUS`, `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`32/32` pinned knobs), `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1`, mTLS + Ed25519 PoP attestation, Google A2A 1.0). Confirm `ai-memory doctor --posture enterprise-federation --json` exits `0` (`25/25 PASS`).
+- **Track 2 — Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode (clusters, swarms, hives):** Pair native PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0 (`sslmode=verify-full`, `SCRAM-SHA-256-PLUS`, `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`32/32` pinned knobs), `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1`, mTLS + Ed25519 PoP attestation, Google A2A 1.0). Confirm `ai-memory doctor --posture enterprise-federation --json` exits `0` (`25/25 PASS`).
 
 ### Runtime Discipline
 

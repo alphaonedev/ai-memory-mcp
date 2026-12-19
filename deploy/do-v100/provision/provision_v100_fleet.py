@@ -31,7 +31,7 @@ FED_PORT = 9077
 PG_PORT = 5432
 PG_MAJOR = "19"
 PG_APT_VERSION = "19.0-2.pgdg24.04+1"
-PGVECTOR_APT_VERSION = "0.8.7-1.pgdg24.04+2"
+PGVECTOR_APT_VERSION = "1.0.0-1.pgdg24.04+1"
 AGE_SOURCE_REPO = "https://github.com/apache/age.git"
 AGE_SOURCE_COMMIT = "c6b043d1c8f4909331b9080d6640b487782fc958"
 FED_ISSUER_ID = "do-v100-ca"
@@ -406,7 +406,7 @@ def stage_binary_and_tls_fanout(inv: dict):
 
 
 def stage_pg19_native(inv: dict):
-    log("=== STAGE 4: Installing Native PG 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 in parallel (3 regions) ===")
+    log("=== STAGE 4: Installing Native PG 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 in parallel (3 regions) ===")
     pg_pw = (ROOT / "secrets" / "pg.pw").read_text().strip()
     age_patch_file = run([
         "python3", str(AGE_PROVISION_DIR / "apply_age_patch.py"),

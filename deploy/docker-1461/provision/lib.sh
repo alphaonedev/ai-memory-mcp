@@ -82,7 +82,7 @@ EMBED_DIM="${DOCKER_1461_EMBED_DIM:-768}"
 EMBED_MODEL="${DOCKER_1461_EMBED_MODEL:-nomic-embed-text}"        # Ollama tag
 EMBED_MODEL_CONFIG_ID="${DOCKER_1461_EMBED_CONFIG_ID:-nomic_embed_v15}"
 # PostgreSQL + Apache AGE + pgvector stack pins: the certified data tier is
-# PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7. This block is the ONE
+# PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0. This block is the ONE
 # source of truth for it (operator orders c4f4d408 / 111f59db, 2026-11-22);
 # every Dockerfile, workflow, harness and doc takes the triple from here, and
 # the certified-data-tier pin ratchet (#9927) fails CI on any drift.
@@ -121,10 +121,10 @@ AGE_PATCH_UPSTREAM_COMMIT="${DOCKER_1461_AGE_PATCH_UPSTREAM_COMMIT:-06ce678d7421
 AGE_PATCH_FILE="${DOCKER_1461_AGE_PATCH_FILE:-age-2580-06ce678d.patch}"
 AGE_PATCH_SHA256="${DOCKER_1461_AGE_PATCH_SHA256:-7efe593224097d43bd6779075388e16ae793f555da0ff3c5ced951d9b906d20c}"
 AGE_PATCHED_FILE_SHA256="${DOCKER_1461_AGE_PATCHED_FILE_SHA256:-3156a9b8ce13246fab82a07091303ad61a05981bdb3f88998b4e97bb778c640b}"
-PGVECTOR_APT_VERSION="${DOCKER_1461_PGVECTOR_APT_VERSION:-0.8.7-1.pgdg13+2}"
+PGVECTOR_APT_VERSION="${DOCKER_1461_PGVECTOR_APT_VERSION:-1.0.0-1.pgdg13+1}"
 # Reproducibility assertion anchors (validate harness asserts these exact
 # upstream-reported versions: PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector
-# 0.8.7).
+# 1.0.0).
 EXPECTED_PG_VERSION="${DOCKER_1461_EXPECTED_PG_VERSION:-19.0}"
 EXPECTED_AGE_VERSION="${DOCKER_1461_EXPECTED_AGE_VERSION:-1.7.0}"
 PG_AGE_VECTOR_IMAGE="${DOCKER_1461_PG_IMAGE:-ai-memory-${CAMPAIGN}-pg-age-vector:latest}"

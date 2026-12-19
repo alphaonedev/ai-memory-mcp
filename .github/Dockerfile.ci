@@ -150,7 +150,7 @@ RUN set -eux; \
 
 # Provenance labels (mirrors the release.yml GHCR image convention).
 LABEL org.opencontainers.image.source="https://github.com/alphaonedev/ai-memory-mcp"
-LABEL org.opencontainers.image.description="ai-memory CI image: certified data tier postgres=19.0 age=1.7.0 (built from upstream PG19 branch commit c6b043d1c8f4909331b9080d6640b487782fc958 plus upstream fix commit 06ce678d74210539705c77e2dc7c9fa861e2a331, apache/age#2581, not a tagged Apache release) pgvector=0.8.7 plus the Rust CI build deps (mold, build-essential, jq, sqlite3, postgresql-client)."
+LABEL org.opencontainers.image.description="ai-memory CI image: certified data tier postgres=19.0 age=1.7.0 (built from upstream PG19 branch commit c6b043d1c8f4909331b9080d6640b487782fc958 plus upstream fix commit 06ce678d74210539705c77e2dc7c9fa861e2a331, apache/age#2581, not a tagged Apache release) pgvector=1.0.0 plus the Rust CI build deps (mold, build-essential, jq, sqlite3, postgresql-client)."
 LABEL org.opencontainers.image.revision.age="${AGE_SOURCE_COMMIT}"
 
 # The official postgres ENTRYPOINT + USER state are preserved; AGE is

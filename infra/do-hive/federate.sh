@@ -437,7 +437,7 @@ EOS
   done
 
   # Certified data-tier pins, asserted from the provisioned hosts.
-  # Each is an exact-token match, so 19.01, 1.7.00 or 0.8.70 is refused (#9968).
+  # Each is an exact-token match, so 19.01, 1.7.00 or 1.0.00 is refused (#9968).
   for i in $(seq 0 $((NODE_COUNT - 1))); do
     versions="$(node_sh "$i" <<'EOS' 2>/dev/null
 sudo -u postgres psql -d aimemory -Atc "SELECT current_setting('server_version')"
@@ -467,11 +467,11 @@ EOS
       no "node $((i + 1)) AGE is not 1.7.0 (got $(reply_version "$age_ver" "$versions"))"
     fi
     if [ "$vec_n" != 1 ]; then
-      no "node $((i + 1)) pgvector is not 0.8.7 (the labelled row count is not 1)"
-    elif [ "$vec_ver" = 0.8.7 ]; then
-      ok "node $((i + 1)) pgvector 0.8.7"
+      no "node $((i + 1)) pgvector is not 1.0.0 (the labelled row count is not 1)"
+    elif [ "$vec_ver" = 1.0.0 ]; then
+      ok "node $((i + 1)) pgvector 1.0.0"
     else
-      no "node $((i + 1)) pgvector is not 0.8.7 (got $(reply_version "$vec_ver" "$versions"))"
+      no "node $((i + 1)) pgvector is not 1.0.0 (got $(reply_version "$vec_ver" "$versions"))"
     fi
   done
 

@@ -314,7 +314,7 @@ mod tests {
     fn healthy_obs() -> LivePgDataTierObservation {
         LivePgDataTierObservation {
             server_version: Some("19.0".to_string()),
-            vector_version: Some("0.8.7".to_string()),
+            vector_version: Some("1.0.0".to_string()),
             age_version: Some("1.7.0".to_string()),
             synchronous_commit: Some("on".to_string()),
             probe_error: None,
@@ -367,7 +367,7 @@ mod tests {
             c_good.actual
         );
         assert!(
-            c_good.actual.contains("vector=0.8.7")
+            c_good.actual.contains("vector=1.0.0")
                 && c_good.actual.contains("age=1.7.0")
                 && c_good.actual.contains("synchronous_commit=on"),
             "actual={}",

@@ -114,7 +114,7 @@ right when a constraint listed in the "use case" column is breached.
 |---|---|---|---|---|---|---|---|---|---|
 | **T1 — Singleton** | Solo developer; 1 NHI experimentation; offline | SQLite (WAL) | One process; one host | 1 | 1 | <10 ms | none | none | `ai-memory backup --keep 48` |
 | **T2 — Multi-agent / single server** | Engineering team (≤5 agents) on a shared workstation or single VM | SQLite (WAL) shared | Many agents → one daemon | 2–10 | 1 | <15 ms | none (local mTLS optional) | none | hourly local + weekly off-host |
-| **T3 — Single-rack / same DC** | Team or small product cluster; HA pair or 3-node | Postgres 19.0 + AGE 1.7.0 + pgvector 0.8.7 (single primary) | Hub-spoke OR W-of-N (3 peers) | 5–50 | 2–5 | <30 ms (LAN RTT-bound) | mandatory between peers | hub-spoke or W-of-N | pg_basebackup + WAL archive |
+| **T3 — Single-rack / same DC** | Team or small product cluster; HA pair or 3-node | Postgres 19.0 + AGE 1.7.0 + pgvector 1.0.0 (single primary) | Hub-spoke OR W-of-N (3 peers) | 5–50 | 2–5 | <30 ms (LAN RTT-bound) | mandatory between peers | hub-spoke or W-of-N | pg_basebackup + WAL archive |
 | **T4 — Multi-rack / same DC** | Production cluster with rack-affinity routing | Postgres primary + ≥1 streaming replicas; AGE on primary | Rack-affinity W-of-N; per-rack ai-memory replicas | 50–250 | 5–15 | <50 ms (cross-rack RTT) | mandatory | rack-aware W-of-N | pg_basebackup + WAL archive + rack-tagged snapshots |
 | **T5 — Multi-DC / same region** | Multi-AZ within a region; DR ready | Postgres primary + sync replica in second DC (or async-with-RPO) + AGE | Cross-DC federation peers; quorum spans DCs | 250–1000 | 15–50 | 50–150 ms (intra-region WAN) | mandatory | cross-DC W-of-N with quorum tuned for partition | pg_basebackup + WAL ship + off-region | 
 | **T6 — Multi-region / global** | Global product; data-residency requirements | Postgres + AGE **per region**; federation peers between regions | Regional clusters federate; local-first recall | 1000+ | 50–500 | <30 ms local recall; 150–500 ms global propagation | mandatory; per-region CA | regional clusters peer via signed `X-Memory-Sig` + `X-Memory-Nonce` | regional pg snapshots + cross-region object store |
@@ -466,7 +466,7 @@ production Dockerfile. Quick summary:
 |---|---|
 | PostgreSQL | **19.0** (canonical; SSOT `deploy/docker-1461/provision/lib.sh` `EXPECTED_PG_VERSION`). PG 16 + AGE 1.6.0 is a tested alternate matrix (`infra/lan-parity-test/`). |
 | Apache AGE | **1.7.0** (canonical extversion; SSOT `EXPECTED_AGE_VERSION`) — Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19). SSOT `AGE_SOURCE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958`; the first stage of the bundled `deploy/docker-1461/Dockerfile.pg-age-vector` builds that commit plus the one pinned upstream fix (applied by `provision/apply_age_patch.py`, #9965) on the official PostgreSQL 19 base image pinned by digest (`PG_BASE_IMAGE`) and checks `git rev-parse HEAD`, so `CREATE EXTENSION age` reports extversion 1.7.0 |
-| pgvector | **0.8.7** (`PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+2`; Rust binding crate `pgvector = "0.4"`) |
+| pgvector | **1.0.0** (`PGVECTOR_APT_VERSION=1.0.0-1.pgdg13+1`; Rust binding crate `pgvector = "0.4"`) |
 | ai-memory build | `cargo build --release --features sal-postgres` |
 
 Bootstrap a fresh postgres backend with:
@@ -1522,7 +1522,7 @@ the first stage builds AGE 1.7.0 from upstream PG19 branch commit c6b043d
 (`AGE_SOURCE_COMMIT`, not a tagged Apache release), checks `git rev-parse HEAD`,
 and applies the one pinned upstream fix 06ce678d through
 `deploy/docker-1461/provision/apply_age_patch.py` (#9965); the final stage installs the pinned
-pgdg PostgreSQL 19.0 and pgvector 0.8.7 packages and copies the AGE files in —
+pgdg PostgreSQL 19.0 and pgvector 1.0.0 packages and copies the AGE files in —
 so K8s / ECS / Cloud Run users don't have to build AGE themselves.
 
 Permissions:
@@ -1574,7 +1574,7 @@ Retention sizing reference:
 ### 10.6 Upgrade path — AGE minor version pinning
 
 **Pin AGE to a specific source commit.** The v1.0.0 reference pins AGE to
-**1.7.0** (extversion) and pgvector to **0.8.7** on PostgreSQL 19.0 (SSOT
+**1.7.0** (extversion) and pgvector to **1.0.0** on PostgreSQL 19.0 (SSOT
 `provision/lib.sh` `AGE_SOURCE_COMMIT` / `PGVECTOR_APT_VERSION`). Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).
 Do not let a host rebuild or package update move AGE off that commit — the
 Cypher binding semantics have changed between AGE versions historically, and the

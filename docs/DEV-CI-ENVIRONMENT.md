@@ -35,7 +35,7 @@ Every enterprise-fed test tier runs the identical certified stack:
 |---|---|
 | PostgreSQL | **19.0** |
 | Apache AGE | **1.7.0** |
-| pgvector | **0.8.7** |
+| pgvector | **1.0.0** |
 
 Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19). The pins live in `deploy/docker-1461/provision/lib.sh` (`EXPECTED_PG_VERSION`, `AGE_SOURCE_COMMIT`, `EXPECTED_AGE_VERSION`, `PGVECTOR_APT_VERSION`; #9927, operator directives c4f4d408 and 111f59db). Both nodes carry this one triple (operator 618908f7); the macos-fed rebuild is #9929. PG 16 + AGE 1.6.0 remains the tested alternate (`infra/lan-parity-test/`).
 
@@ -65,7 +65,7 @@ the cert SANs, catching a misrouted/MITM'd connection, not merely an untrusted o
 ### 3.1 Linux node (self-hosted `linux-fed`)
 
 - **OS:** Linux x86_64 (Ubuntu/Pop!_OS noble-class)
-- **Data tier:** **native** (pgdg apt PostgreSQL 19.0 + pgvector 0.8.7; **AGE 1.7.0 built
+- **Data tier:** **native** (pgdg apt PostgreSQL 19.0 + pgvector 1.0.0; **AGE 1.7.0 built
   from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d** (#9965) — not a tagged Apache release, and AGE is
   not packaged in pgdg apt)
   - Cluster listens on `127.0.0.1:5445`
@@ -79,7 +79,7 @@ the cert SANs, catching a misrouted/MITM'd connection, not merely an untrusted o
 
 - **OS:** macOS arm64 (Apple Silicon)
 - **Data tier:** **native**, the same certified triple as the Linux node (PostgreSQL 19.0 +
-  AGE 1.7.0 from commit c6b043d + pgvector 0.8.7, operator 618908f7); the rebuild is #9929.
+  AGE 1.7.0 from commit c6b043d + pgvector 1.0.0, operator 618908f7); the rebuild is #9929.
 <!-- tier-history: begin (macos-fed build before the #9929 rebuild) -->
   Until #9929 lands the node runs its earlier build: Homebrew `postgresql@18` 18.6 +
   pgvector 0.8.7 built from source; AGE 1.8.0 built from source, branch `release/PG18/1.8.0`.
@@ -282,7 +282,7 @@ which runs `scripts/ci/prune_runner_tmp.py` with these rules:
 
 **Test matrix — self-hosted 2×2:**
 
-|                     | sqlite (local/default) | enterprise-fed (pg19.0+AGE1.7.0+pgvector0.8.7, TLS) |
+|                     | sqlite (local/default) | enterprise-fed (pg19.0+AGE1.7.0+pgvector1.0.0, TLS) |
 |---------------------|:----------------------:|:---------------------------------------------------:|
 | **Linux** (f2)      | ✓ self-hosted          | ✓ self-hosted (native `:5445`)                      |
 | **macOS** (f1)      | ✓ self-hosted          | ✓ self-hosted (native `:5445`)                      |
@@ -356,7 +356,7 @@ The containerized certified stack is retained as a **dormant reproduction
 artifact** so a reviewer can spin up an equivalent enterprise-fed environment:
 
 - Compose: `pg-age-stack/docker-compose.yml` + `pg-age-stack/Dockerfile`
-- Image: `pg-age-vector:PG19.0-1.7.0-pgvector0.8.7`, built from
+- Image: `pg-age-vector:PG19.0-1.7.0-pgvector1.0.0`, built from
   `deploy/docker-1461/Dockerfile.pg-age-vector` with the `lib.sh` pins
 <!-- tier-history: begin (image of the PG 18.6 tier, retired by #9927) -->
 - Retired image of the earlier tier: `ai-memory-cert-pg:pg18.6-age1.8.0-pgv0.8.7`
@@ -629,7 +629,7 @@ incomplete stubs. Fix by symlinking each to the keg subdir
 `PG_CONFIG=/opt/homebrew/opt/postgresql@N/bin/pg_config`. Also install brew
 `bison`+`flex` (Apple's bison 2.3 is too old).
 
-**Linux:** pgdg apt provides PostgreSQL 19.0 + pgvector 0.8.7; AGE is built from
+**Linux:** pgdg apt provides PostgreSQL 19.0 + pgvector 1.0.0; AGE is built from
 source at `AGE_SOURCE_COMMIT` (upstream PG19 branch commit c6b043d) plus the one pinned
 upstream fix, applied by `apply_age_patch.py` as above.
 
