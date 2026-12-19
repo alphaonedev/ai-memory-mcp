@@ -4,7 +4,7 @@
 
 **Interactive GitHub Page:** [https://alphaonedev.github.io/ai-memory-mcp/top-commercial-use-cases.html](https://alphaonedev.github.io/ai-memory-mcp/top-commercial-use-cases.html)  
 **Companion list:** [Top Federal Use Cases](TOP-FEDERAL-USE-CASES.md) ([interactive HTML](https://alphaonedev.github.io/ai-memory-mcp/top-federal-use-cases.html))  
-**Current Release:** `v1.0.2` (Apache License 2.0) · **Schema:** `v109` · **Total Use Cases:** `35` (incl. **10 non-lethal Robotics, Drones & Autonomous Vehicles** use cases) · **Data Tiers:** SQLite Singleton (Topology 1) & Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 (Topology 2)
+**Current Release:** `v1.0.2` (Apache License 2.0) · **Schema:** `v109` · **Total Use Cases:** `35` (incl. **10 non-lethal Robotics, Drones & Autonomous Vehicles** use cases) · **Data Tiers:** SQLite Singleton (Topology 1) & Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0 (Topology 2)
 
 > **Compliance & Evidence Note:** ai-memory is open-source Apache-2.0 software with self-assessed, CI-reproducible security and governance controls (32 ASI-Hard knobs, 25 Enterprise Federation checks, 92.72% line coverage in v1.0.2). It provides technical building blocks supporting enterprise compliance programs (SOC 2, ISO 27001, GDPR, data residency) — it does not claim third-party SOC 2, ISO 27001, or HIPAA certification.
 
