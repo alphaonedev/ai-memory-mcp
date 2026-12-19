@@ -197,6 +197,9 @@ impl PostgresStore {
         };
 
         // (b) Read the in_place_edit snapshot, if any (content decrypted).
+        // Decode `expires_at` as `Option<DateTime<Utc>>` rather than `expires_at::text`:
+        // PostgreSQL's `timestamptz::text` rendering (`YYYY-MM-DD HH:MM:SS.ffffff+00`)
+        // is non-RFC3339 and fails validation on the re-apply update path (#10772).
         let snap_row: Option<(
             String,
             String,
@@ -205,13 +208,13 @@ impl PostgresStore {
             serde_json::Value,
             i32,
             f64,
-            Option<String>,
+            Option<DateTime<Utc>>,
             serde_json::Value,
             Option<String>,
             Option<Vec<u8>>,
         )> = sqlx::query_as(
             "SELECT title, content, tier, namespace, tags, priority, confidence, \
-                    expires_at::text, metadata, source_uri, encrypted_envelope \
+                    expires_at, metadata, source_uri, encrypted_envelope \
              FROM archived_memories \
              WHERE id = $1 AND archive_reason = $2",
         )
@@ -322,7 +325,7 @@ impl PostgresStore {
             // v1.0.0 #1834 — undo-edit path; valid_until not yet snapshotted on
             // postgres archive (tracked separately), so leave it untouched.
             valid_until: None,
-            expires_at: snap_expires_at,
+            expires_at: format_optional_expires_at(snap_expires_at),
             lifecycle_state: None,
         };
         let after_version = self
@@ -596,5 +599,40 @@ impl PostgresStore {
             nearest,
             candidates_scanned,
         })
+    }
+}
+
+/// Format an optional decoded `TIMESTAMPTZ` snapshot column as RFC3339 for
+/// `UpdatePatch::expires_at` (`None` leaves the live row's expiry untouched).
+fn format_optional_expires_at(dt: Option<DateTime<Utc>>) -> Option<String> {
+    dt.map(|ts| ts.to_rfc3339())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_optional_expires_at_emits_rfc3339_accepted_by_parsers() {
+        assert_eq!(format_optional_expires_at(None), None);
+
+        let dt = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 26, 15, 26, 53)
+            .single()
+            .and_then(|base| base.checked_add_signed(chrono::Duration::microseconds(299_403)))
+            .expect("valid utc timestamp");
+
+        let formatted = format_optional_expires_at(Some(dt)).expect("Some(dt) formats to Some");
+        let parsed = parse_rfc3339_required(&formatted).expect("RFC3339 parses cleanly");
+        assert_eq!(parsed, dt);
+
+        let (clear, patch_dt) =
+            pg_patch_expires_at(Some(&formatted)).expect("pg_patch_expires_at accepts RFC3339");
+        assert!(!clear);
+        assert_eq!(patch_dt, Some(dt));
+
+        // PostgreSQL's `expires_at::text` format is non-RFC3339 and must fail both parsers.
+        let pg_text = "2026-12-26 15:26:53.299403+00";
+        assert!(parse_rfc3339_required(pg_text).is_err());
+        assert!(pg_patch_expires_at(Some(pg_text)).is_err());
     }
 }
