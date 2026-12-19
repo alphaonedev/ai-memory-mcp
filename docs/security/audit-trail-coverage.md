@@ -317,7 +317,7 @@ verify-signed-events-chain` remains the lower-level sequence-scoped chain walk;
 
 ## 7. Severity classification
 
-Current `src/governance/agent_action.rs::Decision` variants are `Allow`,
+Current `src/governance/agent_action/types.rs::Decision` variants are `Allow`,
 `Warn { rule_id, reason }`, `Refuse { rule_id, reason }`, and
 `Escalate { rule_id, reason }`.
 

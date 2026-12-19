@@ -194,8 +194,15 @@ FOUNDATIONAL_PATTERNS = (
     "scripts/qc-codegraph-allowlists/*",
     # Recall + governance + signed events (cross-cutting subsystems)
     "src/reranker.rs", "src/hnsw.rs", "src/embeddings.rs",
-    "src/signed_events.rs", "src/governance/mod.rs",
-    "src/governance/audit.rs", "src/governance/rules.rs",
+    "src/signed_events.rs",
+    *(
+        "src/governance/" + name
+        for name in (
+            "mod.rs", "audit.rs", "audit/*.rs",
+            "deferred_audit.rs", "deferred_audit/*.rs",
+            "agent_action.rs", "agent_action/*.rs", "rules.rs",
+        )
+    ),
 )
 
 # Cheap (millisecond runtime) tests that catch cross-cutting drift the

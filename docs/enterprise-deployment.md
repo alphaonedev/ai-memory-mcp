@@ -229,10 +229,10 @@ Even a singleton should establish per-agent Ed25519 keypairs on the
 first session: `ai-memory identity generate --agent-id "alice@laptop"`.
 The `signed_events` per-row signature column is filled when the
 daemon resolves an `agent_id` with a `*.priv` keypair on disk
-([`load_daemon_signing_key`](../src/governance/audit.rs)). Since #3354 a
+([`load_daemon_signing_key`](../src/governance/audit/keys.rs)). Since #3354 a
 ledger-writing command generates that key at boot when it is absent
-([`ensure_daemon_signing_key`](../src/governance/audit.rs)) and refuses to
-start ([`unsigned_ledger_refusal`](../src/governance/audit.rs)) when it can
+([`ensure_daemon_signing_key`](../src/governance/audit/keys.rs)) and refuses to
+start ([`unsigned_ledger_refusal`](../src/governance/audit/keys.rs)) when it can
 neither load nor generate one, so a writer never runs keyless
 (a writer is every command outside the egress, remediation and read-only
 verbs enumerated by `ledger_writer` in `src/main.rs`; serve, mcp and
@@ -1794,7 +1794,7 @@ Six surfaces, each load-bearing for different ops scenarios:
    the span. Non-object `arguments`, an unresolvable caller authority, the
    record-stop gate, an unknown tool and an unrecognised wire format return
    inside the span without an `ok` or `err` event. Governance decisions are not tracing spans:
-   [`record_decision`](../src/governance/audit.rs) records them as forensic
+   [`record_decision`](../src/governance/audit/sink_lifecycle.rs) records them as forensic
    audit rows when the forensic audit sink is running and does nothing when
    it is not. Federation emits `tracing::info!` events on the push,
    DLQ-replay, receive and sync paths, not a span per event. The default
@@ -1967,7 +1967,7 @@ for the single-instance baseline.
 - [ ] Every agent has its own Ed25519 keypair (`ai-memory identity generate`); private keys mode 0600 under the canonical key directory.
 - [ ] No keypair shared across agents.
 - [ ] Key rotation playbook documented; old keys preserved under `<id>.key.rotated-<timestamp>` for historical signature verification ([`signed-events-v4.md`](signed-events-v4.html)).
-- [ ] Daemon `agent_id` has a keypair on disk; a ledger writer that cannot load or generate the key refuses to start ([`unsigned_ledger_refusal`](../src/governance/audit.rs)), so the T3-graduation check is that the `doctor` identity facts report `daemon_signing` as `ready` and `signing` as `ready (<agent id>)`; any other value is a graduation blocker.
+- [ ] Daemon `agent_id` has a keypair on disk; a ledger writer that cannot load or generate the key refuses to start ([`unsigned_ledger_refusal`](../src/governance/audit/keys.rs)), so the T3-graduation check is that the `doctor` identity facts report `daemon_signing` as `ready` and `signing` as `ready (<agent id>)`; any other value is a graduation blocker.
 
 ### 14.2 Transport — mTLS + API key (T3+)
 
