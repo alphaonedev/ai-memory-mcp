@@ -632,6 +632,12 @@ BUDGET_ISOLATED_RESIDUAL_TESTS = (
     'row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040',
 )
 BUDGET_ISOLATED_RESIDUAL_BINARY = 'it_pg_residual'
+# Wall-clock bound test inside `it_pg_pool_federation` that must run solo after concurrent
+# PgTestPool + residual phases drain so it stays well inside BULK_CEILING = 12m (#9192/#10749).
+BUDGET_ISOLATED_POOL_TESTS = (
+    'federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192',
+)
+BUDGET_ISOLATED_POOL_BINARY = 'it_pg_pool_federation'
 
 
 def _load_static_residual(path: Path) -> set[str]:
@@ -676,14 +682,29 @@ def _run_pg_pool(host, env, temp, targets, residual, selection, watchdog):
         % (pool_prefix, slots, len(poolable), len(res_list)))
     failures: list[str] = []
     pool_argv: list[str] | None = None
+    pool_solo_argv: list[str] | None = None
     pool_env: dict | None = None
-    if poolable:
-        pool_sel = [part for name in poolable for part in ('--test', name)]
-        pool_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci-pg-pool',
-                                '--no-fail-fast'] + FEATURES + pool_sel
-        pool_env = _child_env(env, **{FLAG_VAR: '0'})
     run_parallel = getattr(host, 'run_parallel', None)
     can_parallel = callable(run_parallel)
+    if poolable:
+        pool_sel = [part for name in poolable for part in ('--test', name)]
+        pool_env = _child_env(env, **{FLAG_VAR: '0'})
+        split_pool_budget = (
+            can_parallel
+            and bool(res_list)
+            and BUDGET_ISOLATED_POOL_BINARY in poolable
+            and bool(BUDGET_ISOLATED_POOL_TESTS)
+        )
+        if split_pool_budget:
+            excl_pool = ' & '.join('not test(=%s)' % name for name in BUDGET_ISOLATED_POOL_TESTS)
+            incl_pool = ' | '.join('test(=%s)' % name for name in BUDGET_ISOLATED_POOL_TESTS)
+            pool_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci-pg-pool',
+                                    '--no-fail-fast', '-E', excl_pool] + FEATURES + pool_sel
+            pool_solo_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci-pg-pool',
+                                         '--no-fail-fast', '-E', incl_pool] + FEATURES + ['--test', BUDGET_ISOLATED_POOL_BINARY]
+        else:
+            pool_argv = watchdog + ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci-pg-pool',
+                                    '--no-fail-fast'] + FEATURES + pool_sel
     res_argv: list[str] | None = None
     res_solo_argv: list[str] | None = None
     res_env: dict | None = None
@@ -734,6 +755,11 @@ def _run_pg_pool(host, env, temp, targets, residual, selection, watchdog):
         rc_solo = host.run(res_solo_argv, res_env)
         if rc_solo != 0:
             failures.append('pg-pool residual budget-isolated nextest failed (exit %d)' % rc_solo)
+    if pool_solo_argv is not None:
+        say('PgTestPool executing budget-isolated pool test(s) solo')
+        rc_pool_solo = host.run(pool_solo_argv, pool_env)
+        if rc_pool_solo != 0:
+            failures.append('pg-pool budget-isolated nextest failed (exit %d)' % rc_pool_solo)
     say('PgTestPool serial shard step wall time: %ds, slots=%s, binaries=%d'
         % (int(host.now() - started), slots, len(targets)))
     if failures:

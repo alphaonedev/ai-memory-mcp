@@ -2254,6 +2254,7 @@ NEXTEST_PINNED_OVERRIDES = (
         "[[profile.ci.overrides]]\n"
         "filter = 'binary(it_pg_pool_federation) & "
         "test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'\n"
+        "threads-required = 'num-cpus'\n"
         'slow-timeout = { period = "180s", terminate-after = 4 }'
     ),
     (
@@ -2282,6 +2283,7 @@ NEXTEST_PINNED_OVERRIDES = (
         "[[profile.ci-pg-pool.overrides]]\n"
         "filter = 'binary(it_pg_pool_federation) & "
         "test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'\n"
+        "threads-required = 'num-test-threads'\n"
         'slow-timeout = { period = "180s", terminate-after = 4 }'
     ),
     (
@@ -2309,6 +2311,7 @@ NEXTEST_PINNED_OVERRIDES = (
         "[[profile.ci-pg-pool-macos.overrides]]\n"
         "filter = 'binary(it_pg_pool_federation) & "
         "test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'\n"
+        "threads-required = 'num-test-threads'\n"
         'slow-timeout = { period = "180s", terminate-after = 4 }'
     ),
     (

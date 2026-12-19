@@ -704,7 +704,7 @@ class ConcurrentPgPool(Base):
             ['timeout', '--signal=TERM', '--kill-after=60', '1800'],
         )
         self.assertEqual(rc, 0)
-        self.assertEqual(len(events), 3)  # prebuild (solo), concurrent pair, budget test (solo)
+        self.assertEqual(len(events), 4)  # prebuild (solo), concurrent pair, residual budget (solo), pool budget (solo)
         self.assertEqual(events[0][0], 'solo')
         self.assertIn('--no-run', events[0][1])
         self.assertEqual(events[1][0], 'parallel')
@@ -714,11 +714,16 @@ class ConcurrentPgPool(Base):
         res_argv, res_env = events[1][1][1][1], events[1][1][1][2]
         self.assertIn('ci-pg-pool', pool_argv)
         self.assertEqual(pool_env['AI_MEMORY_TEST_PG_ISOLATE'], '0')
+        self.assertIn('-E', pool_argv)
+        self.assertIn('not test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)', pool_argv)
         self.assertNotIn('AI_MEMORY_PG_POOL_PREFIX', res_env)
         self.assertIn('-E', res_argv)
         self.assertIn('not test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040)', res_argv)
         self.assertEqual(events[2][0], 'solo')
         self.assertIn('test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040)', events[2][1])
+        self.assertEqual(events[3][0], 'solo')
+        self.assertIn('ci-pg-pool', events[3][1])
+        self.assertIn('test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)', events[3][1])
 
     def test_host_run_parallel_streams_both_children(self):
         import os

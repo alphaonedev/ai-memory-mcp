@@ -44,6 +44,7 @@ threads-required = 'num-cpus'
 # 100k-row PG nonce-claim bound test needs extra headroom under llvm-cov instrumentation.
 [[profile.default.overrides]]
 filter = 'binary(it_pg_pool_federation) & test(=federation_nonce_claims_9192::store_cells::pg::hundred_thousand_claims_stay_bounded_pg_9192)'
+threads-required = 'num-cpus'
 slow-timeout = { period = "300s", terminate-after = 4 }
 
 # Residual / DDL-mutating PG binary stays serialized on the shard base DB (never slot 0).
