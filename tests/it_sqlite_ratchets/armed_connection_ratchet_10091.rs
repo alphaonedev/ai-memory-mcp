@@ -142,7 +142,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ("src/portability/import.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/quotas/quotas_tests.rs", 1, 1, WHY_TEST_FILE),
     ("src/revisions.rs", 0, 1, WHY_TEST_FIXTURE),
-    ("src/signed_events.rs", 0, 5, WHY_TEST_FIXTURE),
+    (
+        "src/signed_events/append_and_list_tests.rs",
+        5,
+        5,
+        WHY_TEST_FILE,
+    ),
     ("src/storage/connection.rs", 4, 6, WHY_FUNNEL),
     ("src/storage/embed_skip.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/storage/escalation_deferral.rs", 0, 1, WHY_TEST_FIXTURE),

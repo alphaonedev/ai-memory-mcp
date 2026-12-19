@@ -212,7 +212,7 @@ FOUNDATIONAL_PATTERNS = (
     # as the gate that reads them.
     "scripts/qc-codegraph-allowlists/*",
     # Recall + governance + signed events (cross-cutting subsystems)
-    "src/signed_events.rs",
+    "src/signed_events.rs", "src/signed_events/*",
     *(
         "src/governance/" + name
         for name in (

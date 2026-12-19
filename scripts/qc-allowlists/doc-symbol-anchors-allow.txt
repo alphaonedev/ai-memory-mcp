@@ -52,3 +52,4 @@ docs/compliance/evidence/cert-eba96b307/SANITIZATION.md scripts/recapture-cert-e
 docs/compliance/evidence/cert-f32c18dad/SANITIZATION.md scripts/recapture-cert-f32c-posture.sh     #4829 retired historical cert shell harness (frozen MANIFEST.sha256)
 docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/storage/mod.rs:9512                     #10749 Phase 3B storage/mod.rs split (frozen cert doc; now src/storage/link_validate.rs)
 docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/tls.rs:1200                             #10749 historical cert file:line at pinned SHA (src/tls.rs split into src/tls/ submodules)
+docs/v1.0.0/test-campaign-performance/README.md src/signed_events.rs:2454                          #10749 historical campaign report file:line pre-P3B (now src/signed_events/verdicts.rs)
