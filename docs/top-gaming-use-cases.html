@@ -1,0 +1,639 @@
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+  Served verbatim (no YAML front matter).
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Top Gaming Use Cases — ai-memory</title>
+<meta name="description" content="Top 25 Gaming industry use cases for ai-memory: persistent NPC memory, ephemeral match-server fleets, anti-cheat forensics, studio QA swarms, and XR/embodied bots.">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/top-gaming-use-cases.html">
+<meta name="theme-color" content="#0c0b08">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<style>
+:root{
+  --bg:#f4f0e8; --bg2:#ebe4d6; --panel:#fcf9f3; --raise:#f8f4ec;
+  --ink:#1a1712; --ink-soft:#7a7161; --ink-mid:#544b3d; --line:#ddd4c2; --line-soft:#e9e2d4;
+  --accent:#b07d10; --accent-soft:#f2e8cf; --accent-ink:#6e4f0f;
+  --teal:#1c5245; --teal-soft:#dfeae3; --teal-ink:#134034; --on-accent:#211a0a;
+  --vital:#2f7d5b; --vital-soft:#dbeee5; --vital-ink:#1f6547;
+  --disp:'Archivo',system-ui,sans-serif; --sans:'IBM Plex Sans',system-ui,sans-serif; --mono:'IBM Plex Mono',ui-monospace,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0c0b08; --bg2:#120f0a; --panel:#15130e; --raise:#191610;
+  --ink:#f3eee3; --ink-soft:#988f7f; --ink-mid:#bdb2a0; --line:#2a2619; --line-soft:#1f1c13;
+  --accent:#e3ad33; --accent-soft:#241c0c; --accent-ink:#f2c968;
+  --teal:#3d7565; --teal-soft:#12251f; --teal-ink:#8fd0bd; --on-accent:#1a1207;
+  --vital:#4cba86; --vital-soft:#12251f; --vital-ink:#7ceab9;
+}}
+:root[data-theme="dark"]{
+  --bg:#0c0b08; --bg2:#120f0a; --panel:#15130e; --raise:#191610;
+  --ink:#f3eee3; --ink-soft:#988f7f; --ink-mid:#bdb2a0; --line:#2a2619; --line-soft:#1f1c13;
+  --accent:#e3ad33; --accent-soft:#241c0c; --accent-ink:#f2c968;
+  --teal:#3d7565; --teal-soft:#12251f; --teal-ink:#8fd0bd; --on-accent:#1a1207;
+  --vital:#4cba86; --vital-soft:#12251f; --vital-ink:#7ceab9;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.58;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1180px;margin:0 auto;padding:0 24px}
+a{color:var(--accent-ink);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+h1,h2,h3{font-family:var(--disp);margin:0;line-height:1.1;letter-spacing:-.025em}
+.nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.nav-in{display:flex;align-items:center;justify-content:space-between;gap:14px;height:64px;max-width:1180px;margin:0 auto;padding:0 24px}
+.brand{display:flex;align-items:center;gap:10px;font-family:var(--disp);font-weight:800;font-size:17px;color:var(--ink)}
+.nav-links{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.nav-links a{color:var(--ink-mid);font-size:13.5px;font-weight:600}
+.nav-links a.active,.nav-links a:hover{color:var(--ink);text-decoration:none}
+.themetog{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px;color:var(--ink);font-family:var(--mono);font-size:11px;cursor:pointer}
+.nav-cta{font-family:var(--mono);font-size:12px;font-weight:600;padding:8px 13px;border-radius:8px;background:var(--accent);color:var(--on-accent)}
+.nav-cta:hover{text-decoration:none;filter:brightness(1.06)}
+
+.hero{padding:54px 0 38px;border-bottom:1px solid var(--line);background:
+  radial-gradient(ellipse 900px 380px at 85% -10%,color-mix(in srgb,var(--accent) 16%,transparent),transparent 70%),
+  radial-gradient(ellipse 700px 320px at 10% 10%,color-mix(in srgb,var(--teal) 14%,transparent),transparent 70%)}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;font-family:var(--mono);font-size:11.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;border:1px solid var(--line);background:var(--panel);color:var(--accent-ink);margin-bottom:18px}
+.pill.teal{background:var(--teal-soft);color:var(--teal-ink);border-color:color-mix(in srgb,var(--teal) 35%,var(--line))}
+.pill.gold{background:var(--accent-soft);color:var(--accent-ink);border-color:color-mix(in srgb,var(--accent) 35%,var(--line))}
+.eyebrow{font-family:var(--mono);font-size:11.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--accent);font-weight:600;margin-bottom:10px}
+.hero h1{font-size:clamp(32px,5vw,54px);font-weight:900;max-width:22ch}
+.hero h1 .a{color:var(--accent)}
+.hero h1 .t{color:var(--teal-ink)}
+.hero-sub{font-size:17px;color:var(--ink-mid);max-width:76ch;margin:16px 0 22px;line-height:1.6}
+.cta-row{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:22px}
+.btn{font-family:var(--sans);font-size:14px;font-weight:700;border-radius:10px;padding:11px 18px;border:1px solid transparent;display:inline-flex;align-items:center;gap:6px;cursor:pointer;transition:.15s}
+.btn:hover{text-decoration:none;filter:brightness(1.06)}
+.btn.primary{background:var(--accent);color:var(--on-accent)}
+.btn.teal{background:var(--teal);color:#f3eee3}
+.btn.ghost{background:var(--panel);color:var(--ink);border-color:var(--line);font-weight:600}
+.btn.ghost:hover{border-color:var(--accent);color:var(--accent-ink)}
+
+.rigor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:10px;margin-top:16px}
+.rcard{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.rv{font-family:var(--disp);font-size:24px;font-weight:900;line-height:1.1}
+.rv.vital{color:var(--vital)}
+.rl{font-family:var(--mono);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--ink);margin-top:4px}
+.rs{font-size:12px;color:var(--ink-soft);margin-top:3px}
+
+.note{margin-top:14px;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:10px;padding:12px 16px;font-size:13px;color:var(--ink-mid)}
+.note.robot-note{border-left-color:var(--teal);background:color-mix(in srgb,var(--teal-soft) 45%,var(--panel))}
+.note b{color:var(--ink)}
+
+.controls{position:sticky;top:64px;z-index:30;background:color-mix(in srgb,var(--bg2) 94%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);padding:14px 0}
+.ctrl-in{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+.chips{display:flex;flex-wrap:wrap;gap:7px}
+.chip{font-family:var(--mono);font-size:11.5px;font-weight:600;padding:7px 11px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink-mid);cursor:pointer;transition:.15s}
+.chip:hover{border-color:var(--accent);color:var(--ink)}
+.chip.chip-robot{border-color:color-mix(in srgb,var(--teal) 50%,var(--line));color:var(--teal-ink)}
+.chip.active{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.chip.chip-robot.active{background:var(--teal);color:#f3eee3;border-color:var(--teal)}
+.search{font-family:var(--sans);font-size:13.5px;padding:8px 13px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);min-width:250px;flex:0 1 300px}
+.search:focus{outline:none;border-color:var(--accent)}
+.count-lbl{font-family:var(--mono);font-size:11.5px;color:var(--ink-soft);margin-top:8px}
+
+.grid-sec{padding:32px 0 60px}
+.uc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(345px,1fr));gap:16px}
+.uc-card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:10px;transition:.18s}
+.uc-card.robot{border-color:color-mix(in srgb,var(--teal) 45%,var(--line));background:linear-gradient(180deg,color-mix(in srgb,var(--teal-soft) 28%,var(--panel)),var(--panel))}
+.uc-card:hover{border-color:var(--accent);box-shadow:0 14px 32px -22px var(--accent)}
+.uc-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.uc-num{font-family:var(--mono);font-size:13px;font-weight:700;color:var(--accent)}
+.uc-card.robot .uc-num{color:var(--teal-ink)}
+.uc-badges{display:flex;flex-wrap:wrap;gap:5px;justify-content:flex-end}
+.badge{font-family:var(--mono);font-size:10.5px;font-weight:600;padding:3px 8px;border-radius:999px;border:1px solid var(--line);background:var(--bg2);color:var(--ink-mid)}
+.badge.robot-b{background:var(--teal-soft);color:var(--teal-ink);border-color:color-mix(in srgb,var(--teal) 45%,var(--line))}
+.badge.topo-fed{background:var(--teal-soft);color:var(--teal-ink);border-color:color-mix(in srgb,var(--teal) 35%,var(--line))}
+.badge.topo-edge{background:var(--accent-soft);color:var(--accent-ink);border-color:color-mix(in srgb,var(--accent) 35%,var(--line))}
+.badge.topo-hybrid{background:var(--vital-soft);color:var(--vital-ink);border-color:color-mix(in srgb,var(--vital) 35%,var(--line))}
+.uc-card h3{font-size:18.5px;font-weight:800;letter-spacing:-.015em}
+.uc-card p{margin:0;font-size:13.5px;color:var(--ink-mid);line-height:1.52}
+.uc-card p b{color:var(--ink);font-weight:600}
+.uc-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--line-soft);display:grid;gap:7px;font-size:12.5px;color:var(--ink-mid)}
+.uc-foot span{font-family:var(--mono);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);margin-right:6px}
+.uc-out span{color:var(--vital-ink)}
+.uc-card.hidden{display:none}
+
+.cta-bottom{background:var(--bg2);border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:44px 0}
+.cta-box{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:30px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:18px}
+.cta-box h2{font-size:clamp(22px,3vw,30px);font-weight:800}
+.cta-box p{margin:8px 0 0;color:var(--ink-mid);max-width:58ch;font-size:14.5px}
+footer{padding:28px 0;font-family:var(--mono);font-size:12px;color:var(--ink-soft)}
+.foot-in{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
+@media(max-width:720px){
+  .uc-grid{grid-template-columns:1fr}
+  .search{min-width:100%}
+  .controls{position:static}
+}
+@media print{
+  .nav,.controls,.themetog,.cta-bottom{display:none!important}
+  body{background:#fff;color:#000}
+  .uc-card{break-inside:avoid;border:1px solid #ccc;box-shadow:none}
+}
+</style>
+</head>
+<body>
+<div class="nav"><div class="nav-in">
+  <a class="brand" href="./">ai-memory</a>
+  <div class="nav-links">
+    <a href="./">Home</a>
+    <a href="./top-federal-use-cases.html">Federal</a>
+    <a href="./top-commercial-use-cases.html">Commercial</a>
+    <a href="https://alphaonedev.github.io/ai-memory-mcp/top-gaming-use-cases.html" class="active">Gaming</a>
+    <button id="themetog" class="themetog" type="button" aria-label="Toggle color theme">Theme</button>
+    <a class="nav-cta" href="https://github.com/alphaonedev/ai-memory-mcp" target="_blank" rel="noopener">GitHub</a>
+  </div>
+</div></div>
+
+<section class="hero"><div class="wrap">
+  <div class="pill gold">Gaming Industry &middot; Persistent Worlds, Live-Ops, Anti-Cheat &amp; Studio Swarms</div>
+  <h1>Top Gaming Use Cases for ai-memory</h1>
+  <p class="lead">25 production-grounded ways game studios, live-ops teams, and publishers use <b>ai-memory</b> — an Apache-2.0, model-neutral, out-of-process <b>endpoint memory substrate</b> spanning local Rust + SQLite clients up to federated PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 fleets.</p>
+  <p class="lead" style="margin-top:10px;font-size:15px"><b>Ephemeral match servers and RL pods wipe local state on teardown.</b> ai-memory keeps durable NPC histories, lore graphs, anti-cheat trails, and QA learnings alive outside every disposable actor.</p>
+  <div class="hero-cta">
+    <a class="btn primary" href="./#install">Install v1.0.2</a>
+    <a class="btn teal" href="./top-federal-use-cases.html">Top Federal Use Cases &rarr;</a>
+    <a class="btn ghost" href="./top-commercial-use-cases.html">Top Commercial Use Cases &rarr;</a>
+  </div>
+</div></section>
+
+<section class="main"><div class="wrap">
+  <div class="controls">
+    <input id="uc-search" class="search" type="search" placeholder="Search 25 gaming use cases (NPC, anti-cheat, MMO, QA, XR, RL)..." aria-label="Search gaming use cases">
+    <div id="uc-count" class="count">Showing 25 of 25 use cases</div>
+  </div>
+  <div class="chips" role="group" aria-label="Filter by category">
+      <button class="chip active" type="button" data-cat="ALL">All (25)</button>
+      <button class="chip" type="button" data-cat="Persistent Worlds &amp; NPCs">Persistent Worlds &amp; NPCs (5)</button>
+      <button class="chip" type="button" data-cat="Ephemeral Servers &amp; Live-Ops">Ephemeral Servers &amp; Live-Ops (5)</button>
+      <button class="chip" type="button" data-cat="Anti-Cheat, Trust &amp; UGC">Anti-Cheat, Trust &amp; UGC (5)</button>
+      <button class="chip" type="button" data-cat="Studio Dev, QA &amp; Playtesting">Studio Dev, QA &amp; Playtesting (5)</button>
+      <button class="chip" type="button" data-cat="Esports, XR &amp; Embodied Bots">Esports, XR &amp; Embodied Bots (5)</button>
+  </div>
+  <div class="uc-grid">
+      <article class="uc-card" data-cat="Persistent Worlds &amp; NPCs" data-search="1 persistent worlds &amp; npcs persistent companion &amp; npc memory topology 1 (singleton mcp) / topology 2 npcs and ai companions forget player choices, promises, and shared history across restarts, patches, and seasonal resets. stores compact episodic observations, entity relations, and signed player-npc timelines out-of-process with hybrid semantic + fts recall. per-player namespace isolation, ttl decay, explicit forget/erasure tombstones. believable, coherent companions whose relationships compound across months of play.">
+        <div class="uc-head">
+          <div class="uc-num">#01</div>
+          <div class="uc-badges">
+            <span class="badge cat">Persistent Worlds &amp; NPCs</span>
+            <span class="badge topo-both">Topology 1 (Singleton MCP) / Topology 2</span>
+          </div>
+        </div>
+        <h3>Persistent Companion &amp; NPC Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> NPCs and AI companions forget player choices, promises, and shared history across restarts, patches, and seasonal resets.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Stores compact episodic observations, entity relations, and signed player-NPC timelines out-of-process with hybrid semantic + FTS recall.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Per-player namespace isolation, TTL decay, explicit forget/erasure tombstones.</div>
+          <div class="uc-out"><span>Outcome</span> Believable, coherent companions whose relationships compound across months of play.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Persistent Worlds &amp; NPCs" data-search="2 persistent worlds &amp; npcs dynamic faction &amp; quest lore graph topology 2 (enterprise federation) branching quests drift into contradictions when hundreds of procedural events, guilds, and narrative agents mutate world lore concurrently. captures canonical world facts, lineage links, and contradiction checks inside a shared knowledge graph backed by postgresql 19. signed narrative writes, contradiction detection, role-gated canon promotion. consistent living-world lore with zero retcon bugs across expansions.">
+        <div class="uc-head">
+          <div class="uc-num">#02</div>
+          <div class="uc-badges">
+            <span class="badge cat">Persistent Worlds &amp; NPCs</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Dynamic Faction &amp; Quest Lore Graph</h3>
+        <p class="uc-prob"><b>Challenge:</b> Branching quests drift into contradictions when hundreds of procedural events, guilds, and narrative agents mutate world lore concurrently.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Captures canonical world facts, lineage links, and contradiction checks inside a shared knowledge graph backed by PostgreSQL 19.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Signed narrative writes, contradiction detection, role-gated canon promotion.</div>
+          <div class="uc-out"><span>Outcome</span> Consistent living-world lore with zero retcon bugs across expansions.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Persistent Worlds &amp; NPCs" data-search="3 persistent worlds &amp; npcs local offline single-player ai memory topology 1 (singleton mcp) cloud-tethered npc memory breaks offline play, increases per-turn cost, and leaks player data off-device. embeds a single zero-dependency rust + sqlite binary directly beside the game client or dedicated server with local recall. zero external cloud deps, at-rest sealing, portable endpoint binary (desktop/mobile/handheld). zero-network-cost persistent single-player intelligence with full player privacy.">
+        <div class="uc-head">
+          <div class="uc-num">#03</div>
+          <div class="uc-badges">
+            <span class="badge cat">Persistent Worlds &amp; NPCs</span>
+            <span class="badge topo-edge">Topology 1 (Singleton MCP)</span>
+          </div>
+        </div>
+        <h3>Local Offline Single-Player AI Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Cloud-tethered NPC memory breaks offline play, increases per-turn cost, and leaks player data off-device.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Embeds a single zero-dependency Rust + SQLite binary directly beside the game client or dedicated server with local recall.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Zero external cloud deps, at-rest sealing, portable endpoint binary (desktop/mobile/handheld).</div>
+          <div class="uc-out"><span>Outcome</span> Zero-network-cost persistent single-player intelligence with full player privacy.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Persistent Worlds &amp; NPCs" data-search="4 persistent worlds &amp; npcs cross-title player preference graph topology 2 (enterprise federation) players entering a studio&#x27;s sequel or spin-off start from zero on accessibility settings, playstyle, and cooperative preferences. maintains an opt-in, namespace-scoped player preference and history graph federated cleanly across studio titles. explicit opt-in namespaces, cross-title rbac, cryptographic erasure on deletion requests. higher day-1 retention and seamless continuity across a publisher&#x27;s portfolio.">
+        <div class="uc-head">
+          <div class="uc-num">#04</div>
+          <div class="uc-badges">
+            <span class="badge cat">Persistent Worlds &amp; NPCs</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Cross-Title Player Preference Graph</h3>
+        <p class="uc-prob"><b>Challenge:</b> Players entering a studio&#x27;s sequel or spin-off start from zero on accessibility settings, playstyle, and cooperative preferences.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Maintains an opt-in, namespace-scoped player preference and history graph federated cleanly across studio titles.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Explicit opt-in namespaces, cross-title RBAC, cryptographic erasure on deletion requests.</div>
+          <div class="uc-out"><span>Outcome</span> Higher day-1 retention and seamless continuity across a publisher&#x27;s portfolio.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Persistent Worlds &amp; NPCs" data-search="5 persistent worlds &amp; npcs procedural dialogue &amp; style continuity topology 1 / topology 2 multi-writer dialogue generators drift out of character voice, tone, or established slang across seasons and patches. anchors signed character personas, style atoms, and voice-approval precedents recalled before every dialogue generation pass. model-neutral llm boundary, versioned persona snapshots, owner-gated edits. consistent character identity even when underlying llm weights are upgraded.">
+        <div class="uc-head">
+          <div class="uc-num">#05</div>
+          <div class="uc-badges">
+            <span class="badge cat">Persistent Worlds &amp; NPCs</span>
+            <span class="badge topo-both">Topology 1 / Topology 2</span>
+          </div>
+        </div>
+        <h3>Procedural Dialogue &amp; Style Continuity</h3>
+        <p class="uc-prob"><b>Challenge:</b> Multi-writer dialogue generators drift out of character voice, tone, or established slang across seasons and patches.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Anchors signed character personas, style atoms, and voice-approval precedents recalled before every dialogue generation pass.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Model-neutral LLM boundary, versioned persona snapshots, owner-gated edits.</div>
+          <div class="uc-out"><span>Outcome</span> Consistent character identity even when underlying LLM weights are upgraded.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Ephemeral Servers &amp; Live-Ops" data-search="6 ephemeral servers &amp; live-ops out-of-process match server memory topology 2 (enterprise federation) dedicated match servers and rl simulation sandboxes spin up in seconds and disappear on teardown, wiping local agent state. externalizes match outcomes, bot adaptations, and actor memories into a durable endpoint memory substrate that outlives containers. stateless compute teardown safety, mtls ingestion, append-only event records. zero state loss across bursty, elastic, ephemeral match-server fleets.">
+        <div class="uc-head">
+          <div class="uc-num">#06</div>
+          <div class="uc-badges">
+            <span class="badge cat">Ephemeral Servers &amp; Live-Ops</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Out-of-Process Match Server Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Dedicated match servers and RL simulation sandboxes spin up in seconds and disappear on teardown, wiping local agent state.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Externalizes match outcomes, bot adaptations, and actor memories into a durable endpoint memory substrate that outlives containers.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Stateless compute teardown safety, mTLS ingestion, append-only event records.</div>
+          <div class="uc-out"><span>Outcome</span> Zero state loss across bursty, elastic, ephemeral match-server fleets.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Ephemeral Servers &amp; Live-Ops" data-search="7 ephemeral servers &amp; live-ops multi-region mmo shard hive coordination topology 2 (enterprise federation) regional mmo shards drift on global economy events, world-boss state, and live-ops escalations across continents. coordinates autonomous ops and shard agents via signed signals, leases, checkpoints, and mtls-federated state across regions. 3-leg tls, crdt conflict-free sync, peer pins, dead-letter queue replay. consistent global events across americas, europe, and apac shards.">
+        <div class="uc-head">
+          <div class="uc-num">#07</div>
+          <div class="uc-badges">
+            <span class="badge cat">Ephemeral Servers &amp; Live-Ops</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Multi-Region MMO Shard Hive Coordination</h3>
+        <p class="uc-prob"><b>Challenge:</b> Regional MMO shards drift on global economy events, world-boss state, and live-ops escalations across continents.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Coordinates autonomous ops and shard agents via signed signals, leases, checkpoints, and mTLS-federated state across regions.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> 3-leg TLS, CRDT conflict-free sync, peer pins, dead-letter queue replay.</div>
+          <div class="uc-out"><span>Outcome</span> Consistent global events across Americas, Europe, and APAC shards.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Ephemeral Servers &amp; Live-Ops" data-search="8 ephemeral servers &amp; live-ops live-ops economy &amp; balance memory topology 2 (enterprise federation) balance patches accidentally repeat past inflation loops, exploit metas, or drop-rate regressions after staff turnover. retains signed patch hypotheses, telemetry summaries, rollback triggers, and outcome reflections queried before every tuning change. versioned decision history, attribution by designer/agent, auditable rollback trails. fewer emergency hotfixes and healthier long-tail virtual economies.">
+        <div class="uc-head">
+          <div class="uc-num">#08</div>
+          <div class="uc-badges">
+            <span class="badge cat">Ephemeral Servers &amp; Live-Ops</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Live-Ops Economy &amp; Balance Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Balance patches accidentally repeat past inflation loops, exploit metas, or drop-rate regressions after staff turnover.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Retains signed patch hypotheses, telemetry summaries, rollback triggers, and outcome reflections queried before every tuning change.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Versioned decision history, attribution by designer/agent, auditable rollback trails.</div>
+          <div class="uc-out"><span>Outcome</span> Fewer emergency hotfixes and healthier long-tail virtual economies.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Ephemeral Servers &amp; Live-Ops" data-search="9 ephemeral servers &amp; live-ops autonomous player-support triage agents topology 2 (enterprise federation) support agents repeatedly rediscover known launch bugs, workaround steps, and refund-policy edge cases during peak launches. shares verified incident playbooks, entitlement precedents, and escalated resolution memory across human and ai support desks. secret/pii screening at ingress, scoped agent roles, immutable audit trail. faster ticket resolution and consistent policy enforcement during spikes.">
+        <div class="uc-head">
+          <div class="uc-num">#09</div>
+          <div class="uc-badges">
+            <span class="badge cat">Ephemeral Servers &amp; Live-Ops</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Autonomous Player-Support Triage Agents</h3>
+        <p class="uc-prob"><b>Challenge:</b> Support agents repeatedly rediscover known launch bugs, workaround steps, and refund-policy edge cases during peak launches.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Shares verified incident playbooks, entitlement precedents, and escalated resolution memory across human and AI support desks.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Secret/PII screening at ingress, scoped agent roles, immutable audit trail.</div>
+          <div class="uc-out"><span>Outcome</span> Faster ticket resolution and consistent policy enforcement during spikes.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Ephemeral Servers &amp; Live-Ops" data-search="10 ephemeral servers &amp; live-ops seasonal event &amp; patch incident runbooks topology 2 (enterprise federation) at 3 a.m. on launch night, on-call sres and automation agents lose time hunting past matchmaking or login-queue root causes. persists signed postmortems, dependency blast radii, and recovery procedures over mcp/http for instant live triage. environment-isolated namespaces, ttl on temporary flags, signed verification. lower launch-night mttr and compounding operational reliability.">
+        <div class="uc-head">
+          <div class="uc-num">#10</div>
+          <div class="uc-badges">
+            <span class="badge cat">Ephemeral Servers &amp; Live-Ops</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Seasonal Event &amp; Patch Incident Runbooks</h3>
+        <p class="uc-prob"><b>Challenge:</b> At 3 a.m. on launch night, on-call SREs and automation agents lose time hunting past matchmaking or login-queue root causes.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Persists signed postmortems, dependency blast radii, and recovery procedures over MCP/HTTP for instant live triage.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Environment-isolated namespaces, TTL on temporary flags, signed verification.</div>
+          <div class="uc-out"><span>Outcome</span> Lower launch-night MTTR and compounding operational reliability.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Anti-Cheat, Trust &amp; UGC" data-search="11 anti-cheat, trust &amp; ugc anti-cheat behavioral forensic trails topology 2 (enterprise federation) cheat investigations require tamper-evident histories tying detections, replays, and enforcement decisions together across waves. records signed behavioral findings and decision chains in a hash-chained append-only audit log for reproducible enforcement review. ed25519 non-repudiation, v-4 prev_hash + sequence chain, read-only verifier mode. defensible ban appeals and faster detection of recurring cheat families.">
+        <div class="uc-head">
+          <div class="uc-num">#11</div>
+          <div class="uc-badges">
+            <span class="badge cat">Anti-Cheat, Trust &amp; UGC</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Anti-Cheat Behavioral Forensic Trails</h3>
+        <p class="uc-prob"><b>Challenge:</b> Cheat investigations require tamper-evident histories tying detections, replays, and enforcement decisions together across waves.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Records signed behavioral findings and decision chains in a hash-chained append-only audit log for reproducible enforcement review.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Ed25519 non-repudiation, V-4 prev_hash + sequence chain, read-only verifier mode.</div>
+          <div class="uc-out"><span>Outcome</span> Defensible ban appeals and faster detection of recurring cheat families.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Anti-Cheat, Trust &amp; UGC" data-search="12 anti-cheat, trust &amp; ugc ugc &amp; mod quarantine-at-the-door topology 2 (enterprise federation) community mods, custom maps, and creator prompts can smuggle prompt injections, toxic payloads, or exploitative scripts. routes untrusted ugc and third-party agent inputs through quarantine-at-the-door, secret/content screening, and approval gates. fail-closed admission, signed approval checkpoints, lineage taint tracking. safer mod ecosystems without slowing legitimate creator submissions.">
+        <div class="uc-head">
+          <div class="uc-num">#12</div>
+          <div class="uc-badges">
+            <span class="badge cat">Anti-Cheat, Trust &amp; UGC</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>UGC &amp; Mod Quarantine-at-the-Door</h3>
+        <p class="uc-prob"><b>Challenge:</b> Community mods, custom maps, and creator prompts can smuggle prompt injections, toxic payloads, or exploitative scripts.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Routes untrusted UGC and third-party agent inputs through quarantine-at-the-door, secret/content screening, and approval gates.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Fail-closed admission, signed approval checkpoints, lineage taint tracking.</div>
+          <div class="uc-out"><span>Outcome</span> Safer mod ecosystems without slowing legitimate creator submissions.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Anti-Cheat, Trust &amp; UGC" data-search="13 anti-cheat, trust &amp; ugc swarm rewind for poisoned bot behavior topology 2 (enterprise federation) when a rogue tuning update or poisoned prompt corrupts live ai agents, teams struggle to isolate and roll back contaminated state. traces provenance lineage from the bad seed and executes scoped swarm rewind and decontamination across affected memories. provenance dag, quarantine markers, operator-signed dequarantine controls. rapid containment of bad ai behavior without wiping clean player history.">
+        <div class="uc-head">
+          <div class="uc-num">#13</div>
+          <div class="uc-badges">
+            <span class="badge cat">Anti-Cheat, Trust &amp; UGC</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Swarm Rewind for Poisoned Bot Behavior</h3>
+        <p class="uc-prob"><b>Challenge:</b> When a rogue tuning update or poisoned prompt corrupts live AI agents, teams struggle to isolate and roll back contaminated state.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Traces provenance lineage from the bad seed and executes scoped swarm rewind and decontamination across affected memories.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Provenance DAG, quarantine markers, operator-signed dequarantine controls.</div>
+          <div class="uc-out"><span>Outcome</span> Rapid containment of bad AI behavior without wiping clean player history.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Anti-Cheat, Trust &amp; UGC" data-search="14 anti-cheat, trust &amp; ugc trust &amp; safety moderation precedent memory topology 2 (enterprise federation) distributed moderation agents apply inconsistent toxicity or harassment rulings across languages, regions, and titles. maintains reviewed moderation precedents, escalation outcomes, and policy versions shared across regional safety queues. cross-region rbac, immutable decision attribution, human-in-the-loop hookveto. more consistent, explainable, and auditable player-safety enforcement.">
+        <div class="uc-head">
+          <div class="uc-num">#14</div>
+          <div class="uc-badges">
+            <span class="badge cat">Anti-Cheat, Trust &amp; UGC</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Trust &amp; Safety Moderation Precedent Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Distributed moderation agents apply inconsistent toxicity or harassment rulings across languages, regions, and titles.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Maintains reviewed moderation precedents, escalation outcomes, and policy versions shared across regional safety queues.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Cross-region RBAC, immutable decision attribution, human-in-the-loop HookVeto.</div>
+          <div class="uc-out"><span>Outcome</span> More consistent, explainable, and auditable player-safety enforcement.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Anti-Cheat, Trust &amp; UGC" data-search="15 anti-cheat, trust &amp; ugc in-game fraud &amp; rmt graph intelligence topology 2 (enterprise federation) real-money trading and account-takeover rings hop across burner accounts, guilds, and trading hubs faster than flat logs catch. links flagged trade edges, shared signals, and investigator notes in a federated graph store to surface coordinated ring lineage. namespace separation from game db, encrypted at rest, signed investigator trails. earlier ring disruption and reduced chargeback and economy losses.">
+        <div class="uc-head">
+          <div class="uc-num">#15</div>
+          <div class="uc-badges">
+            <span class="badge cat">Anti-Cheat, Trust &amp; UGC</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>In-Game Fraud &amp; RMT Graph Intelligence</h3>
+        <p class="uc-prob"><b>Challenge:</b> Real-money trading and account-takeover rings hop across burner accounts, guilds, and trading hubs faster than flat logs catch.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Links flagged trade edges, shared signals, and investigator notes in a federated graph store to surface coordinated ring lineage.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Namespace separation from game DB, encrypted at rest, signed investigator trails.</div>
+          <div class="uc-out"><span>Outcome</span> Earlier ring disruption and reduced chargeback and economy losses.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Studio Dev, QA &amp; Playtesting" data-search="16 studio dev, qa &amp; playtesting cross-tool studio coding agent memory topology 1 (singleton mcp) engine programmers bounce across multiple coding clis and editors while agents forget custom shader, ecs, and build invariants. exposes one local mcp memory server holding architecture rules, platform quirks, and review lessons shared across every ide/cli. local-first latency, model-neutral mcp, project-scoped namespaces. fewer regressions across c++/rust/shader codebases and faster onboarding.">
+        <div class="uc-head">
+          <div class="uc-num">#16</div>
+          <div class="uc-badges">
+            <span class="badge cat">Studio Dev, QA &amp; Playtesting</span>
+            <span class="badge topo-edge">Topology 1 (Singleton MCP)</span>
+          </div>
+        </div>
+        <h3>Cross-Tool Studio Coding Agent Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Engine programmers bounce across multiple coding CLIs and editors while agents forget custom shader, ECS, and build invariants.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Exposes one local MCP memory server holding architecture rules, platform quirks, and review lessons shared across every IDE/CLI.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Local-first latency, model-neutral MCP, project-scoped namespaces.</div>
+          <div class="uc-out"><span>Outcome</span> Fewer regressions across C++/Rust/shader codebases and faster onboarding.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Studio Dev, QA &amp; Playtesting" data-search="17 studio dev, qa &amp; playtesting autonomous playtest &amp; regression bot fleet topology 2 (enterprise federation) nightly ai playtesters re-file the same collision bugs and forget which map exploits were already reproduced or patched. consolidates repro seeds, crash signatures, frame-context observations, and fix verifications across the entire qa bot swarm. deduplication checks, signed bot provenance, structured bug-state transitions. higher signal-to-noise nightly qa runs and faster regression triage.">
+        <div class="uc-head">
+          <div class="uc-num">#17</div>
+          <div class="uc-badges">
+            <span class="badge cat">Studio Dev, QA &amp; Playtesting</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Autonomous Playtest &amp; Regression Bot Fleet</h3>
+        <p class="uc-prob"><b>Challenge:</b> Nightly AI playtesters re-file the same collision bugs and forget which map exploits were already reproduced or patched.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Consolidates repro seeds, crash signatures, frame-context observations, and fix verifications across the entire QA bot swarm.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Deduplication checks, signed bot provenance, structured bug-state transitions.</div>
+          <div class="uc-out"><span>Outcome</span> Higher signal-to-noise nightly QA runs and faster regression triage.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Studio Dev, QA &amp; Playtesting" data-search="18 studio dev, qa &amp; playtesting multi-platform certification checklist memory topology 2 (enterprise federation) console, mobile, and storefront cert submissions fail repeatedly on forgotten trc/tcr, controller, and localization edge cases. retains signed past cert-rejection notes, remediation proofs, and platform-specific checklists recalled during release readiness. versioned release namespaces, audit-ready approval gates, zero lost lessons. fewer failed certification cycles and smoother simultaneous ship dates.">
+        <div class="uc-head">
+          <div class="uc-num">#18</div>
+          <div class="uc-badges">
+            <span class="badge cat">Studio Dev, QA &amp; Playtesting</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Multi-Platform Certification Checklist Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Console, mobile, and storefront cert submissions fail repeatedly on forgotten TRC/TCR, controller, and localization edge cases.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Retains signed past cert-rejection notes, remediation proofs, and platform-specific checklists recalled during release readiness.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Versioned release namespaces, audit-ready approval gates, zero lost lessons.</div>
+          <div class="uc-out"><span>Outcome</span> Fewer failed certification cycles and smoother simultaneous ship dates.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Studio Dev, QA &amp; Playtesting" data-search="19 studio dev, qa &amp; playtesting asset pipeline &amp; build-farm swarm memory topology 2 (enterprise federation) distributed shader-compile and asset-bake agents waste hours repeating broken dependency orders or stale cache workarounds. shares signed build-failure signatures, flake patterns, and verified fixes across ci workers and studio build agents. worker identity binding, ttl for transient workarounds, fast fts/vector lookup. shorter studio build queues and faster artist-to-playable turnaround.">
+        <div class="uc-head">
+          <div class="uc-num">#19</div>
+          <div class="uc-badges">
+            <span class="badge cat">Studio Dev, QA &amp; Playtesting</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Asset Pipeline &amp; Build-Farm Swarm Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Distributed shader-compile and asset-bake agents waste hours repeating broken dependency orders or stale cache workarounds.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Shares signed build-failure signatures, flake patterns, and verified fixes across CI workers and studio build agents.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Worker identity binding, TTL for transient workarounds, fast FTS/vector lookup.</div>
+          <div class="uc-out"><span>Outcome</span> Shorter studio build queues and faster artist-to-playable turnaround.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Studio Dev, QA &amp; Playtesting" data-search="20 studio dev, qa &amp; playtesting localization &amp; cultural review memory topology 2 (enterprise federation) terminology, faction names, and ui strings drift across 15+ languages when parallel translation agents work without shared glossary state. stores approved lore glossaries, tone rules, and regional review decisions accessible to every localization and qa agent. immutable approved-term snapshots, provenance tags, regional namespaces. coherent multi-language launches with fewer post-ship loc patches.">
+        <div class="uc-head">
+          <div class="uc-num">#20</div>
+          <div class="uc-badges">
+            <span class="badge cat">Studio Dev, QA &amp; Playtesting</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Localization &amp; Cultural Review Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Terminology, faction names, and UI strings drift across 15+ languages when parallel translation agents work without shared glossary state.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Stores approved lore glossaries, tone rules, and regional review decisions accessible to every localization and QA agent.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Immutable approved-term snapshots, provenance tags, regional namespaces.</div>
+          <div class="uc-out"><span>Outcome</span> Coherent multi-language launches with fewer post-ship loc patches.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Esports, XR &amp; Embodied Bots" data-search="21 esports, xr &amp; embodied bots esports coaching &amp; replay analysis memory topology 1 / topology 2 teams bury scrim insights, opponent tendencies, and patch-specific draft notes in scattered docs lost before tournament day. indexes structured match observations, vod timestamps, and counter-strategy reflections recalled instantly during prep. team-isolated encrypted namespaces, strict access control, portable export. compounding competitive preparation across splits, rosters, and patches.">
+        <div class="uc-head">
+          <div class="uc-num">#21</div>
+          <div class="uc-badges">
+            <span class="badge cat">Esports, XR &amp; Embodied Bots</span>
+            <span class="badge topo-both">Topology 1 / Topology 2</span>
+          </div>
+        </div>
+        <h3>Esports Coaching &amp; Replay Analysis Memory</h3>
+        <p class="uc-prob"><b>Challenge:</b> Teams bury scrim insights, opponent tendencies, and patch-specific draft notes in scattered docs lost before tournament day.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Indexes structured match observations, VOD timestamps, and counter-strategy reflections recalled instantly during prep.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Team-isolated encrypted namespaces, strict access control, portable export.</div>
+          <div class="uc-out"><span>Outcome</span> Compounding competitive preparation across splits, rosters, and patches.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Esports, XR &amp; Embodied Bots" data-search="22 esports, xr &amp; embodied bots adaptive bot &amp; sim-rl outer-loop curriculum topology 1 / topology 2 ephemeral rl training pods finish millions of episodes whose tactical discoveries disappear when workers scale down. logs curriculum milestones, failure modes, and outer-loop evaluation memories outside disposable training containers. deterministic provenance, batch ingestion, model-agnostic storage across weights. faster bot balancing and reproducible ai difficulty tuning across builds.">
+        <div class="uc-head">
+          <div class="uc-num">#22</div>
+          <div class="uc-badges">
+            <span class="badge cat">Esports, XR &amp; Embodied Bots</span>
+            <span class="badge topo-both">Topology 1 / Topology 2</span>
+          </div>
+        </div>
+        <h3>Adaptive Bot &amp; Sim-RL Outer-Loop Curriculum</h3>
+        <p class="uc-prob"><b>Challenge:</b> Ephemeral RL training pods finish millions of episodes whose tactical discoveries disappear when workers scale down.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Logs curriculum milestones, failure modes, and outer-loop evaluation memories outside disposable training containers.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Deterministic provenance, batch ingestion, model-agnostic storage across weights.</div>
+          <div class="uc-out"><span>Outcome</span> Faster bot balancing and reproducible AI difficulty tuning across builds.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Esports, XR &amp; Embodied Bots" data-search="23 esports, xr &amp; embodied bots spatial xr / vr companion context topology 1 (singleton mcp) vr/ar assistants and spatial characters lose room anchors, user comfort bounds, and session narrative between headset launches. runs a compact endpoint memory store locally alongside the xr runtime for low-latency, privacy-preserving session continuity. on-device sqlite storage, optional encrypted sync, zero mandatory cloud leak. natural, privacy-safe xr experiences that remember user space and comfort.">
+        <div class="uc-head">
+          <div class="uc-num">#23</div>
+          <div class="uc-badges">
+            <span class="badge cat">Esports, XR &amp; Embodied Bots</span>
+            <span class="badge topo-edge">Topology 1 (Singleton MCP)</span>
+          </div>
+        </div>
+        <h3>Spatial XR / VR Companion Context</h3>
+        <p class="uc-prob"><b>Challenge:</b> VR/AR assistants and spatial characters lose room anchors, user comfort bounds, and session narrative between headset launches.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Runs a compact endpoint memory store locally alongside the XR runtime for low-latency, privacy-preserving session continuity.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> On-device SQLite storage, optional encrypted sync, zero mandatory cloud leak.</div>
+          <div class="uc-out"><span>Outcome</span> Natural, privacy-safe XR experiences that remember user space and comfort.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Esports, XR &amp; Embodied Bots" data-search="24 esports, xr &amp; embodied bots cross-studio publisher knowledge mesh topology 2 (enterprise federation) sister studios under one publisher repeatedly solve the same matchmaking, telemetry, and server-scaling problems in silos. federates opt-in engineering postmortems and tool skills across studios while keeping unannounced ip strictly isolated. per-studio mtls federation, namespace rbac, selective share approvals. publisher-wide engineering leverage without exposing unreleased title ip.">
+        <div class="uc-head">
+          <div class="uc-num">#24</div>
+          <div class="uc-badges">
+            <span class="badge cat">Esports, XR &amp; Embodied Bots</span>
+            <span class="badge topo-fed">Topology 2 (Enterprise Federation)</span>
+          </div>
+        </div>
+        <h3>Cross-Studio Publisher Knowledge Mesh</h3>
+        <p class="uc-prob"><b>Challenge:</b> Sister studios under one publisher repeatedly solve the same matchmaking, telemetry, and server-scaling problems in silos.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Federates opt-in engineering postmortems and tool skills across studios while keeping unannounced IP strictly isolated.</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Per-studio mTLS federation, namespace RBAC, selective share approvals.</div>
+          <div class="uc-out"><span>Outcome</span> Publisher-wide engineering leverage without exposing unreleased title IP.</div>
+        </div>
+      </article>
+      <article class="uc-card" data-cat="Esports, XR &amp; Embodied Bots" data-search="25 esports, xr &amp; embodied bots legal, non-lethal embodied sim-to-real testbeds topology 1 / topology 2 teams running physical drone, rover, or humanoid demos in game-engine simulators lose trace continuity between sim runs and live venues. stores outer-loop mission notes, calibration history, and safety checklists across simulated and physical test rigs (real-time control stays local). strict outer-loop vs sub-ms control boundary, signed audit trails, non-lethal policy. safer, traceable sim-to-real iteration for interactive robotics &amp; entertainment.">
+        <div class="uc-head">
+          <div class="uc-num">#25</div>
+          <div class="uc-badges">
+            <span class="badge cat">Esports, XR &amp; Embodied Bots</span>
+            <span class="badge topo-both">Topology 1 / Topology 2</span>
+          </div>
+        </div>
+        <h3>Legal, Non-Lethal Embodied Sim-to-Real Testbeds</h3>
+        <p class="uc-prob"><b>Challenge:</b> Teams running physical drone, rover, or humanoid demos in game-engine simulators lose trace continuity between sim runs and live venues.</p>
+        <p class="uc-sol"><b>How ai-memory solves it:</b> Stores outer-loop mission notes, calibration history, and safety checklists across simulated and physical test rigs (real-time control stays local).</p>
+        <div class="uc-foot">
+          <div class="uc-ctrl"><span>Controls</span> Strict outer-loop vs sub-ms control boundary, signed audit trails, non-lethal policy.</div>
+          <div class="uc-out"><span>Outcome</span> Safer, traceable sim-to-real iteration for interactive robotics &amp; entertainment.</div>
+        </div>
+      </article>
+  </div>
+</div></section>
+
+<section class="note"><div class="wrap">
+  <div class="note-box">
+    <h2>Compliance &amp; Evidence Note</h2>
+    <p>All 25 use cases map directly to existing open-source Apache-2.0 capabilities in <b>ai-memory</b> (SQLite-WAL + PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0, Ed25519 attestation, quarantine-at-the-door, swarm rewind, and Batman Mode active defense). <b>No third-party certification (SOC 2, ISO 27001, FedRAMP, or HIPAA) is claimed.</b> Embodied simulation/robotics entries strictly describe legal, non-lethal outer-loop coordination with real-time safety loops kept local.</p>
+    <p style="font-size:12.5px;color:var(--ink-soft);margin-top:10px"><b>Certified data-tier provenance (#9927):</b> Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).</p>
+    <div class="hero-cta" style="margin-top:18px">
+      <a class="btn primary" href="./#install">Install v1.0.2</a>
+      <a class="btn teal" href="./top-federal-use-cases.html">Top Federal Use Cases</a>
+      <a class="btn ghost" href="./top-commercial-use-cases.html">Top Commercial Use Cases</a>
+    </div>
+  </div>
+</div></section>
+
+<footer><div class="wrap foot-in">
+  <span>ai-memory &middot; Apache License 2.0</span>
+  <span><a href="./">Home</a> &middot; <a href="./benchmarks.html">Benchmarks</a> &middot; <a href="./batman-mode.html">Batman Mode</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp" target="_blank" rel="noopener">GitHub</a></span>
+</div></footer>
+
+<script>
+(function(){
+  var chips = Array.prototype.slice.call(document.querySelectorAll('.chip'));
+  var cards = Array.prototype.slice.call(document.querySelectorAll('.uc-card'));
+  var search = document.getElementById('uc-search');
+  var countEl = document.getElementById('uc-count');
+  var activeCat = 'ALL';
+  function apply(){
+    var q = (search.value || '').trim().toLowerCase();
+    var shown = 0;
+    cards.forEach(function(c){
+      var okCat = activeCat === 'ALL' || c.getAttribute('data-cat') === activeCat;
+      var okQ = !q || (c.getAttribute('data-search') || '').indexOf(q) !== -1;
+      var show = okCat && okQ;
+      c.classList.toggle('hidden', !show);
+      if (show) shown++;
+    });
+    countEl.textContent = 'Showing ' + shown + ' of ' + cards.length + ' use cases';
+  }
+  chips.forEach(function(ch){
+    ch.addEventListener('click', function(){
+      activeCat = ch.getAttribute('data-cat');
+      chips.forEach(function(x){ x.classList.toggle('active', x === ch); });
+      apply();
+    });
+  });
+  search.addEventListener('input', apply);
+  var tt = document.getElementById('themetog');
+  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+  if(tt){tt.addEventListener('click',function(){
+    var cur=document.documentElement.getAttribute('data-theme');
+    var n=cur==='dark'?'light':cur==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+    document.documentElement.setAttribute('data-theme',n);
+    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+  });}
+})();
+</script>
+</body>
+</html>
