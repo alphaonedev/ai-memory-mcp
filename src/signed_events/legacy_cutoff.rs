@@ -29,7 +29,9 @@
 use ed25519_dalek::VerifyingKey;
 use sha2::{Digest, Sha256};
 
-use super::{SignedEvent, canonical_chain_bytes, daemon_row_signing_input, signing_input_bytes};
+use super::canonical::{
+    SignedEvent, canonical_chain_bytes, daemon_row_signing_input, signing_input_bytes,
+};
 use crate::governance::daemon_signer::{self, DaemonDomain};
 
 /// #10074 — the `event_type` of the single legacy cutoff row. Append and import
@@ -45,7 +47,7 @@ const LEGACY_CUTOFF_PREIMAGE_DOMAIN: &[u8] = b"ai-memory/signed-events/legacy-cu
 /// #10074 — the domain of the running prefix digest.
 const LEGACY_CUTOFF_PREFIX_DOMAIN: &[u8] = b"ai-memory/signed-events/legacy-prefix-v1\0";
 
-/// #10101 — the length of a `payload_hash` written by [`super::payload_hash`]
+/// #10101 — the length of a `payload_hash` written by [`super::canonical::payload_hash`]
 /// (SHA-256). A pre-#1925 payload-only signature signed exactly these bytes
 /// when no cause was bound, so an untagged signature over anything else is not
 /// a legacy form by construction (the forensic sink signs JSON records).
@@ -448,7 +450,8 @@ impl<'a> LegacyCutoffResolver<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LegacyCutoffResolver, PrefixRefusal, SignedEvent};
+    use super::super::canonical::SignedEvent;
+    use super::{LegacyCutoffResolver, PrefixRefusal};
 
     /// The cutoff row's sequence in the truncated-prefix case.
     const CUTOFF_AT: i64 = 5;
