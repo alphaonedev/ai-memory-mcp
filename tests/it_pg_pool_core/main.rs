@@ -80,6 +80,7 @@ mod bulk_create_conflict_2874;
 #[allow(
     clippy::doc_markdown,
     clippy::missing_panics_doc,
+    clippy::similar_names,
     clippy::too_many_lines
 )]
 mod coordination_http_cov;
@@ -95,7 +96,9 @@ mod db_open_funnel_ceiling_2445;
 #[cfg(feature = "sal-postgres")]
 #[allow(
     clippy::doc_markdown,
+    clippy::enum_variant_names,
     clippy::missing_panics_doc,
+    clippy::similar_names,
     clippy::too_many_lines
 )]
 mod detect_contradiction_and_pg_10646;

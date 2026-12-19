@@ -70,6 +70,7 @@ mod detect_contradiction_3387;
 #[allow(
     clippy::doc_markdown,
     clippy::missing_panics_doc,
+    clippy::similar_names,
     clippy::too_many_lines
 )]
 mod detect_contradiction_http_10646;
