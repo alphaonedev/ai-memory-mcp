@@ -34,81 +34,11 @@
 use super::*;
 use crate::models::LifecycleState;
 
-/// Tracing target for every merge-barrier drop (one greppable stream).
-pub const MERGE_BARRIER_TRACE_TARGET: &str = "federation.merge_barrier";
-
-/// Why the receiver refused to merge an inbound row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReceiverMergeBarrier {
-    /// A forget / delete tombstone exists for the inbound id.
-    Tombstoned,
-    /// The inbound id is archived on this node and has no live row.
-    Archived,
-    /// The live row the inbound would overwrite is under a node-local hold.
-    Held(LifecycleState),
-}
-
-impl ReceiverMergeBarrier {
-    /// The audit word logged for this barrier.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Tombstoned => LifecycleState::Tombstoned.as_str(),
-            Self::Archived => "archived",
-            Self::Held(state) => state.as_str(),
-        }
-    }
-}
-
-/// What an inbound federation upsert did on the receiver (#9147 C5).
-///
-/// A barrier drop is an idempotent no-op that still answers with an id (a
-/// refused row would make the pushing peer retry forever), so a bare id cannot
-/// tell the caller whether anything was written. Every caller that counts or
-/// side-effects an apply (the receive tallies, catch-up, `ai-memory sync`)
-/// matches on this instead: a [`Self::Dropped`] row is never counted as
-/// applied, never wakes waiters and never ships an embedding.
-#[must_use]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InboundMergeOutcome {
-    /// The row was merged, inserted, or lost the newer-wins vote against the
-    /// local row (the legacy "applied" meaning); carries the resolved local id.
-    Applied(String),
-    /// The receiver merge barrier refused the row; nothing was written.
-    Dropped {
-        /// The id the barrier fired on (the local row's id for a held slot).
-        id: String,
-        /// Why the barrier fired.
-        barrier: ReceiverMergeBarrier,
-    },
-}
+pub use crate::store::sal_types::{
+    InboundMergeOutcome, MERGE_BARRIER_TRACE_TARGET, ReceiverMergeBarrier,
+};
 
 impl InboundMergeOutcome {
-    /// The resolved id, applied or dropped.
-    #[must_use]
-    pub fn id(&self) -> &str {
-        match self {
-            Self::Applied(id) | Self::Dropped { id, .. } => id,
-        }
-    }
-
-    /// Consume into the resolved id (the legacy `String` answer).
-    #[must_use]
-    pub fn into_id(self) -> String {
-        match self {
-            Self::Applied(id) | Self::Dropped { id, .. } => id,
-        }
-    }
-
-    /// The barrier that dropped the row, or `None` when it was applied.
-    #[must_use]
-    pub fn dropped_by(&self) -> Option<ReceiverMergeBarrier> {
-        match self {
-            Self::Applied(_) => None,
-            Self::Dropped { barrier, .. } => Some(*barrier),
-        }
-    }
-
     /// A drop: trace it, count it in
     /// [`crate::metrics::inc_fed_merge_barrier_dropped`], and build the outcome.
     #[must_use]

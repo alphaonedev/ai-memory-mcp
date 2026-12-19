@@ -7,7 +7,7 @@
 //! `#10040`-byte-identical row attestation signed by `K_new`.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use chrono::{DateTime, Duration, Utc};
@@ -17,8 +17,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use super::row_attest::anchor::{AnchorLoad, TrustAnchor};
 use super::row_attest::sqlite::{
     REFUSE_ANCHOR_UNATTESTED_KEY_SWAP, REFUSE_RECOVERY_KEY_MISMATCH, REFUSE_RECOVERY_MISSING_PRIV,
-    REFUSE_RECOVERY_QUORUM_DRIFT, REFUSE_RECOVERY_REPLAY, REFUSE_RECOVERY_VERIFY_ONLY,
-    seal_is_current, was_armed_with,
+    REFUSE_RECOVERY_REPLAY, REFUSE_RECOVERY_VERIFY_ONLY, seal_is_current, was_armed_with,
 };
 use super::{agent_pubkey, lineage_witness_hashes, read_lineage, verify_agent_lineage_with_policy};
 use crate::identity::keypair::{
@@ -26,8 +25,8 @@ use crate::identity::keypair::{
     decode_public_base64, enforce_key_path_chain_secure, find_existing_archived_public_key_at,
 };
 use crate::identity::lineage::{
-    LineageReason, LineageRecord, RecoveryAttestation, RecoveryPolicy, VerifiedLineage,
-    encode_recovery_quorum, verify_recovery_record,
+    LineageReason, LineageRecord, RecoveryPolicy, VerifiedLineage, encode_recovery_quorum,
+    verify_recovery_record,
 };
 use crate::validate;
 
@@ -80,52 +79,8 @@ pub(crate) fn verify_agent_lineage_for_recovery(
 /// Error prefix when a freshly built recovery record fails verification before commit.
 const ERR_UNVERIFIABLE_RECOVERY_RECORD: &str = "refusing to persist unverifiable recovery record";
 
-/// Arm posture supplied to [`recovery_preconditions`] (#10112 Option B, R-4, R-8).
-pub enum RecoveryArm<'a> {
-    /// Signing arm holding the recovering agent's fresh `K_new` private key.
-    Signing(&'a SigningKey),
-    /// Verify-only arm (no private key signing authority) — always refused (R-8).
-    VerifyOnly,
-    /// No `K_new` private key is present in the key directory — refused (R-8).
-    MissingPrivateKey,
-}
-
-/// Inputs for a guardian-quorum key recovery (#10112).
-pub struct RecoveryRequest<'a> {
-    /// Agent identifier whose lost head key is being recovered.
-    pub agent_id: &'a str,
-    /// `--successor-pubkey` (R-4: must equal both the guardian-signed key and
-    /// the signing arm's `K_new` public key).
-    pub successor_pubkey_b64: &'a str,
-    /// Collected M-of-N guardian attestations over the recovery record.
-    pub quorum: &'a [RecoveryAttestation],
-    /// Optional witness sequence high-water mark for recovery-as-revocation.
-    pub suspected_compromise_from_seq: Option<u64>,
-    /// Optional updated cold recovery public key commitment.
-    pub recovery_pubkey_b64: Option<&'a str>,
-    /// Exact RFC3339 `not_before` echoed from `recover-prepare`.
-    pub not_before: &'a str,
-    /// Optional staged key label inside `anchor_dir` whose `.{pub,priv}` holds
-    /// `K_new` prior to installation as `<agent_id>.{pub,priv}`.
-    pub staged_key_label: Option<&'a str>,
-}
-
-/// Outcome of a completed recovery rebind (#10112).
-#[derive(Debug, Clone)]
-pub struct RecoveryOutcome {
-    /// Persisted (or resumed) `LineageRecord`.
-    pub record: LineageRecord,
-    /// Path where retired `K_old` public key was archived (`<agent>.pub.<ts>`).
-    pub archived_pub: PathBuf,
-    /// Path where active `K_new` public key was installed (`<agent>.pub`).
-    pub new_pub: PathBuf,
-    /// Shared handoff timestamp in Unix seconds (R-9).
-    pub ts_secs: i64,
-    /// Shared handoff timestamp in canonical RFC3339 (R-9).
-    pub ts_rfc: String,
-    /// `true` when this run converged an interrupted post-commit anchor swap (R-6).
-    pub resumed_from_committed_db: bool,
-}
+pub(crate) use crate::store::sal_attest::resolve_committed_quorum;
+pub use crate::store::sal_attest::{RecoveryArm, RecoveryOutcome, RecoveryRequest};
 
 pub(super) enum RecoveryMode {
     Full {
@@ -157,30 +112,6 @@ pub struct RecoveryChecked<'a> {
     pub(super) ts_secs: i64,
     pub(super) ts_rfc: String,
     pub(super) mode: RecoveryMode,
-}
-
-/// Resolve the committed `(guardian_set_id, recovery_threshold)` for a new
-/// recovery record per R-2 (#10112) and #10159: takes [`VerifiedLineage`] by
-/// reference so raw unverified `agent_lineage` rows can never compile as a
-/// quorum source.
-pub(crate) fn resolve_committed_quorum(
-    verified: &VerifiedLineage,
-    policy: &RecoveryPolicy,
-) -> Result<(Vec<u8>, u64)> {
-    if let Some((prior_gid, prior_thr)) = verified.committed_quorum() {
-        if policy.guardian_set_id().as_slice() != prior_gid {
-            bail!("{REFUSE_RECOVERY_QUORUM_DRIFT}");
-        }
-        return Ok((prior_gid.to_vec(), prior_thr));
-    }
-    let threshold = policy.threshold.ok_or_else(|| {
-        anyhow::anyhow!(
-            "cannot mint a recovery record — AI_MEMORY_RECOVERY_THRESHOLD is unset; \
-             set an explicit M-of-N threshold (a key-takeover primitive never defaults to 1)"
-        )
-    })?;
-    let threshold_u64 = u64::try_from(threshold).context("recovery threshold exceeds u64 range")?;
-    Ok((policy.guardian_set_id(), threshold_u64))
 }
 
 /// Single shared `INSERT INTO agent_lineage` helper (C-F7 / C-F4 / C-F8) with

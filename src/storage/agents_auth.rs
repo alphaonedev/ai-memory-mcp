@@ -251,21 +251,6 @@ pub fn agent_pubkey(conn: &Connection, agent_id: &str) -> Result<Option<String>>
     Ok(pubkey)
 }
 
-/// #3419 — how long an admitted attested-write fingerprint is retained, in
-/// seconds: exactly the widest window in which a captured envelope could still
-/// pass the freshness gate.
-///
-/// An envelope admitted at `T` carries a `created_at` within
-/// ±[`crate::identity::attest::ATTEST_CREATED_AT_SKEW_SECS`] of `T`, and a
-/// replay of it is refused by that same gate once the wall clock leaves
-/// `created_at ± skew`. The worst case (a maximally future-dated stamp) closes
-/// at `T + 2×skew`, so a row older than that carries no information: the
-/// freshness gate refuses the replay before the ledger is ever consulted.
-/// Retention is therefore the SMALLEST value that is still complete — the
-/// table is bounded by the attested-write RATE, never by history.
-pub const ATTESTED_WRITE_LEDGER_RETAIN_SECS: i64 =
-    2 * crate::identity::attest::ATTEST_CREATED_AT_SKEW_SECS;
-
 /// #3419 (security-high) — admit an attested write envelope EXACTLY ONCE.
 ///
 /// Returns `Ok(true)` the first time this node sees `fingerprint` (the row is
@@ -328,42 +313,9 @@ pub fn admit_attested_write(
     Ok(inserted == 1)
 }
 
-/// v1.0.0 [#3535] — the outcome of [`bind_agent_api_key`].
-///
-/// A typed answer rather than `()`, because the three cases this seam can
-/// reach are not interchangeable and the pre-#3535 `INSERT OR REPLACE`
-/// collapsed all of them into "success":
-///
-/// * a NEW digest was enrolled,
-/// * the SAME `(agent, digest)` pair was re-asserted — an idempotent no-op
-///   that must stay a success, because a retried enrolment is not an error,
-/// * the digest is already bound to a DIFFERENT agent, which the old
-///   statement silently RE-POINTED. That is the [#3474] advisory: one
-///   credential quietly stops authenticating as principal A and starts
-///   authenticating as principal B, with no signal to either, no second
-///   principal consulted, and nothing on the audit chain saying a binding
-///   moved. Reporting it as a successful bind is a WRONG answer about who a
-///   live credential speaks for; the caller is told instead, and nothing
-///   changes.
-///
-/// [#3474]: https://github.com/alphaonedev/ai-memory-mcp/issues/3474
-/// [#3535]: https://github.com/alphaonedev/ai-memory-mcp/issues/3535
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[must_use = "a bind outcome that is discarded cannot distinguish an enrolment \
-              from a refused re-point"]
-pub enum BindApiKeyOutcome {
-    /// The digest was not enrolled and is now bound to `agent_id`.
-    Bound,
-    /// The digest was ALREADY bound to this same `agent_id`. Nothing was
-    /// written — in particular `bound_at` keeps its original value, so a
-    /// retried enrolment cannot move the recorded enrolment instant.
-    AlreadyBoundToSameAgent,
-    /// NOTHING was written: the digest is bound to a DIFFERENT agent. The
-    /// incumbent's id is deliberately NOT carried — the caller supplied a
-    /// token and must not learn, from a refusal, which other principal that
-    /// token authenticates as.
-    DigestBoundToAnotherAgent,
-}
+pub use crate::store::sal_types::{
+    ATTESTED_WRITE_LEDGER_RETAIN_SECS, BindApiKeyOutcome, RevokeUnlessLastOutcome,
+};
 
 /// #2044 (v1.0.0, #2032-A) — bind a per-agent api-key to `agent_id` by its
 /// `sha256(token)` digest (schema v83 `agent_api_keys`). The RAW token is
@@ -474,20 +426,6 @@ pub fn revoke_agent_api_key(conn: &Connection, agent_id: &str) -> Result<usize> 
 /// EVERY enrolled key (the revoke was refused). Reporting the second as a
 /// successful zero-row revoke would tell a caller a credential is dead while
 /// it still authenticates — a wrong answer, which is worse than a refusal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RevokeUnlessLastOutcome {
-    /// The bindings were removed inside the same transaction that counted
-    /// them. `bindings_removed` is the row count (0 when the agent had none).
-    Revoked {
-        /// Rows deleted from `agent_api_keys`.
-        bindings_removed: usize,
-    },
-    /// NOTHING was removed: the target holds every enrolled key, so applying
-    /// the revoke would leave the registry EMPTY. The caller must route the
-    /// request through the two-person approval gate instead.
-    WouldEmptyRegistry,
-}
-
 /// v1.0.0 [#3529] — revoke every key bound to `agent_id`, but ONLY if doing so
 /// leaves at least one key enrolled somewhere on the deployment.
 ///
@@ -859,8 +797,7 @@ pub const SUCCESSION_ERR_NO_LINEAGE: &str = "run enroll-lineage first";
 /// Shared refusal suffix when `k_old` carries no private signing half (#10118).
 pub const SUCCESSION_ERR_PUBLIC_ONLY: &str = "is public-only — cannot sign a succession";
 /// Shared refusal suffix when `k_old` is not the current lineage head (#10118).
-pub const SUCCESSION_ERR_NOT_HEAD: &str =
-    "only the head key can hand the identity off (key-LOSS recovery lands in v1.0)";
+pub use crate::models::vocab::SUCCESSION_ERR_NOT_HEAD;
 
 pub(super) fn lineage_witness_event_type(
     reason: crate::identity::lineage::LineageReason,

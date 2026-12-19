@@ -110,18 +110,7 @@ pub static GOVERNANCE_PRE_WRITE: std::sync::OnceLock<
 ///
 /// Carries the operator-authored `reason` verbatim. The MCP layer
 /// surfaces the same string (audit log + tool error data field).
-#[derive(Debug, Clone)]
-pub struct GovernanceRefusal {
-    pub reason: String,
-}
-
-impl std::fmt::Display for GovernanceRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "governance-refused: {}", self.reason)
-    }
-}
-
-impl std::error::Error for GovernanceRefusal {}
+pub use crate::errors::governance_refusal::GovernanceRefusal;
 
 /// Internal helper consulted by every substrate write path BEFORE
 /// the SQL write. When the [`GOVERNANCE_PRE_WRITE`] hook is unset
@@ -165,7 +154,7 @@ pub const REQUIRE_WHY_TRACE_ENV: &str = "AI_MEMORY_REQUIRE_WHY_TRACE";
 /// specific privileged actions, while `why_trace` is a caller-authored
 /// rationale carried on the memory itself, checked at the point of
 /// authorship rather than the point of audit.
-pub const META_KEY_WHY_TRACE: &str = "why_trace";
+pub use crate::models::vocab::META_KEY_WHY_TRACE;
 
 /// `true` when [`REQUIRE_WHY_TRACE_ENV`] is set truthy (`1`/`true`/`yes`/
 /// `on`). Delegates to the shared `governance::audit::env_flag_enabled`
@@ -177,13 +166,7 @@ pub fn require_why_trace_enabled() -> bool {
 }
 
 /// `true` when `metadata.why_trace` is a non-empty string.
-#[must_use]
-pub fn why_trace_present(metadata: &serde_json::Value) -> bool {
-    metadata
-        .get(META_KEY_WHY_TRACE)
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
-}
+pub use crate::models::sal_pure::why_trace_present;
 
 /// #2110 — canonical `metadata.why_trace` rationales the SUBSTRATE stamps on
 /// its OWN internally-authored writes (curator reflection pass, `db::reflect`,

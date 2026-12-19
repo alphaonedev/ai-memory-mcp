@@ -23,21 +23,10 @@ use super::dto::AtomColumnsDto;
 /// Top-level key of the sidecar in every export format.
 pub const SIDECAR_KEY: &str = "memory_atom_columns";
 
-/// An import refused because of the sidecar. Every refusal rolls the whole
-/// import back; `reason` is the exact operator-facing text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AtomColumnsRefused {
-    /// Exact reason, naming the offending id.
-    pub reason: String,
-}
-
-impl std::fmt::Display for AtomColumnsRefused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "import REJECTED: {}; NO rows were applied", self.reason)
-    }
-}
-
-impl std::error::Error for AtomColumnsRefused {}
+pub use crate::store::sal_portability_dto::{
+    ATOM_PARENTS_ABSENT_KEY, ATOM_PARENTS_ABSENT_WARNINGS_KEY, ATOM_PARENTS_ABSENT_WARNINGS_MAX,
+    AtomColumnsApplied, AtomColumnsRefused, AtomParentsAbsent,
+};
 
 /// Reason text: a sidecar entry names an id the bundle's `memories[]` lacks.
 #[must_use]
@@ -62,83 +51,6 @@ pub fn reason_atom_of_self(id: &str) -> String {
 #[must_use]
 pub fn reason_atom_of_cycle(id: &str) -> String {
     format!("{SIDECAR_KEY} entry {id} is on an atom_of cycle inside this sidecar")
-}
-
-/// #10411 F1 — receipt key: the exact, uncapped number of atoms whose
-/// `atom_of` parent was absent. On an import receipt each was restored with
-/// `atom_of` NULL; on an export body each names a parent the export does not
-/// carry.
-pub const ATOM_PARENTS_ABSENT_KEY: &str = "atom_parents_absent";
-
-/// #10411 F1 — receipt key: the capped list naming each such atom and its
-/// absent parent, ending in one "more" entry when the cap is reached.
-pub const ATOM_PARENTS_ABSENT_WARNINGS_KEY: &str = "atom_parents_absent_warnings";
-
-/// #10411 F1 (3-agent vote (71472661) A-2) — how many atoms the warnings list
-/// names before its final "more" entry; the count stays exact.
-pub const ATOM_PARENTS_ABSENT_WARNINGS_MAX: usize = 50;
-
-/// #10411 F1 — the atoms whose `atom_of` parent was absent: the exact total
-/// and the first [`ATOM_PARENTS_ABSENT_WARNINGS_MAX`] warnings.
-///
-/// decision: a capped list plus an exact count over an uncapped list,
-/// because a 100K-atom sidecar with every parent left out must not grow the
-/// receipt without bound, and the count keeps the loss exact (vote A-2).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AtomParentsAbsent {
-    total: usize,
-    named: Vec<String>,
-}
-
-impl AtomParentsAbsent {
-    /// Count one atom and name it while the list is under the cap.
-    pub fn record(&mut self, warning: String) {
-        self.total = self.total.saturating_add(1);
-        if self.named.len() < ATOM_PARENTS_ABSENT_WARNINGS_MAX {
-            self.named.push(warning);
-        }
-    }
-
-    /// The exact number of atoms counted.
-    #[must_use]
-    pub const fn total(&self) -> usize {
-        self.total
-    }
-
-    /// The warnings as reported: every named atom, then one entry for the
-    /// atoms the cap left unnamed (only when there are any).
-    #[must_use]
-    pub fn warnings(&self) -> Vec<String> {
-        let mut out = self.named.clone();
-        let unnamed = self.total.saturating_sub(self.named.len());
-        if unnamed > 0 {
-            out.push(warning_more(unnamed));
-        }
-        out
-    }
-
-    /// Insert both receipt keys into a JSON object receipt (a non-object
-    /// receipt is left as it is; every caller builds an object).
-    pub fn insert_into(&self, receipt: &mut serde_json::Value) {
-        if let Some(obj) = receipt.as_object_mut() {
-            obj.insert(ATOM_PARENTS_ABSENT_KEY.to_string(), self.total.into());
-            obj.insert(
-                ATOM_PARENTS_ABSENT_WARNINGS_KEY.to_string(),
-                self.warnings().into(),
-            );
-        }
-    }
-}
-
-/// #10411 F1 — what an apply did: the rows it updated and the atoms it
-/// restored with `atom_of` NULL because their parent was absent.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AtomColumnsApplied {
-    /// Rows whose four columns were written (atoms in `parents_absent`
-    /// included).
-    pub applied: usize,
-    /// Atoms written with `atom_of` NULL.
-    pub parents_absent: AtomParentsAbsent,
 }
 
 /// Warning text: an atom's parent has no row at the destination.

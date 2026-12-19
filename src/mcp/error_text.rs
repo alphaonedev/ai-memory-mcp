@@ -38,7 +38,7 @@
 use crate::errors::MemoryError;
 
 /// Rendered to the caller for every `MemoryError::DatabaseError`.
-pub const DB_ERROR_TEXT: &str = "internal storage error";
+pub use crate::models::protocol_names::DB_ERROR_TEXT;
 /// Rendered to the caller for every `MemoryError::Filesystem`.
 pub const FILESYSTEM_ERROR_TEXT: &str = "filesystem operation failed";
 /// Rendered to the caller for every `MemoryError::Codec`.

@@ -80,96 +80,10 @@ use chrono::Utc;
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
-/// Default sweep window. The Form 5 brief calls for 30 days; tunable
-/// per call via the CLI `--days N` flag and the MCP `days` parameter.
-pub const DEFAULT_WINDOW_DAYS: i64 = 30;
-
-/// v1.0.0 #3507 — refusal emitted by every surface that cannot resolve a
-/// caller identity for the calibration sweep.
-///
-/// Declared once (pm-v3.1 no-scattered-literal) and referenced by name from
-/// the MCP dispatch, the HTTP route and the CLI driver, so the three surfaces
-/// cannot drift apart on what a fail-closed refusal says.
-pub const CALLER_REQUIRED_REFUSAL: &str = "memory_calibrate_confidence requires a resolvable caller identity: the report is a \
-     caller-scoped aggregate (#3507), so it is refused rather than computed over rows the \
-     caller may not read. Set AI_MEMORY_AGENT_ID (MCP/CLI), send X-Agent-Id (HTTP), or call \
-     as a configured admin";
-
-/// v1.0.0 #3507 — WHOSE rows a calibration sweep may aggregate.
-///
-/// `memory_calibrate_confidence` returns per-`(namespace, source)` baselines,
-/// so the response NAMES namespaces and discloses aggregate statistics over
-/// their rows. Before #3507 the sweep had no caller gate on either backend:
-/// every caller that reached the route got the GLOBAL aggregate, which is a
-/// cross-namespace disclosure of the #3171/#3348 residual class.
-///
-/// The inner discriminant is PRIVATE so a `Caller` audience cannot be
-/// constructed anywhere from an unvalidated string — [`Self::for_caller`] is
-/// the only door, and it refuses the identities that are not real principals
-/// (ERRORS-09: make the illegal state unrepresentable rather than validated at
-/// each of the three call sites).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CalibrationAudience(Audience);
-
-/// Private discriminant of [`CalibrationAudience`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Audience {
-    /// Operator/admin sweep — aggregates EVERY observation, the pre-#3507
-    /// behaviour, reachable only through an authenticated admin gate.
-    Admin,
-    /// Caller-scoped sweep — aggregates only rows `caller` may read.
-    Caller(String),
-}
-
-impl CalibrationAudience {
-    /// The GLOBAL sweep. Reserved for a caller that an authenticated admin
-    /// gate has already admitted (`handlers::admin_role::is_admin_caller_trusted`
-    /// on HTTP, `CallerContext::bypass_visibility` at the SAL boundary).
-    #[must_use]
-    pub fn admin() -> Self {
-        Self(Audience::Admin)
-    }
-
-    /// The caller-scoped sweep for `caller`.
-    ///
-    /// # Errors
-    ///
-    /// Refuses (fail-closed) when `caller` is not a usable principal: empty,
-    /// shape-invalid, or one of the synthetic `anonymous:` sentinels
-    /// ([`crate::identity::sentinels::ANONYMOUS_REQ_PREFIX`] /
-    /// [`crate::identity::sentinels::ANONYMOUS_INVALID`]). Those are minted
-    /// PER REQUEST when no identity resolved, so they own no rows and are the
-    /// substrate's spelling of "no caller" — treating one as a principal would
-    /// turn the gate into a rubber stamp that still discloses every
-    /// world-readable namespace.
-    pub fn for_caller(caller: &str) -> Result<Self, String> {
-        let trimmed = caller.trim();
-        if trimmed.is_empty()
-            || trimmed == crate::identity::sentinels::ANONYMOUS_INVALID
-            || trimmed.starts_with(crate::identity::sentinels::ANONYMOUS_REQ_PREFIX)
-        {
-            return Err(CALLER_REQUIRED_REFUSAL.to_string());
-        }
-        crate::validate::validate_agent_id_shape(trimmed)
-            .map_err(|_| CALLER_REQUIRED_REFUSAL.to_string())?;
-        Ok(Self(Audience::Caller(trimmed.to_string())))
-    }
-
-    /// `true` when this audience aggregates every row.
-    #[must_use]
-    pub fn is_admin(&self) -> bool {
-        matches!(self.0, Audience::Admin)
-    }
-
-    /// The scoped principal, or `None` for [`Self::admin`].
-    #[must_use]
-    pub fn caller(&self) -> Option<&str> {
-        match &self.0 {
-            Audience::Admin => None,
-            Audience::Caller(caller) => Some(caller.as_str()),
-        }
-    }
-}
+pub use crate::store::sal_signals::{
+    CALLER_REQUIRED_REFUSAL, CalibrationAudience, CalibrationReport, ConsumeAccessDivergence,
+    DEFAULT_CALIBRATION_WINDOW_DAYS as DEFAULT_WINDOW_DAYS, PerSourceBaseline,
+};
 
 /// `tracing` target for this module's shadow-mode calibration logs. One
 /// named const referenced at every emit site (pm-v3.1 no-scattered-literal).
@@ -183,75 +97,6 @@ const LOG_TARGET: &str = "confidence.calibrate";
 /// contributed; `median` and the bucket distribution let an operator
 /// spot a skewed sample.
 #[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct PerSourceBaseline {
-    pub namespace: String,
-    pub source: String,
-    pub count: u64,
-    /// Median derived confidence across the window. Robust to outliers
-    /// vs. the mean.
-    pub median: f64,
-    /// Mean derived confidence — emitted alongside the median so a
-    /// caller can spot a skew-vs-tail distinction at a glance.
-    pub mean: f64,
-    /// Bucketed distribution of derived values. 10 buckets covering
-    /// `[0.0, 0.1)` … `[0.9, 1.0]` so a downstream UI can plot a
-    /// histogram without re-reading the observation table.
-    pub buckets: [u64; 10],
-    /// v0.9.0 §11.5 (#1706) — `COUNT(recall_outcome = 'consumed') /
-    /// COUNT(recall_outcome IS NOT NULL)` for this `(namespace, source)`
-    /// group. **SHADOW MODE — logged only, never consulted by
-    /// [`crate::storage::recall`].** `None` when no shadow row in the
-    /// window has a correlated `recall_observations` ledger entry yet
-    /// (either the ledger is absent/empty, or the offline sweep hasn't
-    /// run — see [`crate::confidence::shadow::backfill_recall_outcomes`]).
-    /// This is the future #1707/#C live-wire decision's evidence base,
-    /// not a ranking input.
-    pub consumption_utility: Option<f64>,
-    /// v1.0.0 §11.5 (#1707) — the shadow-divergence evidence the #1707
-    /// conditional gate requires ("execute the live recall-utility term
-    /// ONLY IF consume-rate diverges meaningfully from the existing
-    /// `access_count` usage proxy, else close won't-do"). **SHADOW MODE —
-    /// logged only, never consulted by [`crate::storage::recall`].**
-    /// `None` when the window has no judged (ledger-correlated) row.
-    pub consume_access_divergence: Option<ConsumeAccessDivergence>,
-}
-
-/// v1.0.0 §11.5 (#1707) — measured evidence for whether the recall-usage
-/// consume signal carries information the recall blend's existing
-/// `MIN(access_count, ACCESS_SCORE_CAP) * 0.1` usage proxy does not
-/// (`ACCESS_SCORE_CAP` = 10 at v1.0.0, Boids item 1 — the literal 50 was
-/// removed at the cut).
-///
-/// The #1707 gate ships the live recall-utility term ONLY IF this shows a
-/// meaningful divergence; otherwise the signal is redundant and #1707 is
-/// closed won't-do. The two `mean_access_*` fields are the collinearity
-/// tell: when `consumed` rows carry a systematically higher `access_count`
-/// than `unconsumed` rows (`mean_access_consumed` >> `mean_access_unconsumed`),
-/// the consume signal tracks the access proxy and adds no new ranking
-/// information. Paired with a low `consumed_count / (consumed + unconsumed)`
-/// (sparsity), that is the "does-not-diverge → close won't-do" branch.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct ConsumeAccessDivergence {
-    /// Rows this window whose correlated ledger entry marked the memory
-    /// consumed (`recall_outcome = 'consumed'`).
-    pub consumed_count: u64,
-    /// Rows judged-but-not-consumed (`recall_outcome = 'unconsumed'`).
-    pub unconsumed_count: u64,
-    /// Mean `memories.access_count` across the consumed rows; `None` when
-    /// `consumed_count == 0`.
-    pub mean_access_consumed: Option<f64>,
-    /// Mean `memories.access_count` across the unconsumed rows; `None` when
-    /// `unconsumed_count == 0`.
-    pub mean_access_unconsumed: Option<f64>,
-}
-
-/// Top-level calibration report emitted by the sweep.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct CalibrationReport {
-    pub window_days: i64,
-    pub total_observations: u64,
-    pub baselines: Vec<PerSourceBaseline>,
-}
 
 /// v1.0.0 #3507 — the extra WHERE fragments a CALLER-SCOPED sweep splices
 /// onto both passes, and the bind values the visibility clause needs.

@@ -79,8 +79,7 @@ pub const REFUSE_RECOVERY_KEY_MISMATCH: &str =
 pub const REFUSE_RECOVERY_REPLAY: &str =
     "recovery record or epoch already applied (replay refused; #10112)";
 /// Refusal (#10112 R-2): guardian set or threshold disagrees with a prior signed lineage record.
-pub const REFUSE_RECOVERY_QUORUM_DRIFT: &str =
-    "recovery guardian set does not match prior signed lineage record (#10112 R-2)";
+pub use crate::store::sal_attest::REFUSE_RECOVERY_QUORUM_DRIFT;
 /// Refusal (#10112 R-7): anchor current key is not backed by a quorum-verified lineage record.
 pub const REFUSE_ANCHOR_UNATTESTED_KEY_SWAP: &str =
     "anchor current key is not backed by a quorum-verified lineage record (#10112 R-7)";

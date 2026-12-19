@@ -83,13 +83,7 @@ pub fn execute_pending_action(conn: &Connection, pending_id: &str) -> Result<Opt
 }
 
 /// #8564 — the execute arm an [`ExecuteOwnerGate`] is asked to admit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExecuteArm {
-    /// The approved `delete` arm (removes the target row).
-    Delete,
-    /// The approved tier-bump `promote` arm (target row to `long`).
-    TierBump,
-}
+pub use crate::store::sal_types::ExecuteArm;
 
 /// #8564 — an owner gate run on the target row of the delete and the
 /// tier-bump arms, inside the arm's write transaction and before the

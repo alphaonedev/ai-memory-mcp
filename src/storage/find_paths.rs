@@ -63,7 +63,7 @@ pub const FIND_PATHS_DEFAULT_DEPTH: usize = 4;
 /// cost is a few milliseconds. Raise it only after benchmarking a
 /// representative dense corpus; it is the single tunable knob and the
 /// refusal message names it so operators can grep for it.
-pub const FIND_PATHS_MAX_PREFIXES: usize = 100_000;
+pub use crate::models::vocab::FIND_PATHS_MAX_PREFIXES;
 
 /// #3196 — canonical, backend-blind refusal message for a [`find_paths`]
 /// traversal that would exceed [`FIND_PATHS_MAX_PREFIXES`]. Routed through
@@ -71,14 +71,7 @@ pub const FIND_PATHS_MAX_PREFIXES: usize = 100_000;
 /// Postgres (`StoreError::TraversalBudgetExceeded`) surfaces emit a
 /// byte-identical wire string — the cross-backend parity discipline the
 /// `LinkRefused` / `InvalidTransition` variants already follow.
-#[must_use]
-pub fn find_paths_budget_exceeded_message() -> String {
-    format!(
-        "path traversal exceeded the materialised-prefix budget \
-         (FIND_PATHS_MAX_PREFIXES={FIND_PATHS_MAX_PREFIXES}); narrow the request \
-         (lower max_depth, or choose a less densely connected source/target pair)"
-    )
-}
+pub use crate::models::sal_pure::find_paths_budget_exceeded_message;
 
 /// #3196 — zero-sized signal that a [`FindPathsTraversal`] hit its
 /// materialised-prefix budget. Each backend maps it to its own typed

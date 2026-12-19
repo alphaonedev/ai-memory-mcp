@@ -5,7 +5,7 @@ use super::*;
 
 /// v0.9.0 G13-mem (#1859) — depth ceiling for a lineage-DAG walk. Reuses
 /// the [`kg_query`] reachability budget so both traversals share one bound.
-pub const LINEAGE_MAX_DEPTH: usize = KG_QUERY_MAX_SUPPORTED_DEPTH;
+pub use crate::models::vocab::LINEAGE_MAX_DEPTH;
 
 /// #3041 completeness — depth ceiling for the equal-instant lineage cycle
 /// check ([`lineage_would_close_cycle`]), DELIBERATELY much larger than the
@@ -236,31 +236,9 @@ pub fn transitive_suspects(
 /// on each stamped row. Its `prior_lifecycle_state` sub-key is the
 /// REVERSIBILITY anchor: a future `swarm_rewind` reads it to restore the exact
 /// state the row held before it was contaminated.
-pub const CONTAMINATION_METADATA_KEY: &str = "contamination";
+pub use crate::models::vocab::CONTAMINATION_METADATA_KEY;
 
-/// v1.0.0 #3324 — outcome of one [`stamp_contaminated_descendants`] sweep.
-///
-/// `stamped` is the number of rows this call moved INTO
-/// [`crate::models::LifecycleState::Contaminated`]. `already_contaminated` and
-/// `skipped_system_only` are the two idempotent/fail-closed skip classes (a
-/// re-run of an already-stamped subtree reports `stamped == 0`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ContaminationStampReport {
-    /// The invalidated root whose downstream lineage was swept.
-    pub root_id: String,
-    /// Rows newly moved into `Contaminated` by THIS call.
-    pub stamped: usize,
-    /// Descendants already `Contaminated` — left untouched (idempotency).
-    pub already_contaminated: usize,
-    /// Descendants in a stronger system-only state (`Tombstoned` /
-    /// `Quarantined`) — deliberately left untouched (fail-closed,
-    /// non-destructive: a logical-delete / quarantine posture is never
-    /// downgraded to a taint).
-    pub skipped_system_only: usize,
-    /// Descendants outside a non-admin caller's authority — left untouched
-    /// (item 3 f1-review F1; counted for the WARN, never named).
-    pub skipped_unauthorized: usize,
-}
+pub use crate::store::sal_types::{ContaminationStampReport, SwarmRewindCost, SwarmRewindReport};
 
 /// Outcome of one [`contaminate_row`] stamp attempt on a single memory row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -480,101 +458,11 @@ pub(crate) fn stamp_contaminated_descendants_as(
     Ok(report)
 }
 
-/// v1.0.0 #3322 (#3266 MVG) — the lineage token/cost summary reported by a
-/// [`swarm_rewind`], derived from the #3323 [`crate::cost::lineage_rollup`]
-/// over the rewound root's provenance subtree. Integer-exact token counts;
-/// cost is the on-demand micro-USD derivation.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SwarmRewindCost {
-    /// The lineage root the rollup is scoped to (the rewound root id).
-    pub scope_key: String,
-    /// Cumulative tokens authored under the subtree.
-    pub tokens_written: i64,
-    /// Cumulative tokens served (recalled) under the subtree.
-    pub tokens_recalled: i64,
-    /// `tokens_written + tokens_recalled` (saturating).
-    pub tokens_total: i64,
-    /// Total cost in micro-USD over `tokens_total`.
-    pub micro_usd: u64,
-    /// `micro_usd` rendered as `"$D.CC"`.
-    pub usd: String,
-    /// Number of write events attributed to the subtree.
-    pub write_events: i64,
-    /// Number of recall hits attributed to the subtree.
-    pub recall_events: i64,
-}
-
-impl SwarmRewindCost {
-    pub(crate) fn from_rollup(r: &crate::cost::CostRollup) -> Self {
-        Self {
-            scope_key: r.scope_key.clone(),
-            tokens_written: r.tokens_written,
-            tokens_recalled: r.tokens_recalled,
-            tokens_total: r.tokens_total(),
-            micro_usd: r.micro_usd(),
-            usd: r.usd_string(),
-            write_events: r.write_events,
-            recall_events: r.recall_events,
-        }
-    }
-}
-
-/// v1.0.0 #3322 (#3266 MVG) — outcome of one [`swarm_rewind`] orchestration.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SwarmRewindReport {
-    /// The resolved cascade root the rewind targeted.
-    pub root_id: String,
-    /// How `--to` resolved: `"memory"` (claim-id / memory id) or
-    /// `"checkpoint"`.
-    pub target_kind: String,
-    /// `true` when this call performed NO writes (a preview) — the counts are
-    /// the PROJECTED effect of a real run.
-    pub dry_run: bool,
-    /// `true` when the root was ALREADY rewound (the idempotency marker was
-    /// present) — the call was a no-op and appended NO new audit row.
-    pub already_rewound: bool,
-    /// `true` when THIS call moved the root from a recall-visible state into
-    /// `Contaminated` (the "invalidate root" step). `false` when the root was
-    /// already `Contaminated` (its marker was upgraded in place) or on a
-    /// dry-run.
-    pub root_contaminated: bool,
-    /// Downstream descendants newly moved into `Contaminated` by this call
-    /// (0 on a re-run whose subtree was already tainted).
-    pub descendants_stamped: usize,
-    /// Descendants already `Contaminated` — left untouched (idempotency).
-    pub descendants_already_contaminated: usize,
-    /// Descendants in a stronger system-only state — left as-is (fail-closed).
-    pub descendants_skipped_system_only: usize,
-    /// Size of the bounded downstream lineage set that was swept.
-    pub descendants_total: usize,
-    /// Number of routine ids the caller asked to freeze.
-    pub routines_requested: usize,
-    /// Number of those routines now in the `Frozen` regulatory-hold state.
-    pub routines_frozen: usize,
-    /// Sorted list of all frozen routine ids (explicitly requested + auto-discovered, #10646 G-17).
-    pub frozen_routine_ids: Vec<String>,
-    /// Sorted list of auto-discovered routine ids that referenced contaminated memories (#10646 G-17).
-    pub auto_discovered_routine_ids: Vec<String>,
-    /// The `swarm.rewind` signed audit event appended by this call
-    /// (`None` on a dry-run or an already-rewound no-op).
-    pub signed_event_id: Option<String>,
-    /// The lineage token/cost report (#3323) for the rewound subtree.
-    pub cost: SwarmRewindCost,
-    /// `true` when unvisited descendants exist beyond `max_depth` or `LINEAGE_MAX_NODES` (#10646 G-08).
-    pub truncated: bool,
-    /// Maximum hop depth reached among discovered descendants (#10646 G-08).
-    pub max_depth_reached: usize,
-    /// Whether indirect recall-mediated consumers were included (#10646 G-08).
-    pub include_recall_consumers: bool,
-    /// Count of descendants discovered via `recall_observations` (#10646 G-08).
-    pub recall_consumers_found: usize,
-}
-
 /// v1.0.0 #3322 (#3266 MVG) — metadata sub-key set on the ROOT's contamination
 /// marker to make a `swarm_rewind` IDEMPOTENT: a re-run detects an already-set
 /// `rewind: true` marker and short-circuits without re-stamping or appending a
 /// duplicate audit row.
-pub(crate) const SWARM_REWIND_MARKER_KEY: &str = "rewind";
+pub(crate) use crate::models::vocab::SWARM_REWIND_MARKER_KEY;
 
 /// Shared SELECT of a memory's `(lifecycle_state, metadata)` by id — used by
 /// both the #3324 auto-stamp sweep and the #3322 swarm_rewind orchestration

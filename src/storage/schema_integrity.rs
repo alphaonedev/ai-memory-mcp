@@ -417,79 +417,10 @@ pub fn refusal_message(missing: &[CoreTable], effective_version: i64) -> String 
 // DERIVED integrity artifact — regenerable purely by re-observation, never the
 // durable truth — so recording it can neither corrupt nor lose data.
 
-/// The append-only, bootstrap-`SCHEMA` relation whose identity-lineage chain is
-/// the load-bearing member of the SCHEMA-masks-loss class (#3172).
-pub const TABLE_AGENT_LINEAGE: &str = "agent_lineage";
-
-/// The durable high-water-mark side table (bootstrap-`SCHEMA`, both backends).
-/// One row per watermarked relation: the max live row count ever observed.
-pub const TABLE_LINEAGE_WATERMARK: &str = "lineage_integrity_watermark";
-
-/// One append-only bootstrap-`SCHEMA` relation guarded by a high-water mark.
-///
-/// A relation qualifies only when ALL hold: (1) it ships in the bootstrap
-/// `SCHEMA` (so `db::open` re-creates it empty before the ladder — [`CORE_TABLES`]
-/// cannot cover it); (2) it is APPEND-ONLY in normal operation (a live count
-/// below a recorded mark is therefore always loss, never a legitimate delete);
-/// and (3) its loss is silent and integrity-critical.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct WatermarkedRelation {
-    /// The sqlite/postgres relation name.
-    pub name: &'static str,
-    /// The integrity control lost when its rows vanish. Quoted verbatim into
-    /// the operator-facing refusal.
-    pub integrity_note: &'static str,
-}
-
-/// SSOT of watermarked append-only bootstrap relations.
-///
-/// When a future append-only bootstrap-`SCHEMA` relation joins this class, add
-/// it here in the same commit — that is what keeps the guard honest across the
-/// whole class rather than one hand-picked table.
-pub const WATERMARKED_RELATIONS: &[WatermarkedRelation] = &[WatermarkedRelation {
-    name: TABLE_AGENT_LINEAGE,
-    integrity_note: "the identity-succession lineage chain (genesis → rotation → recovery → \
-                     revocation records keyed by (agent_id, epoch)) is gone — every agent's \
-                     cryptographic provenance back to genesis, and the v80 custody/revocation \
-                     history, cannot be verified",
-}];
-
-/// The verdict of comparing a watermarked relation's live row count against its
-/// stored high-water mark. Modelled as a total enum so the caller MUST handle
-/// the loss arm — it cannot be dropped by an omitted branch (ERRORS-09,
-/// make-illegal-states-unrepresentable).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WatermarkVerdict {
-    /// Live count is at or above the recorded mark. `advance_to` is `Some(n)`
-    /// when the mark must move UP to the new live count `n`; `None` when the
-    /// mark is already current (no write needed).
-    Intact { advance_to: Option<i64> },
-    /// The stored mark strictly EXCEEDS the live count: an append-only relation
-    /// has LOST rows. `high_water` were once observed; only `current` remain.
-    /// This is schema-masked data loss and, absent an operator override, refuses.
-    Regressed { high_water: i64, current: i64 },
-}
-
-/// Pure classification of a live count against a stored mark. No I/O, no env —
-/// fully testable in isolation. A `None` stored mark reads as 0 (never
-/// observed → nothing to have lost), so a fresh/upgrade database is always
-/// [`WatermarkVerdict::Intact`] and can never be bricked by this gate.
-#[must_use]
-pub fn classify_watermark(stored: Option<i64>, current: i64) -> WatermarkVerdict {
-    let high_water = stored.unwrap_or(0);
-    if high_water > current {
-        WatermarkVerdict::Regressed {
-            high_water,
-            current,
-        }
-    } else if current > high_water {
-        WatermarkVerdict::Intact {
-            advance_to: Some(current),
-        }
-    } else {
-        WatermarkVerdict::Intact { advance_to: None }
-    }
-}
+pub use crate::store::sal_schema::{
+    TABLE_AGENT_LINEAGE, TABLE_LINEAGE_WATERMARK, WATERMARKED_RELATIONS, WatermarkVerdict,
+    WatermarkedRelation, classify_watermark,
+};
 
 /// The operator-facing refusal raised when a watermarked relation regressed and
 /// the override is NOT set. One definition, shared by the sqlite migrate gate

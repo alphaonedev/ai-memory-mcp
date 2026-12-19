@@ -15,83 +15,14 @@ use rusqlite::{Connection, params};
 
 use super::{Result, StorageError};
 
-/// Maximum configurable lineage depth for deep walks and `swarm_rewind`
-/// (#10646 G-08), matching [`super::LINEAGE_CYCLE_CHECK_MAX_DEPTH`].
-pub const LINEAGE_MAX_SUPPORTED_DEPTH: usize = 256;
-
-/// Hard node ceiling for a deep lineage walk to prevent unbounded memory
-/// growth on pathological graphs; hitting it sets `truncated = true`.
-pub const LINEAGE_MAX_NODES: usize = 10_000;
-
-/// Default temporal window (seconds) after a `recall_observations` row during
-/// which a same-agent write is attributed as a recall-mediated consumer when
-/// `include_recall_consumers = true`.
-pub const DEFAULT_RECALL_CONSUMER_WINDOW_SECS: i64 = 3_600;
-
-/// Provenance kind label for nodes reached via explicit `memory_links`
-/// (`derived_from` / `reflects_on` / `derives_from`).
-pub const PROVENANCE_EXPLICIT_LINK: &str = "explicit_link";
-
-/// Provenance kind label for nodes reached via `recall_observations`
-/// (`consumed_by_memory_id` or same-agent post-recall synthesis).
-pub const PROVENANCE_RECALL_CONSUMER: &str = "recall_consumer";
-
-/// Contamination marker sub-key recording whether a descendant was reached via
-/// an explicit provenance link or an indirect recall consumer.
-pub(crate) const PROVENANCE_KIND_KEY: &str = "provenance_kind";
-
-/// One node returned by [`lineage_descendants_deep`] or its Postgres twin.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeepLineageNode {
-    /// Memory id of the discovered descendant.
-    pub id: String,
-    /// Optional content-id mirror from the edge or live memory row.
-    pub cid: Option<String>,
-    /// Link relation (`derived_from`, `reflects_on`, `derives_from`, or
-    /// `recall_consumer`).
-    pub relation: String,
-    /// Shortest hop distance from `root_id` (`>= 1`).
-    pub depth: usize,
-    /// `"explicit_link"` or `"recall_consumer"`.
-    pub provenance_kind: &'static str,
-}
-
-/// Result of a bounded deep lineage walk with explicit truncation telemetry.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeepLineageWalk {
-    /// Discovered non-quarantined descendants ordered by `(depth, id)`.
-    pub nodes: Vec<DeepLineageNode>,
-    /// `true` when unvisited descendants exist beyond `max_depth` or
-    /// [`LINEAGE_MAX_NODES`].
-    pub truncated: bool,
-    /// Maximum hop depth reached among discovered descendants (`0` if none).
-    pub max_depth_reached: usize,
-}
-
-/// Optional controls for `swarm_rewind_with_options` (#10646 G-08).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SwarmRewindOptions {
-    /// When `true`, also trace indirect recall-mediated consumers via
-    /// `recall_observations` (`consumed_by_memory_id` and same-agent writes
-    /// within `recall_window_secs` after `observed_at`). Default `false`.
-    pub include_recall_consumers: bool,
-    /// Temporal window in seconds for same-agent recall-then-write matching.
-    pub recall_window_secs: i64,
-    /// When `true` (or when `freeze_routine_ids` is non-empty), automatically
-    /// discover and freeze routines referencing any contaminated memory id
-    /// (`#10646` G-17). Default `false`.
-    pub auto_freeze_routines: bool,
-}
-
-impl Default for SwarmRewindOptions {
-    fn default() -> Self {
-        Self {
-            include_recall_consumers: false,
-            recall_window_secs: DEFAULT_RECALL_CONSUMER_WINDOW_SECS,
-            auto_freeze_routines: false,
-        }
-    }
-}
+pub(crate) use crate::models::vocab::PROVENANCE_KIND_KEY;
+pub use crate::models::vocab::{
+    LINEAGE_MAX_NODES, LINEAGE_MAX_SUPPORTED_DEPTH, PROVENANCE_EXPLICIT_LINK,
+    PROVENANCE_RECALL_CONSUMER,
+};
+pub use crate::store::sal_types::{
+    DEFAULT_RECALL_CONSUMER_WINDOW_SECS, DeepLineageNode, DeepLineageWalk, SwarmRewindOptions,
+};
 
 /// Validate `max_depth` for a deep lineage walk (`1..=LINEAGE_MAX_SUPPORTED_DEPTH`).
 ///

@@ -29,8 +29,7 @@ use rusqlite::{Connection, params};
 
 /// Canonical schema-version probe — shared by both SAL adapters,
 /// `ai-memory boot`, and `schema-init` (#1558 batch 6).
-pub(crate) const SELECT_SCHEMA_VERSION_SQL: &str =
-    "SELECT COALESCE(MAX(version), 0) FROM schema_version";
+pub(crate) use crate::store::sal_sql_consts::SELECT_SCHEMA_VERSION_SQL;
 
 /// Column-introspection statement shared by the additive-column
 /// migration arms (one spelling; pm-v3.1 hardcoded-literal gate,
@@ -385,7 +384,7 @@ const CURRENT_SCHEMA_VERSION: i64 = 109;
 /// poison at read time. It is a PERMANENT ceiling: shipping a schema beyond it
 /// would be a deliberate, breaking change requiring a new migration — which,
 /// four orders of magnitude away, will never arise in practice.
-pub(crate) const MAX_SCHEMA_VERSION: i64 = 100_000;
+pub(crate) use crate::models::vocab::MAX_SCHEMA_VERSION;
 
 /// v0.7.0 refactor PR-1 (#793) — schema-pins SSOT.
 ///

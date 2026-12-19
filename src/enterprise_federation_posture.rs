@@ -192,6 +192,8 @@ pub struct PostureCheck {
     pub remediation: String,
 }
 
+pub(crate) mod facts;
+
 /// Shared "actual" rendering for an unset default-ON `AI_MEMORY_FED_REQUIRE_*`
 /// env (checks #3-#6) — hoisted to a named const per the pm-v3.1
 /// hardcoded-literal-duplication gate (repeated on >= 3 production sites).

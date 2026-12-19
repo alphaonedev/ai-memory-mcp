@@ -107,33 +107,7 @@ pub struct DerefResult {
 /// bubble through `anyhow::Error`. `Display` and `std::error::Error`
 /// are implemented by hand to avoid pulling the optional `thiserror`
 /// crate into the default feature set.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OffloadError {
-    SizeLimitExceeded { actual: usize, limit: usize },
-    IntegrityFailed { ref_id: String },
-    SignatureFailed { ref_id: String },
-    NotFound { ref_id: String },
-}
-
-impl std::fmt::Display for OffloadError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::SizeLimitExceeded { actual, limit } => {
-                write!(f, "offload blob {actual} bytes exceeds policy max {limit}")
-            }
-            Self::IntegrityFailed { ref_id } => write!(
-                f,
-                "offloaded blob {ref_id} integrity check failed (content tampered)"
-            ),
-            Self::SignatureFailed { ref_id } => {
-                write!(f, "offloaded blob {ref_id} signature verification failed")
-            }
-            Self::NotFound { ref_id } => write!(f, "offloaded blob {ref_id} not found"),
-        }
-    }
-}
-
-impl std::error::Error for OffloadError {}
+pub use crate::errors::governance_refusal::OffloadError;
 
 /// Static configuration consumed by [`ContextOffloader`].
 #[derive(Debug, Clone)]

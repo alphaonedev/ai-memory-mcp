@@ -114,8 +114,7 @@ pub(super) const SQL_UPDATE_EMBEDDING_NULL_DIM: &str = "UPDATE memories SET embe
 ///
 /// Recall is deliberately NOT widened: an unattributed row stays excluded
 /// from semantic scoring until it is healed (degrade, never wrong results).
-pub const SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED: &str =
-    "(embedding_space IS NULL OR embedding_space = '')";
+pub use crate::store::sal_sql_consts::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED;
 
 /// v1.0.0 #3085 — refuse an EMPTY `embedding_space` stamp on a write that
 /// carries a vector.
@@ -682,38 +681,7 @@ fn resolve_embeddable_scan(conn: &Connection, raw: Vec<EmbeddableRawRow>) -> Emb
 /// shares this resolver so the pg serve-boot backfill never embeds the
 /// at-rest seal placeholder (one decrypt-or-skip SSOT, no per-backend
 /// drift).
-pub(crate) fn resolve_embeddable_content(
-    id: &str,
-    content: String,
-    envelope: Option<Vec<u8>>,
-    metadata_json: &str,
-) -> Option<String> {
-    match envelope {
-        None => Some(content),
-        Some(env) => {
-            let agent_id = serde_json::from_str::<serde_json::Value>(metadata_json)
-                .ok()
-                .as_ref()
-                .and_then(|m| m.get("agent_id"))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            match crate::encryption::open_content(&env, &agent_id) {
-                Ok(plaintext) => Some(plaintext),
-                Err(e) => {
-                    tracing::warn!(
-                        memory_id = %id,
-                        error = %e,
-                        "embed: skipping encrypted row whose envelope failed to decrypt — \
-                         embedding its empty placeholder would overwrite a good store-time \
-                         embedding (#1779)"
-                    );
-                    None
-                }
-            }
-        }
-    }
-}
+pub(crate) use crate::store::sal_embed::resolve_embeddable_content;
 
 /// #1598 — keyset-paginated scan over ALL live memories (embedded or
 /// not), optionally namespace-filtered, for the `ai-memory reembed`

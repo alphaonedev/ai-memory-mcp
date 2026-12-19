@@ -70,8 +70,6 @@
 //! The hatch is registered in [`crate::security_profile`] so an `asi-hard`
 //! deployment cannot be started with it set.
 
-use std::fmt;
-
 mod behind_and_provenance;
 
 pub(crate) use self::behind_and_provenance::{ProvenanceReadFault, classify_provenance_read_error};
@@ -90,94 +88,14 @@ pub const ENV_ALLOW_SCHEMA_AHEAD: &str = "AI_MEMORY_ALLOW_SCHEMA_AHEAD";
 /// guard is protecting — so this log line is the ONLY observability channel a
 /// locked-out node has. Operators shipping logs off-box (`AI_MEMORY_LOG_SINK`)
 /// get the refusal in their SIEM; nothing lands in the database.
-pub const TRACE_TARGET: &str = "schema_guard";
+pub use crate::models::vocab::SCHEMA_GUARD_TRACE_TARGET as TRACE_TARGET;
 
-/// Backend discriminator threaded into [`SchemaAheadOfBinary`] so the refusal
-/// names which store it is talking about (a postgres-backed daemon still opens
-/// a local SQLite sidecar, and an operator staring at the message needs to
-/// know which one moved).
-pub const BACKEND_SQLITE: &str = "sqlite";
-
-/// Postgres twin of [`BACKEND_SQLITE`].
-pub const BACKEND_POSTGRES: &str = "postgres";
-
-/// v1.0.0 #2445 / #2564 — result of the pre-bootstrap schema-version probe.
-///
-/// The distinction between [`Self::Fresh`] and a read FAILURE is load-bearing;
-/// see the module docs. A probe that cannot answer returns `Err`, never
-/// `Fresh`. #2564 adds the third state the type was missing — see
-/// [`Self::Zeroed`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchemaStamp {
-    /// No `schema_version` relation exists, or it exists but the database
-    /// holds no durable rows — a genuinely fresh database that is about to be
-    /// bootstrapped. Equivalent to version 0 for the guard's purposes, but
-    /// arrived at structurally rather than by coercing an error.
-    Fresh,
-    /// v1.0.0 #2564 — the stamp reads as ZERO (or negative, or absent) on a
-    /// database that provably is NOT fresh. Carries the raw recorded number
-    /// for the operator message.
-    ///
-    /// This is the state [`Self::Fresh`] used to swallow, and it is the
-    /// STRICTLY BETTER attack than the #2445 one this module was built for.
-    /// #2445 refuses a stamp that is too HIGH; a stamp that is too LOW was
-    /// undefended, and low is worse: `DELETE FROM schema_version` (or an
-    /// inserted `0`) makes `COALESCE(MAX(version), 0)` read 0, which replays
-    /// the ENTIRE v1 → tip ladder over a POPULATED database under
-    /// `BEGIN EXCLUSIVE` — with the pre-migration safety snapshot suppressed,
-    /// because that snapshot is gated on `version > 0`. Faced with `999`
-    /// (a loud refusal) or `0` (a silent full-ladder replay with the backup
-    /// disabled), an adversary picks 0 every time.
-    ///
-    /// The discriminator is STRUCTURAL, not heuristic, so it has no false
-    /// positives on the two legitimate stamp-0 cases:
-    ///
-    /// * a genuinely fresh database — no `memories` relation at all, or an
-    ///   EMPTY one (the bootstrap DDL creates tables before the first stamp
-    ///   is written, so "tables exist" alone cannot discriminate);
-    /// * a legacy pre-v2 database mid-upgrade — it has rows but CANNOT have
-    ///   `memories.confidence`, which the v2 ladder arm adds.
-    ///
-    /// So the refusal fires only when a database claims version 0 while
-    /// carrying BOTH durable rows AND a column no version-0 schema ever had.
-    ///
-    /// DELIBERATE RESIDUAL: the row half names `memories` only, so a corpus
-    /// that has been FULLY ARCHIVED (zero live rows, all its durable text in
-    /// `archived_memories`) offers no corroboration and is allowed to replay.
-    /// That is reasoned, not overlooked. Naming `archived_memories` in the
-    /// probe would make the whole statement fail to PREPARE on a pre-v4
-    /// database — which has `memories` but not yet the archive table — turning
-    /// the guard OFF for exactly the oldest databases it exists to protect.
-    /// The bounded harm is a no-op: the only ladder arms that touch that tier
-    /// (v86/v87) are instant-preserving, idempotent and fail-safe. The
-    /// pre-migration snapshot is NOT residual — `database_holds_durable_rows`
-    /// probes both tiers, in separate statements for that same prepare-time
-    /// reason, so an archive-only database is still backed up before a replay.
-    /// A negative stamp is illegal unconditionally: no ladder ever writes one,
-    /// and `cli::boot::read_schema_version`'s `u32::try_from(v).ok()` silently
-    /// mapped it to "unsupported" with no warning while `observed > CURRENT`
-    /// stayed false — waving it into the same full-ladder replay.
-    Zeroed(i64),
-    /// The recorded `MAX(version)`, which is always `>= 1` here.
-    Known(i64),
-}
+pub use crate::store::sal_schema::{
+    BACKEND_POSTGRES, BACKEND_SQLITE, COPY_SELECTOR_POSTGRES, COPY_SELECTOR_SQLITE,
+    SchemaAheadOfBinary, SchemaStamp, SchemaStampZeroed, SchemaVersionPoisoned,
+};
 
 impl SchemaStamp {
-    /// The number RECORDED in the database, with [`Self::Fresh`] as `0`.
-    ///
-    /// This is a diagnostic reading, NOT a permission: a [`Self::Zeroed`]
-    /// stamp reports its raw (0 or negative) value here even though the
-    /// database must not be operated. Every caller that is about to WRITE
-    /// must go through [`Self::operable_version`] instead, which cannot
-    /// return a version for a stamp that fails the guard.
-    #[must_use]
-    pub const fn version(self) -> i64 {
-        match self {
-            Self::Fresh => 0,
-            Self::Zeroed(v) | Self::Known(v) => v,
-        }
-    }
-
     /// v1.0.0 #2564 — the version this stamp authorises the caller to operate
     /// at, or a typed refusal.
     ///
@@ -229,29 +147,6 @@ impl SchemaStamp {
 /// need opposite operator actions (that one says "run a newer binary"; this one
 /// says "your stamp row was destroyed — restore it or restore a snapshot"), and
 /// the diagnostic verbs downcast on the concrete type to say which.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchemaStampZeroed {
-    /// The number recorded in `schema_version` (`0` when the row set is empty
-    /// or the relation is absent; negative when a bogus value was inserted).
-    pub observed: i64,
-    /// The tip this binary's ladder produces (`CURRENT_SCHEMA_VERSION`).
-    pub supported: i64,
-    /// [`BACKEND_SQLITE`] or [`BACKEND_POSTGRES`].
-    pub backend: &'static str,
-    /// The database file path (sqlite) or a redacted store label (postgres).
-    pub target: String,
-    /// The fully rendered operator-facing message.
-    pub detail: String,
-}
-
-impl fmt::Display for SchemaStampZeroed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.detail)
-    }
-}
-
-impl std::error::Error for SchemaStampZeroed {}
-
 /// Render the operator-facing refusal for a zeroed / negative stamp.
 fn render_zeroed(observed: i64, supported: i64, backend: &str, target: &str) -> String {
     format!(
@@ -289,33 +184,6 @@ pub fn schema_stamp_zeroed(err: &anyhow::Error) -> Option<&SchemaStampZeroed> {
 /// postgres variant re-wraps this same string so both backends emit a
 /// byte-identical message, which is what makes cross-backend parity provable
 /// by assertion rather than by inspection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchemaAheadOfBinary {
-    /// The version recorded in the database's `schema_version` relation.
-    pub observed: i64,
-    /// The tip this binary's ladder produces (`CURRENT_SCHEMA_VERSION`).
-    pub supported: i64,
-    /// [`BACKEND_SQLITE`] or [`BACKEND_POSTGRES`].
-    pub backend: &'static str,
-    /// The database file path (sqlite) or a redacted store label (postgres).
-    pub target: String,
-    /// The fully rendered operator-facing message.
-    pub detail: String,
-}
-
-impl fmt::Display for SchemaAheadOfBinary {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.detail)
-    }
-}
-
-impl std::error::Error for SchemaAheadOfBinary {}
-
-/// Selector that points the CLI at a sqlite backup copy.
-pub const COPY_SELECTOR_SQLITE: &str = "--db <copy>";
-/// Selector that points the CLI at a postgres backup copy (#8679).
-pub const COPY_SELECTOR_POSTGRES: &str = "--store-url <copy-url>";
-
 /// Render the operator-facing refusal. The single text every entry path
 /// (CLI, MCP, daemon, boot hook) prints; the backup-copy selector is the one
 /// the refusing backend understands.
@@ -469,7 +337,7 @@ pub fn schema_ahead_of(err: &anyhow::Error) -> Option<&SchemaAheadOfBinary> {
 /// operator who ran the verb owns it; a per-write refusal reaches remote MCP /
 /// HTTP callers, so the path goes to the operator WARN line only (ERRORS-12:
 /// the caller learns the condition and the remedy, never host layout).
-pub const LIVE_TARGET_LABEL: &str = "this database";
+pub use crate::models::vocab::LIVE_TARGET_LABEL;
 
 /// v1.0.0 #5035 — the last observed version the hatch authorised for a
 /// LIFETIME write, so the "OVERRIDDEN" WARN fires once per version instead of
@@ -626,24 +494,6 @@ pub fn gate_live_sqlite_write(
 /// snapshot-first) that RESTAMPS the ledger to a correct value — the recovery
 /// path the plain DENY lacks. The diagnostic verbs downcast on the concrete
 /// type to say which.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchemaVersionPoisoned {
-    /// The out-of-band version recorded in the database's `schema_version`
-    /// relation (e.g. `2147483647`).
-    pub observed: i64,
-    /// The absolute ceiling a legitimate stamp may not exceed
-    /// ([`crate::storage::migrations::MAX_SCHEMA_VERSION`]).
-    pub max: i64,
-    /// The tip this binary's ladder produces (`CURRENT_SCHEMA_VERSION`).
-    pub supported: i64,
-    /// [`BACKEND_SQLITE`] or [`BACKEND_POSTGRES`].
-    pub backend: &'static str,
-    /// The database file path (sqlite) or a redacted store label (postgres).
-    pub target: String,
-    /// The fully rendered operator-facing message.
-    pub detail: String,
-}
-
 impl SchemaVersionPoisoned {
     /// Build the refusal for `observed`, rendering the operator message and
     /// filling `max`/`supported` from the live ladder constants.
@@ -661,14 +511,6 @@ impl SchemaVersionPoisoned {
         }
     }
 }
-
-impl fmt::Display for SchemaVersionPoisoned {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.detail)
-    }
-}
-
-impl std::error::Error for SchemaVersionPoisoned {}
 
 /// Render the operator-facing refusal for a poisoned (out-of-band) stamp.
 ///

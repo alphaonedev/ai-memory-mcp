@@ -405,7 +405,7 @@ pub const KG_QUERY_MAX_LIMIT: usize = 1000;
 /// implementation enforces an explicit ceiling so a crafted call cannot
 /// run an unbounded traversal; the charter (`v0.6.3-grand-slam.md`
 /// § Performance Budgets) sets the published budget at depth ≤ 5.
-pub const KG_QUERY_MAX_SUPPORTED_DEPTH: usize = 5;
+pub use crate::models::vocab::KG_QUERY_MAX_SUPPORTED_DEPTH;
 
 /// Outbound KG traversal from a source memory (Pillar 2 / Stream C —
 /// `memory_kg_query`). Returns one row per link reachable within

@@ -28,7 +28,7 @@
 pub mod materialization;
 
 /// Shared refusal for attempts to execute a draft routine.
-pub(crate) const ROUTINE_NOT_FROZEN: &str = "routine must be frozen before it can be run";
+pub(crate) use crate::models::vocab::ROUTINE_NOT_FROZEN;
 
 use crate::identity::keypair::AgentKeypair;
 use crate::identity::sign::{SignableRoutineFreeze, sign_routine_freeze};
@@ -125,7 +125,7 @@ pub const ROUTINE_RUN_SELECT_SQL: &str = "SELECT id, routine_id, namespace, argu
 /// position — callers append the placeholder (`?`) / bind the limit. Mirrors
 /// [`crate::checkpoints::SQL_ORDER_BY_CREATED_DESC_LIMIT`] for the routine
 /// `started_at` ordering.
-pub const SQL_ORDER_BY_STARTED_DESC_LIMIT: &str = " ORDER BY started_at DESC LIMIT ";
+pub use crate::store::sal_sql_consts::SQL_ORDER_BY_STARTED_DESC_LIMIT;
 
 /// Map a `rusqlite` row (the [`ROUTINE_SELECT_SQL`] column order) to a
 /// [`Routine`].
