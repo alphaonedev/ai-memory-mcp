@@ -517,3 +517,94 @@ fn chain_tail_errors_when_no_file_has_a_parseable_row_4199() {
         "blank-only is empty"
     );
 }
+
+#[test]
+fn pending_audit_anchor_merge_and_watermark_scan_branches() {
+    let empty = PendingAuditAnchor::none();
+    assert!(empty.is_empty());
+    assert_eq!(empty.watermark_head(), None);
+    empty.discard();
+
+    let w1 = PendingAuditAnchor::watermark(10, "hash-10", "db-a");
+    let w2 = PendingAuditAnchor::watermark(25, "hash-25", "db-a");
+    let s1 = PendingAuditAnchor::genesis_skip(12);
+    let s2 = PendingAuditAnchor::genesis_skip(30);
+    let merged = w1.merge(w2).merge(s1).merge(s2);
+    assert!(!merged.is_empty());
+    assert_eq!(merged.watermark_head(), Some(25));
+    merged.discard();
+
+    assert!(!watermark_emission_due(0));
+    assert!(!watermark_emission_due(-5));
+    assert!(audit_watermark_exoneration_authenticated(None, None));
+
+    let tmp = TempDir::new().unwrap();
+    let missing = tmp.path().join("absent.jsonl");
+    assert!(matches!(
+        scan_file_last_watermark(&missing, Some("db-a")),
+        WatermarkScan::NoEligibleRow
+    ));
+
+    let file = tmp.path().join("forensic-2026-07-31.jsonl");
+    let row_other = serde_json::json!({
+        "ts": "2026-07-31T00:00:00Z",
+        "actor": "daemon",
+        "decision": "allow",
+        "kind": AUDIT_WATERMARK_KIND,
+        "rule_id": "",
+        "payload": {
+            "v": 1,
+            "db_id": "db-other",
+            "head_sequence": 5,
+            "head_canonical_hash": "h-other"
+        },
+        "prev_hash": "0",
+        "sig": ""
+    });
+    let row_wrong_v = serde_json::json!({
+        "ts": "2026-07-31T00:00:01Z",
+        "actor": "daemon",
+        "decision": "allow",
+        "kind": AUDIT_WATERMARK_KIND,
+        "rule_id": "",
+        "payload": { "v": 999, "db_id": "db-a" },
+        "prev_hash": "0",
+        "sig": ""
+    });
+    let row_mine_unsigned = serde_json::json!({
+        "ts": "2026-07-31T00:00:02Z",
+        "actor": "daemon",
+        "decision": "allow",
+        "kind": AUDIT_WATERMARK_KIND,
+        "rule_id": "",
+        "payload": {
+            "v": 1,
+            "db_id": "db-a",
+            "head_sequence": 11,
+            "head_canonical_hash": "h-mine"
+        },
+        "prev_hash": "0",
+        "sig": ""
+    });
+    std::fs::write(
+        &file,
+        format!("\nnot-json\n{row_other}\n{row_wrong_v}\n{row_mine_unsigned}\n"),
+    )
+    .unwrap();
+
+    // Matching db_id finds the unsigned row with signed=false.
+    assert!(matches!(
+        scan_file_last_watermark(&file, Some("db-a")),
+        WatermarkScan::Found(11, ref h, false) if h == "h-mine"
+    ));
+    // Identity-less opener skips identified rows and withholds (#3068).
+    assert!(matches!(
+        scan_file_last_watermark(&file, None),
+        WatermarkScan::Withheld
+    ));
+    // Different identified db_id ignores sibling rows (#2955).
+    assert!(matches!(
+        scan_file_last_watermark(&file, Some("db-third")),
+        WatermarkScan::NoEligibleRow
+    ));
+}
