@@ -44,6 +44,12 @@ macro_rules! fed_path {
     };
 }
 
+macro_rules! cli_boot_path {
+    ($sub:literal) => {
+        concat!("src", "/cli/boot/", $sub)
+    };
+}
+
 /// Files whose assertion messages get the full secret-binding check.
 const SCANNED_FILES: &[&str] = &[
     "src/cli/agents.rs",
@@ -60,6 +66,11 @@ const SCANNED_FILES: &[&str] = &[
     fed_path!("tests/config_and_mtls.rs"),
     fed_path!("tests/catchup.rs"),
     "src/cli/boot.rs",
+    cli_boot_path!("manifest.rs"),
+    cli_boot_path!("query.rs"),
+    cli_boot_path!("render.rs"),
+    cli_boot_path!("tests_core.rs"),
+    cli_boot_path!("types.rs"),
     "src/cli/install.rs",
     "src/cli/schema_init.rs",
     fed_path!("peer.rs"),
@@ -1701,6 +1712,26 @@ sibling_cell!(
     fed_path!("tests/catchup.rs")
 );
 sibling_cell!(cleartext_msgs_sibling_cli_boot, "src/cli/boot.rs");
+sibling_cell!(
+    cleartext_msgs_sibling_cli_boot_manifest,
+    cli_boot_path!("manifest.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_boot_query,
+    cli_boot_path!("query.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_boot_render,
+    cli_boot_path!("render.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_boot_tests_core,
+    cli_boot_path!("tests_core.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_boot_types,
+    cli_boot_path!("types.rs")
+);
 sibling_cell!(cleartext_msgs_sibling_cli_install, "src/cli/install.rs");
 sibling_cell!(
     cleartext_msgs_sibling_cli_schema_init,

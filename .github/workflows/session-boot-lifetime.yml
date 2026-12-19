@@ -17,6 +17,7 @@ on:
     paths:
       - 'docs/integrations/**'
       - 'src/cli/boot.rs'
+      - 'src/cli/boot/**'
       - 'tests/it_sqlite_http_cli/boot_primitive_contract.rs'
       - 'tests/it_sqlite_kg_engine/recipe_contract.rs'
       - 'tests/it_sqlite_http_cli/boot_lifecycle.rs'
@@ -30,6 +31,7 @@ on:
     paths:
       - 'docs/integrations/**'
       - 'src/cli/boot.rs'
+      - 'src/cli/boot/**'
       - 'tests/it_sqlite_http_cli/boot_primitive_contract.rs'
       - 'tests/it_sqlite_kg_engine/recipe_contract.rs'
       - 'tests/it_sqlite_http_cli/boot_lifecycle.rs'
