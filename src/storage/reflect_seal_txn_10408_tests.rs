@@ -945,7 +945,7 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     );
 
     let expected_reseal_raw: std::collections::BTreeMap<String, usize> = [
-        ("src/mcp/tools/store/mod.rs".to_string(), 1),
+        ("src/mcp/tools/store/types.rs".to_string(), 1),
         ("src/storage/pending_execute.rs".to_string(), 1),
     ]
     .into_iter()
@@ -1006,16 +1006,19 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
         "#10408: execute_pending_effect store arm must call reseal_row_sync inside in_write_txn"
     );
 
-    let store_prod = prod_code_only(
-        &fs::read_to_string(root.join("src/mcp/tools/store/mod.rs")).expect("store/mod.rs"),
+    let store_types_prod = prod_code_only(
+        &fs::read_to_string(root.join("src/mcp/tools/store/types.rs")).expect("store/types.rs"),
     );
-    let reseal_wrapper_fn = extract_fn_body(&store_prod, "reseal_merged_row");
+    let reseal_wrapper_fn = extract_fn_body(&store_types_prod, "reseal_merged_row");
     assert!(
         matches!(
             call_offsets(reseal_wrapper_fn, "reseal_row_sync(").as_slice(),
             [_]
         ),
-        "#10408: store/mod.rs's single reseal_row_sync( call must live inside reseal_merged_row"
+        "#10408: store/types.rs's single reseal_row_sync( call must live inside reseal_merged_row"
+    );
+    let store_prod = prod_code_only(
+        &fs::read_to_string(root.join("src/mcp/tools/store/mod.rs")).expect("store/mod.rs"),
     );
     let exact_dup_fn = extract_fn_body(&store_prod, "apply_exact_dup_merge");
     assert!(

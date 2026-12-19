@@ -5020,7 +5020,7 @@ mod tests {
         // Path matching is by suffix so the test passes on every
         // OS / working-directory layout.
         let migration_carveouts: [&str; 2] = [
-            "src/storage/migrations.rs",
+            "src/storage/migrations/backup_and_backfill.rs",
             "src/store/postgres/migrations_v27_v42.rs",
         ];
         // Test-only tamper fixtures (`#[cfg(test)]`) that intentionally

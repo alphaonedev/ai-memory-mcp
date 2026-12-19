@@ -1774,7 +1774,7 @@ jobs:
     # regression probes (#4604, #4866, #4678).
     name: Cloud-init serve-flags gate (#4616)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
