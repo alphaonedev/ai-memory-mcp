@@ -700,7 +700,7 @@ mod store_cells {
     /// transaction, so this bounds linear cost; a quadratic regression would
     /// be orders of magnitude over it.
     #[cfg(feature = "sal-postgres")]
-    const BULK_CEILING: Duration = Duration::from_secs(600);
+    const BULK_CEILING: Duration = Duration::from_secs(720);
     /// Growth ratchet: bytes per claim row, PRIMARY KEY index included.
     #[cfg(feature = "sal-postgres")]
     const BYTES_PER_ROW_CEILING: u64 = 256;

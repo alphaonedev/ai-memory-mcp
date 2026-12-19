@@ -1009,7 +1009,7 @@ class Host:
                 pump.start()
                 children.append((child, pump))
             return [child.wait() for child, _ in children]
-        except StepCancelled:
+        except BaseException:
             for child, _ in children:
                 if child.poll() is None:
                     try:

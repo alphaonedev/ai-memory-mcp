@@ -729,6 +729,29 @@ class ConcurrentPgPool(Base):
         ])
         self.assertEqual(rcs, [0, 7])
 
+    def test_host_run_parallel_cleans_first_child_when_second_popen_fails(self):
+        import os
+        from unittest.mock import patch
+        host = self.e.Host()
+        spawned = []
+        real_popen = self.e.subprocess.Popen
+
+        def fake_popen(argv, **kwargs):
+            if len(spawned) == 1:
+                raise FileNotFoundError('missing second binary')
+            proc = real_popen(argv, **kwargs)
+            spawned.append(proc)
+            return proc
+
+        with patch.object(self.e.subprocess, 'Popen', side_effect=fake_popen):
+            with self.assertRaises(FileNotFoundError):
+                host.run_parallel([
+                    ('sleep', [sys.executable, '-c', 'import time; time.sleep(30)'], dict(os.environ)),
+                    ('missing', ['no-such-binary-9592'], dict(os.environ)),
+                ])
+        self.assertEqual(len(spawned), 1)
+        self.assertIsNotNone(spawned[0].poll())
+
 
 if __name__ == '__main__':
     unittest.main()
