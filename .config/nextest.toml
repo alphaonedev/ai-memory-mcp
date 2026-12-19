@@ -66,6 +66,7 @@ test-threads = "num-cpus"
 pg-lib-serial = { max-threads = 1 }
 pg-pool = { max-threads = 10 }
 pg-pool-macos = { max-threads = 6 }
+g11-detector = { max-threads = 1 }
 
 [scripts.wrapper.pg-pool-slot]
 command = ["python3", "-I", "scripts/ci/pg_pool_slot_exec.py", "--reset"]
@@ -103,6 +104,20 @@ slow-timeout = { period = "180s", terminate-after = 4 }
 # headroom (< 2100s watchdog) on serial and pooled PG profiles.
 [[profile.ci.overrides]]
 filter = 'binary(it_pg_pool_governance) & test(=signed_events_legacy_cutoff_10074_pg::c6_cutoff_over_a_multi_page_prefix_agrees_10106)'
+slow-timeout = { period = "180s", terminate-after = 4 }
+
+# #10749 — g11_auto_link_detector tests share a single cargo --target-dir;
+# serialize them so one test's `cargo build` never unlinks the binary mid-spawn.
+[[profile.ci.overrides]]
+filter = 'binary(it_sqlite_kg_engine) & test(~g11_auto_link_detector::)'
+test-group = 'g11-detector'
+
+# #10749 — e2_post_ship_dry_run cold-builds tools/post-ship-converge in --release
+# into a shared target dir; reserve num-cpus (serializing all 3 tests and removing
+# intra-shard contention) with 180s x 4 = 720s headroom (< 2100s watchdog).
+[[profile.ci.overrides]]
+filter = 'binary(it_sqlite_core) & test(~e2_post_ship_dry_run::)'
+threads-required = 'num-cpus'
 slow-timeout = { period = "180s", terminate-after = 4 }
 
 # #10749 Phase 2.3 — native PgTestPool CI profiles (Linux N=10, macOS N=6).
