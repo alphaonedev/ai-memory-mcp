@@ -40,6 +40,7 @@ mod ttl_scoring;
 
 use crate::hooks::{HookEnforceMode, HookEvent};
 use crate::reranker::RerankerScoreFloor;
+#[cfg(feature = "sal")]
 use crate::store::PoolConfig;
 pub use agent_sections::*;
 pub use app_config::AppConfig;
