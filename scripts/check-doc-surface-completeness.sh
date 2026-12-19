@@ -83,12 +83,12 @@ if [[ "${1:-}" == "--self-test" ]]; then
     ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     FIX="$ROOT/.local-runs/doc-surface-completeness-selftest-$$"
     rm -rf "$FIX"
-    mkdir -p "$FIX/src/daemon_runtime_dir" "$FIX/src/handlers" "$FIX/src/mcp" \
+    mkdir -p "$FIX/src/daemon_runtime" "$FIX/src/handlers" "$FIX/src/mcp" \
              "$FIX/docs" "$FIX/docs/v0.9.0" "$FIX/scripts/qc-allowlists"
     trap 'rm -rf "$FIX"' EXIT
 
     # A minimal Command enum in the real house shape.
-    cat > "$FIX/src/daemon_runtime.rs" <<'RSEOF'
+    cat > "$FIX/src/daemon_runtime/cli_command.rs" <<'RSEOF'
 #[derive(Subcommand)]
 pub enum Command {
     /// Start the daemon.
@@ -272,7 +272,7 @@ MDEOF
 
     # ---- never a silent no-op (empty scan set) ----------------------
     write_clean
-    : > "$FIX/src/daemon_runtime.rs"
+    : > "$FIX/src/daemon_runtime/cli_command.rs"
     : > "$FIX/src/handlers/routes.rs"
     : > "$FIX/src/mcp/registry.rs"
     [[ "$(run_fixture)" != "0" ]] || {
@@ -319,7 +319,7 @@ def emit(rule, token, ctx):
 scan_total = 0
 
 # ---- RULE CLI ---------------------------------------------------------
-dr = read("src/daemon_runtime.rs")
+dr = read("src/daemon_runtime/cli_command.rs")
 cli_doc = read("docs/CLI_REFERENCE.md") or ""
 if dr:
     m = re.search(r"pub enum Command\s*\{(.*?)\n\}", dr, re.S)

@@ -42,7 +42,11 @@
 0 15 src/config/sections_tests.rs
 0 7 src/config/shape.rs
 1 2 src/coordination_guard.rs
-0 67 src/daemon_runtime.rs
+0 7 src/daemon_runtime/config_mtls_tests.rs
+0 3 src/daemon_runtime/escalate_producer_2991_tests.rs
+0 3 src/daemon_runtime/federation_startup_tests.rs
+0 32 src/daemon_runtime/providers_audit_tests.rs
+0 20 src/daemon_runtime/security_posture_tests.rs
 0 5 src/egress.rs
 0 2 src/embeddings.rs
 0 34 src/enterprise_federation_posture.rs

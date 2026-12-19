@@ -31,8 +31,8 @@ src/curator/reflection_pass.rs:agent_id
 # archives, mirroring the sqlite loop's unscoped db::auto_purge_archive. The
 # admin/bypass ctx is the daemon principal, constructed from the DAEMON_PRINCIPAL
 # const (never a raw literal); background maintenance, never a tenant handler.
-src/daemon_runtime.rs:DAEMON_PRINCIPAL
-src/daemon_runtime.rs:EMBEDDING_BACKFILL
+src/daemon_runtime/serve_entry.rs:DAEMON_PRINCIPAL
+src/daemon_runtime/serve_entry.rs:EMBEDDING_BACKFILL
 src/federation/receive/sal.rs:FEDERATION_CATCHUP
 # #2447 (CWE-284) — postgres federation-receive namespace-scope probe
 # (`resolve_stored_namespace`): resolves a row's namespace by id ONLY to render

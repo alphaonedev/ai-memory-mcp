@@ -26,7 +26,7 @@ const CTRL_C_NEEDLE: &str = "signal::ctrl_c(";
 
 /// Daemon sources that must route their stop wait through the primitive.
 const DAEMON_SOURCES: [&str; 6] = [
-    "src/daemon_runtime.rs",
+    "src/daemon_runtime/serve_entry.rs",
     "src/cli/wake_hub.rs",
     "src/cli/wake_listen.rs",
     "src/cli/watch.rs",

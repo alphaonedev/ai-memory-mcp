@@ -67,6 +67,7 @@ const SCANNED_FILES: &[&str] = &[
     cli_config_path!("tests_helpers.rs"),
     cli_config_path!("tests_migrate.rs"),
     "src/config_redact.rs",
+    "src/daemon_runtime",
     "src/daemon_runtime.rs",
     fed_path!("mod.rs"),
     fed_path!("config.rs"),
@@ -1476,7 +1477,7 @@ fn cleartext_msgs_6585_config_redact() {
 #[test]
 fn cleartext_msgs_6586_daemon_runtime() {
     assert_clean(
-        "src/daemon_runtime.rs",
+        "src/daemon_runtime/security_posture_tests.rs",
         &[
             Site {
                 anchor: "warning.contains(\"reverse proxy\")",
@@ -1710,6 +1711,10 @@ sibling_cell!(
     cli_config_path!("tests_migrate.rs")
 );
 sibling_cell!(cleartext_msgs_sibling_config_redact, "src/config_redact.rs");
+sibling_cell!(
+    cleartext_msgs_sibling_daemon_runtime_dir,
+    "src/daemon_runtime"
+);
 sibling_cell!(
     cleartext_msgs_sibling_daemon_runtime,
     "src/daemon_runtime.rs"

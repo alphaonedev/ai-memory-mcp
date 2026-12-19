@@ -59,7 +59,7 @@ const ALLOWED_LOCK_SITES: [(&str, usize, &str); 4] = [
         "test: holds the lock to prove the report writer serialises",
     ),
     (
-        "src/daemon_runtime.rs",
+        "src/daemon_runtime/bench_cmd.rs",
         2,
         "cmd_bench: synchronous one-line stderr notices, no await",
     ),

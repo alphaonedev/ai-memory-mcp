@@ -519,9 +519,9 @@ fn graceful_shutdown_flush_emits_zero_witness_when_not_enrolled() {
 fn daemon_shutdown_path_wires_the_witness_flush() {
     let src = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/daemon_runtime.rs"
+        "/src/daemon_runtime/serve_entry.rs"
     ))
-    .expect("read daemon_runtime.rs");
+    .expect("read daemon_runtime/serve_entry.rs");
     assert!(
         src.contains("shutdown_witness_flush_and_checkpoint(&certification_state)"),
         "serve()'s post-quiesce shutdown block must call \

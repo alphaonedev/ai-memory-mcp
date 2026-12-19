@@ -286,10 +286,16 @@ const ALLOW: &[Allow] = &[
          and waits for a decision; the other three are its insert and two refusal texts",
     ),
     allow(
-        "src/daemon_runtime.rs",
+        "src/daemon_runtime/security_gates.rs",
         HeaderName,
-        Exactly(3),
-        "outbound request header write and two log texts (fourth moved to sync_daemon_push.rs)",
+        Exactly(2),
+        "two boot-posture log texts extracted from daemon_runtime.rs",
+    ),
+    allow(
+        "src/daemon_runtime/sync_entry.rs",
+        HeaderName,
+        Exactly(1),
+        "outbound request header write extracted from daemon_runtime.rs",
     ),
     allow(
         "src/federation/sync_daemon_push.rs",

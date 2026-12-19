@@ -118,7 +118,7 @@ import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SERVE_SRC = ROOT / "src" / "daemon_runtime.rs"
+SERVE_SRC = ROOT / "src" / "daemon_runtime" / "cli_subargs.rs"
 # Root Cli flags of ai-memory that take a separate value word (src/daemon_runtime.rs:303-324).
 AI_MEMORY_VALUE_FLAGS = ("--db", "--agent-id", "--db-passphrase-file")
 # #4837 R12: a closed-world grammar for the words up to the ai-memory subcommand. A
@@ -219,7 +219,7 @@ def _resolve_rust_str_const(mod_path: str, const_name: str) -> Optional[str]:
     pat = re.compile(
         r'\bpub(?:\([^)]*\))?\s+const\s+' + re.escape(const_name) + r'\s*:\s*&str\s*=\s*"([^"]+)"'
     )
-    src_dir = SERVE_SRC.parent
+    src_dir = ROOT / "src"
     for cand in (src_dir / f"{rel}.rs", src_dir / rel / "mod.rs"):
         if cand.is_file():
             m = pat.search(cand.read_text(encoding="utf-8"))

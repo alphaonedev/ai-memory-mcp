@@ -153,12 +153,16 @@ fn direct_entry_points_and_shared_capabilities_keep_the_gate_3582() {
     let gate = main.find("peer_posture::enforce_at_boot(").unwrap();
     assert!(gate < main.find("logging::init_file_logging(").unwrap());
     assert!(gate < main.find("tokio::runtime::Builder").unwrap());
-    let daemon = include_str!("../../src/daemon_runtime.rs");
-    for name in [
-        "pub async fn bootstrap_serve(",
-        "pub async fn run_sync_daemon_with_shutdown_using_client(",
+    let serve_entry = include_str!("../../src/daemon_runtime/serve_entry.rs");
+    let sync_entry = include_str!("../../src/daemon_runtime/sync_entry.rs");
+    for (src, name) in [
+        (serve_entry, "pub async fn bootstrap_serve("),
+        (
+            sync_entry,
+            "pub async fn run_sync_daemon_with_shutdown_using_client(",
+        ),
     ] {
-        let body = daemon.split_once(name).unwrap().1;
+        let body = src.split_once(name).unwrap().1;
         let body = body.split_once(") -> Result<").unwrap().1;
         let body = body.split_once('{').unwrap().1;
         assert!(
