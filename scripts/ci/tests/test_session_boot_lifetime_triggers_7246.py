@@ -19,7 +19,8 @@ PR_BRANCHES = ['release/**', 'rehearsal/**', 'chain/**']
 PR_TYPES = ['opened', 'synchronize', 'reopened']
 TYPES_LINE = '    types: [opened, synchronize, reopened]'
 CONCURRENCY_CANCEL = "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
-REQUIRED_PATHS = ('.github/workflows/session-boot-lifetime.yml', 'src/cli/boot.rs')
+BOOT_MOD = 'src/cli/boot'
+REQUIRED_PATHS = ('.github/workflows/session-boot-lifetime.yml', f'{BOOT_MOD}.rs', f'{BOOT_MOD}/**')
 VERSIONED_RELEASE = 'release/v'
 OLD_PUSH_LINE = '    branches: [release/v0.6.3.1, main]'
 

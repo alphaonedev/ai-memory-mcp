@@ -73,7 +73,7 @@ const FUNNEL_LEDGER: &[(&str, &str, &str)] = &[
          NEVER a fall-through to a sqlite handle.",
     ),
     (
-        "src/handlers/bulk.rs",
+        "src/handlers/bulk/write.rs",
         "pub async fn bulk_create(",
         "NOT WIRED, deliberately. A bulk import is an operator-scale batch; \
          enqueuing one curator round trip per row would convert a single request \
@@ -253,7 +253,7 @@ fn the_process_global_atomise_dispatch_stays_abolished_2983() {
     }
     // The MCP dispatch must forward the LIVE ctx handler — passing `None`
     // here would restore the inert behaviour with none of the symbols above.
-    let mcp = read(&root, "src/mcp/mod.rs");
+    let mcp = read(&root, "src/mcp/dispatch_wrappers.rs");
     assert!(
         mcp.contains("ctx.atomise_handler.map(|h| &h.atomiser)"),
         "#2983: `dispatch_memory_store` must forward the LIVE `ctx.atomise_handler` into \

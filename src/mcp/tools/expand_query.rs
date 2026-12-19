@@ -32,7 +32,7 @@ pub fn handle_expand_query(llm: Option<&OllamaClient>, params: &Value) -> Result
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_expand_query ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -50,7 +50,7 @@ pub struct ExpandQueryTool;
 
 impl McpTool for ExpandQueryTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_EXPAND_QUERY
+        crate::mcp::tool_schema::tool_names::MEMORY_EXPAND_QUERY
     }
     fn description() -> &'static str {
         "LLM-expand a search query into related terms (smart/autonomous tier)."
@@ -59,7 +59,7 @@ impl McpTool for ExpandQueryTool {
         "LLM query expansion. Smart/autonomous tier."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ExpandQueryRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ExpandQueryRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

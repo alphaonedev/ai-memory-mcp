@@ -153,7 +153,7 @@ pub fn handle_rule_list(conn: &rusqlite::Connection, arguments: &Value) -> Resul
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_rule_list ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -176,7 +176,7 @@ pub struct RuleListTool;
 
 impl McpTool for RuleListTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_RULE_LIST
+        crate::mcp::tool_schema::tool_names::MEMORY_RULE_LIST
     }
     fn description() -> &'static str {
         "List substrate-level agent-action rules. Read-only (#691)."
@@ -185,7 +185,7 @@ impl McpTool for RuleListTool {
         "#691: governance_rules read. Mutation operator-only (CLI/HTTP signed); MCP read-only by design 2026-05-13."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<RuleListRequest>()
+        crate::mcp::tool_schema::input_schema_for::<RuleListRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

@@ -1,7 +1,7 @@
 //! Forward-only URL boundary discovery for operator diagnostics (#8674).
 
 use super::scan_charge::{charge, charged_find};
-use super::{
+use super::scan_constants::{
     AUTHORITY_TERMINATORS, CREDENTIAL_LINE_ENDS, KEYLESS_URL_TERMINATORS, SCHEME_SEPARATOR,
 };
 

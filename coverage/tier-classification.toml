@@ -31,7 +31,6 @@ modules = [
     "metrics.rs",  # current  93.8%, gap   4.2%
     "models/link.rs",  # current  89.1%, gap   8.9%
     "models/memory.rs",  # current  80.8%, gap  17.2%
-    "models/mod.rs",  # current 100.0% (above target)
     "models/namespace.rs",  # current 100.0% (above target)
     "profile.rs",  # current  99.6% (above target)
     "replication.rs",  # current  98.8% (above target)
@@ -182,5 +181,6 @@ modules = [
     "federation/reflection_bookkeeping.rs",  # current   0.0% (above target)
     "lib.rs",  # current  95.2% (above target)
     "main.rs",  # current  94.3% (above target)
+    "models/mod.rs",  # pure re-export/constants module (#7263)
 ]
 

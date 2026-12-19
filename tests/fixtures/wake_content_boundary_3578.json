@@ -1,9 +1,15 @@
 [
   {
+    "path": "src/wake_hub/allowlist_cache.rs",
+    "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
+    "mode": "rust-production-tokens",
+    "sha256": "dd67e0a2f3483949343c999c4af6839dea1c2a2d46f06f7b3aa7a26fc3f42bb5"
+  },
+  {
     "path": "src/wake_hub/allowlist_reload.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "3042ba3a2cac43c1b6e1429a09207fb9f582445b405363ce49c7d26b824f118f"
+    "sha256": "78945a79acbd8787dc793b4487e423371de9028cf6128aeba89395140b0a5f6c"
   },
   {
     "path": "src/wake_hub/codec.rs",
@@ -21,7 +27,7 @@
     "path": "src/wake_hub/delegation_verifier.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "265fc2e2a8a406f1d4fc0e0a06716fe5462ef234b021eb4003907e540d6f8c56"
+    "sha256": "6b3ec8fe5565033c2e5700cbf086aa01b32c74404f5ea246df765465a5c8e015"
   },
   {
     "path": "src/wake_hub/frame.rs",
@@ -51,7 +57,7 @@
     "path": "src/wake_hub/limits.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "d37c0dab8329f70649991e69d07a51d421c4ecbb919da1d504146c4adbdbfc2d"
+    "sha256": "2526175924867ae716fa596d356dea5c5dbc7969065afef06d21fd699b55e3a8"
   },
   {
     "path": "src/wake_hub/metrics.rs",
@@ -63,7 +69,7 @@
     "path": "src/wake_hub/mod.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "867ae04c0ddef504c7d5bcc4ecbb4895b5960cb74f8c6ca128197e32eb8caa79"
+    "sha256": "b2b4c03d5e2fac95e6416e844b2cee48796b8c51f227c5bf2e3573ba80d05da1"
   },
   {
     "path": "src/wake_hub/pending.rs",

@@ -35,7 +35,7 @@ The first request wave is apportioned across all operation kinds: at 50 clients,
 through the full mix. Store acknowledgements are written to a private journal
 for reconciliation.
 HTTP 201 store receipts are counted separately from 200 (the production create
-handler returns 201 at `src/handlers/create.rs:1073,1627`).
+handler returns 201 at `src/handlers/create/sqlite_stages.rs::fanout_and_assemble_create_response` and `src/handlers/create/postgres_stages.rs::assemble_pg_create_response`).
 
 One CPU worker per available core minus one and one bounded fsync writer supply
 the stress. Children run at nice 19 and idle I/O priority. The tier has a
@@ -56,7 +56,7 @@ from that server's `/proc/<pid>/limits`, not the client's limit.
 | Store without embeddings p99 | <50 ms target | `PERFORMANCE.md:69` |
 | Hot recall, depth=1 p99 | <150 ms target | `PERFORMANCE.md:65` |
 | Subscription registration p99 | <150 ms target | `PERFORMANCE.md` Campaign P Overload Budgets ([#8626](https://github.com/alphaonedev/ai-memory-mcp/issues/8626)) |
-| HTTP timeout | 60 seconds; 504 | `src/config.rs:5768`; `src/lib.rs:1249-1261` |
+| HTTP timeout | 60 seconds; 504 | `src/config/app_config.rs:272`; `src/lib.rs:1249-1261` |
 | HTTP request body | 2 MiB; 413 | `src/lib.rs:87,1695` |
 | Admission cap | CPU-scaled default; optional explicit positive override | `docs/ADMIN_GUIDE.md:364` |
 | Excess request | 503, code OVERLOADED, cap, Retry-After 1 | `src/lib.rs:1788-1835` |

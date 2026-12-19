@@ -232,7 +232,7 @@ mod hidden_char_list_ratchet_9636_tests {
 
     /// Lists that exist at base 6c67b17b and are tracked for removal; each
     /// count may only fall. PRE-EXISTING: #9664 (the FTS sanitizer list).
-    const BASELINED_LISTS: &[(&str, usize)] = &[("src/storage/mod.rs", 16)];
+    const BASELINED_LISTS: &[(&str, usize)] = &[("src/storage/taxonomy_fts.rs", 16)];
 
     /// The longest hex run of a `\u{..}` escape.
     const MAX_ESCAPE_HEX_DIGITS: usize = 6;

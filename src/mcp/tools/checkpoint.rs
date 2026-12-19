@@ -481,7 +481,7 @@ pub fn handle_checkpoint_verify(
 
 // --- per-tool McpTool impls (v0.8.0 Pillar 1, #1709) ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -585,7 +585,7 @@ pub struct CheckpointCreateTool;
 
 impl McpTool for CheckpointCreateTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_CHECKPOINT_CREATE
+        crate::mcp::tool_schema::tool_names::MEMORY_CHECKPOINT_CREATE
     }
     fn description() -> &'static str {
         "Create a pending attested-checkpoint coordination gate (#1709)."
@@ -594,7 +594,7 @@ impl McpTool for CheckpointCreateTool {
         "Pillar 1 (#1709): create a checkpoint in the pending state, gated on an external condition."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<CheckpointCreateRequest>()
+        crate::mcp::tool_schema::input_schema_for::<CheckpointCreateRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -607,7 +607,7 @@ pub struct CheckpointResolveTool;
 
 impl McpTool for CheckpointResolveTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_CHECKPOINT_RESOLVE
+        crate::mcp::tool_schema::tool_names::MEMORY_CHECKPOINT_RESOLVE
     }
     fn description() -> &'static str {
         "Resolve a checkpoint (resolved/rejected), Ed25519-attested when signing (#1709)."
@@ -616,7 +616,7 @@ impl McpTool for CheckpointResolveTool {
         "Pillar 1 (#1709): resolve a checkpoint; the resolution self-signs when a signing keypair is available."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<CheckpointResolveRequest>()
+        crate::mcp::tool_schema::input_schema_for::<CheckpointResolveRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -629,7 +629,7 @@ pub struct CheckpointQueryTool;
 
 impl McpTool for CheckpointQueryTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_CHECKPOINT_QUERY
+        crate::mcp::tool_schema::tool_names::MEMORY_CHECKPOINT_QUERY
     }
     fn description() -> &'static str {
         "Query checkpoints by namespace/condition_type/state, newest-first (#1709)."
@@ -638,7 +638,7 @@ impl McpTool for CheckpointQueryTool {
         "Pillar 1 (#1709): list a namespace's checkpoints, optionally narrowed by condition_type and state."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<CheckpointQueryRequest>()
+        crate::mcp::tool_schema::input_schema_for::<CheckpointQueryRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -651,7 +651,7 @@ pub struct CheckpointVerifyTool;
 
 impl McpTool for CheckpointVerifyTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_CHECKPOINT_VERIFY
+        crate::mcp::tool_schema::tool_names::MEMORY_CHECKPOINT_VERIFY
     }
     fn description() -> &'static str {
         "Fetch a checkpoint by id and verify its attested resolution (#1709)."
@@ -660,7 +660,7 @@ impl McpTool for CheckpointVerifyTool {
         "Pillar 1 (#1709): fetch a checkpoint and verify its Ed25519 attested-resolution signature."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<CheckpointVerifyRequest>()
+        crate::mcp::tool_schema::input_schema_for::<CheckpointVerifyRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

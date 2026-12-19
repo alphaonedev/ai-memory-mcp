@@ -115,6 +115,7 @@ COUNT_NONE = "0"
 DEFAULT_HEAD = "HEAD"
 SELF_TEST_FLAG = "--self-test"
 TESTS_DIR = "tests"
+SRC_DIR = "src"
 CONSOLIDATION_MAP_REL = "scripts/ci/tests_consolidation_map.json"
 MIN_TOKEN_LEN = 3
 TOKEN_SEPARATORS = "_./-"
@@ -140,6 +141,23 @@ OWNED_DEFECT_PREFIX = "manifest-owned-paths gate defect: "
 
 DOCS_ONLY_PATTERNS = ("docs/*", "*.md")
 
+# Core MCP dispatch, governance, audit, protocol, schema, and stdio server
+# modules. Listed explicitly rather than via a recursive directory glob
+# because fnmatch `*` crosses `/` and would match leaf tool handlers under
+# MCP_DIR/tools/.
+MCP_DIR = "src/mcp"
+MCP_CORE_FILES = (
+    "mod.rs", "registry.rs", "profile.rs",
+    "tool_schema.rs", "registry_wire.rs",
+    "protocol.rs", "audit_bridge.rs",
+    "namespace_standard.rs", "governance_gates.rs",
+    "signal_hooks.rs", "backfill.rs",
+    "read_only_tools.rs", "ack_barrier.rs",
+    "dispatch.rs", "dispatch_wrappers.rs",
+    "server.rs", "stdio_drain.rs",
+    "stdio_guard.rs", "shutdown.rs",
+)
+
 # Patterns are shell globs (fnmatch `*` crosses `/`, as bash `case` does).
 # Keep this list audited against the architecture surface; every entry is
 # load-bearing.
@@ -148,10 +166,10 @@ FOUNDATIONAL_PATTERNS = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
     "build.rs", "deny.toml", "rustfmt.toml", "clippy.toml", ".cargo/*",
     # Library / dispatch root + cross-cutting validation
-    "src/lib.rs", "src/main.rs", "src/validate.rs", "src/profile.rs",
-    "src/errors.rs", "src/identity.rs", "src/identity/*",
+    *(f"src/{rel}" for rel in ("lib.rs", "main.rs", "validate.rs", "validate/*", "profile.rs")),
+    *(f"src/{rel}" for rel in ("errors.rs", "errors/*", "identity.rs", "identity/*")),
     # Configuration + boot
-    "src/config.rs", "src/config/*", "src/daemon_runtime.rs",
+    "src/config.rs", "src/config/*", "src/daemon_runtime.rs", "src/daemon_runtime/*",
     "src/bootloader.rs",
     # Schema migrations + the sqlite substrate (every test touching the
     # DB depends on these). #1802 R-05: the storage/mod.rs monolith is
@@ -162,24 +180,25 @@ FOUNDATIONAL_PATTERNS = (
     # SAL trait AND all adapters/submodules touch store consumers. A
     # basename heuristic cannot track cross-backend security contracts.
     "src/store/*",
-    # MCP dispatch surface (touches every MCP tool)
-    "src/mcp/mod.rs", "src/mcp/registry.rs", "src/mcp/profile.rs",
+    # MCP dispatch & core infrastructure surface (touches every MCP tool)
+    *(f"{MCP_DIR}/{name}" for name in MCP_CORE_FILES),
     # Core data model (every test depends on Memory shape)
     "src/models/memory.rs", "src/models/link.rs", "src/models/mod.rs",
     # HTTP topology (every handler depends on transport)
-    "src/handlers/transport.rs", "src/handlers/mod.rs",
+    "src/handlers/transport.rs", f"{SRC_DIR}/handlers/transport/*", "src/handlers/mod.rs",
     "src/handlers/http.rs",
     # #3503: binding, authorization and visibility changes must run every
     # acceptance/attestation/pubkey/federation suite, including explicitly
     # named Cargo.toml targets under tests/acceptance/.
-    "src/handlers/admin.rs", "src/handlers/identity_binding.rs",
-    "src/visibility.rs",
+    "src/handlers/admin[./]*", "src/handlers/identity_binding.rs",
+    *(f"src/{rel}" for rel in ("visibility.rs", "visibility/*")),
     # Federation RECEIVE authorization surface (#2488/#2491): the two
     # `/sync/push` funnels and the shared verdict they both route through.
     # A refused item is a counter bump inside an HTTP 200, so the token
     # heuristic cannot be trusted to select the federation binaries.
-    "src/handlers/federation_receive.rs",
+    "src/handlers/federation_receive[./]*",
     "src/handlers/federation_signing_check.rs",
+    "src/handlers/federation_signing_check/*",
     # #3503 broadens the receive-auth pin to the entire federation tree.
     "src/federation/*",
     # CI + gate scripts (changes to CI itself need full validation)
@@ -193,9 +212,22 @@ FOUNDATIONAL_PATTERNS = (
     # as the gate that reads them.
     "scripts/qc-codegraph-allowlists/*",
     # Recall + governance + signed events (cross-cutting subsystems)
-    "src/reranker.rs", "src/hnsw.rs", "src/embeddings.rs",
-    "src/signed_events.rs", "src/governance/mod.rs",
-    "src/governance/audit.rs", "src/governance/rules.rs",
+    "src/signed_events.rs",
+    *(
+        "src/governance/" + name
+        for name in (
+            "mod.rs", "audit.rs", "audit/*.rs",
+            "deferred_audit.rs", "deferred_audit/*.rs",
+            "agent_action.rs", "agent_action/*.rs", "rules.rs",
+        )
+    ),
+) + tuple(
+    f"src/{rel}"
+    for rel in (
+        "reranker.rs", "reranker/*",
+        "hnsw.rs", "hnsw/*",
+        "embeddings.rs", "embeddings/*",
+    )
 )
 
 # Cheap (millisecond runtime) tests that catch cross-cutting drift the
@@ -470,11 +502,29 @@ def run_self_test():
     check("Cargo.toml is foundational", "yes", yes_no(is_foundational("Cargo.toml")))
     check("src/lib.rs is foundational", "yes", yes_no(is_foundational("src/lib.rs")))
     check("src/validate.rs is foundational", "yes", yes_no(is_foundational("src/validate.rs")))
+    check("src/validate/identity.rs is foundational", "yes", yes_no(is_foundational("src/validate/identity.rs")))
     check("migrations.rs is foundational", "yes", yes_no(is_foundational("src/storage/migrations.rs")))
     check("handlers/memories.rs is NOT foundational", "no", yes_no(is_foundational("src/handlers/memories.rs")))
     check("handlers/admin.rs IS foundational", "yes", yes_no(is_foundational("src/handlers/admin.rs")))
+    check(
+        "handlers/federation_signing_check/verify.rs IS foundational",
+        "yes",
+        yes_no(is_foundational("src/handlers/federation_signing_check/verify.rs")),
+    )
     check("tests/foo.rs is NOT foundational", "no", yes_no(is_foundational("tests/foo.rs")))
     check(".github/workflows/ci.yml IS foundational", "yes", yes_no(is_foundational(".github/workflows/ci.yml")))
+    for rel, expected in (
+        ("errors/messages.rs", "yes"),
+        ("errors_other.rs", "no"),
+        ("visibility/scope_and_title.rs", "yes"),
+        ("visibility_other.rs", "no"),
+    ):
+        check(f"{rel} foundational={expected}", expected, yes_no(is_foundational("src/" + rel)))
+    check(
+        "handlers/transport/auth_helpers.rs IS foundational",
+        "yes",
+        yes_no(is_foundational(f"{SRC_DIR}/handlers/transport/auth_helpers.rs")),
+    )
 
     check("tokenise(memories_query) -> split + denoised", "handlers memories query",
           " ".join(tokenise("src/handlers/memories_query.rs")))

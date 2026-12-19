@@ -147,7 +147,7 @@ pub fn handle_skill_list(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_skill_list ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -176,7 +176,7 @@ pub struct SkillListTool;
 
 impl McpTool for SkillListTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SKILL_LIST
+        crate::mcp::tool_schema::tool_names::MEMORY_SKILL_LIST
     }
     fn description() -> &'static str {
         "List current (non-superseded) skills; body not returned."
@@ -185,7 +185,7 @@ impl McpTool for SkillListTool {
         "L1-5: discovery (name, description, id, namespace, digest, metadata). Use memory_skill_get for body."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SkillListRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SkillListRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Other.name()

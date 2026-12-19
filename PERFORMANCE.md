@@ -13,7 +13,7 @@ when any measured p95 exceeds its target by more than the published 10%
 tolerance (`P95_TOLERANCE = 1.10`, `src/bench.rs`), and the workflow
 propagates that exit code (`--report-only` suppresses the non-zero exit:
 it measures and prints the same FAIL status but always exits 0 —
-`src/bench.rs::verdict`).
+`src/bench/report.rs::verdict`).
 
 > **The Bench workflow is ADVISORY — it does not block a merge.** Its own
 > header says so verbatim ("Bench is advisory (not in required-status-checks)",
@@ -37,7 +37,7 @@ Every row below sits in **exactly one** of four buckets, marked inline:
 - **(no marker)** — exercised by `ai-memory bench` in the advisory Bench
   workflow on every non-docs PR + trunk push. These rows have a real
   `Operation` variant in `src/bench.rs` and a budget mirrored in
-  `src/bench.rs::Operation::target_p95_ms`. The mirror is **discipline,
+  `src/bench/types.rs::Operation::target_p95_ms`. The mirror is **discipline,
   not mechanism**: `operation_targets_match_performance_md` asserts the
   Rust consts against hardcoded literals and never parses this file, so a
   one-sided edit to the table is not detected by any gate.
@@ -257,7 +257,7 @@ ai-memory bench --scale 10000 --verified --json
 ai-memory bench --scale 1000000 --verified --json
 ```
 
-Appended operations (SSOT: `src/bench.rs::Operation::{VerifiedStore,VerifiedRecall}`):
+Appended operations (SSOT: `src/bench/types.rs::Operation::{VerifiedStore,VerifiedRecall}`):
 
 | Operation | Timed path | Budget derivation |
 |---|---|---|
@@ -376,7 +376,7 @@ the WAL but not yet checkpoint-fsync'd.
 `EXTRA`) to fsync the WAL at **every commit**, so an acknowledged
 (`Ok`-returning) write survives a power cut — at a throughput cost.
 Ladder: `AI_MEMORY_DB_SYNCHRONOUS` env > compiled default `NORMAL`
-(SSOT: `src/storage/connection.rs::db_synchronous`). The `asi-hard`
+(SSOT: `src/storage/connection/synchronous.rs::db_synchronous`). The `asi-hard`
 hardened profile (below) pins this to `FULL`.
 
 **Durability class per level (#3553).** `PRAGMA synchronous` is a
@@ -387,7 +387,7 @@ store. The table below is the declaration the certification standard's
 §0.2 durability class is `local-only` at every level (`quorum W-of-N`
 and `replicated+backup` are federation properties, tracked under #3555),
 and the level decides the fsync cadence INSIDE that class. SSOT:
-`src/storage/connection.rs::SynchronousLevel`.
+`src/storage/connection/synchronous.rs::SynchronousLevel`.
 
 | Level | Durability class | fsync cadence (WAL) | RPO on POWER LOSS (not a process crash) | Certified envelope (§0.1 / §5) |
 |---|---|---|---|---|
@@ -587,7 +587,7 @@ write path, whose pinned budget is **< 20 ms p95**
 
 ### Reranker worker-pool memory footprint (#1867 B7-RR-2 / G7-step2)
 
-The neural cross-encoder batcher (`src/reranker.rs::BatchedReranker`) runs
+The neural cross-encoder batcher (`src/reranker/batched.rs::BatchedReranker`) runs
 a pool of worker threads sized to the physical CPU count
 (`resolve_reranker_pool_size()`: `AI_MEMORY_RERANK_POOL_SIZE` when set,
 else `std::thread::available_parallelism()`, clamped to
@@ -772,7 +772,7 @@ non-zero when any p95 exceeds its budget by more than the published
 10% tolerance — the same subcommand the advisory `bench.yml` workflow
 runs (`--report-only` suppresses the non-zero exit: it measures and
 prints the same FAIL status but always exits 0 —
-`src/bench.rs::verdict`).
+`src/bench/report.rs::verdict`).
 
 Two caveats before you compare your run to the published table:
 

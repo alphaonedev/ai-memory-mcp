@@ -51,7 +51,7 @@ defects were root-caused, fixed live, and are corrected in `infra/do-hive/` in t
    the git branch is `release/PG16/1.6.0`). Under `set -e` it aborted the entire provision → bare
    substrate. **Fixed** (`cloud-init-memory.yaml.tpl`).
 2. **#2852** — fed-bootstrap writes the minted `api_key` config to `$XDG_CONFIG_HOME/...`, but
-   `AppConfig::config_path()` (`src/config.rs:7072`) reads `$HOME/.config/...` and **ignores XDG**,
+   `AppConfig::config_path()` (`src/config.rs:150`) reads `$HOME/.config/...` and **ignores XDG**,
    so the api_key was unread → serve fail-closed on the `0.0.0.0` bind (exit 75, 114 restarts).
    **Fixed** — write to the daemon-read path.
 3. **#2853** — base unit has no `WorkingDirectory`; the daemon's local sqlite `ai-memory.db`
@@ -360,7 +360,7 @@ id | namespace | lifecycle_state | agent_id | attest_level | has_write_sig
 
 ## ⭐⭐ The LOAD-BEARING out-of-box proof — `ai:hive-memory-1` resolved ONLY via key-dir
 
-This is what distinguishes #2867's out-of-box fallback from the prior manual-DB-bind round. On postgres the DB `agent_pubkey` registry is `metadata->>'agent_pubkey'` on a per-agent registration memory row in the `_agents` namespace (`PostgresStore::agent_pubkey`, `src/store/postgres.rs:20332`). At node2, verbatim:
+This is what distinguishes #2867's out-of-box fallback from the prior manual-DB-bind round. On postgres the DB `agent_pubkey` registry is `metadata->>'agent_pubkey'` on a per-agent registration memory row in the `_agents` namespace (`PostgresStore::agent_pubkey`, `src/store/postgres/identity_ops.rs`). At node2, verbatim:
 
 ```
 -- node2 DB registry (_agents namespace) — ONLY the content author is DB-bound:

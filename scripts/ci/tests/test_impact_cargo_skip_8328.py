@@ -1583,6 +1583,31 @@ class ForcedFullRuns(unittest.TestCase):
                              "scripts/ci/tests/test_x.py\n")
         self.assertIn("cargo_skip=true", out)
 
+    def test_push_docs_only_skips_strictly_on_main(self):
+        """#10749: push short-circuits ONLY verified docs-only diffs on refs/heads/main."""
+        rules = RULES.read_text()
+        rc, out, _ = run_cli(rules, ["--event-name", "push", "--ref", "refs/heads/main"],
+                             "docs/index.html\n")
+        self.assertEqual(rc, 0)
+        self.assertIn("docs_only=true", out)
+        self.assertIn("cargo_skip=true", out)
+        for non_doc in ("scripts/ci/tests/test_x.py\n", "Cargo.toml\n", "README.md\n"):
+            rc, out, _ = run_cli(rules, ["--event-name", "push", "--ref", "refs/heads/main"], non_doc)
+            self.assertEqual(rc, 0, non_doc)
+            self.assertIn("docs_only=false", out, non_doc)
+            self.assertIn("cargo_skip=false", out, non_doc)
+        for other_ref in ("", "refs/heads/develop", "refs/heads/release/v1.0.3", "refs/tags/v1.0.3"):
+            rc, out, _ = run_cli(rules, ["--event-name", "push", "--ref", other_ref],
+                                 "docs/index.html\n")
+            self.assertEqual(rc, 0, other_ref)
+            self.assertIn("docs_only=false", out, other_ref)
+            self.assertIn("cargo_skip=false", out, other_ref)
+        rc, out, _ = run_cli(rules, ["--event-name", "merge_group", "--ref", "refs/heads/main"],
+                             "docs/index.html\n")
+        self.assertEqual(rc, 0)
+        self.assertIn("docs_only=false", out)
+        self.assertIn("cargo_skip=false", out)
+
     def test_run_cli_ignores_the_callers_cwd(self):
         """#9744-P1: run_cli does not depend on the caller's working directory."""
         empty = scratch_dir()

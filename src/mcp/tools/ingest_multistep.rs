@@ -200,7 +200,7 @@ pub(crate) fn handler_with_mock_responses(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_ingest_multistep ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -230,7 +230,7 @@ pub struct IngestMultistepTool;
 
 impl McpTool for IngestMultistepTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_INGEST_MULTISTEP
+        crate::mcp::tool_schema::tool_names::MEMORY_INGEST_MULTISTEP
     }
     fn description() -> &'static str {
         "Form 3 multi-step ingest: deterministic helpers + LLM stages."
@@ -241,7 +241,7 @@ impl McpTool for IngestMultistepTool {
          trace and stores NOTHING; persist `final_output` yourself with memory_store."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<IngestMultistepRequest>()
+        crate::mcp::tool_schema::input_schema_for::<IngestMultistepRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

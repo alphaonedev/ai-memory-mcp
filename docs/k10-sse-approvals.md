@@ -220,7 +220,7 @@ stream emits an `approval_decided` frame whose `pending_id` matches.
 
 The mirror outbound construction
 ([`src/subscriptions.rs`](../src/subscriptions.rs) `hmac_sha256_hex` /
-`sha256_hex`; config-key docs on [`HooksSubscriptionConfig`](../src/config.rs)) is what
+`sha256_hex`; config-key docs on [`HooksSubscriptionConfig`](../src/config/agent_sections.rs)) is what
 `[hooks.subscription]` peers use to sign their own requests; signers
 must produce byte-identical canonical strings or the verify will
 401.

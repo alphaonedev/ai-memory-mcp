@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
+use super::report::{RecoverReport, RecoverTimer};
 use super::transcript_paths::HostKind;
-use super::{RecoverReport, RecoverTimer};
 use crate::models::field_names;
 use crate::models::{Memory, MemoryKind, RecoverTurnWrite, Tier};
 

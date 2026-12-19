@@ -11,14 +11,15 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::{RpcRequest, handle_request};
+use super::dispatch::handle_request;
+use super::protocol::RpcRequest;
 
 /// #3818 — doc-hidden test accessor for the canonical full tool-name set
 /// (`registry` is `pub(super)`, unreachable from `tests/`).
 #[doc(hidden)]
 #[must_use]
 pub fn all_registry_tool_names_for_test() -> &'static [&'static str] {
-    super::registry::tool_names::ALL
+    super::tool_schema::tool_names::ALL
 }
 
 /// #3818 — doc-hidden test accessor for the record-stop read-only inventory:

@@ -2282,9 +2282,10 @@ class TestStrictLoaderPins8187(unittest.TestCase):
         self.assertIs(canary_job["name"] == "Tier credential canary (#8187)", True)
         for job in (pins, canary_job):
             self.assertIs(job["runs-on"] == "ubuntu-latest", True)
-            self.assertIs(job["timeout-minutes"] == 15, True)
             self.assertIs(job["permissions"] == {"contents": "read"}, True)
             self.assertIs("needs" not in job and "if" not in job, True)
+        self.assertIs(pins["timeout-minutes"] == 15, True)
+        self.assertIs(canary_job["timeout-minutes"] == 25, True)
         skip_name = "TIER_CANARY_8187_SKIP"
         # the canary copy injects its own CANARY_CREDENTIAL entry into every env block; it is not the skip variable
         pin_env = [{k: v for k, v in s["env"].items() if k != canary.CANARY_ENV_KEY} for s in pins["steps"] if "env" in s]

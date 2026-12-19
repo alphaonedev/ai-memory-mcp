@@ -46,7 +46,7 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         "sqlite_finalize_and_disposition",
         1,
     ),
-    ("handlers/memories.rs", "promote_memory", 1),
+    ("handlers/memories/promote.rs", "promote_memory", 1),
     ("identity/session_signer_funnel.rs", "seal_stored_row", 1),
     ("portability/atom_columns.rs", "apply", 1),
     ("storage/consolidate_dest.rs", "CONSOLIDATE_UPSERT_SQL", 1),
@@ -79,32 +79,67 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         "bump_if_user_data_changed",
         1,
     ),
-    ("storage/migrations.rs", "backfill_memory_cids", 1),
-    ("storage/migrations.rs", "migrate", 5),
-    ("storage/mod.rs", "INSERT_IF_NEWER_SQL", 1),
-    ("storage/mod.rs", "INSERT_UPSERT_SQL", 1),
-    ("storage/mod.rs", "SQL_UPDATE_EMBEDDING_NULL_DIM", 1),
-    ("storage/mod.rs", "SQL_UPDATE_EMBEDDING_WITH_DIM", 1),
     (
-        "storage/mod.rs",
+        "storage/migrations/backup_and_backfill.rs",
+        "backfill_memory_cids",
+        1,
+    ),
+    ("storage/migrations/rungs_v36_v63.rs", "apply_v42", 2),
+    ("storage/migrations/rungs_v36_v63.rs", "apply_v54", 1),
+    ("storage/migrations/rungs_v64_v89.rs", "apply_v86", 1),
+    ("storage/migrations/rungs_v64_v89.rs", "apply_v87", 1),
+    ("storage/federation_merge.rs", "INSERT_IF_NEWER_SQL", 1),
+    ("storage/insert_sql.rs", "INSERT_UPSERT_SQL", 1),
+    (
+        "storage/embeddings_write.rs",
+        "SQL_UPDATE_EMBEDDING_NULL_DIM",
+        1,
+    ),
+    (
+        "storage/embeddings_write.rs",
+        "SQL_UPDATE_EMBEDDING_WITH_DIM",
+        1,
+    ),
+    (
+        "storage/sql_constants.rs",
         "SQL_UPDATE_METADATA_AND_UPDATED_AT_BY_ID",
         1,
     ),
-    ("storage/mod.rs", "adopt_legacy_embedding_space", 1),
-    ("storage/mod.rs", "consolidate_with_expected_versions", 1),
-    ("storage/mod.rs", "crypto_erase_record_envelope", 1),
-    ("storage/mod.rs", "forget_scrub_cid_genesis", 1),
-    ("storage/mod.rs", "overwrite_full_row_by_id", 1),
-    ("storage/mod.rs", "reconcile_envelope_owner", 1),
-    ("storage/mod.rs", "reown", 1),
-    ("storage/mod.rs", "restore_archived_for_caller", 1),
-    ("storage/mod.rs", "restore_archived_impl", 1),
-    ("storage/mod.rs", "revoke_agent_pubkey_no_tx", 1),
-    ("storage/mod.rs", "set_row_metadata", 1),
-    ("storage/mod.rs", "stamp_contaminated_descendants_as", 1),
-    ("storage/mod.rs", "stamp_embedding_space_attested", 2),
-    ("storage/mod.rs", "touch", 1),
-    ("storage/mod.rs", "touch_many", 1),
+    (
+        "storage/embeddings_space.rs",
+        "adopt_legacy_embedding_space",
+        1,
+    ),
+    (
+        "storage/consolidate.rs",
+        "consolidate_with_expected_versions",
+        1,
+    ),
+    ("storage/forget_erase.rs", "crypto_erase_record_envelope", 1),
+    ("storage/forget_erase.rs", "forget_scrub_cid_genesis", 1),
+    ("storage/federation_merge.rs", "overwrite_full_row_by_id", 1),
+    ("storage/row_decode.rs", "reconcile_envelope_owner", 1),
+    ("storage/embeddings_space.rs", "reown", 1),
+    (
+        "storage/archive_restore.rs",
+        "restore_archived_for_caller",
+        1,
+    ),
+    ("storage/archive_restore.rs", "restore_archived_impl", 1),
+    ("storage/agents_auth.rs", "revoke_agent_pubkey_no_tx", 1),
+    ("storage/taxonomy_fts.rs", "set_row_metadata", 1),
+    (
+        "storage/lineage_rewind.rs",
+        "stamp_contaminated_descendants_as",
+        1,
+    ),
+    (
+        "storage/embeddings_space.rs",
+        "stamp_embedding_space_attested",
+        2,
+    ),
+    ("storage/crud_read.rs", "touch", 1),
+    ("storage/crud_read.rs", "touch_many", 1),
     ("storage/pubkey_history.rs", "bind_agent_pubkey_no_tx_at", 1),
     (
         "storage/pubkey_history.rs",
@@ -127,7 +162,11 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         "update_with_expected_version_gated",
         1,
     ),
-    ("store/sqlite.rs", "reclassify_memory_kind", 1),
+    (
+        "store/sqlite/embeddings_meta.rs",
+        "reclassify_memory_kind_impl",
+        1,
+    ),
     ("store/sqlite/owner_gate_txn_3957.rs", "arm_interloper", 1),
 ];
 /// Total of [`PINNED_WRITE_SITES_8341`]; a second pin so a table edit that
@@ -143,6 +182,7 @@ fn is_test_file(rel: &str) -> bool {
     name.ends_with("tests.rs")
         || name.contains("_test")
         || name.starts_with("test_")
+        || name.starts_with("tests_")
         || rel.split('/').any(|part| part == "tests")
 }
 

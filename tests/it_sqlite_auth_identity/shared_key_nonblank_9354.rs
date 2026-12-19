@@ -252,17 +252,17 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: deprecated-key row",
     ),
     (
-        "src/store/mod.rs",
+        "src/store/query.rs",
         ".get(&self.key)",
         "unrelated: metadata map key",
     ),
     (
-        "src/store/postgres.rs",
+        "src/store/postgres/crud_read.rs",
         ".map(|m| (m.key.clone(), m.value.clone()));",
         "unrelated: metadata row",
     ),
     (
-        "src/store/sqlite.rs",
+        "src/store/sqlite/crud.rs",
         ".map(|m| (m.key.as_str(), m.value.as_str()));",
         "unrelated: metadata row",
     ),
@@ -388,56 +388,56 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
     ),
     (
         "src/storage/row_attest/tests.rs",
-        ".find(|r| r.key == key_m2)",
-        "unrelated: row-attestation test row key",
-    ),
-    (
-        "src/storage/row_attest/tests.rs",
-        ".find(|r| r.key == key_m2)",
-        "unrelated: row-attestation test row key",
-    ),
-    (
-        "src/storage/row_attest/tests.rs",
-        ".position(|r| r.key == key)",
-        "unrelated: row-attestation test row key",
-    ),
-    (
-        "src/storage/row_attest/tests.rs",
-        ".position(|r| r.key == key_m1)",
-        "unrelated: row-attestation test row key",
-    ),
-    (
-        "src/storage/row_attest/tests.rs",
         ".position(|r| r.table == \"memories\" && r.key == key);",
         "unrelated: row-attestation test row key",
     ),
     (
-        "src/storage/row_attest/tests.rs",
+        "src/storage/row_attest/tests/digest_and_verify_tests.rs",
+        ".find(|r| r.key == key_m2)",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests/digest_and_verify_tests.rs",
+        ".position(|r| r.key == key)",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests/digest_and_verify_tests.rs",
+        ".position(|r| r.key == key_m1)",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests/digest_and_verify_tests.rs",
         ".retain(|r| memory_id_of_key(&r.key).as_deref() != Some(\"m1\"));",
         "unrelated: row-attestation test row key",
     ),
     (
-        "src/storage/row_attest/tests.rs",
-        ".retain(|r| memory_id_of_key(&r.key).as_deref() != Some(\"m2\"));",
-        "unrelated: row-attestation test row key",
-    ),
-    (
-        "src/storage/row_attest/tests.rs",
-        ".retain(|r| memory_id_of_key(&r.key).as_deref() != Some(\"m2\"));",
-        "unrelated: row-attestation test row key",
-    ),
-    (
-        "src/storage/row_attest/tests.rs",
+        "src/storage/row_attest/tests/digest_and_verify_tests.rs",
         "for k in s.key {",
         "unrelated: row-attestation test table key",
     ),
     (
-        "src/storage/row_attest/tests.rs",
+        "src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
+        ".find(|r| r.key == key_m2)",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
+        ".retain(|r| memory_id_of_key(&r.key).as_deref() != Some(\"m2\"));",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
+        ".retain(|r| memory_id_of_key(&r.key).as_deref() != Some(\"m2\"));",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
         "if let Some(r) = f.live.iter_mut().find(|r| r.key == key) {",
         "unrelated: row-attestation test row key",
     ),
     (
-        "src/storage/row_attest/tests.rs",
+        "src/storage/row_attest/tests/oracle_and_ratchet_tests.rs",
         "if let Some(r) = g.live.iter_mut().find(|r| r.key == key) {",
         "unrelated: row-attestation test row key",
     ),

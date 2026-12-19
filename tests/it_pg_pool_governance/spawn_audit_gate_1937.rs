@@ -103,13 +103,129 @@ fn is_test_submodule_file(src_dir: &Path, path: &Path) -> bool {
         .any(|c| c.as_os_str() == "tests")
 }
 
+/// Strip top-level items directly annotated with `#[cfg(all(test, ...))]`
+/// (such as `#[cfg(all(test, unix))] pub(super) fn make_fifo_for_test`),
+/// replacing them with blank lines so remaining line numbers stay exact.
+/// Only accepts positive leading `test,` inside `#[cfg(all(test, ...))]` so
+/// `not(test)` or non-test `cfg` items are never skipped.
+fn strip_cfg_all_test_items(src: &str) -> String {
+    let mut out = Vec::new();
+    let mut pending_attr = false;
+    let mut attr_bracket_depth: i32 = 0;
+    let mut item_brace_depth: i32 = 0;
+    let mut saw_item_open = false;
+
+    for line in src.lines() {
+        let trimmed = line.trim_start();
+        if saw_item_open {
+            item_brace_depth += brace_delta(trimmed);
+            out.push("");
+            if item_brace_depth <= 0 {
+                saw_item_open = false;
+                pending_attr = false;
+                item_brace_depth = 0;
+            }
+            continue;
+        }
+        if pending_attr {
+            out.push("");
+            if attr_bracket_depth > 0 {
+                attr_bracket_depth += bracket_delta(trimmed);
+                continue;
+            }
+            if trimmed.is_empty() || is_comment_line(trimmed) {
+                continue;
+            }
+            if trimmed.starts_with("#[") {
+                attr_bracket_depth = bracket_delta(trimmed);
+                continue;
+            }
+            // Start of the item body gated by #[cfg(all(test, ...))].
+            let delta = brace_delta(trimmed);
+            if trimmed.contains('{') {
+                item_brace_depth = delta;
+                if item_brace_depth > 0 {
+                    saw_item_open = true;
+                } else {
+                    pending_attr = false;
+                }
+            } else if trimmed.ends_with(';') {
+                pending_attr = false;
+            }
+            continue;
+        }
+        if trimmed.starts_with("#[cfg(all(test,") && trimmed.ends_with("))]") {
+            pending_attr = true;
+            attr_bracket_depth = 0;
+            out.push("");
+            continue;
+        }
+        out.push(line);
+    }
+    out.join("\n")
+}
+
+fn bracket_delta(s: &str) -> i32 {
+    let code = s.split("//").next().unwrap_or("");
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    for ch in code.chars() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
+}
+
+fn brace_delta(s: &str) -> i32 {
+    let code = s.split("//").next().unwrap_or("");
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    for ch in code.chars() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
+}
+
 /// Scan a file's PRODUCTION lines (every line outside its `cfg(test)` modules,
-/// from the ONE resolver, #9367, comments stripped) and return the 1-based
-/// production-text line numbers that contain a raw spawn constructor.
+/// from the ONE resolver, #9367, and `#[cfg(all(test, ...))]` helper items,
+/// comments stripped) and return the 1-based production-text line numbers that
+/// contain a raw spawn constructor.
 fn production_spawn_ctor_lines(path: &Path) -> Vec<usize> {
-    let src = cfg_test_modules::strip_cfg_test_inline_mods(
+    let raw = cfg_test_modules::strip_cfg_test_inline_mods(
         &std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
     );
+    let src = strip_cfg_all_test_items(&raw);
     let mut hits = Vec::new();
     for (idx, line) in src.lines().enumerate() {
         let trimmed = line.trim_start();

@@ -296,7 +296,7 @@ fn gate_gc_sweep(
         crate::governance::audit::record_decision(
             caller,
             "allow",
-            crate::mcp::registry::tool_names::MEMORY_GC,
+            crate::mcp::tool_schema::tool_names::MEMORY_GC,
             "",
             crate::governance::audit::ForensicPayload::new()
                 .flag("archived", true)
@@ -335,7 +335,7 @@ fn gate_gc_sweep(
             crate::governance::audit::record_decision(
                 caller,
                 "refuse",
-                crate::mcp::registry::tool_names::MEMORY_GC,
+                crate::mcp::tool_schema::tool_names::MEMORY_GC,
                 ns,
                 crate::governance::audit::ForensicPayload::new().flag("archived", archive),
             );
@@ -354,7 +354,7 @@ fn gate_gc_sweep(
     crate::governance::audit::record_decision(
         caller,
         "allow",
-        crate::mcp::registry::tool_names::MEMORY_GC,
+        crate::mcp::tool_schema::tool_names::MEMORY_GC,
         "",
         crate::governance::audit::ForensicPayload::new()
             .flag("archived", archive)
@@ -427,7 +427,7 @@ pub(super) fn handle_gc(
 
 // --- D1.5 (#986): per-tool McpTool impls for the 4 archive-family tools ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -457,7 +457,7 @@ pub struct ArchiveListTool;
 
 impl McpTool for ArchiveListTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ARCHIVE_LIST
+        crate::mcp::tool_schema::tool_names::MEMORY_ARCHIVE_LIST
     }
     fn description() -> &'static str {
         "List archived (expired) memories."
@@ -466,7 +466,7 @@ impl McpTool for ArchiveListTool {
         "List archived memories. Filter by namespace; paginate via offset/limit."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ArchiveListRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ArchiveListRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Archive.name()
@@ -500,7 +500,7 @@ pub struct ArchivePurgeTool;
 
 impl McpTool for ArchivePurgeTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ARCHIVE_PURGE
+        crate::mcp::tool_schema::tool_names::MEMORY_ARCHIVE_PURGE
     }
     fn description() -> &'static str {
         "Permanently delete archived memories."
@@ -513,7 +513,7 @@ impl McpTool for ArchivePurgeTool {
          absence of an error."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ArchivePurgeRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ArchivePurgeRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Archive.name()
@@ -534,7 +534,7 @@ pub struct ArchiveRestoreTool;
 
 impl McpTool for ArchiveRestoreTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ARCHIVE_RESTORE
+        crate::mcp::tool_schema::tool_names::MEMORY_ARCHIVE_RESTORE
     }
     fn description() -> &'static str {
         "Restore an archived memory back to the active store."
@@ -552,7 +552,7 @@ impl McpTool for ArchiveRestoreTool {
          (archive=false) gc/forget cannot be restored."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ArchiveRestoreRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ArchiveRestoreRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Archive.name()
@@ -580,7 +580,7 @@ pub struct GcTool;
 
 impl McpTool for GcTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_GC
+        crate::mcp::tool_schema::tool_names::MEMORY_GC
     }
     fn description() -> &'static str {
         "Trigger garbage collection on expired memories (archives first WHEN ENABLED)."
@@ -599,7 +599,7 @@ impl McpTool for GcTool {
          them. A HARD (archive=false) sweep is irreversible by design."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<GcRequest>()
+        crate::mcp::tool_schema::input_schema_for::<GcRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Lifecycle.name()
@@ -612,7 +612,7 @@ pub struct ArchiveStatsTool;
 
 impl McpTool for ArchiveStatsTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ARCHIVE_STATS
+        crate::mcp::tool_schema::tool_names::MEMORY_ARCHIVE_STATS
     }
     fn description() -> &'static str {
         "Show archive statistics (total count and per-namespace breakdown)."
@@ -621,7 +621,7 @@ impl McpTool for ArchiveStatsTool {
         "Archive total + per-namespace counts."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ArchiveStatsRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ArchiveStatsRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Archive.name()

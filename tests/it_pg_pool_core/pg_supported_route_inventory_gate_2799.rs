@@ -528,7 +528,7 @@ const EXPECTED_ALLOWLIST_HELPERS: &[&str] = &[
 /// source and return the sets of route-const + path-matcher names it
 /// references.
 fn allowlist_referenced_names() -> (BTreeSet<String>, BTreeSet<String>) {
-    let src = include_str!("../../src/handlers/postgres_gate.rs");
+    let src = include_str!("../../src/handlers/postgres_gate/route_allowlist.rs");
     let start = src
         .find("pub fn postgres_endpoint_supported")
         .expect("postgres_endpoint_supported present");

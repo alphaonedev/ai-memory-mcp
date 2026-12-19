@@ -66,6 +66,14 @@ mod coverage_uplift_3885;
 mod data_integrity_v17;
 #[allow(clippy::doc_markdown, clippy::similar_names)]
 mod detect_contradiction_3387;
+#[cfg(feature = "sal")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::similar_names,
+    clippy::too_many_lines
+)]
+mod detect_contradiction_http_10646;
 #[allow(clippy::needless_update)]
 mod discovery_gate_t1_t3;
 mod dockerfile_manifest_targets_3488;
@@ -155,6 +163,13 @@ mod packaging_exec_lines_parse_3971;
 #[allow(clippy::needless_update)]
 #[allow(clippy::doc_lazy_continuation)]
 mod permissions_mode_gate;
+#[cfg(feature = "sal")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod power_http_cov;
 mod power_loss_durability;
 mod private_tempdir_off_home_7450;
 #[allow(clippy::needless_update)]

@@ -276,7 +276,7 @@ those tests self-skip; pass `--no-threshold-check` to generate
    `src/mcp/registry.rs` by appending one line:
    `RegisteredTool::of::<crate::mcp::<name>::<ToolName>Tool>()`.
 4. Add the handler (the `pub(super) fn handle_<name>(...)`) in the
-   same file and a dispatch arm in `src/mcp/mod.rs::handle_request`.
+   same file and a dispatch arm in `src/mcp/dispatch.rs::handle_request`.
 5. Add a `d1_6_987_tests` mod in the same file that calls the shared
    parity helpers at `crate::mcp::parity_test_helpers::*`
    (`derived_props_for::<<ToolName>Request>()`,

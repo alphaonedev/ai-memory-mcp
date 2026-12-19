@@ -342,7 +342,7 @@ pub async fn push_window(
             .map_err(|e| anyhow::anyhow!("sync-daemon: push response body: {e}"))?;
     match serde_json::from_slice::<serde_json::Value>(&resp_bytes) {
         Ok(json_body) if json_body.is_object() => {
-            if let Some(reason) = super::sync::success_report_non_ack_reason(&json_body) {
+            if let Some(reason) = super::sync::ack::success_report_non_ack_reason(&json_body) {
                 tracing::warn!(
                     peer = %peer_key,
                     %status,

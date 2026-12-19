@@ -1642,10 +1642,17 @@ class OptionBRegion(LedgerCase):
         doc_path = scratch / CERT_REL
         release_blob = subprocess.check_output(["git", "-C", str(HARNESS_ROOT), "show", f"{RELEASE_SHA}:{CERT_REL}"])
         head_text = doc_path.read_text(encoding="utf-8")
-        ledger_tail = head_text[head_text.index(MARKER):]
+        fed_dir = "src" + "/federation"
+        # Phase 3B decomposed outbound_scope.rs (added after RELEASE_SHA, deleted at HEAD),
+        # so it is absent from RELEASE_SHA..HEAD's tree diff even though HEAD's ledger
+        # legitimately records its deletion against the PR base.
+        transient_post_release = {f"- path: {fed_dir}/outbound_scope.rs"}
+        ledger_tail = "\n".join(
+            line for line in head_text[head_text.index(MARKER):].splitlines()
+            if line not in transient_post_release
+        ) + "\n"
         base_doc = release_blob.decode("utf-8").rstrip("\n") + "\n\n" + ledger_tail
         today = REAL_UTC_TODAY().isoformat()
-        fed_dir = "src" + "/federation"
         doc_path.write_text(
             base_doc
             + f"\n### Amendment {today}\n\n"
@@ -1662,7 +1669,6 @@ class OptionBRegion(LedgerCase):
             + "- id: AI_MEMORY_FED_SKIP_PRIVATE_PUSH\n"
             + "- path: src/federation/capped_body.rs\n"
             + f"- path: {fed_dir}/inbound_taint.rs\n"
-            + "- path: src/federation/outbound_scope.rs\n"
             + "- path: src/federation/outbound_scope_serve.rs\n"
             + "- path: src/federation/outbound_scope_serve_tests.rs\n"
             + f"- path: {fed_dir}/peer_reputation.rs\n"

@@ -418,7 +418,7 @@ pub(crate) fn handle_atomise_for_caller(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_atomise ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -450,7 +450,7 @@ pub struct AtomiseTool;
 
 impl McpTool for AtomiseTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_ATOMISE
+        crate::mcp::tool_schema::tool_names::MEMORY_ATOMISE
     }
     fn description() -> &'static str {
         "Decompose a memory into 2-10 atomic propositions; source archived. Smart+ tier."
@@ -459,7 +459,7 @@ impl McpTool for AtomiseTool {
         "WT-1-C: atomise via WT-1-B engine. Atoms = Observation memories with metadata.atom_source_id + derives_from link. Source archived (atomised_into=N). Returns {source_id, atom_ids, atom_count, archived_at}. Idempotent (use force_re_atomise to mint fresh). Too-small sources => {source_too_small:true}. Failures => CURATOR_FAILED / GOVERNANCE_REFUSED envelopes."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<AtomiseRequest>()
+        crate::mcp::tool_schema::input_schema_for::<AtomiseRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

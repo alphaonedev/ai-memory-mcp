@@ -594,3 +594,7 @@ fn postgres(
 #[cfg(test)]
 #[path = "keys_not_durable_10309_tests.rs"]
 mod not_durable_10309_tests;
+
+#[cfg(test)]
+#[path = "keys_cov_tests.rs"]
+mod keys_cov_tests;

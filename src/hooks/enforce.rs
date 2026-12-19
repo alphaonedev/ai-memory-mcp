@@ -23,7 +23,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::chain::ChainResult;
+use super::chain_result::ChainResult;
 use super::config::{FailMode, HookConfig};
 use super::events::HookEvent;
 

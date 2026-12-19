@@ -142,7 +142,7 @@ pub fn handle_deref(
 
 // --- D1.5 (#986): per-tool McpTool impls for memory_offload + memory_deref ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -173,7 +173,7 @@ pub struct OffloadTool;
 
 impl McpTool for OffloadTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_OFFLOAD
+        crate::mcp::tool_schema::tool_names::MEMORY_OFFLOAD
     }
     fn description() -> &'static str {
         "Offload verbatim content; returns ref_id (Family::Power)."
@@ -182,7 +182,7 @@ impl McpTool for OffloadTool {
         "QW-3 follow-up: store verbatim in offloaded_blobs. Returns {ref_id, content_sha256, stored_at}. Dereference via memory_deref. Semantic+ tier."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<OffloadRequest>()
+        crate::mcp::tool_schema::input_schema_for::<OffloadRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -209,7 +209,7 @@ pub struct DerefTool;
 
 impl McpTool for DerefTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_DEREF
+        crate::mcp::tool_schema::tool_names::MEMORY_DEREF
     }
     fn description() -> &'static str {
         "Dereference a memory_offload ref_id (Family::Power)."
@@ -218,7 +218,7 @@ impl McpTool for DerefTool {
         "QW-3 follow-up: sha256-verified lookup. Returns {ref_id, content, stored_at, sha256}. Refuses tampered rows. Semantic+ tier."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<DerefRequest>()
+        crate::mcp::tool_schema::input_schema_for::<DerefRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

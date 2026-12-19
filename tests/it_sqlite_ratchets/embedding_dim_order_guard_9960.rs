@@ -68,6 +68,12 @@ struct Row(&'static str, [usize; 7]);
 
 /// Every file with a non-zero count, written out by hand. A file not listed
 /// here must count zero in every column.
+macro_rules! pg_path {
+    ($sfx:expr) => {
+        concat!("src/store/postgres", $sfx)
+    };
+}
+
 const ALLOWED: &[Row] = &[
     // The argv parser: the only production builder of the order (from both
     // flags) and of the Explicit intent; one conversion call in `run`, two in
@@ -85,7 +91,9 @@ const ALLOWED: &[Row] = &[
     // Declares the policy module.
     Row("src/store/mod.rs", [0, 1, 0, 0, 0, 0, 0]),
     // The conversion's definition and the boot funnel's order-less call.
-    Row("src/store/postgres.rs", [3, 2, 2, 0, 0, 2, 0]),
+    Row(pg_path!(".rs"), [1, 2, 1, 0, 0, 0, 0]),
+    Row(pg_path!("/connect.rs"), [1, 0, 0, 0, 0, 1, 0]),
+    Row(pg_path!("/embedding_dim.rs"), [1, 0, 1, 0, 0, 1, 0]),
     // Integration tests that drive the conversion through the argv order.
     Row(
         "tests/it_pg_pool_core/embedding_dim_migration.rs",

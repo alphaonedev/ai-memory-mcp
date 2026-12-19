@@ -97,7 +97,7 @@ pub(super) fn handle_auto_tag(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_auto_tag ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -115,7 +115,7 @@ pub struct AutoTagTool;
 
 impl McpTool for AutoTagTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_AUTO_TAG
+        crate::mcp::tool_schema::tool_names::MEMORY_AUTO_TAG
     }
     fn description() -> &'static str {
         "LLM-generate tags for a memory (smart/autonomous tier)."
@@ -124,7 +124,7 @@ impl McpTool for AutoTagTool {
         "LLM auto-tagging. Smart/autonomous tier."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<AutoTagRequest>()
+        crate::mcp::tool_schema::input_schema_for::<AutoTagRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

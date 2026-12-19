@@ -353,7 +353,8 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     // no-follow write primitive does not fit. Guard:
     // `agent_key_file::k1_shared_checks_9367_tests::key_file_open_is_read_only_8950_9367`.
     ("src/agent_key_file.rs", 1),
-    ("src/audit.rs", 14),
+    ("src/audit.rs", 5),
+    ("src/audit/sink.rs", 2),
     ("src/background/fts_integrity.rs", 4),
     ("src/bench.rs", 2),
     ("src/cli/agents.rs", 5),
@@ -372,7 +373,7 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/cli/offload.rs", 5),
     ("src/cli/rules.rs", 13),
     ("src/cli/wake_hub.rs", 1),
-    ("src/config.rs", 19),
+    ("src/config.rs", 2),
     ("src/daemon_runtime.rs", 8),
     ("src/embeddings.rs", 1),
     ("src/encryption/escrow.rs", 3),
@@ -389,15 +390,18 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/federation/peer.rs", 1),
     ("src/federation/peer_posture.rs", 1),
     ("src/forensic/bundle.rs", 6),
-    ("src/governance/audit.rs", 37),
+    ("src/governance/audit/chain.rs", 1),
+    ("src/governance/audit/forensic_io.rs", 2),
+    ("src/governance/audit/tail.rs", 1),
     ("src/governance/capability.rs", 3),
-    ("src/governance/deferred_audit.rs", 21),
+    ("src/governance/deferred_audit.rs", 1),
+    ("src/governance/deferred_audit/spool_fs.rs", 5),
     ("src/governance/rules_store.rs", 2),
     ("src/hooks/config.rs", 1),
     ("src/hooks/post_reflect/auto_export.rs", 2),
     ("src/hooks/pre_store/auto_atomise.rs", 1),
     ("src/identity/key_inventory.rs", 4),
-    ("src/identity/keypair.rs", 20),
+    ("src/identity/keypair/fs_ops.rs", 6),
     // #9953 / #9926 / #10083 M2: the one site is the READ-only key-file open of
     // `read_session_key` (src/identity/session_signer.rs, `.read(true)` +
     // `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_NOCTTY`, no create/truncate/write
@@ -455,6 +459,8 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/tls_bootstrap.rs", 1),
     ("src/wake_client/bundle.rs", 4),
     ("src/wake_client/session.rs", 1),
+    // Phase 3B split: read-only `O_NOFOLLOW | O_NONBLOCK` open in `open_checked`.
+    ("src/wake_hub/allowlist_cache.rs", 1),
     ("src/wake_hub/allowlist_reload.rs", 2),
     ("src/wake_hub/delegation_verifier.rs", 1),
     ("src/wake_hub/health.rs", 1),

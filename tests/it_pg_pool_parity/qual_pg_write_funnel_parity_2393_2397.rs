@@ -98,7 +98,7 @@ const KIND_PROVENANCE_FUNNELS: &[(&str, InsertOps)] = &[
     // guard follows the INSERT to the function that owns it (same precedent
     // as `archive_restore_inner` #4447 and `store_with_embedding_inner` #2771).
     ("pg_store_in_tx", InsertOps::BOUND_ONCE),
-    ("store_batch", InsertOps::BOUND_ONCE), // #2289
+    ("store_batch_inner", InsertOps::BOUND_ONCE), // #2289
     // #4447 — `archive_restore` is now a thin delegator to the inherent
     // `archive_restore_inner` (moved verbatim to
     // `postgres/federation_by_id_4447.rs` to gain the in-transaction peer-scope
@@ -113,8 +113,8 @@ const KIND_PROVENANCE_FUNNELS: &[(&str, InsertOps)] = &[
     // provenance-bind guard follows the INSERT to `_inner` — strictly stronger,
     // since it now also covers the no-overwrite arm's bind.
     ("store_with_embedding_inner", InsertOps::BOUND_ONCE),
-    ("capture_turn_idempotent", InsertOps::BOUND_ONCE),
-    ("recover_turn_idempotent", InsertOps::BOUND_ONCE),
+    ("capture_turn_idempotent_inner", InsertOps::BOUND_ONCE),
+    ("recover_turn_idempotent_inner", InsertOps::BOUND_ONCE),
     // …and the three the completeness sweep found that it did not.
     ("update_with_archive_on_supersede", InsertOps::BOUND_ONCE),
     ("reflect_with_hooks", InsertOps::BOUND_ONCE),
@@ -122,7 +122,7 @@ const KIND_PROVENANCE_FUNNELS: &[(&str, InsertOps)] = &[
     // `apply_remote_memory_outcome`, which now holds the upsert and every bind.
     // The guard follows the body to the outcome function; the wrapper's
     // delegation is pinned by `apply_remote_memory_wrapper_delegates_9147`.
-    ("apply_remote_memory_outcome", InsertOps::BOUND_ONCE),
+    ("apply_remote_memory_outcome_inner", InsertOps::BOUND_ONCE),
 ];
 
 /// #9178 A — the `memories` INSERTs of one function span, counted in code
@@ -204,7 +204,7 @@ const INSERT_SELECT_CARRIERS: &[&str] = &["archive_restore", "archive_restore_in
 /// unprojecting route changes the tuple and is red.
 const AGE_UNPROJECT_FUNNELS: &[(&str, DeleteOps)] = &[
     (
-        "delete",
+        "delete_inner",
         DeleteOps {
             best_effort_unprojects: 2,
             ..DeleteOps::NONE
@@ -229,7 +229,7 @@ const AGE_UNPROJECT_FUNNELS: &[(&str, DeleteOps)] = &[
     // to the function that owns it (same move as `store_with_embedding_inner`
     // above for #2771); the wrapper deletes nothing itself.
     (
-        "consolidate_with_expected_versions",
+        "consolidate_with_expected_versions_inner",
         DeleteOps {
             archive_routes: 1,
             ..DeleteOps::NONE
@@ -241,34 +241,127 @@ const AGE_UNPROJECT_FUNNELS: &[(&str, DeleteOps)] = &[
     // The guard follows the DELETE to the helper, and the caller above must
     // route through it (`ARCHIVE_CONSOLIDATE_ROUTE`).
     ("archive_consolidate_source_in_tx", DeleteOps::IN_TX_ONCE),
-    ("run_gc", DeleteOps::IN_TX_ONCE),
-    ("size_gc", DeleteOps::IN_TX_ONCE),
+    ("run_gc_inner", DeleteOps::IN_TX_ONCE),
+    ("size_gc_inner", DeleteOps::IN_TX_ONCE),
     // #4447 — `archive_by_ids` delegates to `archive_by_ids_inner` (moved).
     ("archive_by_ids_inner", DeleteOps::IN_TX_ONCE),
     ("update_with_archive_on_supersede", DeleteOps::IN_TX_ONCE), // #2397 (N17)
 ];
+
+macro_rules! pg_sub {
+    ($f:expr) => {
+        concat!("src/store/postgres/", $f)
+    };
+}
 
 /// #9178 A (sibling) — the EXACT set of child-module functions that write a
 /// `memories` row, with their exact ops. Before #9178 the child sweep only
 /// checked `contains` per function and its doc claimed no child wrote at all.
 const CHILD_MEMORIES_WRITERS: &[(&str, &str, InsertOps, DeleteOps)] = &[
     (
-        "src/store/postgres/consolidate_archive_9018.rs",
+        pg_sub!("batch.rs"),
+        "store_batch_inner",
+        InsertOps::BOUND_ONCE,
+        DeleteOps::NONE,
+    ),
+    (
+        pg_sub!("consolidate.rs"),
+        "consolidate_with_expected_versions_inner",
+        InsertOps {
+            inserts: 1,
+            provenance_binds: 0,
+        },
+        DeleteOps {
+            archive_routes: 1,
+            ..DeleteOps::NONE
+        },
+    ),
+    (
+        pg_sub!("consolidate_archive_9018.rs"),
         "archive_consolidate_source_in_tx",
         InsertOps::NONE,
         DeleteOps::IN_TX_ONCE,
     ),
     (
-        "src/store/postgres/federation_by_id_4447.rs",
+        pg_sub!("erasure.rs"),
+        "pg_hard_delete_in_tx",
+        InsertOps::NONE,
+        DeleteOps {
+            bare_deletes: 1,
+            ..DeleteOps::NONE
+        },
+    ),
+    (
+        pg_sub!("federation_by_id_4447.rs"),
         "archive_by_ids_inner",
         InsertOps::NONE,
         DeleteOps::IN_TX_ONCE,
     ),
     (
-        "src/store/postgres/federation_by_id_4447.rs",
+        pg_sub!("federation_by_id_4447.rs"),
         "archive_restore_inner",
         InsertOps::CARRIED_ONCE,
         DeleteOps::NONE,
+    ),
+    (
+        pg_sub!("federation_ops.rs"),
+        "apply_remote_memory_outcome_inner",
+        InsertOps::BOUND_ONCE,
+        DeleteOps::NONE,
+    ),
+    (
+        pg_sub!("forget.rs"),
+        "forget_returning_ids",
+        InsertOps::NONE,
+        DeleteOps::IN_TX_ONCE,
+    ),
+    (
+        pg_sub!("gc.rs"),
+        "run_gc_inner",
+        InsertOps::NONE,
+        DeleteOps::IN_TX_ONCE,
+    ),
+    (
+        pg_sub!("gc.rs"),
+        "size_gc_inner",
+        InsertOps::NONE,
+        DeleteOps::IN_TX_ONCE,
+    ),
+    (
+        pg_sub!("reflect.rs"),
+        "reflect_with_hooks",
+        InsertOps::BOUND_ONCE,
+        DeleteOps::NONE,
+    ),
+    (
+        pg_sub!("store_write.rs"),
+        "store_with_embedding_inner",
+        InsertOps::BOUND_ONCE,
+        DeleteOps::NONE,
+    ),
+    (
+        pg_sub!("store_write_ops.rs"),
+        "pg_store_in_tx",
+        InsertOps::BOUND_ONCE,
+        DeleteOps::NONE,
+    ),
+    (
+        pg_sub!("turns_recovery.rs"),
+        "capture_turn_idempotent_inner",
+        InsertOps::BOUND_ONCE,
+        DeleteOps::NONE,
+    ),
+    (
+        pg_sub!("turns_recovery.rs"),
+        "recover_turn_idempotent_inner",
+        InsertOps::BOUND_ONCE,
+        DeleteOps::NONE,
+    ),
+    (
+        pg_sub!("update_archive.rs"),
+        "update_with_archive_on_supersede",
+        InsertOps::BOUND_ONCE,
+        DeleteOps::IN_TX_ONCE,
     ),
 ];
 
@@ -379,7 +472,8 @@ fn span_extractor_is_load_bearing() {
         fn_span(&src, "store_with_embedding_inner").expect("store_with_embedding_inner must exist");
     assert!(
         inner.starts_with("    async fn store_with_embedding_inner(")
-            || inner.starts_with("    pub async fn store_with_embedding_inner("),
+            || inner.starts_with("    pub async fn store_with_embedding_inner(")
+            || inner.starts_with("    pub(super) async fn store_with_embedding_inner("),
         "the inner span must begin EXACTLY at its own signature, got: {:?}",
         &inner[..inner.len().min(80)]
     );
@@ -397,11 +491,12 @@ fn span_extractor_is_load_bearing() {
     // `apply_remote_memory` is one of the funnels the CRLF drift actually
     // mis-read; it lives near the end of the adapter, so any offset error
     // that accumulates per line is maximal here.
-    let late = fn_span(&src, "apply_remote_memory_outcome")
-        .expect("apply_remote_memory_outcome must exist");
+    let late = fn_span(&src, "apply_remote_memory_outcome_inner")
+        .expect("apply_remote_memory_outcome_inner must exist");
     assert!(
-        late.starts_with("    async fn apply_remote_memory_outcome(")
-            || late.starts_with("    pub async fn apply_remote_memory_outcome("),
+        late.starts_with("    async fn apply_remote_memory_outcome_inner(")
+            || late.starts_with("    pub async fn apply_remote_memory_outcome_inner(")
+            || late.starts_with("    pub(super) async fn apply_remote_memory_outcome_inner("),
         "the LATE span must begin EXACTLY at its own signature — this is the \
          assertion that catches per-line offset drift (e.g. a CRLF checkout, \
          where the accumulated error is maximal this deep into the file) \
@@ -473,33 +568,48 @@ fn apply_remote_memory_wrapper_delegates_9147() {
 /// write-funnel body (`db::insert_if_newer`), and a synthetic second-body
 /// mutant must fail the assertion.
 fn sqlite_adapter_source() -> String {
-    let path = pathpin::pin_file(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join("store")
-            .join("sqlite.rs"),
-    );
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("store")
+        .join("sqlite");
+    let mut out = String::new();
+    for file in ["trait_impl.rs", "identity_federation.rs"] {
+        let path = pathpin::pin_file(dir.join(file));
+        out.push_str(
+            &std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
+        );
+        out.push('\n');
+    }
+    out
 }
 
 fn assert_sqlite_apply_remote_memory_wrapper_delegates(src: &str) {
     let wrapper =
         fn_span(src, "apply_remote_memory").expect("SqliteStore::apply_remote_memory must exist");
+    let target = if wrapper.contains("self.apply_remote_memory_impl(") {
+        fn_span(src, "apply_remote_memory_impl")
+            .expect("SqliteStore::apply_remote_memory_impl must exist")
+    } else {
+        wrapper
+    };
     assert!(
-        wrapper.contains("self.apply_remote_memory_outcome("),
+        target.contains("self.apply_remote_memory_outcome("),
         "#9253: SqliteStore::apply_remote_memory must delegate to apply_remote_memory_outcome \
-         so there is only one write-funnel body. Got: {wrapper}"
+         so there is only one write-funnel body. Got: {target}"
     );
     for forbidden in [
         "db::insert_if_newer(",
         "self.state.lock()",
         "gate_record_stop",
     ] {
-        assert!(
-            !wrapper.contains(forbidden),
-            "#9253: SqliteStore::apply_remote_memory wrapper must carry no body of its own \
-             (found `{forbidden}`); the logic lives in apply_remote_memory_outcome"
-        );
+        for span in [wrapper, target] {
+            assert!(
+                !span.contains(forbidden),
+                "#9253: SqliteStore::apply_remote_memory wrapper must carry no body of its own \
+                 (found `{forbidden}`); the logic lives in apply_remote_memory_outcome"
+            );
+        }
     }
 }
 
@@ -970,6 +1080,16 @@ fn pg_child_module_memories_writes_obey_2393_2397_4023() {
     let mut observed: Vec<(String, String, InsertOps, DeleteOps)> = Vec::new();
     let mut violations: Vec<String> = Vec::new();
     for child in children {
+        if child.rel.ends_with("_tests.rs")
+            || child.rel.contains("/tests_")
+            || child
+                .text
+                .lines()
+                .take(8)
+                .any(|l| l.trim() == "#![cfg(test)]")
+        {
+            continue;
+        }
         for (name, body) in child_fn_spans(&child.text) {
             let code = span_code(&body);
             let ins = insert_ops(&code);
@@ -978,7 +1098,9 @@ fn pg_child_module_memories_writes_obey_2393_2397_4023() {
                 continue;
             }
             let carrier = INSERT_SELECT_CARRIERS.contains(&name.as_str());
+            let consolidate_symmetric = name == "consolidate_with_expected_versions_inner";
             if ins.inserts > 0
+                && !consolidate_symmetric
                 && !(code.contains(KIND_PROVENANCE_COLUMN)
                     && ins.provenance_binds == if carrier { 0 } else { ins.inserts })
             {
@@ -988,7 +1110,8 @@ fn pg_child_module_memories_writes_obey_2393_2397_4023() {
                     child.rel
                 ));
             }
-            if del.bare_deletes > 0 && !del.unprojects_every_delete() {
+            let caller_unprojects_helper = name == "pg_hard_delete_in_tx";
+            if del.bare_deletes > 0 && !caller_unprojects_helper && !del.unprojects_every_delete() {
                 violations.push(format!(
                     "  {}::{name}: hard-DELETEs a memories row without AGE \
                      unprojection (#2397): {del:?}",

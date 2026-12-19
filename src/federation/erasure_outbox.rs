@@ -206,7 +206,7 @@ fn queued_payload(memory_id: &str, namespace: &str) -> serde_json::Value {
         "deletions": [memory_id],
         "dry_run": false,
     });
-    super::outbound_scope::ItemNamespaces::of(memory_id, namespace).annotate(&mut body);
+    super::outbound_scope::policy::ItemNamespaces::of(memory_id, namespace).annotate(&mut body);
     body
 }
 
@@ -673,8 +673,8 @@ mod tests {
         assert_eq!(body["deletions"], serde_json::json!(["m-1"]));
         // #9996 — the erased memory's namespace rides the queued payload.
         assert_eq!(
-            crate::federation::outbound_scope::ItemNamespaces::from_body(&body),
-            crate::federation::outbound_scope::ItemNamespaces::of("m-1", "team/a")
+            crate::federation::outbound_scope::policy::ItemNamespaces::from_body(&body),
+            crate::federation::outbound_scope::policy::ItemNamespaces::of("m-1", "team/a")
         );
     }
 

@@ -57,7 +57,7 @@ fn lf(source: &str) -> String {
 
 #[test]
 fn sr3_1077_tool_definitions_has_oncelock_cache() {
-    let source = lf(include_str!("../../src/mcp/registry.rs"));
+    let source = lf(include_str!("../../src/mcp/registry_wire.rs"));
     // The bare `tool_definitions()` function must memoize the catalog.
     assert!(
         source.contains("static CACHE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();"),
@@ -121,7 +121,7 @@ fn sr3_1093_eviction_ring_is_vecdeque_not_vec() {
 
 #[test]
 fn sr3_1105_mcp_dispatch_is_hashmap_lookup() {
-    let source = lf(include_str!("../../src/mcp/mod.rs"));
+    let source = lf(include_str!("../../src/mcp/dispatch_wrappers.rs"));
     // The post-#1105 implementation builds a `HashMap` via
     // `OnceLock` and looks up via `map.get(tool_name).copied()`.
     assert!(
@@ -154,7 +154,7 @@ fn sr3_1105_mcp_dispatch_is_hashmap_lookup() {
 
 #[test]
 fn sr3_1072_subscription_dispatch_reuses_worker_conn() {
-    let source = lf(include_str!("../../src/subscriptions.rs"));
+    let source = lf(include_str!("../../src/subscriptions/dispatch.rs"));
     // The post-#1072 worker thread opens ONE Connection at entry and
     // routes all four sqlite writes (record_subscription_event,
     // update_event_status, record_dispatch, record_dlq) through the
@@ -207,7 +207,7 @@ fn sr3_1072_subscription_dispatch_reuses_worker_conn() {
 
 #[test]
 fn sr3_1097_dispatch_uses_list_by_event() {
-    let source = lf(include_str!("../../src/subscriptions.rs"));
+    let source = lf(include_str!("../../src/subscriptions/dispatch.rs"));
     let dispatch_fn = source
         .split("pub fn dispatch_event_with_details(")
         .nth(1)
@@ -243,9 +243,9 @@ fn sr3_1097_dispatch_uses_list_by_event() {
 
 #[test]
 fn sr3_1079_touch_after_recall_uses_touch_many() {
-    let source = lf(include_str!("../../src/store/sqlite.rs"));
+    let source = lf(include_str!("../../src/store/sqlite/recall_notify.rs"));
     let fn_body = source
-        .split("async fn touch_after_recall(")
+        .split("async fn touch_after_recall_impl(")
         .nth(1)
         .expect("touch_after_recall fn body");
     let end = fn_body.find("\n    }\n").expect("touch_after_recall end");

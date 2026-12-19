@@ -12,6 +12,7 @@
 //! fixture to use instead.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// The file the ratchet guards.
 const DOCTOR_SOURCE: &str = include_str!("doctor.rs");
@@ -80,8 +81,8 @@ fn fn_name(line: &str) -> Option<&str> {
     None
 }
 
-/// Scan `source` (comment lines skipped) and return every violation.
-fn scan(source: &str) -> Vec<Violation> {
+/// Scan `source` (comment lines skipped) against `expected_sites`.
+fn scan_with_allowlist(source: &str, expected_sites: &[(&str, usize)]) -> Vec<Violation> {
     let mut violations = Vec::new();
     let mut sites = BTreeMap::<String, usize>::new();
     let mut current_fn = String::from("<module>");
@@ -113,7 +114,7 @@ fn scan(source: &str) -> Vec<Violation> {
             }
         }
     }
-    let allowed: BTreeMap<String, usize> = ALLOWED_MUTATION_SITES
+    let allowed: BTreeMap<String, usize> = expected_sites
         .iter()
         .map(|(name, count)| ((*name).to_owned(), *count))
         .collect();
@@ -123,16 +124,199 @@ fn scan(source: &str) -> Vec<Violation> {
     violations
 }
 
-/// The ratchet over the real file.
+/// Scan `src/cli/doctor.rs` (comment lines skipped) and return every violation.
+fn scan(source: &str) -> Vec<Violation> {
+    scan_with_allowlist(source, ALLOWED_MUTATION_SITES)
+}
+
+/// Recursively collect every `.rs` file under `dir`, failing closed on I/O errors.
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| anyhow::anyhow!("read_dir {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| anyhow::anyhow!("dir entry in {}: {e}", dir.display()))?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| anyhow::anyhow!("stat {}: {e}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            anyhow::bail!("refusing symlink inside doctor tree: {}", path.display());
+        }
+        if meta.is_dir() {
+            collect_rs_files(&path, out)?;
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Scan `src/cli/doctor.rs` and every `.rs` file recursively under `src/cli/doctor/`.
+/// Fails closed if `doctor.rs`, `src/cli/doctor/`, any entry is a symlink or
+/// wrong file type, any file read fails, or UTF-8 decode fails.
+fn scan_doctor_tree(repo_root: &Path) -> Result<Vec<(String, Violation)>, String> {
+    let root_file = repo_root.join("src/cli/doctor.rs");
+    let root_meta = std::fs::symlink_metadata(&root_file)
+        .map_err(|e| format!("stat {}: {e}", root_file.display()))?;
+    if root_meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing symlink at doctor root file: {}",
+            root_file.display()
+        ));
+    }
+    if !root_meta.is_file() {
+        return Err(format!(
+            "expected regular file at doctor root: {}",
+            root_file.display()
+        ));
+    }
+    let root_src = std::fs::read_to_string(&root_file)
+        .map_err(|e| format!("read {}: {e}", root_file.display()))?;
+    let mut findings: Vec<(String, Violation)> = scan(&root_src)
+        .into_iter()
+        .map(|v| ("src/cli/doctor.rs".to_owned(), v))
+        .collect();
+
+    let sub_dir = repo_root.join("src/cli/doctor");
+    let sub_meta = std::fs::symlink_metadata(&sub_dir)
+        .map_err(|e| format!("stat {}: {e}", sub_dir.display()))?;
+    if sub_meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing symlink at doctor directory: {}",
+            sub_dir.display()
+        ));
+    }
+    if !sub_meta.is_dir() {
+        return Err(format!(
+            "expected directory at doctor path: {}",
+            sub_dir.display()
+        ));
+    }
+    let mut sub_files = Vec::new();
+    collect_rs_files(&sub_dir, &mut sub_files).map_err(|e| e.to_string())?;
+    sub_files.sort();
+    for file in sub_files {
+        let rel = file
+            .strip_prefix(repo_root)
+            .unwrap_or(&file)
+            .display()
+            .to_string();
+        let src =
+            std::fs::read_to_string(&file).map_err(|e| format!("read {}: {e}", file.display()))?;
+        for v in scan_with_allowlist(&src, &[]) {
+            findings.push((rel.clone(), v));
+        }
+    }
+    Ok(findings)
+}
+
+/// The ratchet over `src/cli/doctor.rs` and all `src/cli/doctor/**/*.rs` submodules.
 #[test]
 fn doctor_holds_no_hand_rolled_posture_env() {
-    let violations = scan(DOCTOR_SOURCE);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let violations = scan_doctor_tree(root).expect("scan doctor tree (fail closed)");
     assert!(
         violations.is_empty(),
-        "src/cli/doctor.rs builds a posture environment by hand; use {FIXTURE} \
+        "doctor module tree builds a posture environment by hand; use {FIXTURE} \
          (`bare` / `fully_hardened`) instead, or allowlist a non-posture env \
          mutation in ALLOWED_MUTATION_SITES with its reason: {violations:?}"
     );
+    // Keep DOCTOR_SOURCE referenced so the compile-time anchor remains pinned.
+    assert!(!DOCTOR_SOURCE.is_empty());
+}
+
+/// #10121 — submodules under `src/cli/doctor/**/*.rs` are scanned recursively
+/// and missing directories fail closed.
+#[test]
+fn ratchet_refuses_planted_posture_env_in_doctor_submodule_10121() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let doctor_dir = root.join("src/cli/doctor/tests");
+    std::fs::create_dir_all(&doctor_dir).expect("mkdir");
+
+    // Missing doctor.rs fails closed.
+    let err = scan_doctor_tree(root).expect_err("missing doctor.rs must fail closed");
+    assert!(err.contains("doctor.rs"), "unexpected error: {err}");
+
+    let allowed_body: String = ALLOWED_MUTATION_SITES
+        .iter()
+        .map(|(name, count)| {
+            let mutator = concat!("remove", "_var");
+            let calls = format!("unsafe {{ std::env::{mutator}(K) }};\n").repeat(*count);
+            format!("fn {name}() {{\n{calls}}}\n")
+        })
+        .collect();
+    std::fs::write(root.join("src/cli/doctor.rs"), &allowed_body).expect("write doctor.rs");
+
+    // Clean submodule tree passes.
+    std::fs::write(doctor_dir.join("clean.rs"), "fn ok() {}\n").expect("write clean.rs");
+    assert_eq!(scan_doctor_tree(root).expect("clean scan"), Vec::new());
+
+    // Planted posture builder + env mutator in src/cli/doctor/tests/*.rs is refused.
+    let mutator = concat!("set", "_var");
+    let builder = concat!("enforce", "_at_boot");
+    let planted = format!(
+        "fn evil() {{\n    {builder}();\n    unsafe {{ std::env::{mutator}(K, V) }};\n}}\n"
+    );
+    std::fs::write(doctor_dir.join("planted.rs"), planted).expect("write planted.rs");
+    let found = scan_doctor_tree(root).expect("planted scan");
+    assert!(
+        found.iter().any(
+            |(path, v)| path.ends_with("src/cli/doctor/tests/planted.rs")
+                && matches!(v, Violation::PostureBuilder { token, .. } if token == builder)
+        ),
+        "expected PostureBuilder finding in planted.rs: {found:?}"
+    );
+    assert!(
+        found.iter().any(
+            |(path, v)| path.ends_with("src/cli/doctor/tests/planted.rs")
+                && matches!(v, Violation::MutationSites(_))
+        ),
+        "expected MutationSites finding in planted.rs: {found:?}"
+    );
+
+    // Invalid UTF-8 in a submodule fails closed.
+    std::fs::write(doctor_dir.join("bad_utf8.rs"), [0xff_u8, 0xfe]).expect("write bad_utf8.rs");
+    let utf8_err = scan_doctor_tree(root).expect_err("invalid UTF-8 must fail closed");
+    assert!(
+        utf8_err.contains("bad_utf8.rs"),
+        "unexpected error: {utf8_err}"
+    );
+    std::fs::remove_file(doctor_dir.join("bad_utf8.rs")).expect("remove bad_utf8.rs");
+
+    // Symlinks under src/cli/doctor/, at doctor.rs, and at src/cli/doctor/ fail closed.
+    #[cfg(unix)]
+    {
+        let target = root.join("outside.rs");
+        std::fs::write(&target, "fn outside() {}\n").expect("write outside.rs");
+        let sub_link = doctor_dir.join("link.rs");
+        std::os::unix::fs::symlink(&target, &sub_link).expect("symlink submodule");
+        let err = scan_doctor_tree(root).expect_err("symlink submodule must fail closed");
+        assert!(err.contains("refusing symlink"), "unexpected error: {err}");
+        std::fs::remove_file(&sub_link).expect("remove sub_link");
+
+        let root_file = root.join("src/cli/doctor.rs");
+        let saved_root = std::fs::read_to_string(&root_file).expect("save doctor.rs");
+        std::fs::remove_file(&root_file).expect("remove doctor.rs");
+        std::os::unix::fs::symlink(&target, &root_file).expect("symlink doctor.rs");
+        let err = scan_doctor_tree(root).expect_err("symlink doctor.rs must fail closed");
+        assert!(err.contains("refusing symlink"), "unexpected error: {err}");
+        std::fs::remove_file(&root_file).expect("remove root symlink");
+        std::fs::write(&root_file, saved_root).expect("restore doctor.rs");
+
+        let sub_dir = root.join("src/cli/doctor");
+        let moved_dir = root.join("real_doctor_dir");
+        std::fs::rename(&sub_dir, &moved_dir).expect("move doctor dir");
+        std::os::unix::fs::symlink(&moved_dir, &sub_dir).expect("symlink doctor dir");
+        let err = scan_doctor_tree(root).expect_err("symlink doctor dir must fail closed");
+        assert!(err.contains("refusing symlink"), "unexpected error: {err}");
+        std::fs::remove_file(&sub_dir).expect("remove dir symlink");
+        std::fs::rename(&moved_dir, &sub_dir).expect("restore doctor dir");
+    }
+
+    // Missing src/cli/doctor/ directory fails closed.
+    std::fs::remove_dir_all(root.join("src/cli/doctor")).expect("remove doctor dir");
+    let dir_err = scan_doctor_tree(root).expect_err("missing doctor dir must fail closed");
+    assert!(dir_err.contains("stat"), "unexpected error: {dir_err}");
 }
 
 /// The base file, with only the allowlisted functions, scans clean; every

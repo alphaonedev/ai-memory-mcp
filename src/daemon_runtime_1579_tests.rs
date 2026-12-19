@@ -4,8 +4,6 @@
 //! #1579 A3 store-URL redaction regression pin, moved out of `daemon_runtime.rs` (#4090) so the
 //! #4090 capture-isolation guard does not raise the QUAL-10 ceiling.
 
-#![cfg(feature = "sal-postgres")]
-
 use super::*;
 
 /// #1579 A3 (SECURITY) — regression pin: the Postgres SAL boot

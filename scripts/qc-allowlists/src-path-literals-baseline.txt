@@ -10,7 +10,7 @@
 1 .github/workflows/mobile-runtime.yml
 1 .github/workflows/release-shape.yml
 4 .github/workflows/release.yml
-2 .github/workflows/session-boot-lifetime.yml
+4 .github/workflows/session-boot-lifetime.yml
 1 .github/workflows/token-budget.yml
 13 .github/workflows/tool-count-drift.yml
 1 scripts/check-bootstrap-cert-gate.sh

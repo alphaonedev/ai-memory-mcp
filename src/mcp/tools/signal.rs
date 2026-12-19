@@ -588,7 +588,7 @@ pub fn handle_signal_ack_with_hooks(
 
 // --- per-tool McpTool impls (v0.8.0 Pillar 1, #1709) ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -690,7 +690,7 @@ pub struct SignalSendTool;
 
 impl McpTool for SignalSendTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SIGNAL_SEND
+        crate::mcp::tool_schema::tool_names::MEMORY_SIGNAL_SEND
     }
     fn description() -> &'static str {
         "Send a typed, optionally Ed25519-signed inter-agent signal (#1709)."
@@ -699,7 +699,7 @@ impl McpTool for SignalSendTool {
         "Pillar 1 (#1709): create a signal; self-signed when a signing keypair is available."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SignalSendRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SignalSendRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -712,7 +712,7 @@ pub struct SignalReadTool;
 
 impl McpTool for SignalReadTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SIGNAL_READ
+        crate::mcp::tool_schema::tool_names::MEMORY_SIGNAL_READ
     }
     fn description() -> &'static str {
         "Read one signal by id, mark it read, and report verify status (#1709)."
@@ -721,7 +721,7 @@ impl McpTool for SignalReadTool {
         "Pillar 1 (#1709): fetch a signal, stamp read_at, and verify its Ed25519 signature."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SignalReadRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SignalReadRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -734,7 +734,7 @@ pub struct SignalInboxTool;
 
 impl McpTool for SignalInboxTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SIGNAL_INBOX
+        crate::mcp::tool_schema::tool_names::MEMORY_SIGNAL_INBOX
     }
     fn description() -> &'static str {
         "List UNACKED signals for a namespace/recipient — direct + broadcast (#1709)."
@@ -745,7 +745,7 @@ impl McpTool for SignalInboxTool {
          reappears here — read it back with memory_signal_thread or memory_signal_read."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SignalInboxRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SignalInboxRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -758,7 +758,7 @@ pub struct SignalThreadTool;
 
 impl McpTool for SignalThreadTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SIGNAL_THREAD
+        crate::mcp::tool_schema::tool_names::MEMORY_SIGNAL_THREAD
     }
     fn description() -> &'static str {
         "List a signal correlation thread, oldest-first (#1709)."
@@ -767,7 +767,7 @@ impl McpTool for SignalThreadTool {
         "Pillar 1 (#1709): return every signal sharing a correlation_id in thread order."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SignalThreadRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SignalThreadRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()
@@ -780,7 +780,7 @@ pub struct SignalAckTool;
 
 impl McpTool for SignalAckTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SIGNAL_ACK
+        crate::mcp::tool_schema::tool_names::MEMORY_SIGNAL_ACK
     }
     fn description() -> &'static str {
         "Acknowledge a signal by id (#1709)."
@@ -789,7 +789,7 @@ impl McpTool for SignalAckTool {
         "Pillar 1 (#1709): stamp acknowledged_at on a signal; reports whether this call set it."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SignalAckRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SignalAckRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

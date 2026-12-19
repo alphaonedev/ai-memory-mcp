@@ -615,11 +615,12 @@ fn autonomy_llm_impls_forward_the_grounded_summariser_8443() {
     let mut bad = Vec::new();
     let mut seen = 0usize;
     for file in &files {
-        if file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with("_tests.rs") || n == "tests.rs")
-        {
+        if file.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            n.ends_with("_tests.rs")
+                || n == "tests.rs"
+                || n.starts_with("tests_")
+                || n.contains("_tests_")
+        }) {
             continue;
         }
         let text = non_test_region(&fs::read_to_string(file).expect("read source"));

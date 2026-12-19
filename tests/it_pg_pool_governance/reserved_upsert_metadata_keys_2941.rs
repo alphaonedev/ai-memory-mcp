@@ -96,17 +96,19 @@ fn both_backends_preserve_the_same_reserved_key_set() {
     let expected = canonical_sql_list();
     let mut total = 0_usize;
 
+    let pg_src = crate::pg_sources::pg_adapter_concat();
     for (label, src, marker) in [
         (
-            "sqlite",
-            include_str!("../../src/storage/mod.rs"),
+            "sqlite(insert_sql)",
+            include_str!("../../src/storage/insert_sql.rs"),
             "WHERE key IN (",
         ),
         (
-            "postgres",
-            include_str!("../../src/store/postgres.rs"),
-            "WHERE prov.k IN (",
+            "sqlite(federation_merge)",
+            include_str!("../../src/storage/federation_merge.rs"),
+            "WHERE key IN (",
         ),
+        ("postgres", pg_src.as_str(), "WHERE prov.k IN ("),
     ] {
         let sites: Vec<&str> = src.match_indices(marker).map(|(i, _)| &src[i..]).collect();
         assert!(

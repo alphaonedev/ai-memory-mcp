@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::cost::{CostQuery, CostReport};
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::storage as db;
 
 /// Request body for `memory_cost` (no `deny_unknown_fields` per MCP convention).
@@ -52,7 +52,7 @@ pub struct CostTool;
 
 impl McpTool for CostTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_COST
+        crate::mcp::tool_schema::tool_names::MEMORY_COST
     }
 
     fn description() -> &'static str {
@@ -70,7 +70,7 @@ impl McpTool for CostTool {
     }
 
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<CostRequest>()
+        crate::mcp::tool_schema::input_schema_for::<CostRequest>()
     }
 
     fn family() -> &'static str {

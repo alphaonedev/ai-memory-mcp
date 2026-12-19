@@ -38,6 +38,10 @@ mod key_dir_sandbox;
 #[path = "../common/pathpin.rs"]
 mod pathpin;
 
+#[allow(unused_imports)]
+#[path = "../common/pg_sources.rs"]
+mod pg_sources;
+
 #[cfg(unix)]
 #[allow(unused_imports)]
 #[path = "../common/recording_listener.rs"]

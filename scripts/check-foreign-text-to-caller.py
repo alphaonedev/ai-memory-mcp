@@ -131,7 +131,7 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
             if not f.endswith('.rs'): continue
             p = os.path.relpath(os.path.join(dp, f), ROOT)
             base = os.path.basename(p)
-            if base == 'tests.rs' or 'test' in base and base != 'attest.rs' and re.search(r'(_|^)tests?(_|\.)', base): continue
+            if base == 'tests.rs' or '/tests/' in p or 'test' in base and base != 'attest.rs' and re.search(r'(_|^)tests?(_|\.)', base): continue
             raw = open(os.path.join(ROOT, p), encoding='utf-8', errors='replace').read()
             txt = strip_comments(raw)
             # #3760 — a CHAR literal (`'"'`, `'\\''`) is blanked at load (length-preserving): a lone `"`
@@ -313,11 +313,12 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         for hm in re.finditer(r'\bfrom_fn(?:_with_state)?\s*\(', t):
             for nm in _path_args(t, hm.end()-1):
                 HTTP_ROOTS.add(nm)
-    mcp = files.get('src/mcp/mod.rs')
-    if mcp:
-        for hm in re.finditer(r'register_mcp_tool!\s*\(\s*[^,]+,\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)', mcp['text']):
-            MCP_ROOTS.add(last_seg(hm.group(1)))
-        if fns_by_name.get('handle_request'): MCP_ROOTS.add('handle_request')
+    for mcp_name in ('mod.rs', 'dispatch_wrappers.rs'):
+        mcp = files.get(f'src/mcp/{mcp_name}')
+        if mcp:
+            for hm in re.finditer(r'register_mcp_tool!\s*\(\s*[^,]+,\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)', mcp['text']):
+                MCP_ROOTS.add(last_seg(hm.group(1)))
+    if fns_by_name.get('handle_request'): MCP_ROOTS.add('handle_request')
     RESP_SIG_RE = re.compile(r'->\s*(?:[^{;]*?)(?:\bResponse\b|IntoResponse|\(\s*(?:axum::http::|http::)?StatusCode\b|\bJson\s*<)')
     WIRE_ERR_SIG_RE = re.compile(r'->\s*(?:[^{;]*?)Result\s*<.*,\s*String\s*>', re.S)
     def reach(roots, keep, edge=None):
@@ -1088,7 +1089,7 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         if side == 'err':
             ec = callee_err_class(g)
             if ec == 'own': return CLEAN
-            if g.file == 'src/validate.rs': return CLEAN     # the validation module speaks only about the caller's own input
+            if g.file == 'src/validate.rs' or g.file.split('/', 2)[:2] == ['src', 'validate']: return CLEAN     # the validation module speaks only about the caller's own input
             if ec == 'driver': return T(kind_of_type(g.sig), f'{g.name}() returns the driver\'s own error type @ ' + '>'.join(trail))
             # error type String / anyhow / an own enum that CAN wrap a driver error: judged at the callee's
             # own Err SITES — a `?` propagated from a foreign producer, or an `Err(..)` built from one.
@@ -1333,6 +1334,15 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
                 if mm: yield ('deny-reason', mm.group(1) or 'reason', m.start())
 
     # S7: functions whose Err(String) is persisted into a caller-readable record
+    def same_module_tree(a, b):
+        if a == b: return True
+        def mod_root(path):
+            parts = path.split('/')
+            if len(parts) >= 2 and parts[0] == 'src':
+                return parts[1][:-3] if parts[1].endswith('.rs') else parts[1]
+            return path
+        return mod_root(a) == mod_root(b)
+
     RECORD_FNS = set()
     for p, d in files.items():
         text = d['text']
@@ -1346,7 +1356,11 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
                 subj = match_subject(body, arm.start())
                 if subj:
                     for c in re.finditer(r'(?<![A-Za-z0-9_])([a-z_][a-z0-9_]*)\s*\(', subj):
-                        if fns_by_name.get(c.group(1)): RECORD_FNS.add((p, c.group(1)))
+                        cands = fns_by_name.get(c.group(1), [])
+                        same_file = [g for g in cands if g.file == p]
+                        matched = same_file or [g for g in cands if same_module_tree(p, g.file)]
+                        for g in matched:
+                            RECORD_FNS.add((g.file, g.name))
 
     def record_sinks(p):
         text = files[p]['text']
@@ -1364,11 +1378,16 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
 
     # ------------------------------------------------------------- funnel arms
     def funnel_findings():
-        p = 'src/handlers/postgres_gate.rs'
-        if p not in files: return
+        prefix = 'src/handlers/postgres_gate'
+        candidates = [
+            q for q in sorted(files)
+            if (q == prefix + '.rs' or q.startswith(prefix + '/'))
+            and any(g.name == 'store_err_to_response' for g in fns_by_file[q])
+        ]
+        if not candidates: return
+        p = candidates[0]
         text = files[p]['text']
         fn = [g for g in fns_by_file[p] if g.name == 'store_err_to_response']
-        if not fn: return
         g = fn[0]; body = text[g.body_start:g.end]
         # variant text fields from the enum definition
         enum_fields = {}

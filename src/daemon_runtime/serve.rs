@@ -1,0 +1,503 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! HTTP/TLS daemon lifecycle phases, graceful shutdown drain, migration
+//! command, and in-process test harness for [`crate::daemon_runtime`].
+//!
+//! Acyclic layer-1 submodule: imports only sibling leaf modules (`bootstrap`,
+//! `constants`, `tls_posture`) and `crate::*`.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+#[cfg(any(feature = "sal", test, feature = "test-support"))]
+use anyhow::Context;
+use anyhow::Result;
+#[cfg(any(test, feature = "test-support"))]
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+
+use crate::bench_relevance;
+use crate::config::AppConfig;
+#[cfg(any(test, feature = "test-support"))]
+use crate::handlers::{ApiKeyState, AppState};
+#[cfg(feature = "sal")]
+use crate::migrate;
+#[cfg(feature = "sal")]
+use crate::migrate::MigrateArgs;
+use crate::tls;
+use crate::url_display::db_path_display;
+
+use super::bootstrap::ServeBootstrap;
+use super::constants::{SERVER_AUX_TASK_REGISTRY_POISONED, fatal_shutdown};
+use super::tls_posture::{TlsMaterial, cert_peer_binding_boot_warnings};
+
+/// Emit startup banner + hooks enforcement line, install HTTP pre-event
+/// enforcement gate when enabled, initialize Agent Card base URL, and arm
+/// Unix SIGHUP live `[llm]` reload.
+pub(super) fn init_banner_hooks_and_reload(
+    db_path: &Path,
+    app_config: &AppConfig,
+    startup_hooks: Vec<crate::hooks::config::HookConfig>,
+    tls_explicit: bool,
+    addr: &str,
+    bootstrap: &mut ServeBootstrap,
+) {
+    // Round-2 F8 + Round-3 F12 — startup banner. Surfaces the effective
+    // permissions mode (and the v0.7.0 enforce-default migration warning
+    // when the operator has no `[permissions]` block in config) plus the
+    // F12 keypair-autogen result captured by `ensure_and_load_daemon_keypair`
+    // earlier in this fn.
+    let banner_inputs = crate::cli::serve_banner::BannerInputs {
+        // B4 (S5-M3) — `.and_then` (not `.map`) so a partial
+        // `[permissions]` block without `mode = ` collapses to `None`
+        // and the banner's migration WARN fires, matching
+        // `AppConfig::effective_permissions_mode` semantics.
+        configured_permissions_mode: app_config.permissions.as_ref().and_then(|p| p.mode),
+        auto_generated_keypair_path: bootstrap.daemon_keypair_outcome.as_ref().and_then(
+            |o| match o {
+                crate::identity::keypair::EnsureOutcome::Generated { pub_path } => {
+                    Some(pub_path.display().to_string())
+                }
+                _ => None,
+            },
+        ),
+        identity_disabled: matches!(
+            bootstrap.daemon_keypair_outcome,
+            Some(crate::identity::keypair::EnsureOutcome::SkippedDisabled)
+        ),
+    };
+    for line in crate::cli::serve_banner::compose_banner(&banner_inputs) {
+        if line.is_warn() {
+            tracing::warn!("{}", line.message());
+        } else {
+            tracing::info!("{}", line.message());
+        }
+    }
+
+    // #1734 PE-1 — surface the mandatory-hook enforcement posture at boot, in
+    // the same unconditional one-line style as the `permissions: <mode>` line
+    // above. The per-required-event pre-flight ("PreStore: REQUIRED but NO
+    // enabled hook → WILL DENY") lives in `ai-memory doctor --hooks`.
+    tracing::info!(
+        "hooks enforcement: {} ({} required event(s))",
+        app_config.resolve_hooks_enforce_mode().as_str(),
+        app_config.resolve_required_events().len()
+    );
+
+    // #1924 (CWE-288) — INSTALL the process pre-event enforcement gate on the
+    // HTTP daemon, mirroring `run_mcp_server`'s MCP install. Pre-#1924 ONLY the
+    // MCP stdio path installed + consulted the gate; the HTTP write handlers
+    // (POST /api/v1/memories, delete/promote/link/consolidate/reflect) are a
+    // SEPARATE implementation that never routed through `handle_store`, so
+    // `[hooks].enforce_mode = enforce` + a `required_events` entry printed the
+    // banner above and `doctor --hooks` said "WILL DENY" while every
+    // HTTP-routed write silently committed with NO hook running — the exact
+    // silent bypass #1885 closed for MCP, still open for HTTP. Installing here
+    // makes `crate::handlers::create::http_pre_event_gate` (consulted at the top
+    // of each HTTP write handler) actually DENY. Installed ONLY when enforce is
+    // active AND a required event is declared → default (off) deployments never
+    // install it (byte-identical to pre-#1924). Idempotent OnceLock: harmless if
+    // an MCP server on the same process already installed it.
+    {
+        use crate::hooks::HookEnforceMode;
+        let mode = app_config.resolve_hooks_enforce_mode();
+        let required = app_config.resolve_required_events();
+        if mode != HookEnforceMode::Off && !required.is_empty() {
+            let all_hooks = startup_hooks;
+            // `install_pre_event_enforce_gate_for_tests` is the ONLY public
+            // installer for the process-global `PRE_EVENT_ENFORCE_GATE`
+            // (`set_pre_event_enforce_gate` and the gate itself are private to
+            // `src/mcp/mod.rs`). It builds the executor registry from `all_hooks`
+            // and installs the gate exactly as `run_mcp_server` does — the
+            // `_for_tests` suffix names how it was first introduced, not a
+            // test-only guard (it carries no `#[cfg(test)]`). Reused here so the
+            // HTTP daemon shares the identical install path without editing the
+            // MCP module.
+            crate::mcp::install_pre_event_enforce_gate_for_tests(all_hooks, mode, required);
+            tracing::info!(
+                "#1924 — HTTP pre-event enforcement gate installed on the network write surface"
+            );
+        }
+    }
+
+    // #8444 r2: the Agent Card URL is configured or daemon-derived, never from headers.
+    crate::a2a::init_card_base_url(tls_explicit, &addr);
+    tracing::info!("database: {}", db_path_display(db_path));
+
+    // v1.0.0 #2166 — SIGHUP live `[llm]` reload. On unix, install a SIGHUP
+    // handler that re-resolves + rebuilds the `[llm]` client and atomically
+    // hot-swaps it (plus the `memory_capabilities` model surface) into the
+    // shared AppState — a `[llm]` model/provider change WITHOUT a daemon
+    // restart. NOTE: SIGHUP's default disposition TERMINATES the process;
+    // installing this handler DELIBERATELY converts kill→reload (the
+    // conventional daemon-reload pattern — a CHANGELOG-worthy behavior
+    // change). Validate-before-swap: a broken/typo'd config KEEPS the
+    // current working client (see `crate::reload::reload_http_llm`). The
+    // rebuild re-runs the #1963 inference-egress gate, so a reload can
+    // legitimately DISABLE the client. The `Arc` handles are cloned BEFORE
+    // `bootstrap.app_state` is moved into the router below.
+    #[cfg(unix)]
+    {
+        let reload_llm = Arc::clone(&bootstrap.app_state.llm);
+        let reload_models = Arc::clone(&bootstrap.app_state.resolved_models);
+        let reload_tier = app_config.effective_tier(None);
+        let reload_db = db_path.to_path_buf();
+        bootstrap.task_handles.push(tokio::spawn(async move {
+            let mut hup =
+                match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+                    Ok(sig) => sig,
+                    Err(e) => {
+                        tracing::warn!("SIGHUP [llm] reload listener unavailable: {e} (#2166)");
+                        return;
+                    }
+                };
+            tracing::info!(
+                "SIGHUP [llm] hot-reload armed — send SIGHUP to reload config.toml [llm] (#2166)"
+            );
+            while hup.recv().await.is_some() {
+                crate::reload::reload_http_llm(
+                    &reload_llm,
+                    &reload_models,
+                    reload_tier,
+                    &reload_db,
+                )
+                .await;
+            }
+        }));
+    }
+}
+
+/// Prepared TLS / mTLS listener configuration ready for `axum_server::bind`.
+pub(super) struct PreparedTlsListener {
+    pub(super) tls_config: axum_server::tls_rustls::RustlsConfig,
+    pub(super) cert_peer_bindings: Option<std::collections::HashMap<[u8; 32], String>>,
+    pub(super) agent_table: Option<Arc<crate::mtls_agent_binding::AgentBindingTable>>,
+    pub(super) socket_addr: std::net::SocketAddr,
+}
+
+/// Load TLS/mTLS rustls config, certificate-to-agent binding table, spawn the
+/// daily managed-certificate renewal task when `material.managed`, and emit
+/// mTLS cert-peer binding boot warnings.
+pub(super) async fn prepare_tls_listener(
+    material: &TlsMaterial,
+    host: &str,
+    addr: &str,
+    mtls_allowlist: Option<&Path>,
+    server_aux_tasks_for_run: &Arc<std::sync::Mutex<Vec<JoinHandle<()>>>>,
+) -> Result<PreparedTlsListener> {
+    let cert = &material.cert_path;
+    let key = &material.key_path;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let tls_config = if let Some(allowlist_path) = mtls_allowlist {
+        tracing::info!(
+            "mTLS enabled — client certs required. Allowlist: {}",
+            allowlist_path.display()
+        );
+        tls::load_mtls_rustls_config(cert, key, allowlist_path).await?
+    } else {
+        tracing::warn!(
+            "TLS enabled but mTLS NOT configured — no client certificate \
+             is requested, so the TLS transport admits any client; the sync \
+             endpoints (/api/v1/sync/push, /api/v1/sync/since) still refuse a \
+             peer that is not enrolled (AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS=1 \
+             lifts that). Set --mtls-allowlist for production peer-mesh \
+             deployments (red-team #231)."
+        );
+        tls::load_rustls_config(cert, key).await?
+    };
+    let agent_table = crate::mtls_agent_binding::boot_from_env(mtls_allowlist).await?;
+    tracing::info!("ai-memory listening on https://{addr}");
+    let socket_addr: std::net::SocketAddr = addr.parse()?;
+
+    if material.managed {
+        let reload = tls_config.clone();
+        let host = host.to_string();
+        let renewal_task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(
+                    crate::tls_bootstrap::RENEWAL_CHECK_INTERVAL_SECS,
+                ))
+                .await;
+                let key_dir = match crate::identity::keypair::default_key_dir() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        tracing::error!(
+                            target: crate::transit_encryption::TRACING_TARGET,
+                            error = %e,
+                            "#3709: certificate renewal check FAILED (key directory); \
+                             the listener keeps its current certificate — fix before it \
+                             expires: {}",
+                            crate::transit_encryption::REMEDY_TLS_RENEW
+                        );
+                        continue;
+                    }
+                };
+                let _tick = crate::tls_bootstrap::renewal_tick(&reload, &key_dir, &host).await;
+            }
+        });
+        server_aux_tasks_for_run
+            .lock()
+            .expect(SERVER_AUX_TASK_REGISTRY_POISONED)
+            .push(renewal_task);
+    }
+
+    let cert_peer_bindings = if mtls_allowlist.is_some() {
+        tls::cert_peer_binding_map_from_env()?
+    } else {
+        None
+    };
+    for warning in cert_peer_binding_boot_warnings(
+        tls::cert_peer_binding_mode(),
+        mtls_allowlist.is_some(),
+        cert_peer_bindings.as_ref().is_some_and(|m| !m.is_empty()),
+        crate::federation::signing::require_sig(),
+    ) {
+        tracing::warn!(target: "federation::attestation", "{warning}");
+    }
+    if let Some(bindings) = &cert_peer_bindings {
+        tracing::info!(
+            bound_fingerprints = bindings.len(),
+            "mTLS cert↔x-peer-id binding active (#2045 L6); posture: {:?}",
+            tls::cert_peer_binding_mode()
+        );
+    }
+    Ok(PreparedTlsListener {
+        tls_config,
+        cert_peer_bindings,
+        agent_table,
+        socket_addr,
+    })
+}
+
+/// Abort and join all background tasks, wait for tracked blocking tasks,
+/// drain subscription dispatches, and flush the deferred-audit supervisor
+/// before final witness/WAL certification.
+pub(super) async fn quiesce_and_drain_before_certification(
+    task_handles: Vec<JoinHandle<()>>,
+    blocking_tasks: Arc<std::sync::atomic::AtomicUsize>,
+    deferred_audit_shutdown: crate::governance::deferred_audit::DeferredAuditShutdown,
+    drain_metrics: crate::governance::deferred_audit::DeferredAuditMetrics,
+) -> Result<()> {
+    for task in &task_handles {
+        task.abort();
+    }
+    let task_join_deadline = tokio::time::Instant::now()
+        + crate::governance::deferred_audit::DEFAULT_SHUTDOWN_DRAIN_TIMEOUT;
+    for task in task_handles {
+        match tokio::time::timeout_at(task_join_deadline, task).await {
+            Err(_) => {
+                return Err(fatal_shutdown(
+                    "background writer shutdown deadline exceeded",
+                ));
+            }
+            Ok(Err(error)) if !error.is_cancelled() => {
+                tracing::error!(%error, "background writer task failed before shutdown");
+                return Err(fatal_shutdown("background writer task failed"));
+            }
+            Ok(Ok(())) | Ok(Err(_)) => {}
+        }
+    }
+    while blocking_tasks.load(Ordering::SeqCst) != 0 {
+        if tokio::time::Instant::now() >= task_join_deadline {
+            return Err(fatal_shutdown("blocking writer shutdown deadline exceeded"));
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let drain = crate::subscriptions::drain_dispatches_with_report(
+        crate::subscriptions::shutdown_drain_timeout(),
+    )
+    .await;
+    drain.log_miss("daemon");
+    if !drain.drained {
+        return Err(fatal_shutdown(
+            "subscription dispatch shutdown deadline exceeded",
+        ));
+    }
+    match deferred_audit_shutdown
+        .close_and_flush(crate::governance::deferred_audit::DEFAULT_SHUTDOWN_DRAIN_TIMEOUT)
+        .await
+    {
+        Ok(true) => {
+            tracing::info!(
+                "deferred-audit queue drained ({} refusals accounted) — checkpointing WAL",
+                drain_metrics.submitted_count()
+            );
+        }
+        Ok(false) => {
+            return Err(fatal_shutdown(
+                "deferred-audit shutdown deadline exceeded; durable spool retained for boot recovery",
+            ));
+        }
+        Err(error) => {
+            tracing::error!(%error, "deferred-audit supervisor failed during shutdown");
+            return Err(fatal_shutdown(
+                "deferred-audit supervisor failed; durable spool retained for boot recovery",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// L10 (Wave-2) relevance-at-scale sub-mode of `bench`.
+pub(super) fn cmd_bench_relevance(k: usize, scale: Option<usize>, json: bool) -> Result<()> {
+    let k = k.max(1);
+    let scales: Vec<usize> = match scale {
+        Some(s) => vec![s.clamp(1, crate::bench::MAX_SCALE)],
+        None => bench_relevance::DEFAULT_RELEVANCE_SCALES.to_vec(),
+    };
+    let results = bench_relevance::run(&scales, k)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "mode": "relevance-at-scale",
+                "k": k,
+                "results": results,
+            }))?
+        );
+    } else {
+        print!("{}", bench_relevance::render_table(&results));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "sal")]
+pub(super) async fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
+    // v1.0.0 #3435 — the SOURCE is opened through the read-only,
+    // never-creating funnel: a mistyped `--from` is a typed refusal, not a
+    // freshly-created empty store reported as a `memories_read: 0` success.
+    // #4600 — each endpoint comes from its plain flag or its `*-url-file`
+    // twin (5-agent vote (4d3ea1c5)); neither store-url env channel is read.
+    let from_url = migrate::resolve_endpoint(
+        "--from",
+        "--from-url-file",
+        args.from.as_deref(),
+        args.from_url_file.as_deref(),
+    )?;
+    let to_url = migrate::resolve_endpoint(
+        "--to",
+        "--to-url-file",
+        args.to.as_deref(),
+        args.to_url_file.as_deref(),
+    )?;
+    let src = migrate::open_source_store(&from_url)
+        .await
+        .context("open source store")?;
+    let report = if args.dry_run {
+        // v1.0.0 #3435 — a dry run has NO destination in scope at all.
+        // `open_store` would `Connection::open` (CREATE) a missing `--to`
+        // path and replay the schema ladder over it; sizing a migration must
+        // leave the filesystem exactly as it found it.
+        migrate::plan(src.as_ref(), args.batch, args.namespace.clone()).await
+    } else {
+        let dst = migrate::open_store(&to_url)
+            .await
+            .context("open destination store")?;
+        migrate::migrate(
+            src.as_ref(),
+            dst.as_ref(),
+            args.batch,
+            args.namespace.clone(),
+            false,
+        )
+        .await
+    };
+    // #1579 A3 (SECURITY) — the migrate report echoes both store URLs;
+    // mask the userinfo password so credentials never land in stdout /
+    // captured CI logs.
+    let from_display = crate::url_display::store_url_display(&from_url);
+    let to_display = crate::url_display::store_url_display(&to_url);
+    if args.json {
+        let value = migrate::render_report_json(&report, &from_display, &to_display);
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        print!(
+            "{}",
+            migrate::render_report_text(&report, &from_display, &to_display)
+        );
+    }
+    if !report.errors.is_empty() {
+        anyhow::bail!("migration completed with {} error(s)", report.errors.len());
+    }
+    Ok(())
+}
+
+/// Run the HTTP daemon (plain HTTP, no TLS) with a programmable shutdown.
+///
+/// #3705 — TEST HARNESS ONLY. The product never binds a plaintext listener
+/// ("only encrypted data in transit"); this and its two variants exist for
+/// in-process tests of the router and are compiled out of the production
+/// library (`cfg(any(test, feature = "test-support"))`).
+///
+/// Mirrors the `else` branch of `serve()` in pre-W6 `main.rs` (the non-TLS
+/// path). Builds the production `Router` via `build_router`, binds a
+/// `TcpListener` to `addr`, and runs `axum::serve` with a graceful-shutdown
+/// future that resolves when `shutdown.notify_one()` is called.
+///
+/// Tests pass a known port (pick one via `free_port()` and pass
+/// `127.0.0.1:<port>`). The function returns when shutdown completes;
+/// callers can `tokio::spawn` it and `notify` to stop.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn serve_http_with_shutdown(
+    addr: &str,
+    api_key_state: ApiKeyState,
+    app_state: AppState,
+    shutdown: Arc<Notify>,
+) -> Result<()> {
+    serve_http_with_shutdown_future(addr, api_key_state, app_state, async move {
+        shutdown.notified().await;
+    })
+    .await
+}
+
+/// Variant of [`serve_http_with_shutdown`] that takes an arbitrary shutdown
+/// future. This is an in-process harness surface; production [`serve`] uses
+/// `axum_server::Handle` for a bounded grace period and performs writer drains
+/// plus final certification only after the listener has quiesced.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn serve_http_with_shutdown_future<F>(
+    addr: &str,
+    api_key_state: ApiKeyState,
+    app_state: AppState,
+    shutdown: F,
+) -> Result<()>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    serve_http_with_shutdown_future_and_timeout(
+        addr,
+        api_key_state,
+        app_state,
+        Duration::from_secs(crate::config::DEFAULT_REQUEST_TIMEOUT_SECS),
+        shutdown,
+    )
+    .await
+}
+
+/// v0.7.0 H7 (round-2) — variant of [`serve_http_with_shutdown_future`]
+/// that accepts an explicit per-request timeout. Used by tests to
+/// drive the slow-POST edge directly.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn serve_http_with_shutdown_future_and_timeout<F>(
+    addr: &str,
+    api_key_state: ApiKeyState,
+    app_state: AppState,
+    request_timeout: Duration,
+    shutdown: F,
+) -> Result<()>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let app = crate::build_router_with_timeout(api_key_state, app_state, request_timeout);
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("bind {addr}"))?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await
+        .context("axum::serve")?;
+    Ok(())
+}

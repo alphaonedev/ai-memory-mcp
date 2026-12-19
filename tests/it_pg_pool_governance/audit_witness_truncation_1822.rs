@@ -588,11 +588,7 @@ fn strict_shutdown_witness_propagates_anchor_append_failure() {
 
 #[test]
 fn pg_append_chokepoint_references_witness_and_watermark_emitters() {
-    let src = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/store/postgres.rs"
-    ))
-    .expect("read postgres.rs");
+    let src = crate::pg_sources::pg_adapter_concat();
     // The pg chokepoint must wire the #1850 watermark (item 7) ... #7241: it
     // builds a pending anchor in the tx, and the commit helper records it
     // only AFTER the COMMIT succeeds (never for a rolled-back append).

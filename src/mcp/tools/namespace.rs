@@ -5,7 +5,7 @@
 
 use crate::identity::sentinels;
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::GovernancePolicy;
 use crate::models::field_names;
 use crate::{db, validate};
@@ -47,7 +47,7 @@ pub struct NamespaceSetStandardTool;
 
 impl McpTool for NamespaceSetStandardTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_NAMESPACE_SET_STANDARD
+        crate::mcp::tool_schema::tool_names::MEMORY_NAMESPACE_SET_STANDARD
     }
     fn description() -> &'static str {
         "Set a memory as the standard/policy for a namespace."
@@ -56,7 +56,7 @@ impl McpTool for NamespaceSetStandardTool {
         "Standard memory auto-prepended to recall + session_start. Rule layering: global '*' + parent chain + namespace. Task 1.8: governance policy merged into metadata. P4/G1: inherit flag."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<NamespaceSetStandardRequest>()
+        crate::mcp::tool_schema::input_schema_for::<NamespaceSetStandardRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Governance.name()
@@ -81,7 +81,7 @@ pub struct NamespaceGetStandardTool;
 
 impl McpTool for NamespaceGetStandardTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_NAMESPACE_GET_STANDARD
+        crate::mcp::tool_schema::tool_names::MEMORY_NAMESPACE_GET_STANDARD
     }
     fn description() -> &'static str {
         "Get the standard/policy memory for a namespace."
@@ -90,7 +90,7 @@ impl McpTool for NamespaceGetStandardTool {
         "Returns the standard. inherit=true (Task 1.6) returns the resolved chain (global '*' -> ancestors -> namespace)."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<NamespaceGetStandardRequest>()
+        crate::mcp::tool_schema::input_schema_for::<NamespaceGetStandardRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Governance.name()
@@ -118,7 +118,7 @@ pub struct NamespaceClearStandardTool;
 
 impl McpTool for NamespaceClearStandardTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_NAMESPACE_CLEAR_STANDARD
+        crate::mcp::tool_schema::tool_names::MEMORY_NAMESPACE_CLEAR_STANDARD
     }
     fn description() -> &'static str {
         "Clear the standard/policy for a namespace."
@@ -127,7 +127,7 @@ impl McpTool for NamespaceClearStandardTool {
         "Clear the namespace standard."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<NamespaceClearStandardRequest>()
+        crate::mcp::tool_schema::input_schema_for::<NamespaceClearStandardRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Governance.name()
@@ -618,17 +618,17 @@ pub fn handle_namespace_get_standard(
     // Task 1.6: --inherit returns the full resolved chain, most-general-first.
     let inherit = params["inherit"].as_bool().unwrap_or(false);
     if inherit {
-        let chain = super::build_namespace_chain(conn, namespace);
+        let chain = super::namespace_standard::build_namespace_chain(conn, namespace);
         let mut standards: Vec<Value> = Vec::new();
         let mut withheld: usize = 0;
         for link in &chain {
-            match super::lookup_namespace_standard(conn, link, caller) {
-                super::StandardLookup::Absent => {}
+            match super::namespace_standard::lookup_namespace_standard(conn, link, caller) {
+                super::namespace_standard::StandardLookup::Absent => {}
                 // #2537 — a chain link the caller may not read contributes a
                 // count and nothing else (never the namespace name, which
                 // would leak the resolved ancestor path).
-                super::StandardLookup::Withheld => withheld += 1,
-                super::StandardLookup::Visible(std) => {
+                super::namespace_standard::StandardLookup::Withheld => withheld += 1,
+                super::namespace_standard::StandardLookup::Visible(std) => {
                     let gov = match std["id"].as_str() {
                         Some(sid) => standard_governance_response(conn, sid, &std["metadata"])
                             .map_err(|e| {
@@ -668,46 +668,48 @@ pub fn handle_namespace_get_standard(
     let standard_id = db::get_namespace_standard(conn, namespace)
         .map_err(|e| crate::mcp::error_text::mcp_foreign_err(CTX_NAMESPACE_GET_STANDARD, e))?;
     match standard_id {
-        Some(id) => match super::lookup_namespace_standard(conn, namespace, caller) {
-            super::StandardLookup::Visible(std) => {
-                // v0.7.0 #1326 — surface the FULL `metadata.governance`
-                // blob, not just the typed `GovernancePolicy` whitelist.
-                // The typed struct omits caller-supplied free fields
-                // like `require_approval_above_depth` (read by
-                // `storage::resolve_require_approval_above_depth`)
-                // which means set_standard would silently round-trip
-                // them into the DB while get_standard returned a
-                // policy blob that didn't surface them. The fix:
-                // start from the typed policy as the base (so default
-                // fields like `write`/`promote`/`delete`/`approver`/
-                // `inherit` populate), then layer the raw blob keys
-                // back on top — preserving every field the operator
-                // sent on set, including off-struct fields.
-                let gov =
-                    standard_governance_response(conn, &id, &std["metadata"]).map_err(|e| {
-                        crate::mcp::error_text::mcp_foreign_err(CTX_NAMESPACE_GET_STANDARD, e)
-                    })?;
-                Ok(json!({
+        Some(id) => {
+            match super::namespace_standard::lookup_namespace_standard(conn, namespace, caller) {
+                super::namespace_standard::StandardLookup::Visible(std) => {
+                    // v0.7.0 #1326 — surface the FULL `metadata.governance`
+                    // blob, not just the typed `GovernancePolicy` whitelist.
+                    // The typed struct omits caller-supplied free fields
+                    // like `require_approval_above_depth` (read by
+                    // `storage::resolve_require_approval_above_depth`)
+                    // which means set_standard would silently round-trip
+                    // them into the DB while get_standard returned a
+                    // policy blob that didn't surface them. The fix:
+                    // start from the typed policy as the base (so default
+                    // fields like `write`/`promote`/`delete`/`approver`/
+                    // `inherit` populate), then layer the raw blob keys
+                    // back on top — preserving every field the operator
+                    // sent on set, including off-struct fields.
+                    let gov =
+                        standard_governance_response(conn, &id, &std["metadata"]).map_err(|e| {
+                            crate::mcp::error_text::mcp_foreign_err(CTX_NAMESPACE_GET_STANDARD, e)
+                        })?;
+                    Ok(json!({
+                        "namespace": namespace,
+                        (field_names::STANDARD_ID): id,
+                        "title": std["title"].clone(),
+                        "content": std["content"].clone(),
+                        "priority": std["priority"].clone(),
+                        (field_names::GOVERNANCE): gov,
+                    }))
+                }
+                // #2537 — honest, body-free, and NOT an existence oracle: the id
+                // is withheld too, so the caller learns only that a standard
+                // exists here which they may not read.
+                super::namespace_standard::StandardLookup::Withheld => Ok(json!({
                     "namespace": namespace,
-                    (field_names::STANDARD_ID): id,
-                    "title": std["title"].clone(),
-                    "content": std["content"].clone(),
-                    "priority": std["priority"].clone(),
-                    (field_names::GOVERNANCE): gov,
-                }))
+                    (field_names::STANDARD_ID): null,
+                    (field_names::STANDARDS_WITHHELD): 1,
+                })),
+                super::namespace_standard::StandardLookup::Absent => Ok(
+                    json!({"namespace": namespace, (field_names::STANDARD_ID): id, "warning": "standard memory not found — may have been deleted"}),
+                ),
             }
-            // #2537 — honest, body-free, and NOT an existence oracle: the id
-            // is withheld too, so the caller learns only that a standard
-            // exists here which they may not read.
-            super::StandardLookup::Withheld => Ok(json!({
-                "namespace": namespace,
-                (field_names::STANDARD_ID): null,
-                (field_names::STANDARDS_WITHHELD): 1,
-            })),
-            super::StandardLookup::Absent => Ok(
-                json!({"namespace": namespace, (field_names::STANDARD_ID): id, "warning": "standard memory not found — may have been deleted"}),
-            ),
-        },
+        }
         None => Ok(json!({"namespace": namespace, (field_names::STANDARD_ID): null})),
     }
 }

@@ -1,0 +1,386 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+//
+// Unit tests for delta helpers, `ChainResult`/`AskUserPrompt` equality,
+// eviction/observer helpers, pre-event subscription dispatch, and PE-1
+// (#1885) mandatory-presence dispatch gating.
+
+use super::delta::{apply_delta_to_payload, merge_delta_into};
+use super::*;
+use crate::hooks::config::{FailMode, HookMode};
+use crate::hooks::enforce::HookEnforceMode;
+use serde_json::json;
+use std::path::PathBuf;
+
+// ---- helper-function direct coverage -----------------------------------
+
+#[test]
+fn apply_delta_overwrites_top_level_object_keys() {
+    let mut payload = json!({"title": "old", "untouched": "keep"});
+    let delta = MemoryDelta {
+        title: Some("new".into()),
+        tags: Some(vec!["t".into()]),
+        ..Default::default()
+    };
+    apply_delta_to_payload(&mut payload, &delta);
+    assert_eq!(payload["title"], json!("new"));
+    assert_eq!(payload["tags"], json!(["t"]));
+    assert_eq!(
+        payload["untouched"],
+        json!("keep"),
+        "untouched payload fields must survive merge"
+    );
+}
+
+#[test]
+fn apply_delta_replaces_non_object_payload() {
+    let mut payload = json!("scalar");
+    let delta = MemoryDelta {
+        title: Some("recovered".into()),
+        ..Default::default()
+    };
+    apply_delta_to_payload(&mut payload, &delta);
+    assert!(payload.is_object());
+    assert_eq!(payload["title"], json!("recovered"));
+}
+
+#[test]
+fn merge_delta_into_overwrites_some_fields_only() {
+    let mut acc = MemoryDelta {
+        tags: Some(vec!["old".into()]),
+        priority: Some(1),
+        ..Default::default()
+    };
+    let incoming = MemoryDelta {
+        tags: Some(vec!["new".into()]),
+        title: Some("t".into()),
+        ..Default::default()
+    };
+    merge_delta_into(&mut acc, incoming);
+    assert_eq!(acc.tags.as_deref(), Some(&["new".to_string()][..]));
+    assert_eq!(acc.title.as_deref(), Some("t"));
+    // priority survives — incoming had None there.
+    assert_eq!(acc.priority, Some(1));
+}
+
+#[tokio::test]
+async fn hook_chain_fire_empty_returns_allow_directly() {
+    let chain = HookChain::new(vec![]);
+    let mut reg = ExecutorRegistry::new();
+    let r = chain
+        .fire(HookEvent::PreStore, json!({"k":"v"}), &mut reg)
+        .await;
+    assert_eq!(r, ChainResult::Allow);
+}
+
+#[tokio::test]
+async fn fire_on_index_eviction_empty_chain_returns_allow() {
+    let chain = HookChain::new(vec![]);
+    let mut reg = ExecutorRegistry::new();
+    let ev = EvictionEvent {
+        memory_id: "1".into(),
+        namespace: "test".into(),
+        evicted_at: "2026-01-01T00:00:00Z".into(),
+        reason: "max_entries_reached".into(),
+    };
+    let r = fire_on_index_eviction(&chain, &mut reg, ev).await;
+    assert_eq!(r, ChainResult::Allow);
+}
+
+#[tokio::test]
+async fn spawn_eviction_observer_exits_when_sender_drops() {
+    let chain = Arc::new(HookChain::new(vec![]));
+    let reg = ExecutorRegistry::new();
+    let tx = spawn_eviction_observer(chain, reg);
+    // Drop the sender — observer task should exit cleanly without
+    // panicking. We can't observe the task directly, but the test
+    // verifies no panic surfaces and the send-half drops cleanly.
+    drop(tx);
+    // Give the task a brief moment to exit.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+}
+
+#[test]
+fn chain_result_partial_eq_modified_allow_equal_deltas() {
+    let a = ChainResult::ModifiedAllow(MemoryDelta {
+        tags: Some(vec!["x".into()]),
+        ..Default::default()
+    });
+    let b = ChainResult::ModifiedAllow(MemoryDelta {
+        tags: Some(vec!["x".into()]),
+        ..Default::default()
+    });
+    assert_eq!(a, b);
+}
+
+#[test]
+fn chain_result_partial_eq_distinct_variants_not_equal() {
+    let allow = ChainResult::Allow;
+    let deny = ChainResult::Deny {
+        reason: "x".into(),
+        code: 500,
+    };
+    let ask = ChainResult::AskUser {
+        queued: vec![AskUserPrompt {
+            prompt: "?".into(),
+            options: vec!["a".into()],
+            default: None,
+            origin_command: "/h".into(),
+        }],
+    };
+    let mod_allow = ChainResult::ModifiedAllow(MemoryDelta::default());
+    assert_ne!(allow, deny);
+    assert_ne!(allow, ask);
+    assert_ne!(allow, mod_allow);
+    assert_ne!(deny, ask);
+    assert_ne!(deny, mod_allow);
+    assert_ne!(ask, mod_allow);
+}
+
+#[test]
+fn chain_result_partial_eq_deny_different_codes_not_equal() {
+    let a = ChainResult::Deny {
+        reason: "x".into(),
+        code: 403,
+    };
+    let b = ChainResult::Deny {
+        reason: "x".into(),
+        code: 503,
+    };
+    assert_ne!(a, b);
+}
+
+#[test]
+fn ask_user_prompt_partial_eq_round_trip() {
+    let p1 = AskUserPrompt {
+        prompt: "p".into(),
+        options: vec!["a".into(), "b".into()],
+        default: Some("a".into()),
+        origin_command: "/h".into(),
+    };
+    let p2 = p1.clone();
+    assert_eq!(p1, p2);
+}
+
+#[test]
+fn apply_delta_to_payload_does_nothing_on_empty_delta() {
+    let mut payload = json!({"keep": "me"});
+    apply_delta_to_payload(&mut payload, &MemoryDelta::default());
+    assert_eq!(payload["keep"], json!("me"));
+}
+
+#[test]
+fn merge_delta_into_overwrites_all_fields() {
+    let mut acc = MemoryDelta::default();
+    let incoming = MemoryDelta {
+        tier: Some(crate::models::Tier::Short),
+        namespace: Some("ns".into()),
+        title: Some("t".into()),
+        content: Some("c".into()),
+        tags: Some(vec!["tag".into()]),
+        priority: Some(7),
+        confidence: Some(0.5),
+        source: Some("src".into()),
+        expires_at: Some("2026-01-01".into()),
+        metadata: Some(json!({"k": "v"})),
+    };
+    merge_delta_into(&mut acc, incoming);
+    assert!(acc.tier.is_some());
+    assert_eq!(acc.namespace.as_deref(), Some("ns"));
+    assert_eq!(acc.title.as_deref(), Some("t"));
+    assert_eq!(acc.content.as_deref(), Some("c"));
+    assert_eq!(acc.priority, Some(7));
+    assert_eq!(acc.confidence, Some(0.5));
+    assert_eq!(acc.source.as_deref(), Some("src"));
+    assert_eq!(acc.expires_at.as_deref(), Some("2026-01-01"));
+    assert_eq!(acc.metadata.as_ref().unwrap()["k"], json!("v"));
+}
+
+#[test]
+fn merge_delta_into_none_fields_dont_overwrite() {
+    let mut acc = MemoryDelta {
+        tier: Some(crate::models::Tier::Long),
+        namespace: Some("orig".into()),
+        title: Some("orig-title".into()),
+        content: Some("orig-content".into()),
+        tags: Some(vec!["orig".into()]),
+        priority: Some(1),
+        confidence: Some(0.1),
+        source: Some("orig-src".into()),
+        expires_at: Some("orig-exp".into()),
+        metadata: Some(json!({"orig": true})),
+    };
+    // All None — should not change anything.
+    merge_delta_into(&mut acc, MemoryDelta::default());
+    assert!(acc.tier.is_some());
+    assert_eq!(acc.namespace.as_deref(), Some("orig"));
+    assert_eq!(acc.title.as_deref(), Some("orig-title"));
+    assert_eq!(acc.content.as_deref(), Some("orig-content"));
+    assert_eq!(acc.priority, Some(1));
+}
+
+#[tokio::test]
+async fn dispatch_event_with_hooks_pre_event_deny_skips_subscription() {
+    // The G5 contract: on pre- events, if the hook chain Denies,
+    // the subscription dispatch is skipped (the operation isn't
+    // happening, so subscribers shouldn't see it).
+    //
+    // Because we can't plumb a MockExecutor through ExecutorRegistry,
+    // we verify the converse cleanly: on a pre- event with an empty
+    // chain (which trivially Allows), the subscription closure DOES
+    // run. Coupled with the source-level Deny short-circuit branch
+    // (covered by inspection / clippy), this pins the path.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let ran = std::sync::Arc::new(AtomicBool::new(false));
+    let ran2 = ran.clone();
+
+    let mut registry = ExecutorRegistry::new();
+    let pre_chain = HookChain::new(vec![]);
+    let result = dispatch_event_with_hooks(
+        HookEvent::PreStore,
+        json!({}),
+        &pre_chain,
+        &mut registry,
+        move || {
+            ran2.store(true, Ordering::SeqCst);
+        },
+    )
+    .await;
+    assert_eq!(result, ChainResult::Allow);
+    assert!(
+        ran.load(Ordering::SeqCst),
+        "Allow on pre-event must let subscription dispatch run"
+    );
+}
+
+// ---- PE-1 (#1885) mandatory-presence dispatch gate ---------------------
+
+/// The core #1885 acceptance: under `enforce` with `pre_store` declared
+/// required but NO hook configured, the dispatch gate a `memory_store`
+/// would route through must DENY (503) — not silently Allow the write via
+/// an empty chain. This is the end-to-end contract the pure helpers could
+/// not assert in isolation.
+#[tokio::test]
+async fn dispatch_gate_denies_store_when_required_hook_absent() {
+    let mut reg = ExecutorRegistry::new();
+    // Operator declared pre_store REQUIRED under enforce but configured no
+    // hook (misconfig / crash-loop auto-disable / etc.).
+    let all_hooks: Vec<HookConfig> = vec![];
+    let required = [HookEvent::PreStore];
+    let store_payload = json!({"title": "secret", "namespace": "default", "content": "x"});
+
+    let result = dispatch_pre_event_enforced(
+        HookEvent::PreStore,
+        store_payload,
+        &["default".to_string()],
+        &all_hooks,
+        HookEnforceMode::Enforce,
+        &required,
+        &mut reg,
+    )
+    .await;
+
+    match result {
+        ChainResult::Deny { code, reason } => {
+            assert_eq!(code, 503, "enforce presence-gap denies with 503");
+            assert!(
+                reason.contains("pre_store"),
+                "deny reason names the required event: {reason}"
+            );
+        }
+        other => {
+            panic!("enforce + required pre_store + no hook must DENY a store, got {other:?}")
+        }
+    }
+}
+
+/// A present-but-DISABLED required hook does not satisfy presence — the
+/// gate still denies (a crash-loop-disabled governance hook must not open
+/// the write path).
+#[tokio::test]
+async fn dispatch_gate_denies_when_required_hook_disabled() {
+    let mut reg = ExecutorRegistry::new();
+    let disabled = HookConfig {
+        event: HookEvent::PreStore,
+        command: PathBuf::from("/bin/governance"),
+        priority: 0,
+        timeout_ms: 1_000,
+        mode: HookMode::Exec,
+        enabled: false,
+        namespace: "*".into(),
+        fail_mode: FailMode::Closed,
+    };
+    let all_hooks = vec![disabled];
+    let required = [HookEvent::PreStore];
+
+    let result = dispatch_pre_event_enforced(
+        HookEvent::PreStore,
+        json!({}),
+        &[],
+        &all_hooks,
+        HookEnforceMode::Enforce,
+        &required,
+        &mut reg,
+    )
+    .await;
+    assert!(
+        matches!(result, ChainResult::Deny { code: 503, .. }),
+        "a disabled required hook must not satisfy presence: {result:?}"
+    );
+}
+
+/// Default `off` mode is byte-identical to pre-#1734: even with a required
+/// event + no hook, the gate Allows (empty chain → Allow).
+#[tokio::test]
+async fn dispatch_gate_off_mode_allows_missing_hook() {
+    let mut reg = ExecutorRegistry::new();
+    let required = [HookEvent::PreStore];
+    let result = dispatch_pre_event_enforced(
+        HookEvent::PreStore,
+        json!({}),
+        &[],
+        &[],
+        HookEnforceMode::Off,
+        &required,
+        &mut reg,
+    )
+    .await;
+    assert_eq!(result, ChainResult::Allow, "off → no enforcement");
+}
+
+/// `advisory` warns but Allows (the safe-rollout soak rung) — the gate
+/// returns Allow from the empty chain after the presence WARN.
+#[tokio::test]
+async fn dispatch_gate_advisory_allows_missing_hook() {
+    let mut reg = ExecutorRegistry::new();
+    let required = [HookEvent::PreStore];
+    let result = dispatch_pre_event_enforced(
+        HookEvent::PreStore,
+        json!({}),
+        &[],
+        &[],
+        HookEnforceMode::Advisory,
+        &required,
+        &mut reg,
+    )
+    .await;
+    assert_eq!(result, ChainResult::Allow, "advisory → allow (soak rung)");
+}
+
+/// An event NOT declared required is never gated even under enforce.
+#[tokio::test]
+async fn dispatch_gate_non_required_event_allows() {
+    let mut reg = ExecutorRegistry::new();
+    let required = [HookEvent::PreDelete]; // pre_store NOT required
+    let result = dispatch_pre_event_enforced(
+        HookEvent::PreStore,
+        json!({}),
+        &[],
+        &[],
+        HookEnforceMode::Enforce,
+        &required,
+        &mut reg,
+    )
+    .await;
+    assert_eq!(result, ChainResult::Allow);
+}

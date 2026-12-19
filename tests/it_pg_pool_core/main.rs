@@ -34,6 +34,10 @@ pub(crate) use operator_log_capture as operator_capture;
 #[path = "../common/pathpin.rs"]
 mod pathpin;
 
+#[allow(unused_imports)]
+#[path = "../common/pg_sources.rs"]
+mod pg_sources;
+
 #[cfg(all(feature = "sal", unix))]
 #[allow(unused_imports)]
 #[path = "../common/recording_listener.rs"]
@@ -72,6 +76,14 @@ mod backup_fail_closed_2444;
     clippy::items_after_statements
 )]
 mod bulk_create_conflict_2874;
+#[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::similar_names,
+    clippy::too_many_lines
+)]
+mod coordination_http_cov;
 #[allow(clippy::missing_panics_doc, clippy::uninlined_format_args)]
 mod create_conflict_2771;
 mod credential_display_funnel_8741;
@@ -81,6 +93,15 @@ mod credential_to_sink_3711;
 mod cross_build_db_compat_8677;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 mod db_open_funnel_ceiling_2445;
+#[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::enum_variant_names,
+    clippy::missing_panics_doc,
+    clippy::similar_names,
+    clippy::too_many_lines
+)]
+mod detect_contradiction_and_pg_10646;
 #[cfg(feature = "sal")]
 mod embed_skip_undecryptable_3344;
 mod embed_skip_upgrade_4078;
@@ -157,6 +178,9 @@ mod pg_clear_expires_at_10415;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 #[cfg(all(feature = "sal", feature = "sal-postgres"))]
 mod pg_cold_connect_barrier_4336;
+#[cfg(feature = "sal-postgres")]
+#[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
+mod pg_crud_mutations_cov;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 #[cfg(feature = "sal-postgres")]
 mod pg_dsn_screen_3674;
@@ -212,6 +236,9 @@ mod pg_store_arm_vertical_dispatch_3755;
 )]
 #[cfg(feature = "sal")]
 mod pg_supported_route_inventory_gate_2799;
+#[cfg(feature = "sal-postgres")]
+#[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
+mod pg_swarm_rewind_cov;
 #[cfg(feature = "sal-postgres")]
 mod pg_test_pool_isolation_10749;
 #[cfg(feature = "sal-postgres")]

@@ -269,6 +269,9 @@ pub const HEALTH_PROBE_TIMEOUT_MS: u64 = 2_000;
 /// within the same one-second revalidation it always did.
 pub const ALLOWLIST_CACHE_TTL: Duration = Duration::from_secs(2);
 
+/// Maximum age of a public identity snapshot; refresh before this expires.
+pub const MAX_CACHE_AGE_SECS: i64 = 60;
+
 // ---------------------------------------------------------------------------
 // Offline (pending) state
 // ---------------------------------------------------------------------------
@@ -514,7 +517,7 @@ mod tests {
         // The TTL governs re-PARSING only. It must stay far below the age at
         // which a snapshot is refused outright, so that no arrangement of the
         // two can let an expired snapshot be served from memory.
-        let max_age = u64::try_from(crate::identity::hub_cache::MAX_CACHE_AGE_SECS)
+        let max_age = u64::try_from(MAX_CACHE_AGE_SECS)
             .expect("the snapshot expiry is a positive number of seconds");
         assert!(
             ALLOWLIST_CACHE_TTL.as_secs() > 0,

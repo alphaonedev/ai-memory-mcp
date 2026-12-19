@@ -94,7 +94,7 @@
     },
     "it_pg_pool_federation": {
       "execution_class": "pg_pool",
-      "file_count": 70,
+      "file_count": 71,
       "files": [
         "apply_remote_memory_26col_1029",
         "boid_s2_rewind_decontam_10646",
@@ -136,6 +136,7 @@
         "federation_lane_dlq_2667",
         "federation_merge_scope_recheck_4023",
         "federation_merge_version_lost_update_4216",
+        "federation_nonce_claims_9192",
         "federation_ns_meta_ancestor_gate_4478",
         "federation_ns_meta_scope_2479_pg",
         "federation_outbound_scope_9996",
@@ -507,7 +508,7 @@
     },
     "it_pg_residual": {
       "execution_class": "pg_residual",
-      "file_count": 62,
+      "file_count": 61,
       "files": [
         "a2a_campaign_round1",
         "agent_id_refusal_9616",
@@ -528,7 +529,6 @@
         "failure_injection_hooks_7029",
         "failure_injection_sigkill",
         "fed_push_fanout_8741",
-        "federation_nonce_claims_9192",
         "federation_pull_read_sites_10037",
         "federation_sync_seq_9082",
         "governance_agent_id_forms_8760",
@@ -4435,10 +4435,10 @@
       "old_path": "tests/federation_namespace_meta_descendant_2536.rs"
     },
     "federation_nonce_claims_9192": {
-      "execution_class": "pg_residual",
+      "execution_class": "pg_pool",
       "mod_prefix": "federation_nonce_claims_9192",
-      "new_bin": "it_pg_residual",
-      "new_path": "tests/it_pg_residual/federation_nonce_claims_9192.rs",
+      "new_bin": "it_pg_pool_federation",
+      "new_path": "tests/it_pg_pool_federation/federation_nonce_claims_9192.rs",
       "old_path": "tests/federation_nonce_claims_9192.rs"
     },
     "federation_nonce_claims_ladder_9187": {

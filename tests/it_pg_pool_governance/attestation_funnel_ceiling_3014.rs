@@ -73,20 +73,43 @@ fn read(rel: &str) -> String {
 // helper blocks INTERSPERSED with production code, which would truncate the
 // scan before the gate sites.
 
+macro_rules! pg_sub {
+    ($f:expr) => {
+        concat!("src/store/postgres/", $f)
+    };
+}
+
 /// `(file, gate-marker, expected production count, disposition)`.
 const INVENTORY: &[(&str, &str, usize, &str)] = &[
     (
-        "src/storage/mod.rs",
+        "src/storage/entities.rs",
         "gate_unsigned_surface_attestation(",
-        2,
-        "sqlite entity_register (#3014) + approve_pending_action unsigned branch (#9953; 2026-12-04).",
+        1,
+        "sqlite entity_register (#3014; split from storage/mod.rs).",
     ),
     (
-        "src/store/postgres.rs",
+        "src/storage/pending_execute.rs",
         "gate_unsigned_surface_attestation(",
-        3,
-        "PostgresStore::entity_register + PostgresStore::reflect tenant branch \
-         (HTTP-pg; #3014) + approve_pending_action unsigned branch (#9953; 2026-12-04).",
+        1,
+        "sqlite approve_pending_action unsigned branch (#9953; split from storage/mod.rs).",
+    ),
+    (
+        pg_sub!("entities_ops.rs"),
+        "gate_unsigned_surface_attestation(",
+        1,
+        "PostgresStore::entity_register (#3014).",
+    ),
+    (
+        pg_sub!("crud_queries.rs"),
+        "gate_unsigned_surface_attestation(",
+        1,
+        "PostgresStore::reflect tenant branch (HTTP-pg; #3014).",
+    ),
+    (
+        pg_sub!("governance.rs"),
+        "gate_unsigned_surface_attestation(",
+        1,
+        "approve_pending_action unsigned branch (#9953; 2026-12-04).",
     ),
     (
         "src/mcp/tools/reflect.rs",
@@ -95,7 +118,7 @@ const INVENTORY: &[(&str, &str, usize, &str)] = &[
         "handle_reflect — MCP + HTTP-sqlite (which delegates to it) (#3014).",
     ),
     (
-        "src/store/sqlite.rs",
+        "src/store/sqlite/swarm_cognition.rs",
         "gate_unsigned_surface_attestation(",
         1,
         "SqliteStore::reflect tenant branch — defense-in-depth; the production \
@@ -103,14 +126,14 @@ const INVENTORY: &[(&str, &str, usize, &str)] = &[
          bypass_visibility exempt (#3014).",
     ),
     (
-        "src/storage/mod.rs",
+        "src/storage/consolidate.rs",
         "ATTESTATION_REFUSED_UNSIGNED_SURFACE",
         1,
         "sqlite consolidate refuse under global-strict; substrate_authored \
          curator pass exempt; !substrate_authored tenant rows land claimed (#3014).",
     ),
     (
-        "src/store/postgres.rs",
+        pg_sub!("consolidate.rs"),
         "ATTESTATION_REFUSED_UNSIGNED_SURFACE",
         1,
         "PostgresStore::consolidate refuse under global-strict; \
@@ -145,7 +168,7 @@ fn store_funnels_still_cross_the_attestation_gate_3014() {
         ("src/mcp/tools/store/mod.rs", "stamp_attestation_sync"),
         ("src/cli/store.rs", "stamp_attestation_sync"),
         ("src/handlers/create.rs", "stamp_attestation_async"),
-        ("src/handlers/bulk.rs", "stamp_attestation_sync"),
+        ("src/handlers/bulk/sqlite.rs", "stamp_attestation_sync"),
     ] {
         let src = read(file);
         assert!(
