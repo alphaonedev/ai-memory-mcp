@@ -423,9 +423,7 @@ fn timestamp_request(
     } else {
         let query_key = if surface == "search" { "q" } else { "context" };
         let value = value.replace('+', "%2B");
-        let until = until
-            .map(|until| format!("&until={}", until.replace('+', "%2B")))
-            .unwrap_or_default();
+        let until = until.map_or_default(|until| format!("&until={}", until.replace('+', "%2B")));
         let uri = format!(
             "/api/v1/{surface}?{query_key}={NEEDLE}&namespace=operator-memory&{field}={value}{until}"
         );

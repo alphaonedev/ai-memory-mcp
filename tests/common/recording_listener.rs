@@ -98,7 +98,7 @@ impl RecordingListener {
 
     /// Every byte received so far, across all connections.
     pub fn recorded(&self) -> Vec<u8> {
-        self.recorded.lock().map(|g| g.clone()).unwrap_or_default()
+        self.recorded.lock().map_or_default(|g| g.clone())
     }
 
     /// True when `needle` appears anywhere in the received bytes.

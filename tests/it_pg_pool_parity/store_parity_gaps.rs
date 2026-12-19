@@ -1631,8 +1631,7 @@ mod postgres_side {
                 .expect("raw read");
         let decrypted = MemoryStore::get(pg, ctx, id)
             .await
-            .map(|m| m.content)
-            .unwrap_or_default();
+            .map_or_default(|m| m.content);
         let _ = sqlx::query("DELETE FROM memories WHERE id = $1")
             .bind(id)
             .execute(pg.pool())
@@ -2202,8 +2201,7 @@ mod postgres_side {
                 .expect("raw after content patch");
         let got_v2 = MemoryStore::get(&pg, &admin_ctx, &id)
             .await
-            .map(|m| m.content)
-            .unwrap_or_default();
+            .map_or_default(|m| m.content);
 
         // Metadata-only patch (no content) — the sealed envelope must survive.
         let meta_patch = ai_memory::store::UpdatePatch {
@@ -2221,8 +2219,7 @@ mod postgres_side {
                 .expect("raw after metadata patch");
         let got_after_meta = MemoryStore::get(&pg, &admin_ctx, &id)
             .await
-            .map(|m| m.content)
-            .unwrap_or_default();
+            .map_or_default(|m| m.content);
 
         // Teardown BEFORE asserts (shared DB, #2287).
         let _ = sqlx::query("DELETE FROM memories WHERE id = $1")

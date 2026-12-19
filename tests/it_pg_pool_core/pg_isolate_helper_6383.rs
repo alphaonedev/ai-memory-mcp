@@ -236,8 +236,7 @@ fn live_inputs(case: &str) -> Option<(String, String)> {
 fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default()
+        .map_or_default(|d| d.as_secs())
 }
 
 fn test_run_id() -> String {

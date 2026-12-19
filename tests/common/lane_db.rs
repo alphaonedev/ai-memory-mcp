@@ -140,8 +140,7 @@ fn lane_database_predicate_cases_3777() {
     let msg = caught
         .expect_err("the shared live store panics")
         .downcast::<String>()
-        .map(|s| *s)
-        .unwrap_or_default();
+        .map_or_default(|s| *s);
     assert!(
         msg.contains("#3777") && msg.contains("shared live store"),
         "{msg}"

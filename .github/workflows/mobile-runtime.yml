@@ -91,17 +91,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.99.1 + iOS-sim target (matches rust-toolchain.toml pin)
-        # MUST pin `toolchain: 1.99.1`, not float on stable: the repo's rust-toolchain.toml
-        # pins channel = "1.99.1", so the actual `cargo` build runs under
-        # 1.99.1. A @stable step adds the ios-sim std component to the
-        # *stable* toolchain, leaving 1.99.1 without it → the build fails
+      - name: Install Rust 1.100.1 + iOS-sim target (matches rust-toolchain.toml pin)
+        # MUST pin `toolchain: 1.100.1`, not float on stable: the repo's rust-toolchain.toml
+        # pins channel = "1.100.1", so the actual `cargo` build runs under
+        # 1.100.1. A @stable step adds the ios-sim std component to the
+        # *stable* toolchain, leaving 1.100.1 without it → the build fails
         # with `E0463: can't find crate for core`. Pinning here installs
         # the target onto the same toolchain that builds (the ci.yml
         # pattern).
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           # `aarch64-apple-ios-sim` matches the Apple-silicon GH macOS
           # runner (macos-latest is M1 / M2). Intel-sim would need
           # `x86_64-apple-ios`; we don't run that arm in CI because
@@ -114,25 +114,41 @@ jobs:
           # #9681: a pull_request or merge_group run restores, never writes.
           save-if: ${{ github.event_name == 'push' }}
 
-      # Build the mobile-runtime test binary for the simulator.
-      # `cargo test --no-run` produces the binary under
-      # target/<triple>/debug/deps/ — we locate it dynamically since
-      # the file name carries a content hash.
+      # Build the mobile-runtime test binary for the simulator and capture its
+      # exact executable path from Cargo's JSON artifact stream (layout-agnostic
+      # across Cargo 1.98 / 1.99 / 1.100.1+ build-dir changes).
       - name: Build mobile_runtime test binary for iOS Simulator
         run: |
           set -euo pipefail
-          cargo test --locked \
+          BIN=$(cargo test --locked \
             --no-run \
+            --message-format=json \
             --no-default-features \
             --features sqlite-bundled \
             --target aarch64-apple-ios-sim \
-            --test mobile_runtime
-          # cargo emits artifacts under
-          # target/aarch64-apple-ios-sim/debug/deps/mobile_runtime-<hash>
-          BIN=$(ls -t target/aarch64-apple-ios-sim/debug/deps/mobile_runtime-* | grep -v '\.d$' | head -1)
-          test -x "$BIN" || {
+            --test mobile_runtime | python3 -I -c '
+          import json, sys
+          exe = ""
+          for line in sys.stdin:
+              line = line.strip()
+              if not line.startswith("{"):
+                  continue
+              try:
+                  msg = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if (
+                  msg.get("reason") == "compiler-artifact"
+                  and msg.get("target", {}).get("name") == "mobile_runtime"
+                  and msg.get("executable")
+              ):
+                  exe = msg["executable"]
+          if not exe or "\n" in exe or "\r" in exe:
+              sys.exit(1)
+          print(exe)
+          ')
+          test -n "$BIN" && test -x "$BIN" || {
             echo "::error::mobile_runtime test binary not produced"
-            ls -la target/aarch64-apple-ios-sim/debug/deps/ | tail -20
             exit 1
           }
           echo "MOBILE_TEST_BIN=$BIN" >> "$GITHUB_ENV"
@@ -242,14 +258,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.99.1 + Android x86_64 target (matches rust-toolchain.toml pin)
-        # toolchain 1.99.1 (not floating stable): same rust-toolchain.toml pin reasoning as
-        # the ios-simulator job — the target must be added to the 1.99.1
+      - name: Install Rust 1.100.1 + Android x86_64 target (matches rust-toolchain.toml pin)
+        # toolchain 1.100.1 (not floating stable): same rust-toolchain.toml pin reasoning as
+        # the ios-simulator job — the target must be added to the 1.100.1
         # toolchain that actually builds, else `E0463: can't find crate
         # for core`.
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           targets: x86_64-linux-android
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -326,16 +342,35 @@ jobs:
       - name: Build mobile_runtime test binary for Android (x86_64)
         run: |
           set -euo pipefail
-          cargo test --locked \
+          BIN=$(cargo test --locked \
             --no-run \
+            --message-format=json \
             --no-default-features \
             --features sqlite-bundled \
             --target x86_64-linux-android \
-            --test mobile_runtime
-          BIN=$(ls -t target/x86_64-linux-android/debug/deps/mobile_runtime-* | grep -v '\.d$' | head -1)
-          test -x "$BIN" || {
+            --test mobile_runtime | python3 -I -c '
+          import json, sys
+          exe = ""
+          for line in sys.stdin:
+              line = line.strip()
+              if not line.startswith("{"):
+                  continue
+              try:
+                  msg = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if (
+                  msg.get("reason") == "compiler-artifact"
+                  and msg.get("target", {}).get("name") == "mobile_runtime"
+                  and msg.get("executable")
+              ):
+                  exe = msg["executable"]
+          if not exe or "\n" in exe or "\r" in exe:
+              sys.exit(1)
+          print(exe)
+          ')
+          test -n "$BIN" && test -x "$BIN" || {
             echo "::error::mobile_runtime test binary not produced"
-            ls -la target/x86_64-linux-android/debug/deps/ | tail -20
             exit 1
           }
           echo "MOBILE_TEST_BIN=$BIN" >> "$GITHUB_ENV"

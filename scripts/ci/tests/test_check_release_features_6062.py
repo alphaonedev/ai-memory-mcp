@@ -168,7 +168,7 @@ class Shape6290(unittest.TestCase):
     @pins(6290)
     def test_modifiers_on_other_steps(self):
         """#6290: if:/continue-on-error:/timeout-minutes: on any non-build, non-proof step is refused."""
-        for marker in ("      - name: Install Rust 1.99.1",
+        for marker in ("      - name: Install Rust 1.100.1",
                        "      - uses: Swatinem/rust-cache@",
                        "      - name: No OpenSSL / libpq / native-tls",
                        "      - name: Start a TLS PostgreSQL service"):

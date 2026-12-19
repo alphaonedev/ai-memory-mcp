@@ -347,12 +347,8 @@ impl Drop for QueryOnlyGuard<'_> {
             return;
         }
         if let Err(e) = set_query_only(self.conn, self.prior_on) {
-            tracing::error!(
-                error = %e,
-                prior_on = self.prior_on,
-                "read-snapshot guard (#5235): could not restore query_only after \
-                 the read; the connection is left read-only"
-            );
+            const MSG: &str = "read-snapshot guard (#5235): could not restore query_only after the read; the connection is left read-only";
+            tracing::error!(error = %e, prior_on = self.prior_on, "{MSG}");
             leave_read_only(self.conn);
         }
     }
@@ -362,11 +358,9 @@ impl Drop for QueryOnlyGuard<'_> {
 /// rather than in an unknown state. Its own failure is logged, not raised.
 fn leave_read_only(conn: &Connection) {
     if let Err(e) = conn.execute_batch("PRAGMA query_only = ON") {
-        tracing::error!(
-            error = %e,
-            "read-snapshot guard (#5235): could not force query_only ON after a \
-             failed restore"
-        );
+        const MSG: &str =
+            "read-snapshot guard (#5235): could not force query_only ON after a failed restore";
+        tracing::error!(error = %e, "{MSG}");
     }
 }
 
@@ -566,12 +560,8 @@ pub fn verify_policy_digest_advisory(conn: &Connection) -> Result<bool> {
     let expected = crate::signed_events::payload_hash(&advance_signable_bytes(seq, &live_digest));
     let matches = latest.as_deref() == Some(expected.as_slice());
     if !matches {
-        tracing::warn!(
-            policy_seq = seq,
-            "governance policy digest drifted from the last audited policy \
-             advance (advisory in v0.9; refusal is v1.0) — a rule was likely \
-             mutated outside the signed path"
-        );
+        const MSG: &str = "governance policy digest drifted from the last audited policy advance (advisory in v0.9; refusal is v1.0) — a rule was likely mutated outside the signed path";
+        tracing::warn!(policy_seq = seq, "{MSG}");
     }
     Ok(matches)
 }

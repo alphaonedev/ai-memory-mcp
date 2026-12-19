@@ -551,7 +551,7 @@ const SILENCE_LINTS: &[&str] = &[
 const LEVELS: &[&str] = &["allow", "expect", "warn", "deny", "forbid"];
 
 /// The toolchain the closed set above was read from.
-const PINNED_TOOLCHAIN: &str = "1.99.1";
+const PINNED_TOOLCHAIN: &str = "1.100.1";
 
 /// Every `clippy.toml` `disallowed-methods` path, written out by hand.
 const CLIPPY_ENTRIES: &[&str] = &[

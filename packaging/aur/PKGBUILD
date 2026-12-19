@@ -26,20 +26,20 @@ sha256sums=('SKIP')  # operator replaces SKIP with the v1.0.2 release-tag sha256
 
 prepare() {
   cd "ai-memory-mcp-$pkgver"
-  export RUSTUP_TOOLCHAIN=1.99.1
+  export RUSTUP_TOOLCHAIN=1.100.1
   cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
 }
 
 build() {
   cd "ai-memory-mcp-$pkgver"
-  export RUSTUP_TOOLCHAIN=1.99.1
+  export RUSTUP_TOOLCHAIN=1.100.1
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release --features sal,sal-postgres --bin ai-memory
 }
 
 check() {
   cd "ai-memory-mcp-$pkgver"
-  export RUSTUP_TOOLCHAIN=1.99.1
+  export RUSTUP_TOOLCHAIN=1.100.1
   # AI_MEMORY_NO_CONFIG=1 prevents the test harness from loading the
   # user's ~/.config/ai-memory/config.toml (which may trigger
   # embedder/LLM init during the build).

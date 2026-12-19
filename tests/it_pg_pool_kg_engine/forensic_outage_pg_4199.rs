@@ -109,7 +109,7 @@ struct Daemon {
 
 impl Daemon {
     fn stderr_text(&self) -> String {
-        let buf = self.stderr.lock().map(|b| b.clone()).unwrap_or_default();
+        let buf = self.stderr.lock().map_or_default(|b| b.clone());
         String::from_utf8_lossy(&buf).into_owned()
     }
 }

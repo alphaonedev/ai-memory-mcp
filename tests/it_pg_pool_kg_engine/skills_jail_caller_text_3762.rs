@@ -807,3 +807,98 @@ async fn stored_resource_path_marker_never_reaches_either_caller_9174() {
         assert_eq!(http_err, ai_memory::mcp::EXPORT_RESOURCE_PATH_REFUSED);
     }
 }
+
+/// #10764 pure-`tests/` coverage backfill for `mcp/tools/skill_export.rs`:
+/// drives export-root, confinement, missing-skill, and read-only filesystem
+/// error arms under a thread-local INFO tracing subscriber so both the error
+/// mapping and multi-line `tracing::error!` argument lines execute cleanly.
+#[tokio::test]
+async fn skill_export_error_arms_under_subscriber_cov1100() {
+    use ai_memory::mcp::handle_skill_export_in_root;
+
+    let sub = || {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(std::io::sink)
+            .finish()
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = app_state_sqlite(&dir.path().join("ai-memory.db"));
+    let skill_id = seed_9174(&app, "cov1100-err").await;
+    let res_dir_skill = seed_9174(&app, "cov1100-res-dir").await;
+    let res_file_skill = seed_9174(&app, "cov1100-res-file").await;
+    let export_root = dir.path().join("export-root");
+    std::fs::create_dir_all(&export_root).expect("export root");
+    let file_root = dir.path().join("not-a-dir");
+    std::fs::write(&file_root, b"regular file").expect("file root");
+    let missing_root = dir.path().join("missing-root");
+
+    let db = app.db.lock().await;
+    let call = |root: &Path, id: &str, folder: &str| {
+        let params = serde_json::json!({ "skill_id": id, "target_folder": folder });
+        tracing::subscriber::with_default(sub(), || {
+            handle_skill_export_in_root(&db.0, &params, None, root, None)
+        })
+    };
+
+    // Export root is missing (L495-497).
+    assert!(call(&missing_root, &skill_id, "out").is_err());
+    // Export root is a regular file (L510-513).
+    assert!(call(&file_root, &skill_id, "out").is_err());
+    // Path escape outside root (L308-310).
+    assert!(call(&export_root, &skill_id, "../escape").is_err());
+    // Missing skill id (L383-385).
+    assert!(call(&export_root, "nonexistent-skill-cov1100", "out").is_err());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let is_root = std::fs::read_to_string("/proc/self/status")
+            .is_ok_and(|s| s.lines().any(|l| l == "Uid:\t0\t0\t0\t0"));
+        if !is_root {
+            // Read-only export root -> create_dir_all failure (L606-615).
+            let ro_root = dir.path().join("ro-export-root");
+            std::fs::create_dir_all(&ro_root).expect("ro root");
+            std::fs::set_permissions(&ro_root, std::fs::Permissions::from_mode(0o500))
+                .expect("chmod ro root");
+            let r_mkdir = call(&ro_root, &skill_id, "cannot-create");
+            std::fs::set_permissions(&ro_root, std::fs::Permissions::from_mode(0o700))
+                .expect("restore ro root");
+            assert!(r_mkdir.is_err(), "read-only root must refuse export");
+
+            // Pre-created read-only target dir -> SKILL.md write failure (L653-662).
+            let ro_target = export_root.join("ro-target");
+            std::fs::create_dir_all(&ro_target).expect("ro target");
+            std::fs::set_permissions(&ro_target, std::fs::Permissions::from_mode(0o500))
+                .expect("chmod ro target");
+            let r_write = call(&export_root, &skill_id, "ro-target");
+            std::fs::set_permissions(&ro_target, std::fs::Permissions::from_mode(0o700))
+                .expect("restore ro target");
+            assert!(r_write.is_err(), "read-only target must refuse write");
+        }
+    }
+
+    // Resource directory creation error (parent is a regular file, L750-753).
+    add_resource_resealed_9174(&db.0, &res_dir_skill, "docs/guide.md");
+    let res_dir_out = export_root.join("res-dir-collision").join("resources");
+    std::fs::create_dir_all(&res_dir_out).expect("mkdir res-dir-collision/resources");
+    std::fs::write(res_dir_out.join("docs"), b"not-a-dir").expect("write file blocker");
+    assert!(call(&export_root, &res_dir_skill, "res-dir-collision").is_err());
+
+    // Resource file write error (target path is a pre-created directory, L761-763).
+    add_resource_resealed_9174(&db.0, &res_file_skill, "notes.md");
+    let res_file_out = export_root.join("res-file-collision").join("resources");
+    std::fs::create_dir_all(res_file_out.join("notes.md")).expect("mkdir dir blocker");
+    assert!(call(&export_root, &res_file_skill, "res-file-collision").is_err());
+
+    // Default export root is a regular file (L206-212).
+    let file_default_dir = tempfile::tempdir().expect("default root tempdir");
+    let file_default_store = file_default_dir.path().join("ai-memory.db");
+    let file_default_export = file_default_dir.path().join("skills-export");
+    std::fs::write(&file_default_export, b"not-a-dir").expect("file default root");
+    let default_params = serde_json::json!({ "skill_id": skill_id, "target_folder": "out" });
+    let r_default = tracing::subscriber::with_default(sub(), || {
+        ai_memory::mcp::handle_skill_export(&db.0, &file_default_store, &default_params, None, None)
+    });
+    assert!(r_default.is_err(), "non-dir default root must refuse");
+}

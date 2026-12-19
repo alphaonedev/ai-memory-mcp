@@ -509,12 +509,11 @@ fn assert_restored_orphan(dest: &Path) {
 fn parents_absent(receipt: &Value) -> (Option<u64>, Vec<String>) {
     let warnings = receipt["atom_parents_absent_warnings"]
         .as_array()
-        .map(|a| {
+        .map_or_default(|a| {
             a.iter()
                 .map(|w| w.as_str().unwrap_or_default().to_string())
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     (receipt["atom_parents_absent"].as_u64(), warnings)
 }
 

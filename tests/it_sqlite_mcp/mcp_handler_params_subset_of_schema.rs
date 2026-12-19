@@ -324,8 +324,7 @@ fn handler_param_reads_are_declared_in_the_tool_schema_3171() {
         let keys: BTreeSet<String> = tool
             .pointer("/inputSchema/properties")
             .and_then(serde_json::Value::as_object)
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
+            .map_or_default(|m| m.keys().cloned().collect());
         props.insert(name, keys);
     }
     let all_props: BTreeSet<String> = props.values().flatten().cloned().collect();

@@ -421,10 +421,9 @@ impl RenameGraph {
     fn add_uses(&mut self, p: &Prep<'_>) {
         let t = p.toks;
         let mut use_until = 0usize;
-        for k in 0..t.len() {
+        for (k, &end) in p.semi.iter().enumerate().take(t.len()) {
             match ident_at(t, k) {
                 Some("use") if k >= use_until => {
-                    let end = p.semi[k];
                     use_until = end;
                     let mut pending = Vec::new();
                     for j in k..end {

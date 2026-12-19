@@ -370,9 +370,9 @@ class Unit(str):
 # added, dropped or reordered.
 SHAPE_STEPS: List[Spec] = [
     {"uses": CHECKOUT_USES, "with": {"persist-credentials": "false"}},
-    {"name": "Install Rust 1.99.1 (matches rust-toolchain.toml pin)",
+    {"name": "Install Rust 1.100.1 (matches rust-toolchain.toml pin)",
      "uses": "dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c",
-     "with": {"toolchain": "1.99.1"}},
+     "with": {"toolchain": "1.100.1"}},
     {"uses": "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6",
      "with": {"save-if": "${{ github.event_name == 'push' }}"}},
     {"name": "Release feature declaration guard", "run": "python3 -I scripts/check_release_features.py"},
@@ -4467,7 +4467,7 @@ MATRIX_FF = "      fail-fast: false\n"
 ENTRY1 = "          - target: x86_64-unknown-linux-gnu\n            os: ubuntu-latest\n            artifact: ai-memory\n"
 SBOM_JOB = "  sbom:\n    name: SBOM (CycloneDX)\n"
 PUSH_WITH = "        with:\n          context: .\n"
-D_BUILDER = "FROM rust:1.99-slim-bookworm AS builder\n"
+D_BUILDER = "FROM rust:1.100-slim-bookworm AS builder\n"
 D_FINAL = "FROM debian:bookworm-slim\n"
 D_WORKDIR = "WORKDIR /build\n"
 D_LOCK = DOCKER_LOCK_COPY + "\n"

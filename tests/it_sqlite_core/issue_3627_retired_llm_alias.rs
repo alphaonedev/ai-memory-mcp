@@ -383,8 +383,7 @@ fn assert_unrecognized_selector_message(message: &str, retired: &str) {
     );
     let after_valid_values = message
         .split_once("Valid values:")
-        .map(|(_, tail)| tail)
-        .unwrap_or_default()
+        .map_or_default(|(_, tail)| tail)
         .to_ascii_lowercase();
     assert!(
         !after_valid_values.contains(retired),

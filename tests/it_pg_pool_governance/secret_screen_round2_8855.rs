@@ -1018,7 +1018,7 @@ fn sqlite_funnel_100k_redaction_and_rescreen_ceiling_round2_8855() {
         tag("e.bound.100k.masked", &input)
     );
     let row = db::get(&conn, &id).ok().flatten();
-    let stored = row.map(|m| m.content).unwrap_or_default();
+    let stored = row.map_or_default(|m| m.content);
     assert!(
         !stored.contains(PW) && stored.contains(REDACTION_PLACEHOLDER),
         "{}: the stored copy is not masked",
