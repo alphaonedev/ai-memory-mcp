@@ -161,6 +161,8 @@ mod merge_version_4216;
 mod version_repair_4371; // #10646 G-06 (#3930) per-distinct-reader fold + TTL cap (qual_10 budget)
 
 #[cfg(test)]
+mod age_graph_cov_tests;
+#[cfg(test)]
 mod delete_link_owner_9466_tests;
 #[cfg(test)]
 mod normalize_app_search_path_tests;
