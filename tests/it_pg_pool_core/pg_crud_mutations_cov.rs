@@ -154,9 +154,7 @@ async fn pg_undo_in_place_edit_covers_missing_noop_dry_run_and_apply() {
         .expect_err("missing undo must error");
     assert!(matches!(err, StoreError::NotFound { .. }), "got: {err:?}");
 
-    // Use Tier::Long (no auto TTL): a latent PG bug in `undo_in_place_edit_inner`
-    // casts `expires_at::text` (non-RFC3339 PG format) before passing it to
-    // `update_with_expected_version` -> `parse_rfc3339_required`.
+    // Exercise Tier::Long (no auto TTL / expires_at = None).
     let mut mem = make_mem(
         "undo-1",
         "ns-undo-cov",
@@ -211,6 +209,84 @@ async fn pg_undo_in_place_edit_covers_missing_noop_dry_run_and_apply() {
     assert_eq!(applied.after_content, "original content before edit");
     let restored = store.get(&owner, "undo-1").await.expect("restored");
     assert_eq!(restored.content, "original content before edit");
+}
+
+#[tokio::test]
+async fn pg_undo_in_place_edit_preserves_mid_tier_expires_at() {
+    let Some(slot) = live_pg().await else {
+        eprintln!("skip pg_undo_in_place_edit_preserves_mid_tier_expires_at: PG unset");
+        return;
+    };
+    let store = PostgresStore::connect(slot.url())
+        .await
+        .expect("connect pg");
+    let owner = CallerContext::for_agent("undo-owner".to_string());
+
+    // Regression test for #10772: Tier::Mid gets a non-NULL TIMESTAMPTZ TTL.
+    // Previously `undo_in_place_edit_inner` selected `expires_at::text` (non-RFC3339),
+    // causing `update_with_expected_version` to fail with `IntegrityFailed`.
+    let mem = make_mem(
+        "undo-mid-1",
+        "ns-undo-cov",
+        "undo-owner",
+        "mid title v1",
+        "mid original content v1",
+        Some("collective"),
+    );
+    assert_eq!(mem.tier, Tier::Mid);
+    store.store(&owner, &mem).await.expect("store mid mem");
+
+    let v1 = store.get(&owner, "undo-mid-1").await.expect("get mid v1");
+    let v1_exp_raw = v1
+        .expires_at
+        .as_deref()
+        .expect("Tier::Mid has non-NULL TTL");
+    let v1_exp = chrono::DateTime::parse_from_rfc3339(v1_exp_raw)
+        .expect("v1 expires_at RFC3339")
+        .with_timezone(&chrono::Utc);
+
+    // Edit content and bump expires_at so undo must genuinely restore v1's TTL.
+    let v2_exp = v1_exp + chrono::Duration::days(1);
+    let patch = ai_memory::store::UpdatePatch {
+        title: Some("mid title v2".to_string()),
+        content: Some("mid updated content v2".to_string()),
+        expires_at: Some(v2_exp.to_rfc3339()),
+        ..Default::default()
+    };
+    store
+        .update_with_expected_version(&owner, "undo-mid-1", patch, Some(v1.version))
+        .await
+        .expect("update mid v2");
+
+    let dry = store
+        .undo_in_place_edit(&owner, "undo-mid-1", true)
+        .await
+        .expect("dry run mid undo");
+    assert!(!dry.applied);
+    assert_eq!(dry.after_content, "mid original content v1");
+
+    let applied = store
+        .undo_in_place_edit(&owner, "undo-mid-1", false)
+        .await
+        .expect("apply mid undo (#10772)");
+    assert!(applied.applied);
+    assert_eq!(applied.after_content, "mid original content v1");
+
+    let restored = store
+        .get(&owner, "undo-mid-1")
+        .await
+        .expect("get restored mid");
+    assert_eq!(restored.title, "mid title v1");
+    assert_eq!(restored.content, "mid original content v1");
+    let restored_exp_raw = restored
+        .expires_at
+        .as_deref()
+        .expect("restored Tier::Mid keeps non-NULL TTL");
+    let restored_exp = chrono::DateTime::parse_from_rfc3339(restored_exp_raw)
+        .expect("restored expires_at RFC3339")
+        .with_timezone(&chrono::Utc);
+    assert_eq!(restored_exp, v1_exp);
+    assert_ne!(restored_exp, v2_exp);
 }
 
 #[tokio::test]
