@@ -10,7 +10,7 @@
 #
 # THIS JOB. Runs ONLY the ignored tests (`--ignored`, not a full-suite
 # `--include-ignored` duplicate of the already-required enterprise-fed
-# Check). Same native PG 19.0+AGE 1.7.0+pgvector 0.8.7 tier, same
+# Check). Same native PG 19.0+AGE 1.7.0+pgvector 1.0.0 tier, same
 # per-job ephemeral db pattern as cert-postgres-age.yml.
 #
 # RUNNER PLACEMENT — either fed node (label `fed`: f2 linux-fed or f1

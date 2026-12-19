@@ -80,7 +80,7 @@ aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | chmod 0600 /etc/ai-memo
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | fetch_pinned() { # <url> <dir> <full 40-hex commit>
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | rm -rf "$2" && git init -q "$2" \⏎ && git -C "$2" remote add origin "$1" \⏎ && git -C "$2" fetch -q --depth 1 origin "$3" \⏎ && git -C "$2" checkout -q --detach FETCH_HEAD \⏎ && [ "$(git -C "$2" rev-parse HEAD)" = "$3" ] \⏎ || { echo "pin mismatch: $1 did not resolve to $3"; return 1; }
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | }
-aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | PGVECTOR_COMMIT=f37c13f68b57d2c3472b2214fbcff699d6d34876
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | PGVECTOR_COMMIT=5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | AGE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | if [ ! -f "$(/usr/bin/pg_config --pkglibdir)/vector.so" ]; then
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | fetch_pinned https://github.com/pgvector/pgvector.git /opt/pgvector-src "$PGVECTOR_COMMIT"
@@ -389,7 +389,7 @@ do-hive | /usr/local/sbin/ai-memory-provision.sh | chmod 0600 /etc/ai-memory/sto
 do-hive | /usr/local/sbin/ai-memory-provision.sh | fetch_pinned() { # <url> <dir> <full 40-hex commit>
 do-hive | /usr/local/sbin/ai-memory-provision.sh | rm -rf "$2" && git init -q "$2" \⏎ && git -C "$2" remote add origin "$1" \⏎ && git -C "$2" fetch -q --depth 1 origin "$3" \⏎ && git -C "$2" checkout -q --detach FETCH_HEAD \⏎ && [ "$(git -C "$2" rev-parse HEAD)" = "$3" ] \⏎ || { echo "pin mismatch: $1 did not resolve to $3"; return 1; }
 do-hive | /usr/local/sbin/ai-memory-provision.sh | }
-do-hive | /usr/local/sbin/ai-memory-provision.sh | PGVECTOR_COMMIT=f37c13f68b57d2c3472b2214fbcff699d6d34876
+do-hive | /usr/local/sbin/ai-memory-provision.sh | PGVECTOR_COMMIT=5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc
 do-hive | /usr/local/sbin/ai-memory-provision.sh | AGE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958
 do-hive | /usr/local/sbin/ai-memory-provision.sh | if [ ! -f "$(/usr/bin/pg_config --pkglibdir)/vector.so" ]; then
 do-hive | /usr/local/sbin/ai-memory-provision.sh | fetch_pinned https://github.com/pgvector/pgvector.git /opt/pgvector-src "$PGVECTOR_COMMIT"

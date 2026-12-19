@@ -2,7 +2,7 @@
 # Copyright 2026 AlphaOne LLC
 # SPDX-License-Identifier: Apache-2.0
 #
-# Stand up the per-REGION PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7
+# Stand up the per-REGION PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0
 # substrate droplets (role=pg, ONE per region) — NATIVE, no Docker (operator
 # decision: zero Docker anywhere on the DO fleet). Within each region every peer
 # keys to its own search_path schema (ic_peer_<K>) on THAT region's pg node and

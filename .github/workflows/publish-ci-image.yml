@@ -2,7 +2,7 @@
 # refs #2960 / #3089).
 #
 # WHAT THIS PUBLISHES. `.github/Dockerfile.ci` — one image that bakes the
-# CERTIFIED data tier (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7,
+# CERTIFIED data tier (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0,
 # the ONE TRUE triple from deploy/docker-1461/provision/lib.sh; Apache AGE
 # 1.7.0, built from upstream PG19 branch commit c6b043d (not a tagged Apache
 # release; upstream has no 1.7.0 release for PostgreSQL 19), full sha
@@ -33,7 +33,7 @@
 # cert-postgres-age.yml). A base-image or apt-snapshot drift that silently
 # moved a version off its SSOT pin reds here and NO image is pushed — a bad
 # image can never reach the registry for a consumer to pull.
-name: "Publish CI image (pg19.0-age1.7.0-pgv0.8.7)"
+name: "Publish CI image (pg19.0-age1.7.0-pgv1.0.0)"
 
 on:
   workflow_dispatch:
@@ -80,7 +80,7 @@ jobs:
           # resolve the same tag from the same SSOT never pull a stale image
           # under a moving tag. pgvector's tag segment uses the bare semver
           # (strip the pgdg package suffix), matching pg_extension.extversion;
-          # the form matches the repro image tag (e.g. pg19.0-age1.7.0-pgv0.8.7).
+          # the form matches the repro image tag (e.g. pg19.0-age1.7.0-pgv1.0.0).
           img_tag="pg${EXPECTED_PG_VERSION}-age${EXPECTED_AGE_VERSION}-pgv${PGVECTOR_APT_VERSION%%-*}"
           {
             echo "CI_PG_BASE_IMAGE=${PG_BASE_IMAGE}"

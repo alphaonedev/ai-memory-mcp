@@ -263,7 +263,7 @@ Constants (named in code, change them there): `SCCACHE_CACHE_SIZE = "50G"` in `s
 ## macos-fed AGE build: certified commit c6b043d plus 06ce678d (#9927, #9929, #9965)
 
 The macos-fed node carries the same certified triple as the Linux node (operator 618908f7):
-PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7. Apache AGE 1.7.0, built from upstream
+PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0. Apache AGE 1.7.0, built from upstream
 PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged
 Apache release; upstream has no 1.7.0 release for PostgreSQL 19). The checkout is checked with
 `git rev-parse HEAD` against `AGE_SOURCE_COMMIT` in `deploy/docker-1461/provision/lib.sh`, and

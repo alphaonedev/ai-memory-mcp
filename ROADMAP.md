@@ -9,7 +9,7 @@
 > **Anchor document:** [`docs/strategy/moonshot-synthesis.md`](docs/strategy/moonshot-synthesis.md) -- the strategic anchor from which §0-§6 of this roadmap derive. The synthesis is the North Star; this document is the implementation plan that derives from it. If a future revision of the synthesis changes the anchor, this roadmap must be revised to match. The synthesis is the constraint; the roadmap is the consequence.
 >
 > **License:** Apache 2.0 -- permanent, non-revocable, non-relicenseable.
-> **Current release:** v1.0.1 (Patch 1, 2026-12-15; drop-in schema v109 patch on the v1.0.0 GA baseline shipped 2026-12-12, 106 MCP tools at `--profile full`, 7 core tools, 111 HTTP routes across 97 paths, 99/101 CLI subcommands, 22 HookEvents, 32 `asi-hard` pinned knobs, 25 Enterprise Federation posture checks, PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7). Historical pre-GA release notes for v0.10.0 (2026-07-12, schema v80), v0.9.0 (schema v78), v0.8.1/v0.8.0, and v0.7.1 are preserved in §11.1-§11.6.
+> **Current release:** v1.0.1 (Patch 1, 2026-12-15; drop-in schema v109 patch on the v1.0.0 GA baseline shipped 2026-12-12, 106 MCP tools at `--profile full`, 7 core tools, 111 HTTP routes across 97 paths, 99/101 CLI subcommands, 22 HookEvents, 32 `asi-hard` pinned knobs, 25 Enterprise Federation posture checks, PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0). Historical pre-GA release notes for v0.10.0 (2026-07-12, schema v80), v0.9.0 (schema v78), v0.8.1/v0.8.0, and v0.7.1 are preserved in §11.1-§11.6.
 
 ---
 
@@ -19,7 +19,7 @@ This executive blueprint sits above the historical strategy and audit archive (�
 
 ### Shipped v1.0.0 GA Baseline (2026-12-12)
 
-- **Surface & Schema:** `schema v109` across SQLite and PostgreSQL 19.0 (`pgvector 0.8.7` + Apache AGE `1.7.0`), `106` MCP tools (`--profile full`; `7` at `--profile core`), `111` HTTP route registrations (`97` unique paths; `84` PG-supported, `13` fail-closed HTTP `501`), `99` default / `101` SAL CLI subcommands, `22` `HookEvent`s, Google A2A 1.0 sync binding, Batman-Active Mode Forms 1-7, and 16/16 Boid anti-poisoning defenses (#10646).
+- **Surface & Schema:** `schema v109` across SQLite and PostgreSQL 19.0 (`pgvector 1.0.0` + Apache AGE `1.7.0`), `106` MCP tools (`--profile full`; `7` at `--profile core`), `111` HTTP route registrations (`97` unique paths; `84` PG-supported, `13` fail-closed HTTP `501`), `99` default / `101` SAL CLI subcommands, `22` `HookEvent`s, Google A2A 1.0 sync binding, Batman-Active Mode Forms 1-7, and 16/16 Boid anti-poisoning defenses (#10646).
 - **Posture & Honesty:** `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`31/31` pinned knobs), `25/25` `ai-memory doctor --posture enterprise-federation` boot-refusal gate, live release channels (GitHub Release, crates.io, Homebrew, GHCR, PyPI core + Anthropic shim, npm core + shims). **v1.0.0 GA is production-supported inside its published operational bounds and is NOT yet formally G1-G8 certified** (formal certification and independent Wave-3 assessment land in v1.1.0 Wave 5).
 
 ### Clean Delineation: v1.0.1 (Patch 1) vs. v1.1.0
@@ -1241,7 +1241,7 @@ experiment behind it.
 
 **Field-report & 40-agent AI NHI audit promotions ([#10709](https://github.com/alphaonedev/ai-memory-mcp/issues/10709) → [#10717](https://github.com/alphaonedev/ai-memory-mcp/issues/10717), workstream w11 in [`docs/ROADMAP-v110.md`](docs/ROADMAP-v110.md))**
 
-Promoted from the post-GA live cross-OS Enterprise Federation (`PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7`), Full Profile (`106` tools), Batman-Active Mode (Forms 1–7), and Recursive Self-Improvement audit (five panels, 40 independent AI NHI reviews on [#10709](https://github.com/alphaonedev/ai-memory-mcp/issues/10709), including the Enterprise Federation + Batman Mode addendum [`#10709#issuecomment-7652171061`](https://github.com/alphaonedev/ai-memory-mcp/issues/10709#issuecomment-7652171061); tracked in [#10717](https://github.com/alphaonedev/ai-memory-mcp/issues/10717) under umbrella [#10357](https://github.com/alphaonedev/ai-memory-mcp/issues/10357)):
+Promoted from the post-GA live cross-OS Enterprise Federation (`PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0`), Full Profile (`106` tools), Batman-Active Mode (Forms 1–7), and Recursive Self-Improvement audit (five panels, 40 independent AI NHI reviews on [#10709](https://github.com/alphaonedev/ai-memory-mcp/issues/10709), including the Enterprise Federation + Batman Mode addendum [`#10709#issuecomment-7652171061`](https://github.com/alphaonedev/ai-memory-mcp/issues/10709#issuecomment-7652171061); tracked in [#10717](https://github.com/alphaonedev/ai-memory-mcp/issues/10717) under umbrella [#10357](https://github.com/alphaonedev/ai-memory-mcp/issues/10357)):
 
 - **Recursive self-refinement & empirical self-improvement loop** (`#10709` Comment 4, Agent 16; `F1`–`F3` in `#10717`):
   1. *True co-recall clustering in `ReflectionPass`* (`src/curator/reflection_pass.rs`): replace keyword-overlap and recency proxies with a task-outcome co-recall graph recording which memories were actually recalled together during resolved tasks (experiment-gated, default-OFF until measured).

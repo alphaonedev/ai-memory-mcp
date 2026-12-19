@@ -17,7 +17,7 @@ Persistent, cryptographically attested memory engine for AI agents, MCP hosts,
 and federated agent fleets. 106 MCP tools (--profile full; 7 core), 111 HTTP
 API routes across 97 unique paths, and 101 CLI subcommands (SAL build with
 sal,sal-postgres). Schema v109 with SQLite (SQLCipher) and PostgreSQL 19.0 /
-Apache AGE 1.7.0 / pgvector 0.8.7 parity, hybrid FTS5 and semantic recall,
+Apache AGE 1.7.0 / pgvector 1.0.0 parity, hybrid FTS5 and semantic recall,
 TOON compact format, hardened asi-hard security posture (32 knobs, 25
 Enterprise-Federation doctor checks), and Ed25519 write attestation.
 

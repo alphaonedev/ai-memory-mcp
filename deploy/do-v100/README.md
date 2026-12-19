@@ -15,7 +15,7 @@ This directory contains the complete, self-contained, peer-reviewable infrastruc
 | Role | Count | Regions | Droplet Size | Software Substrate |
 |---|---:|---|---|---|
 | **Federation Peers** (`do-v100-peer-{nyc1,ams3,sgp1}-0{1..3}`) | 9 | `nyc1`, `ams3`, `sgp1` (3/region) | `s-4vcpu-8gb` (4 vCPU / 8 GB RAM) | Native `ai-memory v1.0.0` systemd daemon, `asi-hard`, `doctor --posture enterprise-federation` **25/25**, mTLS port `9077`, `W=2` quorum across 8 peers, 4-role separation, Batman Form 7 (`R001–R004`), zero-touch CA + dual-mode `.pub`, `postgresql-client-19` |
-| **Regional PG 19 Data Nodes** (`do-v100-pg-{nyc1,ams3,sgp1}-01`) | 3 | `nyc1`, `ams3`, `sgp1` (1/region) | `s-4vcpu-8gb` (4 vCPU / 8 GB RAM) | Native **PostgreSQL `19.0-2.pgdg24.04+1`** + **Apache AGE `1.7.0`** (`c6b043d` + `#2581` patch via `deploy/docker-1461/provision`) + **pgvector `0.8.7`**, `hostssl`-only (`scram-sha-256`, `ssl=on`, `synchronous_commit=on`), 3 isolated schemas (`ic_peer_1..3`) + `memory_graph` |
+| **Regional PG 19 Data Nodes** (`do-v100-pg-{nyc1,ams3,sgp1}-01`) | 3 | `nyc1`, `ams3`, `sgp1` (1/region) | `s-4vcpu-8gb` (4 vCPU / 8 GB RAM) | Native **PostgreSQL `19.0-2.pgdg24.04+1`** + **Apache AGE `1.7.0`** (`c6b043d` + `#2581` patch via `deploy/docker-1461/provision`) + **pgvector `1.0.0`**, `hostssl`-only (`scram-sha-256`, `ssl=on`, `synchronous_commit=on`), 3 isolated schemas (`ic_peer_1..3`) + `memory_graph` |
 | **Regional Agent / Hive Drivers** (`do-v100-agent-{nyc1,ams3,sgp1}-01`) | 3 | `nyc1`, `ams3`, `sgp1` (1/region) | `s-2vcpu-4gb` (2 vCPU / 4 GB RAM) | `ai-memory v1.0.0` CLI/MCP + Python 3 mTLS/Ed25519 drivers driving `50 → 1,000` concurrent NHIs + Atlas `7,912`-row ingest + live OpenRouter `z-ai/glm-5.3-flash` |
 
 - **Networking:** 3 regional VPCs (`10.40.0.0/16`, `10.41.0.0/16`, `10.42.0.0/16`) for peer↔PG private TLS traffic; cross-continent federation over public IPs secured by mandatory mTLS + campaign firewall tag (`do-v100`) + operator egress `/32` lock.
@@ -32,7 +32,7 @@ This directory contains the complete, self-contained, peer-reviewable infrastruc
 | Base OS | Ubuntu `24.04` LTS (`ubuntu-24-04-x64`) |
 | PostgreSQL | `19.0-2.pgdg24.04+1` (`apt.postgresql.org` `noble-pgdg`) |
 | Apache AGE | `1.7.0` from `apache/age` commit `c6b043d` + `06ce678d` (`apache/age#2581`), applied & verified via `deploy/docker-1461/provision/apply_age_patch.py` |
-| pgvector | `0.8.7` (`postgresql-19-pgvector`) |
+| pgvector | `1.0.0` (`postgresql-19-pgvector`) |
 | Terraform / `doctl` | Terraform `>= 1.6` (tested `v1.14.9`), `digitalocean/digitalocean ~> 2.40`, `doctl` |
 | OpenRouter models | LLM: `z-ai/glm-5.3-flash` · Embeddings: `google/gemini-embedding-2` (`dim = 768`) |
 | Atlas Corpus | `atlas-clean-memories.jsonl` — `7,912` rows (`7,855` distinct title+namespace), `sha256: b0b61fa5fcda0f4760a13573ebbde350cade2c1ca3ed4670b2cff57b93042143` (see [`atlas/CORPUS_MANIFEST.json`](atlas/CORPUS_MANIFEST.json)) |
@@ -71,7 +71,7 @@ cd ..
 
 ### Step 2 — Zero-to-60 Enterprise Federation Provisioning (~9.5 min)
 
-Generates ephemeral mTLS CA + leaf certs, zero-touch federation CA (`do-v100-ca`), 4-role separation keys (`witness`, `recorder`, `judge`, `stopper`), installs native PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 (`hostssl`-only + `memory_graph` ownership transfer to `ai_memory`), configures `asi-hard` + Batman Form 7 (`R001–R004`), and enforces **`ai-memory doctor --posture enterprise-federation` = `25/25 PASS`** on all 9 peers before starting systemd:
+Generates ephemeral mTLS CA + leaf certs, zero-touch federation CA (`do-v100-ca`), 4-role separation keys (`witness`, `recorder`, `judge`, `stopper`), installs native PG 19.0 + AGE 1.7.0 + pgvector 1.0.0 (`hostssl`-only + `memory_graph` ownership transfer to `ai_memory`), configures `asi-hard` + Batman Form 7 (`R001–R004`), and enforces **`ai-memory doctor --posture enterprise-federation` = `25/25 PASS`** on all 9 peers before starting systemd:
 
 ```bash
 python3 provision/provision_v100_fleet.py

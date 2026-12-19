@@ -754,7 +754,7 @@ def failure_lines_4999():
                         (b"\xef\xbc\x92\xef\xbc\x90\xef\xbc\x90", b"non-status"), (b" 200", b"non-status"),
                         (b"200\n500", b"non-status"), (b"2\xc3\xa90", b"non-status"), (b"2x0", b"non-status"))
         # reply_version: 1 to 3 dot-separated groups of 1 to 3 ASCII digits; anything else is a byte count.
-        ver_ok = (b"1", b"18", b"180", b"19.0", b"1.7.0", b"0.8.7", b"999.999.999")
+        ver_ok = (b"1", b"18", b"180", b"19.0", b"1.7.0", b"1.0.0", b"999.999.999")
         ver_bad = (b"", b"1234", b"1.2.3.4", b"19.0.1.0", b"1..2", b".1", b"1.", b" 19.0", b"19.0 ", b"1e3",
                    b"\xd9\xa1\xd9\xa8.6", b"\xef\xbc\x91\xef\xbc\x98", b"19.0x", b"-1", b"18,6", b"12345678901234567890",
                    b"1.2345", b"19.0\x1b[0m", b"18.\xc3\xa96", b"1\n2", b"*", b"[0-9]", b"?")
@@ -839,31 +839,31 @@ def failure_lines_4999():
         r = run_versions_bytes(fs, defs, b"17.2\nage=1.6.0\nvector=0.8.5", d, "C.UTF-8")
         probe("V1 a benign version mismatch names the version token", r.stdout.splitlines() == [
             b"NO node 1 PostgreSQL is not 19.0 (got 17.2)", b"NO node 1 AGE is not 1.7.0 (got 1.6.0)",
-            b"NO node 1 pgvector is not 0.8.7 (got 0.8.5)"], repr(r.stdout[:160]))
+            b"NO node 1 pgvector is not 1.0.0 (got 0.8.5)"], repr(r.stdout[:160]))
         r = run_versions_bytes(fs, defs, b"17.2.1.0\nage=1.7.0.1\nvector=12345", d, "C.UTF-8")
         probe("V1 an over-long version token prints the byte count, not the token", r.stdout.splitlines() == [
             b"NO node 1 PostgreSQL is not 19.0 (got 33 bytes)", b"NO node 1 AGE is not 1.7.0 (got 33 bytes)",
-            b"NO node 1 pgvector is not 0.8.7 (got 33 bytes)"], repr(r.stdout[:160]))
+            b"NO node 1 pgvector is not 1.0.0 (got 33 bytes)"], repr(r.stdout[:160]))
         # #5417: a label count other than 1 is one fixed line that prints no version token and no count.
         cnt_age = b"NO node 1 AGE is not 1.7.0 (the labelled row count is not 1)"
-        cnt_vec = b"NO node 1 pgvector is not 0.8.7 (the labelled row count is not 1)"
-        ok_age, ok_vec = b"OK node 1 AGE 1.7.0", b"OK node 1 pgvector 0.8.7"
+        cnt_vec = b"NO node 1 pgvector is not 1.0.0 (the labelled row count is not 1)"
+        ok_age, ok_vec = b"OK node 1 AGE 1.7.0", b"OK node 1 pgvector 1.0.0"
         pg = b"NO node 1 PostgreSQL is not 19.0 (got 17.2)"
         for label, reply, want in (
-                ("age twice", b"17.2\nage=1.7.0\nage=1.7.0\nvector=0.8.7", [pg, cnt_age, ok_vec]),
-                ("age twice, the second empty", b"17.2\nage=1.7.0\nage=\nvector=0.8.7", [pg, cnt_age, ok_vec]),
-                ("age twice, both empty", b"17.2\nage=\nage=\nvector=0.8.7", [pg, cnt_age, ok_vec]),
-                ("no age row", b"17.2\nvector=0.8.7", [pg, cnt_age, ok_vec]),
+                ("age twice", b"17.2\nage=1.7.0\nage=1.7.0\nvector=1.0.0", [pg, cnt_age, ok_vec]),
+                ("age twice, the second empty", b"17.2\nage=1.7.0\nage=\nvector=1.0.0", [pg, cnt_age, ok_vec]),
+                ("age twice, both empty", b"17.2\nage=\nage=\nvector=1.0.0", [pg, cnt_age, ok_vec]),
+                ("no age row", b"17.2\nvector=1.0.0", [pg, cnt_age, ok_vec]),
                 ("no rows at all", b"17.2", [pg, cnt_age, cnt_vec]),
-                ("vector twice", b"17.2\nage=1.7.0\nvector=0.8.7\nvector=0.8.7", [pg, ok_age, cnt_vec]),
-                ("one empty age label", b"17.2\nage=\nvector=0.8.7", [pg, b"NO node 1 AGE is not 1.7.0 (got 22 bytes)", ok_vec]),
-                ("one wrong age version", b"17.2\nage=1.6.0\nvector=0.8.7", [pg, b"NO node 1 AGE is not 1.7.0 (got 1.6.0)", ok_vec]),
-                ("one right row each", b"17.2\nage=1.7.0\nvector=0.8.7", [pg, ok_age, ok_vec])):
+                ("vector twice", b"17.2\nage=1.7.0\nvector=1.0.0\nvector=1.0.0", [pg, ok_age, cnt_vec]),
+                ("one empty age label", b"17.2\nage=\nvector=1.0.0", [pg, b"NO node 1 AGE is not 1.7.0 (got 22 bytes)", ok_vec]),
+                ("one wrong age version", b"17.2\nage=1.6.0\nvector=1.0.0", [pg, b"NO node 1 AGE is not 1.7.0 (got 1.6.0)", ok_vec]),
+                ("one right row each", b"17.2\nage=1.7.0\nvector=1.0.0", [pg, ok_age, ok_vec])):
             r = run_versions_bytes(fs, defs, reply, d, "C.UTF-8")
             probe("#5417 %s: exact lines" % label, bool(vb) and r.stdout.splitlines() == want, repr(r.stdout.splitlines()[:3]))
         # No output line may say a value is not X while showing X as what it got, for any row layout.
         rows = (b"", b"age=1.7.0\n", b"age=1.7.0\nage=1.7.0\n", b"age=\nage=\n", b"age=1.6.0\nage=1.6.0\n", b"age=1.7.0\nage=\n")
-        vrows = (b"", b"vector=0.8.7\n", b"vector=0.8.7\nvector=0.8.7\n", b"vector=\nvector=\n", b"vector=0.8.7\nvector=\n")
+        vrows = (b"", b"vector=1.0.0\n", b"vector=1.0.0\nvector=1.0.0\n", b"vector=\nvector=\n", b"vector=1.0.0\nvector=\n")
         bad_lines, seen = [], 0
         for a in rows:
             for v in vrows:
@@ -3989,7 +3989,7 @@ def pg_version_5172():
     """#5172: PostgreSQL passes only when the server_version token is exactly 19.0."""
     fs = FED.read_text()
     defs = reply_defs(fs)
-    tail = "\nage=1.7.0\nvector=0.8.7\n"
+    tail = "\nage=1.7.0\nvector=1.0.0\n"
     with tempfile.TemporaryDirectory(dir=str(ROOT / ".local-runs")) as t:
         d = pathlib.Path(t)
         for first, want in (("19.0", True), ("19.0 (Debian 19.0-1.pgdg)", True), ("19.00", False),
@@ -4027,28 +4027,28 @@ def ext_pin_5275():
     """#5275: AGE and pgvector pass only on their own labelled line after server_version, exactly once."""
     fs = FED.read_text()
     defs = reply_defs(fs)
-    cases = (("the certified reply", "19.0\nage=1.7.0\nvector=0.8.7\n", True, True),
-             ("a non-certified age line before a certified one", "19.0\nage=1.6.0\nage=1.7.0\nvector=0.8.7\n", False, True),
-             ("age=1.7.0 on the server_version line", "age=1.7.0\nage=1.6.0\nvector=0.8.7\n", False, True),
-             ("age=1.7.0 on the server_version line and no age row", "age=1.7.0\nvector=0.8.7\n", False, True),
-             ("the age line twice", "19.0\nage=1.7.0\nage=1.7.0\nvector=0.8.7\n", False, True),
-             ("no age row", "19.0\nvector=0.8.7\n", False, True),
-             ("a non-certified vector line before a certified one", "19.0\nage=1.7.0\nvector=0.8.5\nvector=0.8.7\n", True, False),
-             ("vector=0.8.7 on the server_version line", "vector=0.8.7\nage=1.7.0\nvector=0.8.5\n", True, False),
-             ("vector=0.8.7 on the server_version line and no vector row", "vector=0.8.7\nage=1.7.0\n", True, False),
-             ("the vector line twice", "19.0\nage=1.7.0\nvector=0.8.7\nvector=0.8.7\n", True, False),
-             ("a trailing byte after the version", "19.0\nage=1.7.0 \nvector=0.8.7\r\n", False, False),
+    cases = (("the certified reply", "19.0\nage=1.7.0\nvector=1.0.0\n", True, True),
+             ("a non-certified age line before a certified one", "19.0\nage=1.6.0\nage=1.7.0\nvector=1.0.0\n", False, True),
+             ("age=1.7.0 on the server_version line", "age=1.7.0\nage=1.6.0\nvector=1.0.0\n", False, True),
+             ("age=1.7.0 on the server_version line and no age row", "age=1.7.0\nvector=1.0.0\n", False, True),
+             ("the age line twice", "19.0\nage=1.7.0\nage=1.7.0\nvector=1.0.0\n", False, True),
+             ("no age row", "19.0\nvector=1.0.0\n", False, True),
+             ("a non-certified vector line before a certified one", "19.0\nage=1.7.0\nvector=0.8.5\nvector=1.0.0\n", True, False),
+             ("vector=1.0.0 on the server_version line", "vector=1.0.0\nage=1.7.0\nvector=0.8.5\n", True, False),
+             ("vector=1.0.0 on the server_version line and no vector row", "vector=1.0.0\nage=1.7.0\n", True, False),
+             ("the vector line twice", "19.0\nage=1.7.0\nvector=1.0.0\nvector=1.0.0\n", True, False),
+             ("a trailing byte after the version", "19.0\nage=1.7.0 \nvector=1.0.0\r\n", False, False),
              # #5357: command substitution strips trailing newlines, so a repeated empty label must still count.
-             ("the age label repeated empty and last", "19.0\nage=1.7.0\nage=\nvector=0.8.7\n", False, True),
-             ("the vector label repeated empty and last", "19.0\nage=1.7.0\nvector=0.8.7\nvector=", True, False),
-             ("both labels repeated empty and last", "19.0\nage=1.7.0\nage=\nvector=0.8.7\nvector=\n\n", False, False),
+             ("the age label repeated empty and last", "19.0\nage=1.7.0\nage=\nvector=1.0.0\n", False, True),
+             ("the vector label repeated empty and last", "19.0\nage=1.7.0\nvector=1.0.0\nvector=", True, False),
+             ("both labels repeated empty and last", "19.0\nage=1.7.0\nage=\nvector=1.0.0\nvector=\n\n", False, False),
              # #5358: a label in the middle of a line is not a labelled line.
              ("a mid-line vector label", "19.0 (Ubuntu)\nage=1.7.0\n0.8.vector=6\n", True, False),
-             ("a mid-line age label", "19.0 (Ubuntu)\n1.7.age=0\nvector=0.8.7\n", False, True),
+             ("a mid-line age label", "19.0 (Ubuntu)\n1.7.age=0\nvector=1.0.0\n", False, True),
              # #5415: label text in the middle of a line beside a valid labelled line must not fail a healthy node.
-             ("a mid-line age label beside a valid age line", "19.0\nage=1.7.0\nx age=1.7.0\nvector=0.8.7\n", True, True),
-             ("a mid-line vector label beside a valid vector line", "19.0\nage=1.7.0\nvector=0.8.7\nx vector=0.8.7\n", True, True),
-             ("a mid-line age label beside a valid age line, other order", "19.0\nx age=1.6.0\nage=1.7.0\nvector=0.8.7\n", True, True))
+             ("a mid-line age label beside a valid age line", "19.0\nage=1.7.0\nx age=1.7.0\nvector=1.0.0\n", True, True),
+             ("a mid-line vector label beside a valid vector line", "19.0\nage=1.7.0\nvector=1.0.0\nx vector=1.0.0\n", True, True),
+             ("a mid-line age label beside a valid age line, other order", "19.0\nx age=1.6.0\nage=1.7.0\nvector=1.0.0\n", True, True))
     with tempfile.TemporaryDirectory(dir=str(ROOT / ".local-runs")) as t:
         d = pathlib.Path(t)
         for label, reply, want_age, want_vec in cases:

@@ -11,7 +11,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>ai-memory — endpoint memory substrate for AI agents</title>
-<meta name="description" content="ai-memory is an open-source (Apache License 2.0) endpoint memory substrate for AI agents — from a singleton local-first Rust + SQLite MCP binary to full-security Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 — with encryption, cryptographic attestation, and a forensic audit trail.">
+<meta name="description" content="ai-memory is an open-source (Apache License 2.0) endpoint memory substrate for AI agents — from a singleton local-first Rust + SQLite MCP binary to full-security Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 — with encryption, cryptographic attestation, and a forensic audit trail.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/">
 <link rel="alternate" type="text/plain" title="LLMs.txt" href="./llms.txt">
 <link rel="alternate" type="text/plain" title="LLMs Full Playbook" href="./llms-full.txt">
@@ -236,7 +236,7 @@ section.alt{background:var(--bg2)}
       <div class="dropdown-menu">
         <a href="./whats-new-v10.html">What's New in v1.0.2 (Patch 2), v1.0.1 &amp; v1.0.0 GA<span>Patch 2 perf/concurrency, v78 &rarr; v109 &amp; PG 19 parity</span></a>
         <a href="./north-star-moonshot.html">The Big 5, North Star &amp; Moonshot<span>Release standards, M1&ndash;M7 &amp; autonomous AI / NHI proofs</span></a>
-        <a href="./enterprise-federation-pg19.html">Enterprise Federation (PG 19)<span>PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7</span></a>
+        <a href="./enterprise-federation-pg19.html">Enterprise Federation (PG 19)<span>PostgreSQL 19.0 + AGE 1.7.0 + pgvector 1.0.0</span></a>
         <a href="./singleton-mcp-sqlite.html">Singleton Local-First MCP<span>Rust + SQLite single binary, 7 core / 106 full tools</span></a>
         <a href="./configuration.html">config.toml Reference<span>Complete v1.0.2 config (31 sections, 194 leaves)</span></a>
         <a href="./crypto-key-lifecycle.html">Crypto &amp; Key Lifecycle<span>Zero-touch at-rest &amp; 3-leg TLS in-transit sealing</span></a>
@@ -269,7 +269,7 @@ section.alt{background:var(--bg2)}
     <a class="pill-top" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.2"><span class="d"></span> Open Source &middot; Apache License 2.0 &middot; v1.0.2 (Patch 2) RELEASED</a>
   </div>
   <h1 class="hero-h">AI agents are genius amnesiacs.<br><span class="a">We built their memory.</span></h1>
-  <p class="hero-sub"><b>ai-memory</b> is a dependable, model-neutral <b>endpoint memory substrate</b> for AI agents — <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">licensed under Apache 2.0</a> — spanning a <b>singleton local-first Rust + SQLite MCP binary</b> on laptops, servers, mobile, IoT, and air-gapped endpoints up to a <b>full-security Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> with encryption, cryptographic attestation, quarantine-at-the-door, Batman Mode active defense, and a forensic audit trail.</p>
+  <p class="hero-sub"><b>ai-memory</b> is a dependable, model-neutral <b>endpoint memory substrate</b> for AI agents — <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">licensed under Apache 2.0</a> — spanning a <b>singleton local-first Rust + SQLite MCP binary</b> on laptops, servers, mobile, IoT, and air-gapped endpoints up to a <b>full-security Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</b> with encryption, cryptographic attestation, quarantine-at-the-door, Batman Mode active defense, and a forensic audit trail.</p>
 
   <div class="rigor-strip" aria-label="Verified v1.0.2 Engineering Rigor">
     <div class="rigor-head">
@@ -293,9 +293,9 @@ section.alt{background:var(--bg2)}
       <span class="ht-link">Singleton MCP SQLite Guide &rarr;</span>
     </a>
     <a class="htopo ef" href="./enterprise-federation-pg19.html">
-      <div class="ht-lbl"><span>Topology 2 &middot; Enterprise Federation</span><span>PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</span></div>
+      <div class="ht-lbl"><span>Topology 2 &middot; Enterprise Federation</span><span>PG 19.0 + AGE 1.7.0 + pgvector 1.0.0</span></div>
       <h2>Full-security federated fleet on PostgreSQL 19</h2>
-      <p>Multi-node and multi-region data tier on <b>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> — 3-leg TLS in transit, zero-touch data-at-rest sealing, Ed25519 attestation, quarantine-at-the-door, <b>Batman Mode</b> active defense (Forms 1&ndash;7), <b>Phase 1 100% PASS &amp; AI NHI Certified YES (<code>#10684</code>: 5/5 GA Standards, 25/25 posture)</b>, <b>Phase 2 &amp; Phase 3 3-Continent DigitalOcean Cloud V&amp;V (<code>#10687</code>: 68/68 full-spectrum, 7,855 Atlas corpus, 1,000-NHI Hive, 10m soak — reproducible for peer review in <code>deploy/do-v100/</code>)</b>, and <b>&sect;7 Certified <code>STATUS=LIVE</code> (<code>246fec10efa9</code>)</b>.</p>
+      <p>Multi-node and multi-region data tier on <b>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</b> — 3-leg TLS in transit, zero-touch data-at-rest sealing, Ed25519 attestation, quarantine-at-the-door, <b>Batman Mode</b> active defense (Forms 1&ndash;7), <b>Phase 1 100% PASS &amp; AI NHI Certified YES (<code>#10684</code>: 5/5 GA Standards, 25/25 posture)</b>, <b>Phase 2 &amp; Phase 3 3-Continent DigitalOcean Cloud V&amp;V (<code>#10687</code>: 68/68 full-spectrum, 7,855 Atlas corpus, 1,000-NHI Hive, 10m soak — reproducible for peer review in <code>deploy/do-v100/</code>)</b>, and <b>&sect;7 Certified <code>STATUS=LIVE</code> (<code>246fec10efa9</code>)</b>.</p>
       <span class="ht-link">Enterprise Federation PG 19 Guide &rarr;</span>
     </a>
   </div>
@@ -336,7 +336,7 @@ section.alt{background:var(--bg2)}
     <span><b>Boid Poisoning (<code>#10646</code>):</b> <b>100% Completed (17/17)</b></span>
     <span><b>&sect;7 Cert:</b> <code>STATUS=LIVE</code> (2026-12-08 &middot; <code>246fec10e</code>)</span>
     <span><b>v1.0.2 (Patch 2):</b> <a href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.2"><b>RELEASED</b></a> (<code>384c42425</code> &middot; <b>92.72%</b> cov &middot; zero schema migration)</span>
-    <span><b>PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</b></span>
+    <span><b>PG 19.0 + AGE 1.7.0 + pgvector 1.0.0</b></span>
     <span><b>32</b> ASI-Hard knobs &middot; <b>25</b> EF checks</span>
     <span>Rust <b>1.100.1</b></span>
   </div>
@@ -372,7 +372,7 @@ section.alt{background:var(--bg2)}
   <div class="sec-h">
     <div class="eyebrow">Install</div>
     <h2>Up and running in <span class="a">one line.</span></h2>
-    <p>ai-memory is a single, lean Rust binary (Rust 1.100.1). Install it, run <code class="mono">serve</code>, and connect any MCP or HTTPS client — locally on SQLite or federated across PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7.</p>
+    <p>ai-memory is a single, lean Rust binary (Rust 1.100.1). Install it, run <code class="mono">serve</code>, and connect any MCP or HTTPS client — locally on SQLite or federated across PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0.</p>
   </div>
   <div class="quickcmd cmd" data-copy="curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/main/install.sh | sh">
     <span class="q">QUICK</span>
@@ -475,7 +475,7 @@ section.alt{background:var(--bg2)}
   <div class="sec-h">
     <div class="eyebrow">The platform</div>
     <h2>A memory substrate <span class="a">built for the work that can't fail.</span></h2>
-    <p>From a singleton SQLite MCP endpoint to the hardened PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 enterprise-federation configuration, ai-memory is engineered for organizations that need memory to be correct, private, and provable.</p>
+    <p>From a singleton SQLite MCP endpoint to the hardened PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 enterprise-federation configuration, ai-memory is engineered for organizations that need memory to be correct, private, and provable.</p>
   </div>
   <div class="grid">
     <div class="feat"><div class="fn">CONFIDENTIALITY</div><h3>Encrypted end to end</h3><p><b>3-leg TLS in transit</b> and <b>zero-touch data-at-rest sealing</b> (<a href="./crypto-key-lifecycle.html">Crypto &amp; Key Lifecycle</a>).</p></div>
@@ -498,7 +498,7 @@ section.alt{background:var(--bg2)}
   <div class="legs">
     <div class="leg"><span class="lock">&#x1F512;</span><div class="ln">LEG 1</div><h4>Client &harr; ai-memory</h4><p>Every API and MCP client connects over HTTPS / TLS.</p></div>
     <div class="leg"><span class="lock">&#x1F512;</span><div class="ln">LEG 2</div><h4>Node &harr; Node</h4><p>Federated peers communicate over mutual TLS (mTLS).</p></div>
-    <div class="leg"><span class="lock">&#x1F512;</span><div class="ln">LEG 3</div><h4>ai-memory &harr; data tier</h4><p>Encrypted TLS link to PostgreSQL 19.0 + AGE 1.7.0 + pgvector 0.8.7.</p></div>
+    <div class="leg"><span class="lock">&#x1F512;</span><div class="ln">LEG 3</div><h4>ai-memory &harr; data tier</h4><p>Encrypted TLS link to PostgreSQL 19.0 + AGE 1.7.0 + pgvector 1.0.0.</p></div>
   </div>
   <div class="explain">
     <h3>What is <span class="q">cryptographic attestation</span> — and why it's a security feature</h3>
@@ -520,7 +520,7 @@ section.alt{background:var(--bg2)}
   <div class="sec-h">
     <div class="eyebrow">Deployment</div>
     <h2>Deploy it <span class="a">your way.</span></h2>
-    <p>Start with a single local-first Rust + SQLite MCP binary on any endpoint, or scale out to an Enterprise Federation backed by PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 — on-premises, air-gapped, or in the cloud.</p>
+    <p>Start with a single local-first Rust + SQLite MCP binary on any endpoint, or scale out to an Enterprise Federation backed by PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 — on-premises, air-gapped, or in the cloud.</p>
   </div>
   <div class="two">
     <div class="col"><div class="lbl">Singleton &middot; On-Premises &amp; Edge</div><h3>Your hardware, your boundary</h3><ul>
@@ -529,7 +529,7 @@ section.alt{background:var(--bg2)}
       <li><b>Air-gapped &amp; sovereign</b> capable — data never leaves your perimeter</li>
     </ul></div>
     <div class="col tealed"><div class="lbl">Enterprise Federation &middot; PG 19 + AGE + pgvector</div><h3>Full-security multi-node fleet</h3><ul>
-      <li><b>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</b> — unified relational, graph, and vector data tier (<a href="./enterprise-federation-pg19.html">Guide</a>)</li>
+      <li><b>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</b> — unified relational, graph, and vector data tier (<a href="./enterprise-federation-pg19.html">Guide</a>)</li>
       <li><b>Cloud &amp; containers</b> — AWS, GCP, Azure, DigitalOcean, Kubernetes, OpenShift, Docker</li>
       <li>Architected modular-tier planning envelope (<b>500–1,000 agents</b> per fleet, &le; 50-peer blocks; largest real-mesh-measured federation is <b>2 nodes</b>) verified by <b>25 EF doctor checks</b></li>
     </ul></div>
@@ -560,7 +560,7 @@ section.alt{background:var(--bg2)}
   <div class="sec-h">
     <div class="eyebrow">The Big 5 &middot; The North Star &middot; The Moonshot</div>
     <h2>Built so enterprises &amp; autonomous AI NHIs can <span class="a">bet the farm on it.</span></h2>
-    <p>Every v1.0.0 GA gate is measured against the <b>Big 5</b> (<a href="https://checklist.agenticmem.co/" target="_blank" rel="noopener">checklist.agenticmem.co</a>), the <b>4 North Star pillars</b> (<a href="https://test.agenticmem.co/northstar" target="_blank" rel="noopener">test.agenticmem.co/northstar</a>), and the <b>Moonshot</b> (<a href="./north-star-moonshot.html">M1&ndash;M7</a>) — so mission-critical enterprises <i>and</i> autonomous AI NHIs / AGI / ASI can trust <b>ai-memory</b> with their operational continuity and existence, especially in the <b>Enterprise Federation Full-Security Configuration (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7)</b>.</p>
+    <p>Every v1.0.0 GA gate is measured against the <b>Big 5</b> (<a href="https://checklist.agenticmem.co/" target="_blank" rel="noopener">checklist.agenticmem.co</a>), the <b>4 North Star pillars</b> (<a href="https://test.agenticmem.co/northstar" target="_blank" rel="noopener">test.agenticmem.co/northstar</a>), and the <b>Moonshot</b> (<a href="./north-star-moonshot.html">M1&ndash;M7</a>) — so mission-critical enterprises <i>and</i> autonomous AI NHIs / AGI / ASI can trust <b>ai-memory</b> with their operational continuity and existence, especially in the <b>Enterprise Federation Full-Security Configuration (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0)</b>.</p>
   </div>
   <div class="pillars" style="margin-bottom:18px">
     <div class="pil"><div class="g">&#x25C6;</div><h4>Data integrity</h4><p>Big 5 #1 &amp; #2: zero silent data destruction, fail-closed self-protection, schema <code>v109</code>, crypto-erase (<code>0x03</code> &amp; <code>0x05</code>).</p></div>

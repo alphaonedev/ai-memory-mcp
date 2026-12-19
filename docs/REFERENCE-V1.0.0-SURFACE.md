@@ -11,7 +11,7 @@ Companion v1.0.0 GA documentation:
 - [What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)
 - [Complete `config.toml` Reference](CONFIGURATION.md)
 - [Singleton MCP SQLite Deployment Guide](guides/singleton-mcp-sqlite.md)
-- [Enterprise Federation Deployment Guide (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7)](guides/enterprise-federation-pg19.md)
+- [Enterprise Federation Deployment Guide (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0)](guides/enterprise-federation-pg19.md)
 
 ---
 
@@ -36,7 +36,7 @@ Companion v1.0.0 GA documentation:
 |---|---|---|
 | Release Version | **`1.0.0`** (`ai-memory`, Rust edition `2024`) | `Cargo.toml` |
 | Rust Toolchain / MSRV | **`1.99.1`** toolchain (`profile = "minimal"`) / **`1.98`** published crate MSRV | `rust-toolchain.toml`, `Cargo.toml` |
-| Certified PostgreSQL Stack | **PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`** | `deploy/docker-1461/provision/lib.sh` |
+| Certified PostgreSQL Stack | **PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `1.0.0`** | `deploy/docker-1461/provision/lib.sh` |
 | Schema Version | **`v109`** (`CURRENT_SCHEMA_VERSION = 109`; `56` SQLite tables / `51` PostgreSQL tables + AGE graph) | `src/storage/migrations.rs` |
 | MCP Tools (`--profile full`) | **`106`** advertised entries (`105` callable domain tools + `1` always-on `memory_capabilities`; `54` read-only / `52` mutating; `FULL_PROFILE_TOKEN_CEILING = 8_310`) | `src/mcp/registry.rs`, `src/profile.rs`, `src/mcp/read_only_tools.rs`, `tests/budget_tokens.rs` |
 | MCP Tools (`--profile core`) | **`7`** Core family tools + `1` always-on `memory_capabilities` (`8` advertised) | `src/profile.rs` |
@@ -78,7 +78,7 @@ There is **no** `--features federation`, **no** `--features embed-*`, **no** `--
 | `sqlite-bundled` | `["rusqlite/bundled"]` | Yes (via `default`) | Yes | Compiles bundled SQLite into `ai-memory`. |
 | `sqlcipher` | `["rusqlite/bundled-sqlcipher-vendored-openssl"]` | No | Yes | Whole-DB SQLCipher encryption via vendored OpenSSL (`--db-passphrase-file`). |
 | `sal` | `["dep:bitflags", "dep:thiserror"]` | No | Yes | Storage Abstraction Layer (`SqliteStore` adapter + `migrate` and `schema-init` CLI subcommands). |
-| `sal-postgres` | `["sal", "dep:sqlx", "dep:pgvector"]` | No | Yes | PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 backend (implies `sal`). |
+| `sal-postgres` | `["sal", "dep:sqlx", "dep:pgvector"]` | No | Yes | PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 backend (implies `sal`). |
 | `syslog` | `[]` | No | Yes | Remote syslog sink (RFC 5424 TCP / RFC 5425 rustls TLS) in `src/logging.rs`. |
 | `fs-notify` | `["dep:notify"]` | No | Yes | Opt-in OS filesystem watcher (`inotify`/`FSEvents`/`ReadDirectoryChangesW`) for `ai-memory watch` (falls back to std poll loop on init failure). |
 | `vectorlite` | `["rusqlite/load_extension"]` | No | Yes | Opt-in SQLite loadable extension scaffolding (`AI_MEMORY_VECTORLITE_EXTENSION`; fails closed to pure-Rust HNSW; not in default release builds). |
@@ -471,14 +471,14 @@ Source: `src/daemon_runtime.rs`, `src/lib.rs` (`EXPECTED_CLI_SUBCOMMANDS_DEFAULT
 
 Source: `src/storage/migrations.rs`, `migrations/`, `src/store/postgres/`.
 
-### 6.1 Table Parity: SQLite (`56` Tables) vs PostgreSQL `19.0` (`51` Tables + AGE `1.7.0` + pgvector `0.8.7`)
+### 6.1 Table Parity: SQLite (`56` Tables) vs PostgreSQL `19.0` (`51` Tables + AGE `1.7.0` + pgvector `1.0.0`)
 
 - **Shared Tables on BOTH SQLite and PostgreSQL (`50`):**
   `a2a_task_memories`, `a2a_tasks`, `action_edges`, `action_transition_nonces`, `actions`, `agent_api_keys`, `agent_lineage`, `agent_pubkey_challenges`, `agent_pubkey_history`, `agent_quotas`, `agent_subkey_certs`, `archived_memories`, `archived_memory_links`, `attested_write_ledger`, `audit_log`, `checkpoints`, `confidence_shadow_observations`, `embed_skip`, `entity_aliases`, `federation_nonce_claims`, `federation_push_dlq`, `forget_tombstones`, `leases`, `lineage_integrity_watermark`, `memories`, `memory_links`, `memory_revisions`, `memory_transcript_links`, `memory_transcripts`, `model_attestations`, `namespace_meta`, `notify_dedup`, `offloaded_blobs`, `pending_actions`, `recall_observations`, `routine_runs`, `routines`, `row_attestations`, `schema_version`, `signals`, `signed_events`, `signed_events_dlq`, `subscription_dlq`, `subscription_events`, `subscriptions`, `sync_peer_contact`, `sync_pull_seq`, `sync_seq_counter`, `sync_state`, `token_cost_counters`.
 - **SQLite-Only Tables (`6`):**
   `federation_nonce_cache`, `governance_rules`, `memories_fts`, `skill_resources`, `skills`, `transcript_line_dedup`. *(PostgreSQL replaces `memories_fts` with a native `tsv tsvector` column + GIN index on `memories` and uses `federation_nonce_claims` from `v108`.)*
 - **PostgreSQL-Only Table & Certified Extensions (`1` table + `2` extensions):**
-  `kg_projection_outbox` (projects link updates into Apache AGE) + **Apache AGE `1.7.0`** (Cypher property graph) + **pgvector `0.8.7`** (vector column & ANN search on `memories`).
+  `kg_projection_outbox` (projects link updates into Apache AGE) + **Apache AGE `1.7.0`** (Cypher property graph) + **pgvector `1.0.0`** (vector column & ANN search on `memories`).
 
 ### 6.2 `v74 -> v109` Migration Ladder (`v79 -> v109` v1.0.0 GA Delta)
 
@@ -618,7 +618,7 @@ Source: `src/hooks/events.rs`, `src/hooks/enforce.rs`. `PreRecall`, `PreSearch`,
 - **Three-Key Governance (`Recorder`, `Judge`, `Stopper`) & Out-of-DB `TrustAnchor`:** Separates signing authority across distinct Ed25519 custody keys (`governance-recorder`, `governance-judge`, `governance-stopper`), verifies in-row seals against out-of-DB public keys (including retired keys within signed validity bounds), and protects `signed_events` with a cross-row SHA-256 chain + witness watermark (`WATERMARK_INTERVAL = 64`), `row_attestations` (`v104`), and signed `pending_actions` decisions (`v109`).
 - **Macaroon Capability Tokens (`[capabilities]`):** Stateless HMAC-SHA256 first-party-caveat delegation tokens (`ai-memory capability`) operating strictly as an additive grant layer inside closed issuer ceilings.
 - **Lineage DAG & `TrustTier` Min-Propagation:** Walks `derived_from`, `reflects_on`, and `derives_from` edges while enforcing the `Unattested < Claimed < Attested` min-propagation lattice so derived memories never exceed the minimum trust tier of their sources.
-- **Recall Purity & Search Stack:** Recall never writes synchronously to `memories`; observations append to `recall_observations` and fold asynchronously via `access_fold`. Search pairs FTS5 (SQLite) / `tsv` GIN (PostgreSQL) with local Candle MiniLM-L6-v2 (`384`-dim) or Ollama/API embeddings, pure-Rust HNSW on SQLite, and **pgvector `0.8.7`** on PostgreSQL.
+- **Recall Purity & Search Stack:** Recall never writes synchronously to `memories`; observations append to `recall_observations` and fold asynchronously via `access_fold`. Search pairs FTS5 (SQLite) / `tsv` GIN (PostgreSQL) with local Candle MiniLM-L6-v2 (`384`-dim) or Ollama/API embeddings, pure-Rust HNSW on SQLite, and **pgvector `1.0.0`** on PostgreSQL.
 - **Google A2A 1.0 & Content-Free Wake Plane:** `POST /api/v1/a2a` + `GET /.well-known/agent-card.json` backed by durable `a2a_tasks` on both SQLite and PostgreSQL; same-host content-free UDS wake plane (`ai-memory wake-hub` + `ai-memory wake-listen`, max 256-byte `WakeMeta` hint, zero message bodies) plus SSE `GET /api/v1/inbox/stream`.
 - **Portability v1 (L1 / L2 / L3):** Export fidelity is computed via in-export re-verification (never hardcoded): **L1** data round-trip, **L2** byte-preserved signature verification without re-signing, and **L3** adding `governance_rules` + public trust anchors (private keys are never exported).
 - **Hardened Posture & Enterprise Federation Controls:** For all **32** `asi-hard` pinned knobs and all **25** `ai-memory doctor --posture enterprise-federation` checks, see the [Enterprise Federation Deployment Guide](guides/enterprise-federation-pg19.md).

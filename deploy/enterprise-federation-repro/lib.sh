@@ -73,7 +73,7 @@ die()  { printf '[%s] FATAL %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; exit 1; }
 : "${PG_MAJOR:?docker-1461 SSOT did not define PG_MAJOR}"
 : "${AGE_GRAPH_NAME:?docker-1461 SSOT did not define AGE_GRAPH_NAME}"
 
-# The bare upstream pgvector x.y.z (0.8.7-1.pgdg13+1 -> 0.8.7). Reuses the
+# The bare upstream pgvector x.y.z (1.0.0-1.pgdg13+1 -> 1.0.0). Reuses the
 # parity-test extraction shape so this kit and check-docs-vs-ssot.sh agree.
 EXPECTED_PGVECTOR_VERSION="$(printf '%s' "$PGVECTOR_APT_VERSION" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')"
 
