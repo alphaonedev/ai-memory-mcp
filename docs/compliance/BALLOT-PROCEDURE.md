@@ -33,7 +33,7 @@ One immutable bundle per artifact. The certificate expires on any change to the 
 surface set: `src/federation/**`, `src/handlers/federation_receive.rs`,
 `src/handlers/federation_signing_check.rs`, the `AI_MEMORY_FED_*` name set, and, added by
 this standard, `src/identity/**`, `src/storage/migrations.rs`, the write funnels in
-`src/store/postgres.rs`, and `src/handlers/admin.rs`. The enforcer is the widened
+`src/store/postgres.rs`, and `src/handlers/admin/mod.rs`. The enforcer is the widened
 `check-cert-expiry.sh` (N30). Historical certificates are retained with expiry banners
 and never edited to look current. A passing older source SHA never certifies new
 identity, migration or federation code.

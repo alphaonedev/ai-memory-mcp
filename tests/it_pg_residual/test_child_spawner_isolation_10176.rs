@@ -732,7 +732,7 @@ const INNER_ROWS: &[Row] = &[Row {
 }];
 
 const EXTERN_ROWS: &[Row] = &[Row {
-    path: "src/governance/deferred_audit.rs",
+    path: "src/governance/deferred_audit/spool_fs.rs",
     count: 2,
     reason: "macOS-only ACL reads (acl_get_fd_np, acl_get_entry, acl_free); no process-start symbol",
 }];
@@ -809,13 +809,13 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "runs the system tool git, a binary not built from this repo, so outside the #10176 isolation gate",
     },
     Row {
-        path: "src/governance/audit.rs",
+        path: "src/governance/audit/forensic_io.rs",
         count: 1,
         reason: "runs the system tool mkfifo, a binary not built from this repo, so outside the #10176 isolation gate",
     },
     Row {
-        path: "src/governance/deferred_audit.rs",
-        count: 3,
+        path: "src/governance/deferred_audit/spool_fs.rs",
+        count: 2,
         reason: "runs the system tools mkfifo and chmod, binaries not built from this repo, so outside the #10176 isolation gate",
     },
     Row {

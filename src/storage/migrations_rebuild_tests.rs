@@ -4,7 +4,7 @@
 //! Extracted `#3160` full-table-rebuild & `#3401` v98 migration unit tests
 //! (kept in a dedicated `#[cfg(test)]` submodule for QUAL-10 headroom).
 
-use super::tests::{current_version, fresh_db_via_migrate, replay_from_v1};
+use super::migrations_tests::{current_version, fresh_db_via_migrate, replay_from_v1};
 use super::*;
 use rusqlite::Connection;
 

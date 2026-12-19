@@ -70,10 +70,12 @@ const RATCHET_LEFT_OUT_PATHS: &[(&str, &str)] = &[(
 
 const RATCHET_ALLOWED_ARMING_FILES: &[&str] = &[
     "src/storage/row_attest/sqlite.rs",
+    "src/storage/row_attest/sqlite/txn_arm.rs",
+    "src/storage/row_attest/sqlite/verify_and_snapshot.rs",
     "src/storage/connection.rs",
     "src/identity/session_signer.rs",
     "src/cli/identity.rs",
-    "src/storage/recovery_rebind.rs",
+    "src/storage/recovery_rebind/execute_and_verify.rs",
 ];
 
 fn check_arming_allowlist_10141(files: &[(String, String)]) -> Vec<String> {
@@ -85,7 +87,8 @@ fn check_arming_allowlist_10141(files: &[(String, String)]) -> Vec<String> {
         {
             continue;
         }
-        let is_sqlite_impl = rel_path == "src/storage/row_attest/sqlite.rs";
+        let is_sqlite_impl = rel_path == "src/storage/row_attest/sqlite.rs"
+            || rel_path == "src/storage/row_attest/sqlite/verify_and_snapshot.rs";
         let is_test_only_file = rel_path.starts_with("tests/")
             || rel_path.ends_with("_tests.rs")
             || rel_path.ends_with("/tests.rs");
@@ -129,7 +132,8 @@ fn check_arming_allowlist_10141(files: &[(String, String)]) -> Vec<String> {
 
             // 1. Direct `create_scalar_function` for ATTEST_FN (constant OR literal)
             //    and `ActiveArmed` / `TxnArmed {` struct construction are allowed
-            //    ONLY inside `src/storage/row_attest/sqlite.rs`.
+            //    ONLY inside `src/storage/row_attest/sqlite.rs` and its split
+            //    `verify_and_snapshot.rs` submodule.
             if !is_sqlite_impl && !is_test_only_file {
                 for (form, hit) in [
                     (

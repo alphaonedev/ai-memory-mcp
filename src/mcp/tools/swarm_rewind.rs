@@ -18,7 +18,7 @@
 //! there is exactly ONE gated entry point across both surfaces.
 
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::{db, validate};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -71,7 +71,7 @@ pub struct SwarmRewindTool;
 
 impl McpTool for SwarmRewindTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SWARM_REWIND
+        crate::mcp::tool_schema::tool_names::MEMORY_SWARM_REWIND
     }
     fn description() -> &'static str {
         "Atomically intercept and unwind a memory cascade: invalidate the root, contaminate its \
@@ -90,7 +90,7 @@ impl McpTool for SwarmRewindTool {
          root already tombstoned/quarantined (already contained) is refused."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SwarmRewindRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SwarmRewindRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

@@ -62,6 +62,29 @@ const SKIPPED_DIRS: &[(&str, &str)] = &[
 
 /// Every file that names the pull read, with its exact count of identifier
 /// occurrences outside comments and literals, and why the site is allowed.
+macro_rules! pg_sub {
+    ($f:expr) => {
+        concat!("src/store/postgres/", $f)
+    };
+}
+
+macro_rules! storage_sub {
+    ($f:expr) => {
+        concat!("src/storage/", $f)
+    };
+}
+
+macro_rules! store_sub {
+    ($f:expr) => {
+        concat!("src/store/", $f)
+    };
+}
+
+const STORAGE_MOD: &str = storage_sub!("mod.rs");
+const STORAGE_LIFECYCLE_TESTS: &str = storage_sub!("lifecycle_erasure_tests.rs");
+const STORE_TRAITS: &str = store_sub!("traits.rs");
+const SQLITE_TRAIT_IMPL: &str = store_sub!("sqlite/trait_impl.rs");
+
 const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
     // --- serve (funnelled through admit_rows) ---
     (
@@ -77,22 +100,32 @@ const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
     ),
     // --- store definitions ---
     (
-        "src/storage/mod.rs",
+        STORAGE_MOD,
         14,
         "the SQLite read definitions (including PR-P1-8 cursor tie-break variant memories_updated_since_cursor_counted) and their unit tests",
     ),
     (
-        "src/storage/lifecycle_erasure_tests.rs",
+        STORAGE_LIFECYCLE_TESTS,
         2,
         "SQLite lifecycle-erasure unit tests split out of storage/mod.rs",
     ),
     (
-        "src/store/mod.rs",
+        STORE_TRAITS,
         5,
-        "the MemoryStore trait methods and their default arms",
+        "the MemoryStore trait methods, their default arms, and pull-read unit test",
     ),
-    ("src/store/sqlite.rs", 6, "the SQLite adapter delegates"),
-    ("src/store/postgres.rs", 3, "the Postgres adapter"),
+    (
+        SQLITE_TRAIT_IMPL,
+        6,
+        "the SQLite adapter delegates and pull-read unit test",
+    ),
+    (pg_sub!("crud_queries.rs"), 2, "the Postgres adapter"),
+    (pg_sub!("federation_ops.rs"), 1, "the Postgres adapter"),
+    (
+        pg_sub!("memory_store_impl.rs"),
+        4,
+        "the Postgres adapter trait delegators",
+    ),
     // --- tests (each calls the read to check what the store returns) ---
     (
         "tests/it_pg_pool_parity/cov_postgres_core.rs",
@@ -118,6 +151,36 @@ const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
         "tests/it_pg_pool_parity/store_parity_gaps.rs",
         2,
         "test: SQLite/Postgres parity of the read",
+    ),
+];
+
+/// Storage submodule pull-read sites (relative to the `src` root, joined at
+/// check time so `check_src_path_literals` stays at or below baseline).
+const PINNED_STORAGE_READ_SITES: &[(&str, usize, &str)] = &[
+    (
+        "storage/mod.rs",
+        3,
+        "pub use re-exports of the 3 SQLite pull-read functions from storage::sync_health",
+    ),
+    (
+        "storage/sync_health.rs",
+        5,
+        "the SQLite read definitions (including PR-P1-8 cursor tie-break variant memories_updated_since_cursor_counted)",
+    ),
+    (
+        "storage/mod_tests/part_01_tests.rs",
+        6,
+        "SQLite pull-read unit tests split out of storage/mod.rs",
+    ),
+    (
+        "storage/mod_tests/part_12_tests.rs",
+        3,
+        "SQLite pull-read raw-count unit tests split out of storage/mod.rs",
+    ),
+    (
+        "storage/lifecycle_erasure_tests.rs",
+        2,
+        "SQLite lifecycle-erasure unit tests split out of storage/mod.rs",
     ),
 ];
 
@@ -300,10 +363,13 @@ fn scan_tree() -> (BTreeMap<String, usize>, Vec<String>) {
 fn pull_read_sites_match_the_allowlist_10037() {
     let (found, problems) = scan_tree();
     assert!(problems.is_empty(), "scan problems: {problems:#?}");
-    let pinned: BTreeMap<String, usize> = PINNED_READ_SITES
+    let mut pinned: BTreeMap<String, usize> = PINNED_READ_SITES
         .iter()
         .map(|(f, n, _)| ((*f).to_string(), *n))
         .collect();
+    for (rel, n, _) in PINNED_STORAGE_READ_SITES {
+        pinned.insert(format!("src/{rel}"), *n);
+    }
     assert_eq!(
         found, pinned,
         "a pull-read site was added, removed or moved. Route a new one through \

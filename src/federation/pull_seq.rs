@@ -119,7 +119,7 @@ pub(crate) fn load_cursor(
 ) -> PullSeqCursor {
     crate::storage::sync_seq::sync_pull_seq_get(conn, local_id, peer).unwrap_or_else(|e| {
         tracing::warn!(
-            target: crate::federation::SCOPE_TRACE_TARGET,
+            target: crate::federation::constants::SCOPE_TRACE_TARGET,
             peer = %peer,
             error = %e,
             "pull: sync_pull_seq read failed; walking from 0 (#9082)"
@@ -141,7 +141,7 @@ pub(crate) fn store_cursor(
         crate::storage::sync_seq::sync_pull_seq_set(conn, local_id, peer, last_seq, epoch)
     {
         tracing::warn!(
-            target: crate::federation::SCOPE_TRACE_TARGET,
+            target: crate::federation::constants::SCOPE_TRACE_TARGET,
             peer = %peer,
             error = %e,
             "pull: sync_pull_seq write failed; the window is re-walked (#9082)"
@@ -152,7 +152,7 @@ pub(crate) fn store_cursor(
 /// Log a malformed sequence answer (the window applies nothing).
 pub(crate) fn log_malformed(peer: &str, why: &str) {
     tracing::warn!(
-        target: crate::federation::SCOPE_TRACE_TARGET,
+        target: crate::federation::constants::SCOPE_TRACE_TARGET,
         peer = %peer,
         reason = why,
         "pull: malformed sequence answer; nothing applied, no cursor moved (#9082)"

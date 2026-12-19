@@ -69,10 +69,10 @@ struct-literal tail to leave them empty.
 
 **Unsigned posture.** Per-row Ed25519 `sig` population is gated on
 the resolved daemon `agent_id` having a `*.priv` keypair on disk
-under the key directory ([`load_daemon_signing_key`](../src/governance/audit.rs)).
+under the key directory ([`load_daemon_signing_key`](../src/governance/audit/keys.rs)).
 Since #3354 a ledger-writing command generates that key at boot when it
-is absent ([`ensure_daemon_signing_key`](../src/governance/audit.rs)) and
-refuses to start ([`unsigned_ledger_refusal`](../src/governance/audit.rs))
+is absent ([`ensure_daemon_signing_key`](../src/governance/audit/keys.rs)) and
+refuses to start ([`unsigned_ledger_refusal`](../src/governance/audit/keys.rs))
 when it can neither load nor generate one, so a writer never runs
 keyless (a writer is every command outside the egress, remediation and
 read-only verbs enumerated by `ledger_writer` in `src/main.rs`; serve, mcp

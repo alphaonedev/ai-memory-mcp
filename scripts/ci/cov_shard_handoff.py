@@ -1,25 +1,40 @@
 #!/usr/bin/env python3
 # Copyright 2026 AlphaOne LLC
 # SPDX-License-Identifier: Apache-2.0
-"""Compressed `.profraw` shard handoff and `llvm-profdata merge` helper (#10749 Phase 2.4).
+"""Compressed `.profraw` and `llvm-cov` JSON shard handoff helper (#10749 Phase 2.4).
 
-Supports the 2-shard `Per-Module Coverage Thresholds` workflow:
+Supports the sharded `Per-Module Coverage Thresholds` workflow:
   * `publish`: archives valid `*.profraw` files from a coverage shard into a
-    compressed tarball (`.tar.gz` via stdlib `tarfile`, or `.tar.zst` when
-    explicitly selected), writes the artifact file for `actions/upload-artifact`,
-    and stages an atomic SHA-256-verified copy into the run-scoped self-hosted
-    handoff directory (`<cache_root>/<run_id>_<attempt>/shard-<N>.tar.gz`).
-  * `collect`: verifies all `1..=shards` archives exist and match their SHA-256
-    digests (fail-closed on any missing shard, mismatch, symlink, path traversal,
-    or non-`.profraw` member), extracts them into `--dest-dir`, and optionally
-    validates mergeability with `llvm-profdata merge -sparse`.
+    compressed tarball (`.tar.gz` via stdlib `tarfile`), writes the artifact
+    file for `actions/upload-artifact`, and stages an atomic SHA-256-verified
+    copy + metadata JSON into the run-scoped self-hosted handoff directory
+    (`<cache_root>/<run_id>_<attempt>/shard-<N>.tar.gz`).
+  * `collect`: verifies all `1..=shards` `.profraw` archives exist and match
+    their SHA-256 digests (fail-closed on any missing shard, mismatch, symlink,
+    path traversal, or non-`.profraw` member), extracts them into `--dest-dir`,
+    and optionally validates mergeability with `llvm-profdata merge -sparse`.
+  * `publish-json`: validates one shard's `llvm.coverage.json.export` JSON,
+    writes a deterministic gzip-compressed artifact (`.json.gz`), and stages
+    an atomic SHA-256-verified copy + `.meta.json` under
+    (`<cache_root>/<run_id>_<attempt>/shard-<N>.json.gz`).
+  * `merge-json`: verifies all `1..=shards` `.json.gz` exports and merges them
+    deterministically into one `llvm.coverage.json.export` JSON (`--out`).
+    For `gh run rerun --failed` reruns (`GITHUB_RUN_ATTEMPT` `N -> N+1`),
+    both `collect` and `merge-json` fall back ONLY for shards completely
+    absent from the current attempt: they search `1..=attempt-1` (highest
+    attempt first) for the exact same `run_id`, requiring non-symlink regular
+    files, matching SHA-256, matching `.meta.json`/`.json` metadata
+    (`run_id`, `attempt`, `shard`, `shards`, `sha256`, and `format`), and valid
+    archive/JSON schema. The current attempt is strictly authoritative whenever
+    either its shard file or checksum file exists (even if tampered or symlinked).
   * `cleanup`: removes the run-scoped handoff directory (guarded strictly under
     `<cache_root>`) and prunes stale run directories older than `STALE_AGE_SECS`.
 
 Security & hygiene invariants:
-  * Python 3.12+ stdlib only (`tarfile`, `hashlib`, `pathlib`, `shutil`, `subprocess`).
+  * Python 3.12+ stdlib only (`gzip`, `hashlib`, `json`, `pathlib`, `shutil`, `subprocess`, `tarfile`).
   * Zero `/tmp` or `tmpfs` writes; zero `shell=True`.
-  * Fail-closed on every degenerate, truncated, tampered, or missing shard.
+  * Fail-closed on every degenerate, truncated, tampered, symlinked, cross-run,
+    or missing shard.
 
 Exit codes:
   0  success
@@ -175,8 +190,10 @@ _RUST_V0_CRATE_HASH_RE = re.compile(r"C[s]?[0-9A-Za-z]{8,16}_")
 _RUNNER_WORK_RE = re.compile(r"^.*?/_work/[^/]+/[^/]+/")
 
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+ASCII_INT_RE = re.compile(r"^[1-9][0-9]*$")
 PROFRAW_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.profraw$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+MAX_META_BYTES = 16 * 1024
 PROFDATA_TIMEOUT_SECS = 300
 
 
@@ -593,21 +610,187 @@ def cmd_publish(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _read_expected_sha(sha_file: Path, shard: int) -> str:
+    sha_fd, _ = _open_regular_nofollow(sha_file, f"checksum file for shard {shard}", max_bytes=256)
+    with open(sha_fd, "rb") as fh:
+        raw = fh.read(257)
+    try:
+        return raw.decode("utf-8").strip()
+    except UnicodeDecodeError as exc:
+        raise HandoffError(
+            f"checksum file for shard {shard} is not valid UTF-8: {sha_file}",
+            EXIT_ERROR,
+        ) from exc
+
+
+def _verify_shard_metadata(
+    meta_path: Path,
+    *,
+    run_id: str,
+    attempt: str,
+    shard: int,
+    shards: int,
+    expected_sha: str,
+    expected_format: str | None = None,
+) -> None:
+    """Fail-closed metadata check for prior-attempt fallback shards."""
+    meta_fd, _ = _open_regular_nofollow(meta_path, f"metadata file for shard {shard}", max_bytes=MAX_META_BYTES)
+    with open(meta_fd, "rb") as fh:
+        raw = fh.read(MAX_META_BYTES + 1)
+    if len(raw) > MAX_META_BYTES:
+        raise HandoffError(f"metadata file for shard {shard} exceeds cap ({len(raw)} > {MAX_META_BYTES})", EXIT_ERROR)
+    try:
+        meta = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HandoffError(f"malformed metadata JSON for shard {shard} ({meta_path}): {exc}", EXIT_ERROR) from exc
+    if not isinstance(meta, dict):
+        raise HandoffError(f"metadata for shard {shard} is not a JSON object: {meta_path}", EXIT_ERROR)
+    if str(meta.get("run_id", "")) != run_id:
+        raise HandoffError(
+            f"fallback shard {shard} run_id mismatch in {meta_path}: expected {run_id!r}, got {meta.get('run_id')!r}",
+            EXIT_ERROR,
+        )
+    if str(meta.get("attempt", "")) != attempt:
+        raise HandoffError(
+            f"fallback shard {shard} attempt mismatch in {meta_path}: expected {attempt!r}, got {meta.get('attempt')!r}",
+            EXIT_ERROR,
+        )
+    if meta.get("shard") != shard or isinstance(meta.get("shard"), bool):
+        raise HandoffError(
+            f"fallback shard index mismatch in {meta_path}: expected {shard}, got {meta.get('shard')!r}",
+            EXIT_ERROR,
+        )
+    if meta.get("shards") != shards or isinstance(meta.get("shards"), bool):
+        raise HandoffError(
+            f"fallback total shards mismatch in {meta_path}: expected {shards}, got {meta.get('shards')!r}",
+            EXIT_ERROR,
+        )
+    if meta.get("sha256") != expected_sha:
+        raise HandoffError(
+            f"fallback shard {shard} sha256 mismatch between checksum and metadata in {meta_path}",
+            EXIT_ERROR,
+        )
+    if expected_format is not None and meta.get("format") != expected_format:
+        raise HandoffError(
+            f"fallback shard {shard} format mismatch in {meta_path}: expected {expected_format!r}, got {meta.get('format')!r}",
+            EXIT_ERROR,
+        )
+
+
+def _resolve_shard_files(
+    cache_root: Path,
+    run_id: str,
+    attempt: str,
+    shard: int,
+    total: int,
+    *,
+    data_ext: str,
+    sha_ext: str,
+    meta_ext: str,
+    expected_format: str | None = None,
+) -> tuple[Path, Path, str, str]:
+    """Resolve `(data_path, sha_path, expected_sha, source_attempt)` for one shard.
+
+    The current attempt is strictly authoritative whenever either its shard
+    payload or its checksum file exists (including dangling symlinks). Only
+    when neither file exists in the current attempt do we search prior numeric
+    attempts `attempt-1 ..= 1` for the exact same `run_id`, choosing the
+    highest attempt that holds the shard and refusing any symlink, tampered
+    checksum, or mismatched/missing metadata without falling through further.
+    """
+    r = validate_run_token(run_id, "run_id")
+    a = validate_run_token(attempt, "attempt")
+    current_dir = run_dir_for(cache_root, r, a)
+    root = cache_root.resolve()
+
+    if os.path.lexists(current_dir) and not current_dir.is_dir():
+        raise HandoffError(f"shard handoff path is not a directory: {current_dir}", EXIT_ERROR)
+
+    cur_data = current_dir / f"shard-{shard}{data_ext}"
+    cur_sha = current_dir / f"shard-{shard}{sha_ext}"
+    cur_meta = current_dir / f"shard-{shard}{meta_ext}"
+    if os.path.lexists(cur_data) or os.path.lexists(cur_sha) or os.path.lexists(cur_meta):
+        _ensure_not_symlink(cur_data, f"shard {shard} payload")
+        _ensure_not_symlink(cur_meta, f"metadata file for shard {shard}")
+        expected_sha = _read_expected_sha(cur_sha, shard)
+        return cur_data, cur_sha, expected_sha, a
+
+    if ASCII_INT_RE.fullmatch(a):
+        cur_num = int(a)
+        prior_nums: list[int] = []
+        prefix = f"{r}_"
+        if root.is_dir():
+            with os.scandir(root) as it:
+                for entry in it:
+                    name = entry.name
+                    if not name.startswith(prefix):
+                        continue
+                    suffix = name[len(prefix):]
+                    if not ASCII_INT_RE.fullmatch(suffix):
+                        continue
+                    num = int(suffix)
+                    if 1 <= num < cur_num:
+                        prior_nums.append(num)
+        for prev_num in sorted(prior_nums, reverse=True):
+            prev_str = str(prev_num)
+            cand_dir = run_dir_for(cache_root, r, prev_str)
+            if not cand_dir.is_dir():
+                raise HandoffError(f"prior-attempt handoff path is not a directory: {cand_dir}", EXIT_ERROR)
+            cand_data = cand_dir / f"shard-{shard}{data_ext}"
+            cand_sha = cand_dir / f"shard-{shard}{sha_ext}"
+            cand_meta = cand_dir / f"shard-{shard}{meta_ext}"
+            if (
+                not os.path.lexists(cand_data)
+                and not os.path.lexists(cand_sha)
+                and not os.path.lexists(cand_meta)
+            ):
+                continue
+            _ensure_not_symlink(cand_data, f"fallback shard {shard} payload")
+            expected_sha = _read_expected_sha(cand_sha, shard)
+            if not SHA256_RE.match(expected_sha):
+                raise HandoffError(
+                    f"invalid sha256 digest format for {cand_data.name}: expected 64 lowercase hex chars",
+                    EXIT_ERROR,
+                )
+            _verify_shard_metadata(
+                cand_meta,
+                run_id=r,
+                attempt=prev_str,
+                shard=shard,
+                shards=total,
+                expected_sha=expected_sha,
+                expected_format=expected_format,
+            )
+            return cand_data, cand_sha, expected_sha, prev_str
+
+    if not current_dir.is_dir():
+        raise HandoffError(f"missing shard handoff directory: {current_dir}", EXIT_ERROR)
+    raise HandoffError(f"missing shard {shard} under {current_dir}", EXIT_ERROR)
+
+
 def cmd_collect(args: argparse.Namespace) -> int:
     _, total = validate_shard_index(1, args.shards)
     cache_root = Path(args.cache_root) if args.cache_root else default_cache_root()
-    run_dir = run_dir_for(cache_root, args.run_id, args.attempt)
-    if not run_dir.is_dir():
-        raise HandoffError(f"missing shard handoff directory: {run_dir}", EXIT_ERROR)
+    cur_attempt = validate_run_token(args.attempt, "attempt")
 
     dest_dir = Path(args.dest_dir)
     all_extracted: list[Path] = []
     for shard in range(1, total + 1):
-        archive = run_dir / f"shard-{shard}{ARCHIVE_EXT}"
-        sha_file = run_dir / f"shard-{shard}{SHA_EXT}"
-        sha_fd, _ = _open_regular_nofollow(sha_file, f"checksum file for shard {shard}", max_bytes=256)
-        with open(sha_fd, "rb") as fh:
-            expected_sha = fh.read().decode("utf-8").strip()
+        archive, _sha_file, expected_sha, src_attempt = _resolve_shard_files(
+            cache_root,
+            args.run_id,
+            cur_attempt,
+            shard,
+            total,
+            data_ext=ARCHIVE_EXT,
+            sha_ext=SHA_EXT,
+            meta_ext=".json",
+        )
+        if src_attempt != cur_attempt:
+            wa.out(
+                f"cov_shard_handoff collect fallback: shard={shard}/{total} "
+                f"run_id={args.run_id.strip()} source_attempt={src_attempt} current_attempt={cur_attempt}"
+            )
         extracted = extract_profraw_archive(archive, expected_sha, dest_dir)
         all_extracted.extend(extracted)
 
@@ -1058,17 +1241,26 @@ def cmd_publish_json(args: argparse.Namespace) -> int:
 def cmd_merge_json(args: argparse.Namespace) -> int:
     _, total = validate_shard_index(1, args.shards)
     cache_root = Path(args.cache_root) if args.cache_root else default_cache_root()
-    run_dir = run_dir_for(cache_root, args.run_id, args.attempt)
-    if not run_dir.is_dir():
-        raise HandoffError(f"missing shard handoff directory: {run_dir}", EXIT_ERROR)
+    cur_attempt = validate_run_token(args.attempt, "attempt")
 
     exports: list[dict[str, Any]] = []
     for shard in range(1, total + 1):
-        gz_path = run_dir / f"shard-{shard}{JSON_GZ_EXT}"
-        sha_file = run_dir / f"shard-{shard}{JSON_SHA_EXT}"
-        sha_fd, _ = _open_regular_nofollow(sha_file, f"checksum file for shard {shard}", max_bytes=256)
-        with open(sha_fd, "rb") as fh:
-            expected_sha = fh.read().decode("utf-8").strip()
+        gz_path, _sha_file, expected_sha, src_attempt = _resolve_shard_files(
+            cache_root,
+            args.run_id,
+            cur_attempt,
+            shard,
+            total,
+            data_ext=JSON_GZ_EXT,
+            sha_ext=JSON_SHA_EXT,
+            meta_ext=".meta.json",
+            expected_format=LLVM_EXPORT_TYPE,
+        )
+        if src_attempt != cur_attempt:
+            wa.out(
+                f"cov_shard_handoff merge-json fallback: shard={shard}/{total} "
+                f"run_id={args.run_id.strip()} source_attempt={src_attempt} current_attempt={cur_attempt}"
+            )
         exports.append(read_verified_coverage_json_gz(gz_path, expected_sha))
 
     merged = merge_coverage_exports(exports)
@@ -1111,7 +1303,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cov_shard_handoff.py",
-        description="Publish, collect, verify, and merge sharded llvm-cov .profraw bundles.",
+        description="Publish, collect, verify, and merge sharded llvm-cov .profraw bundles and JSON exports.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

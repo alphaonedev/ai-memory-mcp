@@ -2,7 +2,7 @@
 //! Every search a scanner makes is charged here, so the op-count bounds in
 //! `scan_work_tests` see all of it; release builds compile `charge` to nothing.
 
-use super::{CREDENTIAL_OPTION_KEYS, EXACT_CREDENTIAL_KEYS};
+use super::scan_constants::{CREDENTIAL_OPTION_KEYS, EXACT_CREDENTIAL_KEYS};
 
 /// #8674: charge the bytes a search walked over to the cfg(test) work counter.
 /// Fixed-width probes at a cursor position (the scheme separator, a table

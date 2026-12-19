@@ -5,7 +5,7 @@
 
 use crate::errors::MemoryError;
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::field_names;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -48,7 +48,7 @@ pub struct SubscribeTool;
 
 impl McpTool for SubscribeTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SUBSCRIBE
+        crate::mcp::tool_schema::tool_names::MEMORY_SUBSCRIBE
     }
     fn description() -> &'static str {
         "Register a webhook subscription for memory events."
@@ -57,7 +57,7 @@ impl McpTool for SubscribeTool {
         "Webhook subscription. HMAC-SHA256 signed via X-Ai-Memory-Signature when secret supplied. https required (http only for loopback). Secret stored hashed only."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SubscribeRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SubscribeRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Governance.name()
@@ -77,7 +77,7 @@ pub struct UnsubscribeTool;
 
 impl McpTool for UnsubscribeTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_UNSUBSCRIBE
+        crate::mcp::tool_schema::tool_names::MEMORY_UNSUBSCRIBE
     }
     fn description() -> &'static str {
         "Delete a subscription by id."
@@ -86,7 +86,7 @@ impl McpTool for UnsubscribeTool {
         "Delete subscription. DLQ rows retained for audit."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<UnsubscribeRequest>()
+        crate::mcp::tool_schema::input_schema_for::<UnsubscribeRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Governance.name()
@@ -324,7 +324,7 @@ pub struct ListSubscriptionsTool;
 
 impl McpTool for ListSubscriptionsTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_LIST_SUBSCRIPTIONS
+        crate::mcp::tool_schema::tool_names::MEMORY_LIST_SUBSCRIPTIONS
     }
     fn description() -> &'static str {
         "List active webhook subscriptions."
@@ -333,7 +333,7 @@ impl McpTool for ListSubscriptionsTool {
         "List subscriptions. Secrets never returned."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ListSubscriptionsRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ListSubscriptionsRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Other.name()
@@ -357,7 +357,7 @@ pub struct SubscriptionReplayTool;
 
 impl McpTool for SubscriptionReplayTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SUBSCRIPTION_REPLAY
+        crate::mcp::tool_schema::tool_names::MEMORY_SUBSCRIPTION_REPLAY
     }
     fn description() -> &'static str {
         "Replay subscription_events since an RFC3339 timestamp."
@@ -370,7 +370,7 @@ impl McpTool for SubscriptionReplayTool {
          the 60 s settle window is the lost case (doctor warns; reliable write is #3735)."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SubscriptionReplayRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SubscriptionReplayRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

@@ -563,7 +563,7 @@ pub fn handle_skill_delete(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_skill_retire ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -605,7 +605,7 @@ pub struct SkillRetireTool;
 
 impl McpTool for SkillRetireTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SKILL_RETIRE
+        crate::mcp::tool_schema::tool_names::MEMORY_SKILL_RETIRE
     }
     fn description() -> &'static str {
         "Retire (hide + block re-register) or unretire a skill lineage."
@@ -615,7 +615,7 @@ impl McpTool for SkillRetireTool {
          optional single version by skill_id. Idempotent (affected=0). Set unretire=true to reverse."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SkillRetireRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SkillRetireRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Other.name()
@@ -656,7 +656,7 @@ pub struct SkillDeleteTool;
 
 impl McpTool for SkillDeleteTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SKILL_DELETE
+        crate::mcp::tool_schema::tool_names::MEMORY_SKILL_DELETE
     }
     fn description() -> &'static str {
         "Hard-purge an entire skill lineage (irreversible; retire-first gated)."
@@ -670,7 +670,7 @@ impl McpTool for SkillDeleteTool {
          admin role instead."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SkillDeleteRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SkillDeleteRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Other.name()

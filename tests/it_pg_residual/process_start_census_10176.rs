@@ -197,8 +197,8 @@ const START_ROWS: &[(&str, usize)] = &[
     ("src/cli/wake_listen.rs", 1),
     ("src/cli/wrap.rs", 3),
     ("src/encryption/mod.rs", 1),
-    ("src/governance/audit.rs", 1),
-    ("src/governance/deferred_audit.rs", 3),
+    ("src/governance/audit/forensic_io.rs", 1),
+    ("src/governance/deferred_audit/spool_fs.rs", 2),
     ("src/hooks/executor.rs", 5),
     ("src/spawn_audit.rs", 6),
     ("src/test_support.rs", 1),
@@ -3115,7 +3115,7 @@ fn the_extern_row_scan_is_linear_on_large_input_10311() {
 /// out by hand; the rows are the committed ones.
 #[test]
 fn the_census_truth_checks_the_extern_reason_of_a_shape_row_10311() {
-    let ext = "src/governance/deferred_audit.rs";
+    let ext = "src/governance/deferred_audit/spool_fs.rs";
     let imp = "tests/common/tls_serve.rs";
     let rows: [(&str, &str, Vec<String>); 4] = [
         (

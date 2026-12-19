@@ -4,7 +4,7 @@
 //! MCP `memory_replay` handler.
 
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::field_names;
 use crate::transcripts::replay::{
     REPLAY_VERBOSE_THRESHOLD_BYTES, ReplayEntry, replay_transcript_union,
@@ -42,7 +42,7 @@ pub struct ReplayTool;
 
 impl McpTool for ReplayTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_REPLAY
+        crate::mcp::tool_schema::tool_names::MEMORY_REPLAY
     }
     fn description() -> &'static str {
         "Reconstruct the conversation transcript chain that produced a memory. \
@@ -64,7 +64,7 @@ impl McpTool for ReplayTool {
          `docs/sidechain-transcripts.md` §'Operator workflow' for the setup steps."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ReplayRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ReplayRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Graph.name()

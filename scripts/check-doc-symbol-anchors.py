@@ -257,8 +257,36 @@ def analyse(root):
         names |= {m.group(1) for m in VARIANT.finditer(text)}
         names.add(os.path.splitext(os.path.basename(rel))[0])
         per_file[rel] = names
+    # #10749 Phase 3B: Rust module decomposition (`foo.rs` -> `foo/mod.rs` + submodules).
+    # In Rust, `<dir>/mod.rs` and `<dir>.rs` name the exact same module; aggregate
+    # submodule symbols onto `<dir>/mod.rs` and register the `<dir>.rs` module alias
+    # (fail-closed: only when `<dir>/mod.rs` exists at HEAD, preserving symbol/line checks).
+    for mod_rs in sorted(k for k in per_file if k.endswith("/mod.rs")):
+        mod_prefix = mod_rs[: -len("mod.rs")]
+        subfiles = [k for k in per_file if k.startswith(mod_prefix)]
+        merged_names = set()
+        total_lines = 0
+        for sf in subfiles:
+            merged_names |= per_file[sf]
+            total_lines += line_count[sf]
+        per_file[mod_rs] = merged_names
+        compat_rs = mod_prefix[:-1] + ".rs"
+        if compat_rs not in per_file:
+            per_file[compat_rs] = merged_names
+            line_count[compat_rs] = total_lines
     if not per_file:
         return [("SETUP", "-", 0, "-", "src/ yielded ZERO rust files; the gate would be a no-op")]
+
+    # Aggregate child-module symbols into their parent Rust 2018+ module root
+    # (`<dir>.rs` + `<dir>/**/*.rs`, #10749 Phase 3B). Fail-closed: a symbol
+    # cited against `<dir>.rs::sym` still fails if `sym` is absent from both
+    # `<dir>.rs` and every submodule under `<dir>/`.
+    for rel in list(per_file):
+        if rel.endswith(".rs") and not rel.endswith("/mod.rs"):
+            sub_prefix = rel[:-3] + "/"
+            for sub_rel, sub_names in per_file.items():
+                if sub_rel.startswith(sub_prefix):
+                    per_file[rel] |= sub_names
 
     out = []
     for doc in scoped_docs(root):

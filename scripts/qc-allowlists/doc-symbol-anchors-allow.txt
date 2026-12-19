@@ -40,14 +40,15 @@
 # it is the right price here.
 # ---------------------------------------------------------------------
 
-PERFORMANCE.md src/mcp.rs                                          #2629 pre-modularisation path; the loop is src/mcp/mod.rs
 docs/ADR-0003-kg-invalidation-eventual-consistency.md src/db.rs    #2629 src/db.rs is now the `pub use storage as db` alias of src/storage/
 docs/RECURSIVE_LEARNING.md src/db.rs                               #2629 same split
-docs/RUNBOOK-adapter-selection.md src/handlers.rs                  #2629 Wave-1 split into src/handlers/
 docs/security/build-script-vetting.md src/inner.rs                 #2629 no such file anywhere in src/
 docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md scripts/recapture-cert-eba96b307-posture.sh #4829 retired historical cert shell harness (frozen doc history)
 docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md scripts/recapture-cert-f32c-posture.sh      #4829 retired historical cert shell harness (frozen doc history)
+docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/config.rs:3592                          #6124 pre-P3B line anchor in frozen cert doc history (now src/config/sections.rs)
 docs/compliance/evidence/cert-92209ad91/SANITIZATION.md scripts/recapture-cert-9220-posture.sh     #4829 retired historical cert shell harness (frozen MANIFEST.sha256)
 docs/compliance/evidence/cert-92209ad91/SANITIZATION.md scripts/recapture-cert-f32c-posture.sh     #4829 retired historical cert shell harness (frozen MANIFEST.sha256)
 docs/compliance/evidence/cert-eba96b307/SANITIZATION.md scripts/recapture-cert-eba96b307-posture.sh #4829 retired historical cert shell harness (frozen MANIFEST.sha256)
 docs/compliance/evidence/cert-f32c18dad/SANITIZATION.md scripts/recapture-cert-f32c-posture.sh     #4829 retired historical cert shell harness (frozen MANIFEST.sha256)
+docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/storage/mod.rs:9512                     #10749 Phase 3B storage/mod.rs split (frozen cert doc; now src/storage/link_validate.rs)
+docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/tls.rs:1200                             #10749 historical cert file:line at pinned SHA (src/tls.rs split into src/tls/ submodules)

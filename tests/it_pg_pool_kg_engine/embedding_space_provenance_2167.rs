@@ -93,11 +93,7 @@ fn strict_flag_read() -> std::sync::RwLockReadGuard<'static, ()> {
 
 #[test]
 fn pg_cosine_query_sites_all_carry_the_space_gate_2167() {
-    let src = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/store/postgres.rs"
-    ))
-    .expect("read src/store/postgres.rs");
+    let src = crate::pg_sources::pg_adapter_concat();
     // Split on the sqlx query builder so each block is one query + its binds.
     let mut cosine_sites = 0usize;
     for block in src.split("sqlx::query") {

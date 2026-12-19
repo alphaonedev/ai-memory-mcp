@@ -5,7 +5,7 @@ layout: doc
 
 **Audience:** operators wiring ai-memory's `smart` / `autonomous` tiers to a specific LLM provider via an MCP-capable AI client (Claude Code, Claude Desktop, Cursor, Codex CLI, Cline, Continue, Zed, Windsurf, Goose, Roo Code, Aider, Cody, Gemini CLI, OpenClaw, …).
 
-**Why this page exists.** ai-memory v0.7.0 (#1067 / #1142 / #1143 / #1146) ships a provider-agnostic LLM client; v0.7.x (#1598) extends the same vendor-alias vocabulary to the embedder via the `[embeddings]` section / `AI_MEMORY_EMBED_*` env vars. **12 vendor aliases + the generic `openai-compatible` escape hatch + native Ollama = 14 acceptable values** for the backend selector — local Ollama, LMStudio, vLLM, llama.cpp server, xAI Grok, OpenAI, Anthropic, Google Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks. Authoritative vendor-alias list lives in `src/llm.rs::default_base_url_for_alias` (resolved by `OllamaClient::from_env`); compiled default models per backend live in `src/config.rs::backend_default_model`.
+**Why this page exists.** ai-memory v0.7.0 (#1067 / #1142 / #1143 / #1146) ships a provider-agnostic LLM client; v0.7.x (#1598) extends the same vendor-alias vocabulary to the embedder via the `[embeddings]` section / `AI_MEMORY_EMBED_*` env vars. **12 vendor aliases + the generic `openai-compatible` escape hatch + native Ollama = 14 acceptable values** for the backend selector — local Ollama, LMStudio, vLLM, llama.cpp server, xAI Grok, OpenAI, Anthropic, Google Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks. Authoritative vendor-alias list lives in `src/llm.rs::default_base_url_for_alias` (resolved by `OllamaClient::from_env`); compiled default models per backend live in `src/config/backend_models.rs::backend_default_model`.
 
 ## Recommended path — `[llm]` section in `~/.config/ai-memory/config.toml` (#1146)
 
@@ -152,7 +152,7 @@ No env block is required — Ollama at `http://localhost:11434` is the default. 
 | Knob | Default | Notes |
 |---|---|---|
 | `AI_MEMORY_LLM_BACKEND` | `ollama` | Implied when unset. |
-| `AI_MEMORY_LLM_MODEL` | `gemma3:4b` (v0.7.0 compiled default for Ollama backend per `src/config.rs::backend_default_model`) | Any locally-pulled Ollama tag. `ollama pull <tag>` first. |
+| `AI_MEMORY_LLM_MODEL` | `gemma3:4b` (v0.7.0 compiled default for Ollama backend per `src/config/backend_models.rs::backend_default_model`) | Any locally-pulled Ollama tag. `ollama pull <tag>` first. |
 | `AI_MEMORY_LLM_BASE_URL` | `http://localhost:11434` | Override for remote Ollama on the LAN. Legacy `OLLAMA_BASE_URL` is still honoured. |
 
 Pull the model once before first MCP session:

@@ -6,6 +6,8 @@
 //! #881 (PR-4): the entry-point handler + dispatch. Per-stage logic
 //! lives in sibling sub-modules:
 //!
+//! * [`types`]             — shared leaf constants and `IncomingAttestation`
+//!                           re-seal helper.
 //! * [`validation`]        — `OnConflict` enum + client-default
 //!                           resolution.
 //! * [`transport`]         — MCP → HTTP federation forward bridge
@@ -24,6 +26,7 @@ mod embed;
 mod legacy_classifier;
 mod synthesis;
 pub(crate) mod transport;
+mod types;
 mod validation;
 
 use crate::db;
@@ -31,51 +34,14 @@ use crate::embeddings::Embed;
 use crate::hnsw::VectorSearchIndex;
 use crate::llm::OllamaClient;
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
 
+use self::types::IncomingAttestation;
 use self::validation::OnConflict;
-
-/// How the incoming `memory_store` was attested before any detour (#10011).
-/// A detour that rewrites an existing row through `db::update` (which never
-/// mints, #3420) must re-seal that row for every signed variant, so the
-/// merged row is never committed as `claimed` (CBC-02, CBC-04).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum IncomingAttestation {
-    /// The stdio session signer sealed the write (#9926).
-    SessionSealed,
-    /// The caller presented a v1 `signature` or a v2 `write_v2` envelope.
-    CallerSigned,
-    /// No signature and no session signer for this agent: lands `claimed`.
-    Unsigned,
-}
-
-impl IncomingAttestation {
-    /// Re-seal row `id` after a detour rewrote it, inside the caller's write
-    /// transaction. `Unsigned` keeps the `db::update` outcome unchanged and
-    /// returns `None`; every signed variant returns the seal proof.
-    ///
-    /// # Errors
-    ///
-    /// The exact refusal of
-    /// [`crate::identity::session_signer::reseal_row_sync`].
-    pub(super) fn reseal_merged_row(
-        self,
-        conn: &rusqlite::Connection,
-        id: &str,
-        agent_id: &str,
-    ) -> Result<Option<crate::identity::session_signer::Resealed>, String> {
-        match self {
-            Self::SessionSealed | Self::CallerSigned => {
-                crate::identity::session_signer::reseal_row_sync(conn, id, agent_id).map(Some)
-            }
-            Self::Unsigned => Ok(None),
-        }
-    }
-}
 
 /// #9926 / #10408 — pure, ledger-free pre-seal normalizations for a
 /// `SessionSealed` `memory_store` write before permissions, governance,
@@ -375,7 +341,7 @@ pub struct StoreTool;
 
 impl McpTool for StoreTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_STORE
+        crate::mcp::tool_schema::tool_names::MEMORY_STORE
     }
     fn description() -> &'static str {
         "Store a memory; deduplicates by title+namespace."
@@ -384,7 +350,7 @@ impl McpTool for StoreTool {
         "Store a memory. Dedupes by (title, namespace). Tier defaults to mid (7d TTL); long is permanent. on_conflict: error|merge|version. scope: Task 1.5 visibility. force (#519): bypass proactive contradiction detection on near-duplicate writes. Response-only hook keys: autonomy_hook_skipped (scalar eligibility skip) and autonomy_hook_degraded (#9213: [{hook, candidate_id?, reason}] when an LLM hook failed; absent when clean). Receipt (create, dedupe, synthesis merge) carries embed_status (skipped|failed) and embed_status_reason (e.g. embedding_failed, no embedder configured) only when no vector is stored after a document change; both are absent otherwise."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<StoreRequest>()
+        crate::mcp::tool_schema::input_schema_for::<StoreRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Core.name()
@@ -398,7 +364,7 @@ mod d1_3_984_tests {
     use super::*;
 
     fn legacy_props(tool_name: &str) -> serde_json::Map<String, Value> {
-        let defs = crate::mcp::registry::tool_definitions();
+        let defs = crate::mcp::registry_wire::tool_definitions();
         let tools = defs
             .get("tools")
             .and_then(Value::as_array)
@@ -478,12 +444,6 @@ mod d1_3_984_tests {
 }
 
 // --- Tool handlers ---
-
-/// Minimum content length (bytes) before the post-store autonomy hook
-/// will invoke LLM `auto_tag` / `detect_contradiction`. Below this the
-/// LLM round-trip cost exceeds the informational payoff. Shared
-/// across the per-stage sub-modules.
-pub(super) const AUTONOMY_MIN_CONTENT_LEN: usize = 50;
 
 #[allow(clippy::too_many_lines)]
 #[allow(clippy::too_many_arguments)]
@@ -618,7 +578,7 @@ fn handle_store_inner(
             },
             str::to_string,
         );
-    crate::mcp::consult_pre_event_gate(
+    crate::mcp::governance_gates::consult_pre_event_gate(
         crate::hooks::HookEvent::PreStore,
         vec![store_namespace],
         params.clone(),
@@ -839,7 +799,12 @@ fn handle_store_inner(
         .map_err(|rej| crate::governance::capability::edge_reject_message(&rej))?;
         // #2356 (W1A6-03) — `pre_governance_decision` mandatory-hook-presence
         // consult BEFORE the governance decision dispatches.
-        crate::mcp::consult_pre_governance_decision_gate(&mem.namespace, "store", &agent_id, None)?;
+        crate::mcp::governance_gates::consult_pre_governance_decision_gate(
+            &mem.namespace,
+            "store",
+            &agent_id,
+            None,
+        )?;
         let mut pending_seal_refusal: Option<String> = None;
         let decision = if matches!(incoming, IncomingAttestation::SessionSealed) {
             crate::storage::in_write_txn(conn, || {

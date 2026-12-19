@@ -3,7 +3,7 @@
 
 //! MCP `memory_kg_timeline` handler.
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::field_names;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -38,7 +38,7 @@ pub struct KgTimelineTool;
 
 impl McpTool for KgTimelineTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_KG_TIMELINE
+        crate::mcp::tool_schema::tool_names::MEMORY_KG_TIMELINE
     }
     fn description() -> &'static str {
         "Ordered fact timeline for an entity (outbound KG links by valid_from)."
@@ -47,7 +47,7 @@ impl McpTool for KgTimelineTool {
         "Pillar 2 / Stream C: outbound links from source_id ordered valid_from ASC. Includes valid_from/valid_until/observed_by + target title/namespace. NULL valid_from rows excluded. Cross-namespace."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<KgTimelineRequest>()
+        crate::mcp::tool_schema::input_schema_for::<KgTimelineRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Graph.name()

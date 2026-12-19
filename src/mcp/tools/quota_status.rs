@@ -96,7 +96,7 @@ pub fn handle_quota_status(conn: &rusqlite::Connection, params: &Value) -> Resul
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_quota_status ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -123,7 +123,7 @@ pub struct QuotaStatusTool;
 
 impl McpTool for QuotaStatusTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_QUOTA_STATUS
+        crate::mcp::tool_schema::tool_names::MEMORY_QUOTA_STATUS
     }
     fn description() -> &'static str {
         "Report per-agent + per-namespace quota usage (read-only)."
@@ -138,7 +138,7 @@ impl McpTool for QuotaStatusTool {
          path: any caller may read any agent's usage."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<QuotaStatusRequest>()
+        crate::mcp::tool_schema::input_schema_for::<QuotaStatusRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

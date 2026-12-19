@@ -1,0 +1,499 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+
+/// Caller-supplied fields for [`pg_append_signed_event_with_chain`].
+/// Bundled in a struct rather than positional args so the helper
+/// doesn't trip `clippy::too_many_arguments`.
+pub(crate) struct PgSignedEventInsert<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) agent_id: &'a str,
+    pub(crate) event_type: &'a str,
+    pub(crate) payload_hash: &'a [u8],
+    pub(crate) signature: Option<&'a [u8]>,
+    pub(crate) attest_level: &'a str,
+    pub(crate) timestamp: chrono::DateTime<chrono::Utc>,
+    /// v73 (#1822, G5a) — audit cause-binding. `Some` when the write
+    /// binds a triggering cause (see
+    /// [`crate::signed_events::compute_cause_hash`]); `None` for the
+    /// legacy/no-cause path. Carried into the row's `cause_hash` column
+    /// so it folds into the canonical chain bytes. NB: the postgres
+    /// append path does not itself Ed25519-sign — the caller supplies
+    /// the already-cause-folded `signature` — so this field only feeds
+    /// the canonical-bytes fold, not a signing step here.
+    pub(crate) cause_hash: Option<&'a [u8]>,
+}
+
+/// Postgres-side companion to
+/// [`crate::signed_events::append_signed_event`]. Computes the
+/// chain head (`MAX(sequence)` + canonical hash of that row) and
+/// INSERTs the new row inside a single transaction. The
+/// `SERIALIZABLE` isolation isn't required — the UNIQUE INDEX on
+/// `sequence` enforces correctness under concurrent writers — but
+/// we wrap in a transaction so the read+insert pair is atomic
+/// against rollback.
+///
+/// v1.0.0 #3527 — the read-then-insert pair is not atomic against a
+/// CONCURRENT appender either (two READ COMMITTED snapshots read the same
+/// head), so the allocation runs through
+/// [`chain_append::append_with_sequence_retry`]: the losing appender
+/// re-derives `sequence` from a fresh head read instead of failing the
+/// caller's whole write. Availability restored; the chain's
+/// one-row-per-sequence invariant is still enforced by the same UNIQUE
+/// index, which is now the ARBITER of the retry rather than its trigger.
+///
+/// # Errors
+///
+/// Returns the underlying `sqlx::Error` wrapped in `StoreError` on
+/// failure.
+pub(super) async fn pg_append_signed_event_with_chain(
+    pool: &PgPool,
+    row: PgSignedEventInsert<'_>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let anchor = pg_append_signed_event_with_chain_in_tx(&mut tx, row).await?;
+    pg_commit_and_emit(tx, anchor).await
+}
+
+/// #7241 - the single postgres commit helper for a transaction that appended
+/// signed events: COMMIT first, then record the off-table audit anchors the
+/// appends produced. A failed commit (including a deferred constraint that
+/// raises at COMMIT) returns its error and drops the anchors unrecorded, so a
+/// rolled-back append never anchors a head that does not exist and never
+/// claims the watermark throttle.
+pub(crate) async fn pg_commit_and_emit(
+    tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    anchor: crate::governance::audit::PendingAuditAnchor,
+) -> Result<(), sqlx::Error> {
+    tx.commit().await?;
+    anchor.emit_after_commit();
+    Ok(())
+}
+
+/// Transaction-scoped twin of [`pg_append_signed_event_with_chain`].
+/// Computes the chain head and INSERTs the new `signed_events` row
+/// against a caller-owned transaction so multi-row writes (e.g. the L4
+/// `capture_turn_idempotent` path, #1416) can append the audit row in
+/// the SAME transaction as the data rows — the chain never lags the
+/// data, and a rollback discards both. The caller owns BEGIN/COMMIT.
+///
+/// #7241 - returns the [`PendingAuditAnchor`](crate::governance::audit::PendingAuditAnchor)
+/// of this append; the owner of the transaction records it only after the
+/// commit succeeded ([`pg_commit_and_emit`]).
+pub(crate) async fn pg_append_signed_event_with_chain_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    row: PgSignedEventInsert<'_>,
+) -> Result<crate::governance::audit::PendingAuditAnchor, sqlx::Error> {
+    // Every field is `Copy`, so this reads the row without consuming it —
+    // `row` is handed to the #3527 allocation funnel below by reference.
+    let PgSignedEventInsert {
+        id,
+        agent_id,
+        event_type,
+        payload_hash,
+        signature: _,
+        attest_level,
+        timestamp,
+        cause_hash,
+    } = row;
+    use crate::signed_events::canonical_chain_bytes;
+    use sha2::{Digest, Sha256};
+
+    // v1.0.0 #2203 (CWE-354) — normalize the anchor-side timestamp to the
+    // MICROSECOND precision postgres durably stores in TIMESTAMPTZ BEFORE it is
+    // hashed into the #1850 watermark / #1822 witness head anchor. The verify-side
+    // recompute (and every chain walk) reads the row back as microseconds, so
+    // hashing the in-memory `Utc::now()` NANOSECOND value here would make the
+    // anchored hash differ from the recomputed hash on essentially every row → a
+    // false `HeadHashCheck::Mismatch` on a CLEAN pg chain (the #2203 K3 parity
+    // break). Truncate ONCE and use it for BOTH the column bind and the
+    // `head_view` canonical bytes so anchor-hash == readback-recompute-hash by
+    // construction (mirrors the `link_internal` G3 truncate-before-sign discipline).
+    let timestamp = truncate_to_microseconds(timestamp);
+
+    // v1.0.0 #3527 — the head read, the sequence derivation, the identity
+    // re-sign and the INSERT are ONE indivisible allocation attempt, and they
+    // live in `chain_append` so no funnel can drive them differently. A race
+    // lost to a concurrent appender re-derives `sequence` from a fresh READ
+    // COMMITTED head read instead of failing the caller's whole write; a
+    // replayed `id` still fails PERMANENTLY on the primary key, which the
+    // `ON CONFLICT (sequence)` arbiter deliberately does not cover.
+    //
+    // Returns the sequence the WINNING attempt claimed and the signature it
+    // actually stored, so the watermark + witness anchors below commit to the
+    // row as it landed and can never carry a losing attempt's values.
+    let (next_seq, resigned) = chain_append::append_signed_event_row(tx, &row, timestamp).await?;
+
+    // Compute the just-written head row's canonical hash (exactly what the
+    // NEXT row's prev_hash would be) — shared by the #1850 watermark (item 7)
+    // and the #1822 dual-chain witness (item 6) below.
+    let head_view = crate::signed_events::SignedEvent {
+        id: id.to_string(),
+        agent_id: agent_id.to_string(),
+        event_type: event_type.to_string(),
+        payload_hash: payload_hash.to_vec(),
+        // v1.0.0 L4 (PR-3) — anchor the STORED (re-signed) signature so the
+        // off-table watermark / witness head hash matches what a verifier
+        // recomputes for the next row's prev_hash (`canonical_chain_bytes`
+        // commits the signature column). Mirrors the sqlite append discipline.
+        // #3527 — this is the signature the WINNING attempt actually stored
+        // (the retry funnel returns it), never a value from a lost attempt.
+        signature: resigned,
+        attest_level: attest_level.to_string(),
+        timestamp: timestamp.to_rfc3339(),
+        prev_hash: Vec::new(),
+        sequence: next_seq,
+        cause_hash: cause_hash.map(<[u8]>::to_vec),
+    };
+    let mut head_hasher = Sha256::new();
+    head_hasher.update(canonical_chain_bytes(&head_view));
+    let head_hash_hex = crate::signed_events::hex_lower(head_hasher.finalize().as_slice());
+
+    // v0.8.1 #1850 (item 7, G5b) — POSTGRES WATERMARK PARITY. Stamp the head
+    // into the OFF-TABLE #697 forensic JSONL chain (throttled). Pre-G5b this
+    // was sqlite-only, so a postgres deployment's `TruncationCheck` was
+    // permanently `Unknown`; wiring it here closes that gap. The forensic
+    // write is a FILE write (never touches this pg tx), so it is safe
+    // fire-and-forget.
+    //
+    // #7241 - the watermark is only COMPUTED here and returned pending; the
+    // transaction owner records it after COMMIT (`pg_commit_and_emit`). A
+    // rolled-back append must neither anchor nor claim the throttle (sqlite
+    // parity).
+    //
+    // v1.0.0 #2955 — stamp this database's genesis-derived identity (the SAME
+    // stable stored columns as the witness lane below, never a TIMESTAMPTZ
+    // readback) so the shared on-host watermark filters per database. The
+    // (query-bearing) genesis fetch is gated behind the cheap emission-due peek
+    // so it stays off the 63-of-64 non-emitting appends (K3 parity with sqlite).
+    let mut anchor = crate::governance::audit::PendingAuditAnchor::none();
+    if crate::governance::audit::watermark_emission_due(next_seq) {
+        // decision (#7238, #7239, #7604): a genesis read error SKIPS the
+        // emission and the append succeeds, as on sqlite (3-agent vote
+        // (6def5ab6), 3-0). A failed statement aborts a postgres transaction, so
+        // the read runs in a SAVEPOINT: on error it is rolled back explicitly
+        // and the append's own transaction stays usable.
+        let mut savepoint = sqlx::Acquire::begin(&mut *tx).await?;
+        let genesis: Result<Option<(String, String, Vec<u8>)>, sqlx::Error> =
+            sqlx::query_as(crate::signed_events::GENESIS_ROW_SQL)
+                .fetch_optional(&mut *savepoint)
+                .await;
+        match genesis {
+            Ok(genesis) => {
+                savepoint.commit().await?;
+                // #7228 — never anchor a db_id-less (legacy) watermark (sqlite
+                // parity): an absent genesis skips the emission with a single WARN.
+                if let Some((gid, gagent, gpayload)) = genesis {
+                    let db_id =
+                        crate::signed_events::db_id_from_genesis_parts(&gid, &gagent, &gpayload);
+                    anchor = crate::governance::audit::PendingAuditAnchor::watermark(
+                        next_seq,
+                        &head_hash_hex,
+                        &db_id,
+                    );
+                } else {
+                    crate::governance::audit::warn_watermark_skipped_no_genesis();
+                }
+            }
+            Err(e) => {
+                savepoint.rollback().await?;
+                crate::governance::audit::warn_watermark_skipped_genesis_read_error(&e);
+                anchor = crate::governance::audit::PendingAuditAnchor::genesis_skip(next_seq);
+                crate::governance::audit::note_genesis_skip_in_transaction(next_seq);
+            }
+        }
+    }
+
+    // v0.9.0 G5b (#1822, item 6) — INDEPENDENT dual-chain audit-head witness
+    // anchor at the postgres chokepoint (parity with sqlite). Emitted in THIS
+    // tx so the witness lands atomically with the head it binds. Opt-in
+    // (no-op unless a witness key is enrolled). Unlike sqlite's swallow, a
+    // genuine DB error propagates: postgres aborts the tx on any statement
+    // error, so the atomic append fails rather than committing a half-written
+    // pair — the correct fail-closed posture. #7241 - the checkpoint row is
+    // inserted here (atomic with the head); its OFF-TABLE head-anchor mirror
+    // rides the pending anchor and is written after commit.
+    if let Some(cp) = pg_emit_audit_head_witness_in_tx(tx, next_seq, &head_hash_hex).await? {
+        anchor = anchor.with_head_anchor(cp);
+    }
+
+    Ok(anchor)
+}
+
+/// v0.9.0 G5b (#1822) — postgres twin of `signed_events`'
+/// `maybe_emit_audit_head_witness`. Throttled, opt-in emission of a signed
+/// dual-chain [`crate::models::ConditionType::AuditHeadWitness`] checkpoint in
+/// the caller's transaction. Cheap boundary pre-check FIRST (no key I/O off
+/// the hot path), then load the witness key, claim the slot (CAS), and INSERT
+/// the signed anchor. #7241 - returns the inserted checkpoint so the caller
+/// mirrors it OFF-TABLE only after the transaction commits.
+pub(super) async fn pg_emit_audit_head_witness_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    signed_head_seq: i64,
+    signed_head_hash: &str,
+) -> Result<Option<crate::models::Checkpoint>, sqlx::Error> {
+    use crate::governance::audit as witness;
+    if !witness::witness_interval_reached(signed_head_seq) {
+        return Ok(None);
+    }
+    let keypair = match witness::load_witness_signing_key() {
+        Ok(Some(kp)) => kp,
+        Ok(None) => return Ok(None),
+        Err(e) => {
+            tracing::warn!(
+                target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
+                "audit-witness key load failed (pg, swallowed): {e:#}"
+            );
+            return Ok(None);
+        }
+    };
+    if !witness::witness_claim_slot(signed_head_seq, false) {
+        return Ok(None);
+    }
+    let (mem_seq, mem_hash_hex) = pg_read_revision_head_in_tx(tx).await?;
+    let dual = witness::WitnessDualHead {
+        signed_head_sequence: signed_head_seq,
+        signed_head_hash: signed_head_hash.to_string(),
+        revisions_head_sequence: mem_seq,
+        revisions_head_hash: mem_hash_hex,
+    };
+    let now = chrono::Utc::now().timestamp();
+    // v1.0.0 #1946 A — bind the OSS rollback counter so the pg twin emits the
+    // same `v: 2`-lineage witness records as sqlite (K3 parity).
+    let rollback = Some(witness::rollback_counter_for(signed_head_seq));
+    // v1.0.0 #2370 — bind this database's genesis-derived identity (`v: 3`),
+    // derived from the SAME stable stored columns as the sqlite twin
+    // (id/agent_id/payload_hash — never a TIMESTAMPTZ readback, the #2203
+    // drift class). A legacy chain with NULL `sequence` (no seq=1 row, C2b)
+    // fetches no genesis and emits a v2 / db_id-less record.
+    let genesis: Option<(String, String, Vec<u8>)> =
+        sqlx::query_as(crate::signed_events::GENESIS_ROW_SQL)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let db_id = genesis.map(|(gid, gagent, gpayload)| {
+        crate::signed_events::db_id_from_genesis_parts(&gid, &gagent, &gpayload)
+    });
+    let cp = witness::build_signed_witness_checkpoint(&dual, rollback, db_id, now, &keypair)
+        .map_err(|e| sqlx::Error::Encode(format!("audit-witness sign: {e:#}").into()))?;
+    sqlx::query(
+        "INSERT INTO checkpoints \
+            (id, namespace, title, condition_type, condition, state, created_by, \
+             resolved_by, resolution, resolution_note, signature, resolver_pubkey, \
+             created_at, deadline_at, resolved_at, metadata) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+    )
+    .bind(&cp.id)
+    .bind(&cp.namespace)
+    .bind(&cp.title)
+    .bind(cp.condition_type.as_str())
+    .bind(cp.condition.to_string())
+    .bind(cp.state.as_str())
+    .bind(&cp.created_by)
+    .bind(&cp.resolved_by)
+    .bind(&cp.resolution)
+    .bind(&cp.resolution_note)
+    .bind(&cp.signature)
+    .bind(&cp.resolver_pubkey)
+    .bind(cp.created_at)
+    .bind(cp.deadline_at)
+    .bind(cp.resolved_at)
+    .bind(cp.metadata.to_string())
+    .execute(&mut **tx)
+    .await?;
+    // v1.0.0 #1946 B — the signed anchor is mirrored OFF-TABLE (fire-and-forget)
+    // so the pg-backed daemon also seeds the open-time rollback high-water mark.
+    // #7241 - the caller writes that mirror after COMMIT, never in this tx.
+    Ok(Some(cp))
+}
+
+/// v0.9.0 G5b (#1822) — read the pg `memory_revisions` chain head as
+/// `(max_sequence, head_hash_hex)` for the dual-chain witness. `(0, hex(ZERO))`
+/// on an empty table. Mirrors [`pg_append_revision_leaf_in_tx`]'s head read.
+pub(super) async fn pg_read_revision_head_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(i64, String), sqlx::Error> {
+    use crate::revisions::{RevisionLeaf, canonical_revision_chain_bytes};
+    use crate::signed_events::ZERO_HASH;
+    use sha2::{Digest, Sha256};
+    let head: Option<(
+        String,
+        String,
+        String,
+        Option<i64>,
+        String,
+        Option<String>,
+        String,
+        Option<Vec<u8>>,
+        i64,
+    )> = sqlx::query_as(chain_append::SQL_MEMORY_REVISIONS_HEAD)
+        .fetch_optional(&mut **tx)
+        .await?;
+    match head {
+        None => Ok((0, crate::signed_events::hex_lower(&ZERO_HASH))),
+        Some((
+            h_id,
+            h_memory_id,
+            h_kind,
+            h_prior,
+            h_namespace,
+            h_agent,
+            h_created_at,
+            h_sig,
+            h_seq,
+        )) => {
+            let h_kind = crate::revisions::RecordKind::from_str_opt(&h_kind)
+                .ok_or(sqlx::Error::Decode("memory_revisions: unknown kind".into()))?;
+            let leaf = RevisionLeaf {
+                id: h_id,
+                memory_id: h_memory_id,
+                kind: h_kind,
+                prior_version: h_prior,
+                namespace: h_namespace,
+                agent_id: h_agent,
+                created_at: h_created_at,
+                signature: h_sig,
+            };
+            let canon = canonical_revision_chain_bytes(&leaf, h_seq);
+            let mut hasher = Sha256::new();
+            hasher.update(&canon);
+            Ok((
+                h_seq,
+                crate::signed_events::hex_lower(hasher.finalize().as_slice()),
+            ))
+        }
+    }
+}
+
+/// Row tuple for the postgres `verify_audit_trail` chain walk.
+pub(super) type PgSignedEventWalkRow = (
+    String,
+    String,
+    String,
+    Vec<u8>,
+    Option<Vec<u8>>,
+    String,
+    chrono::DateTime<chrono::Utc>,
+    Vec<u8>,
+    i64,
+    Option<Vec<u8>>,
+);
+
+/// v1.0.0 #2202 (CWE-354) — postgres twin of
+/// `signed_events::recompute_signed_row_hash_at`. Recompute the canonical hash of
+/// the SURVIVING `signed_events` row AT `sequence` (lowercase hex), or `None`
+/// when no row survives there (a gap → the head-hash lane withholds) or the read
+/// errors (`.ok()` degrade → withhold, never a false alarm). The timestamp is read
+/// back as the micro-precision `TIMESTAMPTZ` that the #2203-normalized anchor also
+/// hashes, so a clean pg chain matches.
+pub(super) async fn pg_recompute_signed_row_hash_at(
+    pool: &PgPool,
+    sequence: i64,
+) -> Option<String> {
+    use crate::signed_events::{SignedEvent, canonical_chain_bytes};
+    use sha2::{Digest, Sha256};
+    let row: Option<PgSignedEventWalkRow> = sqlx::query_as(
+        "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
+                timestamp, prev_hash, sequence, cause_hash \
+         FROM signed_events WHERE sequence = $1 LIMIT 1",
+    )
+    .bind(sequence)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    row.map(
+        |(id, agent, etype, ph, sig, attest, ts, _prev, seq, cause)| {
+            let event = SignedEvent {
+                id,
+                agent_id: agent,
+                event_type: etype,
+                payload_hash: ph,
+                signature: sig,
+                attest_level: attest,
+                timestamp: ts.to_rfc3339(),
+                prev_hash: Vec::new(),
+                sequence: seq,
+                cause_hash: cause,
+            };
+            let mut h = Sha256::new();
+            h.update(canonical_chain_bytes(&event));
+            crate::signed_events::hex_lower(h.finalize().as_slice())
+        },
+    )
+}
+
+/// v1.0.0 #2202 (CWE-354) — postgres twin of
+/// `revisions::recompute_revision_row_hash_at`. Recompute the canonical hash of
+/// the SURVIVING `memory_revisions` row AT `sequence` (lowercase hex), or `None`
+/// when absent / unknown-kind / read error → the head-hash lane withholds.
+pub(super) async fn pg_recompute_revision_row_hash_at(
+    pool: &PgPool,
+    sequence: i64,
+) -> Option<String> {
+    use crate::revisions::{RevisionLeaf, canonical_revision_chain_bytes};
+    use sha2::{Digest, Sha256};
+    type RevRow = (
+        String,
+        String,
+        String,
+        Option<i64>,
+        String,
+        Option<String>,
+        String,
+        Option<Vec<u8>>,
+    );
+    let row: Option<RevRow> = sqlx::query_as(
+        "SELECT id, memory_id, kind, prior_version, namespace, agent_id, created_at, \
+                signature \
+         FROM memory_revisions WHERE sequence = $1 LIMIT 1",
+    )
+    .bind(sequence)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    row.and_then(|(id, memory_id, kind, prior, ns, agent, created_at, sig)| {
+        let kind = crate::revisions::RecordKind::from_str_opt(&kind)?;
+        let leaf = RevisionLeaf {
+            id,
+            memory_id,
+            kind,
+            prior_version: prior,
+            namespace: ns,
+            agent_id: agent,
+            created_at,
+            signature: sig,
+        };
+        let mut h = Sha256::new();
+        h.update(canonical_revision_chain_bytes(&leaf, sequence));
+        Some(crate::signed_events::hex_lower(h.finalize().as_slice()))
+    })
+}
+
+#[allow(clippy::needless_pass_by_value)]
+pub(crate) fn to_store_err(what: &str, e: sqlx::Error) -> StoreError {
+    // v1.0.0 #3520 — capture the backend's OWN machine-readable error code
+    // BEFORE the error is rendered into an operator-facing string. This is the
+    // ONE place a `sqlx::Error` becomes a `StoreError` on this adapter, so it
+    // is also the one place the SQLSTATE can be preserved structurally; every
+    // retry / triage decision downstream reads THIS field rather than
+    // substring-matching `detail` (see [`tx_retry`]). `None` means the failure
+    // was not a database error at all (a pool / connect / config fault).
+    let sqlstate = e
+        .as_database_error()
+        .and_then(sqlx::error::DatabaseError::code)
+        .map(std::borrow::Cow::into_owned);
+    StoreError::BackendUnavailable {
+        backend: "postgres".to_string(),
+        sqlstate,
+        // #1585 (SEC) — the #1579 A3 redaction covered the parse-url
+        // site only; this shared helper wraps `pool.acquire` / `begin`
+        // / per-statement errors, and `sqlx::Error::Configuration`
+        // (and some connect-time variants) can interpolate the raw
+        // connection URL — credentials included — into its Display.
+        // Scrub any embedded URL's password before the detail leaves
+        // the adapter, mirroring the A3 parse-url site.
+        detail: format!("{what}: {e}"),
+    }
+}

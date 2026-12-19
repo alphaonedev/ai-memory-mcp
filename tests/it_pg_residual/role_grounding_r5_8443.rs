@@ -478,18 +478,46 @@ fn toon_cell_renders_the_effective_principal_per_reader_sec_i1_8443() {
 
 #[test]
 fn cli_toon_sites_use_the_reader_aware_encoder_c_8443() {
-    for (path, src) in [
-        ("src/cli/recall.rs", include_str!("../../src/cli/recall.rs")),
-        ("src/cli/boot.rs", include_str!("../../src/cli/boot.rs")),
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (dir_rel, facade_src) in [
+        ("src/cli/recall", include_str!("../../src/cli/recall.rs")),
+        ("src/cli/boot", include_str!("../../src/cli/boot.rs")),
     ] {
-        let production = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let mut combined = facade_src
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or(facade_src)
+            .to_string();
+        let sub_dir = manifest.join(dir_rel);
+        let mut sub_paths: Vec<std::path::PathBuf> = std::fs::read_dir(&sub_dir)
+            .unwrap_or_else(|e| panic!("read {}: {e}", sub_dir.display()))
+            .map(|entry| entry.expect("dir entry").path())
+            .filter(|path| path.extension().and_then(|s| s.to_str()) == Some("rs"))
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|name| !name.starts_with("tests_"))
+            })
+            .collect();
+        sub_paths.sort();
         assert!(
-            production.contains("memories_to_toon_for("),
-            "{path} must render through the reader-aware encoder"
+            !sub_paths.is_empty(),
+            "expected production submodules under {}",
+            sub_dir.display()
+        );
+        for path in sub_paths {
+            let sub_src = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            combined.push('\n');
+            combined.push_str(sub_src.split("#[cfg(test)]").next().unwrap_or(&sub_src));
+        }
+        assert!(
+            combined.contains("memories_to_toon_for("),
+            "{dir_rel} must render through the reader-aware encoder"
         );
         assert!(
-            !production.contains("toon::memories_to_toon("),
-            "{path} renders through the reader-blind encoder"
+            !combined.contains("toon::memories_to_toon("),
+            "{dir_rel} renders through the reader-blind encoder"
         );
     }
 }

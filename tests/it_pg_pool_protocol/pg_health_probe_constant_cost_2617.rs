@@ -35,11 +35,12 @@ const CONTENT_TABLE: &str = "memories";
 
 /// Source span of the adapter method under test.
 fn health_check_source() -> String {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/postgres.rs");
-    let src = std::fs::read_to_string(&path).expect("read src/store/postgres.rs");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/postgres/crud_queries.rs");
+    let src = std::fs::read_to_string(&path).expect("read src/store/postgres/crud_queries.rs");
     let start = src
-        .find("    async fn health_check(&self) -> StoreResult<bool> {")
-        .expect("PostgresStore::health_check must exist");
+        .find("    pub(super) async fn health_check_inner(&self) -> StoreResult<bool> {")
+        .expect("PostgresStore::health_check_inner must exist");
     // The method body ends at the first line that closes it at method indent.
     let rest = &src[start..];
     let end = rest

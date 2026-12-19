@@ -5,7 +5,7 @@
 
 use crate::hnsw::VectorSearchIndex;
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::{db, validate};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -42,7 +42,7 @@ pub struct DeleteTool;
 
 impl McpTool for DeleteTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_DELETE
+        crate::mcp::tool_schema::tool_names::MEMORY_DELETE
     }
     fn description() -> &'static str {
         "Delete a memory by ID."
@@ -55,7 +55,7 @@ impl McpTool for DeleteTool {
          memory_archive_restore); the response says which: `archived: true|false`."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<DeleteRequest>()
+        crate::mcp::tool_schema::input_schema_for::<DeleteRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Lifecycle.name()
@@ -119,7 +119,7 @@ pub(super) fn handle_delete(
     crate::governance::audit::record_decision(
         &caller_for_forensic,
         "allow",
-        crate::mcp::registry::tool_names::MEMORY_DELETE,
+        crate::mcp::tool_schema::tool_names::MEMORY_DELETE,
         "",
         crate::governance::audit::ForensicPayload::new().ident("id", id),
     );
@@ -221,7 +221,7 @@ pub(super) fn handle_delete(
         .map_err(|rej| crate::governance::capability::edge_reject_message(&rej))?;
         // #2356 (W1A6-03) — `pre_governance_decision` mandatory-hook-presence
         // consult BEFORE the governance decision dispatches.
-        crate::mcp::consult_pre_governance_decision_gate(
+        crate::mcp::governance_gates::consult_pre_governance_decision_gate(
             &target.namespace,
             "delete",
             &agent_id,

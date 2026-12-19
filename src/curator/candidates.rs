@@ -15,7 +15,7 @@ use rusqlite::Connection;
 use crate::db;
 use crate::models::{Memory, Tier};
 
-use super::{CuratorConfig, CuratorReport, MIN_CONTENT_LEN};
+use super::config::{CuratorConfig, CuratorReport, MIN_CONTENT_LEN};
 
 /// Result of `collect_candidates` — the memories plus a truncation
 /// flag so callers can surface "I may have missed rows" in their

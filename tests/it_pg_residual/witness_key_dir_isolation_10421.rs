@@ -1616,11 +1616,19 @@ mod source_ratchet_10421 {
         }
     }
 
+    fn read_audit_key_sources(root: &Path) -> String {
+        let audit_dir = root.join("src/governance/audit");
+        format!(
+            "{}\n{}",
+            fs::read_to_string(audit_dir.join("keys.rs")).expect("read audit keys.rs"),
+            fs::read_to_string(audit_dir.join("roles.rs")).expect("read audit roles.rs"),
+        )
+    }
+
     #[test]
     fn core_witness_isolation_ratchet_10421() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let audit_src = fs::read_to_string(root.join("src/governance/audit.rs"))
-            .expect("read src/governance/audit.rs");
+        let audit_src = read_audit_key_sources(root);
         let main_src = fs::read_to_string(root.join("src/main.rs")).expect("read src/main.rs");
         let key_dir_src = fs::read_to_string(root.join("src/identity/test_key_dir.rs"))
             .expect("read src/identity/test_key_dir.rs");
@@ -1678,8 +1686,7 @@ mod source_ratchet_10421 {
     #[test]
     fn ratchet_turns_red_across_syntactic_mutant_forms_10421() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let good_audit = fs::read_to_string(root.join("src/governance/audit.rs"))
-            .expect("read src/governance/audit.rs");
+        let good_audit = read_audit_key_sources(root);
         let good_main = fs::read_to_string(root.join("src/main.rs")).expect("read src/main.rs");
         let good_kd = fs::read_to_string(root.join("src/identity/test_key_dir.rs"))
             .expect("read src/identity/test_key_dir.rs");

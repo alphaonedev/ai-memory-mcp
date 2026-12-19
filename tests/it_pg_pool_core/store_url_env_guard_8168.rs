@@ -4834,6 +4834,9 @@ fn brackets(t: &[Tok]) -> (Vec<Option<usize>>, Vec<bool>) {
 /// the row admits ([`why_text`] of the static's `Why`, or
 /// [`MACRO_BODY_WHY`]); a static whose live reason is another, or whose
 /// type reaches a name the pin cannot read, does not take the row.
+const PERMISSIONS_STATE_RS: &str = "src/config/permissions_state.rs";
+const RESOLVED_STORAGE_LIMITS_RS: &str = "src/config/resolved_storage_limits.rs";
+
 const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/approvals.rs",
@@ -4843,7 +4846,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a tokio broadcast Sender: a channel handle, never acquired as a lock",
     ),
     (
-        "src/config.rs",
+        PERMISSIONS_STATE_RS,
         "DISABLED",
         "type=381fd1dd src::governance::capability::CapabilityConfig=1c73fcb7 src::governance::capability::IssuerConfig=4a856305 src::governance::capability::OpLevel=985b095c",
         r#"Foreign { root: "ed25519_dalek", name: "VerifyingKey" }"#,
@@ -4871,23 +4874,23 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "an ed25519 SigningKey: key bytes, no lock",
     ),
     (
-        "src/governance/audit.rs",
+        "src/governance/audit/roles.rs",
         "RECORDER_KEY",
         "type=feacdeed",
         r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
         "an ed25519 SigningKey: key bytes, no lock",
     ),
     (
-        "src/governance/audit.rs",
+        "src/governance/audit/writer.rs",
         "WRITER",
-        "type=3e57fb9c src::governance::audit::PendingRow=120d9247 src::governance::audit::WriteOp=27152cf7",
+        "type=3e57fb9c src::governance::audit::chain::PendingRow=f22768cf src::governance::audit::writer::WriteOp=27152cf7",
         r#"StdNotProven("Sender")"#,
         "a std mpsc Sender of WriteOp: a channel handle, never acquired as a lock",
     ),
     (
         "src/governance/wire_check.rs",
         "GOVERNANCE_PRE_ACTION",
-        "type=71217376 src::governance::agent_action::AgentAction=39cefa84 src::governance::wire_check::WireCheckHook=a65c2e63",
+        "type=71217376 src::governance::agent_action::types::AgentAction=39cefa84 src::governance::wire_check::WireCheckHook=a65c2e63",
         "TraitObject",
         "a boxed dyn Fn hook installed once by serve; the closures read config, they hold no lock",
     ),
@@ -4901,7 +4904,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/identity/session_signer.rs",
         "SESSION_SIGNER",
-        "type=ee355834 src::identity::keypair::AgentKeypair=e5642726 src::identity::session_signer::SessionSigner=7c8667f6",
+        "type=ee355834 src::identity::keypair::store::AgentKeypair=e5642726 src::identity::session_signer::SessionSigner=7c8667f6",
         r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
         "an ed25519 SigningKey: key bytes, no lock",
     ),
@@ -4922,12 +4925,12 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/logging.rs",
         "INSTALLED_PIPELINE",
-        "type=5ea7aa50 src::config::LogSink=bf13c837 src::logging::DeliveryStats=b3b0a375 src::logging::InstalledPipeline=f096f93a",
+        "type=5ea7aa50 src::config::runtime_modes::LogSink=bf13c837 src::logging::DeliveryStats=b3b0a375 src::logging::InstalledPipeline=f096f93a",
         r#"Foreign { root: "tracing_appender", name: "ErrorCounter" }"#,
         "the log pipeline; its foreign leaf is a tracing_appender ErrorCounter, an atomic count",
     ),
     (
-        "src/mcp/mod.rs",
+        "src/mcp/signal_hooks.rs",
         "POST_SIGNAL_ACK_SINK",
         "type=1c9aa41e",
         r#"Foreign { root: "serde_json", name: "Value" }"#,
@@ -4955,7 +4958,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a thread-local pair of std mpsc channel ends: a test pause, not a lock",
     ),
     (
-        "src/storage/mod.rs",
+        "src/storage/tokens.rs",
         "BPE",
         "type=16315d13",
         r#"Foreign { root: "tiktoken_rs", name: "CoreBPE" }"#,
@@ -5027,21 +5030,21 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "tests/it_pg_pool_federation/fed_checkpoint_lane_3075_pg.rs",
         "DIR",
-        "type=2f6c6e47 src::identity::keypair::AgentKeypair=e5642726",
+        "type=2f6c6e47 src::identity::keypair::store::AgentKeypair=e5642726",
         r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
         "a PathBuf and an AgentKeypair whose foreign leaf is an ed25519 SigningKey",
     ),
     (
         "tests/it_sqlite_federation/federation_1936_checkpoint_fed.rs",
         "DIR",
-        "type=2f6c6e47 src::identity::keypair::AgentKeypair=e5642726",
+        "type=2f6c6e47 src::identity::keypair::store::AgentKeypair=e5642726",
         r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
         "a PathBuf and an AgentKeypair whose foreign leaf is an ed25519 SigningKey",
     ),
     (
         "tests/it_sqlite_federation/federation_checkpoint_ns_scope_2708.rs",
         "DIR",
-        "type=2f6c6e47 src::identity::keypair::AgentKeypair=e5642726",
+        "type=2f6c6e47 src::identity::keypair::store::AgentKeypair=e5642726",
         r#"Foreign { root: "ed25519_dalek", name: "SigningKey" }"#,
         "a PathBuf and an AgentKeypair whose foreign leaf is an ed25519 SigningKey",
     ),
@@ -6525,15 +6528,16 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "src/cli/identity/succession_txn_10141_tests.rs",
         "RACE_BARRIERS",
     ),
-    ("src/cli/install.rs", "LOCK"),
-    ("src/cli/install.rs", "PATH_LOCK"),
+    ("src/cli/install/targets_snippet_tests.rs", "LOCK"),
+    ("src/cli/install/hooks_tests.rs", "PATH_LOCK"),
     ("src/cli/shell.rs", "STDIN_LOCK"),
-    ("src/config.rs", "ACTIVE_CAPABILITY_CONFIG"),
-    ("src/config.rs", "ACTIVE_PERMISSIONS_MODE"),
-    ("src/config.rs", "CAP_LOCK"),
-    ("src/config.rs", "CONFIGURED_DEFAULT_NAMESPACE"),
-    ("src/config.rs", "GATE_LOCK"),
     ("src/config.rs", "LOCK"),
+    (PERMISSIONS_STATE_RS, "ACTIVE_CAPABILITY_CONFIG"),
+    (PERMISSIONS_STATE_RS, "ACTIVE_PERMISSIONS_MODE"),
+    (PERMISSIONS_STATE_RS, "CAP_LOCK"),
+    (PERMISSIONS_STATE_RS, "GATE_LOCK"),
+    (RESOLVED_STORAGE_LIMITS_RS, "CONFIGURED_DEFAULT_NAMESPACE"),
+    (RESOLVED_STORAGE_LIMITS_RS, "GATE_LOCK"),
     ("src/config/shape/detector.rs", "BOOT_ASSESSMENT"),
     ("src/corroboration/config.rs", "BOOT_CONFIG"),
     ("src/embeddings.rs", "ACTIVE_EMBEDDING_SPACE"),
@@ -6548,14 +6552,14 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/federation/freshness.rs", "TABLE"),
     ("src/federation/identity/outbound.rs", "GLOBAL"),
     ("src/federation/identity/resolver.rs", "M"),
-    ("src/federation/outbound_scope.rs", "BOOT_SCOPE_ROWS"),
-    ("src/federation/outbound_scope.rs", "FILTERED_SERIES"),
+    ("src/federation/outbound_scope/policy.rs", "BOOT_SCOPE_ROWS"),
+    ("src/federation/outbound_scope/policy.rs", "FILTERED_SERIES"),
     ("src/federation/outbound_scope_serve.rs", "PULL_INDEX_CACHE"),
     ("src/federation/peer_attestation.rs", "ENV_GUARD"),
     ("src/federation/peer_posture.rs", "BOOT_REPORT"),
     (concat!("src", "/federation/peer_reputation.rs"), "TRACKER"),
     ("src/federation/pull_cursor.rs", "HOLD_STALLS"),
-    ("src/federation/push_dlq.rs", "LOCK"),
+    ("src/federation/push_dlq/tests.rs", "LOCK"),
     ("src/federation/push_dlq_cap.rs", "CAP_REFUSALS"),
     (
         concat!("src", "/federation/rewind_intent.rs"),
@@ -6567,27 +6571,27 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         concat!("src", "/federation/sync_daemon_push.rs"),
         "TIE_CURSORS",
     ),
-    ("src/governance/audit.rs", "CHAIN"),
-    ("src/governance/audit.rs", "DEFERRED_FORENSIC_OUTAGES"),
+    ("src/governance/audit/chain.rs", "CHAIN"),
+    ("src/governance/audit/tail.rs", "DEFERRED_FORENSIC_OUTAGES"),
     ("src/governance/audit.rs", "LOCK"),
-    ("src/governance/audit.rs", "SINK"),
+    ("src/governance/audit/payload.rs", "SINK"),
     ("src/governance/audit/ack_barrier.rs", "LEDGER"),
     ("src/governance/mod.rs", "ACTIVE_PERMISSION_RULES"),
     (
         "src/handlers/advisory_identity_report.rs",
         "ADVISORY_UNPROVEN_SEEN",
     ),
-    ("src/handlers/agent_api_key.rs", "MINT_LIMITER"),
+    ("src/handlers/agent_api_key/types.rs", "MINT_LIMITER"),
     ("src/handlers/approvals.rs", "CACHE"),
     (
-        "src/handlers/federation_receive.rs",
+        "src/handlers/federation_receive/tests/mod.rs",
         "QUARANTINE_METRIC_LOCK",
     ),
     ("src/handlers/identity_binding.rs", "CERT_PROVEN_PRINCIPAL"),
     ("src/handlers/mod.rs", "LOCK"),
     ("src/handlers/read_pool.rs", "REGISTRY"),
-    ("src/handlers/tests.rs", "APPROVE_HMAC_TEST_LOCK"),
-    ("src/handlers/tests.rs", "LOCK"),
+    ("src/handlers/tests/harness.rs", "APPROVE_HMAC_TEST_LOCK"),
+    ("src/handlers/tests/harness.rs", "LOCK"),
     ("src/hnsw.rs", "EVICTION_RATE_RING"),
     ("src/hooks/timeouts.rs", "LOCK"),
     ("src/identity/keypair.rs", "LOCK"),
@@ -6605,13 +6609,13 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/inbox_wake.rs", "RECIPIENT_SEQS"),
     ("src/llm.rs", "ENV_GUARD_1143"),
     ("src/main.rs", "LOCK"),
-    ("src/mcp/mod.rs", "MCP_EMBED_SKIP_AMORT"),
-    ("src/mcp/mod.rs", "PRE_EVENT_ENFORCE_GATE"),
-    ("src/mcp/mod.rs", "PRE_SIGNAL_SEND_GATE"),
+    ("src/mcp/backfill.rs", "MCP_EMBED_SKIP_AMORT"),
+    ("src/mcp/governance_gates.rs", "PRE_EVENT_ENFORCE_GATE"),
     ("src/mcp/mod.rs", "SHARED_PERMISSION_RULES_GUARD"),
-    ("src/mcp/registry.rs", "CACHE"),
+    ("src/mcp/registry_wire.rs", "CACHE"),
+    ("src/mcp/signal_hooks.rs", "PRE_SIGNAL_SEND_GATE"),
     ("src/mcp/tools/capture_turn.rs", "LOCK"),
-    ("src/mcp/tools/recall.rs", "M"),
+    ("src/mcp/tools/recall_tests.rs", "M"),
     ("src/mcp/tools/rule_list.rs", "ENV_LOCK"),
     ("src/portability/import.rs", "IMPORT_TRACE_GUARD"),
     ("src/portability/import.rs", "IMPORT_TRACE_LOG"),
@@ -6622,7 +6626,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/storage/admission_hook.rs", "HOOK"),
     ("src/storage/connection.rs", "DB_PASSPHRASE"),
     ("src/storage/embed_cas.rs", "AFTER_PREREAD"),
-    ("src/storage/mod.rs", "CACHE"),
+    ("src/storage/list_search.rs", "CACHE"),
     ("src/storage/record_stop.rs", "SQLITE_FLAGS"),
     ("src/storage/schema_guard.rs", "LOCK"),
     ("src/store/delete_link_owner_9466_tests.rs", "READ_FAULTS"),
@@ -7637,7 +7641,7 @@ fn lock_rows_are_the_hand_written_set_10251() {
         .map(|r| (r.path.as_str(), r.name.as_str()))
         .collect();
     let want: BTreeSet<(&str, &str)> = LOCK_ROWS.iter().copied().collect();
-    assert_eq!(want.len(), 374, "LOCK_ROWS holds a duplicate");
+    assert_eq!(want.len(), 375, "LOCK_ROWS holds a duplicate");
     let extra: Vec<_> = got.difference(&want).collect();
     let lost: Vec<_> = want.difference(&got).collect();
     assert_eq!((extra, lost), (Vec::new(), Vec::new()));

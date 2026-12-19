@@ -124,7 +124,7 @@ fn read(rel: &str) -> String {
 
 #[test]
 fn every_sqlite_record_stop_gated_method_is_gated_on_postgres_3175() {
-    let sqlite = methods(&read("src/store/sqlite.rs"));
+    let sqlite = methods(&read("src/store/sqlite/trait_impl.rs"));
     let postgres = pg_methods();
 
     let sqlite_gated: BTreeSet<&String> = sqlite
@@ -218,11 +218,29 @@ fn ssot_gated_inherent_pg_twins_must_gate_3175() {
     // #4023 (L1): `merge_inbound_authorized` and its `gate_storage_conn`
     // moved to a storage child module; read it with the root so the SSOT side
     // does not go blind to the moved free fn.
-    let ssot = ssot_free_fns(&format!(
-        "{}\n{}",
-        read("src/storage/mod.rs"),
-        read("src/storage/merge_inbound_authorized_4023.rs")
-    ));
+    let manifest_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut ssot: BTreeMap<String, String> = BTreeMap::new();
+    let mut storage_files: Vec<std::path::PathBuf> =
+        std::fs::read_dir(manifest_root.join("src/storage"))
+            .expect("read src/storage")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.extension().is_some_and(|e| e == "rs")
+                    && !p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with("_tests.rs"))
+            })
+            .collect();
+    storage_files.sort();
+    for p in storage_files {
+        let rel = p
+            .strip_prefix(manifest_root)
+            .expect("strip root")
+            .to_string_lossy()
+            .into_owned();
+        ssot.extend(ssot_free_fns(&read(&rel)));
+    }
     let postgres = pg_methods();
     let pg_directly_gated: BTreeSet<&String> = postgres
         .iter()

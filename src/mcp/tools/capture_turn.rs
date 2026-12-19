@@ -67,7 +67,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::{Memory, MemoryKind, Tier};
 use crate::signed_events::{self, SignedEvent};
 
@@ -218,7 +218,7 @@ pub struct MemoryCaptureTurnTool;
 
 impl McpTool for MemoryCaptureTurnTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_CAPTURE_TURN
+        crate::mcp::tool_schema::tool_names::MEMORY_CAPTURE_TURN
     }
 
     fn description() -> &'static str {
@@ -236,7 +236,7 @@ impl McpTool for MemoryCaptureTurnTool {
     }
 
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<MemoryCaptureTurnRequest>()
+        crate::mcp::tool_schema::input_schema_for::<MemoryCaptureTurnRequest>()
     }
 
     fn family() -> &'static str {
@@ -454,7 +454,7 @@ fn capture_turn_write(
                 })?;
         // #2356 (W1A6-03) — `pre_governance_decision` mandatory-hook-presence
         // consult BEFORE the governance decision dispatches.
-        crate::mcp::consult_pre_governance_decision_gate(
+        crate::mcp::governance_gates::consult_pre_governance_decision_gate(
             &gate_namespace,
             "store",
             caller,

@@ -324,7 +324,7 @@ pub(super) fn handle_consolidate(
 
 // --- D1.5 (#986): per-tool McpTool impl for memory_consolidate ---
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -361,7 +361,7 @@ pub struct ConsolidateTool;
 
 impl McpTool for ConsolidateTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_CONSOLIDATE
+        crate::mcp::tool_schema::tool_names::MEMORY_CONSOLIDATE
     }
     fn description() -> &'static str {
         "Consolidate multiple memories into one long-term summary."
@@ -382,7 +382,7 @@ impl McpTool for ConsolidateTool {
          (smart/autonomous tier)."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ConsolidateRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ConsolidateRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Power.name()

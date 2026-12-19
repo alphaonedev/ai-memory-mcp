@@ -48,7 +48,7 @@ fn span_from(src: &str, needle: &str, end_marker: &str) -> String {
 /// the two indistinguishable, which is precisely what hid it.
 #[test]
 fn pre_event_gate_does_not_fold_modified_allow_into_allow_2427() {
-    let src = read_src("src/mcp/mod.rs");
+    let src = read_src("src/mcp/governance_gates.rs");
     let body = span_from(
         &src,
         "pub(crate) fn consult_pre_event_gate(",
@@ -95,7 +95,7 @@ fn pre_event_gate_does_not_fold_modified_allow_into_allow_2427() {
 /// why the failure is invisible from the response.
 #[test]
 fn link_dispatch_anchor_failure_is_warned_not_swallowed_2596() {
-    let src = read_src("src/handlers/links.rs");
+    let src = read_src("src/handlers/links/create.rs");
     let start = src
         .find("let (link_namespace, link_owner) = match app.store.get(&ctx, &source_id).await")
         .expect("the link-dispatch anchor lookup must exist");

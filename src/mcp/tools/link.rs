@@ -4,7 +4,7 @@
 //! MCP `memory_link` and `memory_get_links` handlers.
 
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::field_names;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -42,7 +42,7 @@ pub struct LinkTool;
 
 impl McpTool for LinkTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_LINK
+        crate::mcp::tool_schema::tool_names::MEMORY_LINK
     }
     fn description() -> &'static str {
         "Create a typed link between two memories."
@@ -51,7 +51,7 @@ impl McpTool for LinkTool {
         "Directional link. 9 relations: related_to | supersedes | contradicts | derived_from | reflects_on | derives_from | decomposes_into | depends_on | advances. Note derived_from (N->1 consolidation-merge) and derives_from (1->N atomisation-split) point in OPPOSITE directions. Unknown values are rejected. H-track signs with active Ed25519 (verify via memory_verify)."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<LinkRequest>()
+        crate::mcp::tool_schema::input_schema_for::<LinkRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Graph.name()
@@ -72,7 +72,7 @@ pub struct GetLinksTool;
 
 impl McpTool for GetLinksTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_GET_LINKS
+        crate::mcp::tool_schema::tool_names::MEMORY_GET_LINKS
     }
     fn description() -> &'static str {
         "Get all links for a memory (both directions)."
@@ -81,7 +81,7 @@ impl McpTool for GetLinksTool {
         "In + outbound links with relation, attest_level (unsigned/self_signed/peer_attested), valid_from/until/observed_by."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<GetLinksRequest>()
+        crate::mcp::tool_schema::input_schema_for::<GetLinksRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Graph.name()

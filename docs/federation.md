@@ -457,7 +457,7 @@ independently — these are layered on top.
   bytes. Gate + EMIT:
   [`src/federation/receive_auth.rs::require_write_sig_enabled`](../src/federation/receive_auth.rs),
   `src/identity/attest.rs::persist_write_signature`,
-  `src/handlers/federation_receive.rs::apply_inbound_write_attestation`.
+  `src/handlers/federation_receive/attestation.rs::apply_inbound_write_attestation`.
 
 - **Outbound peer server-cert pinning
   ([#1678](https://github.com/alphaonedev/ai-memory-mcp/issues/1678)).**

@@ -1,0 +1,484 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Autonomy-budget, persona-sweep, namespace-scope, and persist-guard unit tests.
+//!
+//! Pure structural split from `src/curator/mod.rs`.
+
+use crate::db;
+
+use super::candidates::namespace_in_scope;
+use super::persist::{persist_auto_tags, persist_contradiction};
+use super::test_support::{
+    FakeOllama, FakeOllamaCfg, make_eligible_memory, ollama_for, seed_reflection_with_entity,
+};
+use super::{
+    AUTONOMY_OP_RESERVE_DIVISOR, CuratorConfig, DEFAULT_MAX_OPS_PER_CYCLE, autonomy_op_reserve,
+    run_once,
+};
+
+/// v1.0.0 REGRESSION — Pass-1 STARVATION.
+///
+/// The auto-tag / contradiction loop and the autonomy passes are fed by
+/// the SAME `needs_curation` predicate and drew on the same
+/// `max_ops_per_cycle` budget, loop first. So whenever the eligible
+/// backlog reached the cap the loop consumed all of it and Pass-1
+/// consolidation was handed a budget of exactly ZERO — every cycle, and
+/// permanently whenever those rows keep yielding empty auto-tags (an
+/// empty tag list persists nothing, so the row stays eligible forever).
+/// Consolidation would then never run again on a busy corpus, silently:
+/// the cycle report looked healthy.
+///
+/// Backlog of 5 eligible rows against a cap of 4 (one over the cap even
+/// before the reserve). The assertions are the two halves of the
+/// contract: Pass 1 gets a NON-ZERO budget and actually consolidates,
+/// AND the cycle still never exceeds `max_ops_per_cycle` — the reserve is
+/// carved out of the cap, never added on top of it.
+#[test]
+fn run_once_reserves_autonomy_budget_when_autotag_backlog_fills_cap() {
+    let server = FakeOllama::start(FakeOllamaCfg::default());
+    let llm = ollama_for(&server);
+
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let conn = db::open(tmp.path()).unwrap();
+
+    // One mergeable near-duplicate pair: `make_eligible_memory` gives both
+    // rows identical content (clears the jaccard pre-filter) and aligned
+    // embeddings clear the #1774 cosine gate.
+    for i in 0..2 {
+        let m = make_eligible_memory("starve", &format!("dup-{i}"));
+        db::insert(&conn, &m).unwrap();
+        db::set_embedding(
+            &conn,
+            &m.id,
+            &[1.0, 0.0],
+            &crate::embeddings::embedding_space_fingerprint("test-space"),
+        )
+        .unwrap();
+    }
+    // Backlog filler: eligible for auto-tag, but NOT mergeable — with no
+    // stored embedding the cosine gate blocks every pair they are in
+    // (#1774), so the only cluster available to Pass 1 is the pair above.
+    for i in 0..3 {
+        let m = make_eligible_memory("starve", &format!("filler-{i}"));
+        db::insert(&conn, &m).unwrap();
+    }
+
+    let cfg = CuratorConfig {
+        max_ops_per_cycle: 4,
+        include_namespaces: vec!["starve".to_string()],
+        ..CuratorConfig::default()
+    };
+    let report = run_once(&conn, Some(&llm), &cfg, None).unwrap();
+
+    assert_eq!(
+        report.memories_eligible, 5,
+        "backlog must exceed the cap for this to be the starving case: {report:?}"
+    );
+    assert!(
+        report.autonomy_ops_budget >= 1,
+        "Pass 1 must get a non-zero budget even with a cap-filling backlog: {report:?}"
+    );
+    assert!(
+        report.autonomy.clusters_formed >= 1,
+        "Pass-1 consolidation must actually run with the reserved budget: {report:?}"
+    );
+    assert!(
+        report.operations_attempted <= cfg.max_ops_per_cycle,
+        "the reserve is carved OUT of max_ops_per_cycle, so the documented \
+         hard cap must still hold: {report:?}"
+    );
+    assert!(
+        report.operations_skipped_cap >= 1,
+        "auto-tag work the reserve deferred must be COUNTED, not dropped: {report:?}"
+    );
+}
+
+/// The reserve is a share OF the cap, never an addition to it, and it
+/// floors at one op so a small-but-splittable cap still reaches Pass 1.
+/// A cap of 0 or 1 has nothing to split and reserves nothing (a one-op
+/// cycle can only afford the auto-tag loop's first op).
+#[test]
+fn autonomy_op_reserve_is_a_share_of_the_cap_never_an_addition() {
+    assert_eq!(autonomy_op_reserve(0), 0);
+    assert_eq!(autonomy_op_reserve(1), 0);
+    assert_eq!(autonomy_op_reserve(2), 1, "floors at one op");
+    assert_eq!(autonomy_op_reserve(3), 1, "floors at one op");
+    assert_eq!(
+        autonomy_op_reserve(DEFAULT_MAX_OPS_PER_CYCLE),
+        DEFAULT_MAX_OPS_PER_CYCLE / AUTONOMY_OP_RESERVE_DIVISOR
+    );
+    for cap in [
+        0_usize,
+        1,
+        2,
+        3,
+        4,
+        7,
+        99,
+        DEFAULT_MAX_OPS_PER_CYCLE,
+        10_000,
+    ] {
+        let reserve = autonomy_op_reserve(cap);
+        assert!(
+            reserve <= cap,
+            "reserve {reserve} must be carved out of cap {cap}, never added on top"
+        );
+        assert!(
+            cap <= 1 || reserve >= 1,
+            "a splittable cap {cap} must reserve at least one op for Pass 1"
+        );
+    }
+}
+
+/// Issue #816 — auto-persona sweep generates a signed persona row
+/// for an entity that a recent reflection mentions, when the daemon
+/// has a signing keypair on disk and the LLM is reachable.
+///
+/// Pre-#816 the curator path produced no persona work at all (the
+/// `personas_generated` counter didn't even exist) — operators had
+/// to call `memory_persona_generate` explicitly for every entity.
+/// This regression pins the new contract:
+///
+///   * `report.personas_generated >= 1` after one cycle.
+///   * A `__persona_<entity_id>_v1` row exists at the entity's
+///     namespace with `metadata.persona.attest_level == "self_signed"`
+///     and a 64-byte Ed25519 signature in
+///     `metadata.persona.signature`.
+///   * Each `derived_from` link the persona writes is also
+///     `attest_level = "self_signed"`.
+#[test]
+fn run_once_persona_sweep_generates_signed_persona_for_new_entity() {
+    let _lineage = crate::test_support::no_lineage_dag_guard();
+    let server = FakeOllama::start(FakeOllamaCfg::default());
+    let llm = ollama_for(&server);
+
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let conn = db::open(tmp.path()).unwrap();
+
+    // Seed an observation in the test namespace; this is what the
+    // reflection will reflect_on. PersonaGenerator pulls reflections
+    // via `mentioned_entity_id` not via the source observations,
+    // but the reflects_on edge is required for the reflection to
+    // be a structurally valid reflection memory.
+    let obs = make_eligible_memory("auto-persona-ns", "observation");
+    let obs_id = db::insert(&conn, &obs).unwrap();
+
+    // Seed a reflection. Mark it `memory_kind = Reflection` and
+    // `reflection_depth = 1` so `is_reflection`-style queries find
+    // it, and patch `mentioned_entity_id` post-insert because the
+    // public Memory struct doesn't expose that column today
+    // (`storage::extract_mentioned_entity_id` populates it from
+    // `metadata.entity_mentions` on the real reflect path; the
+    // SQL patch here is the test-side equivalent).
+    let entity_id = "auto-persona-entity-2026-05-16";
+    let mut rfl = make_eligible_memory("auto-persona-ns", "reflection-of-obs");
+    rfl.memory_kind = crate::models::MemoryKind::Reflection;
+    rfl.reflection_depth = 1;
+    rfl.content = "This reflection mentions the entity under test.".to_string();
+    let rfl_id = db::insert(&conn, &rfl).unwrap();
+    // v0.7.0 #1036 (Agent-3 #7) — test fixture seed. Bumping
+    // version here is irrelevant: the test isolates a single
+    // reflection row in a fresh in-memory DB; no caller observes
+    // the pre-update version, so there's no concurrency contract
+    // to violate. Pinned by `tests/non_version_bumping_sites_1036.rs`.
+    conn.execute(
+        "UPDATE memories SET mentioned_entity_id = ?1 WHERE id = ?2",
+        rusqlite::params![entity_id, &rfl_id],
+    )
+    .unwrap();
+    db::create_link(&conn, &rfl_id, &obs_id, "reflects_on").unwrap();
+
+    // Daemon signing keypair — the sweep passes this to
+    // PersonaGenerator as the signer so every `derived_from`
+    // edge lands `self_signed` and the persona's metadata
+    // envelope carries the 64-byte signature.
+    let kp = crate::identity::keypair::generate("daemon").unwrap();
+
+    let cfg = CuratorConfig {
+        include_namespaces: vec!["auto-persona-ns".to_string()],
+        ..CuratorConfig::default()
+    };
+    let report = run_once(&conn, Some(&llm), &cfg, Some(&kp)).unwrap();
+
+    assert!(
+        report.personas_generated >= 1,
+        "expected at least one auto-persona generation, report.errors={:?}",
+        report.errors
+    );
+
+    // Persona row exists and is signed at the artifact level.
+    let persona = crate::persona::get_latest_persona(&conn, entity_id, "auto-persona-ns")
+        .expect("get_latest_persona failed")
+        .expect("persona row must exist after sweep");
+    assert_eq!(
+        persona.attest_level, "self_signed",
+        "persona attest_level must be self_signed (was {:?})",
+        persona.attest_level
+    );
+
+    // The metadata envelope carries the 64-byte signature.
+    let row: String = conn
+        .query_row(
+            "SELECT metadata FROM memories WHERE id = ?1",
+            rusqlite::params![&persona.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&row).unwrap();
+    let sig_b64 = meta
+        .get("persona")
+        .and_then(|p| p.get("signature"))
+        .and_then(|v| v.as_str())
+        .expect("metadata.persona.signature missing");
+    use base64::Engine;
+    let sig_bytes = base64::engine::general_purpose::STANDARD
+        .decode(sig_b64)
+        .expect("signature must be valid base64");
+    assert_eq!(
+        sig_bytes.len(),
+        64,
+        "metadata.persona.signature must decode to 64 bytes (got {})",
+        sig_bytes.len()
+    );
+
+    // Every derived_from link the persona wrote is self_signed.
+    let mut stmt = conn
+        .prepare(
+            "SELECT attest_level, length(signature) \
+             FROM memory_links \
+             WHERE source_id = ?1 AND relation = 'derived_from'",
+        )
+        .unwrap();
+    let rows: Vec<(String, Option<i64>)> = stmt
+        .query_map(rusqlite::params![&persona.id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+        })
+        .unwrap()
+        .map(std::result::Result::unwrap)
+        .collect();
+    assert!(
+        !rows.is_empty(),
+        "persona must emit at least one derived_from edge"
+    );
+    for (attest_level, sig_len) in &rows {
+        assert_eq!(
+            attest_level, "self_signed",
+            "persona derived_from edges must be self_signed"
+        );
+        assert_eq!(
+            sig_len.unwrap_or(0),
+            64,
+            "persona derived_from signature must be 64 bytes"
+        );
+    }
+}
+
+/// Issue #839 coverage — exercise the persona_sweep `dry_run` branch
+/// (curator/mod.rs L479-485). The pre-fix coverage measurement was
+/// missing this arm because every persona-sweep regression seeded
+/// with `dry_run: false`. The fixture below mirrors
+/// `run_once_persona_sweep_generates_signed_persona_for_new_entity`
+/// but flips `dry_run = true` so the loop body lands in the
+/// dry-run accounting block without invoking the LLM generator.
+#[test]
+fn run_once_persona_sweep_dry_run_counts_without_writing() {
+    let _lineage = crate::test_support::no_lineage_dag_guard();
+    let server = FakeOllama::start(FakeOllamaCfg::default());
+    let llm = ollama_for(&server);
+
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let conn = db::open(tmp.path()).unwrap();
+
+    let obs = make_eligible_memory("dry-persona-ns", "observation");
+    let obs_id = db::insert(&conn, &obs).unwrap();
+
+    let entity_id = "dry-persona-entity-2026-05-18";
+    let mut rfl = make_eligible_memory("dry-persona-ns", "reflection-of-obs");
+    rfl.memory_kind = crate::models::MemoryKind::Reflection;
+    rfl.reflection_depth = 1;
+    rfl.content = "Dry-run reflection mentions the entity under test.".to_string();
+    let rfl_id = db::insert(&conn, &rfl).unwrap();
+    // v0.7.0 #1036 (Agent-3 #7) — test fixture seed. Bumping
+    // version here is irrelevant: the test isolates a single
+    // reflection row in a fresh in-memory DB; no caller observes
+    // the pre-update version, so there's no concurrency contract
+    // to violate. Pinned by `tests/non_version_bumping_sites_1036.rs`.
+    conn.execute(
+        "UPDATE memories SET mentioned_entity_id = ?1 WHERE id = ?2",
+        rusqlite::params![entity_id, &rfl_id],
+    )
+    .unwrap();
+    db::create_link(&conn, &rfl_id, &obs_id, "reflects_on").unwrap();
+
+    let kp = crate::identity::keypair::generate("daemon").unwrap();
+
+    let cfg = CuratorConfig {
+        include_namespaces: vec!["dry-persona-ns".to_string()],
+        dry_run: true,
+        ..CuratorConfig::default()
+    };
+    let report = run_once(&conn, Some(&llm), &cfg, Some(&kp)).unwrap();
+
+    // Dry-run accounts the would-be generation.
+    assert!(
+        report.personas_generated >= 1,
+        "dry-run must still count would-be persona generations, errors={:?}",
+        report.errors
+    );
+
+    // But NO persona row was actually written.
+    let persona = crate::persona::get_latest_persona(&conn, entity_id, "dry-persona-ns")
+        .expect("get_latest_persona must not error");
+    assert!(
+        persona.is_none(),
+        "dry-run must NOT write a persona row, got: {persona:?}"
+    );
+}
+
+// -----------------------------------------------------------------
+// v1.0.0 curator correctness regressions (ox-alpha review).
+// -----------------------------------------------------------------
+
+/// REGRESSION (ox-alpha #1) — `persona_sweep` must honour the
+/// operator's `exclude_namespaces`. Pre-fix its scan filtered on the
+/// reserved `_`-prefix ONLY, so the sweep wrote SIGNED persona rows
+/// into namespaces the operator had explicitly excluded — while
+/// `run_size_gc_pass` in the same file filtered correctly. The
+/// in-scope namespace is asserted too, so a filter that simply
+/// disabled the sweep could not pass this test.
+#[test]
+fn persona_sweep_honours_exclude_namespaces() {
+    let _lineage = crate::test_support::no_lineage_dag_guard();
+    let server = FakeOllama::start(FakeOllamaCfg::default());
+    let llm = ollama_for(&server);
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let conn = db::open(tmp.path()).unwrap();
+
+    seed_reflection_with_entity(&conn, "persona-kept", "entity-kept");
+    seed_reflection_with_entity(&conn, "persona-dropped", "entity-dropped");
+
+    let kp = crate::identity::keypair::generate("daemon").unwrap();
+    let cfg = CuratorConfig {
+        exclude_namespaces: vec!["persona-dropped".to_string()],
+        ..CuratorConfig::default()
+    };
+    let report = run_once(&conn, Some(&llm), &cfg, Some(&kp)).unwrap();
+
+    assert!(
+        crate::persona::get_latest_persona(&conn, "entity-kept", "persona-kept")
+            .unwrap()
+            .is_some(),
+        "in-scope namespace must still get a persona, report.errors={:?}",
+        report.errors
+    );
+    assert!(
+        crate::persona::get_latest_persona(&conn, "entity-dropped", "persona-dropped")
+            .unwrap()
+            .is_none(),
+        "excluded namespace must NEVER receive a curator-signed persona row"
+    );
+    assert_eq!(
+        report.personas_generated, 1,
+        "exactly one in-scope persona expected, errors={:?}",
+        report.errors
+    );
+}
+
+/// REGRESSION (ox-alpha #1, include half) — with a non-empty
+/// `include_namespaces`, `persona_sweep` must touch ONLY the listed
+/// namespaces.
+#[test]
+fn persona_sweep_honours_include_namespaces() {
+    let _lineage = crate::test_support::no_lineage_dag_guard();
+    let server = FakeOllama::start(FakeOllamaCfg::default());
+    let llm = ollama_for(&server);
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let conn = db::open(tmp.path()).unwrap();
+
+    seed_reflection_with_entity(&conn, "persona-in", "entity-in");
+    seed_reflection_with_entity(&conn, "persona-out", "entity-out");
+
+    let kp = crate::identity::keypair::generate("daemon").unwrap();
+    let cfg = CuratorConfig {
+        include_namespaces: vec!["persona-in".to_string()],
+        ..CuratorConfig::default()
+    };
+    let report = run_once(&conn, Some(&llm), &cfg, Some(&kp)).unwrap();
+
+    assert!(
+        crate::persona::get_latest_persona(&conn, "entity-in", "persona-in")
+            .unwrap()
+            .is_some(),
+        "included namespace must get a persona, report.errors={:?}",
+        report.errors
+    );
+    assert!(
+        crate::persona::get_latest_persona(&conn, "entity-out", "persona-out")
+            .unwrap()
+            .is_none(),
+        "namespace outside include_namespaces must NEVER receive a persona row"
+    );
+}
+
+/// The single-source namespace-scope predicate every curator pass
+/// routes through.
+#[test]
+fn namespace_in_scope_predicate() {
+    let mut cfg = CuratorConfig::default();
+    assert!(namespace_in_scope("app", &cfg));
+    assert!(
+        !namespace_in_scope("_curator/reports", &cfg),
+        "reserved namespaces are always out of scope"
+    );
+
+    cfg.include_namespaces = vec!["app".to_string()];
+    assert!(namespace_in_scope("app", &cfg));
+    assert!(!namespace_in_scope("other", &cfg));
+
+    cfg.include_namespaces.clear();
+    cfg.exclude_namespaces = vec!["noisy".to_string()];
+    assert!(namespace_in_scope("app", &cfg));
+    assert!(!namespace_in_scope("noisy", &cfg));
+
+    // Exclude wins over include for the same namespace (fail closed).
+    cfg.include_namespaces = vec!["noisy".to_string()];
+    assert!(!namespace_in_scope("noisy", &cfg));
+}
+
+/// REGRESSION (ox-alpha #4) — a row whose `metadata` column holds
+/// non-object JSON used to make both persist helpers a SILENT no-op:
+/// they wrote the metadata back unchanged, returned `Ok(())`, and let
+/// `run_once` increment `auto_tagged` / `contradictions_found`. A lost
+/// write must be refused loudly, not self-reported as a success.
+#[test]
+fn persist_helpers_refuse_non_object_metadata() {
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let conn = db::open(tmp.path()).unwrap();
+
+    let mut mem = make_eligible_memory("meta-ns", "non-object-metadata");
+    mem.metadata = serde_json::json!([1, 2, 3]);
+    db::insert(&conn, &mem).unwrap();
+
+    let tag_err = persist_auto_tags(&conn, &mem, &["t".to_string()])
+        .expect_err("non-object metadata must be refused, not silently dropped");
+    assert!(
+        tag_err.to_string().contains("auto_tags"),
+        "error must name the refused write: {tag_err}"
+    );
+
+    let other = make_eligible_memory("meta-ns", "contradicting-row");
+    db::insert(&conn, &other).unwrap();
+    let contra_err = persist_contradiction(&conn, &mem, &other)
+        .expect_err("non-object metadata must be refused, not silently dropped");
+    assert!(
+        contra_err.to_string().contains("array"),
+        "error must name the offending metadata shape: {contra_err}"
+    );
+
+    // An object-metadata row on the same path still succeeds.
+    let ok_mem = make_eligible_memory("meta-ns", "object-metadata");
+    db::insert(&conn, &ok_mem).unwrap();
+    persist_auto_tags(&conn, &ok_mem, &["t".to_string()])
+        .expect("object metadata must still persist");
+}

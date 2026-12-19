@@ -36,7 +36,6 @@ mod parity_fault;
 #[path = "../common/parity_oracle.rs"]
 mod parity_oracle;
 
-#[cfg(feature = "sal-postgres")]
 #[allow(unused_imports)]
 #[path = "../common/pg_sources.rs"]
 mod pg_sources;

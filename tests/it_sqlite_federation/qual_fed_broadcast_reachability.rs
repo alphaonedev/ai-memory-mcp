@@ -79,26 +79,33 @@ fn collect_production_sources(dir: &Path, out: &mut Vec<String>) {
 
 #[test]
 fn issue_2391_every_broadcast_quorum_fn_has_a_production_caller() {
-    let sync_src = fs::read_to_string(pathpin::pin_file(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/federation/sync.rs"),
-    ))
-    .expect("read src/federation/sync.rs")
-    .replace("\r\n", "\n");
+    let sync_dir = pathpin::pin_rs_root(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("federation")
+            .join("sync"),
+        5,
+    );
 
-    // Harvest every outbound fanout entry point by its declaration.
+    // Harvest every outbound fanout entry point across the federation sync submodules.
     let mut broadcasts: BTreeSet<String> = BTreeSet::new();
-    for line in sync_src.lines() {
-        let trimmed = line.trim_start();
-        let Some(rest) = trimmed.strip_prefix("pub async fn ") else {
-            continue;
-        };
-        let Some(name) = rest.split('(').next() else {
-            continue;
-        };
-        // `contains` rather than `ends_with` so suffixed variants
-        // (`broadcast_store_quorum_with_embedding`) are held to the same bar.
-        if name.starts_with("broadcast_") && name.contains("_quorum") {
-            broadcasts.insert(name.to_string());
+    for path in pathpin::pin_files(&sync_dir, pathpin::RS_GLOB, 5) {
+        let sync_src = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+            .replace("\r\n", "\n");
+        for line in sync_src.lines() {
+            let trimmed = line.trim_start();
+            let Some(rest) = trimmed.strip_prefix("pub async fn ") else {
+                continue;
+            };
+            let Some(name) = rest.split('(').next() else {
+                continue;
+            };
+            // `contains` rather than `ends_with` so suffixed variants
+            // (`broadcast_store_quorum_with_embedding`) are held to the same bar.
+            if name.starts_with("broadcast_") && name.contains("_quorum") {
+                broadcasts.insert(name.to_string());
+            }
         }
     }
 

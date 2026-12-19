@@ -97,7 +97,7 @@ fn forget_governance_gate_one_ns(
     // Registered + signed-rule levels gate here too.
     // #2356 (W1A6-03) — `pre_governance_decision` mandatory-hook-presence
     // consult BEFORE the governance decision dispatches.
-    crate::mcp::consult_pre_governance_decision_gate(ns, "delete", caller, None)?;
+    crate::mcp::governance_gates::consult_pre_governance_decision_gate(ns, "delete", caller, None)?;
     match db::enforce_governance(
         conn,
         GovernedAction::Delete,
@@ -324,7 +324,7 @@ pub(super) fn handle_stats(conn: &rusqlite::Connection, db_path: &Path) -> Resul
 // it; D1.6 (#987) closes the coverage gap here, alongside `memory_stats`
 // (already in this file from D1.5).
 
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -362,7 +362,7 @@ pub struct ForgetTool;
 
 impl McpTool for ForgetTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_FORGET
+        crate::mcp::tool_schema::tool_names::MEMORY_FORGET
     }
     fn description() -> &'static str {
         "Bulk delete memories matching a pattern, namespace, or tier (archived first when archive-on-gc is on, else permanent)."
@@ -388,7 +388,7 @@ impl McpTool for ForgetTool {
          because dropping a token would widen the DELETE beyond the pattern you wrote."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<ForgetRequest>()
+        crate::mcp::tool_schema::input_schema_for::<ForgetRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Lifecycle.name()
@@ -407,7 +407,7 @@ pub struct StatsTool;
 
 impl McpTool for StatsTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_STATS
+        crate::mcp::tool_schema::tool_names::MEMORY_STATS
     }
     fn description() -> &'static str {
         "Get memory store statistics (counts, tier breakdown, sizes)."
@@ -419,7 +419,7 @@ impl McpTool for StatsTool {
          memory_archive_stats for those."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<StatsRequest>()
+        crate::mcp::tool_schema::input_schema_for::<StatsRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Meta.name()

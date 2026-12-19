@@ -34,6 +34,10 @@ pub(crate) use operator_log_capture as operator_capture;
 #[path = "../common/pathpin.rs"]
 mod pathpin;
 
+#[allow(unused_imports)]
+#[path = "../common/pg_sources.rs"]
+mod pg_sources;
+
 #[cfg(all(feature = "sal", unix))]
 #[allow(unused_imports)]
 #[path = "../common/recording_listener.rs"]

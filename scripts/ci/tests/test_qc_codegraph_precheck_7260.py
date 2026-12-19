@@ -147,26 +147,26 @@ class Exemption(Fixture):
         self.real_tree_marker()
         run = self.run_gate()
         self.assertEqual(run.returncode, EXIT_SETUP, run.stdout + run.stderr)
-        self.assertIn('src/store/postgres.rs', run.stderr)
+        self.assertIn('src/store/postgres/governance_policy.rs', run.stderr)
 
     def test_shifting_the_exempt_site_by_inserted_lines_changes_nothing(self):
-        text = ('impl Store {\n    async fn resolve_governance_policy(&self) {\n'
+        text = ('impl Store {\n    async fn resolve_governance_policy_inner(&self) {\n'
                 + self.SITE + '\n    }\n}\n')
         verdicts = []
         for pad in (0, 1, 40, 31500):
-            self.write_src('store/postgres.rs', '\n' * pad + text)
+            self.write_src('store/postgres/governance_policy.rs', '\n' * pad + text)
             allow = self.tree / 'scripts' / 'qc-codegraph-allowlists' / 'for-admin-bypass.txt'
             allow.write_text(''.join(line for line in allow.read_text().splitlines(True)
-                                     if line.strip() != 'src/store/postgres.rs:GOVERNANCE_INTERNAL'))
+                                     if line.strip() != 'src/store/postgres/governance_policy.rs:GOVERNANCE_INTERNAL'))
             verdicts.append(self.run_gate().returncode)
         self.assertEqual(verdicts, [EXIT_OK] * 4)
 
     def test_the_site_in_another_function_is_a_hard_block(self):
         text = 'impl Store {\n    async fn other_fn(&self) {\n' + self.SITE + '\n    }\n}\n'
-        self.write_src('store/postgres.rs', text)
+        self.write_src('store/postgres/governance_policy.rs', text)
         allow = self.tree / 'scripts' / 'qc-codegraph-allowlists' / 'for-admin-bypass.txt'
         allow.write_text(''.join(line for line in allow.read_text().splitlines(True)
-                                 if line.strip() != 'src/store/postgres.rs:GOVERNANCE_INTERNAL'))
+                                 if line.strip() != 'src/store/postgres/governance_policy.rs:GOVERNANCE_INTERNAL'))
         run = self.run_gate()
         self.assertEqual(run.returncode, EXIT_VIOLATION, run.stdout + run.stderr)
 

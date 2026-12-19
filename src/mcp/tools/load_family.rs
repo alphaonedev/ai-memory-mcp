@@ -5,7 +5,7 @@
 
 use crate::embeddings::{Embed, Embedder};
 use crate::mcp::param_names;
-use crate::mcp::registry::McpTool;
+use crate::mcp::tool_schema::McpTool;
 use crate::models::Memory;
 use crate::{db, validate};
 use schemars::JsonSchema;
@@ -42,7 +42,8 @@ pub struct LoadFamilyRequest {
 /// `handlers::route_1111::smart_load_http_via_store` — reference this const, so
 /// the log target cannot drift from the wire tool name and the literal is not
 /// scattered across production sites (pm-v3.1 / the hardcoded-literal gate).
-pub(crate) const SMART_LOAD_LOG_TARGET: &str = crate::mcp::registry::tool_names::MEMORY_SMART_LOAD;
+pub(crate) const SMART_LOAD_LOG_TARGET: &str =
+    crate::mcp::tool_schema::tool_names::MEMORY_SMART_LOAD;
 
 /// The `memory_smart_load` refusal for a missing/non-string `intent`, shared
 /// by the MCP handler and both HTTP branches so the wording cannot drift.
@@ -52,7 +53,7 @@ pub struct LoadFamilyTool;
 
 impl McpTool for LoadFamilyTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_LOAD_FAMILY
+        crate::mcp::tool_schema::tool_names::MEMORY_LOAD_FAMILY
     }
     fn description() -> &'static str {
         "Load top-k recent + high-priority memories from a Family."
@@ -64,7 +65,7 @@ impl McpTool for LoadFamilyTool {
          NOT the memory_kind taxonomy (Observation/Reflection/Decision/Event/etc)."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<LoadFamilyRequest>()
+        crate::mcp::tool_schema::input_schema_for::<LoadFamilyRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Core.name()
@@ -93,7 +94,7 @@ pub struct SmartLoadTool;
 
 impl McpTool for SmartLoadTool {
     fn name() -> &'static str {
-        crate::mcp::registry::tool_names::MEMORY_SMART_LOAD
+        crate::mcp::tool_schema::tool_names::MEMORY_SMART_LOAD
     }
     fn description() -> &'static str {
         "Intent-routed loader: free-text intent picks the best Family."
@@ -105,7 +106,7 @@ impl McpTool for SmartLoadTool {
          NOT the memory_kind taxonomy (Observation/Reflection/Decision/Event/etc)."
     }
     fn input_schema() -> Value {
-        crate::mcp::registry::input_schema_for::<SmartLoadRequest>()
+        crate::mcp::tool_schema::input_schema_for::<SmartLoadRequest>()
     }
     fn family() -> &'static str {
         crate::profile::Family::Core.name()
@@ -120,7 +121,7 @@ mod d1_3_984_tests {
     use super::*;
 
     fn legacy_props(tool_name: &str) -> serde_json::Map<String, Value> {
-        let defs = crate::mcp::registry::tool_definitions();
+        let defs = crate::mcp::registry_wire::tool_definitions();
         let tools = defs
             .get("tools")
             .and_then(Value::as_array)

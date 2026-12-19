@@ -41,7 +41,7 @@ Companion v1.0.0 GA documentation:
 | MCP Tools (`--profile full`) | **`106`** advertised entries (`105` callable domain tools + `1` always-on `memory_capabilities`; `54` read-only / `52` mutating; `FULL_PROFILE_TOKEN_CEILING = 8_310`) | `src/mcp/registry.rs`, `src/profile.rs`, `src/mcp/read_only_tools.rs`, `tests/budget_tokens.rs` |
 | MCP Tools (`--profile core`) | **`7`** Core family tools + `1` always-on `memory_capabilities` (`8` advertised) | `src/profile.rs` |
 | HTTP Production Routes | **`111`** `.route()` registrations / **`97`** unique URL paths | `src/lib.rs`, `src/handlers/routes.rs` |
-| HTTP PostgreSQL Parity | **`84` of `97` unique paths (`97` of `111` `.route()` registrations) PG-supported**; **`13` paths (`14` method handlers) fail-closed HTTP `501`** | `src/handlers/postgres_gate.rs`, `tests/pg_supported_route_inventory_gate_2799.rs` |
+| HTTP PostgreSQL Parity | **`84` of `97` unique paths (`97` of `111` `.route()` registrations) PG-supported**; **`13` paths (`14` method handlers) fail-closed HTTP `501`** | `src/handlers/postgres_gate/route_allowlist.rs`, `tests/pg_supported_route_inventory_gate_2799.rs` |
 | CLI Subcommands | **`99`** in default build / **`101`** under `--features sal` (`+2`: `migrate`, `schema-init`) | `src/lib.rs`, `src/daemon_runtime.rs` |
 | Accepted `config.toml` Leaf Keys | **`194`** accepted leaf paths across `31` sections (`unknown_keys::accepted_leaf_count()`) | `src/config/unknown_keys.rs` |
 | `Memory` Struct Fields | **`30`** fields (`Memory::FIELD_COUNT = 30`) | `src/models/memory.rs` |
@@ -215,7 +215,7 @@ Source: `src/mcp/registry.rs`, `src/profile.rs`, `src/mcp/read_only_tools.rs`.
 
 ## 4. All 111 HTTP Route Registrations / 97 Unique Paths (SQLite & PostgreSQL Parity)
 
-Source: `src/lib.rs` (`EXPECTED_PRODUCTION_ROUTES_COUNT = 111`, `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT = 97`), `src/handlers/routes.rs`, `src/handlers/postgres_gate.rs`, `tests/pg_supported_route_inventory_gate_2799.rs`.
+Source: `src/lib.rs` (`EXPECTED_PRODUCTION_ROUTES_COUNT = 111`, `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT = 97`), `src/handlers/routes.rs`, `src/handlers/postgres_gate/route_allowlist.rs`, `tests/pg_supported_route_inventory_gate_2799.rs`.
 
 ### 4.1 Middleware Stack (Outermost -> Innermost)
 
@@ -224,7 +224,7 @@ Source: `src/lib.rs` (`EXPECTED_PRODUCTION_ROUTES_COUNT = 111`, `EXPECTED_PRODUC
 3. **Audit Ack Barrier:** Mutating HTTP responses wait for forensic audit rows to flush durably.
 4. **CORS + Gzip Compression:** Honors `Accept-Encoding`; exempts `text/event-stream` SSE endpoints.
 5. **Body Limit & Redacted Diagnostic Span:** Excludes query strings from DEBUG tracing spans.
-6. **PostgreSQL Route Gate (`src/handlers/postgres_gate.rs`):** Pass-through on SQLite; returns structured fail-closed HTTP `501 Not Implemented` on PostgreSQL for the exact `13` un-migrated paths (`14` method handlers, since `/api/v1/skill/{id}` registers `GET` and `DELETE` on one `.route()` call).
+6. **PostgreSQL Route Gate (`src/handlers/postgres_gate/route_allowlist.rs`):** Pass-through on SQLite; returns structured fail-closed HTTP `501 Not Implemented` on PostgreSQL for the exact `13` un-migrated paths (`14` method handlers, since `/api/v1/skill/{id}` registers `GET` and `DELETE` on one `.route()` call).
 7. **API Key Auth + mTLS Agent Binding:** Binds verified mTLS client cert to mapped agent first; exempts `/api/v1/health`, `/api/v1/monitoring/*`, and mTLS `/api/v1/sync/*` (signature-gated via `X-Memory-Sig`).
 8. **Caller-Authority Chokepoint & Swarm/Record-Stop Gates:** Resolves `Authority` once per request. Exempt: `HEALTH`, `MONITORING_STATUS`, `MONITORING_METRICS`, `METRICS_BARE`, `METRICS`, and prefix `/api/v1/sync/`. Under `HttpIdentityMode::Enforce`, any named `X-Agent-Id` without cryptographic proof (enrolled per-agent API key or mapped mTLS cert) receives `403 attested_identity_required`. Tripped `[swarm_guard]` breakers fail write ingress closed with HTTP `429 SWARM_GUARD_TRIPPED`; active `record-stop` with `freeze_reads = true` fails caller read handlers closed with HTTP `503 RECORD_STOPPED` while keeping admin inspection/lift routes live.
 

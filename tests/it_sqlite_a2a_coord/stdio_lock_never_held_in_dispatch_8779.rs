@@ -64,7 +64,7 @@ const ALLOWED_LOCK_SITES: [(&str, usize, &str); 4] = [
         "cmd_bench: synchronous one-line stderr notices, no await",
     ),
     (
-        "src/mcp/mod.rs",
+        "src/mcp/server.rs",
         1,
         "MCP stdio read loop: the one reader owns the STDIN lock for the server's \
          life; tracing and every reply write stdout/stderr, never stdin, so no \
