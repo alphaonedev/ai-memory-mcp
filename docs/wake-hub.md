@@ -491,7 +491,7 @@ database file (`<db>.deferred-audit.journal`, spool under the same directory).
 At boot it checks every ancestor directory of that spool, up to `/`: each
 must be owned by root or by the daemon's own user, and must not be group- or
 world-writable unless the sticky bit is set
-(`src/governance/deferred_audit.rs::spool_ancestor_permissions_trusted`).
+(`src/governance/deferred_audit/spool_fs.rs::spool_ancestor_permissions_trusted`).
 A failing ancestor is not a warning: audit delivery fails CLOSED and the log
 shows `deferred-audit journal open failed … deferred-audit spool ancestor
 permits untrusted rename: <dir>`. A store directory created `0775` by a

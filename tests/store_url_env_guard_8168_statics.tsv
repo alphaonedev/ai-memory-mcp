@@ -132,29 +132,29 @@ src/federation/rewind_intent.rs	FLEET_CONTROL_STATE	lock: shared state behind a 
 src/federation/signing.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (`REQUIRE_SIG_ENV` is a PROCESS-WIDE env var;)
 src/federation/sync_daemon_push.rs	RESCAN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/federation/sync_daemon_push.rs	TIE_CURSORS	lock: shared state behind a lock; guards boundary tie-group push cursors per peer lane, not the store-url environment
-src/governance/audit.rs	BACKGROUND_WRITER	atomic: atomic value; single atomic operations, not a lock over the environment (#4319 — whether forensic rows go through the background writer (#1472).)
-src/governance/audit.rs	CHAIN	lock: shared state behind a lock; guards data, not the process environment
-src/governance/audit.rs	DEFERRED_FORENSIC_OUTAGES	lock: shared state behind a lock; guards data, not the process environment (#4199 A1 (GOD ruling) — outages the boot path could not attest because this process's store is postgres.)
-src/governance/audit.rs	DELAY	once: value computed once; no lock is held after init
-src/governance/audit.rs	DIR	once: value computed once; no lock is held after init
-src/governance/audit.rs	EXIT_DRAIN_RUNS	atomic: atomic value; single atomic operations, not a lock over the environment
+src/governance/audit/writer.rs	BACKGROUND_WRITER	atomic: atomic value; single atomic operations, not a lock over the environment (#4319 — whether forensic rows go through the background writer (#1472).)
+src/governance/audit/chain.rs	CHAIN	lock: shared state behind a lock; guards data, not the process environment
+src/governance/audit/tail.rs	DEFERRED_FORENSIC_OUTAGES	lock: shared state behind a lock; guards data, not the process environment (#4199 A1 (GOD ruling) — outages the boot path could not attest because this process's store is postgres.)
+src/governance/audit/writer.rs	DELAY	once: value computed once; no lock is held after init
+src/governance/audit/writer.rs	DIR	once: value computed once; no lock is held after init
+src/governance/audit/writer.rs	EXIT_DRAIN_RUNS	atomic: atomic value; single atomic operations, not a lock over the environment
 src/governance/audit.rs	GENESIS_SKIP_BACKOFF_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment
 src/governance/audit.rs	GENESIS_SKIP_TENTATIVE_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment
-src/governance/audit.rs	HEX	immutable: immutable data; holds no lock
+src/governance/audit/payload.rs	HEX	immutable: immutable data; holds no lock
 src/governance/audit.rs	LAST_WATERMARKED_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (Process-static "last anchored sequence".)
-src/governance/audit.rs	LAST_WITNESSED_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (Process-static "last witnessed `signed_events` head".)
+src/governance/audit/keys.rs	LAST_WITNESSED_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (Process-static "last witnessed `signed_events` head".)
 src/governance/audit.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (--------------------------------------------------------------------------- Cross-module test-isolation lock ...)
-src/governance/audit.rs	LOCK_MODE_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
-src/governance/audit.rs	LOCK_UNAVAILABLE_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
-src/governance/audit.rs	OUTCOME	once: value computed once; no lock is held after init (#4347 — the bounded exit drain, run AT MOST ONCE per process.)
-src/governance/audit.rs	RECORDER_KEY	once: value computed once; no lock is held after init (Process-static RECORDER signing key, installed by [`init_audit_signers`] (co-located with ...)
-src/governance/audit.rs	REGISTERED	once: value computed once; no lock is held after init (#4319 — register [`drain_bounded`] to run at process exit, once.)
-src/governance/audit.rs	SINK	lock: shared state behind a lock; guards data, not the process environment
-src/governance/audit.rs	TEST_WITNESS_KEY_DIR	once: value computed once; no lock is held after init
+src/governance/audit/chain.rs	LOCK_MODE_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
+src/governance/audit/chain.rs	LOCK_UNAVAILABLE_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
+src/governance/audit/writer.rs	OUTCOME	once: value computed once; no lock is held after init (#4347 — the bounded exit drain, run AT MOST ONCE per process.)
+src/governance/audit/roles.rs	RECORDER_KEY	once: value computed once; no lock is held after init (Process-static RECORDER signing key, installed by [`init_audit_signers`] (co-located with ...)
+src/governance/audit/writer.rs	REGISTERED	once: value computed once; no lock is held after init (#4319 — register [`drain_bounded`] to run at process exit, once.)
+src/governance/audit/payload.rs	SINK	lock: shared state behind a lock; guards data, not the process environment
+src/governance/audit/keys.rs	TEST_WITNESS_KEY_DIR	once: value computed once; no lock is held after init
 src/governance/audit.rs	WATERMARK_GENESIS_READ_SKIPS	atomic: atomic value; single atomic operations, not a lock over the environment
 src/governance/audit.rs	WATERMARK_SKIP_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (Set once the "no genesis row, watermark skipped" warning has been logged.)
-src/governance/audit.rs	WRITER	once: value computed once; no lock is held after init
-src/governance/audit.rs	WRITER_FAILURE_DIAGNOSTICS	once: value computed once; no lock is held after init (#4310 — the stderr rate limit for [`writer_failure`]:)
+src/governance/audit/writer.rs	WRITER	once: value computed once; no lock is held after init
+src/governance/audit/forensic_io.rs	WRITER_FAILURE_DIAGNOSTICS	once: value computed once; no lock is held after init (#4310 — the stderr rate limit for [`writer_failure`]:)
 src/governance/audit/ack_barrier.rs	LEDGER	lock: shared state or crate type; guards data or test serialisation, not the store-url environment
 src/governance/audit/ack_barrier.rs	SEAM	once: value computed once; no lock is held after init
 src/governance/audit/ack_barrier_9864_tests.rs	REFUSALS_FAILED	atomic: atomic value; single atomic operations, not a lock over the environment

@@ -1968,3 +1968,73 @@ fn qual_10_decomposed_handler_submodules_stay_bounded() {
         violations.join("\n"),
     );
 }
+
+const GOVERNANCE_DIR: &str = concat!("src", "/governance");
+const GOVERNANCE_SPLIT_CEILINGS: &[(&str, usize)] = &[
+    ("agent_action.rs", 897),
+    ("agent_action/audit_emit.rs", 232),
+    ("agent_action/engine.rs", 279),
+    ("agent_action/gate_tests.rs", 389),
+    ("agent_action/matcher.rs", 692),
+    ("agent_action/matchers_tests.rs", 592),
+    ("agent_action/rules_tests.rs", 654),
+    ("agent_action/types.rs", 326),
+    ("audit.rs", 982),
+    ("audit/ack_barrier.rs", 270),
+    ("audit/ack_barrier_9864_tests.rs", 324),
+    ("audit/chain.rs", 431),
+    ("audit/chain_4304_tests.rs", 551),
+    ("audit/claimed_ident_9390_tests.rs", 72),
+    ("audit/constants.rs", 212),
+    ("audit/forensic_io.rs", 360),
+    ("audit/head_anchor_scan_bound_10384_tests.rs", 225),
+    ("audit/integrity.rs", 326),
+    ("audit/keys.rs", 549),
+    ("audit/payload.rs", 521),
+    ("audit/payload_tests.rs", 450),
+    ("audit/reanchor.rs", 242),
+    ("audit/roles.rs", 732),
+    ("audit/rollback.rs", 703),
+    ("audit/sink_lifecycle.rs", 257),
+    ("audit/support_tests.rs", 87),
+    ("audit/tail.rs", 548),
+    ("audit/tail_tests.rs", 632),
+    ("audit/verify.rs", 214),
+    ("audit/verify_tests.rs", 519),
+    ("audit/witness_key_dir_isolation_10421_tests.rs", 120),
+    ("audit/writer.rs", 585),
+    ("audit/writer_tests.rs", 604),
+    ("deferred_audit.rs", 519),
+    ("deferred_audit/drainer_tests.rs", 786),
+    ("deferred_audit/journal.rs", 555),
+    ("deferred_audit/journal_tests.rs", 592),
+    ("deferred_audit/queue.rs", 437),
+    ("deferred_audit/recovery_tests.rs", 343),
+    ("deferred_audit/sink.rs", 517),
+    ("deferred_audit/sink_tests.rs", 626),
+    ("deferred_audit/spool_fs.rs", 775),
+    ("deferred_audit/spool_tests.rs", 514),
+    ("deferred_audit/support_tests.rs", 254),
+    ("deferred_audit/types.rs", 533),
+];
+
+#[test]
+fn qual_10_governance_split_modules_stay_under_ceiling() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GOVERNANCE_DIR);
+    let mut violations: Vec<String> = Vec::new();
+    for (rel, ceiling) in GOVERNANCE_SPLIT_CEILINGS {
+        let content = fs::read_to_string(pathpin::pin_file(root.join(rel)))
+            .unwrap_or_else(|e| panic!("read {GOVERNANCE_DIR}/{rel}: {e}"));
+        let line_count = content.lines().count();
+        if line_count > *ceiling || line_count > 1_000 {
+            violations.push(format!(
+                "  {GOVERNANCE_DIR}/{rel}: actual {line_count} LOC > ceiling {ceiling} LOC (max 1_000)"
+            ));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "QUAL-10: governance split module size ceiling exceeded:\n{}",
+        violations.join("\n"),
+    );
+}

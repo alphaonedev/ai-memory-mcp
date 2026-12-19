@@ -98,11 +98,6 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
         "temp-dir-then-rename erasure bundle publish: writes shard and manifest inside unique tmp_dir, fsyncs both + tmp_dir, then renames dir (src/erasure/store.rs:420,431)",
     ),
     (
-        "src/governance/audit.rs",
-        1,
-        "String::truncate(cut_at) on in-memory forensic identifier buffer in escape_claimed_ident (not OpenOptions::truncate, src/governance/audit.rs:1402)",
-    ),
-    (
         "src/federation/erasure_outbox.rs",
         1,
         "erasure-outbox drainability marker sidecar write (src/federation/erasure_outbox.rs:246; reported to conductor)",

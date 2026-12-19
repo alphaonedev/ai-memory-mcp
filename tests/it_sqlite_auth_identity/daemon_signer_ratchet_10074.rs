@@ -64,6 +64,9 @@ const MAX_ESCAPE_LEN: usize = 10;
 /// The typed signer: the one home of the daemon key.
 const TYPED_SIGNER: &str = "src/governance/daemon_signer.rs";
 
+/// The recorder role key static home.
+const AUDIT_ROLES: &str = "src/governance/audit/roles.rs";
+
 /// This ratchet names every forbidden symbol to forbid it.
 const SELF: &str = "tests/it_sqlite_auth_identity/daemon_signer_ratchet_10074.rs";
 
@@ -84,7 +87,7 @@ const KEY_STATICS: &[(&str, &str, &str)] = &[
         "the daemon key itself, private to the typed signer",
     ),
     (
-        "src/governance/audit.rs",
+        AUDIT_ROLES,
         "RECORDER_KEY",
         "the recorder ROLE key (a separate key, never the daemon key); it signs only \
          `recorder_signing_preimage`, which carries its own domain tag",
@@ -110,6 +113,10 @@ const BYTES_ONLY_HISTORICAL: &[(&str, &str)] = &[(
 const LOADER_SITES: &[(&str, &str)] = &[
     (
         "src/governance/audit.rs",
+        "re-exports the daemon key loaders from `audit/keys.rs`",
+    ),
+    (
+        "src/governance/audit/keys.rs",
         "defines the loaders (identity keypair load + ensure at boot)",
     ),
     (
@@ -821,10 +828,10 @@ fn ratchet_catches_every_form_of_the_construct_10074() {
         "prose is not a call site"
     );
     // A stale allowlist entry is a violation: rename audit.rs RECORDER_KEY.
-    let audit = read_tracked("src/governance/audit.rs")
+    let audit = read_tracked(AUDIT_ROLES)
         .unwrap_or_default()
         .replace("static RECORDER_KEY", "static RENAMED_KEY");
-    let v = violations(&base.with_file("src/governance/audit.rs", &audit));
+    let v = violations(&base.with_file(AUDIT_ROLES, &audit));
     assert!(
         v.iter().any(|m| m.contains("R2 stale")) && v.iter().any(|m| m.contains("RENAMED_KEY")),
         "a renamed static is both stale and unlisted: {v:?}"

@@ -211,8 +211,15 @@ FOUNDATIONAL_PATTERNS = (
     # as the gate that reads them.
     "scripts/qc-codegraph-allowlists/*",
     # Recall + governance + signed events (cross-cutting subsystems)
-    "src/signed_events.rs", "src/governance/mod.rs",
-    "src/governance/audit.rs", "src/governance/rules.rs",
+    "src/signed_events.rs",
+    *(
+        "src/governance/" + name
+        for name in (
+            "mod.rs", "audit.rs", "audit/*.rs",
+            "deferred_audit.rs", "deferred_audit/*.rs",
+            "agent_action.rs", "agent_action/*.rs", "rules.rs",
+        )
+    ),
 ) + tuple(
     f"src/{rel}"
     for rel in (
