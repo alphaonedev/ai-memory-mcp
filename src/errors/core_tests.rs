@@ -729,3 +729,103 @@ fn from_anyhow_storage_governance_refusal_still_wins_when_chained() {
     let mapped: MemoryError = anyhow::Error::new(refusal).into();
     assert_eq!(mapped.code(), "GOVERNANCE_REFUSED");
 }
+
+#[test]
+fn remaining_memory_error_variants_and_foreign_class_contract() {
+    let notify_conflict = MemoryError::NotifyIdempotencyConflict {
+        original_id: "notif-42".into(),
+    };
+    assert_eq!(notify_conflict.code(), error_codes::CONFLICT);
+    assert_eq!(notify_conflict.status(), StatusCode::CONFLICT);
+    assert!(notify_conflict.message().contains("notif-42"));
+    assert!(!notify_conflict.is_foreign_class());
+
+    let quota_err = crate::quotas::QuotaError {
+        agent_id: "ai:a".into(),
+        namespace: "ns".into(),
+        limit: crate::quotas::QuotaLimit::MemoriesPerDay,
+        current: 5,
+        max: 5,
+    };
+    let q_mapped: MemoryError = crate::quotas::QuotaCheckError::Quota(quota_err).into();
+    assert_eq!(q_mapped.code(), error_codes::QUOTA_EXCEEDED);
+    assert_eq!(q_mapped.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(q_mapped.message().contains("QUOTA_EXCEEDED"));
+    assert!(!q_mapped.is_foreign_class());
+
+    let q_sql: MemoryError =
+        crate::quotas::QuotaCheckError::Sql(anyhow::anyhow!("quota read err")).into();
+    assert_eq!(q_sql.code(), error_codes::DATABASE_ERROR);
+    assert!(q_sql.is_foreign_class());
+
+    let audit_err = map_storage(crate::storage::StorageError::AuditTrailUnavailable {
+        reason: "disk full".into(),
+    });
+    assert_eq!(audit_err.code(), error_codes::AUDIT_TRAIL_UNAVAILABLE);
+    assert_eq!(audit_err.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(audit_err.message().contains("disk full"));
+
+    let schema_err = map_storage(crate::storage::StorageError::SchemaAheadOfBinary {
+        detail: "schema 999 > 109".into(),
+    });
+    assert_eq!(schema_err.code(), error_codes::SCHEMA_AHEAD_OF_BINARY);
+    assert_eq!(schema_err.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(schema_err.message().contains("999"));
+
+    let trav = map_storage(crate::storage::StorageError::TraversalBudgetExceeded);
+    assert_eq!(trav.code(), error_codes::VALIDATION_FAILED);
+    assert_eq!(trav.status(), StatusCode::BAD_REQUEST);
+
+    assert!(MemoryError::Filesystem("io".into()).is_foreign_class());
+    assert!(MemoryError::Codec("serde".into()).is_foreign_class());
+    assert!(!MemoryError::Llm("http 401".into()).is_foreign_class());
+    assert!(!MemoryError::Refused("denied".into()).is_foreign_class());
+    assert_eq!(
+        MemoryError::Filesystem("io".into()).code(),
+        error_codes::FILESYSTEM_ERROR
+    );
+    assert_eq!(
+        MemoryError::Llm("llm".into()).code(),
+        error_codes::LLM_ERROR
+    );
+    assert_eq!(
+        MemoryError::Codec("c".into()).code(),
+        error_codes::CODEC_ERROR
+    );
+    assert_eq!(
+        MemoryError::Refused("r".into()).code(),
+        error_codes::REFUSED
+    );
+    assert_eq!(
+        MemoryError::Refused("r".into()).status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[test]
+fn typed_anyhow_roots_and_from_conversions_preserve_classes() {
+    let r: MemoryError = refusal("ATTESTATION_FAILED: bad sig").into();
+    assert_eq!(r.code(), error_codes::REFUSED);
+    assert_eq!(r.message(), "ATTESTATION_FAILED: bad sig");
+
+    let inv: MemoryError = invalid_input("INVALID_INPUT: bad limit").into();
+    assert_eq!(inv.code(), error_codes::VALIDATION_FAILED);
+    assert_eq!(inv.message(), "INVALID_INPUT: bad limit");
+
+    let rnf = ReflectionNotFound::new("refl-7");
+    assert_eq!(rnf.to_string(), "reflection not found: refl-7");
+    let rnf_err: MemoryError = anyhow::Error::new(rnf).into();
+    assert_eq!(rnf_err.code(), error_codes::REFUSED);
+    assert_eq!(rnf_err.message(), "reflection not found: refl-7");
+
+    let io_err: MemoryError = std::io::Error::new(std::io::ErrorKind::NotFound, "gone").into();
+    assert_eq!(io_err.code(), error_codes::FILESYSTEM_ERROR);
+    assert_eq!(io_err.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let json_err = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
+    let codec_err: MemoryError = json_err.into();
+    assert_eq!(codec_err.code(), error_codes::CODEC_ERROR);
+
+    let patch_err: MemoryError = crate::content_patch::PatchError::Empty.into();
+    assert_eq!(patch_err.code(), error_codes::VALIDATION_FAILED);
+}

@@ -436,3 +436,95 @@ fn issue_1256_i64_max_input_does_not_wrap_under_saturating_add() {
         QuotaCheckError::Sql(e) => panic!("#1256: expected QuotaError, got SQL: {e}"),
     }
 }
+
+#[test]
+fn storage_only_in_tx_refuses_autocommit_and_helpers_match_defaults() {
+    let conn = super::quotas_tests::fresh_db();
+    let err = check_and_record_storage_only_in_transaction(&conn, "ai:auto", GLOBAL_NAMESPACE, 16)
+        .expect_err("autocommit must be refused");
+    assert!(
+        matches!(err, QuotaCheckError::Sql(e) if e.to_string().contains("requires a transaction"))
+    );
+
+    let defaults = QuotaDefaults::default();
+    assert_eq!(defaults.max_memories_per_day, DEFAULT_MAX_MEMORIES_PER_DAY);
+    assert_eq!(defaults.max_storage_bytes, DEFAULT_MAX_STORAGE_BYTES);
+    assert_eq!(defaults.max_links_per_day, DEFAULT_MAX_LINKS_PER_DAY);
+    assert_eq!(
+        quota_defaults().max_memories_per_day,
+        defaults.max_memories_per_day
+    );
+
+    let payload = serde_json::json!({"k": "v"});
+    let expected = (3 + 4 + serde_json::to_string(&payload).unwrap().len()) as i64;
+    assert_eq!(
+        coordination_payload_bytes(&["abc", "defg"], &[&payload]),
+        expected
+    );
+
+    let raw_status = serde_json::json!({
+        "agent_id": "ai:s",
+        "max_memories_per_day": 10,
+        "max_storage_bytes": 100,
+        "max_links_per_day": 20,
+        "current_memories_today": 1,
+        "current_storage_bytes": 5,
+        "current_links_today": 2,
+        "day_started_at": "2026-01-01T00:00:00Z",
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z"
+    });
+    let parsed: QuotaStatus = serde_json::from_value(raw_status).expect("deserialize");
+    assert_eq!(parsed.namespace, GLOBAL_NAMESPACE);
+}
+
+#[test]
+fn notify_charge_refunds_aggregate_on_namespace_refusal_and_batch_respects_ceilings() {
+    let conn = super::quotas_tests::fresh_db();
+    check_and_record_notify(&conn, "ai:sender", "inbox/a", 40).expect("notify ok");
+    let agg = get_status(&conn, "ai:sender", NOTIFY_AGGREGATE_NAMESPACE).expect("agg row");
+    assert_eq!(agg.current_memories_today, 1);
+    refund_notify(&conn, "ai:sender", "inbox/a", 40).expect("refund notify");
+    let agg_after = get_status(&conn, "ai:sender", NOTIFY_AGGREGATE_NAMESPACE).expect("agg row");
+    assert_eq!(agg_after.current_memories_today, 0);
+
+    // Force tight cap on inbox/b so second charge fails and refunds aggregate.
+    conn.execute(
+        "INSERT INTO agent_quotas (agent_id, namespace, max_memories_per_day, max_storage_bytes, max_links_per_day, current_memories_today, current_storage_bytes, current_links_today, day_started_at, created_at, updated_at)
+         VALUES ('ai:sender', 'inbox/b', 0, 1000, 10, 0, 0, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    let err = check_and_record_notify(&conn, "ai:sender", "inbox/b", 10)
+        .expect_err("inbox/b cap must refuse");
+    assert!(matches!(err, QuotaCheckError::Quota(q) if q.limit == QuotaLimit::MemoriesPerDay));
+    let agg_rolled = get_status(&conn, "ai:sender", NOTIFY_AGGREGATE_NAMESPACE).expect("agg row");
+    assert_eq!(agg_rolled.current_memories_today, 0);
+
+    // record_memory_batch_in_tx: day-rolled, ceiling refusals, and record-only bypass.
+    conn.execute(
+        "INSERT INTO agent_quotas (agent_id, namespace, max_memories_per_day, max_storage_bytes, max_links_per_day, current_memories_today, current_storage_bytes, current_links_today, day_started_at, created_at, updated_at)
+         VALUES ('ai:batch', 'ns-b', 5, 100, 10, 4, 20, 3, '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    record_memory_batch_in_tx(&conn, "ai:batch", "ns-b", 2, 30, true).expect("day-rolled batch");
+    let after_roll = get_status(&conn, "ai:batch", "ns-b").unwrap();
+    assert_eq!(after_roll.current_memories_today, 2);
+    assert_eq!(after_roll.current_links_today, 0);
+    assert_eq!(after_roll.current_storage_bytes, 50);
+
+    let mem_err = record_memory_batch_in_tx(&conn, "ai:batch", "ns-b", 10, 1, true)
+        .expect_err("memories cap");
+    assert!(matches!(mem_err, QuotaCheckError::Quota(q) if q.limit == QuotaLimit::MemoriesPerDay));
+
+    let byte_err = record_memory_batch_in_tx(&conn, "ai:batch", "ns-b", 1, 500, true)
+        .expect_err("storage cap");
+    assert!(matches!(byte_err, QuotaCheckError::Quota(q) if q.limit == QuotaLimit::StorageBytes));
+
+    record_memory_batch_in_tx(&conn, "ai:batch", "ns-b", 10, 500, false)
+        .expect("admin record-only bypass");
+    let bypassed = get_status(&conn, "ai:batch", "ns-b").unwrap();
+    assert_eq!(bypassed.current_memories_today, 12);
+    assert_eq!(bypassed.current_storage_bytes, 550);
+}
