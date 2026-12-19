@@ -1015,7 +1015,7 @@ class Host:
                     try:
                         child.send_signal(signal.SIGTERM)
                     except OSError as exc:
-                        print(f"[run_parallel] SIGTERM skipped for pid={child.pid}: {exc}", file=sys.stderr, flush=True)
+                        say(f"[run_parallel] SIGTERM skipped for pid={child.pid}: {exc}")
             deadline = time.time() + TERM_WAIT_SECS
             for child, _ in children:
                 if child.poll() is None:
