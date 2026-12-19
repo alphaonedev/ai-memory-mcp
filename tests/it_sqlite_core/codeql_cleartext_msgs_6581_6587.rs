@@ -50,10 +50,22 @@ macro_rules! cli_boot_path {
     };
 }
 
+macro_rules! cli_config_path {
+    ($sub:literal) => {
+        concat!("src", "/cli/commands/config/", $sub)
+    };
+}
+
 /// Files whose assertion messages get the full secret-binding check.
 const SCANNED_FILES: &[&str] = &[
     "src/cli/agents.rs",
     "src/cli/commands/config.rs",
+    cli_config_path!("args.rs"),
+    cli_config_path!("check.rs"),
+    cli_config_path!("migrate_table.rs"),
+    cli_config_path!("show.rs"),
+    cli_config_path!("tests_helpers.rs"),
+    cli_config_path!("tests_migrate.rs"),
     "src/config_redact.rs",
     "src/daemon_runtime.rs",
     fed_path!("mod.rs"),
@@ -1672,6 +1684,30 @@ sibling_cell!(cleartext_msgs_sibling_cli_agents, "src/cli/agents.rs");
 sibling_cell!(
     cleartext_msgs_sibling_cli_commands_config,
     "src/cli/commands/config.rs"
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_commands_config_args,
+    cli_config_path!("args.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_commands_config_check,
+    cli_config_path!("check.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_commands_config_migrate_table,
+    cli_config_path!("migrate_table.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_commands_config_show,
+    cli_config_path!("show.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_commands_config_tests_helpers,
+    cli_config_path!("tests_helpers.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_commands_config_tests_migrate,
+    cli_config_path!("tests_migrate.rs")
 );
 sibling_cell!(cleartext_msgs_sibling_config_redact, "src/config_redact.rs");
 sibling_cell!(
