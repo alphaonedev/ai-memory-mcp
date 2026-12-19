@@ -332,8 +332,7 @@ fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<String, usize>, problems: &m
         }
         let rel = path
             .strip_prefix(root)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default();
+            .map_or_default(|p| p.to_string_lossy().replace('\\', "/"));
         if meta.file_type().is_symlink() {
             problems.push(format!(
                 "{rel}: a symlinked .rs file cannot be scanned (fail closed)"

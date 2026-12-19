@@ -406,12 +406,11 @@ async fn tags_eventually_applied_by_background_worker_2587() {
             .get("memory")
             .and_then(|m| m.get("tags"))
             .and_then(Value::as_array)
-            .map(|a| {
+            .map_or_default(|a| {
                 a.iter()
                     .filter_map(|v| v.as_str().map(str::to_string))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         if !tags.is_empty() {
             last_tags = tags;
             break;

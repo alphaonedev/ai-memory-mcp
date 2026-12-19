@@ -121,19 +121,17 @@ fn stderr(out: &Output) -> String {
 
 /// Every forensic file, oldest first (the file names sort by date).
 fn forensic_files(home: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(forensic_dir(home))
-        .map(|rd| {
-            rd.filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.extension().is_some_and(|e| e == "jsonl")
-                        && p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with("forensic-"))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(forensic_dir(home)).map_or_default(|rd| {
+        rd.filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension().is_some_and(|e| e == "jsonl")
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("forensic-"))
+            })
+            .collect()
+    });
     files.sort();
     files
 }

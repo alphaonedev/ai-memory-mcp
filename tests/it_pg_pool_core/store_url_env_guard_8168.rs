@@ -3406,8 +3406,7 @@ impl TypeGraph {
                 .strip_prefix(self.scopes[d.top].path.as_str())
                 .filter(|_| self.scopes[d.scope].outer.is_none());
             let found: Vec<usize> = inline
-                .map(|rest| decl_candidates(&d.file, rest, &d.name))
-                .unwrap_or_default()
+                .map_or_default(|rest| decl_candidates(&d.file, rest, &d.name))
                 .iter()
                 .filter_map(|c| self.files.get(c).copied())
                 .collect();
@@ -3782,7 +3781,7 @@ impl TypeGraph {
                 .globs
                 .iter()
                 .map(|&(tail, global)| {
-                    let segs = tail.map(|t| self.use_path(t)).unwrap_or_default();
+                    let segs = tail.map_or_default(|t| self.use_path(t));
                     match self.resolve(s, &segs, global) {
                         Target::Scope(m) if !segs.is_empty() => Some(m),
                         _ => None,

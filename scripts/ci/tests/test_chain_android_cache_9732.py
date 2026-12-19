@@ -830,13 +830,13 @@ class MirrorInputs9732(unittest.TestCase):
                  f"hand table says {CACHE_WARM_NAME!r}"])
         with self.subTest(case="warm toolchain gets an if"):
             self.assertEqual(
-                _problems(warm_job_ops=(("after", "name: Install Rust 1.99.1",
+                _problems(warm_job_ops=(("after", "name: Install Rust 1.100.1",
                                          ["        if: always()"]),)),
                 [f"{base.WARM}:{WARM_JOB_ID} step {TOOLCHAIN_ACTION!r}: key 'if' is "
                  f"'always()', the hand table says None"])
         with self.subTest(case="pr toolchain gate changed"):
             self.assertEqual(
-                _problems(pr_job_ops=(("replace_at", "name: Install Rust 1.99.1", 1,
+                _problems(pr_job_ops=(("replace_at", "name: Install Rust 1.100.1", 1,
                                        "!= 'true'", "== 'true'"),)),
                 [f"{PR_NAME}:{PR_JOB_ID} step {TOOLCHAIN_ACTION!r}: key 'if' is "
                  f"\"needs.classify.outputs.cargo_skip == 'true'\", the hand table says "

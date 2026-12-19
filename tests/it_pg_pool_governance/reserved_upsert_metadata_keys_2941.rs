@@ -119,8 +119,7 @@ fn both_backends_preserve_the_same_reserved_key_set() {
             let rendered = site
                 .strip_prefix(marker)
                 .and_then(|rest| rest.split_once(')'))
-                .map(|(list, _)| list)
-                .unwrap_or_default();
+                .map_or_default(|(list, _)| list);
             assert_eq!(
                 rendered, expected,
                 "{label} preserve-list site #{n} has drifted from the crate SSOT \

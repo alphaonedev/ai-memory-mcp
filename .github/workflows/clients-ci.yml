@@ -37,7 +37,7 @@ name: clients-ci
 
 on:
   push:
-    branches: [main, develop, "release/**"]
+    branches: [main, develop]
     paths:
       - "clients/**"
       - "sdk/**"

@@ -465,8 +465,7 @@ fn http_health_and_status_turn_not_ok_on_every_drift_arm_9128() {
         let s: serde_json::Value = serde_json::from_str(&status_body).expect("status json");
         let reasons: Vec<&str> = s["reasons"]
             .as_array()
-            .map(|a| a.iter().filter_map(serde_json::Value::as_str).collect())
-            .unwrap_or_default();
+            .map_or_default(|a| a.iter().filter_map(serde_json::Value::as_str).collect());
         assert!(
             reasons.contains(&REASON_INDEX_FAILED),
             "#9128 {arm:?}: monitoring status must name the failed index; body: {status_body}"

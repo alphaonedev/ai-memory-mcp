@@ -63,6 +63,6 @@ tracking_issue = 9421
 [[accepted]]
 id = "RUSTSEC-2026-0620"
 package = "curve25519-dalek"
-rationale = "AVX-512 IFMA backend is compiled only on a nightly rustc (cfg(nightly) in curve25519-dalek 4.1.3 build.rs/backend); ai-memory builds and ships on stable 1.99.1 pinned in rust-toolchain.toml, so the affected code is not compiled; default x86_64 simd (AVX2) backend is unaffected per the advisory; re-evaluate if any shipped build moves to nightly (fuzz.yml nightly is non-shipped); fixed in breaking 5.1.0 not yet adopted by ed25519-dalek 2.2.0 / x25519-dalek 2.0.1; tracked in 8473"
+rationale = "AVX-512 IFMA backend is compiled only on a nightly rustc (cfg(nightly) in curve25519-dalek 4.1.3 build.rs/backend); ai-memory builds and ships on stable 1.100.1 pinned in rust-toolchain.toml, so the affected code is not compiled; default x86_64 simd (AVX2) backend is unaffected per the advisory; re-evaluate if any shipped build moves to nightly (fuzz.yml nightly is non-shipped); fixed in breaking 5.1.0 not yet adopted by ed25519-dalek 2.2.0 / x25519-dalek 2.0.1; tracked in 8473"
 review_by = "2027-02-03"
 tracking_issue = 8473

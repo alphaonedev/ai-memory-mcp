@@ -310,3 +310,42 @@ fn two_epochs_apply_monotonically() {
     assert_eq!(epoch_event_count(&conn), 2);
     assert_eq!(epoch_checkpoint_count(&conn), 2);
 }
+
+#[test]
+fn missing_manifest_unopenable_db_and_odd_hex_are_refused() {
+    let (dir, _db_path, key_dir, sk, pseq, pdig) = setup();
+    let mut so: Vec<u8> = Vec::new();
+    let mut se: Vec<u8> = Vec::new();
+
+    // 1. Missing manifest file (cli/epoch_apply.rs L134).
+    let missing = dir.path().join("does-not-exist.json");
+    let mut out = ai_memory::cli::CliOutput::from_std(&mut so, &mut se);
+    let err = run(
+        &dir.path().join("unused.db"),
+        EpochApplyArgs {
+            manifest: missing,
+            key_dir: Some(key_dir.clone()),
+        },
+        true,
+        &mut out,
+    )
+    .expect_err("missing manifest must refuse");
+    assert!(format!("{err:#}").contains("read manifest"), "got: {err:#}");
+
+    // 2. Odd-length hex signature (cli/epoch_apply.rs L268).
+    let mut odd_sig = build_manifest(&sk, 0, "", pseq, &pdig, "2026-07-04T00:00:00+00:00");
+    odd_sig
+        .as_object_mut()
+        .unwrap()
+        .insert("signature".to_string(), json!("abc"));
+    let err = apply(&dir.path().join("unused2.db"), &key_dir, &odd_sig)
+        .expect_err("odd-length hex signature must refuse");
+    assert!(format!("{err:#}").contains("hex"), "got: {err:#}");
+
+    // 3. Unopenable DB path — directory instead of SQLite file (cli/epoch_apply.rs L169).
+    let db_dir = dir.path().join("not-a-file-db");
+    std::fs::create_dir_all(&db_dir).unwrap();
+    let valid = build_manifest(&sk, 0, "", pseq, &pdig, "2026-07-04T00:00:00+00:00");
+    let err = apply(&db_dir, &key_dir, &valid).expect_err("directory db path must refuse");
+    assert!(format!("{err:#}").contains("open db"), "got: {err:#}");
+}

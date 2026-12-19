@@ -366,14 +366,12 @@ fn hold_dir(home: &Path) -> PathBuf {
 
 /// Every forensic row on disk, as raw JSON values.
 fn rows(home: &Path) -> Vec<Value> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(forensic_dir(home))
-        .map(|rd| {
-            rd.filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(forensic_dir(home)).map_or_default(|rd| {
+        rd.filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+            .collect()
+    });
     files.sort();
     files
         .iter()

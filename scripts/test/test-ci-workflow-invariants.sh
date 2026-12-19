@@ -973,7 +973,7 @@ coverage_toolchain_ok() {
     total_actions="$(grep -Ec 'uses:[[:space:]]*dtolnay/rust-toolchain@' "$file" || true)"
     pinned_actions="$(grep -Fxc "        uses: dtolnay/rust-toolchain@$RUST_ACTION_PIN # stable" "$file" || true)"
     total_toolchains="$(grep -Ec '^[[:space:]]*toolchain:[[:space:]]*' "$file" || true)"
-    pinned_toolchains="$(grep -Fxc '          toolchain: "1.99.1"' "$file" || true)"
+    pinned_toolchains="$(grep -Fxc '          toolchain: "1.100.1"' "$file" || true)"
     [ "$total_actions" -ge 1 ] \
         && [ "$pinned_actions" -eq "$total_actions" ] \
         && [ "$total_toolchains" -ge 1 ] \
@@ -981,10 +981,10 @@ coverage_toolchain_ok() {
 }
 
 if coverage_toolchain_ok "$COVERAGE_YML"; then
-    ok "E: coverage pins the action revision and Rust toolchain to exact 1.99.1"
+    ok "E: coverage pins the action revision and Rust toolchain to exact 1.100.1"
 else
     bad "E: coverage Rust toolchain is floating or mis-pinned" \
-        "pin dtolnay/rust-toolchain@$RUST_ACTION_PIN and toolchain 1.99.1"
+        "pin dtolnay/rust-toolchain@$RUST_ACTION_PIN and toolchain 1.100.1"
 fi
 
 # R-203: prove both halves of the pin are load-bearing. A floating action ref
@@ -1005,14 +1005,14 @@ fi
 
 E_TOOLCHAIN_MUT="$SCRATCH/coverage-3496-toolchain-mutant.yml"
 awk '
-  !mutated && /toolchain: "1\.99\.1"/ {
-    sub(/toolchain: "1\.99\.1"/, "toolchain: \"stable\""); mutated = 1
+  !mutated && /toolchain: "1\.100\.1"/ {
+    sub(/toolchain: "1\.100\.1"/, "toolchain: \"stable\""); mutated = 1
   }
   { print }
 ' "$COVERAGE_YML" > "$E_TOOLCHAIN_MUT"
 if coverage_toolchain_ok "$E_TOOLCHAIN_MUT"; then
     bad "E regression: floating Rust toolchain mutant passed" \
-        "the exact 1.99.1 toolchain input check is vacuous"
+        "the exact 1.100.1 toolchain input check is vacuous"
 else
     ok "E regression: floating Rust toolchain mutant is rejected"
 fi

@@ -372,7 +372,7 @@ SYNTHETIC_ROWS: tuple[tuple[str, list[dict], list[str]], ...] = (
     ("no-selector", [step("t", "cargo test")], [REASON_NO_STAGE]),
     ("llvm-cov", [step("t", "cargo llvm-cov --no-report --features sal --lib -- --test-threads=1")], [REASON_NO_STAGE]),
     ("nextest", [step("t", "cargo nextest run --lib")], [REASON_NO_STAGE]),
-    ("toolchain-plus", [step("t", "cargo +1.99.1 test --lib")], [REASON_NO_STAGE]),
+    ("toolchain-plus", [step("t", "cargo +1.100.1 test --lib")], [REASON_NO_STAGE]),
     ("env-prefix", [step("t", "AI_MEMORY_NO_CONFIG=1 cargo test --lib")], [REASON_NO_STAGE]),
     ("continuation", [step("t", "cargo test \\\n  --features sal \\\n  --lib")], [REASON_NO_STAGE]),
     ("after-and", [step("t", "cd . && cargo test --lib")], [REASON_NO_STAGE]),

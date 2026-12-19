@@ -46,7 +46,7 @@ Under `singleton`, you can still opt into full workstation hardening: at-rest en
 
 ## 2. Installation & Feature Flags
 
-### 2.1 Build from Source (Rust `1.99.1` Toolchain / `MSRV 1.98`)
+### 2.1 Build from Source (Rust `1.100.1` Toolchain / `MSRV 1.98`)
 
 Standard SQLite build (`default` enables `sqlite-bundled`; local embeddings, HNSW, TLS, federation, and MCP are compiled in unconditionally — there is no `--features embed-*` or `--features federation` flag):
 

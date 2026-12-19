@@ -438,8 +438,7 @@ async fn inbox_stream_never_delivers_another_agents_wake_3465() {
         Ok(Some(Ok(frame))) => {
             let text = frame
                 .data_ref()
-                .map(|b| String::from_utf8_lossy(b).to_string())
-                .unwrap_or_default();
+                .map_or_default(|b| String::from_utf8_lossy(b).to_string());
             assert!(
                 !text.contains("agent_notified") && !text.contains(&recipient),
                 "a non-recipient received another agent's wake: {text}"

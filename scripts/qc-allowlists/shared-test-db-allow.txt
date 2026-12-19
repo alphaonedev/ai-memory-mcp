@@ -5,14 +5,14 @@
 tests/common/lane_db.rs:123   # refusal predicate cases (lane_database_predicate_cases_3777) name the shared database on purpose
 tests/common/lane_db.rs:127   # refusal predicate cases (lane_database_predicate_cases_3777) name the shared database on purpose
 tests/common/lane_db.rs:138   # refusal predicate cases (lane_database_predicate_cases_3777) name the shared database on purpose
-tests/common/lane_db.rs:152   # refusal predicate cases (lane_database_predicate_cases_3777) name the shared database on purpose
-tests/common/lane_db.rs:183   # refusal predicate cases (lane_database_predicate_cases_3777) name the shared database on purpose
-tests/common/lane_db.rs:187   # refusal predicate cases (lane_database_predicate_cases_3777) name the shared database on purpose
-tests/common/lane_db.rs:190   # refusal predicate cases (lane_database_predicate_cases_3777) name the shared database on purpose
+tests/common/lane_db.rs:151   # refusal predicate cases (lane_database_predicate_cases_3777) name the shared database on purpose
+tests/common/lane_db.rs:182   # refusal predicate cases (lane_database_predicate_cases_3777) name the shared database on purpose
+tests/common/lane_db.rs:186   # refusal predicate cases (lane_database_predicate_cases_3777) name the shared database on purpose
+tests/common/lane_db.rs:189   # refusal predicate cases (lane_database_predicate_cases_3777) name the shared database on purpose
 tests/it_pg_pool_core/export_import_false_success_2490.rs:78   # refusal probe constant (never connected); rename later
 tests/it_pg_pool_governance/http_notify_caller_binding_3579.rs:347   # asserts the lane URL is NOT the shared database
 tests/it_pg_pool_core/pg_isolate_helper_6383.rs:82   # negative case: helper must refuse the shared name
-tests/it_pg_pool_core/pg_isolate_helper_6383.rs:422   # negative case: helper must refuse the shared name
+tests/it_pg_pool_core/pg_isolate_helper_6383.rs:421   # negative case: helper must refuse the shared name
 tests/it_pg_pool_protocol/wake_hub_write_authority_3578.rs:702   # asserts the lane URL is NOT the shared database
 infra/lan-parity-test/docker-compose.yml:87   # LAN parity dev compose container database (parity Pass 1 rework burns this down)
 infra/lan-parity-test/docker-compose.yml:99   # LAN parity dev compose container database (parity Pass 1 rework burns this down)
@@ -29,7 +29,7 @@ infra/lan-parity-test/run-parity-tests.py:331   # PG_MAINT_DB: maintenance conne
 tests/it_pg_pool_core/pg_isolate_helper_6383.rs:122   # negative case: helper must refuse the shared name (quoted literal, R6)
 tests/it_pg_pool_core/postgres_ladder_replay.rs:1476   # assert: the ladder replay never creates the shared database (quoted literal, R6)
 tests/common/lane_db.rs:65   # SHARED_LIVE_STORE_DATABASE: the name the lane_db refusal predicate rejects (quoted literal, R6)
-tests/common/lane_db.rs:153   # refusal predicate case (lane_database_predicate_cases_3777) names the shared database on purpose (R6)
+tests/common/lane_db.rs:152   # refusal predicate case (lane_database_predicate_cases_3777) names the shared database on purpose (R6)
 scripts/bench/wake_bench_env.sh:199   # refusal guard: the bench harness rejects the shared database name (quoted literal, R6)
 infra/lan-parity-test/init-age.sql:41   # LAN parity dev compose init GRANT on the shared database (parity Pass 1 rework burns this down, R7)
 infra/lan-parity-test/run-parity-tests.py:366   # PG_PASS: the dev compose password value equals the database name, not a database reference (#7086, R6)

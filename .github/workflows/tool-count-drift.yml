@@ -54,7 +54,7 @@ on:
   # shape `ci.yml` and `coverage.yml` already use, which is why their
   # always-run jobs are safe to require while this one was not.
   push:
-    branches: [main, develop, "release/**"]
+    branches: [main, develop]
   # #5447: rehearsal/** is a PR BASE here (the batch landing line). It is added to
   # pull_request.branches ONLY, never to push.branches: #2506 (both lists edited
   # together), #2523 and #2508 (push must not overlap a PR head such as

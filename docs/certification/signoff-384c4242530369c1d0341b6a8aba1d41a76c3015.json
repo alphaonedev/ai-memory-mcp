@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "release_sha": "384c4242530369c1d0341b6a8aba1d41a76c3015",
+  "signer_principal": "ai-nhi:alphaonedev",
+  "signed_at": "2026-12-18T02:02:00Z",
+  "standards": {
+    "std1_no_data_destruction": {
+      "status": "PASS",
+      "tests": [
+        "tests/it_sqlite_http_cli/backup_never_migrates_4207.rs",
+        "tests/it_pg_pool_federation/boid_w3d_import_quarantine_lifecycle_10646.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/50156750044"
+    },
+    "std2_self_protection": {
+      "status": "PASS",
+      "tests": [
+        "tests/it_pg_pool_core/cross_build_db_compat_8677.rs",
+        "tests/it_pg_pool_core/postgres_schema_downgrade_guard_2445.rs",
+        "tests/it_pg_pool_federation/boid_w3a_swarm_circuit_breakers_10646.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/50156736840"
+    },
+    "std3_signed_writes": {
+      "status": "PASS",
+      "tests": [
+        "tests/it_pg_pool_parity/version_vector_parity_9949.rs",
+        "tests/it_pg_pool_federation/boid_w2a_fleet_rewind_stop_10646.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/50156750139"
+    },
+    "std4_proven_restore": {
+      "status": "PASS",
+      "tests": [
+        "tests/it_sqlite_http_cli/restore_fidelity_9944.rs",
+        "tests/it_pg_pool_core/restore_fidelity_9944_pg.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/50156736766"
+    },
+    "std5_hardened_mode": {
+      "status": "PASS",
+      "tests": [
+        "tests/it_sqlite_governance/doctor_posture_exit_code_3003.rs",
+        "tests/it_pg_pool_governance/posture_pg_data_tier_9921.rs",
+        "tests/it_sqlite_auth_identity/asi_hard_mtls_agent_binding_p1_7.rs"
+      ],
+      "ci_run": "https://github.com/alphaonedev/ai-memory-mcp/actions/runs/50156750076",
+      "doctor_output": "enterprise-federation: overall PASS (0 FAIL, 25/25 posture, 32/32 asi-hard knobs); 43/43 required release contexts QUALIFIED (qualify-sha.py exit 0); Per-Module Coverage Thresholds 708/708 PASS (GLOBAL 92.72% >= 90.00%, run 50156750044); Certified PG 19.0+AGE 1.7.0+pgvector 0.8.7 (run 50156736840), Postgres ignored 313/313 (run 50156736766), CI 4/4 Check legs (run 50156750139), c8-precheck 41/41 (run 50156750076), Batman Mode (run 50156736910), CodeQL (run 50156750123), Release-shaped PG TLS (run 50156750112) GREEN; Linux bare-metal v1.0.1->v1.0.2 SQLite & PG 19.0 live upgrade + Phase 1 perf benchmarks PASS (190.9x 64KiB unbroken write, 3.44x PG 4-hop CTE, 1.77x UNNEST store_batch, 1.39x get_batch, 1.31x parallel hybrid recall, 96,765-op 5m soak 0 errors)"
+    }
+  }
+}

@@ -535,3 +535,90 @@ async fn catchup_store_sqlite_transient_apply_error_still_holds_cursor_10407() {
 async fn catchup_store_postgres_transient_apply_error_still_holds_cursor_10407() {
     run_transient_error_still_holds_cursor(Loop::CatchupStorePostgres).await;
 }
+
+/// #10764 pure-`tests/` coverage backfill for `federation/receive.rs`
+/// (`L728-736`, `L935-943`, `L167-169`, `L157-160`): unparseable memory JSON
+/// row (`RefusalReason::UnparseableBody`) and validation-failed memory row
+/// driven through both legacy SQLite and SAL catch-up under an active INFO
+/// tracing subscriber.
+async fn run_unparseable_and_invalid_body_cov1100(lp: Loop) {
+    use tracing::instrument::WithSubscriber as _;
+
+    let _sandbox = key_dir_sandbox::pin();
+    let _env = common::MultiEnvVarGuard::apply(&[(
+        ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
+        Some(PEER_SCOPE_JSON),
+    )]);
+    let Some(rx) = receiver(lp).await else {
+        eprintln!("SKIP run_unparseable_and_invalid_body_cov1100({lp:?}): postgres URL unset");
+        return;
+    };
+    let row_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    let body = serde_json::json!({
+        "count": 2,
+        "limit": SMALL_PAGE,
+        "next_since": row_ts,
+        "memories": [
+            {
+                "id": "unparseable-1100",
+                "tier": "not-a-valid-tier",
+                "updated_at": row_ts,
+            },
+            {
+                "id": "invalid-empty-title-1100",
+                "tier": "long",
+                "namespace": TEST_NS_10407,
+                "title": "",
+                "content": "body",
+                "tags": [],
+                "priority": 5,
+                "confidence": 1.0,
+                "source": "api",
+                "metadata": {},
+                "access_count": 0,
+                "created_at": row_ts,
+                "updated_at": row_ts,
+            }
+        ],
+    });
+    let app = Router::new().route(
+        "/api/v1/sync/since",
+        get({
+            let body = body.clone();
+            move || {
+                let body = body.clone();
+                async move { axum::Json(body) }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let peer_url = format!("http://{addr}");
+    let sub = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(std::io::sink)
+        .finish();
+    let outcome = one_pass(lp, &rx, &peer_url).with_subscriber(sub).await;
+    assert_eq!(outcome.applied, 0, "{lp:?}: malformed rows must not apply");
+    assert!(
+        outcome
+            .refused
+            .iter()
+            .any(|r| r.reason == RefusalReason::UnparseableBody),
+        "{lp:?}: expected UnparseableBody refusal, got {outcome:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn catchup_sqlite_unparseable_and_invalid_body_cov1100() {
+    run_unparseable_and_invalid_body_cov1100(Loop::CatchupSqlite).await;
+}
+
+#[cfg(feature = "sal")]
+#[tokio::test(flavor = "current_thread")]
+async fn catchup_store_sqlite_unparseable_and_invalid_body_cov1100() {
+    run_unparseable_and_invalid_body_cov1100(Loop::CatchupStoreSqlite).await;
+}

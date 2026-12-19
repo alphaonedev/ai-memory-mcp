@@ -81,8 +81,7 @@ impl Capture {
     fn text(&self) -> String {
         self.0
             .lock()
-            .map(|g| String::from_utf8_lossy(&g).into_owned())
-            .unwrap_or_default()
+            .map_or_default(|g| String::from_utf8_lossy(&g).into_owned())
     }
     fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + 'static {
         tracing_subscriber::fmt()

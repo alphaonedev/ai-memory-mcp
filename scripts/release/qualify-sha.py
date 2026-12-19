@@ -18,10 +18,13 @@ passed. The verdict rules, fail-closed throughout:
   * Within one workflow run only the LATEST attempt counts, so an old
     success cannot mask a re-run that failed.
   * Across runs (push event, pull_request event, a manual re-dispatch), a
-    `skipped` run neither passes nor vetoes; any latest-attempt failure
-    vetoes. So a docs-only push run on the same SHA cannot hide a full run
-    that succeeded, and a full run that failed cannot be hidden by a
-    success elsewhere.
+    `skipped`, `neutral`, or superseded `cancelled` run neither passes nor
+    vetoes (#10762); any latest-attempt failure (`failure`, `timed_out`,
+    `action_required`, `stale`, or incomplete/in-progress) vetoes. So a
+    docs-only push run or a duplicate-trigger cancelled run on the same SHA
+    cannot hide a full run that succeeded, a cancelled-only context still
+    refuses (zero successes), and a full run that failed cannot be hidden by
+    a success elsewhere.
   * Attribution: a check-run counts only when it was created by the GitHub
     Actions app AND its check suite belongs to a workflow run whose file is
     one of the gating workflows (the COVERED_WORKFLOWS of
@@ -57,8 +60,12 @@ PAGE_SIZE = 100
 SUCCESS = "success"
 COMPLETED = "completed"
 # Conclusions that are neither a pass nor a failure: they cannot satisfy a
-# context, and they cannot veto a success from another run either.
-NON_VETO = {"skipped", "neutral"}
+# context (cancelled-only / skipped-only still fails closed via successes == 0),
+# and they cannot veto a clean latest-attempt success from another run on the
+# same SHA (#10762: duplicate-trigger concurrency cancellation must not veto a
+# passing PR run, while failure/timed_out/action_required/stale/in_progress
+# continue to veto).
+NON_VETO = {"skipped", "neutral", "cancelled"}
 
 
 COVERED_RE = re.compile(r'^COVERED_WORKFLOWS="\$\{RQC_COVERED_WORKFLOWS:-([^}]*)\}"', re.M)
@@ -203,11 +210,12 @@ def main() -> int:
         print(f"  {verdict:6}  {ctx:<{width}}  {detail}")
     if not ok:
         print(
-            "qualify-sha: REFUSED — this commit was not qualified by CI. Pushing the tag starts a full "
-            "ci.yml run on this SHA (a new tag ref has no base, so classify runs everything). While the "
-            "release branch tip is this SHA, coverage.yml, cert-postgres-age.yml and postgres-ignored.yml "
-            "can be dispatched with `gh workflow run <file> --ref <release branch>`; a dispatch also "
-            "classifies docs_only=false. Re-run any failed workflow, then re-dispatch the release.",
+            "qualify-sha: REFUSED — this commit was not qualified by CI. While the release branch tip "
+            "is this SHA, dispatch any missing workflow_dispatch-enabled gating workflow with "
+            "`gh workflow run <file> --ref <release branch>` (ci.yml, coverage.yml, "
+            "cert-postgres-age.yml, or postgres-ignored.yml — a dispatch always classifies "
+            "docs_only=false; c8-precheck.yml runs automatically on push to release/** and on PRs). "
+            "Re-run any failed workflow, then re-dispatch the release.",
             file=sys.stderr,
         )
         return 1

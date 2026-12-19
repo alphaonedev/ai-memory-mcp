@@ -330,12 +330,11 @@ fn import_receipt(dest: &Path, bundle: &Value) -> (Option<i32>, Value, String) {
 fn parents_absent(receipt: &Value) -> (Option<u64>, Vec<String>) {
     let warnings = receipt[PARENTS_ABSENT_WARNINGS_KEY]
         .as_array()
-        .map(|a| {
+        .map_or_default(|a| {
             a.iter()
                 .map(|w| w.as_str().unwrap_or_default().to_string())
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     (receipt[PARENTS_ABSENT_KEY].as_u64(), warnings)
 }
 

@@ -429,14 +429,11 @@ async fn pull(h: &Host, posture: Posture, since: &str) -> (StatusCode, Value) {
 }
 
 fn ids(body: &Value) -> Vec<String> {
-    body["memories"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|m| m["id"].as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+    body["memories"].as_array().map_or_default(|a| {
+        a.iter()
+            .filter_map(|m| m["id"].as_str().map(str::to_string))
+            .collect()
+    })
 }
 
 /// What one posture must serve: the alpha row only, or nothing.
