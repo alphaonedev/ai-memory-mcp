@@ -433,3 +433,96 @@ fn test_hnsw_eviction_without_sink_is_noop_for_hook() {
         idx.len()
     );
 }
+
+#[test]
+fn record_eviction_and_count_recent_bounds_ring_and_prunes_stale() {
+    // Use a synthetic future epoch base far from wall-clock time so concurrent
+    // tests pushing real timestamps cannot disturb this assertion (stale prune
+    // drops entries older than 1 hour relative to `base`).
+    const ONE_HOUR: u64 = crate::SECS_PER_HOUR as u64 * 1_000_000_000;
+    const BASE: u64 = u64::MAX / 2;
+
+    // Push past EVICTION_RATE_RING_CAP at `BASE` so the O(1) pop_front branch
+    // bounds the ring length.
+    let mut last_count = 0;
+    for i in 0..=EVICTION_RATE_RING_CAP + 2 {
+        last_count = record_eviction_and_count_recent(BASE + i as u64);
+    }
+    assert_eq!(last_count, EVICTION_RATE_RING_CAP);
+
+    // Advance by >1 hour so every prior entry is pruned by `ring.retain`.
+    let after_window = record_eviction_and_count_recent(BASE + ONE_HOUR + 10_000);
+    assert_eq!(after_window, 1);
+
+    // Clean out synthetic future timestamps so real wall-clock tests keep a
+    // clean rolling ring (only drop stamps >= BASE).
+    if let Ok(mut ring) = EVICTION_RATE_RING.lock() {
+        ring.retain(|t| *t < BASE);
+    }
+}
+
+#[test]
+fn eviction_rate_ceiling_and_recent_window_accessors() {
+    let idx = VectorIndex::with_max_entries_for_test(1);
+    let total_inserts = EVICTION_RATE_CEILING_PER_HOUR + 4;
+    for i in 0..total_inserts {
+        let mut v = vec![0.0_f32; 4];
+        #[allow(clippy::cast_precision_loss)]
+        let f = i as f32;
+        v[i % 4] = 1.0 + f * 0.01;
+        idx.insert(format!("burst-{i}"), make_embedding(&v));
+    }
+    assert_eq!(idx.len(), 1);
+    // Window of 0 seconds is always false (elapsed is never < 0).
+    assert!(!evicted_recently(0));
+    // Verify the cumulative accessor is readable without racing other tests'
+    // reset_eviction_counters_for_test().
+    let _ = index_evictions_total();
+}
+
+#[test]
+fn evicted_recently_reports_false_after_reset_and_true_after_eviction() {
+    reset_eviction_counters_for_test();
+    assert!(!evicted_recently(60));
+    let idx = VectorIndex::with_max_entries_for_test(1);
+    idx.insert("first".into(), make_embedding(&[1.0, 0.0, 0.0]));
+    idx.insert("second".into(), make_embedding(&[0.0, 1.0, 0.0]));
+    assert!(evicted_recently(60));
+}
+
+#[test]
+fn search_filtered_allowlist_skips_removed_ids() {
+    let idx = VectorIndex::build(vec![
+        ("a".into(), make_embedding(&[1.0, 0.0, 0.0])),
+        ("b".into(), make_embedding(&[0.9, 0.1, 0.0])),
+        ("c".into(), make_embedding(&[0.0, 1.0, 0.0])),
+    ]);
+    idx.remove("a");
+    let allow = vec!["a".to_string(), "b".to_string()];
+    let hits = idx.search_filtered(&make_embedding(&[1.0, 0.0, 0.0]), 5, Some(&allow));
+    let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+    assert_eq!(ids, vec!["b"]);
+}
+
+#[test]
+fn rebuild_waits_for_in_flight_background_build() {
+    let idx = Arc::new(VectorIndex::build(vec![
+        ("x".into(), make_embedding(&[1.0, 0.0, 0.0])),
+        ("y".into(), make_embedding(&[0.0, 1.0, 0.0])),
+    ]));
+    idx.insert("z".into(), make_embedding(&[0.0, 0.0, 1.0]));
+    idx.rebuild_in_flight.store(true, Ordering::SeqCst);
+    let flag = Arc::clone(&idx.rebuild_in_flight);
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(35));
+        flag.store(false, Ordering::SeqCst);
+    });
+    let start = std::time::Instant::now();
+    idx.rebuild();
+    assert!(
+        start.elapsed() >= std::time::Duration::from_millis(25),
+        "rebuild() must spin-wait while rebuild_in_flight is true"
+    );
+    releaser.join().expect("releaser thread");
+    assert_eq!(idx.len(), 3);
+}

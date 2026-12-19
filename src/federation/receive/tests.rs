@@ -388,3 +388,373 @@ mod cov_catchup_helpers_3521 {
         );
     }
 }
+
+#[cfg(all(test, feature = "sal"))]
+mod cov_catchup_helpers_and_sal {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::super::helpers::{
+        catchup_admit_row, catchup_page_limit, catchup_refuse, catchup_row_valid,
+        fetch_catchup_envelope, log_catchup_contact_stamp_failed, log_catchup_window,
+        read_capped_sync_json_inner, sign_catchup_get,
+    };
+    use super::super::sal::catchup_once_with_store;
+    use crate::federation::config::{FederationConfig, PeerEndpoint};
+    use crate::federation::outbound_scope::policy::PeerOutboundScope;
+    use crate::federation::pull_cursor::{PullCursorTracker, PullOutcome, RefusalReason};
+    use crate::models::{Memory, Tier};
+    use crate::replication::QuorumPolicy;
+    use crate::store::sqlite::SqliteStore;
+
+    fn test_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .connect_timeout(Duration::from_secs(3))
+            .build()
+            .expect("client")
+    }
+
+    async fn spawn_raw_peer(status: &'static str, body: String) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.flush().await;
+            }
+        });
+        addr
+    }
+
+    fn build_db(dir: &tempfile::TempDir, name: &str) -> crate::handlers::Db {
+        let path = dir.path().join(name);
+        let conn = crate::db::open(&path).expect("open db");
+        Arc::new(tokio::sync::Mutex::new((
+            conn,
+            path,
+            crate::config::ResolvedTtl::default(),
+            false,
+        )))
+    }
+
+    fn build_cfg(addr: std::net::SocketAddr, api_key: Option<&str>) -> FederationConfig {
+        FederationConfig {
+            policy: QuorumPolicy::new(2, 1, Duration::from_secs(5), Duration::from_secs(30))
+                .unwrap(),
+            peers: vec![PeerEndpoint {
+                id: "peer-cov".to_string(),
+                sync_push_url: format!("http://{addr}/api/v1/sync/push"),
+                outbound_scope: PeerOutboundScope::all_explicit(),
+            }],
+            client: test_client(),
+            sender_agent_id: "ai:local-cov".to_string(),
+            api_key: api_key.map(str::to_string),
+            signing_key: None,
+            dlq_sink: None,
+        }
+    }
+
+    fn valid_mem(id: &str, ts: &str, version: i64) -> Memory {
+        Memory {
+            id: id.to_string(),
+            tier: Tier::Mid,
+            namespace: "cov".to_string(),
+            title: format!("title-{id}"),
+            content: "catchup coverage content".to_string(),
+            source: "system".to_string(),
+            created_at: ts.to_string(),
+            updated_at: ts.to_string(),
+            version,
+            metadata: serde_json::json!({
+                "agent_id": "ai:peer-cov",
+                (crate::META_KEY_SCOPE): "collective",
+            }),
+            ..Memory::default()
+        }
+    }
+
+    #[test]
+    fn helpers_validate_limit_admit_refuse_sign_and_logs() {
+        let now = chrono::Utc::now().to_rfc3339();
+        let good = valid_mem("m-good", &now, 1);
+        assert!(catchup_row_valid("peer-cov", &good));
+        let mut bad = good.clone();
+        bad.version = -1;
+        assert!(!catchup_row_valid("peer-cov", &bad));
+
+        assert_eq!(catchup_page_limit(&serde_json::json!({})), 500);
+        assert_eq!(catchup_page_limit(&serde_json::json!({"limit": 25})), 25);
+        assert_eq!(catchup_page_limit(&serde_json::json!({"limit": 9999})), 500);
+
+        let mut tracker = PullCursorTracker::new(None, 500);
+        assert_eq!(
+            catchup_admit_row(&mut tracker, &serde_json::json!({"updated_at": now}), "p"),
+            Some(now.clone())
+        );
+        assert!(
+            catchup_admit_row(
+                &mut tracker,
+                &serde_json::json!({"id": "future", "updated_at": "2999-01-01T00:00:00Z"}),
+                "p"
+            )
+            .is_none()
+        );
+        catchup_refuse(
+            &mut tracker,
+            &serde_json::json!({}),
+            "p",
+            &now,
+            RefusalReason::UnparseableBody,
+        );
+        assert_eq!(tracker.outcome().refused.len(), 1);
+        assert_eq!(tracker.outcome().refused[0].memory_id, "<missing>");
+
+        let complete = PullOutcome {
+            returned: 2,
+            applied: 2,
+            ..PullOutcome::default()
+        };
+        log_catchup_window("peer-cov", &complete);
+        log_catchup_window("peer-cov", &tracker.outcome());
+        log_catchup_contact_stamp_failed("peer-cov", "disk full");
+
+        let client = test_client();
+        let unsigned =
+            sign_catchup_get(client.get("http://127.0.0.1/x"), None, "http://127.0.0.1/x")
+                .build()
+                .unwrap();
+        assert!(
+            unsigned
+                .headers()
+                .get(crate::federation::signing::SIGNATURE_HEADER)
+                .is_none()
+        );
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let signed = sign_catchup_get(
+            client.get("http://127.0.0.1/x"),
+            Some(&sk),
+            "http://127.0.0.1/x",
+        )
+        .build()
+        .unwrap();
+        assert!(
+            signed
+                .headers()
+                .get(crate::federation::signing::SIGNATURE_HEADER)
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_catchup_envelope_handles_all_error_shapes() {
+        let client = test_client();
+
+        // Non-2xx status
+        let addr_500 = spawn_raw_peer("500 Internal Server Error", "{}".into()).await;
+        assert!(
+            fetch_catchup_envelope("p", client.get(format!("http://{addr_500}/s")))
+                .await
+                .is_none()
+        );
+
+        // Unparseable JSON body
+        let addr_bad = spawn_raw_peer("200 OK", "not-json".into()).await;
+        let resp = client
+            .get(format!("http://{addr_bad}/s"))
+            .send()
+            .await
+            .unwrap();
+        assert!(read_capped_sync_json_inner(resp, 4096).await.is_err());
+
+        let addr_bad2 = spawn_raw_peer("200 OK", "{bad".into()).await;
+        assert!(
+            fetch_catchup_envelope("p", client.get(format!("http://{addr_bad2}/s")))
+                .await
+                .is_none()
+        );
+
+        // Missing `memories` array
+        let addr_miss = spawn_raw_peer("200 OK", r#"{"ok":true}"#.into()).await;
+        assert!(
+            fetch_catchup_envelope("p", client.get(format!("http://{addr_miss}/s")))
+                .await
+                .is_none()
+        );
+
+        // Unreachable peer
+        assert!(
+            fetch_catchup_envelope("p", client.get("http://127.0.0.1:1/s"))
+                .await
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn catchup_once_with_store_sal_and_sqlite_exercise_refusal_and_drop_paths() {
+        const SCOPE: &str = r#"{"peer-cov":{"allowed_namespaces":["cov"]}}"#;
+        let full_name = "federation::receive::tests::cov_catchup_helpers_and_sal::catchup_once_with_store_sal_and_sqlite_exercise_refusal_and_drop_paths";
+        let args: Vec<String> = std::env::args().collect();
+        let isolated = args.iter().any(|arg| arg == "--exact")
+            && args.iter().any(|arg| arg == full_name)
+            && args.iter().any(|arg| arg == "--test-threads=1")
+            && std::env::var(crate::federation::peer_attestation::PEER_ATTESTATION_ENV).as_deref()
+                == Ok(SCOPE);
+        if !isolated {
+            let sandbox = crate::test_support::TestSandbox::new();
+            let output = crate::test_support::SandboxedTestChild::new(
+                "federation::catchup_cov_child",
+                &sandbox,
+            )
+            .args(["--exact", full_name, "--test-threads=1", "--nocapture"])
+            .env(
+                crate::federation::peer_attestation::PEER_ATTESTATION_ENV,
+                SCOPE,
+            )
+            .env(
+                crate::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+                "1",
+            )
+            .run_bounded(crate::test_support::TEST_CHILD_TIMEOUT, full_name)
+            .expect("isolated catchup cov child");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success()
+                    && stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+                "{full_name}: child failed\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let db = build_db(&dir, "sal-catchup.db");
+                let store_path = dir.path().join("sal-store.db");
+                let store: Arc<dyn crate::store::MemoryStore> =
+                    Arc::new(SqliteStore::open(&store_path).expect("open store"));
+                let now = chrono::Utc::now().to_rfc3339();
+                let older = (chrono::Utc::now() - chrono::Duration::seconds(30)).to_rfc3339();
+
+                // Seed newer rows so an incoming older row hits InboundMergeOutcome::Dropped.
+                let ctx = crate::store::CallerContext::for_admin("seed");
+                let existing = valid_mem("dup-drop", &now, 5);
+                let _ = store
+                    .apply_remote_memory_outcome(&ctx, &existing)
+                    .await
+                    .unwrap();
+                {
+                    let lock = db.lock().await;
+                    crate::db::insert(&lock.0, &existing).unwrap();
+                }
+
+                // Seed an enrolled key for "ai:forged" so a 64-byte bad write_signature
+                // deterministically hits RefusalReason::Attestation on both SAL and SQLite.
+                let forged_sk = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+                {
+                    let store_conn = crate::db::open(&store_path).expect("open store conn");
+                    crate::db::register_agent(&store_conn, "ai:forged", "test", &[]).unwrap();
+                    crate::db::bind_agent_pubkey_with_signing_key(
+                        &store_conn,
+                        "ai:forged",
+                        &forged_sk,
+                    )
+                    .unwrap();
+                    let lock = db.lock().await;
+                    crate::db::register_agent(&lock.0, "ai:forged", "test", &[]).unwrap();
+                    crate::db::bind_agent_pubkey_with_signing_key(&lock.0, "ai:forged", &forged_sk)
+                        .unwrap();
+                }
+
+                // Forged signature row to exercise RefusalReason::Attestation.
+                use base64::Engine as _;
+                let bad_sig = base64::engine::general_purpose::STANDARD.encode([0xAAu8; 64]);
+                let mut forged = valid_mem("forged-1", &now, 1);
+                forged.metadata["agent_id"] = serde_json::json!("ai:forged");
+                forged.metadata["write_signature"] = serde_json::json!(bad_sig);
+
+                // Out-of-scope row to exercise RefusalReason::NamespaceScope.
+                let mut oos = valid_mem("oos-1", &now, 1);
+                oos.namespace = "forbidden".to_string();
+
+                let invalid = valid_mem("invalid-1", &now, -1);
+                let applied = valid_mem("fresh-1", &now, 1);
+                let dropped = valid_mem("dup-drop", &older, 1);
+                let body = serde_json::json!({
+                    "memories": [
+                        {"id": "unparseable-1", "updated_at": now},
+                        invalid,
+                        oos,
+                        forged,
+                        dropped,
+                        applied,
+                    ]
+                })
+                .to_string();
+
+                // SAL branch (with api_key header attached).
+                // Note: `dup-drop` with an older timestamp is an LWW/CRDT upsert (returns
+                // Applied unless a #9147 merge barrier drops it), so applied == 2 while all
+                // 4 invalid/unauthorized/forged rows are refused.
+                let addr_sal = spawn_raw_peer("200 OK", body.clone()).await;
+                let cfg_sal = build_cfg(addr_sal, Some("test-api-key"));
+                let sal_out = catchup_once_with_store(&cfg_sal, &db, Some(&store)).await;
+                assert_eq!(sal_out.len(), 1);
+                assert_eq!(sal_out[0].1.applied, 2);
+                let sal_reasons: Vec<RefusalReason> =
+                    sal_out[0].1.refused.iter().map(|r| r.reason).collect();
+                for expected in [
+                    RefusalReason::UnparseableBody,
+                    RefusalReason::InvalidMemory,
+                    RefusalReason::NamespaceScope,
+                    RefusalReason::Attestation,
+                ] {
+                    assert!(
+                        sal_reasons.contains(&expected),
+                        "SAL missing {expected:?} in {sal_reasons:?}"
+                    );
+                }
+
+                // SQLite branch (store = None).
+                let addr_sq = spawn_raw_peer("200 OK", body).await;
+                let cfg_sq = build_cfg(addr_sq, Some("test-api-key"));
+                let sq_out = catchup_once_with_store(&cfg_sq, &db, None).await;
+                assert_eq!(sq_out.len(), 1);
+                assert_eq!(sq_out[0].1.applied, 2);
+                let sq_reasons: Vec<RefusalReason> =
+                    sq_out[0].1.refused.iter().map(|r| r.reason).collect();
+                for expected in [
+                    RefusalReason::UnparseableBody,
+                    RefusalReason::InvalidMemory,
+                    RefusalReason::NamespaceScope,
+                    RefusalReason::Attestation,
+                ] {
+                    assert!(
+                        sq_reasons.contains(&expected),
+                        "SQLite missing {expected:?} in {sq_reasons:?}"
+                    );
+                }
+
+                // Malformed next_seq short-circuits before applying anything.
+                let addr_seq = spawn_raw_peer(
+                    "200 OK",
+                    r#"{"memories":[],"next_seq":"not-an-integer"}"#.into(),
+                )
+                .await;
+                let cfg_seq = build_cfg(addr_seq, None);
+                let seq_out = catchup_once_with_store(&cfg_seq, &db, None).await;
+                assert!(seq_out.is_empty());
+            });
+    }
+}
