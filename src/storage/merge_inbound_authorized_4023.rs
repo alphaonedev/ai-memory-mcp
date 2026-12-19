@@ -12,21 +12,7 @@
 
 use super::*;
 
-/// #4023 — a federation peer-scope verdict re-evaluated against the STORED
-/// namespace of the row a same-`id` merge is about to overwrite, read INSIDE
-/// the merge's write transaction. `true` authorizes the merge.
-pub type StoredNamespaceAuthorizer<'a> = &'a (dyn Fn(&str) -> bool + Send + Sync);
-
-/// #4023 — the refusal detail when [`merge_inbound_authorized`]'s in-transaction
-/// re-check finds the colliding row in a namespace the peer is not scoped for.
-/// One builder shared by both backends so the log line cannot drift.
-#[must_use]
-pub fn inbound_stored_namespace_refused(id: &str, stored_namespace: &str) -> String {
-    format!(
-        "federation merge refused for {id}: the stored row is in namespace \
-         {stored_namespace:?}, outside the pushing peer's scope (#4023 in-transaction re-check)"
-    )
-}
+pub use crate::store::sal_types::{StoredNamespaceAuthorizer, inbound_stored_namespace_refused};
 
 /// #4023 — the TYPED refusal [`merge_inbound_authorized`] returns (inside the
 /// `anyhow::Error`) so an adapter can map it to

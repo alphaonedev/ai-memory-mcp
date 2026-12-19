@@ -22,20 +22,7 @@
 
 use super::*;
 
-/// The per-lane verdict re-evaluated against the STORED namespace of a row
-/// locked inside the write transaction: `(row id, stored namespace) -> allowed`.
-pub type ByIdNamespaceAuthorizer<'a> = &'a (dyn Fn(&str, &str) -> bool + Send + Sync);
-
-/// The refusal detail when an in-transaction re-check finds the target row in a
-/// namespace the pushing peer is not scoped for. One builder shared by both
-/// backends so the log line and the error text cannot drift.
-#[must_use]
-pub fn inbound_by_id_namespace_refused(lane: &str, id: &str, stored_namespace: &str) -> String {
-    format!(
-        "federation {lane} refused for {id}: the stored row is in namespace \
-         {stored_namespace:?}, outside the pushing peer's scope (#4447 in-transaction re-check)"
-    )
-}
+pub use crate::store::sal_types::{ByIdNamespaceAuthorizer, inbound_by_id_namespace_refused};
 
 /// The TYPED refusal the `*_authorized` functions return (inside the
 /// `anyhow::Error`) so an adapter can map it to `StoreError::PermissionDenied`
@@ -135,7 +122,7 @@ pub fn delete_authorized(
 /// unknown (the `deletions[]` wire carries only the id). The leading `/` is a
 /// form `validate::validate_namespace` rejects, so no live namespace can ever
 /// equal it and nothing scoped to a real namespace can match or clear it.
-pub const UNHELD_DELETE_TOMBSTONE_NAMESPACE: &str = "/federation-unheld-delete";
+pub use crate::models::vocab::UNHELD_DELETE_TOMBSTONE_NAMESPACE;
 
 /// [`delete`] for the federated `deletions[]` lane when no in-transaction scope
 /// re-check is needed (the unscoped sqlite SAL adapter). Same unheld-id record

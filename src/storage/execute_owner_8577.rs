@@ -20,7 +20,7 @@ use rusqlite::Connection;
 
 /// The audit-chain event type written when the owner precondition refuses
 /// (the forensic row; the pending row stays `pending`).
-pub const EVENT_REFUSED_OWNER_GATE: &str = "pending_action.refused_owner_gate";
+pub use crate::models::vocab::EVENT_REFUSED_OWNER_GATE;
 
 /// Why the row-owner rule refused.
 #[derive(Debug, Clone, PartialEq, Eq)]

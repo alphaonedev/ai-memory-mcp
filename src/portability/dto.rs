@@ -507,30 +507,7 @@ impl From<ArchivedMemoryDto> for ArchivedMemoryRow {
 /// destination is restored with `atom_of` NULL and its other three columns
 /// intact, and is counted in the receipt's `atom_parents_absent` (#10411 F1,
 /// 3-agent vote (71472661)).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AtomColumnsDto {
-    /// The live `memories.id` the columns belong to.
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub atomised_into: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub atom_of: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mentioned_entity_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind_provenance: Option<String>,
-}
-
-impl AtomColumnsDto {
-    /// True when none of the four columns is set: such a row gets no entry.
-    #[must_use]
-    pub fn is_all_null(&self) -> bool {
-        self.atomised_into.is_none()
-            && self.atom_of.is_none()
-            && self.mentioned_entity_id.is_none()
-            && self.kind_provenance.is_none()
-    }
-}
+pub use crate::store::sal_portability_dto::AtomColumnsDto;
 
 // ── namespace_meta (#2571, spec §6.1) ──────────────────────────────────────
 

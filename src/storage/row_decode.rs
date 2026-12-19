@@ -16,13 +16,10 @@ pub const ENV_STRICT_DECRYPT_READS: &str = "AI_MEMORY_STRICT_DECRYPT_READS";
 /// Structured `tracing` target for the #2383 skip-with-WARN read degrade, so
 /// operators can alert on exactly this event class without string-matching a
 /// message body.
-pub(crate) const UNDECRYPTABLE_ROW_TRACE_TARGET: &str = "encryption.undecryptable_row_skipped";
+pub(crate) use crate::models::vocab::UNDECRYPTABLE_ROW_TRACE_TARGET;
 
 /// WARN message emitted alongside [`UNDECRYPTABLE_ROW_TRACE_TARGET`].
-pub(crate) const UNDECRYPTABLE_ROW_SKIPPED_MSG: &str = "at-rest envelope did not decrypt under the row's persisted agent_id; \
-     SKIPPING this row from the scan result (degrade, not corrupt). The row's \
-     ciphertext is untouched on disk — re-key or restore the agent keypair to \
-     recover it. Set AI_MEMORY_STRICT_DECRYPT_READS=1 to fail the read instead.";
+pub(crate) use crate::models::vocab::UNDECRYPTABLE_ROW_SKIPPED_MSG;
 
 /// `true` when [`ENV_STRICT_DECRYPT_READS`] is set to a truthy value. Mirrors
 /// the truthy-set spelling of the other require-mode gates
@@ -69,15 +66,7 @@ pub fn strict_decrypt_reads_enabled() -> bool {
 /// Either way the ciphertext on disk is untouched: the skip is a read-time
 /// degrade, never a delete, and [`ENV_STRICT_DECRYPT_READS`] reverts scans to
 /// fail-closed for operators who prefer the outage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DecryptFailurePolicy {
-    /// Surface the decrypt failure as a read error (never substitute the
-    /// placeholder, never silently drop the row).
-    FailClosed,
-    /// Drop the row from the result set with a loud WARN + metric, unless
-    /// [`ENV_STRICT_DECRYPT_READS`] forces fail-closed.
-    SkipRow,
-}
+pub(crate) type DecryptFailurePolicy = crate::store::sal_types::DecryptFailurePolicy;
 
 /// Build the fail-closed read error for an undecryptable row. One home for
 /// the shape so the targeted-read and scan paths cannot drift.
@@ -126,9 +115,7 @@ pub(crate) fn read_envelope_column<I: rusqlite::RowIndex>(
 
 /// #4133 — the fail-closed detail for a non-BLOB envelope cell (no value
 /// bytes are echoed).
-pub(crate) fn malformed_envelope_detail(kind: &str) -> String {
-    format!("encrypted_envelope holds a non-BLOB {kind} value (corrupt or tampered row)")
-}
+pub(crate) use crate::models::sal_pure::malformed_envelope_detail;
 
 /// #3404 — the ONE canonical `memories` row projection. Every
 /// `Memory`-materializing `SELECT` interpolates `memory_row_columns`

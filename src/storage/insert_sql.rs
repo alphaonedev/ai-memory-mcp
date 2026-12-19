@@ -8,23 +8,7 @@ use super::*;
 /// ONE `upsert_sql` literal (split at `ON CONFLICT` / before `RETURNING id`),
 /// so a future column add lands on every disposition and can never silently
 /// miss one (the #2550 drift class).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InsertConflictArm {
-    /// Legacy `DO UPDATE` upsert-merge (the #690 `ConflictMode::Merge` default):
-    /// a `(title, namespace)` collision merges into the existing row.
-    Merge,
-    /// #2771 fail-closed `DO NOTHING`: a `(title, namespace)` collision returns
-    /// a typed [`ConflictError`] and NEVER overwrites — for the default
-    /// `on_conflict=error` create path.
-    Refuse,
-    /// #2887 restore-safe CAS `DO UPDATE … WHERE memories.id = excluded.id`: the
-    /// merge fires ONLY when the SAME id already holds the key (an idempotent
-    /// restore, incl. against a compaction-tombstoned row), and a DIFFERENT id
-    /// owning the slot returns a typed [`ConflictError`] without clobbering it.
-    /// For the reversible rollback paths (autonomy / curator), where refusing a
-    /// same-id restore (as `Refuse` would) is wrong.
-    RestoreSameId,
-}
+pub use crate::store::sal_types::InsertConflictArm;
 
 /// v1.0.0 #2771 — FAIL-CLOSED create insert: same funnel as [`insert`]
 /// (record-stop / governance / why-trace / secret-screen / cid stamp /

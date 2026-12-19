@@ -28,8 +28,7 @@ use super::{
 /// Signed audit event emitted when an approved pending action is refused at
 /// execute time because the requester's current governance admission no longer
 /// allows the write (#4419).
-pub(crate) const PENDING_ACTION_REFUSED_STALE_ADMISSION_EVENT: &str =
-    "pending_action.refused_stale_admission";
+pub(crate) use crate::models::vocab::PENDING_ACTION_REFUSED_STALE_ADMISSION_EVENT;
 
 /// Resolve the stored owner (`metadata.agent_id`) of `memory_id` for
 /// owner-level `delete`/`promote` replay checks.

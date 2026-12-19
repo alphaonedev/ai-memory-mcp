@@ -200,12 +200,7 @@ pub fn consult_authorship_immutable_gate(
 /// Computed 4-tuple of visibility prefixes for an agent position (Task 1.5).
 /// Index 0 = agent's own namespace (private), 1 = parent (team),
 /// 2 = grandparent (unit), 3 = great-grandparent (org). Missing = `None`.
-pub(crate) type VisibilityPrefixes = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
+pub(crate) use crate::store::sal_types::VisibilityPrefixes;
 
 pub(crate) fn compute_visibility_prefixes(as_agent: Option<&str>) -> VisibilityPrefixes {
     let Some(ns) = as_agent else {

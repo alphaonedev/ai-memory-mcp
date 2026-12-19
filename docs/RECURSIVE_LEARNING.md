@@ -295,7 +295,7 @@ The Track-G hook pipeline grows from 21 to 23 events with two new
   connection.
 
 The hook decision surface is the narrow
-[`ReflectHookDecision`](../src/storage/reflect/types.rs) enum (post-#961
+[`ReflectHookDecision`](../src/store/sal_reflect.rs) enum (post-#961
 SAL boundary cleanup relocated the type from `src/db.rs` to
 `src/storage/reflect.rs`; `db::ReflectHookDecision` remains a
 back-compat alias):

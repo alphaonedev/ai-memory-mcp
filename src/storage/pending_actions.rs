@@ -286,7 +286,7 @@ pub fn decide_pending_action(
 
 /// #4025 — the audit event type appended once an approved pending action's
 /// effect has landed. One name for every emit site on both backends.
-pub(crate) const PENDING_ACTION_APPROVED_EVENT: &str = "pending_action.approved";
+pub(crate) use crate::models::vocab::PENDING_ACTION_APPROVED_EVENT;
 
 /// v0.7.0 S5-M1/M2 — append a `pending_action.<state>` row to
 /// `signed_events` so the audit chain captures every governance

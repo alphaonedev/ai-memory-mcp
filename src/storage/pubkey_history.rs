@@ -220,11 +220,7 @@ fn authorize_and_append_version(
 /// One key hand-off of a verified lineage chain, replayed by
 /// [`restore_lineage_bindings_no_tx`]: the successor key, the authority the
 /// verified record grants, and the ledger `bound_at` for the version.
-pub(crate) struct LineageRebindStep {
-    pub(crate) pubkey_b64: String,
-    pub(crate) proof: crate::identity::pubkey_bind::PossessionProof,
-    pub(crate) bound_at: String,
-}
+pub(crate) use crate::store::sal_types::LineageRebindStep;
 
 /// v1.0.0 #10027 — replay a VERIFIED lineage chain's key hand-offs into the
 /// destination ledger during a portability restore, inside the caller's
@@ -664,44 +660,7 @@ pub fn bind_agent_pubkey_with_keypair(
     bind_agent_pubkey_with_signing_key(conn, agent_id, signing)
 }
 
-/// v1.0.0 #3464 — one row of the append-only `agent_pubkey_history` ledger:
-/// a key an agent was bound to, and the window over which it was the live
-/// binding.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentPubkeyVersion {
-    /// The agent this key was bound to.
-    pub agent_id: String,
-    /// Dense, 1-based version. Also the stable handle a delegation or
-    /// capability grant cites to say WHICH key issued it.
-    pub version: i64,
-    /// The bound key (URL-safe-no-pad base64), never rewritten.
-    pub pubkey_b64: String,
-    /// Which authority admitted the binding — see
-    /// [`crate::identity::pubkey_bind::BindAuthority`], plus the
-    /// `legacy_unproven` token the v97 backfill stamps on bindings that
-    /// predate the proof-of-possession gate.
-    pub bind_authority: String,
-    /// The consumed challenge nonce, when the authority was a possession
-    /// proof.
-    pub proof_nonce: Option<String>,
-    /// RFC3339 instant the key became live (window start, inclusive).
-    pub bound_at: String,
-    /// RFC3339 instant the key stopped being live (window end, EXCLUSIVE);
-    /// `None` while the key is the current binding.
-    pub superseded_at: Option<String>,
-}
-
-/// Backend-blind historical candidates. With history, never fall back to a
-/// current/unversioned key; cryptography must select exactly one. Without
-/// history, the sole candidate may be the permitted legacy flat binding.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttestationPubkeyAt {
-    /// Timestamp-eligible history keys, or at most one legacy flat key when no
-    /// history exists at all.
-    pub candidate_pubkeys_b64: Vec<String>,
-    /// Whether the durable history ledger contains any row for this agent.
-    pub history_exists: bool,
-}
+pub use crate::store::sal_types::{AgentPubkeyVersion, AttestationPubkeyAt};
 
 fn map_agent_pubkey_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentPubkeyVersion> {
     Ok(AgentPubkeyVersion {

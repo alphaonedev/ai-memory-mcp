@@ -189,38 +189,11 @@ pub fn forget_scrub_cid_genesis(conn: &Connection, id: &str) -> Result<()> {
 ///   plaintext-at-rest (or a legacy `0x02` per-agent envelope with no
 ///   per-record key to destroy), so it could only be ROW-DELETED + tombstoned.
 ///   NOT crypto-erased — the honest limit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ErasureKind {
-    /// Encrypted per-record row: the envelope key was destroyed.
-    KeyDestroyed,
-    /// Plaintext / legacy-encrypted row: row-deleted + tombstoned only.
-    RowDeletedTombstoned,
-}
+pub use crate::store::sal_types::ErasureKind;
 
-impl ErasureKind {
-    /// The canonical wire/attestation string for this erasure kind.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::KeyDestroyed => "key-destroyed",
-            Self::RowDeletedTombstoned => "row-deleted-tombstoned",
-        }
-    }
-}
-
-/// #1956 [R56] — actor recorded on an erasure attestation when an autonomous
-/// substrate eviction (TTL / byte-cap) drove the delete, with no human/agent
-/// caller in scope.
-pub const CRYPTO_ERASE_ACTOR_SUBSTRATE: &str = "substrate:eviction";
-
-/// #1956 [R56] — actor recorded on an erasure attestation for a `forget` with
-/// no identifiable caller/owner (both backends share this fallback).
-pub const CRYPTO_ERASE_ACTOR_FORGET: &str = "substrate:forget";
-
-/// #3192 — actor recorded on an erasure attestation for a single-row
-/// `delete` (MCP / HTTP / CLI / inbound `deletions[]`) when the victim
-/// row has no owner `agent_id`. Postgres twin uses the same string.
-pub const CRYPTO_ERASE_ACTOR_DELETE: &str = "substrate:delete";
+pub use crate::models::vocab::{
+    CRYPTO_ERASE_ACTOR_DELETE, CRYPTO_ERASE_ACTOR_FORGET, CRYPTO_ERASE_ACTOR_SUBSTRATE,
+};
 
 /// #1956 [R56] — canonical signable bytes for a `substrate.crypto_erase`
 /// erasure attestation. Identity + erasure-kind + actor + time ONLY (NEVER

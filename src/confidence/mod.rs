@@ -116,7 +116,7 @@ impl Default for DeriveContext {
 /// have meaningful corroboration through the `access_count`
 /// promotion loop, so the half-life acts as a soft-floor rather
 /// than a hard expiry.
-pub const DEFAULT_HALF_LIFE_DAYS: f64 = 30.0;
+pub use crate::models::vocab::DEFAULT_HALF_LIFE_DAYS;
 
 /// Deterministically derive a confidence value from row signals.
 ///

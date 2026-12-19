@@ -17,8 +17,7 @@ use super::*;
 /// payload that names no source id or no `to_namespace`; both executors
 /// (`execute_pending_action` here, `PostgresStore::execute_pending_action`)
 /// refuse with it so the two backends stay byte-identical.
-pub const MSG_VERTICAL_STORE_PAYLOAD_INCOMPLETE: &str =
-    "vertical promote pending-store payload missing id or to_namespace";
+pub use crate::models::vocab::MSG_VERTICAL_STORE_PAYLOAD_INCOMPLETE;
 
 pub(crate) const TABLE_MEMORIES: &str = "memories";
 /// #9466 — the raw `metadata` text of the `memories` row `id`, unfiltered by
@@ -29,7 +28,7 @@ pub(crate) const MEMORY_METADATA_BY_ID_SQL: &str = "SELECT metadata FROM memorie
 pub(crate) const TABLE_ARCHIVED_MEMORIES: &str = "archived_memories";
 /// v70 / #1771 / #3250 — edge-preservation snapshot of `memory_links`.
 /// Named ONCE (pm-v3.1 hardcoded-literal ratchet: B17-B1a).
-pub(crate) const TABLE_ARCHIVED_MEMORY_LINKS: &str = "archived_memory_links";
+pub(crate) use crate::store::sal_sql_consts::TABLE_ARCHIVED_MEMORY_LINKS;
 
 pub(super) const SQL_DELETE_MEMORY_BY_ID: &str = "DELETE FROM memories WHERE id = ?1";
 /// Reused dynamic-query namespace-filter fragment (pm-v3.1 no-scattered-literals
@@ -40,7 +39,7 @@ pub(super) const SQL_FRAGMENT_AND_NAMESPACE_EQ: &str = " AND namespace = ?";
 /// severed-floor WARN. Named once so an operator greps a single string to see
 /// the whole lifecycle, and so the value cannot drift between the three sites
 /// (pm-v3.1 no-scattered-literals gate).
-pub(crate) const TRACE_TARGET_STANDARD_SEVERED: &str = "ai_memory::governance::standard_severed";
+pub(crate) use crate::models::vocab::TRACE_TARGET_STANDARD_SEVERED;
 
 /// #2503 — SEVER (not DELETE) every `namespace_meta` binding that points at a
 /// memory being reaped. See [`sever_namespace_standards`] for the full
@@ -147,12 +146,7 @@ pub(super) const SQL_LIST_ORDER_LIMIT: &str =
 /// and break the Ed25519 signature. Truncating at write time makes the
 /// shape stable across adapters. See `store/postgres.rs:3520-3543` for
 /// the full design context.
-#[must_use]
-pub fn truncate_to_microseconds(t: DateTime<Utc>) -> DateTime<Utc> {
-    use chrono::Timelike;
-    let micros = t.nanosecond() / 1_000;
-    t.with_nanosecond(micros * 1_000).unwrap_or(t)
-}
+pub use crate::models::sal_pure::truncate_to_microseconds;
 
 /// #3281 (audit-integrity, tamper-evident chain byte-parity) — canonicalize a
 /// caller-supplied `valid_until` into the ONE byte-form BOTH the sqlite and

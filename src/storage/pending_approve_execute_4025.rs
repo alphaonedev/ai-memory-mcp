@@ -65,29 +65,7 @@ const STATUS_APPROVED: &str = "approved";
 
 /// #4025 — outcome of a federated pending-action approval
 /// ([`approve_execute_pending_action`] and its postgres twin).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FederatedApproveOutcome {
-    /// The effect landed and the approval was committed after it. Carries the
-    /// executor's affected memory id.
-    Executed(Option<String>),
-    /// Consensus quorum not yet met; the vote was recorded, nothing executed.
-    VotePending { votes: usize, quorum: u32 },
-    /// The row is already `approved` AND carries the execution marker: the
-    /// converged state a redelivered decision finds once this funnel has
-    /// completed it.
-    AlreadyApproved,
-    /// The row is `approved` but carries NO execution marker (#4345): approved
-    /// before the marker existed, or through a local surface whose execution
-    /// failed or was interrupted (#4172). Whether its effect landed is
-    /// unknown; the redelivery is acknowledged (a retry could not fix it) but
-    /// reported, and `doctor` counts such rows.
-    AlreadyApprovedUnmarked,
-    /// No pending row with this id exists (converged no-op).
-    NotFound,
-    /// Refused: approver not eligible, or the row carries a CONFLICTING
-    /// decision (`rejected` / `expired`). Carries the operator-facing reason.
-    Refused(String),
-}
+pub use crate::store::sal_types::FederatedApproveOutcome;
 
 /// #4345 — the reserved `payload` key holding the RFC3339 stamp of the moment
 /// an approved action's effect landed (module docs).

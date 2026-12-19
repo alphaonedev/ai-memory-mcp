@@ -4,11 +4,14 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use super::*;
 use crate::db;
 use crate::identity::keypair::{self, AgentKeypair};
-use crate::identity::lineage::{RECOVERY_GUARDIAN_PUBKEYS_ENV, RECOVERY_THRESHOLD_ENV};
+use crate::identity::lineage::{
+    RECOVERY_GUARDIAN_PUBKEYS_ENV, RECOVERY_THRESHOLD_ENV, RecoveryAttestation,
+};
 use crate::models::Memory;
 use crate::storage::connection::WriteTxn;
 use crate::storage::row_attest::Outcome;

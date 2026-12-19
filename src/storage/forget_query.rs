@@ -439,11 +439,10 @@ pub fn forget_tombstone_signing_body(
 /// Tracing target shared by every resurrection-guard drop site (sqlite +
 /// both postgres funnels) so the forget-tombstone audit signal is one
 /// greppable stream.
-pub const FORGET_TOMBSTONE_TRACE_TARGET: &str = "forget.tombstone";
+pub use crate::models::vocab::FORGET_TOMBSTONE_TRACE_TARGET;
 
 /// The one resurrection-guard drop message, shared across backends.
-pub const FORGET_TOMBSTONE_DROP_MSG: &str =
-    "rejected inbound federation write for a forgotten id (resurrection guard)";
+pub use crate::models::vocab::FORGET_TOMBSTONE_DROP_MSG;
 
 /// v1.0.0 #4029 — the ONE audit line every resurrection-guard drop site
 /// emits (sqlite admission funnels + the postgres `tombstone_serial_4029`

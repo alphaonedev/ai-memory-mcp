@@ -1182,8 +1182,15 @@ pub mod write_events;
 #[cfg(feature = "sal")]
 pub mod migrate;
 
+// Always compiled so `crate::store::sal_*` pure leaf modules are available to
+// non-`sal` SQLite builds; SAL traits and concrete adapters stay gated inside
+// `src/store/mod.rs` on `#[cfg(feature = "sal")]`, and `store` stays
+// crate-private when `sal` is disabled so default builds do not expand the
+// public semver surface.
 #[cfg(feature = "sal")]
 pub mod store;
+#[cfg(not(feature = "sal"))]
+pub(crate) mod store;
 
 // ---------------------------------------------------------------------------
 // Router construction

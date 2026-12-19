@@ -130,7 +130,7 @@ pub fn list_namespaces(conn: &Connection) -> Result<Vec<NamespaceCount>> {
 /// than this many `(namespace, count)` rows — bounds memory + time.
 /// Shared by the sqlite + postgres taxonomy paths and the HTTP / MCP
 /// taxonomy surfaces so all four clamp identically.
-pub const TAXONOMY_MAX_LIMIT: usize = 10_000;
+pub use crate::models::vocab::TAXONOMY_MAX_LIMIT;
 
 /// Default group budget for taxonomy listings when the caller passes
 /// no explicit `limit` (HTTP `/api/v1/namespaces`, MCP
@@ -448,12 +448,12 @@ pub fn fold_taxonomy_groups(
 /// passes no explicit limit. Mirrored by the postgres SAL adapter
 /// (`src/store/postgres.rs::list_by_source_uri`) so both backends
 /// page identically.
-pub const LIST_DEFAULT_CAP: usize = 200;
+pub use crate::models::vocab::LIST_DEFAULT_CAP;
 
 /// Hard ceiling on rows returned by the memory list/search surfaces.
 /// One shared knob across the sqlite + postgres SAL adapters; same
 /// family as `KG_TIMELINE_MAX_LIMIT` / `KG_QUERY_MAX_LIMIT`.
-pub const LIST_MAX_LIMIT: usize = 1000;
+pub use crate::models::vocab::LIST_MAX_LIMIT;
 
 /// Post-clamp `usize → i64` conversion fallback for list/query limits.
 /// Unreachable in practice (values are already clamped to at most

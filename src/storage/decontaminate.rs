@@ -29,11 +29,8 @@
 //!   discovering `draft`/`active` routines whose `template`, `parameters`, or
 //!   `metadata` references any contaminated memory id in the rewind set.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
-
-use base64::Engine as _;
-use sha2::{Digest, Sha256};
 
 use super::Result;
 use super::contamination_marker::{
@@ -44,56 +41,24 @@ use crate::models::{AttestLevel, LifecycleState, RoutineState};
 /// Domain separator for operator-key-attested `swarm.decontaminate` events
 /// (`G-13c`). Prevents cross-protocol signature replay with governance-rule,
 /// daemon, or recorder signatures.
-pub const OPERATOR_DECONTAMINATE_DOMAIN: &[u8] = b"ai-memory:operator-decontaminate:v1\x00";
-
-/// Key-attribution prefix for operator-key-signed decontamination events.
-pub const OPERATOR_KEY_ID_PREFIX: &str = "operator:";
-
-/// Key-attribution label for daemon-key-signed decontamination events.
-pub const DAEMON_SIGNER_KEY_ID: &str = "daemon";
-
-/// Key-attribution label when neither an operator key nor a daemon key signed
-/// the decontamination event.
-pub const UNSIGNED_SIGNER_KEY_ID: &str = "unsigned";
-
-/// JSON field name carrying key attribution (`"operator:<fp16>"` / `"daemon"` / `"unsigned"`).
-pub(crate) const SIGNER_KEY_ID_KEY: &str = "signer_key_id";
+pub use crate::models::sal_pure::clamp_subtree_depth;
+pub(crate) use crate::models::vocab::AUTO_FREEZE_ELIGIBLE_STATES;
+pub(crate) use crate::store::sal_quarantine::SIGNER_KEY_ID_KEY;
+pub use crate::store::sal_quarantine::{
+    DAEMON_SIGNER_KEY_ID, OPERATOR_DECONTAMINATE_DOMAIN, OPERATOR_KEY_ID_PREFIX,
+    OperatorDecontaminateKey, SubtreeDecontaminateReport, UNSIGNED_SIGNER_KEY_ID,
+    operator_decontaminate_signing_preimage, pubkey_fingerprint,
+};
 
 /// Shared SQLite SELECT of `(lifecycle_state, metadata)` by memory id.
 const SELECT_STATE_META_SQL: &str = "SELECT lifecycle_state, metadata FROM memories WHERE id = ?1";
-
-/// Routine states eligible for transition to `frozen` during `swarm_rewind`
-/// (`G-17`). Matches both `RoutineState::Draft` (`"draft"`) and `"active"`.
-pub(crate) const AUTO_FREEZE_ELIGIBLE_STATES: [&str; 2] = ["draft", "active"];
 
 /// Maximum nesting depth visited when walking routine JSON blobs for memory-id
 /// references (`unbounded-cost` guard: prevents stack overflow or pathological
 /// nesting cost).
 const MAX_JSON_WALK_DEPTH: usize = 64;
 
-/// Validated operator Ed25519 signing key for optional `swarm.decontaminate`
-/// attestation (`G-13c`, CBC-03).
-///
-/// The raw secret seed is never formatted in `Debug` output or logs.
-pub struct OperatorDecontaminateKey {
-    signing_key: ed25519_dalek::SigningKey,
-}
-
-impl std::fmt::Debug for OperatorDecontaminateKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OperatorDecontaminateKey")
-            .field(SIGNER_KEY_ID_KEY, &self.signer_key_id())
-            .finish_non_exhaustive()
-    }
-}
-
 impl OperatorDecontaminateKey {
-    /// Wrap an already-validated Ed25519 signing key.
-    #[must_use]
-    pub fn from_signing_key(signing_key: ed25519_dalek::SigningKey) -> Self {
-        Self { signing_key }
-    }
-
     /// Load an operator Ed25519 signing key from `path` using the hardened
     /// single-handle `0600` + 32-byte seed loader (`cli::rules::load_operator_signing_key`).
     ///
@@ -103,65 +68,8 @@ impl OperatorDecontaminateKey {
     /// looser than `0600` on Unix, or is not exactly 32 bytes.
     pub fn load_from_path(path: &Path) -> Result<Self> {
         let signing_key = crate::cli::rules::load_operator_signing_key(path)?;
-        Ok(Self { signing_key })
+        Ok(Self::from_signing_key(signing_key))
     }
-
-    /// Return the corresponding Ed25519 verifying (public) key.
-    #[must_use]
-    pub fn verifying_key(&self) -> ed25519_dalek::VerifyingKey {
-        self.signing_key.verifying_key()
-    }
-
-    /// 16 lowercase hex chars of `SHA-256(verifying_key_bytes)` — matches
-    /// `cli::rules::pub_fingerprint`.
-    #[must_use]
-    pub fn fingerprint(&self) -> String {
-        pubkey_fingerprint(&self.verifying_key().to_bytes())
-    }
-
-    /// Stable key-attribution string recorded in the audit payload and report:
-    /// `"operator:<16-hex-fingerprint>"`.
-    #[must_use]
-    pub fn signer_key_id(&self) -> String {
-        format!("{OPERATOR_KEY_ID_PREFIX}{}", self.fingerprint())
-    }
-
-    /// URL-safe base64 (no padding) encoding of the 32-byte verifying key.
-    #[must_use]
-    pub fn pubkey_b64(&self) -> String {
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.verifying_key().to_bytes())
-    }
-
-    /// Crate-internal clone used strictly to move a validated operator key
-    /// across a `tokio::task::spawn_blocking` boundary (#10749).
-    #[cfg(feature = "sal")]
-    #[must_use]
-    pub(crate) fn clone_for_blocking(&self) -> Self {
-        Self {
-            signing_key: self.signing_key.clone(),
-        }
-    }
-}
-
-/// Deterministic 16-hex-char fingerprint of a 32-byte Ed25519 public key.
-#[must_use]
-pub fn pubkey_fingerprint(pub_bytes: &[u8; 32]) -> String {
-    let digest = Sha256::digest(pub_bytes);
-    hex::encode(&digest[..8])
-}
-
-/// Canonical domain-separated signing preimage for an operator-key-attested
-/// `swarm.decontaminate` event (`G-13c`).
-#[must_use]
-pub fn operator_decontaminate_signing_preimage(
-    payload_hash: &[u8],
-    cause_hash: Option<&[u8]>,
-) -> Vec<u8> {
-    let inner = crate::signed_events::signing_input_bytes(payload_hash, cause_hash);
-    let mut out = Vec::with_capacity(OPERATOR_DECONTAMINATE_DOMAIN.len() + inner.len());
-    out.extend_from_slice(OPERATOR_DECONTAMINATE_DOMAIN);
-    out.extend_from_slice(&inner);
-    out
 }
 
 /// Verify an operator-key-attested `swarm.decontaminate` [`SignedEvent`]
@@ -212,7 +120,7 @@ pub(crate) fn build_decontaminate_signed_event(
     if let Some(op_key) = operator_key {
         use ed25519_dalek::Signer as _;
         let preimage = operator_decontaminate_signing_preimage(&payload_hash, Some(cause_hash));
-        let sig = op_key.signing_key.sign(&preimage);
+        let sig = op_key.signing_key().sign(&preimage);
         let event = crate::signed_events::SignedEvent {
             id: uuid::Uuid::new_v4().to_string(),
             agent_id,
@@ -259,45 +167,6 @@ pub(crate) struct ReleasePlan {
     pub(crate) contaminated_from: Option<String>,
     /// The released marker's `stamped_at`, verbatim.
     pub(crate) stamped_at: Option<String>,
-}
-
-/// Outcome of an atomic subtree decontamination (`G-13b` + `G-13c`), shared
-/// identically across SQLite and PostgreSQL 19.0 as well as CLI and HTTP.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct SubtreeDecontaminateReport {
-    /// Requested root memory id of the contaminated subtree.
-    pub root_id: String,
-    /// `true` when this call performed zero writes (preview only).
-    pub dry_run: bool,
-    /// Number of existing rows inspected across `{root}` ∪ lineage descendants ∪ `contaminated_from`.
-    pub candidates_inspected: usize,
-    /// Number of `contaminated` rows restored (or that would be restored on `dry_run`).
-    pub released_count: usize,
-    /// Sorted, deduplicated list of released memory ids.
-    pub released_ids: Vec<String>,
-    /// Map of `memory_id -> restored lifecycle_state` for every released row.
-    pub restored_states: BTreeMap<String, String>,
-    /// Candidate rows already in a recall-visible state (idempotent no-op).
-    pub already_open: usize,
-    /// Candidate rows in another system-only state (`quarantined`/`tombstoned`), left untouched.
-    pub skipped_system_only: usize,
-    /// The single `swarm.decontaminate` signed audit event id appended (`None` on dry-run or 0 released).
-    pub signed_event_id: Option<String>,
-    /// Stored `attest_level` of the appended audit event (`None` if no event was written).
-    pub attest_level: Option<String>,
-    /// Key attribution (`"operator:<fp16>"`, `"daemon"`, or `"unsigned"`; `None` if no event written).
-    pub signer_key_id: Option<String>,
-    /// `true` when the appended event carried a verified cryptographic signature.
-    pub signature_verified: bool,
-}
-
-/// Clamp an optional subtree decontamination depth into `1..=LINEAGE_MAX_DEPTH`.
-#[must_use]
-pub fn clamp_subtree_depth(max_depth: Option<usize>) -> usize {
-    max_depth
-        .filter(|&d| d >= 1)
-        .unwrap_or(super::LINEAGE_MAX_DEPTH)
-        .min(super::LINEAGE_MAX_DEPTH)
 }
 
 /// The release instant, truncated to microseconds so the RFC 3339 string
@@ -987,7 +856,7 @@ pub(crate) fn freeze_routines_in_tx_sqlite(
 /// `tracing` target of the operator route-OUT WARNs (#2402 release and the
 /// R2.5 decontaminate) on both backends — one name, so a log filter set for
 /// one catches both.
-pub(crate) const QUARANTINE_TRACE_TARGET: &str = "ai_memory::quarantine";
+pub(crate) use crate::models::vocab::QUARANTINE_TRACE_TARGET;
 
 /// The fleet-watchable signal of a single-row decontaminate, shared by both
 /// backends (identifying fields only, never content).
