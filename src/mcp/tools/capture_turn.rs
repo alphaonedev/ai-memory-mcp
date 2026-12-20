@@ -56,20 +56,18 @@
 //! `dedup_hit: false` + a placeholder memory_id so the wire shape
 //! is exercisable from MCP clients during the implementation cycle.
 
-use crate::models::field_names;
 use std::time::Instant;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as B64_STD;
-use schemars::JsonSchema;
-use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::mcp::param_names;
 use crate::mcp::tool_schema::McpTool;
-use crate::models::{Memory, MemoryKind, Tier};
-use crate::signed_events::{self, SignedEvent};
+use crate::models::field_names;
+
+#[path = "capture_turn/prepare.rs"]
+mod prepare;
+
+pub use prepare::MemoryCaptureTurnRequest;
 
 /// Env var carrying the operator's per-host Ed25519 pubkey allowlist
 /// for L4 `memory_capture_turn` signature verification (#1414).
@@ -87,131 +85,6 @@ pub(crate) const L4_HOST_PUBKEY_ALLOWLIST_ENV: &str = "AI_MEMORY_L4_HOST_PUBKEY_
 /// gate (deny-message verb + the `action` field on ask/pending
 /// envelopes). File-local: no other surface uses this label.
 const ACTION_CAPTURE_TURN: &str = "capture_turn";
-
-/// `memory_capture_turn` request body per RFC-0001 §"Tool input schema".
-///
-/// Field-by-field doc comments become the schemars-generated
-/// `description` strings in the MCP `inputSchema`. The schema doubles
-/// as the wire contract for every MCP-aware host that volunteers
-/// turns.
-// Per the #1052 wire-truthfulness decision (Agent-4 F2): no MCP
-// tool-request struct carries `deny_unknown_fields`. The wire schema
-// must not advertise `additionalProperties: false` while the runtime
-// stays permissive. For an L4 multi-host ingest surface this is
-// load-bearing — a host that adds a top-level field must not have its
-// turns rejected wholesale (the #1052 rationale cites exactly "clients
-// with newer field sets"). Unknown extra fields are tolerated and
-// ignored; missing REQUIRED fields still error via serde. Arbitrary
-// host-specific data belongs in `metadata`.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-pub struct MemoryCaptureTurnRequest {
-    /// Opaque identifier the host issues per conversation session.
-    /// Stable across turns within a session; distinct across
-    /// sessions. Used as one half of the dedup key
-    /// `(host_session_id, host_turn_index)`.
-    pub host_session_id: String,
-
-    /// Monotonically increasing per-`(host_session_id)` turn counter.
-    /// Starts at 0 for the first turn. The substrate uses
-    /// `(host_session_id, host_turn_index)` as the canonical dedup
-    /// key so re-delivery of the same turn is idempotent.
-    pub host_turn_index: i64,
-
-    /// Speaker classification — `user` / `assistant` / `tool_use` /
-    /// `tool_result` / `system` / `other`. Drives downstream
-    /// memory_kind assignment in the v0.8 decision-detector
-    /// classifier.
-    pub role: String,
-
-    /// Verbatim turn text. The substrate preserves this byte-for-byte;
-    /// classifiers run separately downstream via the existing
-    /// atomiser / curator surface.
-    pub content: String,
-
-    /// Identifier for the host implementation (e.g. `"claude-code"`,
-    /// `"codex"`, `"gemini"`, `"cursor"`, `"cline"`). Surfaced in the
-    /// audit trail + the operator-facing per-host coverage report.
-    /// When omitted, defaults to `"unknown"`.
-    #[serde(default)]
-    pub host_kind: Option<String>,
-
-    /// Version string for the host implementation. Surfaced in the
-    /// audit trail so future format drift can be diagnosed by host
-    /// version.
-    #[serde(default)]
-    pub host_version: Option<String>,
-
-    /// **IGNORED** (#3171). Each entry is `{tool: string, brief: string}`.
-    /// The field is parsed and wire-stable so hosts can populate it without
-    /// breakage, but it is NOT persisted anywhere — the earlier claim that
-    /// "the substrate preserves the list verbatim" was false; nothing reads
-    /// it after deserialization. Reserved for the atom-per-tool indexing
-    /// that will give it meaning; until then, anything you send here is
-    /// dropped.
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub tool_calls: Vec<ToolCallSummary>,
-
-    /// RFC3339 instant the host emitted the turn. Used as the
-    /// recovered memory's `created_at` so the timeline matches the
-    /// original conversation rather than the capture-call wall-clock.
-    /// When omitted, the substrate stamps with its current clock.
-    #[serde(default)]
-    pub timestamp_iso: Option<String>,
-
-    /// Optional Ed25519 signature over the canonical-bytes encoding
-    /// `host_session_id || 0x00 || host_turn_index || 0x00 || role ||
-    /// 0x00 || content`. When present + verified, the substrate
-    /// writes `attest_level = "signed_by_peer"` on the resulting
-    /// memory. When absent, `attest_level = "self_signed"`.
-    #[serde(default)]
-    pub host_signature_b64: Option<String>,
-
-    /// Ed25519 pubkey the substrate should verify
-    /// `host_signature_b64` against. The pubkey MUST be pre-enrolled
-    /// via the existing federation peer-allowlist mechanism.
-    /// Unenrolled pubkeys cause the call to fail with
-    /// `HOST_PUBKEY_NOT_ENROLLED`.
-    #[serde(default)]
-    pub host_pubkey_b64: Option<String>,
-
-    /// Substrate namespace the turn lands in. Defaults to the
-    /// agent's resolved default namespace per the calling context.
-    #[serde(default)]
-    pub namespace: Option<String>,
-
-    /// Optional arbitrary metadata the host wants to preserve
-    /// alongside the turn. Reserved keys (`agent_id`, `entity_id`,
-    /// `mentioned_entity_id`) follow the existing
-    /// `crate::validate::RequestValidator` rules.
-    #[serde(default)]
-    pub metadata: Option<Value>,
-
-    // v0.9.0 G10.1 (#1827) — optional macaroon capability token. Plain `//`
-    // so schemars emits only the concise attribute description.
-    #[serde(default)]
-    #[schemars(
-        description = "#1827 capability token (cap1:..) — may flip a governance Deny/Pending on this turn capture to Allow within its caveats."
-    )]
-    pub capability: Option<String>,
-}
-
-/// Summary of one tool call within an assistant turn. Mirrors the
-/// `crate::recover::parsers::ToolCallSummary` shape so L2/L3 +
-/// L4 capture surfaces produce the same downstream memory shape.
-// Wire-truthful permissive per #1052 (see MemoryCaptureTurnRequest).
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[allow(dead_code)] // Skeleton phase — fields read by the storage
-// transaction landing in the follow-up slice.
-pub struct ToolCallSummary {
-    /// Tool name (e.g. `"Bash"`, `"Read"`,
-    /// `"mcp__memory__memory_store"`).
-    pub tool: String,
-    /// One-line target/brief. For `Bash`, the `description` arg; for
-    /// `Read`, the file path; for an MCP tool, the first 1-2 fields
-    /// of the request struct. Truncated to 200 chars by convention.
-    pub brief: String,
-}
 
 /// Zero-sized `McpTool` registration for the v0.7.0 D1.6 recipe.
 pub struct MemoryCaptureTurnTool;
@@ -570,215 +443,13 @@ pub(crate) fn handle_capture_turn_mcp(
 
 /// v0.7.0 #1416 — backend-agnostic preparation of an L4 capture write.
 ///
-/// Performs every step that does NOT touch the database — agent_id
-/// agreement (#1413), canonical-bytes hashing, host-signature
-/// verification (#1414), and construction of the [`Memory`] plus the
-/// [`SignedEvent`] audit row (#1415) — and returns a ready-to-write
-/// [`crate::models::CaptureTurnWrite`]. Both surfaces hand the bundle to
-/// the dedup-keyed transaction: the MCP sqlite handler via
-/// `crate::storage::capture_turn_idempotent`, the HTTP route via
-/// `app.store.capture_turn_idempotent` (sqlite OR postgres). Keeping the
-/// verification here means it is enforced identically across both
-/// surfaces and both backends — no adapter can skip it.
+/// Delegates to [`prepare::prepare_capture_turn_with_enrolled`] using
+/// [`is_host_pubkey_enrolled`] (backed by [`L4_HOST_PUBKEY_ALLOWLIST_ENV`]).
 pub(crate) fn prepare_capture_turn(
     req: &MemoryCaptureTurnRequest,
     caller: &str,
 ) -> Result<crate::models::CaptureTurnWrite, String> {
-    // #1413 — agent_id agreement. A caller-stamped `metadata.agent_id`
-    // MUST equal the resolved caller, else an attacker with access to
-    // the surface could forge memories attributed to other identities.
-    if let Some(meta_agent) = req
-        .metadata
-        .as_ref()
-        .and_then(|v| v.get(param_names::AGENT_ID))
-        .and_then(|v| v.as_str())
-        && meta_agent != caller
-    {
-        return Err(format!(
-            "INVALID_INPUT: metadata.agent_id ({meta_agent:?}) does not match resolved caller ({caller:?})"
-        ));
-    }
-
-    // #1414 — canonical-bytes + host-signature verification. Cases:
-    //   (sig, pubkey) both Some → check allowlist + verify Ed25519
-    //   exactly one Some → INVALID_INPUT (paired-fields contract)
-    //   both None → unsigned ("self_signed") capture path
-    let canonical = format!(
-        "{}\0{}\0{}\0{}",
-        &req.host_session_id, req.host_turn_index, &req.role, &req.content
-    );
-    let sha_vec = {
-        let mut hasher = Sha256::new();
-        hasher.update(canonical.as_bytes());
-        hasher.finalize().to_vec()
-    };
-
-    let (sig_bytes_opt, attest_level): (Option<Vec<u8>>, String) =
-        verify_host_signature(req, canonical.as_bytes())?;
-
-    let host_kind = req.host_kind.as_deref().unwrap_or("unknown").to_string();
-    let now_iso = chrono::Utc::now().to_rfc3339();
-    let created_at = req.timestamp_iso.clone().unwrap_or_else(|| now_iso.clone());
-
-    let mut tags = vec![
-        "captured-via-l4".to_string(),
-        format!("host:{host_kind}"),
-        format!("role:{}", req.role),
-        format!("attest:{attest_level}"),
-    ];
-    if let Some(hv) = req.host_version.as_deref() {
-        tags.push(format!("host-version:{hv}"));
-    }
-
-    // Title MUST be unique per (host_session_id, host_turn_index)
-    // because the substrate's `storage::insert` upserts on
-    // `(title, namespace)`; without host_session_id in the title,
-    // two distinct sessions whose turn N has the same role would
-    // collide on the same memory row.
-    let title = format!(
-        "L4 capture {} {} turn {} ({})",
-        host_kind, req.host_session_id, req.host_turn_index, req.role
-    );
-
-    // #1413 — stamp `metadata.agent_id` with the resolved caller so the
-    // inserted memory carries the authenticated identity. Synthesize an
-    // object when absent; patch when present without agent_id; preserve
-    // verbatim when present with a matching agent_id (checked above).
-    let metadata = {
-        let mut m = req.metadata.clone().unwrap_or_else(|| json!({}));
-        // #8443 (arXiv 2610.38209): `content_principal` is server-stamped; a
-        // caller-supplied value is dropped on this ingress too (MCP, HTTP, CLI
-        // and both backends share this builder).
-        crate::role_grounding::strip_content_principal(&mut m);
-        if let Some(obj) = m.as_object_mut() {
-            obj.entry("agent_id".to_string())
-                .or_insert_with(|| Value::String(caller.to_string()));
-            // #3548 — persist the L4 write attestation this path COMPUTES
-            // (`self_signed` for an unsigned capture, `signed_by_peer` for a
-            // host-signed one) onto the memory's OWN `metadata.attest_level`,
-            // matching this fn's documented contract and the `signed_events`
-            // row / response envelope that already carry it. Before this the
-            // captured memory carried NO attest_level, so recall's
-            // `content_attestation` (a verbatim pass-through of this field)
-            // under-reported every captured turn as `claimed` — the stamp was
-            // missing at the WRITER, not misread at the reader.
-            // The value passes the OWNER's gate (`identity::verify`): a member
-            // of the closed memory stamp set or a refused write — never an
-            // unlisted fifth value stamped by accident (#3548).
-            let stamped = crate::identity::verify::memory_stamp_value(&attest_level)?;
-            obj.insert(
-                field_names::ATTEST_LEVEL.to_string(),
-                Value::String(stamped.to_string()),
-            );
-        }
-        // v1.0.0 (#1945, spec §4) — a captured turn's `Observation` kind is
-        // assigned by the L4 capture channel, not caller-declared:
-        // `channel_derived` provenance.
-        crate::models::KindProvenance::ChannelDerived.stamp(&mut m);
-        m
-    };
-
-    let mem = Memory {
-        id: uuid::Uuid::new_v4().to_string(),
-        tier: Tier::Long,
-        // v0.7.0 F-E4 fix (#1436): route through DEFAULT_NAMESPACE
-        // SSOT at src/lib.rs:266 instead of the bare literal.
-        namespace: req
-            .namespace
-            .clone()
-            .unwrap_or_else(|| crate::DEFAULT_NAMESPACE.to_string()),
-        title,
-        content: req.content.clone(),
-        tags,
-        priority: 5,
-        confidence: 1.0,
-        source: "host".to_string(),
-        metadata,
-        created_at,
-        updated_at: now_iso.clone(),
-        last_accessed_at: Some(now_iso.clone()),
-        memory_kind: MemoryKind::Observation,
-        ..Memory::default()
-    };
-
-    // v0.7.0 #1415 — audit-chain row appended inside the same tx as the
-    // data rows (by the store method) so audit can prove L4 caught the
-    // turn; attest_level reflects whether the host provided a verified
-    // Ed25519 signature (#1414).
-    let signed_event = SignedEvent {
-        id: uuid::Uuid::new_v4().to_string(),
-        agent_id: caller.to_string(),
-        event_type: signed_events::event_types::MEMORY_CAPTURE_TURN.to_string(),
-        payload_hash: sha_vec.clone(),
-        signature: sig_bytes_opt,
-        attest_level,
-        timestamp: now_iso,
-        ..SignedEvent::default()
-    };
-
-    Ok(crate::models::CaptureTurnWrite {
-        memory: mem,
-        sha256: sha_vec,
-        host_kind,
-        host_session_id: req.host_session_id.clone(),
-        host_turn_index: req.host_turn_index,
-        recovered_at_ms: chrono::Utc::now().timestamp_millis(),
-        signed_event,
-    })
-}
-
-/// v0.7.0 #1414 — parse + verify the host signature pair, returning
-/// `(sig_bytes_opt, attest_level)` for downstream use in the
-/// signed_events row.
-///
-/// Contract:
-/// - both `host_signature_b64` and `host_pubkey_b64` present →
-///   pubkey allowlist check → Ed25519 verify → ("signed_by_peer")
-/// - exactly one of the two present → `INVALID_INPUT` (paired-fields)
-/// - both absent → (`None`, "self_signed")
-fn verify_host_signature(
-    req: &MemoryCaptureTurnRequest,
-    canonical_bytes: &[u8],
-) -> Result<(Option<Vec<u8>>, String), String> {
-    match (req.host_signature_b64.as_deref(), req.host_pubkey_b64.as_deref()) {
-        (None, None) => Ok((None, crate::models::AttestLevel::SelfSigned.as_str().to_string())),
-        (Some(_), None) | (None, Some(_)) => Err(
-            "INVALID_INPUT: host_signature_b64 and host_pubkey_b64 must both be present or both absent"
-                .to_string(),
-        ),
-        (Some(sig_b64), Some(pubkey_b64)) => {
-            let pubkey_bytes = B64_STD
-                .decode(pubkey_b64)
-                .map_err(|e| format!("INVALID_INPUT: host_pubkey_b64 not valid base64: {e}"))?;
-            let pubkey_arr: [u8; 32] = pubkey_bytes.try_into().map_err(|_| {
-                "INVALID_INPUT: host_pubkey_b64 must decode to 32 bytes (Ed25519)".to_string()
-            })?;
-
-            if !is_host_pubkey_enrolled(&pubkey_arr) {
-                return Err(format!("HOST_PUBKEY_NOT_ENROLLED: {pubkey_b64}"));
-            }
-
-            let verifying_key = ed25519_dalek::VerifyingKey::from_bytes(&pubkey_arr).map_err(
-                |e| format!("INVALID_INPUT: host_pubkey_b64 not a valid Ed25519 key: {e}"),
-            )?;
-
-            let sig_bytes = B64_STD
-                .decode(sig_b64)
-                .map_err(|e| format!("INVALID_INPUT: host_signature_b64 not valid base64: {e}"))?;
-            let sig_arr: [u8; 64] = sig_bytes.clone().try_into().map_err(|_| {
-                "INVALID_INPUT: host_signature_b64 must decode to 64 bytes (Ed25519)".to_string()
-            })?;
-            let signature = ed25519_dalek::Signature::from_bytes(&sig_arr);
-
-            verifying_key
-                .verify_strict(canonical_bytes, &signature)
-                .map_err(|e| {
-                    format!("INVALID_INPUT: signature_verification_failed: {e}")
-                })?;
-
-            Ok((Some(sig_bytes), crate::models::AttestLevel::SignedByPeer.as_str().to_string()))
-        }
-    }
+    prepare::prepare_capture_turn_with_enrolled(req, caller, is_host_pubkey_enrolled)
 }
 
 /// Check the env-var allowlist for a host pubkey. Re-reads the env
@@ -787,6 +458,9 @@ fn verify_host_signature(
 /// accepted (every signed-path call yields `HOST_PUBKEY_NOT_ENROLLED`)
 /// — the conservative default per the v0.7.0 sole-authority rule.
 fn is_host_pubkey_enrolled(pubkey: &[u8; 32]) -> bool {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD as B64_STD;
+
     let Ok(raw) = std::env::var(L4_HOST_PUBKEY_ALLOWLIST_ENV) else {
         return false;
     };
@@ -845,232 +519,28 @@ mod d1_6_1389_tests {
 
 #[cfg(test)]
 mod handler_tests {
-    //! Skeleton handler tests — the wire shape is stable; the
-    //! placeholder behavior is exercised here. The substantive
-    //! storage tests land in the follow-up commit alongside the
-    //! transactional path.
+    //! Root test fixtures + pinned #3393 / #3475 / #8168 items.
+    //! Remaining handler, signature, and identity tests live in
+    //! `capture_turn/capture_turn_tests.rs`.
     use super::*;
 
-    fn fresh_conn() -> rusqlite::Connection {
+    pub(super) fn fresh_conn() -> rusqlite::Connection {
         crate::storage::open(std::path::Path::new(":memory:")).expect("open in-memory db")
     }
 
-    /// Test helper — calls the handler with no MCP-handshake caller
-    /// (`None`). The agent_id agreement check at #1413 is a no-op
-    /// when the request body carries no `metadata.agent_id`, so
-    /// every legacy test continues to pass under the new signature.
-    fn call_handler(conn: &rusqlite::Connection, params: &Value) -> Result<Value, String> {
-        handle_capture_turn(conn, params, None)
-    }
-
-    #[test]
-    fn handler_accepts_minimal_request() {
-        let conn = fresh_conn();
-        let resp = call_handler(
-            &conn,
-            &json!({
-                "host_session_id": "session-a",
-                "host_turn_index": 0,
-                "role": "user",
-                "content": "hello"
-            }),
-        )
-        .expect("ok");
-        assert_eq!(resp["dedup_hit"].as_bool(), Some(false));
-        assert_eq!(resp["layer"].as_str(), Some("L4"));
-        assert!(resp["memory_id"].as_str().is_some());
-    }
-
-    #[test]
-    fn handler_rejects_missing_required_fields() {
-        let conn = fresh_conn();
-        let resp = call_handler(&conn, &json!({ "host_session_id": "x" }));
-        let err = resp.expect_err("missing required fields must error");
-        assert!(
-            err.starts_with("INVALID_INPUT"),
-            "error must use INVALID_INPUT prefix, got: {err}"
-        );
-    }
-
-    #[test]
-    fn handler_tolerates_unknown_fields_at_runtime() {
-        // #1052 wire-truthful contract: the schema does not advertise
-        // `additionalProperties: false`, so the runtime must tolerate
-        // (and ignore) unknown extra fields rather than reject the turn.
-        // Wider host compat — a host with a newer field set must not
-        // have its turns dropped wholesale.
-        let conn = fresh_conn();
-        let resp = call_handler(
-            &conn,
-            &json!({
-                "host_session_id": "session-a",
-                "host_turn_index": 0,
-                "role": "user",
-                "content": "hello",
-                "an_unknown_extra_field": "tolerated and ignored"
-            }),
-        )
-        .expect(
-            "unknown extra fields are tolerated at runtime (post-#1052 wire-truthful contract)",
-        );
-        assert_eq!(resp["layer"].as_str(), Some("L4"));
-        assert_eq!(resp["dedup_hit"].as_bool(), Some(false));
-    }
-
-    #[test]
-    fn handler_rejects_missing_required_field() {
-        // Permissive on UNKNOWN fields, but REQUIRED fields are still
-        // enforced by serde (no `#[serde(default)]`). A turn missing
-        // `content` must error rather than silently store an empty turn.
-        let conn = fresh_conn();
-        let err = call_handler(
-            &conn,
-            &json!({
-                "host_session_id": "session-a",
-                "host_turn_index": 0,
-                "role": "user"
-            }),
-        )
-        .expect_err("missing required `content` must error");
-        assert!(err.starts_with("INVALID_INPUT"), "got: {err}");
-    }
-
-    #[test]
-    fn handler_accepts_full_request_with_tool_calls() {
-        let conn = fresh_conn();
-        let resp = call_handler(
-            &conn,
-            &json!({
-                "host_session_id": "session-a",
-                "host_turn_index": 5,
-                "role": "assistant",
-                "content": "running command",
-                "host_kind": "claude-code",
-                "host_version": "1.0.0",
-                "tool_calls": [
-                    {"tool": "Bash", "brief": "list files"}
-                ],
-                "timestamp_iso": "2026-05-28T12:00:00Z",
-                "namespace": "test"
-            }),
-        )
-        .expect("ok");
-        // Post-storage-tx: memory_id is a UUID. dedup_hit=false on
-        // the first call. layer=L4 always.
-        assert_eq!(resp["dedup_hit"].as_bool(), Some(false));
-        assert_eq!(resp["layer"].as_str(), Some("L4"));
-        let memory_id = resp["memory_id"].as_str().expect("memory_id is a string");
-        assert!(!memory_id.is_empty(), "memory_id must be non-empty");
-    }
-
-    #[test]
-    fn handler_idempotent_on_same_session_turn() {
-        // Per RFC-0001 §"Idempotency contract": two calls with the
-        // same (host_session_id, host_turn_index) produce exactly
-        // one memory. The second call returns dedup_hit:true and
-        // the existing memory_id.
-        let conn = fresh_conn();
-        let first = call_handler(
-            &conn,
-            &json!({
-                "host_session_id": "session-idem",
-                "host_turn_index": 0,
-                "role": "user",
-                "content": "operator directive"
-            }),
-        )
-        .expect("first call ok");
-        assert_eq!(first["dedup_hit"].as_bool(), Some(false));
-        let first_id = first["memory_id"].as_str().unwrap().to_string();
-
-        let second = call_handler(
-            &conn,
-            &json!({
-                "host_session_id": "session-idem",
-                "host_turn_index": 0,
-                "role": "user",
-                "content": "operator directive"
-            }),
-        )
-        .expect("second call ok");
-        assert_eq!(
-            second["dedup_hit"].as_bool(),
-            Some(true),
-            "second call must dedup-hit"
-        );
-        assert_eq!(
-            second["memory_id"].as_str().unwrap(),
-            first_id,
-            "second call returns the first call's memory_id"
-        );
-    }
-
-    #[test]
-    fn handler_distinct_session_turn_creates_separate_memories() {
-        let conn = fresh_conn();
-        let a = call_handler(
-            &conn,
-            &json!({
-                "host_session_id": "session-a",
-                "host_turn_index": 0,
-                "role": "user",
-                "content": "a"
-            }),
-        )
-        .expect("a ok");
-        let b = call_handler(
-            &conn,
-            &json!({
-                "host_session_id": "session-b",
-                "host_turn_index": 0,
-                "role": "user",
-                "content": "b"
-            }),
-        )
-        .expect("b ok");
-        let c = call_handler(
-            &conn,
-            &json!({
-                "host_session_id": "session-a",
-                "host_turn_index": 1,
-                "role": "user",
-                "content": "c"
-            }),
-        )
-        .expect("c ok");
-
-        assert_eq!(a["dedup_hit"].as_bool(), Some(false));
-        assert_eq!(b["dedup_hit"].as_bool(), Some(false));
-        assert_eq!(c["dedup_hit"].as_bool(), Some(false));
-
-        let a_id = a["memory_id"].as_str().unwrap();
-        let b_id = b["memory_id"].as_str().unwrap();
-        let c_id = c["memory_id"].as_str().unwrap();
-        assert_ne!(a_id, b_id, "distinct sessions produce distinct memories");
-        assert_ne!(a_id, c_id, "distinct turns produce distinct memories");
-        assert_ne!(b_id, c_id);
-    }
-
-    // ------------------------------------------------------------------
-    // #1414 host-signature verification coverage (2026-06-11). Drives the
-    // `verify_host_signature` + `is_host_pubkey_enrolled` signed-path
-    // arms via the pure `prepare_capture_turn` so no governance gate /
-    // connection is needed.
-    // ------------------------------------------------------------------
-
     /// Serialize the allowlist-env mutations across these tests.
-    fn allowlist_lock() -> std::sync::MutexGuard<'static, ()> {
+    pub(super) fn allowlist_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         LOCK.get_or_init(|| std::sync::Mutex::new(()))
             .lock()
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    struct AllowlistGuard {
+    pub(super) struct AllowlistGuard {
         prev: Option<String>,
     }
     impl AllowlistGuard {
-        fn set(value: Option<&str>) -> Self {
+        pub(super) fn set(value: Option<&str>) -> Self {
             let prev = std::env::var(L4_HOST_PUBKEY_ALLOWLIST_ENV).ok();
             unsafe {
                 match value {
@@ -1090,178 +560,6 @@ mod handler_tests {
                 }
             }
         }
-    }
-
-    /// Deserialize a request from a JSON object — the same path the
-    /// production handler uses (`serde_json::from_value`). Lets the
-    /// signed-path tests build requests without a `Default` impl.
-    fn req_from(v: Value) -> MemoryCaptureTurnRequest {
-        serde_json::from_value(v).expect("valid request shape")
-    }
-
-    /// Build a deterministic signing key + the canonical-bytes signature
-    /// for a `(session, turn, role, content)` tuple, mirroring the
-    /// substrate's canonical encoding, and return the request JSON +
-    /// the b64 pubkey for allowlist enrollment.
-    fn signed_req_json(
-        session: &str,
-        turn: i64,
-        role: &str,
-        content: &str,
-        key: &ed25519_dalek::SigningKey,
-    ) -> (Value, String) {
-        use ed25519_dalek::Signer;
-        let canonical = format!("{session}\0{turn}\0{role}\0{content}");
-        let sig = key.sign(canonical.as_bytes());
-        let pubkey_b64 = B64_STD.encode(key.verifying_key().to_bytes());
-        let sig_b64 = B64_STD.encode(sig.to_bytes());
-        let v = json!({
-            "host_session_id": session,
-            "host_turn_index": turn,
-            "role": role,
-            "content": content,
-            "host_signature_b64": sig_b64,
-            "host_pubkey_b64": pubkey_b64,
-        });
-        (v, pubkey_b64)
-    }
-
-    fn test_key() -> ed25519_dalek::SigningKey {
-        ed25519_dalek::SigningKey::from_bytes(&[7u8; 32])
-    }
-
-    #[test]
-    fn signed_path_enrolled_pubkey_verifies_signed_by_peer() {
-        let _g = allowlist_lock();
-        let key = test_key();
-        let (v, pubkey_b64) = signed_req_json("sess-sig", 0, "user", "signed content", &key);
-        let _env = AllowlistGuard::set(Some(&pubkey_b64));
-        let write = prepare_capture_turn(&req_from(v), "ai:caller").expect("verify ok");
-        assert_eq!(
-            write.signed_event.attest_level,
-            crate::models::AttestLevel::SignedByPeer.as_str()
-        );
-        assert!(write.signed_event.signature.is_some());
-    }
-
-    #[test]
-    fn signed_path_unenrolled_pubkey_refused() {
-        let _g = allowlist_lock();
-        let key = test_key();
-        let (v, _pubkey) = signed_req_json("sess-sig", 0, "user", "signed content", &key);
-        // Allowlist empty → not enrolled.
-        let _env = AllowlistGuard::set(Some(""));
-        let err = prepare_capture_turn(&req_from(v), "ai:caller").expect_err("must refuse");
-        assert!(err.starts_with("HOST_PUBKEY_NOT_ENROLLED"), "got: {err}");
-    }
-
-    #[test]
-    fn signed_path_unset_allowlist_refuses_every_signed_call() {
-        let _g = allowlist_lock();
-        let key = test_key();
-        let (v, _pubkey) = signed_req_json("sess-sig", 0, "user", "c", &key);
-        let _env = AllowlistGuard::set(None);
-        let err = prepare_capture_turn(&req_from(v), "ai:caller").expect_err("must refuse");
-        assert!(err.starts_with("HOST_PUBKEY_NOT_ENROLLED"), "got: {err}");
-    }
-
-    #[test]
-    fn signed_path_tampered_signature_fails_verification() {
-        let _g = allowlist_lock();
-        let key = test_key();
-        let (mut v, pubkey_b64) = signed_req_json("sess-sig", 0, "user", "original", &key);
-        // Enroll the pubkey, but corrupt the content so the signature no
-        // longer matches the canonical bytes → verify_strict fails.
-        v["content"] = json!("tampered");
-        let _env = AllowlistGuard::set(Some(&pubkey_b64));
-        let err = prepare_capture_turn(&req_from(v), "ai:caller").expect_err("verify must fail");
-        assert!(err.contains("signature_verification_failed"), "got: {err}");
-    }
-
-    #[test]
-    fn signed_path_paired_fields_mismatch_rejected() {
-        // Exactly one of (sig, pubkey) present → paired-fields error.
-        let v = json!({
-            "host_session_id": "s",
-            "host_turn_index": 0,
-            "role": "user",
-            "content": "c",
-            "host_signature_b64": "AA",
-        });
-        let err = prepare_capture_turn(&req_from(v), "ai:caller").expect_err("paired-fields");
-        assert!(
-            err.contains("must both be present or both absent"),
-            "got: {err}"
-        );
-    }
-
-    #[test]
-    fn signed_path_bad_base64_pubkey_rejected() {
-        let _g = allowlist_lock();
-        let v = json!({
-            "host_session_id": "s",
-            "host_turn_index": 0,
-            "role": "user",
-            "content": "c",
-            "host_signature_b64": "AA",
-            "host_pubkey_b64": "!!!not-base64!!!",
-        });
-        let err = prepare_capture_turn(&req_from(v), "ai:caller").expect_err("bad b64");
-        assert!(
-            err.contains("host_pubkey_b64 not valid base64"),
-            "got: {err}"
-        );
-    }
-
-    #[test]
-    fn signed_path_wrong_length_pubkey_rejected() {
-        let _g = allowlist_lock();
-        // Valid base64 but decodes to != 32 bytes.
-        let short = B64_STD.encode([1u8; 16]);
-        let v = json!({
-            "host_session_id": "s",
-            "host_turn_index": 0,
-            "role": "user",
-            "content": "c",
-            "host_signature_b64": "AA",
-            "host_pubkey_b64": short,
-        });
-        let err = prepare_capture_turn(&req_from(v), "ai:caller").expect_err("wrong len");
-        assert!(err.contains("must decode to 32 bytes"), "got: {err}");
-    }
-
-    /// #3393 — an absent caller resolves through the canonical ladder (env
-    /// first), never the pre-#3393 `anonymous:mcp-unknown` sentinel, and
-    /// the envelope + the stored row + the signed_events row all carry it.
-    /// FAILS ON HEAD: the row is stamped `anonymous:mcp-unknown`.
-    #[test]
-    fn capture_turn_none_caller_resolves_canonically_not_sentinel_3393() {
-        let _id = crate::identity::test_agent_id::AgentIdOverride::set("ai:env-owner");
-        let conn = fresh_conn();
-        let resp = handle_capture_turn(
-            &conn,
-            &json!({
-                "host_session_id": "s3393-none",
-                "host_turn_index": 0,
-                "role": "user",
-                "content": "env identity wins"
-            }),
-            None,
-        )
-        .expect("ok");
-        assert_eq!(resp["agent_id"].as_str(), Some("ai:env-owner"));
-        let id = resp["memory_id"].as_str().expect("memory_id");
-        let mem = crate::db::get(&conn, id).expect("get").expect("stored");
-        assert_eq!(mem.metadata["agent_id"].as_str(), Some("ai:env-owner"));
-        let attributed: String = conn
-            .query_row(
-                "SELECT agent_id FROM signed_events WHERE event_type = 'memory_capture_turn' \
-                 ORDER BY rowid DESC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .expect("signed_events row");
-        assert_eq!(attributed, "ai:env-owner");
     }
 
     /// #3393 — a caller string that is not a valid agent id is REFUSED,
@@ -1287,136 +585,8 @@ mod handler_tests {
             .expect("count");
         assert_eq!(n, 0, "nothing may be stamped on refusal");
     }
-
-    /// #3393 — the MCP entry resolves through the #3549 authority: the
-    /// configured env identity wins over the handshake name.
-    #[test]
-    fn capture_turn_mcp_uses_env_identity_over_client_info_3393() {
-        let _id = crate::identity::test_agent_id::AgentIdOverride::set("ai:env-owner");
-        let authority = crate::identity::authority::Authority::resolve_mcp(Some("claude-code"))
-            .expect("authority");
-        let conn = fresh_conn();
-        let resp = handle_capture_turn_mcp(
-            &conn,
-            &json!({
-                "host_session_id": "s3393-env",
-                "host_turn_index": 1,
-                "role": "assistant",
-                "content": "env over clientInfo"
-            }),
-            &authority,
-        )
-        .expect("ok");
-        assert_eq!(resp["agent_id"].as_str(), Some("ai:env-owner"));
-        let id = resp["memory_id"].as_str().expect("memory_id");
-        let mem = crate::db::get(&conn, id).expect("get").expect("stored");
-        assert_eq!(mem.metadata["agent_id"].as_str(), Some("ai:env-owner"));
-    }
-
-    /// #3393 — with no configured identity the handshake name is only a
-    /// VALIDATED, `ai:`-prefixed durable derivation, never the raw string.
-    #[test]
-    fn capture_turn_mcp_client_info_fallback_is_prefixed_and_valid_3393() {
-        let _id = crate::identity::test_agent_id::AgentIdOverride::unset();
-        let authority = crate::identity::authority::Authority::resolve_mcp(Some("claude-code"))
-            .expect("authority");
-        let conn = fresh_conn();
-        let resp = handle_capture_turn_mcp(
-            &conn,
-            &json!({
-                "host_session_id": "s3393-fallback",
-                "host_turn_index": 2,
-                "role": "user",
-                "content": "derived identity"
-            }),
-            &authority,
-        )
-        .expect("ok");
-        let stamped = resp["agent_id"].as_str().expect("agent_id in envelope");
-        assert!(stamped.starts_with("ai:claude-code@"), "{stamped}");
-        assert_ne!(stamped, "claude-code");
-        crate::validate::validate_agent_id(stamped).expect("derived id is valid");
-        let id = resp["memory_id"].as_str().expect("memory_id");
-        let mem = crate::db::get(&conn, id).expect("get").expect("stored");
-        assert_eq!(mem.metadata["agent_id"].as_str(), Some(stamped));
-    }
-
-    /// #3393 — a handshake name the id grammar forbids does not reach the
-    /// row raw: the canonical derivation sanitises it into a VALID durable
-    /// id (the contract `identity::resolve_agent_id` already implements).
-    #[test]
-    fn capture_turn_mcp_invalid_client_info_is_never_stamped_raw_3393() {
-        let _id = crate::identity::test_agent_id::AgentIdOverride::unset();
-        let raw = "Claude Code (beta)!";
-        let authority =
-            crate::identity::authority::Authority::resolve_mcp(Some(raw)).expect("authority");
-        let conn = fresh_conn();
-        let resp = handle_capture_turn_mcp(
-            &conn,
-            &json!({
-                "host_session_id": "s3393-invalid",
-                "host_turn_index": 3,
-                "role": "user",
-                "content": "sanitised identity"
-            }),
-            &authority,
-        )
-        .expect("ok");
-        let stamped = resp["agent_id"].as_str().expect("agent_id in envelope");
-        assert_ne!(stamped, raw);
-        assert!(stamped.starts_with("ai:"), "{stamped}");
-        crate::validate::validate_agent_id(stamped).expect("derived id is valid");
-    }
-
-    /// #3393 — the #1413 agreement check compares `metadata.agent_id` with
-    /// the RESOLVED principal: the raw handshake name no longer agrees with
-    /// itself. FAILS ON HEAD: raw == raw passed.
-    #[test]
-    fn capture_turn_mcp_agreement_check_uses_resolved_id_3393() {
-        let _id = crate::identity::test_agent_id::AgentIdOverride::unset();
-        let authority = crate::identity::authority::Authority::resolve_mcp(Some("claude-code"))
-            .expect("authority");
-        let conn = fresh_conn();
-        let err = handle_capture_turn_mcp(
-            &conn,
-            &json!({
-                "host_session_id": "s3393-agree",
-                "host_turn_index": 4,
-                "role": "user",
-                "content": "raw name claimed",
-                "metadata": {"agent_id": "claude-code"}
-            }),
-            &authority,
-        )
-        .expect_err("the raw handshake name must not agree with the resolved caller")
-        .to_string();
-        assert!(err.contains("does not match resolved caller"), "{err}");
-        let resp = handle_capture_turn_mcp(
-            &conn,
-            &json!({
-                "host_session_id": "s3393-agree",
-                "host_turn_index": 5,
-                "role": "user",
-                "content": "resolved name claimed",
-                "metadata": {"agent_id": authority.principal()}
-            }),
-            &authority,
-        )
-        .expect("the resolved principal agrees");
-        assert_eq!(resp["agent_id"].as_str(), Some(authority.principal()));
-    }
-
-    #[test]
-    fn agent_id_mismatch_rejected_in_prepare() {
-        // #1413 — metadata.agent_id must equal the resolved caller.
-        let v = json!({
-            "host_session_id": "s",
-            "host_turn_index": 0,
-            "role": "user",
-            "content": "c",
-            "metadata": {"agent_id": "ai:someone-else"},
-        });
-        let err = prepare_capture_turn(&req_from(v), "ai:caller").expect_err("agent mismatch");
-        assert!(err.contains("does not match resolved caller"), "got: {err}");
-    }
 }
+
+#[cfg(test)]
+#[path = "capture_turn/capture_turn_tests.rs"]
+mod capture_turn_tests;
