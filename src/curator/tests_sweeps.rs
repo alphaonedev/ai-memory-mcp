@@ -721,3 +721,182 @@ fn run_once_live_cycle_persists_tags_contradictions_and_reports() {
     assert!(report.auto_tagged >= 1, "{report:?}");
     assert!(report.contradictions_found >= 1, "{report:?}");
 }
+
+// ---------------------------------------------------------------------------
+// Coverage top-up (#10779 / cov-topup-i): curator/mod.rs + transcript_classify_pass.rs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cov_i_curator_run_once_no_llm_and_compaction_enabled_budget_reserve() {
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let conn = db::open(tmp.path()).unwrap();
+    let cfg = CuratorConfig {
+        dry_run: true,
+        max_ops_per_cycle: 1,
+        ..Default::default()
+    };
+    let report = run_once(&conn, None, &cfg, None).expect("no-llm ok");
+    assert!(
+        report.errors.iter().any(|e| e.contains("no LLM client")),
+        "expected no LLM error in {:?}",
+        report.errors
+    );
+    assert_eq!(autonomy_op_reserve(0), 0);
+    assert_eq!(autonomy_op_reserve(1), 0);
+    assert!(autonomy_op_reserve(2) >= 1);
+}
+
+#[cfg(feature = "sal")]
+#[tokio::test]
+async fn cov_i_transcript_classify_pass_all_branches_and_errors() {
+    use crate::autonomy::AutonomyLlm;
+    use crate::curator::transcript_classify_pass::run_transcript_classify_pass;
+    use crate::models::{MemoryKind, Tier};
+    use crate::recover::RECOVERED_FROM_TRANSCRIPT_TAG;
+    use crate::store::sqlite::SqliteStore;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SeqLlm(AtomicUsize);
+    impl AutonomyLlm for SeqLlm {
+        fn auto_tag(&self, _t: &str, _c: &str) -> anyhow::Result<Vec<String>> {
+            Ok(vec![])
+        }
+        fn detect_contradiction(&self, _a: &str, _b: &str) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn summarize_memories(&self, _m: &[(String, String)]) -> anyhow::Result<String> {
+            Ok("s".to_string())
+        }
+        fn classify_kind(&self, title: &str, _content: &str) -> anyhow::Result<Option<MemoryKind>> {
+            let _ = self.0.fetch_add(1, Ordering::Relaxed);
+            match title {
+                "make-decision" | "fail-reclassify" => Ok(Some(MemoryKind::Decision)),
+                "stay-obs" => Ok(Some(MemoryKind::Observation)),
+                "abstain" => Ok(None),
+                "llm-err" => Err(anyhow::anyhow!("synthetic classify error")),
+                _ => Ok(Some(MemoryKind::Claim)),
+            }
+        }
+    }
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tc.db");
+    let store = SqliteStore::open(&db_path).expect("open sqlite store");
+    let conn = db::open(&db_path).expect("open conn");
+
+    let insert_row = |id: &str, ns: &str, title: &str, kind: MemoryKind, tag: &str| {
+        let mut m = make_eligible_memory(ns, title);
+        m.id = id.to_string();
+        m.tier = Tier::Mid;
+        m.memory_kind = kind;
+        m.tags = vec![tag.to_string()];
+        // #9220: curator reads as ordinary agent `ai:curator`; collective scope is readable.
+        m.metadata = serde_json::json!({ "agent_id": "test-agent", "scope": "collective" });
+        db::insert(&conn, &m).expect("insert");
+    };
+    insert_row(
+        "r1",
+        "ns-a",
+        "make-decision",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r2",
+        "ns-a",
+        "stay-obs",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r3",
+        "ns-a",
+        "abstain",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r4",
+        "ns-a",
+        "llm-err",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r5",
+        "ns-a",
+        "already-claim",
+        MemoryKind::Claim,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r6",
+        "ns-b",
+        "make-decision",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r7",
+        "_internal",
+        "make-decision",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r8",
+        "ns-err",
+        "fail-reclassify",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+
+    // Block UPDATE on r8 to exercise reclassify_memory_kind Err path.
+    conn.execute_batch(
+        "CREATE TRIGGER block_r8 BEFORE UPDATE ON memories
+         WHEN OLD.id = 'r8'
+         BEGIN
+             SELECT RAISE(ABORT, 'synthetic reclassify failure');
+         END;",
+    )
+    .expect("trigger");
+
+    let llm = SeqLlm(AtomicUsize::new(0));
+    // Dry-run suppresses writes on ns-b (keeps r6 as Observation for the budget=1 cap run).
+    let dr = run_transcript_classify_pass(&store, &llm, "ai:curator", Some("ns-b"), true, 10)
+        .await
+        .expect("dry-run ok");
+    assert_eq!(dr.reclassified, 0);
+    assert_eq!(dr.classified, 1);
+
+    // Single namespace exercises all LLM arms and non-candidate skip.
+    let r = run_transcript_classify_pass(&store, &llm, "ai:curator", Some("ns-a"), false, 10)
+        .await
+        .expect("ns-a ok");
+    assert!(r.abstained >= 2);
+    assert!(r.errors.iter().any(|e| e.contains("classify_kind failed")));
+
+    // Triggered reclassify error is collected in report.errors.
+    let re = run_transcript_classify_pass(&store, &llm, "ai:curator", Some("ns-err"), false, 10)
+        .await
+        .expect("ns-err ok");
+    assert!(re.errors.iter().any(|e| e.contains("reclassify failed")));
+
+    // All namespaces with tight budget=1 exercises namespace=None, '_' skip, and budget==0 break.
+    let capped = run_transcript_classify_pass(&store, &llm, "ai:curator", None, false, 1)
+        .await
+        .expect("capped ok");
+    assert_eq!(capped.observations_scanned, 1);
+
+    // Drop memories table to hit list_namespaces Err and list Err.
+    conn.execute_batch("DROP TABLE memories;").expect("drop");
+    assert!(
+        run_transcript_classify_pass(&store, &llm, "ai:curator", None, false, 0)
+            .await
+            .is_err()
+    );
+    let list_err = run_transcript_classify_pass(&store, &llm, "ai:curator", Some("ns-a"), false, 0)
+        .await
+        .expect("list err collected");
+    assert!(list_err.errors.iter().any(|e| e.contains("list failed")));
+}
