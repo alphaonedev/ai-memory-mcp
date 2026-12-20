@@ -18,48 +18,12 @@
 //! attested-resolution signing logic lands in a subsequent unit.
 
 use crate::identity::keypair::AgentKeypair;
-use crate::identity::sign::{SignableCheckpointResolution, sign_checkpoint_resolution};
 use crate::identity::verify::verify_checkpoint_resolution;
 use crate::models::{Checkpoint, CheckpointState, ConditionType};
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// Build the [`SignableCheckpointResolution`] view of a [`Checkpoint`] — the
-/// immutable-once-resolved fields the resolution signature commits to,
-/// borrowing from `cp`. Shared by [`sign_resolution_into`] (outbound) and
-/// [`verify`] (inbound) so both commit to byte-identical canonical bytes —
-/// the same shared-view discipline [`crate::signals::signable`] uses for the
-/// signed-signal surface.
-///
-/// FED-RQ-01 (#1936) — also consumed by the federation receive funnel to
-/// re-derive the canonical bytes an inbound resolution's attestation must
-/// verify against the resolver's ENROLLED key, so `pub(crate)`.
-pub(crate) fn resolution_signable(cp: &Checkpoint) -> SignableCheckpointResolution<'_> {
-    SignableCheckpointResolution {
-        checkpoint_id: &cp.id,
-        namespace: &cp.namespace,
-        state: cp.state.as_str(),
-        resolved_by: cp.resolved_by.as_deref().unwrap_or(""),
-        resolution: cp.resolution.as_deref(),
-        resolved_at: cp.resolved_at.unwrap_or(0),
-    }
-}
-
-/// Sign `cp`'s resolution in place with `keypair`'s private key.
-///
-/// Builds the [`SignableCheckpointResolution`] view, signs the canonical CBOR
-/// via [`sign_checkpoint_resolution`], then sets `cp.signature` to the 64-byte
-/// signature and `cp.resolver_pubkey` to the signer's 32 public-key bytes.
-/// Mirrors [`crate::signals::sign_into`] for the signed-signal surface.
-///
-/// # Errors
-/// Returns the [`sign_checkpoint_resolution`] error when `keypair` is
-/// public-only (`can_sign() == false`) or the CBOR encode fails.
-pub fn sign_resolution_into(cp: &mut Checkpoint, keypair: &AgentKeypair) -> anyhow::Result<()> {
-    let sig = sign_checkpoint_resolution(keypair, &resolution_signable(cp))?;
-    cp.signature = sig;
-    cp.resolver_pubkey = keypair.public.to_bytes().to_vec();
-    Ok(())
-}
+pub(crate) use crate::store::sal_workflows::resolution_signable;
+pub use crate::store::sal_workflows::sign_resolution_into;
 
 /// #3007 (Wave-2 Cluster B) — persist an EXTERNALLY-produced resolution
 /// attestation (a detached operator Ed25519 signature + the resolver's ENROLLED
@@ -113,12 +77,7 @@ pub fn store_resolution_attestation(
 /// operator's externally-verified attestation via
 /// [`store_resolution_attestation`] — both intentionally UNAFFECTED. Outside
 /// the certified posture the daemon signs as before (advisory single-node dev).
-#[must_use]
-pub fn withhold_daemon_signature(cp: &Checkpoint) -> bool {
-    cp.condition_type == ConditionType::EpochAdvance
-        && (crate::security_profile::is_asi_hard()
-            || crate::enterprise_federation_posture::enterprise_federation_posture_required())
-}
+pub use crate::store::sal_workflows::withhold_daemon_signature;
 
 /// Verify a checkpoint's Ed25519 attested-resolution signature against its
 /// embedded `resolver_pubkey`.
@@ -452,12 +411,6 @@ pub fn resolve(
 /// [`apply_inbound_resolution`] — the FED-RQ-01 (#1936) receive-side CRDT apply.
 pub use crate::store::sal_workflows::InboundResolutionOutcome;
 
-/// Whether two checkpoints carry the identical resolution tuple — the
-/// idempotency key for [`apply_inbound_resolution`]: same terminal `state`,
-/// same `resolved_by`, same `resolution` verdict. A byte-identical replay is a
-/// no-op; any divergence is a first-resolution-wins conflict. (`resolution_note`
-/// is advisory prose and deliberately excluded from the conflict key, matching
-/// the fields the [`resolution_signable`] attestation binds.)
 pub(crate) use crate::store::sal_workflows::classify_against_local;
 
 /// Whether a `rusqlite` error is a constraint violation — the shape a losing

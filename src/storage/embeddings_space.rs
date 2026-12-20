@@ -139,23 +139,8 @@ pub use crate::store::sal_types::{
     REOWN_REPORT_MAX_CHANGES, ReownChange, ReownReport, ReownSelect, reown_plan_push,
 };
 
-/// v1.0.0 #3124 (R4) — the audit payload for one non-dry-run reown: the
-/// scope, the new owner, the selection and the count. Identity + counts only —
-/// never row content. Shared by both backends so the chain rows agree.
-#[must_use]
-pub fn reown_audit_payload(
-    namespace: Option<&str>,
-    to_id: &str,
-    select: ReownSelect,
-    rewritten: usize,
-) -> String {
-    format!(
-        "{}|{}|{to_id}|{}|{rewritten}",
-        crate::signed_events::event_types::MEMORY_REOWNED,
-        namespace.unwrap_or(REOWN_ALL_NAMESPACES_TOKEN),
-        select.as_str()
-    )
-}
+/// v1.0.0 #3124 (R4) — the audit payload for one non-dry-run reown.
+pub use crate::store::sal_types::reown_audit_payload;
 
 /// The namespace token recorded for an `--all-namespaces` reown.
 pub use crate::models::vocab::REOWN_ALL_NAMESPACES_TOKEN;

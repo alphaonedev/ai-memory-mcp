@@ -31,64 +31,12 @@ pub mod materialization;
 pub(crate) use crate::models::vocab::ROUTINE_NOT_FROZEN;
 
 use crate::identity::keypair::AgentKeypair;
-use crate::identity::sign::{SignableRoutineFreeze, sign_routine_freeze};
 use crate::identity::verify::verify_routine_freeze;
 use crate::models::{Routine, RoutineRun, RoutineRunState, RoutineState};
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::{Digest, Sha256};
 
-/// SHA-256 over a JSON value's canonical string's UTF-8 bytes. Bounds the
-/// signed FREEZE-ATTESTATION payload to 32 bytes per hashed field regardless of
-/// template / parameter length — the same bound [`crate::signals`] uses for the
-/// signal body hash.
-fn json_sha256(v: &serde_json::Value) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(v.to_string().as_bytes());
-    hasher.finalize().into()
-}
-
-/// Build the [`SignableRoutineFreeze`] view of a frozen [`Routine`] — the
-/// immutable fields the FREEZE-ATTESTATION signature commits to, borrowing from
-/// `r` and the precomputed template / parameter hashes. Shared by
-/// [`sign_freeze_into`] (outbound) and [`verify`] (inbound) so both commit to
-/// byte-identical canonical bytes.
-fn freeze_signable<'a>(
-    r: &'a Routine,
-    template_hash: &'a [u8; 32],
-    parameters_hash: &'a [u8; 32],
-) -> SignableRoutineFreeze<'a> {
-    SignableRoutineFreeze {
-        routine_id: &r.id,
-        namespace: &r.namespace,
-        name: &r.name,
-        template_sha256: template_hash,
-        parameters_sha256: parameters_hash,
-        frozen_at: r.frozen_at.unwrap_or(0),
-    }
-}
-
-/// Sign `r`'s freeze in place with `keypair`'s private key.
-///
-/// Hashes the template + parameters, builds the [`SignableRoutineFreeze`] view,
-/// signs the canonical CBOR via [`sign_routine_freeze`], then sets
-/// `r.signature` to the 64-byte signature and `r.signer_pubkey` to the signer's
-/// 32 public-key bytes. Mirrors [`crate::signals::sign_into`] /
-/// [`crate::checkpoints::sign_resolution_into`].
-///
-/// # Errors
-/// Returns the [`sign_routine_freeze`] error when `keypair` is public-only
-/// (`can_sign() == false`) or the CBOR encode fails.
-pub fn sign_freeze_into(r: &mut Routine, keypair: &AgentKeypair) -> anyhow::Result<()> {
-    let template_hash = json_sha256(&r.template);
-    let parameters_hash = json_sha256(&r.parameters);
-    let sig = sign_routine_freeze(
-        keypair,
-        &freeze_signable(r, &template_hash, &parameters_hash),
-    )?;
-    r.signature = sig;
-    r.signer_pubkey = keypair.public.to_bytes().to_vec();
-    Ok(())
-}
+pub use crate::store::sal_workflows::sign_freeze_into;
+use crate::store::sal_workflows::{freeze_signable, json_sha256};
 
 /// Verify a routine's Ed25519 FREEZE-ATTESTATION signature against its embedded
 /// `signer_pubkey`.

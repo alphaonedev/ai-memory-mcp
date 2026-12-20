@@ -147,3 +147,162 @@ pub fn classify_watermark(stored: Option<i64>, current: i64) -> WatermarkVerdict
         WatermarkVerdict::Intact { advance_to: None }
     }
 }
+
+/// Operator-facing refusal raised when a watermarked relation regressed (#3172).
+#[must_use]
+pub fn lineage_loss_message(
+    relation: &str,
+    integrity_note: &str,
+    high_water: i64,
+    current: i64,
+) -> String {
+    format!(
+        "refusing to open: the append-only relation `{relation}` REGRESSED from a \
+         previously-recorded high-water mark of {high_water} row(s) to {current} — {integrity_note}. \
+         This is schema-masked data loss: the bootstrap schema re-creates `{relation}` EMPTY on \
+         every open, so the drop is invisible to table-existence checks and would otherwise be \
+         rebuilt over zero rows and stamped as success. The database is UNCHANGED and remains \
+         readable at its current version. Restore `{relation}` from a backup that contains its \
+         rows, or set {env}=1 to ACKNOWLEDGE the loss and proceed — which RESETS the high-water \
+         mark to {current} and is not reversible.",
+        env = crate::config::ENV_ALLOW_LINEAGE_REGRESSION,
+    )
+}
+
+/// Render the schema-ahead-of-binary refusal shared by both backends (#2445).
+#[must_use]
+pub(crate) fn render_schema_ahead(
+    observed: i64,
+    supported: i64,
+    backend: &str,
+    target: &str,
+) -> String {
+    let copy_selector = if backend == BACKEND_POSTGRES {
+        COPY_SELECTOR_POSTGRES
+    } else {
+        COPY_SELECTOR_SQLITE
+    };
+    format!(
+        "database schema is AHEAD of this binary: {target} ({backend}) is on schema \
+         v{observed}. This database was written by a newer ai-memory build (schema \
+         v{observed}); this binary (ai-memory {bin}) supports schema v{supported}; \
+         upgrade ai-memory to the build that wrote this database, or open a backup copy \
+         with {copy_selector}. Refusing to operate it — an older binary writing a newer \
+         schema drops columns it does not know and violates invariants the newer \
+         migrations established, which is silent corruption of the durable tier. Reads \
+         still work: `ai-memory backup`, `boot` and `doctor` continue to operate against \
+         this database, so snapshot it before doing anything else, or restore a snapshot \
+         taken BEFORE the schema moved. If you have verified this binary can safely \
+         operate this database, set {env}={observed} for this process only (it is \
+         refused under the asi-hard security profile, and it stops applying the moment \
+         the database moves again). On postgres this schema is SHARED by every daemon on \
+         the cluster — one node's upgrade moves it for all of them (#2445).",
+        bin = crate::PKG_VERSION,
+        env = crate::models::vocab::ENV_ALLOW_SCHEMA_AHEAD,
+    )
+}
+
+/// Render the refusal for an override hatch that does not match `observed`.
+#[must_use]
+pub(crate) fn render_schema_hatch_mismatch(
+    observed: i64,
+    supported: i64,
+    backend: &str,
+    target: &str,
+    raw: &str,
+) -> String {
+    format!(
+        "{base} NOTE: {env} is set to `{raw}`, which does not authorise this database \
+         (it must be the exact observed version, {observed}); the guard is refusing as if \
+         it were unset.",
+        base = render_schema_ahead(observed, supported, backend, target),
+        env = crate::models::vocab::ENV_ALLOW_SCHEMA_AHEAD,
+    )
+}
+
+/// Pure schema-ahead-of-binary verdict shared verbatim by both backends (#2445).
+///
+/// # Errors
+///
+/// [`SchemaAheadOfBinary`] when `observed > supported` (or `< 0`) and no exact
+/// override hatch is active.
+pub fn evaluate_schema_guard(
+    observed: i64,
+    supported: i64,
+    backend: &'static str,
+    target: &str,
+) -> Result<(), SchemaAheadOfBinary> {
+    if (0..=supported).contains(&observed) {
+        return Ok(());
+    }
+    let raw = if observed < 0 {
+        String::new()
+    } else if let Some(val) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.allow_schema_ahead.clone().unwrap_or_default()
+    }) {
+        val
+    } else {
+        std::env::var(crate::models::vocab::SCHEMA_AHEAD_OVERRIDE_ENV).unwrap_or_default()
+    };
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() && trimmed.parse::<i64>() == Ok(observed) {
+        tracing::warn!(
+            target: crate::models::vocab::SCHEMA_GUARD_TRACE_TARGET,
+            observed,
+            supported,
+            backend,
+            target,
+            "schema-downgrade guard OVERRIDDEN by operator hatch — this binary is \
+             operating a database newer than it understands; the bootstrap schema and \
+             the migration ladder are BOTH skipped, and any write may corrupt rows the \
+             newer schema owns"
+        );
+        return Ok(());
+    }
+    let detail = if trimmed.is_empty() {
+        render_schema_ahead(observed, supported, backend, target)
+    } else {
+        render_schema_hatch_mismatch(observed, supported, backend, target, trimmed)
+    };
+    tracing::warn!(
+        target: crate::models::vocab::SCHEMA_GUARD_TRACE_TARGET,
+        observed,
+        supported,
+        backend,
+        target,
+        "schema-downgrade guard REFUSED an open — database is newer than this binary"
+    );
+    Err(SchemaAheadOfBinary {
+        observed,
+        supported,
+        backend,
+        target: target.to_string(),
+        detail,
+    })
+}
+
+/// Refuse any observed schema version above `MAX_SCHEMA_VERSION` (#2555).
+///
+/// # Errors
+///
+/// [`SchemaVersionPoisoned`] when `observed > MAX_SCHEMA_VERSION`.
+pub fn assert_schema_not_poisoned(
+    observed: i64,
+    backend: &'static str,
+    target: &str,
+) -> Result<(), SchemaVersionPoisoned> {
+    if observed > crate::models::vocab::MAX_SCHEMA_VERSION {
+        let refusal = SchemaVersionPoisoned::new(observed, backend, target);
+        tracing::warn!(
+            target: crate::models::vocab::SCHEMA_GUARD_TRACE_TARGET,
+            observed,
+            max = refusal.max,
+            backend,
+            target,
+            "schema-version guard REFUSED an open — the recorded schema version is above the \
+             maximum any real migration ladder can reach (a poisoned ledger)"
+        );
+        return Err(refusal);
+    }
+    Ok(())
+}

@@ -421,40 +421,7 @@ pub(super) fn emit_pending_action_event(
 /// v1.0.0 #3175 — `pub(crate)` so the postgres adapter's
 /// `execute_pending_action` runs the IDENTICAL check rather than a
 /// hand-copied twin (the copy is what diverged in the first place).
-pub(crate) fn verify_payload_agent_id(pa: &PendingAction) -> Result<()> {
-    // Check BOTH top-level `payload.agent_id` AND `payload.metadata.agent_id`
-    // independently (#10408 P3-SEC-2 / P4-CODE-M1) so a matching top-level
-    // `agent_id` cannot shadow a mismatched/non-string `metadata.agent_id`,
-    // and both channels surface through the S5-H4 signed-audit-chain refusal.
-    if let Some(claimed) = pa
-        .payload
-        .get("agent_id")
-        .and_then(serde_json::Value::as_str)
-        && claimed != pa.requested_by
-    {
-        return Err(anyhow::Error::new(StorageError::ApproverLaundering {
-            pending_id: pa.id.clone(),
-            claimed: claimed.to_string(),
-            requester: pa.requested_by.clone(),
-        }));
-    }
-    if let Some(meta_agent) = pa
-        .payload
-        .get("metadata")
-        .and_then(|m| m.get(crate::META_KEY_AGENT_ID))
-        && !meta_agent.is_null()
-        && meta_agent.as_str() != Some(pa.requested_by.as_str())
-    {
-        return Err(anyhow::Error::new(StorageError::ApproverLaundering {
-            pending_id: pa.id.clone(),
-            claimed: meta_agent
-                .as_str()
-                .map_or_else(|| meta_agent.to_string(), str::to_owned),
-            requester: pa.requested_by.clone(),
-        }));
-    }
-    Ok(())
-}
+pub(crate) use crate::store::sal_workflows::verify_payload_agent_id;
 
 /// Task 1.10 — outcome of an approver-aware approve call.
 #[derive(Debug, Clone, PartialEq, Eq)]

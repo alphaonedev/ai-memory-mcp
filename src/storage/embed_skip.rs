@@ -39,27 +39,16 @@ pub const MIGRATION_V96_SQLITE: &str =
     include_str!("../../migrations/sqlite/0080_v96_embed_skip.sql");
 
 /// Embedded Postgres DDL doc twin, applied by [`PostgresStore::migrate_v96`].
-pub const MIGRATION_V96_POSTGRES: &str =
-    include_str!("../../migrations/postgres/0053_v96_embed_skip.sql");
+pub use crate::store::sal_sql_consts::MIGRATION_V96_POSTGRES;
 
 /// Transactional teardown for the Postgres v96 embedding-dependent trigger.
-///
-/// `migrate_embedding_dim_for` runs this only after its embedding-NULL update has
-/// fired the trigger, then recreates the trigger before committing. PostgreSQL
-/// transactional DDL means any later failure rolls the drop back with the rest
-/// of the conversion.
 #[cfg(any(test, feature = "sal-postgres"))]
-pub(crate) const POSTGRES_DROP_CLEAR_TRIGGER: &str =
-    "DROP TRIGGER IF EXISTS memories_embed_skip_clear ON memories";
+pub(crate) use crate::store::sal_sql_consts::POSTGRES_DROP_CLEAR_TRIGGER;
 
 /// Canonical recreation of the v96 clear trigger after an embedding column
 /// type conversion.
 #[cfg(any(test, feature = "sal-postgres"))]
-pub(crate) const POSTGRES_CREATE_CLEAR_TRIGGER: &str = "\
-CREATE TRIGGER memories_embed_skip_clear
-AFTER UPDATE OF content, encrypted_envelope, embedding ON memories
-FOR EACH ROW
-EXECUTE FUNCTION trg_embed_skip_clear()";
+pub(crate) use crate::store::sal_sql_consts::POSTGRES_CREATE_CLEAR_TRIGGER;
 
 /// SQLite trigger: content / envelope rewrite drops the skip so the next
 /// scan retries. Ladder-owned (v96); not in bootstrap `SCHEMA`.
@@ -322,16 +311,7 @@ pub fn record_sqlite_best_effort(
 /// Pull `metadata.agent_id` from the JSON blob the unembedded scan already
 /// fetched. Empty string when the key is absent (open_content then fails
 /// closed the same way).
-#[must_use]
-pub fn agent_id_from_metadata_json(metadata_json: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(metadata_json)
-        .ok()
-        .as_ref()
-        .and_then(|m| m.get("agent_id"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .to_string()
-}
+pub use crate::models::sal_pure::agent_id_from_metadata_json;
 
 #[cfg(feature = "sal-postgres")]
 pub mod postgres {

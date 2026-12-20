@@ -17,12 +17,9 @@
 //! free-functions above store / read those byte vectors verbatim — a signal
 //! written with empty `signature` / `sender_pubkey` is simply unsigned.
 
-use crate::identity::keypair::AgentKeypair;
-use crate::identity::sign::{SignableSignal, sign_signal};
 use crate::identity::verify::verify_signal;
 use crate::models::{Signal, SignalType};
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::{Digest, Sha256};
 
 /// #1714 / #1722 — `signed_events` audit-chain event type for an outbound
 /// coordination signal send. Back-compat re-export of the SSOT
@@ -30,70 +27,8 @@ use sha2::{Digest, Sha256};
 /// shared coordination-audit module in #1722); existing call sites that
 /// reference `crate::signals::SIGNAL_SEND_EVENT_TYPE` keep compiling.
 pub use crate::coordination_audit::SIGNAL_SEND as SIGNAL_SEND_EVENT_TYPE;
-
-/// SHA-256 over the signal body's canonical JSON string's UTF-8 bytes. This is
-/// the bounded payload the signature commits to (the same bound the persona /
-/// write signers use for their body hashes), so the signed envelope stays
-/// ~200 bytes regardless of body length.
-fn body_sha256(signal: &Signal) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(signal.body.to_string().as_bytes());
-    hasher.finalize().into()
-}
-
-/// Build the [`SignableSignal`] view of a [`Signal`] — the immutable fields the
-/// signature commits to, borrowing from `signal` and the precomputed
-/// `body_hash`. Shared by [`sign_into`] (outbound) and [`verify`] (inbound) so
-/// both commit to byte-identical canonical bytes.
-fn signable<'a>(signal: &'a Signal, body_hash: &'a [u8; 32]) -> SignableSignal<'a> {
-    SignableSignal {
-        id: &signal.id,
-        namespace: &signal.namespace,
-        from_agent: &signal.from_agent,
-        to_agent: signal.to_agent.as_deref(),
-        subject: &signal.subject,
-        body_sha256: body_hash,
-        signal_type: signal.signal_type.as_str(),
-        in_reply_to: signal.in_reply_to.as_deref(),
-        correlation_id: signal.correlation_id.as_deref(),
-        created_at: signal.created_at,
-    }
-}
-
-/// Sign `signal` in place with `keypair`'s private key.
-///
-/// Hashes the body, builds the [`SignableSignal`] view, signs the canonical
-/// CBOR via [`sign_signal`], then sets `signal.signature` to the 64-byte
-/// signature and `signal.sender_pubkey` to the signer's 32 public-key bytes.
-///
-/// # Errors
-/// Returns the [`sign_signal`] error when `keypair` is public-only
-/// (`can_sign() == false`) or the CBOR encode fails.
-pub fn sign_into(signal: &mut Signal, keypair: &AgentKeypair) -> anyhow::Result<()> {
-    let body_hash = body_sha256(signal);
-    let sig = sign_signal(keypair, &signable(signal, &body_hash))?;
-    signal.signature = sig;
-    signal.sender_pubkey = keypair.public.to_bytes().to_vec();
-    Ok(())
-}
-
-/// Verify a signal's Ed25519 signature against its embedded `sender_pubkey`.
-///
-/// Returns `false` for an unsigned signal (empty `signature` OR empty
-/// `sender_pubkey`) and for any signature that does not validate against the
-/// re-derived canonical bytes. Never panics.
-#[must_use]
-pub fn verify(signal: &Signal) -> bool {
-    if signal.signature.is_empty() || signal.sender_pubkey.is_empty() {
-        return false;
-    }
-    let body_hash = body_sha256(signal);
-    verify_signal(
-        &signable(signal, &body_hash),
-        &signal.signature,
-        &signal.sender_pubkey,
-    )
-}
+pub use crate::store::sal_workflows::{sign_into, verify_signal_embedded as verify};
+use crate::store::sal_workflows::{signal_body_sha256 as body_sha256, signal_signable as signable};
 
 /// Verify a signal's Ed25519 signature against an EXPLICITLY supplied public
 /// key — the locally-**enrolled** key of `signal.from_agent` — rather than the

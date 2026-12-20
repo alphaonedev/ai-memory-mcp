@@ -325,46 +325,7 @@ impl std::fmt::Display for VersionConflict {
 
 impl std::error::Error for VersionConflict {}
 
-/// v0.8.0 Pillar 2 (#1726) — typed error returned when a lifecycle-state
-/// transition is illegal per
-/// [`crate::models::LifecycleState::can_transition_to`] (e.g. `open → done`
-/// skipping `active`, any move out of a terminal state, or a self-loop).
-/// Carries `from`/`to` for a useful diagnostic; surfaced as HTTP 409
-/// Conflict, mirroring [`VersionConflict`].
-#[derive(Debug, Clone)]
-pub struct InvalidTransition {
-    pub id: String,
-    pub from: crate::models::LifecycleState,
-    pub to: crate::models::LifecycleState,
-}
-
-impl std::fmt::Display for InvalidTransition {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "CONFLICT: illegal lifecycle transition for memory {}: {} -> {} is not permitted",
-            self.id, self.from, self.to
-        )
-    }
-}
-
-impl std::error::Error for InvalidTransition {}
-
-/// #3691 — a consolidation SOURCE stopped being caller-visible (quarantined
-/// / contaminated / tombstoned by another writer) between the curator's
-/// snapshot read and the tombstone write. Rendered as the SAME
-/// [`InvalidTransition`] shape both adapters already map to the HTTP 409
-/// CONFLICT body (`StoreError::InvalidTransition` on postgres), because that
-/// is what it is: a system move out of a hidden state is not a permitted
-/// transition. The cluster is aborted; every source stays as it is.
-#[must_use]
-pub fn consolidate_source_hidden(id: &str) -> InvalidTransition {
-    InvalidTransition {
-        id: id.to_string(),
-        from: crate::models::LifecycleState::Quarantined,
-        to: crate::models::LifecycleState::Tombstoned,
-    }
-}
+pub use crate::store::sal_types::{InvalidTransition, consolidate_source_hidden};
 
 /// v1.0.0 [#2402] — the operator INSPECTION half of the quarantine route-OUT
 /// contract: list the rows currently held in

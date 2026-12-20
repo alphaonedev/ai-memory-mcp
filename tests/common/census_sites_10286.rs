@@ -1215,7 +1215,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "8a9647c44c7260001795a62b34e0f00d",
     ]),
     ("src/storage/schema_guard.rs", &[
-        "5a2b196065d1b345724867628e2762a8",
         "ceabe664c43fefbf899ffa4843d0d68f",
         "2a1623f748fa98057d854d9296c93d2c",
         "2a1623f748fa98057d854d9296c93d2c",

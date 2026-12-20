@@ -33,30 +33,27 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use super::Result;
-use super::contamination_marker::{
-    CONTAMINATED_FROM_KEY, PRIOR_LIFECYCLE_STATE_KEY, STAMPED_AT_KEY,
-};
-use crate::models::{AttestLevel, LifecycleState, RoutineState};
+use super::contamination_marker::CONTAMINATED_FROM_KEY;
+#[cfg(test)]
+use crate::models::AttestLevel;
+use crate::models::{LifecycleState, RoutineState};
 
-/// Domain separator for operator-key-attested `swarm.decontaminate` events
-/// (`G-13c`). Prevents cross-protocol signature replay with governance-rule,
-/// daemon, or recorder signatures.
 pub use crate::models::sal_pure::clamp_subtree_depth;
 pub(crate) use crate::models::vocab::AUTO_FREEZE_ELIGIBLE_STATES;
-pub(crate) use crate::store::sal_quarantine::SIGNER_KEY_ID_KEY;
 pub use crate::store::sal_quarantine::{
     DAEMON_SIGNER_KEY_ID, OPERATOR_DECONTAMINATE_DOMAIN, OPERATOR_KEY_ID_PREFIX,
     OperatorDecontaminateKey, SubtreeDecontaminateReport, UNSIGNED_SIGNER_KEY_ID,
     operator_decontaminate_signing_preimage, pubkey_fingerprint,
+    verify_operator_decontaminate_event,
+};
+pub(crate) use crate::store::sal_quarantine::{
+    ReleasePlan, SIGNER_KEY_ID_KEY, build_decontaminate_signed_event,
+    decontaminate_audit_payload_with_signer, decontaminate_subtree_audit_payload, plan_release,
+    release_now, routine_references_any_memory, warn_released, warn_subtree_released,
 };
 
 /// Shared SQLite SELECT of `(lifecycle_state, metadata)` by memory id.
 const SELECT_STATE_META_SQL: &str = "SELECT lifecycle_state, metadata FROM memories WHERE id = ?1";
-
-/// Maximum nesting depth visited when walking routine JSON blobs for memory-id
-/// references (`unbounded-cost` guard: prevents stack overflow or pathological
-/// nesting cost).
-const MAX_JSON_WALK_DEPTH: usize = 64;
 
 impl OperatorDecontaminateKey {
     /// Load an operator Ed25519 signing key from `path` using the hardened
@@ -72,226 +69,9 @@ impl OperatorDecontaminateKey {
     }
 }
 
-/// Verify an operator-key-attested `swarm.decontaminate` [`SignedEvent`]
-/// against `verifying_key` using strict Ed25519 verification (`G-13c`).
-///
-/// Returns `false` if the event type is not `swarm.decontaminate`, if
-/// `attest_level` is not `self_signed`, if the signature is missing or not 64
-/// bytes, or if strict verification fails.
-#[must_use]
-pub fn verify_operator_decontaminate_event(
-    event: &crate::signed_events::SignedEvent,
-    verifying_key: &ed25519_dalek::VerifyingKey,
-) -> bool {
-    if event.event_type != crate::signed_events::event_types::SWARM_DECONTAMINATE
-        || event.attest_level != AttestLevel::SelfSigned.as_str()
-    {
-        return false;
-    }
-    let Some(sig_bytes) = event.signature.as_deref() else {
-        return false;
-    };
-    let Ok(sig_arr) = <[u8; ed25519_dalek::SIGNATURE_LENGTH]>::try_from(sig_bytes) else {
-        return false;
-    };
-    let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
-    let preimage =
-        operator_decontaminate_signing_preimage(&event.payload_hash, event.cause_hash.as_deref());
-    verifying_key.verify_strict(&preimage, &sig).is_ok()
-}
-
-/// Build a `swarm.decontaminate` [`SignedEvent`] using either the supplied
-/// operator Ed25519 key (signed + strictly self-verified before returning) or
-/// the daemon signing key fallback when `operator_key` is `None`.
-///
-/// Returns `(event, signer_key_id, signature_verified)`.
-///
-/// # Errors
-///
-/// Fails closed if operator-key self-verification fails.
-pub(crate) fn build_decontaminate_signed_event(
-    payload_hash: Vec<u8>,
-    agent_id: String,
-    timestamp: String,
-    cause_hash: &[u8],
-    operator_key: Option<&OperatorDecontaminateKey>,
-) -> Result<(crate::signed_events::SignedEvent, String, bool)> {
-    let kind = crate::signed_events::event_types::SWARM_DECONTAMINATE;
-    if let Some(op_key) = operator_key {
-        use ed25519_dalek::Signer as _;
-        let preimage = operator_decontaminate_signing_preimage(&payload_hash, Some(cause_hash));
-        let sig = op_key.signing_key().sign(&preimage);
-        let event = crate::signed_events::SignedEvent {
-            id: uuid::Uuid::new_v4().to_string(),
-            agent_id,
-            event_type: kind.to_string(),
-            payload_hash,
-            signature: Some(sig.to_bytes().to_vec()),
-            attest_level: AttestLevel::SelfSigned.as_str().to_string(),
-            timestamp,
-            cause_hash: Some(cause_hash.to_vec()),
-            ..crate::signed_events::SignedEvent::default()
-        };
-        if !verify_operator_decontaminate_event(&event, &op_key.verifying_key()) {
-            anyhow::bail!("decontaminate: operator Ed25519 self-verification failed");
-        }
-        return Ok((event, op_key.signer_key_id(), true));
-    }
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
-        payload_hash,
-        agent_id,
-        kind.to_string(),
-        timestamp,
-        Some(cause_hash),
-    );
-    let (signer_key_id, verified) = if event.attest_level == AttestLevel::DaemonSigned.as_str() {
-        (DAEMON_SIGNER_KEY_ID.to_string(), true)
-    } else {
-        (UNSIGNED_SIGNER_KEY_ID.to_string(), false)
-    };
-    Ok((event, signer_key_id, verified))
-}
-
-/// What a release of one contaminated row restores, and what the signed
-/// event must remember about the marker it removes. The marker itself is
-/// removed IN SQL by an atomic key delete (sqlite `json_remove`, postgres
-/// `jsonb -`), never by writing back a copy of the metadata read earlier
-/// (f1-review F2 discipline: no lost update of a concurrently committed key).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReleasePlan {
-    /// The lifecycle state the row is restored to (ruling 3a).
-    pub(crate) target: LifecycleState,
-    /// The released marker's `prior_lifecycle_state`, verbatim (may be absent).
-    pub(crate) prior: Option<String>,
-    /// The released marker's `contaminated_from` root, verbatim.
-    pub(crate) contaminated_from: Option<String>,
-    /// The released marker's `stamped_at`, verbatim.
-    pub(crate) stamped_at: Option<String>,
-}
-
-/// The release instant, truncated to microseconds so the RFC 3339 string
-/// hashed into the event payload round-trips byte-identically through the
-/// postgres `timestamptz` column (and reads the same on sqlite) — an auditor
-/// can recompute the payload from the stored row.
-pub(crate) fn release_now() -> chrono::DateTime<chrono::Utc> {
-    chrono::SubsecRound::trunc_subsecs(chrono::Utc::now(), 6)
-}
-
 /// Lenient parse of the sqlite `metadata` TEXT column (malformed → `None`).
 pub(crate) fn parse_metadata(metadata: Option<&str>) -> Option<serde_json::Value> {
     metadata.and_then(|s| serde_json::from_str(s).ok())
-}
-
-fn marker_str(marker: Option<&serde_json::Value>, key: &str) -> Option<String> {
-    marker
-        .and_then(|m| m.get(key))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string)
-}
-
-/// Plan the release of a contaminated row from its stored `metadata` (a
-/// malformed / non-object blob is treated as `{}`, so the release degrades to
-/// `open` and never fails on a damaged marker). Postgres passes the `jsonb`
-/// value; sqlite passes its TEXT through [`parse_metadata`].
-pub(crate) fn plan_release(metadata: Option<&serde_json::Value>) -> ReleasePlan {
-    let marker = metadata
-        .filter(|m| m.is_object())
-        .and_then(|m| m.get(super::CONTAMINATION_METADATA_KEY))
-        .cloned();
-    let prior = marker_str(marker.as_ref(), PRIOR_LIFECYCLE_STATE_KEY);
-    let target = prior
-        .as_deref()
-        .and_then(LifecycleState::from_str)
-        .filter(|s| s.is_recall_visible())
-        .unwrap_or(LifecycleState::Open);
-    ReleasePlan {
-        target,
-        prior,
-        contaminated_from: marker_str(marker.as_ref(), CONTAMINATED_FROM_KEY),
-        stamped_at: marker_str(marker.as_ref(), STAMPED_AT_KEY),
-    }
-}
-
-/// Single-row `swarm.decontaminate` canonical audit payload with optional
-/// operator key attribution (`G-13c`). When `operator_key` is `None`, the
-/// serialized bytes are 100% identical to the legacy pre-G-13c payload.
-/// FAIL CLOSED: a serialization error propagates rather than committing a
-/// wrong-hash audit row (the #3327 Sec-F6 rule).
-pub(crate) fn decontaminate_audit_payload_with_signer(
-    id: &str,
-    plan: &ReleasePlan,
-    released_by: &str,
-    operator_key: Option<&OperatorDecontaminateKey>,
-    timestamp: &str,
-) -> Result<Vec<u8>> {
-    let mut canonical = serde_json::json!({
-        "action": crate::signed_events::event_types::SWARM_DECONTAMINATE,
-        "memory_id": id,
-        "restored_to": plan.target.as_str(),
-        (PRIOR_LIFECYCLE_STATE_KEY): plan.prior,
-        (CONTAMINATED_FROM_KEY): plan.contaminated_from,
-        (STAMPED_AT_KEY): plan.stamped_at,
-        "released_by": released_by,
-        "timestamp": timestamp,
-    });
-    if let (Some(op_key), Some(obj)) = (operator_key, canonical.as_object_mut()) {
-        obj.insert(
-            SIGNER_KEY_ID_KEY.to_string(),
-            serde_json::json!(op_key.signer_key_id()),
-        );
-        obj.insert(
-            "signer_pubkey_b64".to_string(),
-            serde_json::json!(op_key.pubkey_b64()),
-        );
-    }
-    Ok(serde_json::to_vec(&canonical)?)
-}
-
-/// Canonical audit payload for an atomic subtree `swarm.decontaminate` event
-/// (`G-13b` + `G-13c`), binding every released memory id, its restored state,
-/// its stripped contamination marker, and optional operator key attribution.
-/// Identical across SQLite and PostgreSQL 19.0.
-pub(crate) fn decontaminate_subtree_audit_payload(
-    root_id: &str,
-    entries: &[(String, ReleasePlan)],
-    released_by: &str,
-    operator_key: Option<&OperatorDecontaminateKey>,
-    timestamp: &str,
-) -> Result<Vec<u8>> {
-    let released_ids: Vec<&str> = entries.iter().map(|(id, _)| id.as_str()).collect();
-    let released_details: Vec<serde_json::Value> = entries
-        .iter()
-        .map(|(id, plan)| {
-            serde_json::json!({
-                "memory_id": id,
-                "restored_to": plan.target.as_str(),
-                (PRIOR_LIFECYCLE_STATE_KEY): plan.prior,
-                (CONTAMINATED_FROM_KEY): plan.contaminated_from,
-                (STAMPED_AT_KEY): plan.stamped_at,
-            })
-        })
-        .collect();
-    let mut canonical = serde_json::json!({
-        "action": crate::signed_events::event_types::SWARM_DECONTAMINATE,
-        "mode": "subtree",
-        "root_id": root_id,
-        "released_count": entries.len(),
-        "released_ids": released_ids,
-        "released": released_details,
-        "released_by": released_by,
-        "timestamp": timestamp,
-    });
-    if let (Some(op_key), Some(obj)) = (operator_key, canonical.as_object_mut()) {
-        obj.insert(
-            SIGNER_KEY_ID_KEY.to_string(),
-            serde_json::json!(op_key.signer_key_id()),
-        );
-        obj.insert(
-            "signer_pubkey_b64".to_string(),
-            serde_json::json!(op_key.pubkey_b64()),
-        );
-    }
-    Ok(serde_json::to_vec(&canonical)?)
 }
 
 /// What the sqlite release primitive observed under its `BEGIN IMMEDIATE`
@@ -634,102 +414,6 @@ pub fn decontaminate_subtree_sqlite(
 // G-17 — Auto-Discover Routine Freeze (shared pure matcher + SQLite helpers)
 // ---------------------------------------------------------------------------
 
-/// `true` iff `c` is an identifier character that could extend a memory id
-/// (preventing prefix collisions such as `"m1"` matching inside `"m10"`).
-#[inline]
-fn is_id_token_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '-'
-}
-
-/// `true` iff `text` equals any id in `targets`, or contains any id in
-/// `targets` as a bounded token (`O(text.len())` time, independent of
-/// `targets.len()`).
-fn str_references_any_id(text: &str, targets: &HashSet<&str>) -> bool {
-    if text.is_empty() || targets.is_empty() {
-        return false;
-    }
-    if targets.contains(text) {
-        return true;
-    }
-    for token in text.split(|c: char| !is_id_token_char(c)) {
-        if !token.is_empty() && targets.contains(token) {
-            return true;
-        }
-    }
-    // Secondary pass splitting on whitespace / JSON delimiters only, so an id
-    // containing `.` or `:` (rare custom ids) still matches inside prose.
-    for token in text.split(|c: char| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '=' | '/' | '\\'
-            )
-    }) {
-        if !token.is_empty() && targets.contains(token) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Iterative, depth-bounded JSON walker checking whether any string value or
-/// object key inside `raw_json` references any memory id in `targets`.
-/// Falls back to a raw token scan when `raw_json` is malformed JSON.
-fn json_blob_references_any_id(raw_json: &str, targets: &HashSet<&str>) -> bool {
-    if raw_json.is_empty() || targets.is_empty() {
-        return false;
-    }
-    let Ok(root) = serde_json::from_str::<serde_json::Value>(raw_json) else {
-        return str_references_any_id(raw_json, targets);
-    };
-    let mut stack: Vec<(&serde_json::Value, usize)> = vec![(&root, 0)];
-    while let Some((val, depth)) = stack.pop() {
-        if depth > MAX_JSON_WALK_DEPTH {
-            continue;
-        }
-        match val {
-            serde_json::Value::String(s) => {
-                if str_references_any_id(s, targets) {
-                    return true;
-                }
-            }
-            serde_json::Value::Array(items) => {
-                for item in items {
-                    stack.push((item, depth + 1));
-                }
-            }
-            serde_json::Value::Object(map) => {
-                for (k, v) in map {
-                    if str_references_any_id(k, targets) {
-                        return true;
-                    }
-                    stack.push((v, depth + 1));
-                }
-            }
-            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
-            }
-        }
-    }
-    false
-}
-
-/// Return `true` when a routine's `template`, `parameters`, or `metadata`
-/// references any memory id in `contaminated_ids` (`G-17`).
-#[must_use]
-pub(crate) fn routine_references_any_memory(
-    template: &str,
-    parameters: &str,
-    metadata: &str,
-    contaminated_ids: &HashSet<&str>,
-) -> bool {
-    if contaminated_ids.is_empty() {
-        return false;
-    }
-    json_blob_references_any_id(template, contaminated_ids)
-        || json_blob_references_any_id(parameters, contaminated_ids)
-        || json_blob_references_any_id(metadata, contaminated_ids)
-}
-
 /// Discover all routine ids on SQLite whose `template`, `parameters`, or
 /// `metadata` references any id in `contaminated_ids`. Returned sorted.
 pub(crate) fn discover_referencing_routines_sqlite(
@@ -857,42 +541,6 @@ pub(crate) fn freeze_routines_in_tx_sqlite(
 /// R2.5 decontaminate) on both backends — one name, so a log filter set for
 /// one catches both.
 pub(crate) use crate::models::vocab::QUARANTINE_TRACE_TARGET;
-
-/// The fleet-watchable signal of a single-row decontaminate, shared by both
-/// backends (identifying fields only, never content).
-pub(crate) fn warn_released(id: &str, agent_id: &str, target: LifecycleState) {
-    tracing::warn!(
-        target: QUARANTINE_TRACE_TARGET,
-        memory_id = %id,
-        operator = %agent_id,
-        restored_to = %target.as_str(),
-        "decontaminate.operator_release: an operator RELEASED a contaminated memory \
-         (metadata.contamination removed; a swarm.decontaminate signed-chain row was \
-         appended in the same transaction) (#3266 item 3 R2.5)"
-    );
-}
-
-/// The fleet-watchable signal of an atomic subtree decontaminate, shared by
-/// both backends (identifying fields only, never content).
-pub(crate) fn warn_subtree_released(
-    root_id: &str,
-    agent_id: &str,
-    released_count: usize,
-    signer_key_id: &str,
-    attest_level: &str,
-) {
-    tracing::warn!(
-        target: QUARANTINE_TRACE_TARGET,
-        root_id = %root_id,
-        operator = %agent_id,
-        released_count = released_count,
-        signer_key_id = %signer_key_id,
-        attest_level = %attest_level,
-        "decontaminate.operator_release_subtree: an operator RELEASED a contaminated \
-         subtree atomically (metadata.contamination removed; one swarm.decontaminate \
-         signed-chain row was appended in the same transaction) (#10646 G-13b)"
-    );
-}
 
 #[cfg(test)]
 mod tests {

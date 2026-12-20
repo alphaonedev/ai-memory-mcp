@@ -81,7 +81,7 @@ pub use self::behind_and_provenance::{
 /// Env var naming the EXACT observed schema version an operator has
 /// consciously authorised this older binary to open. See the module docs for
 /// why this is an exact version rather than a boolean.
-pub const ENV_ALLOW_SCHEMA_AHEAD: &str = "AI_MEMORY_ALLOW_SCHEMA_AHEAD";
+pub use crate::models::vocab::ENV_ALLOW_SCHEMA_AHEAD;
 
 /// Tracing target for downgrade-guard events. A refused open cannot write a
 /// `signed_events` row — `signed_events` is one of the tables whose shape the
@@ -174,151 +174,10 @@ pub fn schema_stamp_zeroed(err: &anyhow::Error) -> Option<&SchemaStampZeroed> {
     err.downcast_ref::<SchemaStampZeroed>()
 }
 
-/// v1.0.0 #2445 — the typed refusal: this database's schema is AHEAD of what
-/// this binary's migration ladder produces, so operating it would write rows
-/// an older code path shapes wrongly.
-///
-/// Carries a rendered `detail` rather than only the raw integers, following
-/// the [`crate::store::StoreError::LinkRefused`] /
-/// [`crate::store::StoreError::InvalidTransition`] house convention: the
-/// postgres variant re-wraps this same string so both backends emit a
-/// byte-identical message, which is what makes cross-backend parity provable
-/// by assertion rather than by inspection.
-/// Render the operator-facing refusal. The single text every entry path
-/// (CLI, MCP, daemon, boot hook) prints; the backup-copy selector is the one
-/// the refusing backend understands.
-///
-/// Deliberately does NOT promise a pre-migration snapshot exists. Postgres has
-/// no snapshot mechanism at all, and the sqlite one is skipped on a database
-/// that was created (rather than upgraded) by the newer binary — telling a
-/// panicking operator to restore a file that is not there is worse than
-/// telling them nothing. The wording points at the class of artifact and lets
-/// them look.
-pub(crate) fn render(observed: i64, supported: i64, backend: &str, target: &str) -> String {
-    let copy_selector = if backend == BACKEND_POSTGRES {
-        COPY_SELECTOR_POSTGRES
-    } else {
-        COPY_SELECTOR_SQLITE
-    };
-    format!(
-        "database schema is AHEAD of this binary: {target} ({backend}) is on schema \
-         v{observed}. This database was written by a newer ai-memory build (schema \
-         v{observed}); this binary (ai-memory {bin}) supports schema v{supported}; \
-         upgrade ai-memory to the build that wrote this database, or open a backup copy \
-         with {copy_selector}. Refusing to operate it — an older binary writing a newer \
-         schema drops columns it does not know and violates invariants the newer \
-         migrations established, which is silent corruption of the durable tier. Reads \
-         still work: `ai-memory backup`, `boot` and `doctor` continue to operate against \
-         this database, so snapshot it before doing anything else, or restore a snapshot \
-         taken BEFORE the schema moved. If you have verified this binary can safely \
-         operate this database, set {env}={observed} for this process only (it is \
-         refused under the asi-hard security profile, and it stops applying the moment \
-         the database moves again). On postgres this schema is SHARED by every daemon on \
-         the cluster — one node's upgrade moves it for all of them (#2445).",
-        bin = crate::PKG_VERSION,
-        env = ENV_ALLOW_SCHEMA_AHEAD,
-    )
-}
-
-/// Render the refusal for a hatch that is SET but does not authorise this
-/// database, so a stale unit file is diagnosable rather than merely inert.
-fn render_hatch_mismatch(
-    observed: i64,
-    supported: i64,
-    backend: &str,
-    target: &str,
-    raw: &str,
-) -> String {
-    format!(
-        "{base} NOTE: {env} is set to `{raw}`, which does not authorise this database \
-         (it must be the exact observed version, {observed}); the guard is refusing as if \
-         it were unset.",
-        base = render(observed, supported, backend, target),
-        env = ENV_ALLOW_SCHEMA_AHEAD,
-    )
-}
-
-/// v1.0.0 #2445 — the pure verdict, shared verbatim by both backends.
-///
-/// Returns `Ok(())` when the database may be operated: `observed <= supported`
-/// (the normal upgrade and steady-state cases, byte-identical to pre-#2445
-/// behaviour), or the operator has authorised this exact version through
-/// [`ENV_ALLOW_SCHEMA_AHEAD`].
-///
-/// # Errors
-///
-/// [`SchemaAheadOfBinary`] when `observed > supported` and no matching hatch
-/// is in force.
-pub fn evaluate(
-    observed: i64,
-    supported: i64,
-    backend: &'static str,
-    target: &str,
-) -> Result<(), SchemaAheadOfBinary> {
-    // v1.0.0 #2564 (b) — a RANGE check, not a ceiling check. A NEGATIVE stamp
-    // is illegal at both ends: no ladder ever writes one, `cli::boot`'s
-    // `u32::try_from(v).ok()` silently mapped it to "unsupported" with NO warn
-    // emitted, and `observed > supported` is false for it — so it sailed
-    // through this gate into a full ladder replay. It is reported through the
-    // same typed refusal (the operator action is identical: this binary must
-    // not operate this database) with `supported` naming the tip.
-    if (0..=supported).contains(&observed) {
-        return Ok(());
-    }
-
-    // v1.0.0 #2564 — the hatch authorises a database that is AHEAD, never one
-    // whose stamp is structurally illegal. A negative version is not a schema
-    // this or any binary can operate, so it is refused with the hatch ignored
-    // (an unrecognised token must never widen — the #131 FBL-14 rule).
-    let raw = if observed < 0 {
-        String::new()
-    } else if let Some(val) = crate::effective_policy::EffectivePolicy::with_current(|p| {
-        p.allow_schema_ahead.clone().unwrap_or_default()
-    }) {
-        val
-    } else {
-        std::env::var(ENV_ALLOW_SCHEMA_AHEAD).unwrap_or_default()
-    };
-    let trimmed = raw.trim();
-    // Fail CLOSED on anything that is not the exact observed version: unset,
-    // malformed, or naming a different version. An unrecognised token must
-    // never widen (#131 FBL-14).
-    if !trimmed.is_empty() && trimmed.parse::<i64>() == Ok(observed) {
-        tracing::warn!(
-            target: TRACE_TARGET,
-            observed,
-            supported,
-            backend,
-            target,
-            "schema-downgrade guard OVERRIDDEN by operator hatch — this binary is \
-             operating a database newer than it understands; the bootstrap schema and \
-             the migration ladder are BOTH skipped, and any write may corrupt rows the \
-             newer schema owns"
-        );
-        return Ok(());
-    }
-
-    let detail = if trimmed.is_empty() {
-        render(observed, supported, backend, target)
-    } else {
-        render_hatch_mismatch(observed, supported, backend, target, trimmed)
-    };
-    tracing::warn!(
-        target: TRACE_TARGET,
-        observed,
-        supported,
-        backend,
-        target,
-        "schema-downgrade guard REFUSED an open — database is newer than this binary"
-    );
-    Err(SchemaAheadOfBinary {
-        observed,
-        supported,
-        backend,
-        target: target.to_string(),
-        detail,
-    })
-}
+pub use crate::store::sal_schema::{assert_schema_not_poisoned, evaluate_schema_guard as evaluate};
+pub(crate) use crate::store::sal_schema::{
+    render_schema_ahead as render, render_schema_hatch_mismatch as render_hatch_mismatch,
+};
 
 /// v1.0.0 #2445 — recover the typed verdict from an `anyhow` chain.
 ///
@@ -549,42 +408,6 @@ fn render_poisoned(observed: i64, max: i64, supported: i64, backend: &str, targe
          doing anything else. {remediation} On postgres this schema is SHARED by every daemon \
          on the cluster (#2555)."
     )
-}
-
-/// v1.0.0 #2555 — refuse a POISONED stamp (`observed > MAX_SCHEMA_VERSION`)
-/// with a typed error distinct from the #2445 downgrade DENY.
-///
-/// Called at every schema funnel immediately before [`evaluate`]: a stamp
-/// beyond the ceiling is a poisoned ledger, not a legitimate downgrade, so it
-/// must NOT be handed to [`evaluate`] (which would classify it as a downgrade
-/// and offer the "run a newer binary" / operator-hatch remediations that
-/// cannot recover a fabricated version). The hatch is deliberately NOT
-/// consulted here — an impossible version is not a database any binary can
-/// operate, and honouring a hatch would "leave the poisoned stamp forever"
-/// (the exact defect #2555 closes) instead of routing to the repair verb.
-///
-/// # Errors
-///
-/// [`SchemaVersionPoisoned`] when `observed > MAX_SCHEMA_VERSION`.
-pub fn assert_schema_not_poisoned(
-    observed: i64,
-    backend: &'static str,
-    target: &str,
-) -> Result<(), SchemaVersionPoisoned> {
-    if observed > crate::storage::migrations::MAX_SCHEMA_VERSION {
-        let refusal = SchemaVersionPoisoned::new(observed, backend, target);
-        tracing::warn!(
-            target: TRACE_TARGET,
-            observed,
-            max = refusal.max,
-            backend,
-            target,
-            "schema-version guard REFUSED an open — the recorded schema version is above the \
-             maximum any real migration ladder can reach (a poisoned ledger)"
-        );
-        return Err(refusal);
-    }
-    Ok(())
 }
 
 /// v1.0.0 #2555 — recover the poisoned-ledger verdict from an `anyhow` chain,

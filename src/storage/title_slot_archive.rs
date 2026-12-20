@@ -69,16 +69,7 @@ impl FederationMergePreimage {
 /// when there is no at-rest envelope, else the envelope opened under the row's
 /// owner. `None` when the envelope cannot be opened (lost key, erased or
 /// corrupt) — callers treat that as "unknown, assume changed".
-pub(crate) fn preimage_plaintext(
-    content: &str,
-    envelope: Option<&[u8]>,
-    owner_agent_id: &str,
-) -> Option<String> {
-    match envelope {
-        None => Some(content.to_owned()),
-        Some(bytes) => crate::encryption::open_content(bytes, owner_agent_id).ok(),
-    }
-}
+pub(crate) use crate::store::sal_types::preimage_plaintext;
 
 /// #4206 — snapshot the `(title, namespace)` row a federation newer-wins
 /// upsert is about to overwrite into `archived_memories`

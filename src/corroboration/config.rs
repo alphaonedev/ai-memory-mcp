@@ -37,22 +37,22 @@ pub const ENV_NON_OPERATOR_MAX_PRIORITY: &str = "AI_MEMORY_NON_OPERATOR_MAX_PRIO
 
 /// Compiled default for `require_corroboration` (`0` = disabled for backward
 /// compatibility with single-writer deployments; set `>= 2` to enforce).
-pub const DEFAULT_REQUIRE_CORROBORATION: usize = 0;
+pub use crate::store::sal_signals::DEFAULT_REQUIRE_CORROBORATION;
 
 /// Minimum threshold used when corroboration progression is active.
-pub const MIN_ACTIVE_CORROBORATION_THRESHOLD: usize = 2;
+pub use crate::store::sal_signals::MIN_ACTIVE_CORROBORATION_THRESHOLD;
 
 /// Upper bound on `require_corroboration` to prevent unbounded state growth.
-pub const MAX_REQUIRE_CORROBORATION: usize = 64;
+pub use crate::store::sal_signals::MAX_REQUIRE_CORROBORATION;
 
 /// Compiled default for `cap_non_operator_writes` (`false` = opt-in for
 /// backward compatibility with existing single-operator workflows).
-pub const DEFAULT_CAP_NON_OPERATOR_WRITES: bool = false;
+pub use crate::store::sal_signals::DEFAULT_CAP_NON_OPERATOR_WRITES;
 
 /// Compiled default weight multiplier for corroboration from an already-seen
 /// model family (`0.5` prevents monoculture echo from trivially reaching
 /// `Established`).
-pub const DEFAULT_SAME_MODEL_FAMILY_DISCOUNT: f64 = 0.5;
+pub use crate::store::sal_signals::DEFAULT_SAME_MODEL_FAMILY_DISCOUNT;
 
 /// Minimum allowed same-model-family discount (strictly positive or zero).
 pub const MIN_SAME_MODEL_FAMILY_DISCOUNT: f64 = 0.0;
@@ -62,11 +62,11 @@ pub const MAX_SAME_MODEL_FAMILY_DISCOUNT: f64 = 1.0;
 
 /// Compiled default confidence ceiling for non-operator `CallerProvided` writes
 /// when `cap_non_operator_writes` is enabled.
-pub const DEFAULT_NON_OPERATOR_MAX_CONFIDENCE: f64 = 0.75;
+pub use crate::store::sal_signals::DEFAULT_NON_OPERATOR_MAX_CONFIDENCE;
 
 /// Compiled default priority ceiling for non-operator writes when
 /// `cap_non_operator_writes` is enabled.
-pub const DEFAULT_NON_OPERATOR_MAX_PRIORITY: i32 = 7;
+pub use crate::store::sal_signals::DEFAULT_NON_OPERATOR_MAX_PRIORITY;
 
 /// Minimum valid memory priority.
 pub const MIN_PRIORITY: i32 = 1;
@@ -108,50 +108,7 @@ pub struct CorroborationConfig {
 }
 
 /// Fully resolved corroboration policy (env > TOML > compiled defaults).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ResolvedCorroborationConfig {
-    /// Configured corroboration threshold (`0` = disabled; `>= 2` = enforced).
-    pub require_corroboration: usize,
-    /// Whether non-operator write caps are active.
-    pub cap_non_operator_writes: bool,
-    /// Weight multiplier for same-model-family corroboration in `[0.0, 1.0]`.
-    pub same_model_family_discount: f64,
-    /// Maximum confidence for non-operator writes in `[0.0, 1.0]`.
-    pub non_operator_max_confidence: f64,
-    /// Maximum priority for non-operator writes in `1..=10`.
-    pub non_operator_max_priority: i32,
-}
-
-impl Default for ResolvedCorroborationConfig {
-    fn default() -> Self {
-        Self {
-            require_corroboration: DEFAULT_REQUIRE_CORROBORATION,
-            cap_non_operator_writes: DEFAULT_CAP_NON_OPERATOR_WRITES,
-            same_model_family_discount: DEFAULT_SAME_MODEL_FAMILY_DISCOUNT,
-            non_operator_max_confidence: DEFAULT_NON_OPERATOR_MAX_CONFIDENCE,
-            non_operator_max_priority: DEFAULT_NON_OPERATOR_MAX_PRIORITY,
-        }
-    }
-}
-
-impl ResolvedCorroborationConfig {
-    /// Returns `true` when multi-writer corroboration gating is active
-    /// (`require_corroboration >= 2`).
-    #[must_use]
-    pub const fn corroboration_gate_enabled(&self) -> bool {
-        self.require_corroboration >= MIN_ACTIVE_CORROBORATION_THRESHOLD
-    }
-
-    /// Returns the effective threshold for an explicit corroboration call
-    /// (always at least [`MIN_ACTIVE_CORROBORATION_THRESHOLD`]).
-    #[must_use]
-    pub fn effective_threshold(&self) -> usize {
-        self.require_corroboration.clamp(
-            MIN_ACTIVE_CORROBORATION_THRESHOLD,
-            MAX_REQUIRE_CORROBORATION,
-        )
-    }
-}
+pub use crate::store::sal_signals::ResolvedCorroborationConfig;
 
 /// Process-wide TOML seed updated at daemon / MCP boot. Env vars always win
 /// over this seed when resolved via [`active_corroboration_config`].

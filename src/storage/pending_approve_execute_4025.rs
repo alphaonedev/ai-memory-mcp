@@ -69,40 +69,16 @@ pub use crate::store::sal_types::FederatedApproveOutcome;
 
 /// #4345 — the reserved `payload` key holding the RFC3339 stamp of the moment
 /// an approved action's effect landed (module docs).
-pub const EFFECT_MARKER_KEY: &str = "__effect_applied_at";
+pub use crate::models::vocab::EFFECT_MARKER_KEY;
 
-/// #4416 — every payload key that only the SERVER may write. The wire never
-/// carries one: [`strip_reserved_payload_keys`] removes them from every inbound
-/// payload before it is stored.
-pub const RESERVED_PAYLOAD_KEYS: &[&str] = &[EFFECT_MARKER_KEY];
+/// #4416 — every payload key that only the SERVER may write.
+pub use crate::models::vocab::RESERVED_PAYLOAD_KEYS;
 
-/// #4416 — remove every [`RESERVED_PAYLOAD_KEYS`] entry from `payload`, so a
-/// peer (or any remote-to-local funnel) can never plant the execution marker:
-/// it can only be written server-side, after an effect landed. A non-object
-/// payload has nothing to strip. Returns `true` when a key was removed.
-pub fn strip_reserved_payload_keys(payload: &mut serde_json::Value) -> bool {
-    let Some(obj) = payload.as_object_mut() else {
-        return false;
-    };
-    let mut removed = false;
-    for key in RESERVED_PAYLOAD_KEYS {
-        removed |= obj.remove(*key).is_some();
-    }
-    removed
-}
+/// #4416 — remove every [`RESERVED_PAYLOAD_KEYS`] entry from `payload`.
+pub use crate::models::sal_pure::strip_reserved_payload_keys;
 
-/// #4416 / F4 — the ONE definition of "this payload carries a marker": a JSON
-/// OBJECT whose marker key holds a STRING. A `null`, a number, or a string
-/// element inside an array is NOT a marker. The SQL macros below spell the
-/// same predicate; every reader (approve, reject, sweep, doctor, local execute)
-/// uses one of the two.
-#[must_use]
-pub fn payload_has_effect_marker(payload: &serde_json::Value) -> bool {
-    payload
-        .as_object()
-        .and_then(|o| o.get(EFFECT_MARKER_KEY))
-        .is_some_and(serde_json::Value::is_string)
-}
+/// #4416 / F4 — the ONE definition of "this payload carries a marker".
+pub use crate::models::sal_pure::payload_has_effect_marker;
 
 /// SQLite: boolean SQL expression, true when column `$col` holds the marker
 /// (mirror of [`payload_has_effect_marker`]); never errors on malformed JSON.
@@ -129,34 +105,9 @@ macro_rules! marker_absent_sqlite {
         )
     };
 }
-/// PostgreSQL (jsonb): boolean SQL expression, true when column `$col` holds
-/// the marker (mirror of [`payload_has_effect_marker`]).
-#[cfg_attr(not(feature = "sal-postgres"), allow(unused_macros))]
-macro_rules! marker_present_pg {
-    ($col:literal) => {
-        concat!(
-            "COALESCE(jsonb_typeof(",
-            $col,
-            ") = 'object' AND jsonb_typeof(",
-            $col,
-            " -> '__effect_applied_at') = 'string', false)"
-        )
-    };
-}
-/// PostgreSQL: true when column `$col` carries NO marker.
-macro_rules! marker_absent_pg {
-    ($col:literal) => {
-        concat!(
-            "(NOT COALESCE(jsonb_typeof(",
-            $col,
-            ") = 'object' AND jsonb_typeof(",
-            $col,
-            " -> '__effect_applied_at') = 'string', false))"
-        )
-    };
-}
+pub(crate) use crate::store::sal_sql_consts::marker_absent_pg;
 #[cfg(feature = "sal-postgres")]
-pub(crate) use {marker_absent_pg, marker_present_pg};
+pub(crate) use crate::store::sal_sql_consts::marker_present_pg;
 pub(crate) use {marker_absent_sqlite, marker_present_sqlite};
 
 /// #4345 — `WHERE`-clause fragment (sqlite) that is true when the row's payload

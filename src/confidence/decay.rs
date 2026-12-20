@@ -25,13 +25,10 @@
 use rusqlite::{Connection, params};
 
 /// Environment-variable opt-in for the recall-time decay updater.
-pub const ENV_DECAY: &str = "AI_MEMORY_CONFIDENCE_DECAY";
+pub use crate::models::vocab::ENV_DECAY;
 
 /// Returns true when [`ENV_DECAY`] is set to `"1"`.
-#[must_use]
-pub fn decay_enabled() -> bool {
-    std::env::var(ENV_DECAY).is_ok_and(|v| v == "1")
-}
+pub use crate::store::sal_signals::decay_enabled;
 
 /// n15 — process-global per-namespace confidence-decay half-life
 /// overrides (days), seeded once at boot from

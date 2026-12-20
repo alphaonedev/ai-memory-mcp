@@ -61,41 +61,10 @@ pub use crate::store::sal_signals::{
 /// integer thresholds (never `==`-compare floats, per PERF-25).
 const WEIGHT_EPSILON: f64 = 1e-9;
 
-/// Normalize a caller- or metadata-supplied model identifier into a canonical
-/// lowercase model family label (`claude`, `gpt`, `gemini`, `grok`, `llama`,
-/// `mistral`, `gemma`, `cohere`, or sanitized base token).
-///
-/// Runs in `O(n)` linear time with strict byte length and character-class
-/// bounds. Returns `Err` if a non-empty input is malformed or oversized;
-/// returns `Ok(None)` when the input is absent or blank.
-///
-/// # Errors
-///
-/// Returns [`CorroborationError::InvalidInput`] if `raw` exceeds
-/// [`MAX_MODEL_FAMILY_BYTES`] or contains disallowed characters.
-pub fn parse_model_family(raw: Option<&str>) -> Result<Option<String>, CorroborationError> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.len() > MAX_MODEL_FAMILY_BYTES {
-        return Err(CorroborationError::InvalidInput(format!(
-            "model_family exceeds {MAX_MODEL_FAMILY_BYTES} bytes"
-        )));
-    }
-    if !trimmed
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':'))
-    {
-        return Err(CorroborationError::InvalidInput(
-            "model_family contains invalid characters".to_string(),
-        ));
-    }
-    Ok(Some(normalize_model_family_token(trimmed)))
-}
+pub(crate) use crate::store::sal_signals::caller_can_read_for_corroboration;
+pub use crate::store::sal_signals::{
+    corroboration_audit_payload, parse_model_family, validate_corroborate_input,
+};
 
 /// Best-effort normalization for already-persisted `metadata.model_family`
 /// values (malformed or oversized metadata values yield `None` rather than
@@ -103,70 +72,6 @@ pub fn parse_model_family(raw: Option<&str>) -> Result<Option<String>, Corrobora
 #[must_use]
 pub fn normalize_model_family(raw: &str) -> Option<String> {
     parse_model_family(Some(raw)).ok().flatten()
-}
-
-fn normalize_model_family_token(trimmed: &str) -> String {
-    crate::llm::canonical_model_family(trimmed)
-}
-
-/// Validate a [`CorroborateInput`] before acquiring any database transaction.
-///
-/// # Errors
-///
-/// Returns [`CorroborationError::InvalidInput`] on empty/malformed IDs,
-/// oversized evidence, self-referencing `source_memory_id`, or invalid
-/// `model_family`.
-pub fn validate_corroborate_input(
-    input: &CorroborateInput,
-) -> Result<(Option<String>, Option<String>), CorroborationError> {
-    crate::validate::RequestValidator::validate_id(&input.memory_id)
-        .map_err(|e| CorroborationError::InvalidInput(e.to_string()))?;
-
-    let writer = input.writer_id.trim();
-    if writer.is_empty() {
-        return Err(CorroborationError::InvalidInput(
-            "writer_id is required".to_string(),
-        ));
-    }
-    if crate::identity::is_anonymous_request_id(writer) {
-        return Err(CorroborationError::InvalidInput(
-            "anonymous callers cannot corroborate memories".to_string(),
-        ));
-    }
-    crate::validate::validate_agent_id_shape(writer)
-        .map_err(|e| CorroborationError::InvalidInput(e.to_string()))?;
-
-    let normalized_model = parse_model_family(input.model_family.as_deref())?;
-
-    let evidence = match input.evidence.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(ev) => {
-            if ev.len() > MAX_EVIDENCE_BYTES {
-                return Err(CorroborationError::InvalidInput(format!(
-                    "evidence exceeds {MAX_EVIDENCE_BYTES} bytes"
-                )));
-            }
-            Some(ev.to_string())
-        }
-    };
-
-    if let Some(ref src_id) = input.source_memory_id {
-        let trimmed = src_id.trim();
-        if trimmed.is_empty() {
-            return Err(CorroborationError::InvalidInput(
-                "source_memory_id cannot be empty".to_string(),
-            ));
-        }
-        crate::validate::RequestValidator::validate_id(trimmed)
-            .map_err(|e| CorroborationError::InvalidInput(e.to_string()))?;
-        if trimmed == input.memory_id {
-            return Err(CorroborationError::InvalidInput(
-                "source_memory_id cannot equal target memory_id".to_string(),
-            ));
-        }
-    }
-
-    Ok((normalized_model, evidence))
 }
 
 impl CorroborationRecord {
@@ -572,63 +477,6 @@ pub fn apply_update_corroboration_policy(
     outcome
 }
 
-/// Canonical JSON pre-image hashed into the `memory.corroborated` signed audit
-/// event on both SQLite and PostgreSQL.
-///
-/// # Errors
-///
-/// Propagates serialization failure rather than committing a wrong hash.
-pub fn corroboration_audit_payload(
-    memory_id: &str,
-    writer_id: &str,
-    previous_status: CorroborationStatus,
-    record: &CorroborationRecord,
-    model_family: Option<&str>,
-    source_memory_id: Option<&str>,
-    operator_endorsed: bool,
-    timestamp: &str,
-) -> Result<Vec<u8>, CorroborationError> {
-    let canonical = json!({
-        "action": crate::signed_events::event_types::MEMORY_CORROBORATED,
-        "memory_id": memory_id,
-        "writer_id": writer_id,
-        (FIELD_PREVIOUS_STATUS): previous_status.as_str(),
-        "status": record.status.as_str(),
-        "distinct_writers": record.distinct_writers.len(),
-        "distinct_model_families": record.distinct_model_families.len(),
-        "required_corroboration": record.required_corroboration,
-        "effective_weight": record.effective_weight,
-        (MODEL_FAMILY_METADATA_KEY): model_family,
-        "source_memory_id": source_memory_id,
-        "operator_endorsed": operator_endorsed,
-        "timestamp": timestamp,
-    });
-    serde_json::to_vec(&canonical).map_err(|e| CorroborationError::Storage(e.to_string()))
-}
-
-/// Atomically corroborate a memory on SQLite:
-///
-/// 1. Record-stop gate at brace depth 1 (`gate_storage_conn`, B7 compliant).
-/// 2. Validate input shape (`validate_corroborate_input`).
-/// 3. Inside `BEGIN IMMEDIATE` (`in_write_txn`):
-///    - Read target row's `lifecycle_state`, `metadata`, `version`; reject
-///      missing or contained rows.
-///    - Optionally verify `source_memory_id` exists.
-///    - Apply corroboration state machine (reject self-corroboration and
-///      duplicate writer without mutating state).
-///    - Update `metadata.corroboration` atomically via SQLite `json_set`
-///      (preserving all unrelated metadata keys) and bump `version`.
-///    - Optionally insert a `related_to` link `source_memory_id -> memory_id`
-///      when `source_memory_id` is supplied.
-///    - Append a signed `memory.corroborated` audit event on the same
-///      transaction.
-/// 4. Emit the pending audit anchor AFTER transaction commit (`#7241`).
-///
-/// # Errors
-///
-/// Returns a typed [`CorroborationError`] covering record-stop, validation,
-/// missing target/source, self/duplicate corroboration, containment state,
-/// entry cap, or storage failure.
 impl From<crate::storage::StorageError> for CorroborationError {
     fn from(err: crate::storage::StorageError) -> Self {
         match err {
@@ -657,35 +505,29 @@ impl From<crate::store::StoreError> for CorroborationError {
     }
 }
 
-/// Enforce fail-closed caller read visibility for a corroboration target or
-/// `source_memory_id` via the canonical [`crate::visibility::is_readable_on_query`]
-/// predicate.
+/// Atomically corroborate a memory on SQLite:
 ///
-/// Trusted operator/admin callers (`operator_endorsed == true`) bypass
-/// per-agent visibility scoping; every non-operator caller MUST be able to read
-/// the row under `is_readable_on_query(&probe, Some(writer_id), None)` (which
-/// rejects cross-tenant `private`/subtree rows AND substrate namespaces).
-/// Denials map to `MemoryNotFound` / `SourceMemoryNotFound` so private memory
-/// existence or lifecycle state is never leaked (zero existence oracle).
-pub(crate) fn caller_can_read_for_corroboration(
-    id: &str,
-    namespace: &str,
-    metadata: &Value,
-    writer_id: &str,
-    operator_endorsed: bool,
-) -> bool {
-    if operator_endorsed {
-        return true;
-    }
-    let probe = crate::models::Memory {
-        id: id.to_string(),
-        namespace: namespace.to_string(),
-        metadata: metadata.clone(),
-        ..crate::models::Memory::default()
-    };
-    crate::visibility::is_readable_on_query(&probe, Some(writer_id), None)
-}
-
+/// 1. Record-stop gate at brace depth 1 (`gate_storage_conn`, B7 compliant).
+/// 2. Validate input shape (`validate_corroborate_input`).
+/// 3. Inside `BEGIN IMMEDIATE` (`in_write_txn`):
+///    - Read target row's `lifecycle_state`, `metadata`, `version`; reject
+///      missing or contained rows.
+///    - Optionally verify `source_memory_id` exists.
+///    - Apply corroboration state machine (reject self-corroboration and
+///      duplicate writer without mutating state).
+///    - Update `metadata.corroboration` atomically via SQLite `json_set`
+///      (preserving all unrelated metadata keys) and bump `version`.
+///    - Optionally insert a `related_to` link `source_memory_id -> memory_id`
+///      when `source_memory_id` is supplied.
+///    - Append a signed `memory.corroborated` audit event on the same
+///      transaction.
+/// 4. Emit the pending audit anchor AFTER transaction commit (`#7241`).
+///
+/// # Errors
+///
+/// Returns a typed [`CorroborationError`] covering record-stop, validation,
+/// missing target/source, self/duplicate corroboration, containment state,
+/// entry cap, or storage failure.
 pub fn corroborate_sqlite(
     conn: &rusqlite::Connection,
     input: &CorroborateInput,

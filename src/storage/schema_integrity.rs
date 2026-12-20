@@ -425,25 +425,7 @@ pub use crate::store::sal_schema::{
 /// The operator-facing refusal raised when a watermarked relation regressed and
 /// the override is NOT set. One definition, shared by the sqlite migrate gate
 /// and the postgres connect gate, so both backends refuse with the same words.
-#[must_use]
-pub fn lineage_loss_message(
-    relation: &str,
-    integrity_note: &str,
-    high_water: i64,
-    current: i64,
-) -> String {
-    format!(
-        "refusing to open: the append-only relation `{relation}` REGRESSED from a \
-         previously-recorded high-water mark of {high_water} row(s) to {current} — {integrity_note}. \
-         This is schema-masked data loss: the bootstrap schema re-creates `{relation}` EMPTY on \
-         every open, so the drop is invisible to table-existence checks and would otherwise be \
-         rebuilt over zero rows and stamped as success. The database is UNCHANGED and remains \
-         readable at its current version. Restore `{relation}` from a backup that contains its \
-         rows, or set {env}=1 to ACKNOWLEDGE the loss and proceed — which RESETS the high-water \
-         mark to {current} and is not reversible.",
-        env = crate::config::ENV_ALLOW_LINEAGE_REGRESSION,
-    )
-}
+pub use crate::store::sal_schema::lineage_loss_message;
 
 /// Live row count for a bootstrap-`SCHEMA` relation.
 ///

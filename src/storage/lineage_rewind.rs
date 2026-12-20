@@ -24,7 +24,7 @@ pub use crate::models::vocab::LINEAGE_MAX_DEPTH;
 /// it, the edge is REFUSED rather than admitted on a truncated read (North
 /// Star: degrade, never corrupt). 256 sits far above any real provenance
 /// chain while keeping the bounded walk trivially cheap.
-pub const LINEAGE_CYCLE_CHECK_MAX_DEPTH: usize = 256;
+pub use crate::models::vocab::LINEAGE_CYCLE_CHECK_MAX_DEPTH;
 
 /// Direction of a [`lineage_traverse`] walk over the provenance subset
 /// P = {`derived_from`, `reflects_on`, `derives_from`}.
@@ -470,14 +470,9 @@ pub(crate) use crate::models::vocab::SWARM_REWIND_MARKER_KEY;
 pub(super) const SELECT_LIFECYCLE_META_BY_ID_SQL: &str =
     "SELECT lifecycle_state, metadata FROM memories WHERE id = ?1";
 
-/// Wire/report key: the resolved `--to` target kind (`"memory"` / `"checkpoint"`)
-/// on a [`swarm_rewind`] report + its signed-audit payload. Referenced by the
-/// MCP render + the audit payload so the two cannot diverge.
-pub(crate) const SWARM_REWIND_TARGET_KIND_KEY: &str = "target_kind";
-
-/// Wire/report key: the count of routines a [`swarm_rewind`] moved to `Frozen`.
-/// Referenced by the MCP render, the CLI summary, and the audit payload.
-pub(crate) const SWARM_REWIND_ROUTINES_FROZEN_KEY: &str = "routines_frozen";
+pub(crate) use crate::models::vocab::{
+    SWARM_REWIND_ROUTINES_FROZEN_KEY, SWARM_REWIND_TARGET_KIND_KEY,
+};
 
 /// v1.0.0 #3322 (#3266 MVG) — ONE atomic, resumable operation that intercepts
 /// and UNWINDS a memory cascade rooted at `root_id` without data loss, and
@@ -600,30 +595,4 @@ pub fn swarm_rewind_with_auto_freeze(
 }
 
 /// v1.0.0 #3322 — canonical bytes committed by a `swarm.rewind` signed event.
-/// The event's `payload_hash` is `SHA-256` over this, binding the rewind's
-/// identity into the tamper-evident chain.
-pub(crate) fn swarm_rewind_audit_payload(
-    root_id: &str,
-    target_kind: &str,
-    contaminated: usize,
-    routines_frozen: usize,
-    issued_by: &str,
-    timestamp: &str,
-) -> Result<Vec<u8>> {
-    let canonical = serde_json::json!({
-        "action": crate::governance::action_labels::SWARM_REWIND,
-        "root_id": root_id,
-        (SWARM_REWIND_TARGET_KIND_KEY): target_kind,
-        "contaminated_count": contaminated,
-        (SWARM_REWIND_ROUTINES_FROZEN_KEY): routines_frozen,
-        "issued_by": issued_by,
-        "timestamp": timestamp,
-    });
-    // #3327 (Sec-F6) — FAIL CLOSED: propagate a serialization error instead of
-    // `.unwrap_or_default()`. An empty payload would hash `payload_hash([])` — a
-    // silently WRONG digest — and commit a tamper-evident audit row that binds
-    // nothing to the rewind. Practically unreachable (the value is a fixed-shape
-    // object of strings/usize), but per the North-Star fail-closed rule a bad
-    // payload must abort the rewind, never commit a wrong-hash event.
-    Ok(serde_json::to_vec(&canonical)?)
-}
+pub(crate) use crate::store::sal_types::swarm_rewind_audit_payload;

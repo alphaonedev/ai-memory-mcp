@@ -185,3 +185,72 @@ pub(crate) const UNDECRYPTABLE_ROW_SKIPPED_MSG: &str = "at-rest envelope did not
      SKIPPING this row from the scan result (degrade, not corrupt). The row's \
      ciphertext is untouched on disk — re-key or restore the agent keypair to \
      recover it. Set AI_MEMORY_STRICT_DECRYPT_READS=1 to fail the read instead.";
+
+// ---- Additional lifted Phase 3A W3A-0b constants ---------------------------
+
+/// Depth ceiling for the equal-instant lineage cycle check (#3041).
+pub const LINEAGE_CYCLE_CHECK_MAX_DEPTH: usize = 256;
+
+/// Wire/report key: resolved `--to` target kind on a `swarm_rewind` report and
+/// its signed-audit payload.
+pub(crate) const SWARM_REWIND_TARGET_KIND_KEY: &str = "target_kind";
+
+/// Wire/report key: count of routines a `swarm_rewind` moved to `Frozen`.
+pub(crate) const SWARM_REWIND_ROUTINES_FROZEN_KEY: &str = "routines_frozen";
+
+/// Error prefix emitted when `validate_link_pre_create` rejects a
+/// `reflects_on` edge that would close a cycle in the reflection graph.
+pub const LINK_CYCLE_ERR_PREFIX: &str = "link refused: reflection cycle";
+
+/// Error prefix emitted when the K9 permission pipeline returns `Deny` for a
+/// link write.
+pub const LINK_PERMISSION_DENIED_ERR_PREFIX: &str = "link denied by permission rule";
+
+/// Hard cap on the number of terms any caller query expands into (#1846).
+pub const MAX_FTS_OR_TERMS: usize = 128;
+
+/// Refusal message prefix for write-time derived reflection rejections (#9185).
+pub const DERIVED_REFUSAL_PREFIX: &str = "derived reflection refused at write time";
+
+/// `tracing` target for governance standard policy read diagnostics (#4285).
+pub(crate) const TRACE_TARGET_GOVERNANCE_POLICY_READ: &str = "ai_memory::governance::policy_read";
+
+/// Canonical `metadata.why_trace` rationale stamped on substrate-authored writes (#2110).
+pub const WHY_TRACE_SUBSTRATE_SYSTEM: &str = "substrate:system-authored";
+
+/// Env knob gating the TRACT covenant clause-1 `why_trace` write gate (#2059).
+pub const REQUIRE_WHY_TRACE_ENV: &str = "AI_MEMORY_REQUIRE_WHY_TRACE";
+
+/// Env knob gating the TRACT covenant clause-2 authorship-immutability gate (#2060).
+pub const REQUIRE_IMMUTABLE_AUTHORSHIP_ENV: &str = "AI_MEMORY_REQUIRE_IMMUTABLE_AUTHORSHIP";
+
+/// Env knob opting into recall-time confidence decay updates.
+pub const ENV_DECAY: &str = "AI_MEMORY_CONFIDENCE_DECAY";
+
+/// Single-SSOT env-var name for the exact-version schema-ahead hatch (#2445).
+pub(crate) const SCHEMA_AHEAD_OVERRIDE_ENV: &str = "AI_MEMORY_ALLOW_SCHEMA_AHEAD";
+
+/// Env knob authorising a specific schema version ahead of the binary (#2445).
+pub const ENV_ALLOW_SCHEMA_AHEAD: &str = SCHEMA_AHEAD_OVERRIDE_ENV;
+
+/// Env knob reverting read paths to uniform fail-closed decrypt handling (#2383).
+pub const ENV_STRICT_DECRYPT_READS: &str = "AI_MEMORY_STRICT_DECRYPT_READS";
+
+/// Reserved pending-action payload key carrying the effect-applied RFC 3339 stamp (#4345).
+pub const EFFECT_MARKER_KEY: &str = "__effect_applied_at";
+
+/// Server-only pending-action payload keys stripped on inbound writes (#4416).
+pub const RESERVED_PAYLOAD_KEYS: &[&str] = &[EFFECT_MARKER_KEY];
+
+/// Marker key: lifecycle state held before a contamination taint (restore anchor).
+pub(crate) const PRIOR_LIFECYCLE_STATE_KEY: &str = "prior_lifecycle_state";
+
+/// Marker key: when a contamination taint was stamped (RFC 3339).
+pub(crate) const STAMPED_AT_KEY: &str = "stamped_at";
+
+/// `metadata.agent_id` — the NHI identity stamp written on every
+/// substrate row per `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity". Read by visibility
+/// predicates, governance rule evaluator, federation peer attestation,
+/// audit chain. Immutable post-write (preserved across update / dedup
+/// / import / sync / consolidate per `identity::preserve_agent_id`).
+pub const META_KEY_AGENT_ID: &str = "agent_id";
