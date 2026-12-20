@@ -291,9 +291,7 @@ pub fn warn_fed_sig_default_flip_once() {
     }
 }
 
-/// Env knob gating the v1.0.0 R19/A3 (#1948) route-IN quarantine of
-/// provenance-less inbound federation-receive memory writes.
-pub const FED_QUARANTINE_UNATTRIBUTED_ENV: &str = "AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED";
+pub use crate::models::sentinels::FED_QUARANTINE_UNATTRIBUTED_ENV;
 
 /// Whether a provenance-less inbound relayed memory should be **quarantined**
 /// (stored with `lifecycle_state='quarantined'`, structurally hidden from

@@ -98,8 +98,13 @@ pub fn persist_keyed(
         DedupVerdict::Conflict { id } => return Err(KeyedError::Conflict { original_id: id }),
         DedupVerdict::Miss => {}
     }
-    quotas::check_and_record_notify(conn, d.sender, &mem.namespace, payload_bytes)
-        .map_err(KeyedError::Quota)?;
+    crate::storage::quotas_sqlite::check_and_record_notify(
+        conn,
+        d.sender,
+        &mem.namespace,
+        payload_bytes,
+    )
+    .map_err(KeyedError::Quota)?;
     let tx = match WriteTxn::begin(conn) {
         Ok(tx) => tx,
         Err(e) => {

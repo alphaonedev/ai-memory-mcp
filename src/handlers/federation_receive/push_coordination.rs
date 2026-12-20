@@ -132,7 +132,7 @@ pub(super) fn apply_inbound_coordination(
         let screened_signal = crate::secret_screen::redact_signal_for_storage(sig);
         let sig = screened_signal.as_ref().unwrap_or(sig);
         let bytes = i64::try_from(sig.body.to_string().len()).unwrap_or(i64::MAX);
-        if let Err(e) = crate::quotas::check_and_record_storage_only(
+        if let Err(e) = crate::storage::quotas_sqlite::check_and_record_storage_only(
             conn,
             &sig.from_agent,
             &sig.namespace,

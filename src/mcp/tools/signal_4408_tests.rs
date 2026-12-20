@@ -42,7 +42,7 @@ fn assert_no_echo(label: &str, target: &str, text: &str) {
 }
 
 fn assert_no_charge_no_audit(conn: &rusqlite::Connection, sender: &str, label: &str) {
-    let q = crate::quotas::get_status(conn, sender, NS).expect("quota status");
+    let q = crate::storage::quotas_sqlite::get_status(conn, sender, NS).expect("quota status");
     assert_eq!(q.current_storage_bytes, 0, "{label}: quota bytes charged");
     assert_eq!(q.current_memories_today, 0, "{label}: quota charged");
     let audits: i64 = conn
@@ -131,13 +131,13 @@ fn sqlite_mcp_recipient_is_counted_in_quota_bytes_4408() {
     let (conn, kp) = mcp_fixture();
     let to = "ai:quota-recipient-4408";
     crate::mcp::handle_signal_send(&conn, &mcp_params(&json!(to)), Some(&kp)).expect("direct send");
-    let with_to = crate::quotas::get_status(&conn, &kp.agent_id, NS)
+    let with_to = crate::storage::quotas_sqlite::get_status(&conn, &kp.agent_id, NS)
         .expect("status")
         .current_storage_bytes;
     let (conn2, kp2) = mcp_fixture();
     let p = mcp_params(&json!(null));
     crate::mcp::handle_signal_send(&conn2, &p, Some(&kp2)).expect("broadcast");
-    let without = crate::quotas::get_status(&conn2, &kp2.agent_id, NS)
+    let without = crate::storage::quotas_sqlite::get_status(&conn2, &kp2.agent_id, NS)
         .expect("status")
         .current_storage_bytes;
     let delta = i64::try_from(to.len()).expect("len");

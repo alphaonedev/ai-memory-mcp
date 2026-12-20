@@ -158,7 +158,9 @@ pub(super) fn build_curator_llm(
                      (target={target}); {reason} (#2388/#3822)"
                 );
                 // #1991 — audit against the operator-resolved `db_path`.
-                crate::egress::refuse_inference_egress_audited(db_path, class, &target, &reason);
+                crate::storage::egress_audit::refuse_inference_egress_audited(
+                    db_path, class, &target, &reason,
+                );
                 return None;
             }
             Err(EgressDecision::Allow) => None,

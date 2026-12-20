@@ -26,7 +26,7 @@ use ai_memory::cost;
 use ai_memory::db;
 use ai_memory::models::{Memory, Tier};
 use ai_memory::observations::{self, Candidate};
-use ai_memory::quotas::{self, QuotaCheckError, QuotaLimit, QuotaOp};
+use ai_memory::quotas::{QuotaCheckError, QuotaLimit, QuotaOp};
 use rusqlite::functions::FunctionFlags;
 
 const BATCH_SIZE: usize = 10;
@@ -502,7 +502,7 @@ fn sqlite_insert_and_cost_share_single_write_txn_10733() {
     // scope upserts into 1 WriteTxn -> observer sees total write_events == 2 (not 3)
     // during BOTH updates, then 4 after commit.
     seen.lock().expect("clear seen").clear();
-    cost::record_write_sqlite(&conn, &m, "store-txn-1");
+    ai_memory::storage::cost_sqlite::record_write_sqlite(&conn, &m, "store-txn-1");
     let standalone_obs = seen.lock().expect("read seen").clone();
     assert_eq!(
         standalone_obs,
@@ -547,7 +547,7 @@ fn sqlite_quotas_check_and_record_coalesces_ensure_row_into_single_txn_10733() {
     // Brand-new (agent, namespace): ensure_row's INSERT OR IGNORE must run INSIDE
     // the WriteTxn, so during the subsequent UPDATE the independent observer still
     // sees 0 rows in `agent_quotas` (on base, ensure_row committed beforehand -> 1).
-    quotas::check_and_record(
+    ai_memory::storage::quotas_sqlite::check_and_record(
         &conn,
         "ai:fresh-q1",
         "perf/q1",
@@ -572,7 +572,7 @@ fn sqlite_quotas_check_and_record_coalesces_ensure_row_into_single_txn_10733() {
     assert_eq!(committed_q1, 1);
 
     // First-write quota breach on a brand-new agent refuses cleanly with exact limit and rolls back.
-    let breach = quotas::check_and_record(
+    let breach = ai_memory::storage::quotas_sqlite::check_and_record(
         &conn,
         "ai:fresh-breach",
         "perf/q-breach",
@@ -590,8 +590,13 @@ fn sqlite_quotas_check_and_record_coalesces_ensure_row_into_single_txn_10733() {
 
     // Sibling: check_and_record_storage_only must also coalesce ensure_row inside WriteTxn.
     seen.lock().expect("clear seen").clear();
-    quotas::check_and_record_storage_only(&conn, "ai:fresh-q2", "perf/q2", 512)
-        .expect("check_and_record_storage_only succeeds");
+    ai_memory::storage::quotas_sqlite::check_and_record_storage_only(
+        &conn,
+        "ai:fresh-q2",
+        "perf/q2",
+        512,
+    )
+    .expect("check_and_record_storage_only succeeds");
     assert_eq!(
         *seen.lock().expect("read seen"),
         vec![0_i64],
@@ -754,9 +759,9 @@ async fn pg_record_write_coalesced_upsert_parity_and_no_sync_commit_leak_10733()
 
     // SQLite reference oracle.
     let (_dir, _db_path, sqlite_conn) = open_synchronous_full_db();
-    cost::record_write_sqlite(&sqlite_conn, &mem_a, &id_a);
-    cost::record_write_sqlite(&sqlite_conn, &mem_b, &id_b);
-    cost::record_write_sqlite(&sqlite_conn, &mem_same, &same_key);
+    ai_memory::storage::cost_sqlite::record_write_sqlite(&sqlite_conn, &mem_a, &id_a);
+    ai_memory::storage::cost_sqlite::record_write_sqlite(&sqlite_conn, &mem_b, &id_b);
+    ai_memory::storage::cost_sqlite::record_write_sqlite(&sqlite_conn, &mem_same, &same_key);
     let sq_ns = cost::namespace_rollup(&sqlite_conn, &ns)
         .expect("sqlite ns rollup")
         .expect("sqlite ns row");

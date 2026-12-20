@@ -49,8 +49,11 @@ use crate::models::{
 // `MemoryError::from(anyhow::Error)` to map each variant to its
 // canonical HTTP status. The error-prefix constants live alongside the
 // typed enum so the Display impl and the prefix tokens stay in lockstep.
+pub mod cost_sqlite;
+pub mod egress_audit;
 mod error;
 pub mod execute_owner_8577;
+pub mod quotas_sqlite;
 pub use error::{LINK_CYCLE_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX, LinkEnd, StorageError};
 
 // ---------------------------------------------------------------------------

@@ -404,7 +404,7 @@ pub(super) fn insert_inner(
         // memory text is the source of truth; the cost counter is disposable
         // derived data — North Star).
         if !matches!(vv_mode, VvMode::RemoteKeepVerbatim) {
-            crate::cost::record_write_sqlite(conn, mem, &actual_id);
+            crate::storage::cost_sqlite::record_write_sqlite(conn, mem, &actual_id);
         }
         Ok(actual_id)
     })();

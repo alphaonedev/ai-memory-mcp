@@ -128,7 +128,7 @@ pub(crate) fn x25519_key_paths(agent_id: &str, dir: &Path) -> (PathBuf, PathBuf)
 /// mint; every file is written, then the error names each one not confirmed
 /// durable.
 fn save_keypair_to_disk(kp: &Keypair, dir: &Path) -> Result<()> {
-    use crate::storage::snapshot_file::NotDurableReport;
+    use crate::models::fs_durability::NotDurableReport;
     let (pub_path, priv_path) = x25519_key_paths(&kp.agent_id, dir);
     crate::identity::keypair::ensure_parent(&pub_path)?;
     crate::identity::keypair::ensure_parent(&priv_path)?;

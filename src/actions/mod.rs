@@ -153,7 +153,7 @@ pub(crate) fn create_guarded_in_transaction(
     gate_record_stop_actions(tx)?;
     let (action, bytes) =
         crate::coordination_guard::prepare_action(action).map_err(MemoryError::ValidationFailed)?;
-    crate::quotas::check_and_record_storage_only_in_transaction(
+    crate::storage::quotas_sqlite::check_and_record_storage_only_in_transaction(
         tx,
         action.agent_id.as_deref().unwrap_or_default(),
         &action.namespace,

@@ -279,9 +279,9 @@ where
 /// threads in the same process collided on the nanosecond stage-dir name.
 fn stage_with_retry(
     path: &Path,
-) -> io::Result<Option<crate::storage::snapshot_file::NoFollowStage>> {
+) -> io::Result<Option<crate::models::fs_durability::NoFollowStage>> {
     for attempt in 0..STAGE_COLLISION_ATTEMPTS {
-        match crate::storage::snapshot_file::stage_beside(path, "default config") {
+        match crate::models::fs_durability::stage_beside(path, "default config") {
             Ok(stage) => return Ok(Some(stage)),
             Err(e) => match existing_entry(path) {
                 Ok(true) => return Ok(None),

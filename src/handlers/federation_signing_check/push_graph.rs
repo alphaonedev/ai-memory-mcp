@@ -411,7 +411,7 @@ pub(super) async fn apply_signals(env: &PushEnv<'_>, counters: &mut PushCounters
         let bytes = i64::try_from(sig.body.to_string().len()).unwrap_or(i64::MAX);
         {
             let lock = env.app.db.lock().await;
-            if let Err(e) = crate::quotas::check_and_record_storage_only(
+            if let Err(e) = crate::storage::quotas_sqlite::check_and_record_storage_only(
                 &lock.0,
                 &sig.from_agent,
                 &sig.namespace,

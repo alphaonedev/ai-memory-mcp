@@ -225,7 +225,7 @@ pub struct Capabilities {
     /// #3582: daemon's own boot evaluation, shared by SQLite/PostgreSQL and
     /// MCP/HTTP. Absent when this process has not evaluated federation boot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub federation_security: Option<crate::federation::peer_posture::Report>,
+    pub federation_security: Option<crate::models::peer_posture::Report>,
     /// #3700: the daemon's deployment-shape / posture boot snapshot (fleet
     /// vs singleton, posture, origin, whether they match). Absent when this
     /// process has not evaluated its shape.

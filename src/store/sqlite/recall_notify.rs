@@ -188,7 +188,7 @@ impl SqliteStore {
                 };
             }
             // #4359 — also charges the per-sender aggregate row.
-            match quotas::check_and_record_notify(
+            match crate::storage::quotas_sqlite::check_and_record_notify(
                 conn,
                 &sender_agent_id,
                 &mem.namespace,

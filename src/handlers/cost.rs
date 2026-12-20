@@ -114,7 +114,7 @@ pub async fn get_cost(
 
 async fn run_admin_query_sqlite(app: &AppState, query: &CostQuery) -> Response {
     let lock = app.db.lock().await;
-    let report = match crate::cost::execute_query_sqlite(&lock.0, query) {
+    let report = match crate::storage::cost_sqlite::execute_query_sqlite(&lock.0, query) {
         Ok(r) => r,
         Err(e) => return crate::handlers::errors::handler_error_500(&e),
     };
@@ -135,7 +135,8 @@ async fn run_lineage_query_sqlite(
 ) -> Response {
     let lock = app.db.lock().await;
     if caller_is_admin {
-        let report = match crate::cost::lineage_rollup(&lock.0, root_id, max_depth) {
+        let report = match crate::storage::cost_sqlite::lineage_rollup(&lock.0, root_id, max_depth)
+        {
             Ok(r) => CostReport::from_lineage(root_id, max_depth, &r),
             Err(e) => return crate::handlers::errors::handler_error_500(&e),
         };

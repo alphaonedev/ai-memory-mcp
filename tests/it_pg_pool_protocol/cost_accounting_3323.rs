@@ -59,7 +59,8 @@ fn write_funnel_meters_namespace_and_lineage_node() {
     );
 
     // The lineage rollup of the self-rooted node equals its own tokens.
-    let lin = cost::lineage_rollup(&conn, "m1", DEFAULT_ROLLUP_DEPTH).expect("lineage rollup");
+    let lin = ai_memory::storage::cost_sqlite::lineage_rollup(&conn, "m1", DEFAULT_ROLLUP_DEPTH)
+        .expect("lineage rollup");
     assert_eq!(lin.tokens_written, want);
     assert_eq!(lin.scope_key, "m1");
 }
@@ -95,7 +96,9 @@ fn lineage_root_rollup_sums_the_whole_cascade() {
 
     // The per-lineage-ROOT figure is the summed spend of the root + its
     // three descendants — the "$50k cascade" as one number.
-    let rollup = cost::lineage_rollup(&conn, "root", DEFAULT_ROLLUP_DEPTH).expect("rollup");
+    let rollup =
+        ai_memory::storage::cost_sqlite::lineage_rollup(&conn, "root", DEFAULT_ROLLUP_DEPTH)
+            .expect("rollup");
     assert_eq!(
         rollup.tokens_written, want,
         "root rollup must sum root + all atoms"
@@ -104,7 +107,9 @@ fn lineage_root_rollup_sums_the_whole_cascade() {
     assert!(rollup.micro_usd() > 0);
 
     // A single atom in isolation only carries its own tokens.
-    let one = cost::lineage_rollup(&conn, "atom-0", DEFAULT_ROLLUP_DEPTH).expect("rollup");
+    let one =
+        ai_memory::storage::cost_sqlite::lineage_rollup(&conn, "atom-0", DEFAULT_ROLLUP_DEPTH)
+            .expect("rollup");
     assert!(one.tokens_written < rollup.tokens_written);
 }
 
@@ -140,7 +145,7 @@ fn recall_metering_aggregates_and_accrues() {
     let want = tokens_of(&a) + tokens_of(&b);
     // Drive the recall meter directly (the SAL recall funnels call exactly
     // this on their writable connection).
-    cost::record_recall_sqlite(&conn, &[(a, 0.9), (b, 0.8)]);
+    ai_memory::storage::cost_sqlite::record_recall_sqlite(&conn, &[(a, 0.9), (b, 0.8)]);
 
     let ns = cost::namespace_rollup(&conn, "team/a")
         .expect("ns rollup")
@@ -250,7 +255,10 @@ fn recall_counters_are_exact_under_concurrent_recalls() {
                 conn.pragma_update(None, "busy_timeout", 60_000)
                     .expect("worker busy_timeout");
                 for _ in 0..PER_THREAD {
-                    cost::record_recall_sqlite(&conn, &[(a.clone(), 0.9), (b.clone(), 0.8)]);
+                    ai_memory::storage::cost_sqlite::record_recall_sqlite(
+                        &conn,
+                        &[(a.clone(), 0.9), (b.clone(), 0.8)],
+                    );
                 }
             });
         }

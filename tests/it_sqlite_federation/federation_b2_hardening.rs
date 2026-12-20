@@ -158,7 +158,7 @@ fn test_memory_reflection_origin_returns_correct_data() {
 fn test_sync_push_quota_check_enforced() {
     let (conn, _tmp) = fresh_db();
     // Tighten the cap to 1 by writing it first.
-    quotas::check_and_record(
+    ai_memory::storage::quotas_sqlite::check_and_record(
         &conn,
         "ai:quota-peer",
         quotas::GLOBAL_NAMESPACE,
@@ -171,7 +171,7 @@ fn test_sync_push_quota_check_enforced() {
         rusqlite::params!["ai:quota-peer", quotas::GLOBAL_NAMESPACE],
     )
     .expect("tighten cap");
-    let err = quotas::check_and_record(
+    let err = ai_memory::storage::quotas_sqlite::check_and_record(
         &conn,
         "ai:quota-peer",
         quotas::GLOBAL_NAMESPACE,
@@ -194,7 +194,7 @@ fn test_sync_push_quota_check_enforced() {
 fn test_sync_push_quota_under_limit_succeeds() {
     let (conn, _tmp) = fresh_db();
     for i in 0..5 {
-        quotas::check_and_record(
+        ai_memory::storage::quotas_sqlite::check_and_record(
             &conn,
             "ai:relaxed-peer",
             quotas::GLOBAL_NAMESPACE,
@@ -202,8 +202,12 @@ fn test_sync_push_quota_under_limit_succeeds() {
         )
         .expect("each under-limit check passes");
     }
-    let status =
-        quotas::get_status(&conn, "ai:relaxed-peer", quotas::GLOBAL_NAMESPACE).expect("status");
+    let status = ai_memory::storage::quotas_sqlite::get_status(
+        &conn,
+        "ai:relaxed-peer",
+        quotas::GLOBAL_NAMESPACE,
+    )
+    .expect("status");
     assert_eq!(status.current_memories_today, 5);
     // 100+101+102+103+104 = 510 bytes.
     assert_eq!(status.current_storage_bytes, 510);

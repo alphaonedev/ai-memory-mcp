@@ -122,8 +122,8 @@ pub async fn quota_status_handler(
         // the pre-#1156 single-row response shape is preserved.
         let lock = app.db.lock().await;
         let result = match body.namespace.as_deref() {
-            Some(ns) => crate::quotas::get_status(&lock.0, agent_id, ns),
-            None => crate::quotas::get_aggregate_status(&lock.0, agent_id),
+            Some(ns) => crate::storage::quotas_sqlite::get_status(&lock.0, agent_id, ns),
+            None => crate::storage::quotas_sqlite::get_aggregate_status(&lock.0, agent_id),
         };
         return match result {
             Ok(status) => Json(json!(status)).into_response(),

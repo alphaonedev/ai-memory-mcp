@@ -155,14 +155,14 @@ fn handle_quota_status_without_agent_id_returns_list_envelope() {
     let conn = db::open(std::path::Path::new(":memory:")).unwrap();
     // #3171 — peek is read-only; seed via a real write so the list
     // envelope is non-empty.
-    crate::quotas::record_op(
+    crate::storage::quotas_sqlite::record_op(
         &conn,
         "agent-a",
         crate::quotas::GLOBAL_NAMESPACE,
         crate::quotas::QuotaOp::Memory { bytes: 1 },
     )
     .unwrap();
-    crate::quotas::record_op(
+    crate::storage::quotas_sqlite::record_op(
         &conn,
         "agent-b",
         crate::quotas::GLOBAL_NAMESPACE,

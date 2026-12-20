@@ -104,7 +104,7 @@ pub async fn cmd_cost(
 
 fn execute_sqlite(db_path: &Path, query: &CostQuery) -> Result<CostReport> {
     let conn = db::open(db_path)?;
-    crate::cost::execute_query_sqlite(&conn, query)
+    crate::storage::cost_sqlite::execute_query_sqlite(&conn, query)
 }
 
 #[cfg(feature = "sal-postgres")]

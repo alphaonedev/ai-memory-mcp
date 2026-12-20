@@ -32,7 +32,8 @@ pub(super) fn section_deployment_shape_detector_3700_with(
     } else {
         crate::config::AppConfig::load_for_boot().unwrap_or_default()
     };
-    let mut observed = detector::observe(Some(&app_config), None);
+    let peers = crate::federation::peer_posture::observe(None);
+    let mut observed = detector::observe(Some(&app_config), &peers);
     if let Some(n) = registered_agents {
         observed = observed.with_registry(n);
     }

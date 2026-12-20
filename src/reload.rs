@@ -270,7 +270,9 @@ pub fn resolve_and_build_mcp_llm(
                     "[llm] reload: client DISABLED by inference-plane egress gate; {reason} (#1963/#3822)"
                 );
             }
-            crate::egress::refuse_inference_egress_audited(db_path, class, &target, &reason);
+            crate::storage::egress_audit::refuse_inference_egress_audited(
+                db_path, class, &target, &reason,
+            );
             (true, None)
         }
         Err(crate::egress::EgressDecision::Allow) => (false, None),

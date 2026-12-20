@@ -198,7 +198,7 @@ pub(super) fn handle_link(
     // pair was previously a TOCTOU window; `check_and_record` closes
     // it.
     if let Some(ref aid) = link_agent_id {
-        if let Err(e) = crate::quotas::check_and_record(
+        if let Err(e) = crate::storage::quotas_sqlite::check_and_record(
             conn,
             aid,
             &link_namespace,

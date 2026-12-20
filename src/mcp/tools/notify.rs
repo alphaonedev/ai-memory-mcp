@@ -472,8 +472,8 @@ mod d1_5_986_tests {
             .expect("notify under quota");
         }
 
-        let sender_status =
-            crate::quotas::get_status(&conn, &sender, &namespace).expect("sender quota status");
+        let sender_status = crate::storage::quotas_sqlite::get_status(&conn, &sender, &namespace)
+            .expect("sender quota status");
         assert_eq!(sender_status.current_memories_today, 3);
         assert!(sender_status.current_storage_bytes > 0);
         let inbox_rows: i64 = conn
@@ -499,7 +499,8 @@ mod d1_5_986_tests {
         let sender = crate::identity::resolve_agent_id(None, Some(client)).unwrap();
         let target = "ai:quota-target";
         let namespace = crate::inbox_namespace(target);
-        crate::quotas::get_status(&conn, &sender, &namespace).expect("seed quota row");
+        crate::storage::quotas_sqlite::get_status(&conn, &sender, &namespace)
+            .expect("seed quota row");
         conn.execute(
             "UPDATE agent_quotas SET max_memories_per_day = 0
              WHERE agent_id = ?1 AND namespace = ?2",
@@ -542,8 +543,8 @@ mod d1_5_986_tests {
             )
             .expect("count inbox rows");
         assert_eq!(inbox_rows, 0, "an over-quota notify must not materialise");
-        let status =
-            crate::quotas::get_status(&conn, &sender, &namespace).expect("sender quota status");
+        let status = crate::storage::quotas_sqlite::get_status(&conn, &sender, &namespace)
+            .expect("sender quota status");
         assert_eq!(status.current_memories_today, 0);
         assert_eq!(status.current_storage_bytes, 0);
     }

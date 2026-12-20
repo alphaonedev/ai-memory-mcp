@@ -136,10 +136,13 @@ pub fn handle_checkpoint_create(
     if !cp.created_by.is_empty() {
         let bytes =
             crate::quotas::coordination_payload_bytes(&[&cp.title], &[&cp.condition, &cp.metadata]);
-        crate::quotas::check_and_record_storage_only(conn, &cp.created_by, &cp.namespace, bytes)
-            .map_err(|e| {
-                crate::mcp::error_text::mcp_foreign_err("check_and_record_storage_only", e)
-            })?;
+        crate::storage::quotas_sqlite::check_and_record_storage_only(
+            conn,
+            &cp.created_by,
+            &cp.namespace,
+            bytes,
+        )
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("check_and_record_storage_only", e))?;
     }
 
     // PR-1 / L5 (#2708-sibling, CWE-284) — close the LOCAL creation path too: a

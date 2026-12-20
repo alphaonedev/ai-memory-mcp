@@ -92,7 +92,7 @@ fn fbl12_content_growing_update_charges_storage_quota() {
     let conn = fresh_conn();
     let mem = make_mem("quota-grow"); // owner "ai:owner", namespace "test"
     let id = db::insert(&conn, &mem).expect("ins");
-    let before = crate::quotas::get_status(&conn, "ai:owner", "test")
+    let before = crate::storage::quotas_sqlite::get_status(&conn, "ai:owner", "test")
         .expect("status")
         .current_storage_bytes;
     let big = "x".repeat(20_000);
@@ -104,7 +104,7 @@ fn fbl12_content_growing_update_charges_storage_quota() {
         None,
     )
     .expect("update ok");
-    let after = crate::quotas::get_status(&conn, "ai:owner", "test")
+    let after = crate::storage::quotas_sqlite::get_status(&conn, "ai:owner", "test")
         .expect("status")
         .current_storage_bytes;
     assert!(
@@ -122,7 +122,7 @@ fn fbl12_shrinking_update_charges_nothing() {
     let mut mem = make_mem("quota-shrink");
     mem.content = "y".repeat(10_000);
     let id = db::insert(&conn, &mem).expect("ins");
-    let before = crate::quotas::get_status(&conn, "ai:owner", "test")
+    let before = crate::storage::quotas_sqlite::get_status(&conn, "ai:owner", "test")
         .expect("status")
         .current_storage_bytes;
     handle_update(
@@ -133,7 +133,7 @@ fn fbl12_shrinking_update_charges_nothing() {
         None,
     )
     .expect("update ok");
-    let after = crate::quotas::get_status(&conn, "ai:owner", "test")
+    let after = crate::storage::quotas_sqlite::get_status(&conn, "ai:owner", "test")
         .expect("status")
         .current_storage_bytes;
     assert_eq!(

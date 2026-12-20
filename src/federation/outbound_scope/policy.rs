@@ -82,9 +82,6 @@ const NAMESPACED_ITEM_KEYS: [&str; 5] = [
     crate::federation::receive_auth::lanes::LANE_NAMESPACE_META,
 ];
 
-/// Posture label for a scope that admits every namespace (`**`).
-const POSTURE_ALL_NAMESPACES: &str = "all_namespaces";
-
 /// A peer's outbound namespace scope. Unset is [`Self::Deny`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum PeerOutboundScope {
@@ -814,19 +811,7 @@ pub fn filtered_series() -> Vec<FilteredSeries> {
         .collect()
 }
 
-/// A configured peer's outbound scope class (vote V2-9996 C-5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScopePosture {
-    /// No scope: the peer receives nothing. Doctor fails this row under
-    /// every posture.
-    Unscoped,
-    /// The explicit all-namespaces scope. Doctor warns; the
-    /// enterprise-federation posture fails it.
-    AllNamespaces,
-    /// Named namespaces only.
-    Narrowed,
-}
+pub use crate::models::peer_posture::{PeerScopeRow, ScopePosture};
 
 impl ScopePosture {
     /// The class of `scope`.
@@ -838,25 +823,6 @@ impl ScopePosture {
             PeerOutboundScope::Namespaces(_) => Self::Narrowed,
         }
     }
-
-    /// The doctor / wire spelling.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unscoped => "unscoped",
-            Self::AllNamespaces => POSTURE_ALL_NAMESPACES,
-            Self::Narrowed => "narrowed",
-        }
-    }
-}
-
-/// One configured peer's scope row, content-free (stable peer id only).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PeerScopeRow {
-    /// Stable (hashed) peer id.
-    pub peer_id: String,
-    /// The peer's scope class.
-    pub posture: ScopePosture,
 }
 
 /// The scope rows the running daemon recorded at boot. `None` in a process

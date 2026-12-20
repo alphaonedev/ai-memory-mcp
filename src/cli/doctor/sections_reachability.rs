@@ -68,7 +68,9 @@ pub(super) fn probe_refused_section(
 ) -> ReportSection {
     let unrecorded = match audit {
         (class, Some(db)) => {
-            crate::egress::refuse_inference_egress_audited_existing(db, class, base_url, &reason)
+            crate::storage::egress_audit::refuse_inference_egress_audited_existing(
+                db, class, base_url, &reason,
+            )
         }
         (_, None) => None,
     };

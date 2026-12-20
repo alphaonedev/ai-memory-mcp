@@ -50,14 +50,14 @@ fn per_namespace_memories_isolation() {
     let conn = Connection::open(&db_path).unwrap();
 
     // Seed both per-(agent, namespace) rows with a single op.
-    quotas::check_and_record(
+    ai_memory::storage::quotas_sqlite::check_and_record(
         &conn,
         "ai:alice",
         "alice/scratch",
         QuotaOp::Memory { bytes: 1 },
     )
     .unwrap();
-    quotas::check_and_record(
+    ai_memory::storage::quotas_sqlite::check_and_record(
         &conn,
         "ai:alice",
         "team/policies",
@@ -74,7 +74,7 @@ fn per_namespace_memories_isolation() {
     .unwrap();
 
     // Second write to alice/scratch trips the cap.
-    let err = quotas::check_and_record(
+    let err = ai_memory::storage::quotas_sqlite::check_and_record(
         &conn,
         "ai:alice",
         "alice/scratch",
@@ -92,17 +92,19 @@ fn per_namespace_memories_isolation() {
     }
 
     // team/policies still has full headroom.
-    quotas::check_and_record(
+    ai_memory::storage::quotas_sqlite::check_and_record(
         &conn,
         "ai:alice",
         "team/policies",
         QuotaOp::Memory { bytes: 1 },
     )
     .expect("team/policies must still have headroom");
-    let team_status = quotas::get_status(&conn, "ai:alice", "team/policies").unwrap();
+    let team_status =
+        ai_memory::storage::quotas_sqlite::get_status(&conn, "ai:alice", "team/policies").unwrap();
     assert_eq!(team_status.current_memories_today, 2);
     // alice/scratch only has the original 1 row (refused write rolled back).
-    let scratch_status = quotas::get_status(&conn, "ai:alice", "alice/scratch").unwrap();
+    let scratch_status =
+        ai_memory::storage::quotas_sqlite::get_status(&conn, "ai:alice", "alice/scratch").unwrap();
     assert_eq!(scratch_status.current_memories_today, 1);
 }
 
@@ -113,7 +115,7 @@ fn per_namespace_storage_bytes_isolation() {
     let (_keep, db_path) = fresh_db();
     let conn = Connection::open(&db_path).unwrap();
 
-    quotas::check_and_record(
+    ai_memory::storage::quotas_sqlite::check_and_record(
         &conn,
         "ai:bob",
         "alice/scratch",
@@ -128,7 +130,7 @@ fn per_namespace_storage_bytes_isolation() {
     .unwrap();
 
     // 60-byte write in alice/scratch trips the cap (50 + 60 > 100).
-    let err = quotas::check_and_record(
+    let err = ai_memory::storage::quotas_sqlite::check_and_record(
         &conn,
         "ai:bob",
         "alice/scratch",
@@ -138,7 +140,7 @@ fn per_namespace_storage_bytes_isolation() {
     assert!(matches!(err, QuotaCheckError::Quota(q) if q.limit == QuotaLimit::StorageBytes));
 
     // Same write in shared/team-a goes through (default 100 MiB cap).
-    quotas::check_and_record(
+    ai_memory::storage::quotas_sqlite::check_and_record(
         &conn,
         "ai:bob",
         "shared/team-a",
@@ -153,7 +155,13 @@ fn per_namespace_links_isolation() {
     let (_keep, db_path) = fresh_db();
     let conn = Connection::open(&db_path).unwrap();
 
-    quotas::check_and_record(&conn, "ai:carol", "alice/scratch", QuotaOp::Link).unwrap();
+    ai_memory::storage::quotas_sqlite::check_and_record(
+        &conn,
+        "ai:carol",
+        "alice/scratch",
+        QuotaOp::Link,
+    )
+    .unwrap();
     conn.execute(
         "UPDATE agent_quotas SET max_links_per_day = 1
          WHERE agent_id = ?1 AND namespace = ?2",
@@ -161,12 +169,23 @@ fn per_namespace_links_isolation() {
     )
     .unwrap();
 
-    let err = quotas::check_and_record(&conn, "ai:carol", "alice/scratch", QuotaOp::Link)
-        .expect_err("alice/scratch links cap should fire");
+    let err = ai_memory::storage::quotas_sqlite::check_and_record(
+        &conn,
+        "ai:carol",
+        "alice/scratch",
+        QuotaOp::Link,
+    )
+    .expect_err("alice/scratch links cap should fire");
     assert!(matches!(err, QuotaCheckError::Quota(q) if q.limit == QuotaLimit::LinksPerDay));
 
     // Different namespace still has headroom.
-    quotas::check_and_record(&conn, "ai:carol", "team/policies", QuotaOp::Link).unwrap();
+    ai_memory::storage::quotas_sqlite::check_and_record(
+        &conn,
+        "ai:carol",
+        "team/policies",
+        QuotaOp::Link,
+    )
+    .unwrap();
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -181,25 +200,28 @@ fn aggregate_rollup_sums_counters() {
     let (_keep, db_path) = fresh_db();
     let conn = Connection::open(&db_path).unwrap();
 
-    quotas::record_op(
+    ai_memory::storage::quotas_sqlite::record_op(
         &conn,
         "ai:dan",
         "alice/scratch",
         QuotaOp::Memory { bytes: 100 },
     )
     .unwrap();
-    quotas::record_op(
+    ai_memory::storage::quotas_sqlite::record_op(
         &conn,
         "ai:dan",
         "team/policies",
         QuotaOp::Memory { bytes: 200 },
     )
     .unwrap();
-    quotas::record_op(&conn, "ai:dan", "alice/scratch", QuotaOp::Link).unwrap();
-    quotas::record_op(&conn, "ai:dan", "team/policies", QuotaOp::Link).unwrap();
-    quotas::record_op(&conn, "ai:dan", "team/policies", QuotaOp::Link).unwrap();
+    ai_memory::storage::quotas_sqlite::record_op(&conn, "ai:dan", "alice/scratch", QuotaOp::Link)
+        .unwrap();
+    ai_memory::storage::quotas_sqlite::record_op(&conn, "ai:dan", "team/policies", QuotaOp::Link)
+        .unwrap();
+    ai_memory::storage::quotas_sqlite::record_op(&conn, "ai:dan", "team/policies", QuotaOp::Link)
+        .unwrap();
 
-    let agg = quotas::get_aggregate_status(&conn, "ai:dan").unwrap();
+    let agg = ai_memory::storage::quotas_sqlite::get_aggregate_status(&conn, "ai:dan").unwrap();
     assert_eq!(agg.agent_id, "ai:dan");
     assert_eq!(agg.namespace, GLOBAL_NAMESPACE);
     assert_eq!(agg.current_memories_today, 2);
@@ -214,7 +236,8 @@ fn aggregate_rollup_unknown_agent_auto_inserts_global_sentinel() {
     let (_keep, db_path) = fresh_db();
     let conn = Connection::open(&db_path).unwrap();
 
-    let agg = quotas::get_aggregate_status(&conn, "ai:never-seen").unwrap();
+    let agg =
+        ai_memory::storage::quotas_sqlite::get_aggregate_status(&conn, "ai:never-seen").unwrap();
     assert_eq!(agg.agent_id, "ai:never-seen");
     assert_eq!(agg.namespace, GLOBAL_NAMESPACE);
     assert_eq!(agg.current_memories_today, 0);
@@ -233,9 +256,27 @@ fn list_status_returns_per_namespace_rows_sorted() {
     let (_keep, db_path) = fresh_db();
     let conn = Connection::open(&db_path).unwrap();
 
-    quotas::record_op(&conn, "ai:eve", "z-ns", QuotaOp::Memory { bytes: 1 }).unwrap();
-    quotas::record_op(&conn, "ai:eve", "a-ns", QuotaOp::Memory { bytes: 1 }).unwrap();
-    quotas::record_op(&conn, "ai:alice", "z-ns", QuotaOp::Memory { bytes: 1 }).unwrap();
+    ai_memory::storage::quotas_sqlite::record_op(
+        &conn,
+        "ai:eve",
+        "z-ns",
+        QuotaOp::Memory { bytes: 1 },
+    )
+    .unwrap();
+    ai_memory::storage::quotas_sqlite::record_op(
+        &conn,
+        "ai:eve",
+        "a-ns",
+        QuotaOp::Memory { bytes: 1 },
+    )
+    .unwrap();
+    ai_memory::storage::quotas_sqlite::record_op(
+        &conn,
+        "ai:alice",
+        "z-ns",
+        QuotaOp::Memory { bytes: 1 },
+    )
+    .unwrap();
 
     let rows = quotas::list_status(&conn, None).unwrap();
     // Must include (ai:alice, z-ns), (ai:eve, a-ns), (ai:eve, z-ns) at minimum.
@@ -264,21 +305,21 @@ fn list_status_namespace_filter() {
     let (_keep, db_path) = fresh_db();
     let conn = Connection::open(&db_path).unwrap();
 
-    quotas::record_op(
+    ai_memory::storage::quotas_sqlite::record_op(
         &conn,
         "ai:f1",
         "team/policies",
         QuotaOp::Memory { bytes: 1 },
     )
     .unwrap();
-    quotas::record_op(
+    ai_memory::storage::quotas_sqlite::record_op(
         &conn,
         "ai:f1",
         "alice/scratch",
         QuotaOp::Memory { bytes: 1 },
     )
     .unwrap();
-    quotas::record_op(
+    ai_memory::storage::quotas_sqlite::record_op(
         &conn,
         "ai:f2",
         "team/policies",
@@ -307,14 +348,15 @@ fn global_sentinel_is_backwards_compat_landing_zone() {
     let (_keep, db_path) = fresh_db();
     let conn = Connection::open(&db_path).unwrap();
 
-    quotas::record_op(
+    ai_memory::storage::quotas_sqlite::record_op(
         &conn,
         "ai:legacy",
         GLOBAL_NAMESPACE,
         QuotaOp::Memory { bytes: 42 },
     )
     .unwrap();
-    let s = quotas::get_status(&conn, "ai:legacy", GLOBAL_NAMESPACE).unwrap();
+    let s = ai_memory::storage::quotas_sqlite::get_status(&conn, "ai:legacy", GLOBAL_NAMESPACE)
+        .unwrap();
     assert_eq!(s.namespace, GLOBAL_NAMESPACE);
     assert_eq!(s.current_memories_today, 1);
     assert_eq!(s.current_storage_bytes, 42);
@@ -363,7 +405,7 @@ fn schema_v50_migration_is_idempotent() {
         assert_eq!(version, current_schema_version_for_tests());
 
         // Insert a row in a non-_global namespace.
-        quotas::record_op(
+        ai_memory::storage::quotas_sqlite::record_op(
             &conn,
             "ai:idem",
             "team/policies",
@@ -377,7 +419,8 @@ fn schema_v50_migration_is_idempotent() {
     let conn = ai_memory::storage::open(&db_path).unwrap();
 
     // The row survives intact — no shadow-swap happened.
-    let s = quotas::get_status(&conn, "ai:idem", "team/policies").unwrap();
+    let s =
+        ai_memory::storage::quotas_sqlite::get_status(&conn, "ai:idem", "team/policies").unwrap();
     assert_eq!(s.current_memories_today, 1);
     assert_eq!(s.namespace, "team/policies");
 }
@@ -396,7 +439,7 @@ fn schema_v50_migration_backfills_global_sentinel() {
     {
         let conn = Connection::open(&db_path).unwrap();
         // Seed a row at the v50 shape.
-        quotas::record_op(
+        ai_memory::storage::quotas_sqlite::record_op(
             &conn,
             "ai:bf",
             GLOBAL_NAMESPACE,
@@ -449,7 +492,8 @@ fn schema_v50_migration_backfills_global_sentinel() {
 
     // Re-drive open(). The v50 arm fires; the row backfills to _global.
     let conn = ai_memory::storage::open(&db_path).unwrap();
-    let s = quotas::get_status(&conn, "ai:bf", GLOBAL_NAMESPACE).unwrap();
+    let s =
+        ai_memory::storage::quotas_sqlite::get_status(&conn, "ai:bf", GLOBAL_NAMESPACE).unwrap();
     assert_eq!(s.namespace, GLOBAL_NAMESPACE);
     assert_eq!(s.current_memories_today, 1);
     assert_eq!(s.current_storage_bytes, 7);
@@ -477,14 +521,14 @@ fn refund_op_is_namespace_scoped() {
     let (_keep, db_path) = fresh_db();
     let conn = Connection::open(&db_path).unwrap();
 
-    quotas::check_and_record(
+    ai_memory::storage::quotas_sqlite::check_and_record(
         &conn,
         "ai:refund",
         "alice/scratch",
         QuotaOp::Memory { bytes: 50 },
     )
     .unwrap();
-    quotas::check_and_record(
+    ai_memory::storage::quotas_sqlite::check_and_record(
         &conn,
         "ai:refund",
         "team/policies",
@@ -501,11 +545,13 @@ fn refund_op_is_namespace_scoped() {
     )
     .unwrap();
 
-    let scratch = quotas::get_status(&conn, "ai:refund", "alice/scratch").unwrap();
+    let scratch =
+        ai_memory::storage::quotas_sqlite::get_status(&conn, "ai:refund", "alice/scratch").unwrap();
     assert_eq!(scratch.current_memories_today, 0);
     assert_eq!(scratch.current_storage_bytes, 0);
 
-    let team = quotas::get_status(&conn, "ai:refund", "team/policies").unwrap();
+    let team =
+        ai_memory::storage::quotas_sqlite::get_status(&conn, "ai:refund", "team/policies").unwrap();
     // team/policies unaffected by the alice/scratch refund.
     assert_eq!(team.current_memories_today, 1);
     assert_eq!(team.current_storage_bytes, 25);

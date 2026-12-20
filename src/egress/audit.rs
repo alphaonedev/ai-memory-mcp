@@ -46,53 +46,11 @@ pub fn emit_inference_egress_refusal(
     append_signed_event(conn, &event)
 }
 
-/// Best-effort audited refusal used by the boot chokepoints, which hold a
-/// db PATH (not an open connection). Opens a short-lived connection —
-/// mirroring [`crate::daemon_runtime::load_boot_index_entries`] — appends
-/// the signed refusal, and WARNs on any failure without disturbing the
-/// enforcement (the caller has already decided to return a `None` client).
-/// The WARN reaches stderr even on a verb with no tracing subscriber
-/// (#9175 D-L2, see [`emit_unrecorded`]).
-pub fn refuse_inference_egress_audited(
-    db_path: &std::path::Path,
-    class: EgressClass,
-    target: &str,
-    reason: &str,
-) {
-    if let Some(line) = audit_refusal_on(crate::db::open(db_path), class, target, reason) {
-        emit_unrecorded(&line);
-    }
-}
-
-/// #4121 — the audited refusal for a caller that must not create or migrate
-/// the database (`doctor`, which writes nothing but this one signed refusal
-/// row). It opens the EXISTING file through
-/// [`crate::storage::connection::open_existing_unmigrated`] (#9175 D-M1): no
-/// `SQLITE_OPEN_CREATE`, keyed like every other open, refused when the
-/// schema stamp is ahead of or behind the binary, and no migration, schema
-/// init or watermark write. A refused open or a failed append appends zero
-/// rows and returns the exact NOT-recorded line, which the caller prints on
-/// its own output channel (#9175 D-L2); `None` means the row was appended.
-#[must_use]
-pub fn refuse_inference_egress_audited_existing(
-    db_path: &std::path::Path,
-    class: EgressClass,
-    target: &str,
-    reason: &str,
-) -> Option<String> {
-    let opened = crate::storage::connection::open_existing_unmigrated(db_path);
-    let line = audit_refusal_on(opened, class, target, reason);
-    if let Some(unrecorded) = &line {
-        tracing::warn!("{unrecorded}");
-    }
-    line
-}
-
 /// #9175 D-L2 — a NOT-recorded line must never be lost. `tracing::warn!`
 /// reaches the daemon's subscriber; a one-shot verb that installed none
 /// (atomise, reembed, mcp, reload) gets the same line on stderr, never on
 /// stdout (the MCP stdio channel).
-fn emit_unrecorded(line: &str) {
+pub(crate) fn emit_unrecorded(line: &str) {
     tracing::warn!("{line}");
     if !tracing::dispatcher::has_been_set() {
         eprintln!("ai-memory: WARN: {line}");
@@ -103,7 +61,7 @@ fn emit_unrecorded(line: &str) {
 /// the row was appended, or the exact NOT-recorded line (target reduced to
 /// its origin, the error with its whole chain) when the open or the append
 /// failed; never disturbs the enforcement the caller already applied.
-fn audit_refusal_on(
+pub(crate) fn audit_refusal_on(
     opened: Result<Connection>,
     class: EgressClass,
     target: &str,
@@ -186,7 +144,9 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("mkdir .local-runs");
         let path = dir.join(format!("egress-no-decision-{}.db", uuid::Uuid::new_v4()));
         drop(crate::db::open(&path).expect("create db"));
-        refuse_inference_egress_audited(&path, class, &target, &reason);
+        crate::storage::egress_audit::refuse_inference_egress_audited(
+            &path, class, &target, &reason,
+        );
         let conn = crate::db::open(&path).expect("reopen db");
         let n: i64 = conn
             .query_row(

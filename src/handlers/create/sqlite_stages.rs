@@ -231,8 +231,12 @@ pub(super) fn charge_sqlite_quota(
         bytes: payload_bytes,
     };
     if !quota_agent_id.is_empty()
-        && let Err(e) =
-            crate::quotas::check_and_record(conn, &quota_agent_id, &mem.namespace, quota_op)
+        && let Err(e) = crate::storage::quotas_sqlite::check_and_record(
+            conn,
+            &quota_agent_id,
+            &mem.namespace,
+            quota_op,
+        )
     {
         return Err(match e {
             crate::quotas::QuotaCheckError::Quota(qe) => {

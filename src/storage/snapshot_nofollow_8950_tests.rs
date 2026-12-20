@@ -444,7 +444,8 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     // `sync_dir` (`.read(true)`, no create/truncate/write flag): it fsyncs a
     // directory and creates or replaces nothing. Guard:
     // `storage::snapshot_dir_sync_10214_tests::sync_dir_opens_read_only_and_creates_nothing_10214`.
-    ("src/storage/snapshot_file.rs", 3),
+    ("src/models/fs_durability.rs", 2),
+    ("src/storage/snapshot_file.rs", 1),
     ("src/storage/sqlite_integrity.rs", 1),
     ("src/store_url.rs", 1),
     ("src/test_support.rs", 6),

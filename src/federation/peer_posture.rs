@@ -9,87 +9,10 @@ use std::path::Path;
 use std::sync::RwLock;
 
 use anyhow::{Context as _, Result};
-use serde::{Deserialize, Serialize};
 
 use crate::security_profile::SecurityPosture;
 
-/// A diagnostic cannot infer another process's command-line arguments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Observation {
-    Absent,
-    Present,
-    Unobservable,
-}
-
-impl Observation {
-    fn from_present(present: bool) -> Self {
-        if present { Self::Present } else { Self::Absent }
-    }
-
-    /// Plain-language value used by ordinary doctor.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Absent => "absent",
-            Self::Present => "present",
-            Self::Unobservable => "unobservable from this process",
-        }
-    }
-}
-
-/// Valid empty maps declare no authorized peers; malformed maps are errors.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Allowlist {
-    Absent,
-    ConfiguredEmpty,
-    Invalid,
-    Configured,
-}
-
-/// Missing observation is distinct from an observed absence (ERRORS-09).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Verdict {
-    NoPeersObserved,
-    Allowed,
-    Warning,
-    Refused,
-    Unobservable,
-}
-
-/// Public, content-free boot facts. Contains no peer URLs, paths or key
-/// material; a peer appears only as its stable hashed id (#9996), the same
-/// id the operator names in `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Report {
-    /// #9996 (vote V2-9996 C-5) — each configured peer's outbound scope
-    /// class, recorded at boot. Empty when this process configured no peer.
-    ///
-    /// Per-namespace filtered counts (`outbound_scope::filtered_series`) are
-    /// deliberately NOT carried on this public `Report` (#10026 M1 / #945 /
-    /// #8875): `Report` serializes into unprivileged `/api/v1/capabilities` and
-    /// `memory_capabilities`, so exposing raw tenant namespace names here would
-    /// enable cross-tenant namespace enumeration. Local `doctor` reads
-    /// `outbound_scope::filtered_series()` directly.
-    #[serde(default)]
-    pub outbound_scope: Vec<super::outbound_scope::PeerScopeRow>,
-    /// #9996 (review #10026 C-F3) — push-DLQ enqueues refused by the
-    /// per-peer cap since boot, per stable peer id.
-    #[serde(default)]
-    pub push_dlq_cap_refused: Vec<super::push_dlq_cap::CapRefusals>,
-    pub security_posture: String,
-    pub outbound_peers: Observation,
-    pub inbound_bindings: Observation,
-    pub inbound_enrollment: Observation,
-    pub listener_mtls: Observation,
-    pub peer_allowlist: Allowlist,
-    pub verdict: Verdict,
-    pub key_enrollment_required: bool,
-    pub require_push_namespace_scope: bool,
-    pub observation_errors: Vec<String>,
-}
+pub use crate::models::peer_posture::{Allowlist, Observation, Report, Verdict};
 
 impl Report {
     /// Boot and diagnostics share the refusal for incomplete asi-hard
