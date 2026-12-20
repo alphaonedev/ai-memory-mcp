@@ -526,3 +526,39 @@ fn rebuild_waits_for_in_flight_background_build() {
     releaser.join().expect("releaser thread");
     assert_eq!(idx.len(), 3);
 }
+
+#[test]
+fn hard_fail_at_cap_rejects_insert_and_eviction_sink_receives_payload() {
+    let idx = VectorIndex::with_max_entries_for_test(2);
+    idx.inner.lock().unwrap().hard_fail_at_cap = true;
+    idx.insert("a".into(), make_embedding(&[1.0, 0.0, 0.0]));
+    idx.insert("b".into(), make_embedding(&[0.0, 1.0, 0.0]));
+    idx.insert("c".into(), make_embedding(&[0.0, 0.0, 1.0]));
+    assert_eq!(idx.len(), 2, "hard-fail-at-cap must reject inserts at cap");
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let evicting = VectorIndex::with_max_entries_for_test(1);
+    evicting.set_eviction_sink(tx);
+    evicting.insert("first".into(), make_embedding(&[1.0, 0.0, 0.0]));
+    evicting.insert("second".into(), make_embedding(&[0.0, 1.0, 0.0]));
+    let ev = rx.try_recv().expect("eviction sink must receive payload");
+    assert_eq!(ev.memory_id, "first");
+    assert_eq!(ev.reason, EVICTION_REASON_MAX_ENTRIES);
+    evicting.rebuild();
+    assert_eq!(evicting.len(), 1);
+}
+
+#[test]
+fn overflow_reaching_rebuild_threshold_captures_rebuild_snapshot() {
+    let idx = VectorIndex::empty();
+    for i in 0..REBUILD_THRESHOLD {
+        #[allow(clippy::cast_precision_loss)]
+        let angle = i as f32 * 0.01;
+        idx.insert(
+            format!("v-{i}"),
+            make_embedding(&[angle.cos(), angle.sin(), 0.0]),
+        );
+    }
+    idx.rebuild();
+    assert_eq!(idx.len(), REBUILD_THRESHOLD);
+}

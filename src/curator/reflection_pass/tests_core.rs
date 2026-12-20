@@ -278,3 +278,299 @@ fn report_serialises_to_json() {
     let back: ReflectionPassReport = serde_json::from_str(&json).unwrap();
     assert_eq!(back.observations_scanned, 30);
 }
+
+#[tokio::test]
+async fn run_reflection_pass_covers_error_and_dry_run_arms() {
+    use crate::models::NamespaceCount;
+    use crate::store::sal_reflect::{ReflectError, ReflectInput, ReflectOutcome};
+    use crate::store::sqlite::SqliteStore;
+    use crate::store::{
+        AdminImportOutcome, AdminImportRequest, CallerContext, Capabilities, Filter, StoreError,
+        StoreResult, UpdatePatch, VerifyReport,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct FaultyStore {
+        inner: SqliteStore,
+        fail_list_namespaces: bool,
+        fail_list_after: Option<usize>,
+        list_calls: AtomicUsize,
+        fail_reflect_depth: bool,
+        fail_reflect_other: bool,
+        strip_scope_on_get: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl MemoryStore for FaultyStore {
+        fn capabilities(&self) -> Capabilities {
+            self.inner.capabilities()
+        }
+        async fn read_atom_columns(
+            &self,
+            ctx: &CallerContext,
+            ids: &[String],
+        ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            self.inner.read_atom_columns(ctx, ids).await
+        }
+        async fn apply_atom_columns(
+            &self,
+            ctx: &CallerContext,
+            entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+            self.inner.apply_atom_columns(ctx, entries).await
+        }
+        async fn import_rows(
+            &self,
+            ctx: &CallerContext,
+            req: AdminImportRequest,
+        ) -> StoreResult<AdminImportOutcome> {
+            self.inner.import_rows(ctx, req).await
+        }
+        async fn store(&self, ctx: &CallerContext, m: &Memory) -> StoreResult<String> {
+            self.inner.store(ctx, m).await
+        }
+        async fn get(&self, ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+            let mut m = self.inner.get(ctx, id).await?;
+            if self.strip_scope_on_get.load(Ordering::Relaxed) {
+                m.namespace = "moved-ns".to_string();
+            }
+            Ok(m)
+        }
+        async fn update(
+            &self,
+            ctx: &CallerContext,
+            id: &str,
+            patch: UpdatePatch,
+        ) -> StoreResult<()> {
+            self.inner.update(ctx, id, patch).await
+        }
+        async fn delete(&self, ctx: &CallerContext, id: &str) -> StoreResult<()> {
+            self.inner.delete(ctx, id).await
+        }
+        async fn list(&self, ctx: &CallerContext, filter: &Filter) -> StoreResult<Vec<Memory>> {
+            let idx = self.list_calls.fetch_add(1, Ordering::Relaxed);
+            if self.fail_list_after.is_some_and(|n| idx >= n) {
+                return Err(StoreError::Backend(crate::store::BoxBackendError::new(
+                    "injected list failure",
+                )));
+            }
+            self.inner.list(ctx, filter).await
+        }
+        async fn search(
+            &self,
+            ctx: &CallerContext,
+            query: &str,
+            filter: &Filter,
+        ) -> StoreResult<Vec<Memory>> {
+            self.inner.search(ctx, query, filter).await
+        }
+        async fn verify(&self, ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+            self.inner.verify(ctx, id).await
+        }
+        async fn link(
+            &self,
+            ctx: &CallerContext,
+            link: &crate::models::MemoryLink,
+        ) -> StoreResult<()> {
+            self.inner.link(ctx, link).await
+        }
+        async fn list_links(
+            &self,
+            namespace: Option<&str>,
+        ) -> StoreResult<Vec<crate::models::MemoryLink>> {
+            self.inner.list_links(namespace).await
+        }
+        async fn register_agent(
+            &self,
+            ctx: &CallerContext,
+            agent: &crate::models::AgentRegistration,
+        ) -> StoreResult<()> {
+            self.inner.register_agent(ctx, agent).await
+        }
+        async fn list_namespaces(&self) -> StoreResult<Vec<NamespaceCount>> {
+            if self.fail_list_namespaces {
+                return Err(StoreError::Backend(crate::store::BoxBackendError::new(
+                    "injected list_namespaces failure",
+                )));
+            }
+            self.inner.list_namespaces().await
+        }
+        async fn reflect(
+            &self,
+            ctx: &CallerContext,
+            input: &ReflectInput,
+            keypair: Option<&AgentKeypair>,
+        ) -> std::result::Result<ReflectOutcome, ReflectError> {
+            if self.fail_reflect_depth {
+                return Err(ReflectError::DepthExceeded {
+                    attempted: 4,
+                    cap: 2,
+                    namespace: "app".to_string(),
+                });
+            }
+            if self.fail_reflect_other {
+                return Err(ReflectError::Database(
+                    "injected reflect backend failure".to_string(),
+                ));
+            }
+            self.inner.reflect(ctx, input, keypair).await
+        }
+    }
+
+    struct FailingLlm;
+    impl AutonomyLlm for FailingLlm {
+        fn auto_tag(&self, _t: &str, _c: &str) -> Result<Vec<String>> {
+            Ok(vec![])
+        }
+        fn detect_contradiction(&self, _a: &str, _b: &str) -> Result<bool> {
+            Ok(false)
+        }
+        fn summarize_memories(&self, _m: &[(String, String)]) -> Result<String> {
+            anyhow::bail!("forced summarize error")
+        }
+    }
+
+    let seed_cluster = |dir: &tempfile::TempDir, name: &str| {
+        let path = dir.path().join(name);
+        let store = SqliteStore::open(&path).expect("open store");
+        let conn = crate::db::open(&path).expect("open conn");
+        for i in 0..MIN_CLUSTER_SIZE {
+            let m = make_obs(
+                &format!("obs-{i}"),
+                "app",
+                &format!("Deploy note {i}"),
+                "kubernetes canary rolling deploy checks passed reliably",
+                5,
+            );
+            crate::db::insert(&conn, &m).expect("insert obs");
+        }
+        store
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ok_llm = StubLlm::new("consolidated reflection summary");
+
+    // 1. list_namespaces error fails run_reflection_pass cleanly.
+    let s1 = FaultyStore {
+        inner: seed_cluster(&dir, "s1.db"),
+        fail_list_namespaces: true,
+        fail_list_after: None,
+        list_calls: AtomicUsize::new(0),
+        fail_reflect_depth: false,
+        fail_reflect_other: false,
+        strip_scope_on_get: AtomicBool::new(false),
+    };
+    assert!(
+        run_reflection_pass(&s1, &ok_llm, None, None, None, false, |_| true)
+            .await
+            .is_err()
+    );
+
+    // 2. list_namespaces totals failure + store.list failure records error and continues.
+    let s2 = FaultyStore {
+        inner: seed_cluster(&dir, "s2.db"),
+        fail_list_namespaces: true,
+        fail_list_after: Some(0),
+        list_calls: AtomicUsize::new(0),
+        fail_reflect_depth: false,
+        fail_reflect_other: false,
+        strip_scope_on_get: AtomicBool::new(false),
+    };
+    let r2 = run_reflection_pass(&s2, &ok_llm, None, Some("app"), None, false, |_| true)
+        .await
+        .expect("list error must be recorded, not fatal");
+    assert!(
+        r2.errors.iter().any(|e| e.contains("store.list failed")),
+        "{r2:?}"
+    );
+
+    // 3. dry_run emits DryRunProposal without writing.
+    let s3 = seed_cluster(&dir, "s3.db");
+    let r3 = run_reflection_pass(&s3, &ok_llm, None, Some("app"), None, true, |_| true)
+        .await
+        .expect("dry run succeeds");
+    assert_eq!(r3.dry_run_proposals.len(), 1, "{r3:?}");
+    assert_eq!(r3.dry_run_proposals[0].namespace, "app");
+
+    // 4. summarize failure records error.
+    let s4 = seed_cluster(&dir, "s4.db");
+    let r4 = run_reflection_pass(&s4, &FailingLlm, None, Some("app"), None, false, |_| true)
+        .await
+        .expect("summarize error must be recorded");
+    assert!(
+        r4.errors.iter().any(|e| e.contains("summarize failed")),
+        "{r4:?}"
+    );
+
+    // 5. persist succeeds, then verify_recent's store.list fails.
+    let s5 = FaultyStore {
+        inner: seed_cluster(&dir, "s5.db"),
+        fail_list_namespaces: false,
+        fail_list_after: Some(1),
+        list_calls: AtomicUsize::new(0),
+        fail_reflect_depth: false,
+        fail_reflect_other: false,
+        strip_scope_on_get: AtomicBool::new(false),
+    };
+    let r5 = run_reflection_pass(&s5, &ok_llm, None, Some("app"), None, false, |_| true)
+        .await
+        .expect("verify error must be recorded");
+    assert_eq!(r5.reflections_persisted, 1, "{r5:?}");
+    assert!(
+        r5.errors.iter().any(|e| e.contains("verify failed")),
+        "{r5:?}"
+    );
+
+    // 6. DepthExceeded increments depth_refusals; backend error lands in report.errors.
+    let s6 = FaultyStore {
+        inner: seed_cluster(&dir, "s6.db"),
+        fail_list_namespaces: false,
+        fail_list_after: None,
+        list_calls: AtomicUsize::new(0),
+        fail_reflect_depth: true,
+        fail_reflect_other: false,
+        strip_scope_on_get: AtomicBool::new(false),
+    };
+    let r6 = run_reflection_pass(&s6, &ok_llm, None, Some("app"), None, false, |_| true)
+        .await
+        .expect("depth refusal counted");
+    assert_eq!(r6.depth_refusals, 1, "{r6:?}");
+
+    let s7 = FaultyStore {
+        inner: seed_cluster(&dir, "s7.db"),
+        fail_list_namespaces: false,
+        fail_list_after: None,
+        list_calls: AtomicUsize::new(0),
+        fail_reflect_depth: false,
+        fail_reflect_other: true,
+        strip_scope_on_get: AtomicBool::new(false),
+    };
+    let r7 = run_reflection_pass(&s7, &ok_llm, None, Some("app"), None, false, |_| true)
+        .await
+        .expect("persist error recorded");
+    assert!(
+        r7.errors.iter().any(|e| e.contains("persist failed")),
+        "{r7:?}"
+    );
+
+    // 8. Source moved to another namespace before persist refuses the reflection.
+    let s8 = FaultyStore {
+        inner: seed_cluster(&dir, "s8.db"),
+        fail_list_namespaces: false,
+        fail_list_after: None,
+        list_calls: AtomicUsize::new(0),
+        fail_reflect_depth: false,
+        fail_reflect_other: false,
+        strip_scope_on_get: AtomicBool::new(true),
+    };
+    let r8 = run_reflection_pass(&s8, &ok_llm, None, Some("app"), None, false, |_| true)
+        .await
+        .expect("namespace-move refusal recorded");
+    assert_eq!(r8.reflections_persisted, 0, "{r8:?}");
+    assert!(
+        r8.errors
+            .iter()
+            .any(|e| e.contains("is in namespace 'moved-ns'")),
+        "{r8:?}"
+    );
+}
