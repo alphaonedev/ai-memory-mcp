@@ -20,14 +20,14 @@ use crate::federation::pull_cursor::RefusalReason;
 /// rusqlite connection.
 pub(super) async fn catchup_once_legacy(
     config: &FederationConfig,
-    db: &crate::handlers::Db,
+    db: &crate::federation::db_handle::Db,
 ) -> Vec<(String, crate::federation::pull_cursor::PullOutcome)> {
     let local_id = config.sender_agent_id.clone();
     let mut outcomes = Vec::with_capacity(config.peers.len());
     for peer in &config.peers {
         let base = peer
             .sync_push_url
-            .trim_end_matches(crate::handlers::routes::SYNC_PUSH)
+            .trim_end_matches(crate::federation::wire_consts::SYNC_PUSH)
             .to_string();
 
         // #9082 — the sequence cursor rides beside the timestamp cursor:
@@ -185,13 +185,13 @@ pub(super) async fn catchup_once_legacy(
                 }
                 // #2715 (CB-11 / B-4) — per-write content attestation (see the
                 // SAL branch). #8788 — a delivered attest refusal is recorded.
-                crate::handlers::federation_receive::sanitize_inbound_pull_memory(&mut mem);
+                crate::federation::inbound_attest::sanitize_inbound_pull_memory(&mut mem);
                 let author_bound_key =
                     crate::identity::attest::presented_attestation_author_needing_bound_key(
                         &mem, None,
                     )
                     .and_then(|author| {
-                        crate::handlers::federation_receive::historical_author_key_or_warn(
+                        crate::federation::inbound_attest::historical_author_key_or_warn(
                             crate::db::agent_pubkey_for_attestation_at(
                                 &lock.0,
                                 author,
@@ -200,7 +200,7 @@ pub(super) async fn catchup_once_legacy(
                             author,
                         )
                     });
-                if !crate::handlers::federation_receive::attest_inbound_pull_memory(
+                if !crate::federation::inbound_attest::attest_inbound_pull_memory(
                     &mut mem,
                     author_bound_key.as_ref(),
                 ) {
@@ -214,7 +214,7 @@ pub(super) async fn catchup_once_legacy(
                     continue;
                 }
                 // #10646 G-04 — route-IN quarantine parity on pull catch-up.
-                crate::handlers::federation_receive::maybe_quarantine_unattributed(
+                crate::federation::inbound_attest::maybe_quarantine_unattributed(
                     &mut mem,
                     crate::federation::receive_auth::quarantine_unattributed_enabled(),
                 );

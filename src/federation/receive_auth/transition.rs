@@ -449,7 +449,7 @@ pub(super) fn apply_screened_inbound(
     });
     if dropped {
         tracing::warn!(
-            target: crate::handlers::federation_receive::ATTESTATION_TRACE_TARGET,
+            target: crate::federation::wire_consts::ATTESTATION_TRACE_TARGET,
             memory_id = %mem.id,
             "sync_push: secret screen redacted the SIGNED surface of an inbound \
              relayed memory; dropping the presented write_signature (it covers raw \

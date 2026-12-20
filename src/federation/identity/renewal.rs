@@ -215,7 +215,7 @@ fn emit_renewal_audit(conn: &rusqlite::Connection, claims: &FederationCredential
 /// [`refresh_once`] so that decision core stays `Connection`-free and
 /// pure-tested off the process-global holder.
 pub fn spawn_refresh_outbound_credential(
-    db: crate::handlers::Db,
+    db: crate::federation::db_handle::Db,
     interval: Duration,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {

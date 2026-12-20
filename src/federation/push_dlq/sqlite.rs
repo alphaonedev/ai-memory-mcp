@@ -41,7 +41,7 @@ impl SqliteDlqSink {
     /// connection cannot be opened (e.g. the path is unwritable). The
     /// shared handle was already opened successfully by the caller, so
     /// this is not expected in practice.
-    pub async fn new(db: crate::handlers::Db) -> Result<Self, String> {
+    pub async fn new(db: crate::federation::db_handle::Db) -> Result<Self, String> {
         let db_path = {
             let guard = db.lock().await;
             guard.1.clone()

@@ -75,8 +75,8 @@ pub(super) fn http_status_reason(status: reqwest::StatusCode) -> String {
 /// classified status-precise before the body parse).
 pub(crate) fn success_report_non_ack_reason(v: &serde_json::Value) -> Option<String> {
     let count = |key: &str| v.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0);
-    let unsupported = count(crate::handlers::UNSUPPORTED_ON_POSTGRES_FIELD);
-    let skipped = count(crate::handlers::SKIPPED_FIELD);
+    let unsupported = count(crate::federation::wire_consts::UNSUPPORTED_ON_POSTGRES_FIELD);
+    let skipped = count(crate::federation::wire_consts::SKIPPED_FIELD);
     // v1.0.0 #2672 — `unsupported` and `skipped` are integers the PEER
     // chooses, read verbatim out of its own response body. Pre-fix they were
     // interpolated into a bare prose string that `reset_throttled_quarantine`
@@ -90,7 +90,7 @@ pub(crate) fn success_report_non_ack_reason(v: &serde_json::Value) -> Option<Str
         return Some(
             crate::federation::dlq_class::DlqErrorClass::PeerUnsupported.stamp(&format!(
                 "peer 2xx but {unsupported} item(s) {} (not applied on this peer)",
-                crate::handlers::UNSUPPORTED_ON_POSTGRES_FIELD
+                crate::federation::wire_consts::UNSUPPORTED_ON_POSTGRES_FIELD
             )),
         );
     }

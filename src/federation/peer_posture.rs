@@ -250,8 +250,8 @@ pub fn observe(argv: Option<(bool, Option<&Path>)>) -> Report {
     };
     let mut report = evaluate(posture, outbound, inbound, enrollment, mtls, allowlist);
     report.key_enrollment_required =
-        crate::handlers::federation_signing_check::require_peer_enrollment_enabled()
-            && !crate::handlers::federation_signing_check::allow_unenrolled_peers_enabled();
+        crate::federation::peer_enrollment_policy::require_peer_enrollment_enabled()
+            && !crate::federation::peer_enrollment_policy::allow_unenrolled_peers_enabled();
     report.require_push_namespace_scope =
         super::receive_auth::require_push_namespace_scope_enabled();
     report.observation_errors = errors;

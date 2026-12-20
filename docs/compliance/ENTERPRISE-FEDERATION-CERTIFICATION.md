@@ -2446,10 +2446,34 @@ ruling, ratified under adversarial review.
 
 ### Amendment 2026-12-20
 
+- id: AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS
 - id: AI_MEMORY_FED_GOVERNANCE_FAIL_OPEN_ON_ERROR
 - id: AI_MEMORY_FED_PERMISSIONS_MODE
+- id: AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED
 - id: AI_MEMORY_FED_REQUIRE_
 - id: AI_MEMORY_FED_REQUIRE_POLICY_CURRENT
+- id: AI_MEMORY_FED_REQUIRE_WRITE_SIG
+- path: src/federation/db_handle.rs
+- path: src/federation/identity/renewal.rs
+- path: src/federation/inbound_attest.rs
+- path: src/federation/mod.rs
 - path: src/federation/peer.rs
+- path: src/federation/peer_enrollment_policy.rs
+- path: src/federation/peer_posture.rs
+- path: src/federation/pull_cursor.rs
+- path: src/federation/push_dlq/classify.rs
+- path: src/federation/push_dlq/sqlite.rs
+- path: src/federation/receive/helpers.rs
+- path: src/federation/receive/legacy.rs
+- path: src/federation/receive/mod.rs
+- path: src/federation/receive/sal.rs
+- path: src/federation/receive_auth/namespace.rs
+- path: src/federation/receive_auth/transition.rs
+- path: src/federation/sync/ack.rs
 - path: src/federation/tests/config_and_mtls.rs
+- path: src/federation/wire_consts.rs
+- path: src/handlers/federation_receive.rs
+- path: src/handlers/federation_receive/attestation.rs
+- path: src/handlers/federation_receive/wire_types.rs
 - path: src/handlers/federation_signing_check/sal_boundary_961_tests.rs
+- path: src/handlers/federation_signing_check/verify.rs

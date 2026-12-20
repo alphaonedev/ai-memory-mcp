@@ -177,7 +177,7 @@ protocol design — a length-capped manual `read_until(b'\n')` reader
 (post-#1249 DoS guard, `MCP_MAX_LINE_BYTES`; the pre-#1249 form was
 `for line in stdin.lock().lines()`) in `src/mcp/mod.rs` — so there is
 no concurrent dispatch and no mutex is required. The HTTP daemon uses `Arc<Mutex<Connection>>`
-(the [`Db`](../src/handlers/transport.rs) alias) protecting a single SQLite connection;
+(the [`Db`](../src/federation/db_handle.rs) alias) protecting a single SQLite connection;
 lock contention is the bottleneck under concurrent HTTP load but at
 T1 scale (1 agent, single-host) the contention is unobservable.
 
@@ -366,7 +366,7 @@ host — federation attestation is not in play.
 | Concurrent writers | Effectively 1 (mutex on daemon's `Connection`) |
 | Sustained write throughput (p95 <100 ms) | 15–25 stores/sec |
 | Sustained read throughput | 200–500 recalls/sec |
-| Lock-contention hotspot | [`Db`](../src/handlers/transport.rs) `= Arc<Mutex<(Connection, …)>>` |
+| Lock-contention hotspot | [`Db`](../src/federation/db_handle.rs) `= Arc<Mutex<(Connection, …)>>` |
 
 If you observe sustained write queues longer than 50 ms, graduate to
 T3. The Postgres path removes the mutex bottleneck via MVCC.
