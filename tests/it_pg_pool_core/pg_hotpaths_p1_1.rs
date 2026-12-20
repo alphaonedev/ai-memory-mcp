@@ -532,6 +532,7 @@ async fn pg_store_batch_append_only_emits_supersede_leaf_under_sorted_locks() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
 async fn pg_find_paths_batched_visibility_filters_hidden_intermediate_and_terminal_nodes() {
     let Some(env) = common::postgres_env::PostgresTestEnv::new("p1_1_find_paths").await else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
