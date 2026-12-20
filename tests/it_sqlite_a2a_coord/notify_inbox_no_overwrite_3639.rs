@@ -9,6 +9,8 @@
 //! there the second delivery merged into the first row (count 1, body from
 //! mallory, `from` alice, same id).
 
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreArchivePortability;
 use std::path::Path;
 use std::process::Command;
 #[cfg(feature = "sal")]
@@ -183,7 +185,6 @@ async fn wake_for(
 #[cfg(feature = "sal")]
 #[tokio::test]
 async fn second_delivery_wakes_for_a_new_row_3639() {
-    use ai_memory::store::MemoryStore as _;
     let root = tempfile::tempdir().unwrap();
     let recipient = format!("ai:wake-{}", uuid::Uuid::new_v4().simple());
     let store = ai_memory::store::sqlite::SqliteStore::open(root.path().join("sal.db"))

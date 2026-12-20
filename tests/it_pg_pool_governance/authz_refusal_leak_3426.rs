@@ -83,6 +83,7 @@
 //
 #[allow(unused_imports)]
 use crate::common::tmp_retain;
+use ai_memory::store::MemoryStoreCore;
 use std::sync::Arc;
 
 use crate::tmp_retain::SidecarTempFile;
@@ -655,7 +656,7 @@ async fn store_err_rendering_of_owner_gate_refusal_is_leak_free_3426() {
 
 #[tokio::test]
 async fn sqlite_sal_cross_owner_update_refusal_names_no_owner_3426() {
-    use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+    use ai_memory::store::{CallerContext, StoreError, UpdatePatch};
     let tmp = SidecarTempFile::new().expect("tempfile");
     let id = seed_memory(tmp.path(), OWNER, "leak-3426/sal-sqlite", &collective());
     let store = ai_memory::store::sqlite::SqliteStore::open(tmp.path()).expect("open");
@@ -758,8 +759,9 @@ async fn owner_can_still_delete_and_promote_own_rows_3426() {
 #[cfg(feature = "sal-postgres")]
 mod postgres_arm_3426 {
     use super::{INTRUDER, OWNER, assert_owner_absent, render};
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+    use ai_memory::store::{CallerContext, StoreError, UpdatePatch};
     use axum::http::StatusCode;
 
     async fn maybe_open() -> Option<PostgresStore> {

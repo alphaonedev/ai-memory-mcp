@@ -687,7 +687,7 @@ pub fn reverse_rollback_entry(conn: &Connection, entry: &RollbackEntry) -> Resul
 ///
 /// * **Collision guard (G2) + Atomicity (G4) — #2887:** each snapshot is
 ///   reinserted via the ATOMIC restore-safe CAS
-///   [`crate::store::MemoryStore::restore_or_conflict`]
+///   [`crate::store::MemoryStoreCore::restore_or_conflict`]
 ///   (`INSERT … ON CONFLICT(title,namespace) DO UPDATE … WHERE memories.id =
 ///   excluded.id`). A same-id restore merges; a DIFFERENT id owning the key is
 ///   REFUSED (`StoreError::Conflict`, surfaced as the "rollback refused" error)
@@ -704,7 +704,7 @@ pub fn reverse_rollback_entry(conn: &Connection, entry: &RollbackEntry) -> Resul
 ///   missing. The summary's `[consolidated]` title never collides with an
 ///   original.
 /// * **Receipt honesty (#3526):** the `PriorityAdjust` arm writes through the
-///   EXPLICIT [`crate::store::MemoryStore::update`] funnel addressed by id, not
+///   EXPLICIT [`crate::store::MemoryStoreCore::update`] funnel addressed by id, not
 ///   the create-funnel upsert whose `ON CONFLICT` arm resolves
 ///   `priority = MAX(memories.priority, excluded.priority)` — under which a
 ///   reversal that must LOWER a priority was a silent no-op that still reported

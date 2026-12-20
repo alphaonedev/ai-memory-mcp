@@ -99,7 +99,7 @@ pub fn store_resolution_attestation(
 /// posture. Every reachable auto-signing resolve funnel that would otherwise
 /// apply the daemon/node key — the local MCP handler, the HTTP
 /// `resolve_checkpoint` sqlite lane (via [`resolve`]), and the postgres SAL
-/// twin ([`crate::store::MemoryStore::checkpoint_resolve`]) — consults this ONE
+/// twin ([`crate::store::MemoryStoreCoordination::checkpoint_resolve`]) — consults this ONE
 /// predicate, so the control cannot be bypassed on any surface or backend
 /// (#1552-class parity). A withheld resolution still applies but stays
 /// `Unsigned` / `verify() == false`: peers under

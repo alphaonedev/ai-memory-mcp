@@ -447,8 +447,9 @@ mod sal {
     use super::{CURATOR, KEY, PRINCIPAL_OWNER, RESERVED_REFUSAL, mem};
     use ai_memory::db::{ReflectError, ReflectInput};
     use ai_memory::models::Tier;
+    use ai_memory::store::CallerContext;
     use ai_memory::store::sqlite::SqliteStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
     use serde_json::json;
 
     pub(super) fn reflect_input(source: &str, ns: &str, agent: &str) -> ReflectInput {
@@ -542,8 +543,9 @@ mod sal {
     mod pg {
         use super::super::{CURATOR, mem};
         use super::{assert_reserved_refusal, reflect_input};
+        use ai_memory::store::CallerContext;
+        use ai_memory::store::MemoryStoreCore;
         use ai_memory::store::postgres::PostgresStore;
-        use ai_memory::store::{CallerContext, MemoryStore};
 
         async fn connect() -> Option<(super::super::pg_barrier::ScratchDb, PostgresStore)> {
             super::super::key_dir_sandbox::pin();
@@ -583,9 +585,14 @@ mod sal {
             let ns = ns();
             let src = mem("ai:someone", &ns, "src", "a source row");
             let id = store.store(&admin, &src).await.expect("store source");
-            let out = MemoryStore::reflect(&store, &admin, &reflect_input(&id, &ns, CURATOR), None)
-                .await
-                .expect("the substrate curator reflects under its own id");
+            let out = ai_memory::store::MemoryStoreCognition::reflect(
+                &store,
+                &admin,
+                &reflect_input(&id, &ns, CURATOR),
+                None,
+            )
+            .await
+            .expect("the substrate curator reflects under its own id");
             assert_eq!(out.reflects_on, vec![id]);
         }
 
@@ -602,7 +609,13 @@ mod sal {
                 .expect("store source");
             let wire = CallerContext::for_agent(CURATOR);
             assert_reserved_refusal(
-                MemoryStore::reflect(&store, &wire, &reflect_input(&id, &ns, CURATOR), None).await,
+                ai_memory::store::MemoryStoreCognition::reflect(
+                    &store,
+                    &wire,
+                    &reflect_input(&id, &ns, CURATOR),
+                    None,
+                )
+                .await,
             );
         }
     }

@@ -25,6 +25,8 @@ use ai_memory::config::ResolvedScoring;
 use ai_memory::db;
 use ai_memory::embeddings::encode_embedding_blob;
 use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier};
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCognition, MemoryStoreCore};
 
 #[allow(unused_imports)]
 use crate::common;
@@ -303,7 +305,7 @@ fn sqlite_get_search_recall_project_the_stored_row_3404() {
 #[tokio::test]
 async fn postgres_get_search_recall_project_the_stored_row_3404() {
     use ai_memory::embeddings::embedding_space_fingerprint;
-    use ai_memory::store::{CallerContext, Filter, MemoryStore, UpdatePatch};
+    use ai_memory::store::{CallerContext, Filter, UpdatePatch};
 
     let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");

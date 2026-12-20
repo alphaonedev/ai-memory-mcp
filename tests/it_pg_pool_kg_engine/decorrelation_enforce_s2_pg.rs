@@ -12,8 +12,9 @@
 
 use ai_memory::db;
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
+use ai_memory::store::CallerContext;
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use chrono::Utc;
 
 const MODE_ENV: &str = "AI_MEMORY_REFLECT_DECORRELATION_MODE";

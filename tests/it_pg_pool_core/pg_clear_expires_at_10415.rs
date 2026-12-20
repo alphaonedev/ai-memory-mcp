@@ -192,8 +192,9 @@ fn sqlite_update_clears_expires_at_on_empty_and_null_10415() {
 mod pg {
     use super::{INITIAL_EXPIRY, UPDATED_EXPIRY, ctx, mid_memory, shared_update_clear_body};
     use crate::common::{pg_barrier, pg_isolate};
+    use ai_memory::store::MemoryStoreCore;
+    use ai_memory::store::UpdatePatch;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{MemoryStore as _, UpdatePatch};
 
     const SCRATCH_PREFIX: &str = "clr10415";
     const EXTENSIONS: &[&str] = &["age", "vector"];

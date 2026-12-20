@@ -21,7 +21,7 @@
 //! other failure still fails closed (CWE-755; rust-1.98 ERRORS-01/ERRORS-15).
 
 use super::{PostgresStore, StoreError, StoreResult, to_store_err};
-use crate::store::{CallerContext, MemoryStore, RemoteSignalApply};
+use crate::store::{CallerContext, MemoryStoreCoordination, RemoteSignalApply};
 
 /// SQLSTATE `23505` — `unique_violation`.
 const SQLSTATE_UNIQUE_VIOLATION: &str = "23505";

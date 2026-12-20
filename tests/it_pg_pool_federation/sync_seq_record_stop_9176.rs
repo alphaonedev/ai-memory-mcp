@@ -18,6 +18,8 @@
 
 #[allow(unused_imports)]
 use crate::common;
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreIdentity;
 //
 #[allow(unused_imports)]
 use crate::key_dir_sandbox;
@@ -166,8 +168,8 @@ fn open_binds_identity_and_consumes_restore_under_record_stop_sqlite_9176() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn open_binds_identity_under_record_stop_postgres_9176() {
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
     let _ = key_dir_sandbox::pin();
     let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
         let fail_closed = [

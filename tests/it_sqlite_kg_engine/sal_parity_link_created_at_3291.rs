@@ -15,12 +15,13 @@
 //! Sqlite-only (no postgres required). Pattern follows
 //! `tests/sal_parity_link_window_3178.rs`.
 
+use ai_memory::store::MemoryStoreCore;
 use std::path::PathBuf;
 
 use ai_memory::identity::verify::VerifyError;
 use ai_memory::models::{Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use serde_json::json;
 
 const CREATED_AT: &str = "2026-01-02T03:04:05.123456+00:00";

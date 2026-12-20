@@ -47,8 +47,9 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+use ai_memory::store::{CallerContext, StoreError, UpdatePatch};
 
 /// Returns `Some(PostgresStore)` when `AI_MEMORY_TEST_POSTGRES_URL`
 /// is set, else `None` and emits a stderr WARN so the skip is

@@ -435,6 +435,8 @@ mod tests {
     use crate::identity::verify::AttestLevel;
     use crate::identity::{attest, keypair};
     use crate::models::Memory;
+    #[cfg(feature = "sal")]
+    use crate::store::{MemoryStoreCognition, MemoryStoreCore};
 
     /// The daemon federation identity that authors a federated consolidation.
     const SENDER: &str = "ai:node1";
@@ -719,7 +721,7 @@ mod tests {
     #[cfg(feature = "sal")]
     #[tokio::test]
     async fn store_finalize_and_disposition_matches_sqlite_twin() {
-        use crate::store::{CallerContext, MemoryStore};
+        use crate::store::CallerContext;
         // CONCURRENCY-20 exception: the test-only lineage std mutex is held
         // across `.await` (store + finalize). Safe because no other task on
         // either runtime contends this lock — it serialises lib-test seeders

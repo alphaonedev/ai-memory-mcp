@@ -71,7 +71,7 @@ pub const GOVERNANCE_INTERNAL: &str = "governance-internal";
 
 /// Internal embedding-backfill sweep principal (#1579 A4 —
 /// `src/daemon_runtime.rs` serve-boot sweep over
-/// [`crate::store::MemoryStore::list_unembedded`]). The sweep is an
+/// [`crate::store::MemoryStoreBatchEmbed::list_unembedded`]). The sweep is an
 /// operator-level maintenance path: it must see and re-embed EVERY
 /// row regardless of `metadata.scope`, so it runs under
 /// `CallerContext::for_admin(EMBEDDING_BACKFILL)`.

@@ -37,7 +37,8 @@
 use ai_memory::config::{set_consolidate_tombstone_sources, set_lineage_dag};
 use ai_memory::models::{Memory, MemoryLink, MemoryLinkRelation, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, KgBackend, MemoryStore};
+use ai_memory::store::{CallerContext, KgBackend};
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
 
 const AGE_GRAPH: &str = "memory_graph";
 /// The `last_error` prefix `record_failed_age_projection` stamps on a

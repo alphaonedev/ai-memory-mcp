@@ -8,7 +8,7 @@
 //! `archived_memories` under `archive_reason='in_place_edit'` with the SAME
 //! id (single slot). `undo-edit` reads that snapshot and re-applies its
 //! restorable fields to the live row through the EXISTING in-place update
-//! path ([`crate::store::MemoryStore::undo_in_place_edit`]).
+//! path ([`crate::store::MemoryStoreBatchEmbed::undo_in_place_edit`]).
 //!
 //! There is DELIBERATELY no raw `DELETE` of the live row — a delete would
 //! cascade-reap the 15 `ON DELETE CASCADE` children (links / observations /

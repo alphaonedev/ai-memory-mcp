@@ -17,14 +17,15 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::{MemoryStoreIdentity, MemoryStoreIntrospectionKg};
 use std::io::{BufRead as _, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ai_memory::models::AgentRegistration;
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 
 #[allow(unused_imports)]
 use crate::common;

@@ -23,11 +23,12 @@
 
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreCore;
 use std::time::Duration;
 
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::postgres::{PostgresStore, RECORD_STOP_REFRESH_TTL_MS};
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
 use serde_json::json;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;

@@ -24,6 +24,7 @@
 use ai_memory::migrate;
 use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{Memory, MemoryLink, Tier};
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::sqlite::SqliteStore;
 use ai_memory::store::{CallerContext, MemoryStore};
 #[allow(unused_imports)]

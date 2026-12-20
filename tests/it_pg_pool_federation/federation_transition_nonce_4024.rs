@@ -1056,8 +1056,8 @@ async fn sqlite_identity_record_failure_rolls_back_the_transition_4024() {
 #[cfg(feature = "sal-postgres")]
 mod pg {
     use super::*;
-    use ai_memory::store::MemoryStore as _;
     use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{MemoryStoreCoordination, MemoryStoreIntrospectionKg};
 
     fn pg_url() -> Option<String> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
@@ -1429,7 +1429,6 @@ mod pg {
     /// count reported by `stats`.
     #[tokio::test]
     async fn pg_identity_fk_restricts_action_delete_and_stats_counts_rows_4024() {
-        use ai_memory::store::MemoryStore as _;
         let _g = FED_ENV_LOCK.lock().await;
         let Some(url) = pg_url() else {
             eprintln!(

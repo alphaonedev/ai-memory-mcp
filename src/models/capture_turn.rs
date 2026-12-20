@@ -48,7 +48,7 @@ pub struct CaptureTurnWrite {
     pub signed_event: crate::signed_events::SignedEvent,
 }
 
-/// Outcome of [`crate::store::MemoryStore::capture_turn_idempotent`].
+/// Outcome of [`crate::store::MemoryStoreBatchEmbed::capture_turn_idempotent`].
 #[derive(Debug, Clone)]
 pub struct CaptureTurnResult {
     /// id of the existing (dedup hit) or newly-inserted memory.
@@ -93,7 +93,7 @@ pub struct RecoverTurnWrite {
     pub recovered_at_ms: i64,
 }
 
-/// Outcome of [`crate::store::MemoryStore::recover_turn_idempotent`].
+/// Outcome of [`crate::store::MemoryStoreBatchEmbed::recover_turn_idempotent`].
 #[derive(Debug, Clone)]
 pub struct RecoverTurnResult {
     /// id of the existing (dedup hit) or newly-inserted memory.

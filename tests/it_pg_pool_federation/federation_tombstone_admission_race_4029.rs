@@ -31,6 +31,10 @@
 
 // consolidated: promoted inner attribute to parent module
 
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::{
+    MemoryStoreArchivePortability, MemoryStoreCognition, MemoryStoreCore, MemoryStoreFederation,
+};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -417,8 +421,9 @@ fn sqlite_federated_restore_vs_forget_4029() {
 #[cfg(feature = "sal-postgres")]
 mod pg {
     use super::*;
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore, MemoryStoreFederation};
 
     pub(super) fn url() -> Option<String> {
         std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
@@ -578,8 +583,8 @@ mod pg {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs AI_MEMORY_TEST_POSTGRES_URL"]
 async fn pg_federated_restore_vs_forget_4029() {
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
     let _ = key_dir_sandbox::pin();
     let Some(url) = pg::url() else {
         assert!(

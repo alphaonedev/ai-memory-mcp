@@ -14,6 +14,7 @@
 
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreCore;
 use std::sync::OnceLock;
 
 use ai_memory::governance::daemon_signer::{self, DaemonDomain};
@@ -1155,7 +1156,6 @@ async fn pg_db_digest(store: &PostgresStore) -> std::collections::BTreeMap<Strin
 /// exactly the one cutoff row.
 #[tokio::test(flavor = "multi_thread")]
 async fn std1_pg_mint_verify_repair_alter_no_stored_memory_10074() {
-    use ai_memory::store::MemoryStore as _;
     const MEMORIES: i64 = 6;
     let _ = sink();
     let Some(url) = pg_url() else { return };

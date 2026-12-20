@@ -23,6 +23,7 @@
 //
 #[allow(unused_imports)]
 use crate::common::tmp_retain;
+use ai_memory::store::MemoryStoreCore;
 use std::sync::Arc;
 
 use crate::tmp_retain::SidecarTempFile;
@@ -30,7 +31,7 @@ use ai_memory::models::{
     ConfidenceSource, LifecycleState, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier,
 };
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
 
 fn mem(id: &str, ns: &str, title: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();
@@ -116,9 +117,16 @@ async fn find_paths_dense_clique_refuses_with_budget_3196() {
 
     // A depth-7 traversal on the clique explodes past the prefix budget →
     // typed refusal, byte-parity with the postgres twin.
-    let err = MemoryStore::find_paths(&store, &ctx, &ids[0], &ids[13], Some(7), Some(50))
-        .await
-        .expect_err("dense clique at depth 7 must trip the prefix budget");
+    let err = ai_memory::store::MemoryStoreCognition::find_paths(
+        &store,
+        &ctx,
+        &ids[0],
+        &ids[13],
+        Some(7),
+        Some(50),
+    )
+    .await
+    .expect_err("dense clique at depth 7 must trip the prefix budget");
     assert!(
         matches!(err, StoreError::TraversalBudgetExceeded { .. }),
         "expected TraversalBudgetExceeded, got: {err:?}"
@@ -130,9 +138,16 @@ async fn find_paths_dense_clique_refuses_with_budget_3196() {
 
     // Within budget on the SAME dense fixture: a depth-1 lookup still resolves
     // the direct edge (the budget refuses only the explosive traversal).
-    let shallow = MemoryStore::find_paths(&store, &ctx, &ids[0], &ids[1], Some(1), Some(5))
-        .await
-        .expect("depth-1 lookup stays within budget");
+    let shallow = ai_memory::store::MemoryStoreCognition::find_paths(
+        &store,
+        &ctx,
+        &ids[0],
+        &ids[1],
+        Some(1),
+        Some(5),
+    )
+    .await
+    .expect("depth-1 lookup stays within budget");
     assert!(
         shallow
             .iter()
@@ -160,7 +175,7 @@ async fn find_paths_does_not_stall_concurrent_writes_3196() {
     let src = ids[0].clone();
     let dst = ids[13].clone();
     let traversal = tokio::spawn(async move {
-        MemoryStore::find_paths(
+        ai_memory::store::MemoryStoreCognition::find_paths(
             &*traversal_store,
             &traversal_ctx,
             &src,

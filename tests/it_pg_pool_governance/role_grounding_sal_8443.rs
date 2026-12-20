@@ -11,8 +11,12 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore};
+use ai_memory::store::{
+    MemoryStoreArchivePortability, MemoryStoreBatchEmbed, MemoryStoreCognition, MemoryStoreCore,
+    MemoryStoreGovernance,
+};
 use serde_json::{Value, json};
 
 //
@@ -498,7 +502,11 @@ mod pg {
     use super::{ATTACKER, KEY, OWNER, mem, principal};
     use ai_memory::models::Tier;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
+    use ai_memory::store::{CallerContext, UpdatePatch};
+    use ai_memory::store::{
+        MemoryStoreArchivePortability, MemoryStoreBatchEmbed, MemoryStoreCognition,
+        MemoryStoreCore, MemoryStoreGovernance, MemoryStoreIntrospectionKg,
+    };
     use serde_json::json;
 
     async fn connect() -> Option<(super::pg_barrier::ScratchDb, PostgresStore)> {

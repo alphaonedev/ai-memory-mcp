@@ -9,6 +9,7 @@
 mod tests {
     use super::super::tests::{postgres_url, sample_memory};
     use super::super::*;
+    use crate::store::MemoryStoreBatchEmbed;
 
     /// #2317 — the pg backfill scan must never hand the embedder the
     /// at-rest seal PLACEHOLDER. A row whose `encrypted_envelope` is

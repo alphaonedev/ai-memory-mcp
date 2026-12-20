@@ -26,8 +26,9 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
+use ai_memory::store::{CallerContext, UpdatePatch};
 
 async fn maybe_open() -> Option<PostgresStore> {
     let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {

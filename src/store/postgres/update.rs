@@ -29,7 +29,7 @@ impl PostgresStore {
     ///   `VersionConflict:`).
     /// * `StoreError::NotFound` — when no live memory matches `id`.
     /// * `StoreError::PermissionDenied` — when `ctx` does not own the
-    ///   row (#1628; same gate as [`MemoryStore::update`]).
+    ///   row (#1628; same gate as [`MemoryStoreCore::update`]).
     /// * `StoreError::BackendUnavailable` — on SQL failure.
     pub async fn update_with_expected_version(
         &self,

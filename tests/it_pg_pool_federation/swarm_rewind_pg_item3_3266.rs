@@ -19,8 +19,9 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::{LifecycleState, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
+use ai_memory::store::{MemoryStoreCore, MemoryStoreSafety};
 use serde_json::json;
 
 const ISSUER: &str = "ai:rewind-admin";

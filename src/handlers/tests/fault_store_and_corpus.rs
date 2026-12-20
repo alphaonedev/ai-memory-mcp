@@ -57,7 +57,146 @@ impl B17B2FaultStore {
 
 #[cfg(feature = "sal")]
 #[async_trait::async_trait]
-impl crate::store::MemoryStore for B17B2FaultStore {
+impl crate::store::MemoryStoreCore for B17B2FaultStore {
+    fn capabilities(&self) -> crate::store::Capabilities {
+        crate::store::Capabilities::empty()
+    }
+
+    async fn store(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        mem: &crate::models::Memory,
+    ) -> crate::store::StoreResult<String> {
+        Ok(mem.id.clone())
+    }
+
+    async fn get(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        id: &str,
+    ) -> crate::store::StoreResult<crate::models::Memory> {
+        if self.get_fault {
+            return Err(crate::store::StoreError::BackendUnavailable {
+                backend: "mock".into(),
+                sqlstate: None,
+                detail: "injected fault".into(),
+            });
+        }
+        Err(crate::store::StoreError::NotFound { id: id.to_string() })
+    }
+
+    async fn update(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _id: &str,
+        _patch: crate::store::UpdatePatch,
+    ) -> crate::store::StoreResult<()> {
+        self.update_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn delete(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _id: &str,
+    ) -> crate::store::StoreResult<()> {
+        self.delete_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn list(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _filter: &crate::store::Filter,
+    ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
+        Ok(vec![])
+    }
+
+    async fn search(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _query: &str,
+        _filter: &crate::store::Filter,
+    ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
+        Ok(vec![])
+    }
+
+    async fn verify(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        id: &str,
+    ) -> crate::store::StoreResult<crate::store::VerifyReport> {
+        Ok(crate::store::VerifyReport {
+            memory_id: id.to_string(),
+            integrity_ok: true,
+            findings: vec![],
+            signature_verified: false,
+            cid_ok: None,
+            cid_mismatch: None,
+        })
+    }
+
+    async fn link(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _link: &crate::models::MemoryLink,
+    ) -> crate::store::StoreResult<()> {
+        Ok(())
+    }
+
+    async fn list_links(
+        &self,
+        _namespace: Option<&str>,
+    ) -> crate::store::StoreResult<Vec<crate::models::MemoryLink>> {
+        Ok(vec![])
+    }
+}
+
+#[cfg(feature = "sal")]
+impl crate::store::MemoryStoreBatchEmbed for B17B2FaultStore {}
+
+#[cfg(feature = "sal")]
+impl crate::store::MemoryStoreSafety for B17B2FaultStore {}
+
+#[cfg(feature = "sal")]
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreIdentity for B17B2FaultStore {
+    async fn register_agent(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _agent: &crate::models::AgentRegistration,
+    ) -> crate::store::StoreResult<()> {
+        Ok(())
+    }
+}
+
+#[cfg(feature = "sal")]
+impl crate::store::MemoryStoreCoordination for B17B2FaultStore {}
+
+#[cfg(feature = "sal")]
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreGovernance for B17B2FaultStore {
+    async fn resolve_governance_policy(
+        &self,
+        _namespace: &str,
+    ) -> crate::store::StoreResult<Option<crate::models::GovernancePolicy>> {
+        if self.probe_fault {
+            Err(crate::store::StoreError::BackendUnavailable {
+                backend: "mock".into(),
+                sqlstate: None,
+                detail: "injected fault".into(),
+            })
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(feature = "sal")]
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreArchivePortability for B17B2FaultStore {
     async fn read_atom_columns(
         &self,
         _ctx: &crate::store::CallerContext,
@@ -87,99 +226,14 @@ impl crate::store::MemoryStore for B17B2FaultStore {
             capability: "IMPORT_ROWS".to_string(),
         })
     }
+}
 
-    fn capabilities(&self) -> crate::store::Capabilities {
-        crate::store::Capabilities::empty()
-    }
-    async fn store(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        mem: &crate::models::Memory,
-    ) -> crate::store::StoreResult<String> {
-        Ok(mem.id.clone())
-    }
-    async fn get(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        id: &str,
-    ) -> crate::store::StoreResult<crate::models::Memory> {
-        if self.get_fault {
-            return Err(crate::store::StoreError::BackendUnavailable {
-                backend: "mock".into(),
-                sqlstate: None,
-                detail: "injected fault".into(),
-            });
-        }
-        Err(crate::store::StoreError::NotFound { id: id.to_string() })
-    }
-    async fn update(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        _id: &str,
-        _patch: crate::store::UpdatePatch,
-    ) -> crate::store::StoreResult<()> {
-        self.update_calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
-    }
-    async fn delete(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        _id: &str,
-    ) -> crate::store::StoreResult<()> {
-        self.delete_calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
-    }
-    async fn list(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        _filter: &crate::store::Filter,
-    ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
-        Ok(vec![])
-    }
-    async fn search(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        _query: &str,
-        _filter: &crate::store::Filter,
-    ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
-        Ok(vec![])
-    }
-    async fn verify(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        id: &str,
-    ) -> crate::store::StoreResult<crate::store::VerifyReport> {
-        Ok(crate::store::VerifyReport {
-            memory_id: id.to_string(),
-            integrity_ok: true,
-            findings: vec![],
-            signature_verified: false,
-            cid_ok: None,
-            cid_mismatch: None,
-        })
-    }
-    async fn link(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        _link: &crate::models::MemoryLink,
-    ) -> crate::store::StoreResult<()> {
-        Ok(())
-    }
-    async fn list_links(
-        &self,
-        _namespace: Option<&str>,
-    ) -> crate::store::StoreResult<Vec<crate::models::MemoryLink>> {
-        Ok(vec![])
-    }
-    async fn register_agent(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        _agent: &crate::models::AgentRegistration,
-    ) -> crate::store::StoreResult<()> {
-        Ok(())
-    }
+#[cfg(feature = "sal")]
+impl crate::store::MemoryStoreIntrospectionKg for B17B2FaultStore {}
+
+#[cfg(feature = "sal")]
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreCognition for B17B2FaultStore {
     async fn forget(
         &self,
         _ctx: &crate::store::CallerContext,
@@ -192,6 +246,7 @@ impl crate::store::MemoryStore for B17B2FaultStore {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(0)
     }
+
     async fn forget_distinct_namespaces(
         &self,
         _pattern: Option<&str>,
@@ -203,21 +258,13 @@ impl crate::store::MemoryStore for B17B2FaultStore {
             Ok(vec![])
         }
     }
-    async fn resolve_governance_policy(
-        &self,
-        _namespace: &str,
-    ) -> crate::store::StoreResult<Option<crate::models::GovernancePolicy>> {
-        if self.probe_fault {
-            Err(crate::store::StoreError::BackendUnavailable {
-                backend: "mock".into(),
-                sqlstate: None,
-                detail: "injected fault".into(),
-            })
-        } else {
-            Ok(None)
-        }
-    }
 }
+
+#[cfg(feature = "sal")]
+impl crate::store::MemoryStoreFederation for B17B2FaultStore {}
+
+#[cfg(feature = "sal")]
+impl crate::store::MemoryStore for B17B2FaultStore {}
 
 #[cfg(feature = "sal")]
 fn b17_b2_state_with_store(

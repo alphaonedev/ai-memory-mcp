@@ -27,6 +27,8 @@
 //
 #[allow(unused_imports)]
 use crate::key_dir_sandbox;
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreCore;
 
 use std::sync::Arc;
 use std::time::Duration;

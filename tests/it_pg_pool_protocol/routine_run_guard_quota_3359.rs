@@ -198,7 +198,8 @@ fn sqlite_direct_insert_failure_refunds_charge() {
 #[cfg(feature = "sal-postgres")]
 mod pg {
     use super::*;
-    use ai_memory::store::{CallerContext, MemoryStore, postgres::PostgresStore};
+    use ai_memory::store::MemoryStoreCoordination;
+    use ai_memory::store::{CallerContext, postgres::PostgresStore};
 
     async fn counts(store: &PostgresStore, ns: &str) -> (i64, i64, i64) {
         sqlx::query_as(

@@ -815,7 +815,7 @@ async fn a2a_7_track_c_pg_parity_smoke() {
         version: 1,
         ..Memory::default()
     };
-    let _ = ai_memory::store::MemoryStore::store(&pg, &ctx, &mem).await;
+    let _ = ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &mem).await;
 }
 
 #[cfg(not(feature = "sal-postgres"))]

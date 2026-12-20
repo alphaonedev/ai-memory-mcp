@@ -22,12 +22,15 @@
 //
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::{
+    MemoryStoreBatchEmbed, MemoryStoreCognition, MemoryStoreCore, MemoryStoreFederation,
+};
 use std::sync::Arc;
 use std::time::Duration;
 
 use ai_memory::models::{LifecycleState, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use serde_json::json;
 
 fn mem(ns: &str, id: String, owner: &str) -> Memory {

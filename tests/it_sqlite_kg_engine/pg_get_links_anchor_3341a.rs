@@ -109,7 +109,80 @@ impl ProbeStore {
 }
 
 #[async_trait::async_trait]
-impl MemoryStore for ProbeStore {
+impl ai_memory::store::MemoryStoreCore for ProbeStore {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::DURABLE
+    }
+
+    async fn store(&self, _ctx: &CallerContext, mem: &Memory) -> StoreResult<String> {
+        Ok(mem.id.clone())
+    }
+
+    async fn get(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+        Ok(dummy_memory(id))
+    }
+
+    async fn update(
+        &self,
+        _ctx: &CallerContext,
+        _id: &str,
+        _patch: UpdatePatch,
+    ) -> StoreResult<()> {
+        Ok(())
+    }
+
+    async fn delete(&self, _ctx: &CallerContext, _id: &str) -> StoreResult<()> {
+        Ok(())
+    }
+
+    async fn list(&self, _ctx: &CallerContext, _filter: &Filter) -> StoreResult<Vec<Memory>> {
+        Ok(vec![])
+    }
+
+    async fn search(
+        &self,
+        _ctx: &CallerContext,
+        _query: &str,
+        _filter: &Filter,
+    ) -> StoreResult<Vec<Memory>> {
+        Ok(vec![])
+    }
+
+    async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+        Ok(VerifyReport {
+            memory_id: id.to_string(),
+            integrity_ok: true,
+            findings: vec![],
+            signature_verified: false,
+            cid_ok: None,
+            cid_mismatch: None,
+        })
+    }
+
+    async fn link(&self, _ctx: &CallerContext, _link: &MemoryLink) -> StoreResult<()> {
+        Ok(())
+    }
+
+    async fn list_links(&self, _ns: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+        self.list_links.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![
+            edge("unrelated-a", "unrelated-b"),
+            edge("unrelated-c", "unrelated-d"),
+        ])
+    }
+
+    async fn get_links_for_anchor(&self, anchor_id: &str) -> StoreResult<Vec<MemoryLink>> {
+        self.get_links_for_anchor.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![edge(anchor_id, "only-this-target")])
+    }
+}
+
+impl ai_memory::store::MemoryStoreBatchEmbed for ProbeStore {}
+
+impl ai_memory::store::MemoryStoreSafety for ProbeStore {}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreIdentity for ProbeStore {
     async fn record_stop_status(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -122,6 +195,21 @@ impl MemoryStore for ProbeStore {
         })
     }
 
+    async fn register_agent(
+        &self,
+        _ctx: &CallerContext,
+        _agent: &AgentRegistration,
+    ) -> StoreResult<()> {
+        Ok(())
+    }
+}
+
+impl ai_memory::store::MemoryStoreCoordination for ProbeStore {}
+
+impl ai_memory::store::MemoryStoreGovernance for ProbeStore {}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreArchivePortability for ProbeStore {
     async fn read_atom_columns(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -152,70 +240,15 @@ impl MemoryStore for ProbeStore {
             capability: "IMPORT_ROWS".to_string(),
         })
     }
-
-    fn capabilities(&self) -> Capabilities {
-        Capabilities::DURABLE
-    }
-    async fn store(&self, _ctx: &CallerContext, mem: &Memory) -> StoreResult<String> {
-        Ok(mem.id.clone())
-    }
-    async fn get(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
-        Ok(dummy_memory(id))
-    }
-    async fn update(
-        &self,
-        _ctx: &CallerContext,
-        _id: &str,
-        _patch: UpdatePatch,
-    ) -> StoreResult<()> {
-        Ok(())
-    }
-    async fn delete(&self, _ctx: &CallerContext, _id: &str) -> StoreResult<()> {
-        Ok(())
-    }
-    async fn list(&self, _ctx: &CallerContext, _filter: &Filter) -> StoreResult<Vec<Memory>> {
-        Ok(vec![])
-    }
-    async fn search(
-        &self,
-        _ctx: &CallerContext,
-        _query: &str,
-        _filter: &Filter,
-    ) -> StoreResult<Vec<Memory>> {
-        Ok(vec![])
-    }
-    async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
-        Ok(VerifyReport {
-            memory_id: id.to_string(),
-            integrity_ok: true,
-            findings: vec![],
-            signature_verified: false,
-            cid_ok: None,
-            cid_mismatch: None,
-        })
-    }
-    async fn link(&self, _ctx: &CallerContext, _link: &MemoryLink) -> StoreResult<()> {
-        Ok(())
-    }
-    async fn list_links(&self, _ns: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
-        self.list_links.fetch_add(1, Ordering::SeqCst);
-        Ok(vec![
-            edge("unrelated-a", "unrelated-b"),
-            edge("unrelated-c", "unrelated-d"),
-        ])
-    }
-    async fn get_links_for_anchor(&self, anchor_id: &str) -> StoreResult<Vec<MemoryLink>> {
-        self.get_links_for_anchor.fetch_add(1, Ordering::SeqCst);
-        Ok(vec![edge(anchor_id, "only-this-target")])
-    }
-    async fn register_agent(
-        &self,
-        _ctx: &CallerContext,
-        _agent: &AgentRegistration,
-    ) -> StoreResult<()> {
-        Ok(())
-    }
 }
+
+impl ai_memory::store::MemoryStoreIntrospectionKg for ProbeStore {}
+
+impl ai_memory::store::MemoryStoreCognition for ProbeStore {}
+
+impl ai_memory::store::MemoryStoreFederation for ProbeStore {}
+
+impl MemoryStore for ProbeStore {}
 
 fn build_pg_router(store: Arc<dyn MemoryStore>) -> (axum::Router, SidecarTempFile) {
     ai_memory::handlers::admin_role::mark_request_authn_configured(true);

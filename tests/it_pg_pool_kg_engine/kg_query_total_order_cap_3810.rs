@@ -394,8 +394,9 @@ mod pg {
         created_tie_want, diamond_scenario, make_memory, parallel_scenario,
         relation_beats_path_scenario,
     };
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, KgBackend, KgQueryRow, MemoryStore};
+    use ai_memory::store::{CallerContext, KgBackend, KgQueryRow};
 
     /// sqlx bind wrapper for AGE's `agtype` (mirrors the adapter-private one).
     struct Agtype(String);

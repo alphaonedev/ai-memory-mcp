@@ -32,6 +32,7 @@
 // tests — which is the point.
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreIdentity;
 use std::sync::Mutex;
 
 use ed25519_dalek::Signer;
@@ -43,8 +44,8 @@ use ai_memory::identity::lineage::{
 };
 use ai_memory::identity::sign::sign_succession;
 use ai_memory::models::AgentRegistration;
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 
 /// Serialises this file's tests — the recovery-guardian env vars are global.
 static ENV_LOCK: Mutex<()> = Mutex::new(());

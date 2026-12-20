@@ -603,10 +603,11 @@ async fn racing_duplicate_signals_charge_once_pg_4026() {
 struct AlreadyPresentStore;
 
 #[async_trait::async_trait]
-impl ai_memory::store::MemoryStore for AlreadyPresentStore {
+impl ai_memory::store::MemoryStoreCore for AlreadyPresentStore {
     fn capabilities(&self) -> ai_memory::store::Capabilities {
         ai_memory::store::Capabilities::empty()
     }
+
     async fn store(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -614,6 +615,7 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
     ) -> ai_memory::store::StoreResult<String> {
         Ok(memory.id.clone())
     }
+
     async fn get(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -621,6 +623,7 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
     ) -> ai_memory::store::StoreResult<ai_memory::models::Memory> {
         Err(ai_memory::store::StoreError::NotFound { id: id.to_string() })
     }
+
     async fn update(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -629,6 +632,7 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
     ) -> ai_memory::store::StoreResult<()> {
         Err(ai_memory::store::StoreError::NotFound { id: id.to_string() })
     }
+
     async fn delete(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -636,6 +640,7 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
     ) -> ai_memory::store::StoreResult<()> {
         Err(ai_memory::store::StoreError::NotFound { id: id.to_string() })
     }
+
     async fn list(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -643,6 +648,7 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
     ) -> ai_memory::store::StoreResult<Vec<ai_memory::models::Memory>> {
         Ok(Vec::new())
     }
+
     async fn search(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -651,6 +657,7 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
     ) -> ai_memory::store::StoreResult<Vec<ai_memory::models::Memory>> {
         Ok(Vec::new())
     }
+
     async fn verify(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -665,6 +672,7 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
             cid_mismatch: None,
         })
     }
+
     async fn link(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -672,12 +680,21 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
     ) -> ai_memory::store::StoreResult<()> {
         Ok(())
     }
+
     async fn list_links(
         &self,
         _namespace: Option<&str>,
     ) -> ai_memory::store::StoreResult<Vec<ai_memory::models::MemoryLink>> {
         Ok(Vec::new())
     }
+}
+
+impl ai_memory::store::MemoryStoreBatchEmbed for AlreadyPresentStore {}
+
+impl ai_memory::store::MemoryStoreSafety for AlreadyPresentStore {}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreIdentity for AlreadyPresentStore {
     async fn register_agent(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -685,6 +702,10 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
     ) -> ai_memory::store::StoreResult<()> {
         Ok(())
     }
+}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreCoordination for AlreadyPresentStore {
     // The probe finds nothing, so the funnel charges ...
     async fn signal_get(
         &self,
@@ -693,14 +714,12 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
     ) -> ai_memory::store::StoreResult<Option<Signal>> {
         Ok(None)
     }
-    // ... and the write reports a duplicate that stored nothing.
-    async fn apply_remote_signal(
-        &self,
-        _ctx: &ai_memory::store::CallerContext,
-        _signal: &Signal,
-    ) -> ai_memory::store::StoreResult<ai_memory::store::RemoteSignalApply> {
-        Ok(ai_memory::store::RemoteSignalApply::AlreadyPresent)
-    }
+}
+
+impl ai_memory::store::MemoryStoreGovernance for AlreadyPresentStore {}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreArchivePortability for AlreadyPresentStore {
     async fn read_atom_columns(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -708,6 +727,7 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
     ) -> ai_memory::store::StoreResult<Vec<ai_memory::portability::dto::AtomColumnsDto>> {
         Ok(Vec::new())
     }
+
     async fn apply_atom_columns(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -727,6 +747,24 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
         })
     }
 }
+
+impl ai_memory::store::MemoryStoreIntrospectionKg for AlreadyPresentStore {}
+
+impl ai_memory::store::MemoryStoreCognition for AlreadyPresentStore {}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreFederation for AlreadyPresentStore {
+    // ... and the write reports a duplicate that stored nothing.
+    async fn apply_remote_signal(
+        &self,
+        _ctx: &ai_memory::store::CallerContext,
+        _signal: &Signal,
+    ) -> ai_memory::store::StoreResult<ai_memory::store::RemoteSignalApply> {
+        Ok(ai_memory::store::RemoteSignalApply::AlreadyPresent)
+    }
+}
+
+impl ai_memory::store::MemoryStore for AlreadyPresentStore {}
 
 #[tokio::test]
 async fn already_present_outcome_refunds_the_charge_exactly_4026() {

@@ -133,8 +133,8 @@ mod sqlite_side {
 mod postgres_side {
     use super::{MID_TS, NEW_TS, OLD_TS, mem};
     use ai_memory::models::field_names::ARCHIVE_REASON_FEDERATION_MERGE;
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
 
     async fn live_pg() -> Option<PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;
@@ -185,14 +185,14 @@ mod postgres_side {
         };
         let ctx = CallerContext::for_admin("pg-4206");
         let ns = ns();
-        let local_id = MemoryStore::apply_remote_memory(
+        let local_id = ai_memory::store::MemoryStoreFederation::apply_remote_memory(
             &pg,
             &ctx,
             &mem(&ns, "shared title", "LOCAL-A", OLD_TS),
         )
         .await
         .expect("seed local");
-        let applied = MemoryStore::apply_remote_memory(
+        let applied = ai_memory::store::MemoryStoreFederation::apply_remote_memory(
             &pg,
             &ctx,
             &mem(&ns, "shared title", "REMOTE-B", NEW_TS),
@@ -224,26 +224,44 @@ mod postgres_side {
         let ctx = CallerContext::for_admin("pg-4206");
         let ns = ns();
         // Losing inbound: nothing archived, local kept.
-        let keep =
-            MemoryStore::apply_remote_memory(&pg, &ctx, &mem(&ns, "t-lose", "LOCAL-A", NEW_TS))
-                .await
-                .expect("seed");
-        MemoryStore::apply_remote_memory(&pg, &ctx, &mem(&ns, "t-lose", "STALE-B", OLD_TS))
-            .await
-            .expect("stale");
+        let keep = ai_memory::store::MemoryStoreFederation::apply_remote_memory(
+            &pg,
+            &ctx,
+            &mem(&ns, "t-lose", "LOCAL-A", NEW_TS),
+        )
+        .await
+        .expect("seed");
+        ai_memory::store::MemoryStoreFederation::apply_remote_memory(
+            &pg,
+            &ctx,
+            &mem(&ns, "t-lose", "STALE-B", OLD_TS),
+        )
+        .await
+        .expect("stale");
         let lose_content = live_content(&pg, &keep).await;
         let lose_archive = archived(&pg, &keep).await;
         // Replay: the first win snapshots A; a newer same-text replay keeps it.
-        let rid =
-            MemoryStore::apply_remote_memory(&pg, &ctx, &mem(&ns, "t-replay", "LOCAL-A", OLD_TS))
-                .await
-                .expect("seed");
-        MemoryStore::apply_remote_memory(&pg, &ctx, &mem(&ns, "t-replay", "REMOTE-B", MID_TS))
-            .await
-            .expect("merge 1");
-        MemoryStore::apply_remote_memory(&pg, &ctx, &mem(&ns, "t-replay", "REMOTE-B", NEW_TS))
-            .await
-            .expect("merge 2");
+        let rid = ai_memory::store::MemoryStoreFederation::apply_remote_memory(
+            &pg,
+            &ctx,
+            &mem(&ns, "t-replay", "LOCAL-A", OLD_TS),
+        )
+        .await
+        .expect("seed");
+        ai_memory::store::MemoryStoreFederation::apply_remote_memory(
+            &pg,
+            &ctx,
+            &mem(&ns, "t-replay", "REMOTE-B", MID_TS),
+        )
+        .await
+        .expect("merge 1");
+        ai_memory::store::MemoryStoreFederation::apply_remote_memory(
+            &pg,
+            &ctx,
+            &mem(&ns, "t-replay", "REMOTE-B", NEW_TS),
+        )
+        .await
+        .expect("merge 2");
         let replay_archive = archived(&pg, &rid).await.map(|(c, _)| c);
         cleanup(&pg, &ns).await;
         assert_eq!(lose_content, "LOCAL-A", "local kept");

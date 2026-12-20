@@ -966,7 +966,7 @@ fn flag_off_writes_no_revision_leaves() {
 mod postgres_twins {
     use ai_memory::models::{Memory, MemoryKind, Tier};
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
+    use ai_memory::store::{CallerContext, UpdatePatch};
 
     async fn live_pg() -> Option<PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;
@@ -1021,13 +1021,14 @@ mod postgres_twins {
         let ctx = CallerContext::for_agent("g6-flagon");
         let id = uuid::Uuid::new_v4().to_string();
         let mem = sample(&id, "ns-pg-remote", "PG-REMOTE-CONTENT");
-        MemoryStore::store(&pg, &ctx, &mem)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &mem)
             .await
             .expect("seed pg row");
 
-        let deleted = MemoryStore::apply_remote_deletion(&pg, &ctx, &id)
-            .await
-            .expect("apply_remote_deletion");
+        let deleted =
+            ai_memory::store::MemoryStoreFederation::apply_remote_deletion(&pg, &ctx, &id)
+                .await
+                .expect("apply_remote_deletion");
         assert!(deleted, "the remote row was erased");
 
         assert_eq!(
@@ -1036,7 +1037,9 @@ mod postgres_twins {
             "the atomic remote erase must leave one audited TOMBSTONE leaf"
         );
         assert!(
-            MemoryStore::get(&pg, &ctx, &id).await.is_err(),
+            ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &id)
+                .await
+                .is_err(),
             "the row is compacted away after the leaf is captured"
         );
     }
@@ -1060,7 +1063,7 @@ mod postgres_twins {
         let ctx = CallerContext::for_agent("ai:g6-flagon");
         let id = uuid::Uuid::new_v4().to_string();
         let mem = sample(&id, "ns-pg-put", "pg-v1");
-        MemoryStore::store(&pg, &ctx, &mem)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &mem)
             .await
             .expect("seed pg row");
 
@@ -1069,7 +1072,7 @@ mod postgres_twins {
             content: Some("pg-v2".to_string()),
             ..UpdatePatch::default()
         };
-        MemoryStore::update(&pg, &ctx, &id, patch)
+        ai_memory::store::MemoryStoreCore::update(&pg, &ctx, &id, patch)
             .await
             .expect("pg content update");
 
@@ -1078,7 +1081,7 @@ mod postgres_twins {
             1,
             "the in-place pg supersede appends exactly one SUPERSEDE leaf"
         );
-        let head = MemoryStore::get(&pg, &ctx, &id)
+        let head = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &id)
             .await
             .expect("head present after supersede");
         assert_eq!(head.id, id, "supersede is SAME-id in-place (path-a)");
@@ -1105,7 +1108,7 @@ mod postgres_twins {
         local.title = title.clone();
         local.created_at = "2020-01-01T00:00:00Z".to_string();
         local.updated_at = "2020-01-01T00:00:00Z".to_string();
-        MemoryStore::store(&pg, &ctx, &local)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &local)
             .await
             .expect("seed local head");
 
@@ -1115,9 +1118,10 @@ mod postgres_twins {
         inbound.title = title.clone();
         inbound.updated_at = chrono::Utc::now().to_rfc3339();
         inbound.created_at.clone_from(&inbound.updated_at);
-        let applied = MemoryStore::apply_remote_memory(&pg, &ctx, &inbound)
-            .await
-            .expect("apply_remote_memory newer-wins");
+        let applied =
+            ai_memory::store::MemoryStoreFederation::apply_remote_memory(&pg, &ctx, &inbound)
+                .await
+                .expect("apply_remote_memory newer-wins");
         assert_eq!(
             applied, local.id,
             "the (title, namespace) upsert keeps the local id"
@@ -1134,7 +1138,7 @@ mod postgres_twins {
         stale.title = title.clone();
         stale.updated_at = "2019-01-01T00:00:00Z".to_string();
         stale.created_at.clone_from(&stale.updated_at);
-        MemoryStore::apply_remote_memory(&pg, &ctx, &stale)
+        ai_memory::store::MemoryStoreFederation::apply_remote_memory(&pg, &ctx, &stale)
             .await
             .expect("apply stale");
         assert_eq!(
@@ -1167,9 +1171,10 @@ mod postgres_twins {
         first.title = title.clone();
         first.created_at = "2020-01-01T00:00:00Z".to_string();
         first.updated_at = "2020-01-01T00:00:00Z".to_string();
-        let first_id = MemoryStore::apply_remote_memory(&pg, &ctx, &first)
-            .await
-            .expect("fresh apply_remote_memory");
+        let first_id =
+            ai_memory::store::MemoryStoreFederation::apply_remote_memory(&pg, &ctx, &first)
+                .await
+                .expect("fresh apply_remote_memory");
 
         // SECOND apply — same (title, ns), different id, newer ts, changed content.
         let before = count_leaves(&pg, &first_id, "SUPERSEDE").await;
@@ -1177,9 +1182,10 @@ mod postgres_twins {
         second.title = title.clone();
         second.updated_at = chrono::Utc::now().to_rfc3339();
         second.created_at.clone_from(&second.updated_at);
-        let applied = MemoryStore::apply_remote_memory(&pg, &ctx, &second)
-            .await
-            .expect("newer apply_remote_memory overwrite");
+        let applied =
+            ai_memory::store::MemoryStoreFederation::apply_remote_memory(&pg, &ctx, &second)
+                .await
+                .expect("newer apply_remote_memory overwrite");
         assert_eq!(applied, first_id, "the upsert keeps the first row's id");
         assert_eq!(
             count_leaves(&pg, &first_id, "SUPERSEDE").await - before,
@@ -1207,7 +1213,7 @@ mod postgres_twins {
 
         let mut first = sample(&uuid::Uuid::new_v4().to_string(), ns, "create-v1");
         first.title = title.clone();
-        let first_id = MemoryStore::store(&pg, &ctx, &first)
+        let first_id = ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &first)
             .await
             .expect("fresh store");
         let before = count_leaves(&pg, &first_id, "SUPERSEDE").await;
@@ -1216,7 +1222,7 @@ mod postgres_twins {
         // unconditional ON CONFLICT overwrite of `content`.
         let mut second = sample(&uuid::Uuid::new_v4().to_string(), ns, "create-v2");
         second.title = title.clone();
-        MemoryStore::store(&pg, &ctx, &second)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &second)
             .await
             .expect("re-store overwrite");
         assert_eq!(
@@ -1258,8 +1264,8 @@ mod postgres_twins {
         // Race them. The advisory lock serializes the two same-key applies; a
         // deadlock would surface as an Err here.
         let (ra, rb) = tokio::join!(
-            MemoryStore::apply_remote_memory(&pg, &ctx, &older),
-            MemoryStore::apply_remote_memory(&pg, &ctx, &newer),
+            ai_memory::store::MemoryStoreFederation::apply_remote_memory(&pg, &ctx, &older),
+            ai_memory::store::MemoryStoreFederation::apply_remote_memory(&pg, &ctx, &newer),
         );
         let ida = ra.expect("older apply must succeed (no deadlock)");
         let idb = rb.expect("newer apply must succeed (no deadlock)");

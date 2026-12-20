@@ -271,8 +271,11 @@ use sqlx::{PgPool, Row};
 
 use super::{
     ArchiveImportOutcome, CallerContext, Capabilities, CaptureTurnResult, CaptureTurnWrite, Filter,
-    KgBackend, KgInvalidateRow, KgQueryRow, KgTimelineRow, MemoryStore, ReplayTranscriptEntry,
-    StoreError, StoreResult, UpdatePatch, VerifyFilter, VerifyLinkReport, VerifyReport,
+    KgBackend, KgInvalidateRow, KgQueryRow, KgTimelineRow, MemoryStore,
+    MemoryStoreArchivePortability, MemoryStoreCognition, MemoryStoreCoordination, MemoryStoreCore,
+    MemoryStoreFederation, MemoryStoreGovernance, MemoryStoreIdentity, MemoryStoreIntrospectionKg,
+    ReplayTranscriptEntry, StoreError, StoreResult, UpdatePatch, VerifyFilter, VerifyLinkReport,
+    VerifyReport,
 };
 use crate::models::{AgentRegistration, Memory, MemoryLink, Tier};
 pub use crate::store::embedding_dim_policy::EmbeddingDimIntent;

@@ -20,6 +20,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::store::MemoryStoreCore as _;
 use anyhow::{Context, Result};
 
 use super::selection::backup_signing_key;
@@ -161,7 +162,6 @@ pub(super) fn run_pg_backup(
     let Some(key) = backup_signing_key(policy, out)? else {
         anyhow::bail!(PG_BACKUP_NEEDS_SIGNING_KEY);
     };
-    use crate::store::MemoryStore;
     let ts = chrono::Utc::now().format(BACKUP_TS_FMT).to_string();
     let (data_name, manifest_name) = pair_names(&format!("ai-memory-{ts}"));
     let data_path = args.to.join(&data_name);
@@ -344,7 +344,6 @@ pub(super) fn run_pg_restore(
             anyhow::bail!("restore: not confirmed; nothing was written (#10021)");
         }
     }
-    use crate::store::MemoryStore;
     let report = block_on(|| async move {
         let store = connect(url).await?;
         store

@@ -10,14 +10,15 @@
 
 #[allow(unused_imports)]
 use crate::common;
+use ai_memory::store::{MemoryStoreCore, MemoryStoreSafety};
 
 use ai_memory::federation::peer_reputation::{
     QUARANTINE_REASON_KEY, REASON_PEER_REPUTATION_DEGRADED, content_hash_matches,
     sha256_content_hex,
 };
 use ai_memory::models::{LifecycleState, Memory, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use common::postgres_env::PostgresTestEnv;
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;

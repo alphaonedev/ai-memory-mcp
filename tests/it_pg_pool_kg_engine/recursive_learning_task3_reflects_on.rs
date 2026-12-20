@@ -45,6 +45,8 @@
 use ai_memory::db;
 use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{Memory, MemoryLink, Tier};
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreCore;
 use chrono::Utc;
 
 #[allow(unused_imports)]
@@ -256,7 +258,6 @@ fn sqlite_find_paths_walks_reflects_on_edges() {
 #[tokio::test]
 async fn postgres_link_listlinks_roundtrips_reflects_on() {
     use ai_memory::store::CallerContext;
-    use ai_memory::store::MemoryStore;
     use ai_memory::store::postgres::PostgresStore;
 
     let Some(url) = postgres_url() else {

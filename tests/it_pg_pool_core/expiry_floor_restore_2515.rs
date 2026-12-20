@@ -123,8 +123,9 @@ fn restore_with_later_expiry_extends_sqlite() {
 #[cfg(feature = "sal-postgres")]
 mod postgres_side {
     use super::{canon_in_days, mid_memory};
+    use ai_memory::store::CallerContext;
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
 
     async fn live_pg() -> Option<PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;

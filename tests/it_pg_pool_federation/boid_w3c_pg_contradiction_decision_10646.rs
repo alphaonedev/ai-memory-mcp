@@ -340,7 +340,8 @@ fn sqlite_decision_judge_and_conserve_contradiction_roundtrip() {
 mod pg_cells {
     use super::*;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, Filter, MemoryStore};
+    use ai_memory::store::{CallerContext, Filter};
+    use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
 
     async fn connect_pg() -> Option<PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;

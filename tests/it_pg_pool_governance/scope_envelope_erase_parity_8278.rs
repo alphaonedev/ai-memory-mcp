@@ -177,8 +177,9 @@ mod pg {
         scope_envelope,
     };
     use ai_memory::signed_events::event_types;
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCognition, MemoryStoreCore};
 
     /// Nanoseconds either side of the stored microsecond timestamp searched
     /// for the signed RFC 3339 string (TIMESTAMPTZ keeps microseconds).

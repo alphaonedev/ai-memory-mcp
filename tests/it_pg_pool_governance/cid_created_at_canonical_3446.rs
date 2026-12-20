@@ -168,7 +168,8 @@ fn stored_genesis_stays_authoritative_3446() {
 mod postgres {
     use super::{AGENT, NANOS_STAMP, cid_memory};
     use ai_memory::identity::cid;
-    use ai_memory::store::{CallerContext, MemoryStore, postgres::PostgresStore};
+    use ai_memory::store::MemoryStoreCore;
+    use ai_memory::store::{CallerContext, postgres::PostgresStore};
 
     async fn live_pg() -> Option<PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;

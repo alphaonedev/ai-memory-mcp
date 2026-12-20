@@ -12,6 +12,8 @@
 //! zero partial rows written and leaking zero plaintext; hidden sealed members
 //! remain indistinguishable from absent/hidden plain rows.
 
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
 use std::sync::Arc;
 
 #[cfg(feature = "sal-postgres")]

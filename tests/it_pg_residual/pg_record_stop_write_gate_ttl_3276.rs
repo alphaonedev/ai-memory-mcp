@@ -32,11 +32,13 @@
 //
 //
 
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreCore, MemoryStoreIdentity};
 use std::time::{Duration, Instant};
 
 use ai_memory::models::Memory;
 use ai_memory::store::postgres::{PostgresStore, RECORD_STOP_REFRESH_TTL_MS};
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
 
 /// A slack margin added to the TTL so timing jitter never flakes the test.
 const TTL_SLACK_MS: u64 = 400;

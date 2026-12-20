@@ -17,6 +17,8 @@
 //! Stdio MCP and the CLI open SQLite only; the Postgres leg of the table and
 //! its migration is pinned by the postgres migration tests.
 
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreCore;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -1098,8 +1100,8 @@ fn store_verdict(sb: &Sandbox, db: &Path, id: &str) -> bool {
 #[test]
 #[ignore = "child helper of store_verdict; run only with its sandbox environment"]
 fn store_verdict_child_10040() {
+    use ai_memory::store::CallerContext;
     use ai_memory::store::sqlite::SqliteStore;
-    use ai_memory::store::{CallerContext, MemoryStore as _};
     let Some(db) = std::env::var_os(ENV_VERDICT_DB) else {
         // Invoked directly by `cargo test -- --ignored` without the parent
         // sandbox environment; parent callers assert `VERDICT_LINE` on stdout.
@@ -3652,8 +3654,8 @@ fn malformed_key_dir_refuses_update_and_store_with_exact_unanchored_reason_10173
 #[test]
 #[ignore = "subprocess helper for bound_but_unanchored_key_refused_at_install_and_verify_reports_defect_10171"]
 fn store_verify_report_child_10171() {
+    use ai_memory::store::CallerContext;
     use ai_memory::store::sqlite::SqliteStore;
-    use ai_memory::store::{CallerContext, MemoryStore as _};
     let Some(db) = std::env::var_os(ENV_VERDICT_DB) else {
         // Invoked directly by `cargo test -- --ignored` without the parent
         // sandbox environment; parent callers assert `VERIFY_REPORT_10171=`.

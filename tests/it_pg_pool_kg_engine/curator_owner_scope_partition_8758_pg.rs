@@ -10,6 +10,7 @@
 //
 #[allow(unused_imports)]
 use crate::key_dir_sandbox;
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore};
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use ai_memory::autonomy::AutonomyLlm;
 use ai_memory::curator::compaction::ConsolidationPass;
 use ai_memory::models::{Memory, MemoryKind, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, Filter, MemoryStore};
+use ai_memory::store::{CallerContext, Filter};
 
 const PRIVATE_SCOPE_8758: &str = "private";
 const COLLECTIVE_SCOPE_8758: &str = "collective";

@@ -239,8 +239,9 @@ fn bootstrap_schema_has_archived_memory_links_cid_columns_3250() {
 mod pg {
     use super::*;
     use ai_memory::models::MemoryLink;
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore};
 
     fn pg_url() -> Option<String> {
         std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()

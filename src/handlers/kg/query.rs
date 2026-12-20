@@ -54,7 +54,7 @@ pub struct FindPathsBody {
 }
 
 /// `POST /api/v1/kg/find_paths` — enumerate up to N paths between two
-/// memories. Wraps the SAL [`MemoryStore::find_paths`] surface so both
+/// memories. Wraps the SAL [`crate::store::MemoryStoreCognition::find_paths`] surface so both
 /// SQLite (recursive CTE) and Postgres (AGE Cypher / CTE fallback)
 /// dispatch through the same handler.
 ///

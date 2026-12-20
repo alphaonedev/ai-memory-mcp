@@ -224,7 +224,7 @@ impl SqliteStore {
 
     /// #10749 — attach a shared [`crate::hnsw::VectorSearchIndex`] handle
     /// (such as [`crate::handlers::AppState::vector_index`]) so
-    /// [`MemoryStore::recall_hybrid`] uses the ANN index instead of falling
+    /// [`crate::store::MemoryStoreCognition::recall_hybrid`] uses the ANN index instead of falling
     /// back to a linear embedding scan.
     #[must_use]
     pub fn with_vector_index(mut self, vector_index: SharedVectorIndex) -> Self {

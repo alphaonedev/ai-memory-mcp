@@ -36,6 +36,8 @@
 //
 #[allow(unused_imports)]
 use crate::common::tmp_retain;
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreCore, MemoryStoreFederation};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
@@ -330,8 +332,6 @@ async fn federated_archive_refused_out_of_scope_3075() {
 #[cfg(feature = "sal")]
 #[tokio::test]
 async fn sqlite_sal_archive_restore_methods_and_g30_gate_3075() {
-    use ai_memory::store::MemoryStore as _;
-
     let _g = ENV_LOCK.lock().await;
     let _guard = PostureGuard;
     clear_posture();

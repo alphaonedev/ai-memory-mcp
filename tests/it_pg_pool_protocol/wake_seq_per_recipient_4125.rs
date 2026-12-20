@@ -20,6 +20,8 @@
 
 // consolidated: promoted inner attribute to parent module
 
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreArchivePortability;
 use std::time::Duration;
 
 use ai_memory::inbox_wake::{INBOX_WAKE_BROADCAST_CAPACITY, InboxEvent, subscribe};
@@ -170,8 +172,8 @@ async fn sqlite_notify_to_another_recipient_never_moves_my_watermark_4125() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn postgres_notify_to_another_recipient_never_moves_my_watermark_4125() {
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
 
     let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
         return;

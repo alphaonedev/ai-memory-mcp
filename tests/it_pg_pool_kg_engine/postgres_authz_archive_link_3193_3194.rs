@@ -16,7 +16,8 @@ use ai_memory::models::{
     ConfidenceSource, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier,
 };
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore};
 
 async fn maybe_open() -> Option<PostgresStore> {
     let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {

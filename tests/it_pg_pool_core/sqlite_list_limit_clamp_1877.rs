@@ -15,8 +15,9 @@
 #[allow(unused_imports)]
 use crate::common::tmp_retain;
 use ai_memory::models::Memory;
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, Filter, MemoryStore};
+use ai_memory::store::{CallerContext, Filter};
 
 #[tokio::test]
 async fn sqlite_list_clamps_limit_to_list_max_limit_1877() {

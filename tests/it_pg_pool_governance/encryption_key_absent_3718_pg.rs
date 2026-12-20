@@ -14,8 +14,8 @@ use ai_memory::encryption::{
     KeyAbsent, SealRefusedSealedRowsExist, evict_cached_keypair, load_keypair,
 };
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -108,9 +108,13 @@ async fn pg_read_with_absent_key_is_typed_never_mints_and_leaves_the_row_3718() 
     let plaintext = "pg sealed secret — #3718";
     let ctx = CallerContext::for_admin("test-3718");
 
-    let id = MemoryStore::store(&pg, &ctx, &make_mem("pg-absent", plaintext, &agent))
-        .await
-        .expect("store seals");
+    let id = ai_memory::store::MemoryStoreCore::store(
+        &pg,
+        &ctx,
+        &make_mem("pg-absent", plaintext, &agent),
+    )
+    .await
+    .expect("store seals");
     let priv_path = key_dir.join(format!("{agent}{PRIV_SUFFIX}"));
     assert!(priv_path.is_file(), "the seal minted the live key");
     let before = listing(key_dir);
@@ -121,7 +125,7 @@ async fn pg_read_with_absent_key_is_typed_never_mints_and_leaves_the_row_3718() 
     std::fs::remove_file(&priv_path).expect("delete .priv");
     evict_cached_keypair(&agent);
 
-    let err = MemoryStore::get(&pg, &ctx, &id)
+    let err = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &id)
         .await
         .expect_err("#3718 (pg): an absent key must fail the read");
     let msg = format!("{err}");
@@ -152,7 +156,7 @@ async fn pg_read_with_absent_key_is_typed_never_mints_and_leaves_the_row_3718() 
 
     write_0600(&priv_path, &priv_bytes);
     evict_cached_keypair(&agent);
-    let back = MemoryStore::get(&pg, &ctx, &id)
+    let back = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &id)
         .await
         .expect("restored key opens the row");
     assert_eq!(back.content, plaintext);
@@ -207,9 +211,13 @@ async fn pg_no_sealed_rows_with_wiped_key_dir_mints_normally_3718() {
     assert!(!priv_path.exists());
     assert_eq!(sealed_rows(&pg, &agent).await, 0, "a fresh agent");
 
-    let id = MemoryStore::store(&pg, &ctx, &make_mem("pg-fresh", "first — #3718", &agent))
-        .await
-        .expect("#3718 (pg): a fresh agent's first seal mints normally");
+    let id = ai_memory::store::MemoryStoreCore::store(
+        &pg,
+        &ctx,
+        &make_mem("pg-fresh", "first — #3718", &agent),
+    )
+    .await
+    .expect("#3718 (pg): a fresh agent's first seal mints normally");
     assert!(priv_path.is_file(), "the seal minted the live key");
     assert!(raw_row(&pg, &id).await.0.is_some(), "the row is sealed");
     assert_eq!(sealed_rows(&pg, &agent).await, 1);
@@ -230,9 +238,13 @@ async fn pg_sealed_rows_with_wiped_key_dir_refuse_to_mint_3718() {
     let priv_path = key_dir.join(format!("{agent}{PRIV_SUFFIX}"));
     let ctx = CallerContext::for_admin("test-3718");
 
-    let first = MemoryStore::store(&pg, &ctx, &make_mem("pg-lost-1", "one — #3718", &agent))
-        .await
-        .expect("first seal mints");
+    let first = ai_memory::store::MemoryStoreCore::store(
+        &pg,
+        &ctx,
+        &make_mem("pg-lost-1", "one — #3718", &agent),
+    )
+    .await
+    .expect("first seal mints");
     let priv_bytes = std::fs::read(&priv_path).expect("snapshot .priv");
     let row_first = raw_row(&pg, &first).await;
     assert_eq!(sealed_rows(&pg, &agent).await, 1);
@@ -240,9 +252,13 @@ async fn pg_sealed_rows_with_wiped_key_dir_refuse_to_mint_3718() {
     wipe_key_material(key_dir, &agent);
     let before = listing(key_dir);
 
-    let err = MemoryStore::store(&pg, &ctx, &make_mem("pg-lost-2", "two — #3718", &agent))
-        .await
-        .expect_err("#3718 (pg): a seal over sealed rows with no key must refuse");
+    let err = ai_memory::store::MemoryStoreCore::store(
+        &pg,
+        &ctx,
+        &make_mem("pg-lost-2", "two — #3718", &agent),
+    )
+    .await
+    .expect_err("#3718 (pg): a seal over sealed rows with no key must refuse");
     let msg = format!("{err}");
     assert!(
         msg.contains(SealRefusedSealedRowsExist::CLASS) && msg.contains("#3718"),
@@ -260,11 +276,15 @@ async fn pg_sealed_rows_with_wiped_key_dir_refuse_to_mint_3718() {
 
     write_0600(&priv_path, &priv_bytes);
     evict_cached_keypair(&agent);
-    MemoryStore::store(&pg, &ctx, &make_mem("pg-lost-2", "two — #3718", &agent))
-        .await
-        .expect("restored key seals");
+    ai_memory::store::MemoryStoreCore::store(
+        &pg,
+        &ctx,
+        &make_mem("pg-lost-2", "two — #3718", &agent),
+    )
+    .await
+    .expect("restored key seals");
     assert_eq!(sealed_rows(&pg, &agent).await, 2);
-    let back = MemoryStore::get(&pg, &ctx, &first)
+    let back = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &first)
         .await
         .expect("row one opens");
     assert_eq!(back.content, "one — #3718");

@@ -53,6 +53,7 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreBatchEmbed;
 use assert_cmd::Command;
 use predicates::prelude::*;
 use std::path::Path;
@@ -60,8 +61,8 @@ use tempfile::TempDir;
 
 use ai_memory::models::{CaptureTurnWrite, Memory};
 use ai_memory::signed_events::SignedEvent;
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 
 // ───────────────────────────────────────────────────────────────────
 // Fixtures

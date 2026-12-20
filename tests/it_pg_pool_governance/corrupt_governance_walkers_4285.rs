@@ -487,8 +487,9 @@ mod sqlite {
 #[cfg(feature = "sal-postgres")]
 mod pg {
     use super::*;
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{MemoryStoreCore, MemoryStoreGovernance};
 
     /// F5 — an UNSET url is an explicit, reported skip; a SET url that cannot
     /// connect is a hard failure, never a vacuous pass.

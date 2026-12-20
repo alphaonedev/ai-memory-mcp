@@ -13,7 +13,7 @@
 use super::{PostgresStore, StoreResult, to_store_err};
 use crate::decision::{CONTRADICTION_SCORE_KEY, DecisionProvider, pick_contradiction_winner_loser};
 use crate::models::{Memory, MemoryLinkRelation, field_names};
-use crate::store::{CallerContext, Filter, MemoryStore};
+use crate::store::{CallerContext, Filter, MemoryStoreCore};
 
 /// Summary of one [`PostgresStore::run_contradiction_pass_pg`] sweep.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

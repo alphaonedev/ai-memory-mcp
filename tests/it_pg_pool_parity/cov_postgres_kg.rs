@@ -25,7 +25,11 @@ use ai_memory::models::{
     MemoryLinkRelation, Tier,
 };
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{ApproveOutcome, CallerContext, GovernedAction, MemoryStore};
+use ai_memory::store::{ApproveOutcome, CallerContext, GovernedAction};
+use ai_memory::store::{
+    MemoryStoreArchivePortability, MemoryStoreBatchEmbed, MemoryStoreCognition, MemoryStoreCore,
+    MemoryStoreGovernance, MemoryStoreIdentity, MemoryStoreIntrospectionKg, MemoryStoreSafety,
+};
 
 fn postgres_url() -> Option<String> {
     std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()
@@ -126,7 +130,7 @@ async fn kg_query_traverses_outbound_edges() {
     store.link(&ctx, &link(&a, &b)).await.unwrap();
     store.link(&ctx, &link(&b, &c)).await.unwrap();
 
-    let rows = MemoryStore::kg_query(&store, &a, 3, false)
+    let rows = ai_memory::store::MemoryStoreIntrospectionKg::kg_query(&store, &a, 3, false)
         .await
         .expect("kg_query");
     assert!(
@@ -142,9 +146,10 @@ async fn kg_query_traverses_outbound_edges() {
     assert!(tl.iter().any(|r| r.target_id == b));
 
     // find_paths between two connected nodes.
-    let paths = MemoryStore::find_paths(&store, &ctx, &a, &c, Some(5), Some(10))
-        .await
-        .expect("find_paths");
+    let paths =
+        ai_memory::store::MemoryStoreCognition::find_paths(&store, &ctx, &a, &c, Some(5), Some(10))
+            .await
+            .expect("find_paths");
     assert!(!paths.is_empty(), "a→b→c path must exist");
 }
 
@@ -198,9 +203,10 @@ async fn find_paths_no_route_returns_empty() {
         .await
         .unwrap();
     // No link between a and b.
-    let paths = MemoryStore::find_paths(&store, &ctx, &a, &b, Some(4), Some(10))
-        .await
-        .expect("find_paths disconnected");
+    let paths =
+        ai_memory::store::MemoryStoreCognition::find_paths(&store, &ctx, &a, &b, Some(4), Some(10))
+            .await
+            .expect("find_paths disconnected");
     assert_eq!(paths, [] as [std::vec::Vec<std::string::String>; 0]);
 }
 

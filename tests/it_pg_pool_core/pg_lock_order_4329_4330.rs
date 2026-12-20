@@ -30,12 +30,13 @@
 //
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCognition, MemoryStoreCore};
 use std::sync::Arc;
 use std::time::Duration;
 
 use ai_memory::models::{LifecycleState, Memory, MemoryKind, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use serde_json::json;
 
 fn mem(ns: &str, id: String, expired: bool) -> Memory {

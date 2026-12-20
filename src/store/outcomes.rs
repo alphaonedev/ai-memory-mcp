@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{Memory, Tier};
 
-/// #9946 — Per-batch outcome returned by [`crate::store::MemoryStore::import_archived`].
+/// #9946 — Per-batch outcome returned by [`crate::store::MemoryStoreArchivePortability::import_archived`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ArchiveImportOutcome {
     /// Rows newly inserted into `archived_memories`.
@@ -136,22 +136,22 @@ pub struct UpdatePatch {
 }
 
 /// #1727 (v0.8.0) — stable action label for the
-/// [`MemoryStore::undo_in_place_edit`] governance / `PermissionDenied`
+/// [`crate::store::MemoryStoreBatchEmbed::undo_in_place_edit`] governance / `PermissionDenied`
 /// envelope. Single SSOT so the sqlite + postgres adapters cannot drift
 /// (and the hardcoded-literal gate stays green).
 pub const UNDO_IN_PLACE_EDIT_ACTION: &str = "undo_in_place_edit";
 
 /// v1.0.0 #3175 — the `action` an [`StoreError::PermissionDenied`]
-/// envelope names when [`MemoryStore::execute_pending_action`] refuses an
+/// envelope names when [`crate::store::MemoryStoreSafety::execute_pending_action`] refuses an
 /// approver-on-behalf laundering attempt (S5-H4).
 pub const EXECUTE_PENDING_ACTION: &str = "execute_pending_action";
 
 /// #4023 — the `action` an [`StoreError::PermissionDenied`] envelope names when
-/// [`MemoryStore::merge_inbound_authorized`] refuses a federation merge whose
+/// [`crate::store::MemoryStoreFederation::merge_inbound_authorized`] refuses a federation merge whose
 /// locked row sits outside the pushing peer's namespace scope.
 pub const FEDERATION_MERGE_INBOUND: &str = "federation_merge_inbound";
 /// #9140 — capability tag of the default (refusing)
-/// [`MemoryStore::federation_nonce_claim`].
+/// [`crate::store::MemoryStoreIdentity::federation_nonce_claim`].
 pub const FEDERATION_NONCE_CLAIM_CAPABILITY: &str = "FEDERATION_NONCE_CLAIM";
 
 /// #4447 — the `action` of the [`StoreError::PermissionDenied`] envelope the
@@ -165,7 +165,7 @@ pub const FEDERATION_APPLY_RESTORE: &str = "federation_apply_restore";
 /// See [`FEDERATION_APPLY_DELETION`] (`links[]`).
 pub const FEDERATION_APPLY_LINK: &str = "federation_apply_link";
 
-/// #1727 (v0.8.0) — outcome of an [`MemoryStore::undo_in_place_edit`]
+/// #1727 (v0.8.0) — outcome of an [`crate::store::MemoryStoreBatchEmbed::undo_in_place_edit`]
 /// call: enough before/after detail to render a dry-run diff and to
 /// confirm an applied undo.
 ///
@@ -173,7 +173,7 @@ pub const FEDERATION_APPLY_LINK: &str = "federation_apply_link";
 /// from the `in_place_edit` snapshot. It is `false` for a dry-run
 /// preview (the diff is populated, nothing is written) AND for the
 /// "no snapshot to undo" case (the before/after fields then mirror the
-/// live row unchanged — see [`MemoryStore::undo_in_place_edit`]).
+/// live row unchanged — see [`crate::store::MemoryStoreBatchEmbed::undo_in_place_edit`]).
 ///
 /// `after_version` is `Some(before_version + 1)` on an applied undo
 /// (the in-place update path bumps `version` monotonically) and `None`
@@ -239,7 +239,7 @@ pub struct VerifyReport {
     pub cid_mismatch: Option<String>,
 }
 
-/// v0.7.0 Continuation 6 — filter shape for [`MemoryStore::verify_link`].
+/// v0.7.0 Continuation 6 — filter shape for [`crate::store::MemoryStoreCognition::verify_link`].
 ///
 /// Mirrors the wire shape of `POST /api/v1/links/verify`: callers can
 /// scope the verify by `(source_id, target_id)` (the canonical link
@@ -264,7 +264,7 @@ pub struct VerifyFilter {
     pub link_id: Option<String>,
 }
 
-/// v0.7.0 Continuation 6 — report produced by [`MemoryStore::verify_link`].
+/// v0.7.0 Continuation 6 — report produced by [`crate::store::MemoryStoreCognition::verify_link`].
 ///
 /// Wire shape mirrors what the cert harness expects from
 /// `POST /api/v1/links/verify`: `{verified, attest_level,
@@ -345,7 +345,7 @@ pub struct ReflectionExportBundle {
 
 /// #3064 batch D — one I4 replay union row (link + transcript
 /// metadata, no decompressed blob). HTTP fetches content via
-/// [`MemoryStore::fetch_transcript_content`] under the verbose rule.
+/// [`crate::store::MemoryStoreCognition::fetch_transcript_content`] under the verbose rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayTranscriptEntry {
     /// Memory id the I2 link was discovered through.

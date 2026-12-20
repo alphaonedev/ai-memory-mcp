@@ -8,13 +8,14 @@
 
 #[allow(unused_imports)]
 use crate::common;
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
 
 use ai_memory::models::{
     MID_TTL_EXTEND_SECS, MID_TTL_MAX_LIFETIME_SECS, Memory, SHORT_TTL_EXTEND_SECS,
     SHORT_TTL_MAX_LIFETIME_SECS, Tier,
 };
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use chrono::{DateTime, Duration, Utc};
 use common::postgres_env::PostgresTestEnv;
 use serde_json::json;

@@ -26,6 +26,7 @@ use crate::common::tmp_retain;
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore, MemoryStoreGovernance};
 
 async fn live_pg() -> Option<PostgresStore> {
     let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;

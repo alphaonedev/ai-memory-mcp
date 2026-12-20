@@ -34,11 +34,12 @@
 //! | `sqlite_set_embeddings_batch_does_not_count_ghost_ids_3181` | `written == 2` for 1 real row |
 //! | `sqlite_check_memory_quota_enforces_the_cap_3181` | `Ok(())` — no gate at all |
 
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore, MemoryStoreGovernance};
 use std::path::PathBuf;
 
 use ai_memory::models::{Memory, MemoryKind, Tier};
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
 use serde_json::json;
 
 fn permissive_attestation_for_tests() {

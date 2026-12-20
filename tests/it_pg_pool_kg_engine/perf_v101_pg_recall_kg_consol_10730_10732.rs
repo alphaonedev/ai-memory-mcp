@@ -21,8 +21,9 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::{Memory, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore};
+use ai_memory::store::{MemoryStoreCore, MemoryStoreIdentity};
 
 const AGENT_ALICE: &str = "ai:perf-l2-alice";
 const AGENT_BOB: &str = "ai:perf-l2-bob";
@@ -137,6 +138,7 @@ mod pg_live {
     use ai_memory::models::{GovernanceDecision, LifecycleState, MemoryLink, MemoryLinkRelation};
     use ai_memory::store::postgres::PostgresStore;
     use ai_memory::store::{Filter, GovernedAction, KgBackend, StoreError};
+    use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore, MemoryStoreGovernance};
 
     const AGENT_INTRUDER: &str = "ai:perf-l2-intruder";
     const PHRASE_QUERY: &str = "canary rollback verification procedure";

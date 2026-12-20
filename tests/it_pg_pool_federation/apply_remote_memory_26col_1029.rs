@@ -23,7 +23,8 @@
 use ai_memory::models::{
     Citation, ConfidenceSignals, ConfidenceSource, Memory, MemoryKind, SourceSpan, Tier,
 };
-use ai_memory::store::MemoryStore;
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreFederation;
 use ai_memory::store::postgres::PostgresStore;
 use serde_json::json;
 
@@ -106,7 +107,7 @@ async fn apply_remote_memory_preserves_all_26_columns_1029() {
         .await
         .expect("apply_remote_memory");
 
-    let got = MemoryStore::get(&pg, &ctx, &mem.id)
+    let got = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &mem.id)
         .await
         .expect("get after apply_remote");
     assert_eq!(
@@ -148,7 +149,7 @@ async fn apply_remote_memory_version_greatest_wins_1029() {
         .await
         .expect("second apply at version=2");
 
-    let got = MemoryStore::get(&pg, &ctx, &mem3.id)
+    let got = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &mem3.id)
         .await
         .expect("get after out-of-order");
     assert_eq!(

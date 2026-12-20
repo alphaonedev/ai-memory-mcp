@@ -240,7 +240,7 @@ async fn seed_admin_key(fx: &Fixture) {
 }
 
 async fn pubkey_of(store: &Arc<dyn MemoryStore>) -> Option<String> {
-    MemoryStore::agent_pubkey(store.as_ref(), TARGET)
+    ai_memory::store::MemoryStoreIdentity::agent_pubkey(store.as_ref(), TARGET)
         .await
         .expect("agent_pubkey")
 }

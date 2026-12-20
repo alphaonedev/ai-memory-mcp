@@ -349,8 +349,9 @@ fn sqlite_consensus_partial_vote_is_signed_and_tamper_evident() {
 #[cfg(feature = "sal-postgres")]
 mod postgres_parity {
     use super::*;
+    use ai_memory::store::CallerContext;
+    use ai_memory::store::MemoryStoreGovernance;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore as _};
 
     const PG_SCRATCH_PREFIX: &str = "pending_sig_8542";
 
@@ -422,10 +423,13 @@ mod postgres_parity {
             Some(DecisionAttestation::Verified.as_str())
         );
 
-        let listed =
-            ai_memory::store::MemoryStore::list_pending_actions(&store, Some("approved"), 50)
-                .await
-                .expect("pg list");
+        let listed = ai_memory::store::MemoryStoreIntrospectionKg::list_pending_actions(
+            &store,
+            Some("approved"),
+            50,
+        )
+        .await
+        .expect("pg list");
         assert_eq!(1, listed.len());
         assert_eq!(
             listed[0].decision_attestation.as_deref(),

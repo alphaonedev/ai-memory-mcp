@@ -12,6 +12,8 @@
 use ai_memory::db;
 use ai_memory::identity::cid;
 use ai_memory::models::{Memory, Tier};
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreCore;
 use serde_json::json;
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -81,8 +83,8 @@ fn tamper_is_detected() {
 #[cfg(feature = "sal")]
 #[tokio::test]
 async fn verify_report_cid_ok_flips_on_tamper() {
+    use ai_memory::store::CallerContext;
     use ai_memory::store::sqlite::SqliteStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
 
     let tmp = TempDir::new().unwrap();
     let store = SqliteStore::open(tmp.path().join("ai-memory.db")).expect("open store");

@@ -5,7 +5,7 @@
 
 use crate::db;
 use crate::models::{AgentRegistration, Memory, MemoryLink};
-use crate::store::{CallerContext, MemoryStore, StoreError, StoreResult};
+use crate::store::{CallerContext, MemoryStoreFederation, StoreError, StoreResult};
 
 use super::SqliteStore;
 use super::errors::{box_err, by_id_refusal, pubkey_bind_err, write_funnel_err};

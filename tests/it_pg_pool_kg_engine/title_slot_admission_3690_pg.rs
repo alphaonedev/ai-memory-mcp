@@ -18,7 +18,10 @@
 
 use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
+use ai_memory::store::{
+    MemoryStoreBatchEmbed, MemoryStoreCognition, MemoryStoreCore, MemoryStoreIntrospectionKg,
+};
 
 #[allow(unused_imports)]
 use crate::common;

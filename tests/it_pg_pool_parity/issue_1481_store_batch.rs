@@ -30,7 +30,8 @@
 
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore};
 
 #[allow(unused_imports)]
 use crate::common;

@@ -1567,6 +1567,9 @@ mod postgres_parity {
     use super::*;
     use ai_memory::store::postgres::PostgresStore;
     use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{
+        MemoryStoreArchivePortability, MemoryStoreCore, MemoryStoreFederation, MemoryStoreIdentity,
+    };
 
     fn postgres_url() -> Option<String> {
         std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()

@@ -128,7 +128,7 @@
 //! key on the deployment, queues a `pending_actions` row instead of acting;
 //! it is applied only when a DIFFERENT registered approver approves it through
 //! [`crate::db::approve_with_approver_type`] /
-//! [`crate::store::MemoryStore::governance_approve_with_consensus`] — the same
+//! [`crate::store::MemoryStoreGovernance::governance_approve_with_consensus`] — the same
 //! self-approval and registered-approver refusals every other approval funnel
 //! enforces. Revoking your OWN key stays immediate: a principal that believes
 //! its credential is compromised must never be told to find a second operator
@@ -167,7 +167,7 @@
 //! were actually told.
 //!
 //! **Governance.** The namespace policy for the identity namespace is
-//! consulted READ-ONLY ([`crate::store::MemoryStore::resolve_governance_policy`]
+//! consulted READ-ONLY ([`crate::store::MemoryStoreGovernance::resolve_governance_policy`]
 //! / [`crate::db::resolve_governance_policy`]) rather than through the
 //! queue-on-Pending `enforce_governance` funnel, because that funnel writes a
 //! `pending_actions` row whose `action_type` dispatches into

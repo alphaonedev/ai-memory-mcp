@@ -41,6 +41,7 @@
 //
 #[allow(unused_imports)]
 use crate::pg_barrier;
+use ai_memory::store::MemoryStoreCore;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,7 +49,7 @@ use std::time::Duration;
 use ai_memory::models::field_names::ARCHIVE_REASON_IN_PLACE_EDIT;
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
+use ai_memory::store::{CallerContext, UpdatePatch};
 use serde_json::json;
 
 const PG_URL_ENV: &str = "AI_MEMORY_TEST_POSTGRES_URL";

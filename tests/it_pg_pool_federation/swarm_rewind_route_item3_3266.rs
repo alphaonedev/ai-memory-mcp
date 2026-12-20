@@ -16,6 +16,8 @@
 //
 #[allow(unused_imports)]
 use crate::common::tmp_retain;
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreCore;
 use std::sync::Arc;
 
 use crate::tmp_retain::SidecarTempFile;

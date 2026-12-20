@@ -2440,6 +2440,12 @@ ruling, ratified under adversarial review.
 - path: src/handlers/federation_signing_check/sal_boundary_961_tests.rs
 - path: src/handlers/federation_signing_check/verify.rs
 
+<<<<<<< HEAD
 ### Amendment 2026-12-19
 
 - path: src/federation/receive/tests.rs
+=======
+### Amendment 2026-12-20
+
+- path: src/handlers/federation_signing_check/sal_boundary_961_tests.rs
+>>>>>>> origin/refactor/v103-p3b-split-store-traits

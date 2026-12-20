@@ -41,6 +41,10 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::{
+    MemoryStoreCognition, MemoryStoreCoordination, MemoryStoreCore, MemoryStoreGovernance,
+    MemoryStoreIdentity, MemoryStoreSafety,
+};
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -86,7 +86,7 @@ impl PostgresStore {
 mod record_stop_9178_tests {
     use super::*;
     use crate::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier};
-    use crate::store::{CallerContext, MemoryStore};
+    use crate::store::CallerContext;
 
     /// The operator id the test engages the record stop as.
     const ISSUER: &str = "ai:operator-9178";

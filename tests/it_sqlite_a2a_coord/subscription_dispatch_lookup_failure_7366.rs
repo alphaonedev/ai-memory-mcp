@@ -406,7 +406,109 @@ mod postgres_funnel {
     }
 
     #[async_trait::async_trait]
-    impl MemoryStore for LookupFaultStore {
+    impl ai_memory::store::MemoryStoreCore for LookupFaultStore {
+        fn capabilities(&self) -> Capabilities {
+            self.inner.capabilities()
+        }
+
+        async fn store(&self, ctx: &CallerContext, mem: &Memory) -> StoreResult<String> {
+            self.inner.store(ctx, mem).await
+        }
+
+        async fn get(&self, ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+            self.inner.get(ctx, id).await
+        }
+
+        async fn update(
+            &self,
+            ctx: &CallerContext,
+            id: &str,
+            patch: UpdatePatch,
+        ) -> StoreResult<()> {
+            self.inner.update(ctx, id, patch).await
+        }
+
+        async fn delete(&self, ctx: &CallerContext, id: &str) -> StoreResult<()> {
+            self.inner.delete(ctx, id).await
+        }
+
+        async fn list(&self, ctx: &CallerContext, filter: &Filter) -> StoreResult<Vec<Memory>> {
+            self.inner.list(ctx, filter).await
+        }
+
+        async fn list_by_namespace_prefix(
+            &self,
+            _ctx: &CallerContext,
+            _prefix: &str,
+            _limit: usize,
+        ) -> StoreResult<Vec<Memory>> {
+            let n = self.scans.fetch_add(1, Ordering::SeqCst) + 1;
+            if n >= self.recover_at {
+                return Ok(Vec::new());
+            }
+            Err(StoreError::BackendUnavailable {
+                backend: "postgres".to_string(),
+                sqlstate: Some("XX000".to_string()),
+                detail: "injected lookup fault (#7366)".to_string(),
+            })
+        }
+
+        async fn search(
+            &self,
+            ctx: &CallerContext,
+            query: &str,
+            filter: &Filter,
+        ) -> StoreResult<Vec<Memory>> {
+            self.inner.search(ctx, query, filter).await
+        }
+
+        async fn verify(&self, ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+            self.inner.verify(ctx, id).await
+        }
+
+        async fn link(&self, ctx: &CallerContext, link: &MemoryLink) -> StoreResult<()> {
+            self.inner.link(ctx, link).await
+        }
+
+        async fn restore_link(
+            &self,
+            ctx: &CallerContext,
+            link: &MemoryLink,
+            gates: ai_memory::portability::link_restore::LinkRestoreGates,
+            tally: &mut ai_memory::portability::link_restore::LinkAdmission,
+            warnings: &mut Vec<String>,
+        ) -> StoreResult<ai_memory::portability::link_restore::LinkRestoreOutcome> {
+            self.inner
+                .restore_link(ctx, link, gates, tally, warnings)
+                .await
+        }
+
+        async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+            self.inner.list_links(namespace).await
+        }
+    }
+
+    impl ai_memory::store::MemoryStoreBatchEmbed for LookupFaultStore {}
+
+    impl ai_memory::store::MemoryStoreSafety for LookupFaultStore {}
+
+    #[async_trait::async_trait]
+    impl ai_memory::store::MemoryStoreIdentity for LookupFaultStore {
+        async fn register_agent(
+            &self,
+            ctx: &CallerContext,
+            agent: &AgentRegistration,
+        ) -> StoreResult<()> {
+            self.inner.register_agent(ctx, agent).await
+        }
+    }
+
+    impl ai_memory::store::MemoryStoreCoordination for LookupFaultStore {}
+
+    impl ai_memory::store::MemoryStoreGovernance for LookupFaultStore {}
+
+    #[async_trait::async_trait]
+    impl ai_memory::store::MemoryStoreArchivePortability for LookupFaultStore {
         async fn read_atom_columns(
             &self,
             _ctx: &ai_memory::store::CallerContext,
@@ -438,83 +540,15 @@ mod postgres_funnel {
                 capability: "IMPORT_ROWS".to_string(),
             })
         }
-
-        fn capabilities(&self) -> Capabilities {
-            self.inner.capabilities()
-        }
-        async fn store(&self, ctx: &CallerContext, mem: &Memory) -> StoreResult<String> {
-            self.inner.store(ctx, mem).await
-        }
-        async fn get(&self, ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
-            self.inner.get(ctx, id).await
-        }
-        async fn update(
-            &self,
-            ctx: &CallerContext,
-            id: &str,
-            patch: UpdatePatch,
-        ) -> StoreResult<()> {
-            self.inner.update(ctx, id, patch).await
-        }
-        async fn delete(&self, ctx: &CallerContext, id: &str) -> StoreResult<()> {
-            self.inner.delete(ctx, id).await
-        }
-        async fn list(&self, ctx: &CallerContext, filter: &Filter) -> StoreResult<Vec<Memory>> {
-            self.inner.list(ctx, filter).await
-        }
-        async fn list_by_namespace_prefix(
-            &self,
-            _ctx: &CallerContext,
-            _prefix: &str,
-            _limit: usize,
-        ) -> StoreResult<Vec<Memory>> {
-            let n = self.scans.fetch_add(1, Ordering::SeqCst) + 1;
-            if n >= self.recover_at {
-                return Ok(Vec::new());
-            }
-            Err(StoreError::BackendUnavailable {
-                backend: "postgres".to_string(),
-                sqlstate: Some("XX000".to_string()),
-                detail: "injected lookup fault (#7366)".to_string(),
-            })
-        }
-        async fn search(
-            &self,
-            ctx: &CallerContext,
-            query: &str,
-            filter: &Filter,
-        ) -> StoreResult<Vec<Memory>> {
-            self.inner.search(ctx, query, filter).await
-        }
-        async fn verify(&self, ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
-            self.inner.verify(ctx, id).await
-        }
-        async fn link(&self, ctx: &CallerContext, link: &MemoryLink) -> StoreResult<()> {
-            self.inner.link(ctx, link).await
-        }
-        async fn restore_link(
-            &self,
-            ctx: &CallerContext,
-            link: &MemoryLink,
-            gates: ai_memory::portability::link_restore::LinkRestoreGates,
-            tally: &mut ai_memory::portability::link_restore::LinkAdmission,
-            warnings: &mut Vec<String>,
-        ) -> StoreResult<ai_memory::portability::link_restore::LinkRestoreOutcome> {
-            self.inner
-                .restore_link(ctx, link, gates, tally, warnings)
-                .await
-        }
-        async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
-            self.inner.list_links(namespace).await
-        }
-        async fn register_agent(
-            &self,
-            ctx: &CallerContext,
-            agent: &AgentRegistration,
-        ) -> StoreResult<()> {
-            self.inner.register_agent(ctx, agent).await
-        }
     }
+
+    impl ai_memory::store::MemoryStoreIntrospectionKg for LookupFaultStore {}
+
+    impl ai_memory::store::MemoryStoreCognition for LookupFaultStore {}
+
+    impl ai_memory::store::MemoryStoreFederation for LookupFaultStore {}
+
+    impl MemoryStore for LookupFaultStore {}
 
     fn make_state(store: Arc<dyn MemoryStore>) -> (AppState, std::path::PathBuf) {
         let scratch = tempfile::tempdir().expect("tempdir");

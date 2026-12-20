@@ -4,7 +4,7 @@
 //! PostgreSQL source and audit twin for the store-free wake-hub cache.
 
 use super::{PgSignedEventInsert, PostgresStore, pg_append_signed_event_with_chain_in_tx};
-use crate::store::MemoryStore as _;
+use crate::store::MemoryStoreIdentity as _;
 use crate::wake_hub::delegation_verifier::{ALLOWLIST_FILE_VERSION, AllowlistFile};
 use anyhow::Result;
 use base64::Engine as _;

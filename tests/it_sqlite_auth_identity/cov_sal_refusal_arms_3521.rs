@@ -74,7 +74,101 @@ struct RefusingStore {
 }
 
 #[async_trait::async_trait]
-impl MemoryStore for RefusingStore {
+impl ai_memory::store::MemoryStoreCore for RefusingStore {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::empty()
+    }
+
+    async fn store(&self, _ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
+        Ok(memory.id.clone())
+    }
+
+    async fn get(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+        Err(StoreError::NotFound { id: id.to_string() })
+    }
+
+    async fn update(&self, _ctx: &CallerContext, id: &str, _patch: UpdatePatch) -> StoreResult<()> {
+        Err(StoreError::NotFound { id: id.to_string() })
+    }
+
+    async fn delete(&self, _ctx: &CallerContext, id: &str) -> StoreResult<()> {
+        Err(StoreError::NotFound { id: id.to_string() })
+    }
+
+    async fn list(&self, _ctx: &CallerContext, _filter: &Filter) -> StoreResult<Vec<Memory>> {
+        Ok(Vec::new())
+    }
+
+    async fn search(
+        &self,
+        _ctx: &CallerContext,
+        _query: &str,
+        _filter: &Filter,
+    ) -> StoreResult<Vec<Memory>> {
+        Ok(Vec::new())
+    }
+
+    async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+        Ok(VerifyReport {
+            memory_id: id.to_string(),
+            integrity_ok: true,
+            findings: Vec::new(),
+            signature_verified: false,
+            cid_ok: None,
+            cid_mismatch: None,
+        })
+    }
+
+    async fn link(&self, _ctx: &CallerContext, _link: &MemoryLink) -> StoreResult<()> {
+        Ok(())
+    }
+
+    async fn list_links(&self, _namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+        Ok(Vec::new())
+    }
+}
+
+impl ai_memory::store::MemoryStoreBatchEmbed for RefusingStore {}
+
+impl ai_memory::store::MemoryStoreSafety for RefusingStore {}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreIdentity for RefusingStore {
+    async fn register_agent(
+        &self,
+        _ctx: &CallerContext,
+        _agent: &AgentRegistration,
+    ) -> StoreResult<()> {
+        Ok(())
+    }
+
+    async fn record_stop_status(
+        &self,
+        _ctx: &CallerContext,
+    ) -> StoreResult<ai_memory::storage::record_stop::RecordStopStatus> {
+        match self.stop {
+            StopProbe::Unsupported => Err(StoreError::UnsupportedCapability {
+                capability: "RECORD_STOP".to_string(),
+            }),
+            StopProbe::Engaged => Ok(ai_memory::storage::record_stop::RecordStopStatus {
+                stopped: true,
+                issued_by: "operator-3521".to_string(),
+                scope: "record_plane".to_string(),
+                freeze_reads: false,
+            }),
+            StopProbe::Unreadable => Err(StoreError::Backend(
+                ai_memory::store::BoxBackendError::new("record_stop registry unreadable"),
+            )),
+        }
+    }
+}
+
+impl ai_memory::store::MemoryStoreCoordination for RefusingStore {}
+
+impl ai_memory::store::MemoryStoreGovernance for RefusingStore {}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreArchivePortability for RefusingStore {
     async fn read_atom_columns(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -105,77 +199,15 @@ impl MemoryStore for RefusingStore {
             capability: "IMPORT_ROWS".to_string(),
         })
     }
-
-    fn capabilities(&self) -> Capabilities {
-        Capabilities::empty()
-    }
-    async fn store(&self, _ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
-        Ok(memory.id.clone())
-    }
-    async fn get(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
-        Err(StoreError::NotFound { id: id.to_string() })
-    }
-    async fn update(&self, _ctx: &CallerContext, id: &str, _patch: UpdatePatch) -> StoreResult<()> {
-        Err(StoreError::NotFound { id: id.to_string() })
-    }
-    async fn delete(&self, _ctx: &CallerContext, id: &str) -> StoreResult<()> {
-        Err(StoreError::NotFound { id: id.to_string() })
-    }
-    async fn list(&self, _ctx: &CallerContext, _filter: &Filter) -> StoreResult<Vec<Memory>> {
-        Ok(Vec::new())
-    }
-    async fn search(
-        &self,
-        _ctx: &CallerContext,
-        _query: &str,
-        _filter: &Filter,
-    ) -> StoreResult<Vec<Memory>> {
-        Ok(Vec::new())
-    }
-    async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
-        Ok(VerifyReport {
-            memory_id: id.to_string(),
-            integrity_ok: true,
-            findings: Vec::new(),
-            signature_verified: false,
-            cid_ok: None,
-            cid_mismatch: None,
-        })
-    }
-    async fn link(&self, _ctx: &CallerContext, _link: &MemoryLink) -> StoreResult<()> {
-        Ok(())
-    }
-    async fn list_links(&self, _namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
-        Ok(Vec::new())
-    }
-    async fn register_agent(
-        &self,
-        _ctx: &CallerContext,
-        _agent: &AgentRegistration,
-    ) -> StoreResult<()> {
-        Ok(())
-    }
-
-    async fn record_stop_status(
-        &self,
-        _ctx: &CallerContext,
-    ) -> StoreResult<ai_memory::storage::record_stop::RecordStopStatus> {
-        match self.stop {
-            StopProbe::Unsupported => Err(StoreError::UnsupportedCapability {
-                capability: "RECORD_STOP".to_string(),
-            }),
-            StopProbe::Engaged => Ok(ai_memory::storage::record_stop::RecordStopStatus {
-                stopped: true,
-                issued_by: "operator-3521".to_string(),
-                scope: "record_plane".to_string(),
-                freeze_reads: false,
-            }),
-            StopProbe::Unreadable => Err(StoreError::Backend(
-                ai_memory::store::BoxBackendError::new("record_stop registry unreadable"),
-            )),
-        }
-    }
 }
+
+impl ai_memory::store::MemoryStoreIntrospectionKg for RefusingStore {}
+
+impl ai_memory::store::MemoryStoreCognition for RefusingStore {}
+
+impl ai_memory::store::MemoryStoreFederation for RefusingStore {}
+
+impl MemoryStore for RefusingStore {}
 
 fn build_sal_router(stop: StopProbe) -> (axum::Router, crate::tmp_retain::SidecarTempFile) {
     let f = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");

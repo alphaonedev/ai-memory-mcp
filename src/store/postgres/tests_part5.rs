@@ -5,6 +5,7 @@
 
 use super::tests_support::*;
 use super::*;
+use crate::store::MemoryStoreBatchEmbed;
 
 /// #1568 (H1 residual) — the postgres SAL link path must run the
 /// same pre-link gates as the sqlite `db::create_link_signed`
@@ -766,9 +767,11 @@ async fn fx_c2_batch5_live_kg_query_trait_method_works() {
     store.link(&ctx, &link).await.expect("create link");
     // Call the SAL trait method (3-arg form) — verifies the trait
     // entry point reaches PostgresStore::kg_query_with_history.
-    let rows = <PostgresStore as MemoryStore>::kg_query(&store, &src_id, 2, false)
-        .await
-        .expect("kg_query trait");
+    let rows = <PostgresStore as crate::store::MemoryStoreIntrospectionKg>::kg_query(
+        &store, &src_id, 2, false,
+    )
+    .await
+    .expect("kg_query trait");
     assert!(
         rows.iter().any(|r| r.target_id == dst_id),
         "kg_query trait method must surface the linked neighbor"
@@ -822,9 +825,11 @@ async fn fx_c2_batch5_live_kg_timeline_trait_method_works() {
         target_cid: None,
     };
     store.link(&ctx, &link).await.expect("create timeline link");
-    let events = <PostgresStore as MemoryStore>::kg_timeline(&store, &src_id, None, None, None)
-        .await
-        .expect("kg_timeline trait");
+    let events = <PostgresStore as crate::store::MemoryStoreIntrospectionKg>::kg_timeline(
+        &store, &src_id, None, None, None,
+    )
+    .await
+    .expect("kg_timeline trait");
     assert!(
         events.iter().any(|e| e.target_id == dst_id),
         "kg_timeline trait method must surface the assertion"

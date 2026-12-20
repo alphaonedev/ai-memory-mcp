@@ -365,8 +365,8 @@ pub fn recover_from_transcript(
 /// [`recover_from_transcript`]: resolves + parses the host transcript the same
 /// way, but runs the watermark fast-path and the per-turn idempotent write
 /// through the [`crate::store::MemoryStore`] trait
-/// ([`agent_max_created_at`](crate::store::MemoryStore::agent_max_created_at)
-/// + [`recover_turn_idempotent`](crate::store::MemoryStore::recover_turn_idempotent)),
+/// ([`agent_max_created_at`](crate::store::MemoryStoreBatchEmbed::agent_max_created_at)
+/// + [`recover_turn_idempotent`](crate::store::MemoryStoreBatchEmbed::recover_turn_idempotent)),
 /// so a postgres-backed daemon rehydrates from host transcripts identically to
 /// the sqlite path — closing the L2 backend-parity gap (#1693). Same graceful
 /// failure semantics: only store resolution would be a hard error; every later

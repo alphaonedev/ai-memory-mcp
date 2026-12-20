@@ -35,13 +35,15 @@
 // serializes the file's tests, which is the point.
 // consolidated: promoted inner attribute to parent module
 
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore, MemoryStoreIntrospectionKg};
 use std::sync::Mutex;
 
 use ai_memory::models::{
     ConfidenceSource, LifecycleState, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier,
 };
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 
 /// Serializes the tests: the lineage flags are process-wide atomics.
 static FLAG_LOCK: Mutex<()> = Mutex::new(());

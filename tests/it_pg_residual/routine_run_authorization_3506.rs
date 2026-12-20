@@ -6,6 +6,8 @@
 //! environment or holding a blocking environment guard across an await.
 
 use ai_memory::models::{Routine, RoutineState};
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreCoordination;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 
@@ -273,7 +275,7 @@ fn context(case: &str) -> ai_memory::store::CallerContext {
 
 #[cfg(feature = "sal")]
 fn sqlite_sal(case: &str) {
-    use ai_memory::store::{MemoryStore, sqlite::SqliteStore};
+    use ai_memory::store::sqlite::SqliteStore;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -313,7 +315,7 @@ fn sqlite_sal(case: &str) {
 #[cfg(feature = "sal-postgres")]
 #[test]
 fn postgres_owner_authorization() {
-    use ai_memory::store::{MemoryStore, postgres::PostgresStore};
+    use ai_memory::store::postgres::PostgresStore;
     let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
         eprintln!("skip: live PostgreSQL requires AI_MEMORY_TEST_POSTGRES_URL");
         return;

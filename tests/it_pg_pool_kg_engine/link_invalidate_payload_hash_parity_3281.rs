@@ -38,13 +38,14 @@
 //!   `AI_MEMORY_TEST_POSTGRES_URL`; deliberately NOT `#[ignore]` so the
 //!   `sal-postgres` PR gate exercises it.
 
+use ai_memory::store::{MemoryStoreCore, MemoryStoreIntrospectionKg};
 use std::path::PathBuf;
 
 use ai_memory::identity::sign::{SignableLink, canonical_cbor};
 use ai_memory::models::{Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier};
 use ai_memory::signed_events::payload_hash;
+use ai_memory::store::CallerContext;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use serde_json::json;
 
 /// Micro-precision claim-window stamps, byte-identical across backends (the
@@ -243,11 +244,12 @@ async fn sqlite_invalidate_leaf_commits_to_canonical_valid_until_3281() {
 #[cfg(feature = "sal-postgres")]
 mod pg {
     use super::{
-        ACTOR, MemoryStore, REL_STR, VALID_UNTIL_WIRE, memory, permissive_attestation_for_tests,
+        ACTOR, REL_STR, VALID_UNTIL_WIRE, memory, permissive_attestation_for_tests,
         sqlite_invalidated_leaf, windowed_link,
     };
     use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{MemoryStoreCore, MemoryStoreIntrospectionKg};
 
     fn pg_url() -> Option<String> {
         std::env::var("AI_MEMORY_TEST_POSTGRES_URL")

@@ -215,7 +215,8 @@ fn sqlite_ladder_upgrade_clears_markers_stranded_in_the_trigger_gap_4078() {
 #[cfg(feature = "sal-postgres")]
 mod postgres {
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
+    use ai_memory::store::{CallerContext, UpdatePatch};
+    use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore};
 
     fn pg_admin_and_target_urls(base_url: &str, db_name: &str) -> (String, String) {
         let (without_query, query) = match base_url.split_once('?') {

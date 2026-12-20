@@ -41,6 +41,8 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreFederation;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -600,7 +602,6 @@ async fn pg_racing_loser_outcome_equals_sqlite_and_nonracing_4370() {
 async fn checkpoint_race(url: &str) -> Result<(), String> {
     use ai_memory::checkpoints::InboundResolutionOutcome;
     use ai_memory::models::{Checkpoint, CheckpointState, ConditionType};
-    use ai_memory::store::MemoryStore as _;
 
     let pg = ai_memory::store::postgres::PostgresStore::connect(url)
         .await

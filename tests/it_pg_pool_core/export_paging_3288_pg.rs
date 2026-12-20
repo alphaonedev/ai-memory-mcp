@@ -30,12 +30,13 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore};
 use std::collections::{HashMap, HashSet};
 
 use ai_memory::export_paging::{ExportCursor, ExportMemoriesPage};
 use ai_memory::models::{Memory, MemoryLink, MemoryLinkRelation};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 
 //
 #[allow(unused_imports)]

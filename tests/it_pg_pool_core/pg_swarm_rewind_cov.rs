@@ -16,7 +16,8 @@ use ai_memory::federation::inbound_taint::InboundTaintOp;
 use ai_memory::models::{LifecycleState, Memory, MemoryLink, MemoryLinkRelation, Tier};
 use ai_memory::storage::SwarmRewindOptions;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
+use ai_memory::store::{MemoryStoreCore, MemoryStoreSafety};
 
 use crate::pg_test_pool::live_pg;
 

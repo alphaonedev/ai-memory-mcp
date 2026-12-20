@@ -31,8 +31,11 @@
 //
 
 use ai_memory::models::{Memory, MemoryKind, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
+use ai_memory::store::{
+    MemoryStoreBatchEmbed, MemoryStoreCognition, MemoryStoreCore, MemoryStoreGovernance,
+};
 
 fn postgres_url() -> Option<String> {
     std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()

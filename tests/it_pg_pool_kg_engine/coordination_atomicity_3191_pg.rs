@@ -20,8 +20,10 @@
 use ai_memory::checkpoints;
 use ai_memory::identity::keypair;
 use ai_memory::models::{Action, ActionState, Checkpoint, CheckpointState, ConditionType};
+use ai_memory::store::CallerContext;
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreCoordination;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use std::sync::Arc;
 
 fn postgres_url() -> Option<String> {

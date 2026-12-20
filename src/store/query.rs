@@ -52,7 +52,7 @@ pub trait Transaction: Send {
 /// pushdown, never the sole correctness gate. A caller that relies on the
 /// narrowing MUST re-apply the equivalent Rust predicate to the returned
 /// rows — the same belt-and-suspenders discipline
-/// [`MemoryStore::list`]'s postgres implementation uses for the
+/// [`crate::store::MemoryStoreCore::list`]'s postgres implementation uses for the
 /// scope=private visibility clause. That makes the pushdown STRICTLY
 /// NARROWING: a hypothetical adapter that ignored the axis could then
 /// only DEGRADE (return fewer rows), never widen the result set with rows
@@ -245,7 +245,7 @@ impl Filter {
 /// this filter — either by accepting a `&CallerContext` and routing
 /// through `is_visible_to_caller`, or by documenting an
 /// admin-/operator-only contract that bypasses the filter.
-/// #10400 — Input to [`MemoryStore::import_rows`]: one atomic admin import
+/// #10400 — Input to [`crate::store::MemoryStoreArchivePortability::import_rows`]: one atomic admin import
 /// batch (memories, links, and optional `memory_atom_columns[]` sidecar).
 #[derive(Debug, Clone)]
 pub struct AdminImportRequest {
@@ -266,7 +266,7 @@ pub struct AdminImportRequest {
     pub quarantine_unverified: bool,
 }
 
-/// #10400 — Result of one committed [`MemoryStore::import_rows`] transaction.
+/// #10400 — Result of one committed [`crate::store::MemoryStoreArchivePortability::import_rows`] transaction.
 #[derive(Debug)]
 pub struct AdminImportOutcome {
     /// Number of memories imported.
@@ -295,7 +295,7 @@ pub struct AdminImportOutcome {
     pub quarantined_unverified: usize,
 }
 
-/// #10402 — Input to [`MemoryStore::import_lineage`]: one atomic identity-lineage
+/// #10402 — Input to [`crate::store::MemoryStoreArchivePortability::import_lineage`]: one atomic identity-lineage
 /// restore batch (`_agents` memories carrying pre-strip claimed bindings, raw
 /// `agent_lineage` records, and their `signed_events` witness rows).
 #[derive(Debug, Clone)]
@@ -312,7 +312,7 @@ pub struct LineageImportRequest {
     pub signed_events: Vec<crate::portability::dto::SignedEventDto>,
 }
 
-/// #10402 — Result of one committed [`MemoryStore::import_lineage`] transaction.
+/// #10402 — Result of one committed [`crate::store::MemoryStoreArchivePortability::import_lineage`] transaction.
 #[derive(Debug, Clone, Default)]
 pub struct LineageImportOutcome {
     /// Number of `agent_lineage` rows staged (including idempotent matches).

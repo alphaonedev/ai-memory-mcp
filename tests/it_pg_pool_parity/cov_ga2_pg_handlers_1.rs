@@ -44,6 +44,8 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreCore, MemoryStoreGovernance, MemoryStoreIdentity};
 use std::sync::Arc;
 
 use axum::body::Body;

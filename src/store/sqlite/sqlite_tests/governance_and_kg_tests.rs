@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::store::{
+    MemoryStoreArchivePortability, MemoryStoreBatchEmbed, MemoryStoreCognition, MemoryStoreCore,
+    MemoryStoreGovernance, MemoryStoreIdentity, MemoryStoreIntrospectionKg,
+};
 
 #[tokio::test]
 async fn verify_link_resolves_unsigned_link() {

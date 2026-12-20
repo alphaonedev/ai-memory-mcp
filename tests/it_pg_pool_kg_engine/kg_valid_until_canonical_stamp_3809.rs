@@ -149,8 +149,9 @@ mod pg {
         AGENT, CANONICAL_UNTIL, FUTURE_CANONICAL_UNTIL, FUTURE_OFFSET_UNTIL, OFFSET_UNTIL, common,
         make_memory,
     };
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, KgBackend, MemoryStore};
+    use ai_memory::store::{CallerContext, KgBackend};
     use chrono::SubsecRound as _;
 
     /// sqlx bind wrapper for AGE's `agtype` (mirrors the adapter-private one).

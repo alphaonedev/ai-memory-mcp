@@ -19,7 +19,11 @@
 
 use ai_memory::models::{AgentRegistration, ConfidenceSource, Memory, MemoryKind, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, Filter, GovernedAction, MemoryStore};
+use ai_memory::store::{CallerContext, Filter, GovernedAction};
+use ai_memory::store::{
+    MemoryStoreArchivePortability, MemoryStoreCognition, MemoryStoreCore, MemoryStoreGovernance,
+    MemoryStoreIdentity, MemoryStoreIntrospectionKg,
+};
 
 fn postgres_url() -> Option<String> {
     std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()

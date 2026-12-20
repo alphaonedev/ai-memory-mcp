@@ -52,7 +52,90 @@ pub(self) fn dummy_memory(id: &str) -> Memory {
 }
 
 #[async_trait]
-impl MemoryStore for MinimalStore {
+impl crate::store::MemoryStoreCore for MinimalStore {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::DURABLE
+    }
+
+    async fn store(&self, _ctx: &CallerContext, mem: &Memory) -> StoreResult<String> {
+        Ok(mem.id.clone())
+    }
+
+    async fn get(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+        if id == "exists" {
+            Ok(dummy_memory(id))
+        } else {
+            Err(StoreError::NotFound { id: id.to_string() })
+        }
+    }
+
+    async fn update(
+        &self,
+        _ctx: &CallerContext,
+        _id: &str,
+        _patch: UpdatePatch,
+    ) -> StoreResult<()> {
+        Ok(())
+    }
+
+    async fn delete(&self, _ctx: &CallerContext, _id: &str) -> StoreResult<()> {
+        Ok(())
+    }
+
+    async fn list(&self, _ctx: &CallerContext, _filter: &Filter) -> StoreResult<Vec<Memory>> {
+        Ok(vec![dummy_memory("listed")])
+    }
+
+    async fn search(
+        &self,
+        _ctx: &CallerContext,
+        _query: &str,
+        _filter: &Filter,
+    ) -> StoreResult<Vec<Memory>> {
+        Ok(vec![dummy_memory("searched")])
+    }
+
+    async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+        Ok(VerifyReport {
+            memory_id: id.to_string(),
+            integrity_ok: true,
+            findings: vec![],
+            signature_verified: false,
+            cid_ok: None,
+            cid_mismatch: None,
+        })
+    }
+
+    async fn link(&self, _ctx: &CallerContext, _link: &MemoryLink) -> StoreResult<()> {
+        Ok(())
+    }
+
+    async fn list_links(&self, _ns: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+        Ok(vec![])
+    }
+}
+
+impl crate::store::MemoryStoreBatchEmbed for MinimalStore {}
+
+impl crate::store::MemoryStoreSafety for MinimalStore {}
+
+#[async_trait]
+impl crate::store::MemoryStoreIdentity for MinimalStore {
+    async fn register_agent(
+        &self,
+        _ctx: &CallerContext,
+        _agent: &AgentRegistration,
+    ) -> StoreResult<()> {
+        Ok(())
+    }
+}
+
+impl crate::store::MemoryStoreCoordination for MinimalStore {}
+
+impl crate::store::MemoryStoreGovernance for MinimalStore {}
+
+#[async_trait]
+impl crate::store::MemoryStoreArchivePortability for MinimalStore {
     async fn read_atom_columns(
         &self,
         _ctx: &crate::store::CallerContext,
@@ -82,66 +165,15 @@ impl MemoryStore for MinimalStore {
             capability: "IMPORT_ROWS".to_string(),
         })
     }
-
-    fn capabilities(&self) -> Capabilities {
-        Capabilities::DURABLE
-    }
-    async fn store(&self, _ctx: &CallerContext, mem: &Memory) -> StoreResult<String> {
-        Ok(mem.id.clone())
-    }
-    async fn get(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
-        if id == "exists" {
-            Ok(dummy_memory(id))
-        } else {
-            Err(StoreError::NotFound { id: id.to_string() })
-        }
-    }
-    async fn update(
-        &self,
-        _ctx: &CallerContext,
-        _id: &str,
-        _patch: UpdatePatch,
-    ) -> StoreResult<()> {
-        Ok(())
-    }
-    async fn delete(&self, _ctx: &CallerContext, _id: &str) -> StoreResult<()> {
-        Ok(())
-    }
-    async fn list(&self, _ctx: &CallerContext, _filter: &Filter) -> StoreResult<Vec<Memory>> {
-        Ok(vec![dummy_memory("listed")])
-    }
-    async fn search(
-        &self,
-        _ctx: &CallerContext,
-        _query: &str,
-        _filter: &Filter,
-    ) -> StoreResult<Vec<Memory>> {
-        Ok(vec![dummy_memory("searched")])
-    }
-    async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
-        Ok(VerifyReport {
-            memory_id: id.to_string(),
-            integrity_ok: true,
-            findings: vec![],
-            signature_verified: false,
-            cid_ok: None,
-            cid_mismatch: None,
-        })
-    }
-    async fn link(&self, _ctx: &CallerContext, _link: &MemoryLink) -> StoreResult<()> {
-        Ok(())
-    }
-    async fn list_links(&self, _ns: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
-        Ok(vec![])
-    }
-    async fn register_agent(
-        &self,
-        _ctx: &CallerContext,
-        _agent: &AgentRegistration,
-    ) -> StoreResult<()> {
-        Ok(())
-    }
 }
+
+impl crate::store::MemoryStoreIntrospectionKg for MinimalStore {}
+
+impl crate::store::MemoryStoreCognition for MinimalStore {}
+
+impl crate::store::MemoryStoreFederation for MinimalStore {}
+
+impl MemoryStore for MinimalStore {}
 
 /// Configurable backfill double for the sweep loop-termination
 /// pins: `list_unembedded` always reports `rows` candidate rows
@@ -155,58 +187,35 @@ pub(self) struct StalledBackfillStore {
 }
 
 #[async_trait]
-impl MemoryStore for StalledBackfillStore {
-    async fn read_atom_columns(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        _ids: &[String],
-    ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
-        Err(crate::store::StoreError::UnsupportedCapability {
-            capability: "READ_ATOM_COLUMNS".to_string(),
-        })
-    }
-
-    async fn apply_atom_columns(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        _entries: &[crate::portability::dto::AtomColumnsDto],
-    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
-        Err(crate::store::StoreError::UnsupportedCapability {
-            capability: "APPLY_ATOM_COLUMNS".to_string(),
-        })
-    }
-
-    async fn import_rows(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        _req: crate::store::AdminImportRequest,
-    ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
-        Err(crate::store::StoreError::UnsupportedCapability {
-            capability: "IMPORT_ROWS".to_string(),
-        })
-    }
-
+impl crate::store::MemoryStoreCore for StalledBackfillStore {
     fn capabilities(&self) -> Capabilities {
         Capabilities::DURABLE
     }
+
     async fn store(&self, _: &CallerContext, m: &Memory) -> StoreResult<String> {
         Ok(m.id.clone())
     }
+
     async fn get(&self, _: &CallerContext, id: &str) -> StoreResult<Memory> {
         Err(StoreError::NotFound { id: id.to_string() })
     }
+
     async fn update(&self, _: &CallerContext, _: &str, _: UpdatePatch) -> StoreResult<()> {
         Ok(())
     }
+
     async fn delete(&self, _: &CallerContext, _: &str) -> StoreResult<()> {
         Ok(())
     }
+
     async fn list(&self, _: &CallerContext, _: &Filter) -> StoreResult<Vec<Memory>> {
         Ok(vec![])
     }
+
     async fn search(&self, _: &CallerContext, _: &str, _: &Filter) -> StoreResult<Vec<Memory>> {
         Ok(vec![])
     }
+
     async fn verify(&self, _: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
         Ok(VerifyReport {
             memory_id: id.to_string(),
@@ -217,15 +226,18 @@ impl MemoryStore for StalledBackfillStore {
             cid_mismatch: None,
         })
     }
+
     async fn link(&self, _: &CallerContext, _: &MemoryLink) -> StoreResult<()> {
         Ok(())
     }
+
     async fn list_links(&self, _: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
         Ok(vec![])
     }
-    async fn register_agent(&self, _: &CallerContext, _: &AgentRegistration) -> StoreResult<()> {
-        Ok(())
-    }
+}
+
+#[async_trait]
+impl crate::store::MemoryStoreBatchEmbed for StalledBackfillStore {
     async fn list_unembedded(
         &self,
         _ctx: &CallerContext,
@@ -241,6 +253,7 @@ impl MemoryStore for StalledBackfillStore {
             })
             .collect())
     }
+
     async fn set_embeddings_batch(
         &self,
         _ctx: &CallerContext,
@@ -251,15 +264,21 @@ impl MemoryStore for StalledBackfillStore {
     }
 }
 
-/// Minimal adapter that implements only the required trait methods
-/// and deliberately does NOT override `begin_transaction`, so the
-/// default-impl body in the trait definition is actually executed
-/// (the older `default_begin_transaction_errors` test only
-/// constructed the error variant by hand).
-pub(self) struct DefaultImplProbeStore;
+impl crate::store::MemoryStoreSafety for StalledBackfillStore {}
 
-#[async_trait::async_trait]
-impl MemoryStore for DefaultImplProbeStore {
+#[async_trait]
+impl crate::store::MemoryStoreIdentity for StalledBackfillStore {
+    async fn register_agent(&self, _: &CallerContext, _: &AgentRegistration) -> StoreResult<()> {
+        Ok(())
+    }
+}
+
+impl crate::store::MemoryStoreCoordination for StalledBackfillStore {}
+
+impl crate::store::MemoryStoreGovernance for StalledBackfillStore {}
+
+#[async_trait]
+impl crate::store::MemoryStoreArchivePortability for StalledBackfillStore {
     async fn read_atom_columns(
         &self,
         _ctx: &crate::store::CallerContext,
@@ -289,7 +308,25 @@ impl MemoryStore for DefaultImplProbeStore {
             capability: "IMPORT_ROWS".to_string(),
         })
     }
+}
 
+impl crate::store::MemoryStoreIntrospectionKg for StalledBackfillStore {}
+
+impl crate::store::MemoryStoreCognition for StalledBackfillStore {}
+
+impl crate::store::MemoryStoreFederation for StalledBackfillStore {}
+
+impl MemoryStore for StalledBackfillStore {}
+
+/// Minimal adapter that implements only the required trait methods
+/// and deliberately does NOT override `begin_transaction`, so the
+/// default-impl body in the trait definition is actually executed
+/// (the older `default_begin_transaction_errors` test only
+/// constructed the error variant by hand).
+pub(self) struct DefaultImplProbeStore;
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreCore for DefaultImplProbeStore {
     fn capabilities(&self) -> Capabilities {
         Capabilities::empty()
     }
@@ -343,7 +380,14 @@ impl MemoryStore for DefaultImplProbeStore {
     async fn list_links(&self, _namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
         Ok(vec![])
     }
+}
 
+impl crate::store::MemoryStoreBatchEmbed for DefaultImplProbeStore {}
+
+impl crate::store::MemoryStoreSafety for DefaultImplProbeStore {}
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreIdentity for DefaultImplProbeStore {
     async fn register_agent(
         &self,
         _ctx: &CallerContext,
@@ -352,3 +396,48 @@ impl MemoryStore for DefaultImplProbeStore {
         Ok(())
     }
 }
+
+impl crate::store::MemoryStoreCoordination for DefaultImplProbeStore {}
+
+impl crate::store::MemoryStoreGovernance for DefaultImplProbeStore {}
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreArchivePortability for DefaultImplProbeStore {
+    async fn read_atom_columns(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _ids: &[String],
+    ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        Err(crate::store::StoreError::UnsupportedCapability {
+            capability: "READ_ATOM_COLUMNS".to_string(),
+        })
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        Err(crate::store::StoreError::UnsupportedCapability {
+            capability: "APPLY_ATOM_COLUMNS".to_string(),
+        })
+    }
+
+    async fn import_rows(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _req: crate::store::AdminImportRequest,
+    ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
+        Err(crate::store::StoreError::UnsupportedCapability {
+            capability: "IMPORT_ROWS".to_string(),
+        })
+    }
+}
+
+impl crate::store::MemoryStoreIntrospectionKg for DefaultImplProbeStore {}
+
+impl crate::store::MemoryStoreCognition for DefaultImplProbeStore {}
+
+impl crate::store::MemoryStoreFederation for DefaultImplProbeStore {}
+
+impl MemoryStore for DefaultImplProbeStore {}
