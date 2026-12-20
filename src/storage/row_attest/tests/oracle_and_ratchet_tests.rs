@@ -672,6 +672,8 @@ const VERIFY_COLLECT_SITES_10116: &[(&str, [usize; 4])] = &[
     ("src/federation/pull_cursor.rs", [0, 0, 2, 0]),
     ("src/federation/receive/legacy.rs", [0, 0, 1, 0]),
     ("src/federation/receive/sal.rs", [0, 0, 2, 0]),
+    // Unit-test fixture envelope construction in receive::tests (no verify-path row read).
+    ("src/federation/receive/tests.rs", [0, 0, 2, 0]),
     // Two `collect`s that build the anchor key list (no row read).
     ("src/storage/row_attest/anchor.rs", [0, 0, 0, 2]),
     // The `VerifyInput` slices, imports and tag or key `collect`s (no row read).
