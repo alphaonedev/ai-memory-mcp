@@ -63,3 +63,6 @@ docs/reference/ARCHITECTURE_REFERENCE.md src/storage/mod.rs::REQUIRE_WHY_TRACE_E
 docs/reference/ARCHITECTURE_REFERENCE.md src/storage/mod.rs::require_why_trace_enabled #10749 Phase 3A W3A-0b lifted to src/store/sal_types/visibility_gates.rs (re-exported at original path)
 docs/reference/ARCHITECTURE_REFERENCE.md src/storage/visibility.rs::REQUIRE_IMMUTABLE_AUTHORSHIP_ENV #10749 Phase 3A W3A-0b lifted to src/models/vocab.rs (re-exported at original path)
 docs/reference/ARCHITECTURE_REFERENCE.md src/storage/visibility.rs::require_immutable_authorship_enabled #10749 Phase 3A W3A-0b lifted to src/store/sal_types/visibility_gates.rs (re-exported at original path)
+docs/reference/ARCHITECTURE_REFERENCE.md src/store/types.rs::PoolConfig                            #10749 Phase 3A 3A-2c-config lift (frozen doc; defined in src/models/config_section_types.rs, re-exported in src/store/types.rs)
+docs/reference/ARCHITECTURE_REFERENCE.md src/store/types.rs::DEFAULT_MAX_CONNECTIONS               #10749 Phase 3A 3A-2c-config lift (frozen doc; defined in src/models/config_section_types.rs, re-exported in src/store/types.rs)
+docs/reference/ARCHITECTURE_REFERENCE.md src/store/types.rs::DEFAULT_MIN_CONNECTIONS               #10749 Phase 3A 3A-2c-config lift (frozen doc; defined in src/models/config_section_types.rs, re-exported in src/store/types.rs)

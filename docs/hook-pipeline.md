@@ -204,8 +204,8 @@ The 2 v0.8.0 Pillar-1 additions:
 | `post_signal_ack` | v0.8.0 #1709 | Write (notify-only) | after a coordination signal is acknowledged (`memory_signal_ack`) |
 
 The discriminator strings (snake_case of the variant names via
-`#[serde(rename_all = "snake_case")]`) and the [`HookEvent`](../src/hooks/events.rs)
-enum live in `src/hooks/events.rs`; the canonical wire
+`#[serde(rename_all = "snake_case")]`) and the [`HookEvent`](../src/models/config_section_types.rs)
+enum live in `src/models/config_section_types.rs` (re-exported from `src/hooks/events.rs`); the canonical wire
 shapes for every event's payload (`MemoryDelta`, `RecallExpandQuery`,
 `SearchResult`, `ReflectDelta`, `CompactionDelta`, …) start with
 [`MemoryDelta`](../src/hooks/events.rs) after the enum

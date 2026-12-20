@@ -16,8 +16,6 @@
 //!    `cap_non_operator_writes = false`, `same_model_family_discount = 0.5`,
 //!    `non_operator_max_confidence = 0.75`, `non_operator_max_priority = 7`).
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::sync::{LazyLock, RwLock};
 
 /// Env override for `[corroboration].require_corroboration` (default `0`).
@@ -74,38 +72,7 @@ pub const MIN_PRIORITY: i32 = 1;
 /// Maximum valid memory priority.
 pub const MAX_PRIORITY: i32 = 10;
 
-/// `[corroboration]` TOML configuration block in `config.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct CorroborationConfig {
-    /// Minimum distinct writers required for corroboration (`0` = disabled,
-    /// `>= 2` = active gate). Values `1` are treated as disabled (`0`) unless
-    /// corroboration is invoked explicitly.
-    #[serde(default)]
-    pub require_corroboration: Option<usize>,
-
-    /// When `true`, non-operator/non-admin callers are capped on confidence,
-    /// priority, and direct `tier = "long"` writes until corroborated or
-    /// explicitly promoted.
-    #[serde(default)]
-    pub cap_non_operator_writes: Option<bool>,
-
-    /// Weight factor in `[0.0, 1.0]` applied when a corroborating writer
-    /// belongs to a model family already represented on the memory
-    /// (default `0.5`).
-    #[serde(default)]
-    pub same_model_family_discount: Option<f64>,
-
-    /// Maximum confidence in `[0.0, 1.0]` allowed for non-operator
-    /// `CallerProvided` writes when `cap_non_operator_writes` is enabled
-    /// (default `0.75`).
-    #[serde(default)]
-    pub non_operator_max_confidence: Option<f64>,
-
-    /// Maximum priority in `1..=10` allowed for non-operator writes when
-    /// `cap_non_operator_writes` is enabled (default `7`).
-    #[serde(default)]
-    pub non_operator_max_priority: Option<i32>,
-}
+pub use crate::models::config_section_types::CorroborationConfig;
 
 /// Fully resolved corroboration policy (env > TOML > compiled defaults).
 pub use crate::store::sal_signals::ResolvedCorroborationConfig;

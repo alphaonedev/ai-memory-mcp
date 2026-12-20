@@ -20,7 +20,6 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::Result;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Maximum allowed response body size from a networked decision provider (256 KiB).
@@ -53,28 +52,7 @@ pub const ENV_DECISION_ENDPOINT: &str = "AI_MEMORY_DECISION_ENDPOINT";
 /// Env var overriding `[decision].model`.
 pub const ENV_DECISION_MODEL: &str = "AI_MEMORY_DECISION_MODEL";
 
-/// `[decision]` TOML configuration section (#3806).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
-pub struct DecisionSection {
-    /// Decision provider backend: `"heuristic"` (default, offline), `"ollama"`,
-    /// or `"http"`.
-    #[serde(default)]
-    pub provider: Option<String>,
-    /// Minimum calibrated confidence in `[0.0, 1.0]` required to emit a
-    /// non-abstained verdict (default `0.65`).
-    #[serde(default)]
-    pub abstain_threshold: Option<f64>,
-    /// Network timeout in milliseconds for `"ollama"` / `"http"` providers
-    /// (default `5_000`, clamped to `[100, 120_000]`).
-    #[serde(default)]
-    pub timeout_ms: Option<u64>,
-    /// Optional base URL for `"ollama"` or `"http"` decision providers.
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    /// Optional model identifier for `"ollama"` or `"http"` decision providers.
-    #[serde(default)]
-    pub model: Option<String>,
-}
+pub use crate::models::config_section_types::DecisionSection;
 
 /// Supported `[decision]` provider backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

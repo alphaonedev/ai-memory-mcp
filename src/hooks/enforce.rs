@@ -21,56 +21,11 @@
 //! governance only. Explicitly NOT an `EnforceProfile` type, a parallel
 //! enforce engine, a new `ChainResult` variant, or `RuleEngine` integration.
 
-use serde::{Deserialize, Serialize};
-
 use super::chain_result::ChainResult;
 use super::config::{FailMode, HookConfig};
 use super::events::HookEvent;
 
-/// Tri-state hook-enforcement posture (#1734). Mirrors
-/// [`crate::config::PermissionsMode`]. Resolved via the ladder
-/// `AI_MEMORY_HOOKS_ENFORCE_MODE` env > `[hooks].enforce_mode` config >
-/// compiled default [`HookEnforceMode::Off`].
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum HookEnforceMode {
-    /// No presence check — today's behaviour (byte-identical default).
-    #[default]
-    Off,
-    /// WARN (`hooks.enforce.violation`) + Allow when a required event has no
-    /// enabled hook. The safe-rollout soak rung.
-    Advisory,
-    /// `Deny { code: 503 }` when a required event has no enabled hook, AND
-    /// force required-event hooks to effective `fail_mode = Closed`.
-    Enforce,
-}
-
-impl HookEnforceMode {
-    /// Lowercase wire string for config / doctor / banner surfaces.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Advisory => "advisory",
-            Self::Enforce => "enforce",
-        }
-    }
-
-    /// Case-insensitive parse of `off` / `advisory` / `enforce`. Returns
-    /// `None` for anything else so the resolver ladder falls through to the
-    /// next rung (mirrors `AgeProjectionMode::from_str_opt`).
-    #[must_use]
-    pub fn from_str_opt(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "off" => Some(Self::Off),
-            "advisory" => Some(Self::Advisory),
-            "enforce" => Some(Self::Enforce),
-            _ => None,
-        }
-    }
-}
+pub use crate::models::config_section_types::HookEnforceMode;
 
 /// The pre-* mutation / governance events eligible to appear in
 /// `[hooks].required_events`. A `required_events` entry naming any other
