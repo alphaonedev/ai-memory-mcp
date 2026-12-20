@@ -211,6 +211,48 @@ fn config_build_rejects_invalid_ca_cert_pem() {
 }
 
 #[test]
+fn config_build_rejects_corrupt_der_and_non_cert_pem_10777() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases: [(&str, &[u8]); 4] = [
+        ("empty.pem", b""),
+        (
+            "corrupt-b64.pem",
+            b"-----BEGIN CERTIFICATE-----\n!!!not-base64!!!\n-----END CERTIFICATE-----\n",
+        ),
+        (
+            "non-der.pem",
+            b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        ),
+        (
+            "wrong-tag.pem",
+            b"-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n",
+        ),
+    ];
+    for (name, bytes) in cases {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let err = match FederationConfig::build(
+            2,
+            &["https://peer.example".to_string()],
+            Duration::from_millis(500),
+            None,
+            None,
+            Some(&path),
+            "ai:builder".to_string(),
+            None,
+        ) {
+            Ok(_) => panic!("{name}: expected eager ca-cert parse error"),
+            Err(e) => e,
+        };
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("parse --quorum-ca-cert"),
+            "{name}: expected parse --quorum-ca-cert error, got {msg:?}"
+        );
+    }
+}
+
+#[test]
 fn config_build_rejects_missing_client_cert_path() {
     let bogus_cert = std::path::PathBuf::from("/definitely/missing/cert.pem");
     let bogus_key = std::path::PathBuf::from("/definitely/missing/key.pem");
