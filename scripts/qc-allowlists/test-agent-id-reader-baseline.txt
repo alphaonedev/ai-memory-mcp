@@ -28,7 +28,7 @@
 2 src/mcp/param_shapes_3365_tests.rs
 8 src/mcp/tools/action.rs
 6 src/mcp/tools/agent.rs
-14 src/mcp/tools/archive.rs
+14 src/mcp/tools/archive_tests.rs
 16 src/mcp/tools/atomise.rs
 1 src/mcp/tools/capture_turn.rs
 20 src/mcp/tools/check_agent_action.rs
