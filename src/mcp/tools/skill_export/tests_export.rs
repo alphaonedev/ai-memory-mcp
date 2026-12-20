@@ -690,3 +690,280 @@ fn export_keeps_the_scope_binding_and_strips_other_reserved_keys_8832() {
         "{md}"
     );
 }
+
+#[test]
+fn handle_skill_export_refuses_missing_skill_id_via_wire_entry() {
+    let (conn, dir) = open_db();
+    let db_path = dir.path().join("test.db");
+    let err =
+        super::handle_skill_export(&conn, &db_path, &json!({"target_folder": "ok"}), None, None)
+            .expect_err("wire entry must refuse missing skill_id");
+    assert!(err.contains("skill_id"));
+}
+
+#[test]
+fn export_in_root_reports_create_dir_and_skill_md_write_failures() {
+    let (conn, dir) = open_db();
+    let id = "ellll-0000-0000-0000-00000000000e";
+    insert_skill_full(&conn, id, "ns", "name", "desc", "body");
+
+    // Blocker file prevents `create_dir_all(&target)`.
+    let root = dir.path().join("root-a");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("blocker"), b"file").unwrap();
+    let err = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": id, "target_folder": "blocker/leaf"}),
+        None,
+        &root,
+        None,
+    )
+    .expect_err("file blocking target directory creation must fail");
+    assert!(err.contains("cannot create target_folder"));
+
+    // Pre-existing directory at `SKILL.md` forces `std::fs::write` to fail.
+    let target_dir = root.join("md-is-dir");
+    std::fs::create_dir_all(target_dir.join("SKILL.md")).unwrap();
+    let err = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": id, "target_folder": "md-is-dir"}),
+        None,
+        &root,
+        None,
+    )
+    .expect_err("directory at SKILL.md path must fail write");
+    assert!(err.contains("cannot write SKILL.md"));
+}
+
+#[test]
+fn export_in_root_reports_resource_dir_and_file_write_failures() {
+    let (conn, dir) = open_db();
+    let id = "fmmmm-0000-0000-0000-00000000000f";
+    insert_skill_full(&conn, id, "ns", "name", "desc", "body");
+    let res_blob = zstd::encode_all(b"hello".as_slice(), 3).unwrap();
+    let res_dig = vec![0xcd_u8; 32];
+    conn.execute(
+        "INSERT INTO skill_resources (skill_id, resource_path, resource_kind, content_blob, digest) \
+         VALUES (?1, 'sub/notes.txt', 'reference', ?2, ?3)",
+        params![id, res_blob, res_dig],
+    )
+    .unwrap();
+    reseal(&conn, id);
+
+    let root = dir.path().join("root-res");
+    std::fs::create_dir_all(&root).unwrap();
+
+    // Regular file at `resources` blocks `create_dir_all(resources/sub)`.
+    let dir_blocker = root.join("res-dir-blocker");
+    std::fs::create_dir_all(&dir_blocker).unwrap();
+    std::fs::write(dir_blocker.join("resources"), b"file").unwrap();
+    let err = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": id, "target_folder": "res-dir-blocker"}),
+        None,
+        &root,
+        None,
+    )
+    .expect_err("file at resources root must fail create_dir_all");
+    assert!(err.contains("cannot create resource directory"));
+
+    // Directory at `resources/sub/notes.txt` forces resource write to fail.
+    let file_blocker = root.join("res-file-blocker");
+    std::fs::create_dir_all(file_blocker.join("resources/sub/notes.txt")).unwrap();
+    let err = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": id, "target_folder": "res-file-blocker"}),
+        None,
+        &root,
+        None,
+    )
+    .expect_err("directory at resource path must fail write");
+    assert!(err.contains("cannot write an exported resource"));
+}
+
+#[test]
+fn export_governance_refusal_and_error_logs_isolated() {
+    if crate::test_support::run_env_isolated_child_or_spawn(
+        "mcp::skill_export::tests::export_governance_refusal_and_error_logs_isolated",
+    ) {
+        return;
+    }
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(std::io::sink)
+        .with_max_level(tracing::Level::ERROR)
+        .finish();
+    crate::governance::wire_check::install_for_test(Box::new(|action| match action {
+        crate::governance::agent_action::AgentAction::FilesystemWrite { path, .. }
+            if path.to_string_lossy().contains("gov-blocked") =>
+        {
+            Err("blocked by unit test".to_string())
+        }
+        _ => Ok(()),
+    }))
+    .expect("fresh child installs wire_check hook");
+
+    tracing::subscriber::with_default(subscriber, || {
+        let (conn, dir) = open_db();
+        let id = "gnnnn-0000-0000-0000-00000000000g";
+        insert_skill_full(&conn, id, "ns", "name", "desc", "body");
+        let res_blob = zstd::encode_all(b"res".as_slice(), 3).unwrap();
+        let res_dig = vec![0xcd_u8; 32];
+        conn.execute(
+            "INSERT INTO skill_resources (skill_id, resource_path, resource_kind, content_blob, digest) \
+             VALUES (?1, 'gov-blocked.txt', 'reference', ?2, ?3)",
+            params![id, res_blob, res_dig],
+        )
+        .unwrap();
+        reseal(&conn, id);
+
+        let root = dir.path().join("root-gov");
+        std::fs::create_dir_all(&root).unwrap();
+
+        // 1. Governance refuses SKILL.md write.
+        let err = handle_skill_export_in_root(
+            &conn,
+            &json!({"skill_id": id, "target_folder": "gov-blocked-md"}),
+            None,
+            &root,
+            None,
+        )
+        .expect_err("governance must refuse SKILL.md write");
+        assert_eq!(err, EXPORT_GOVERNANCE_REFUSED);
+
+        // 2. Governance refuses resource write.
+        let err = handle_skill_export_in_root(
+            &conn,
+            &json!({"skill_id": id, "target_folder": "allowed-dir"}),
+            None,
+            &root,
+            None,
+        )
+        .expect_err("governance must refuse resource write");
+        assert_eq!(err, EXPORT_GOVERNANCE_REFUSED);
+
+        // 3. Exercise error-log field formatting for unresolvable root, file root,
+        //    corrupt blob read refusal, unsafe stored resource path, and fs write errors.
+        let missing = dir.path().join("no-such-root");
+        assert!(
+            handle_skill_export_in_root(
+                &conn,
+                &json!({"skill_id": id, "target_folder": "ok"}),
+                None,
+                &missing,
+                None,
+            )
+            .is_err()
+        );
+        let root_file = dir.path().join("root-is-file");
+        std::fs::write(&root_file, b"x").unwrap();
+        assert!(
+            handle_skill_export_in_root(
+                &conn,
+                &json!({"skill_id": id, "target_folder": "ok"}),
+                None,
+                &root_file,
+                None,
+            )
+            .is_err()
+        );
+        let bad_id = "hpppp-0000-0000-0000-00000000000h";
+        conn.execute(
+            "INSERT INTO skills (id, namespace, name, description, metadata, body_blob, digest, created_at) \
+             VALUES (?1, 'ns', 'bad', 'd', '{}', X'010203', X'0000000000000000000000000000000000000000000000000000000000000000', 0)",
+            params![bad_id],
+        )
+        .unwrap();
+        assert!(
+            handle_skill_export_in_root(
+                &conn,
+                &json!({"skill_id": bad_id, "target_folder": "bad"}),
+                None,
+                &root,
+                None,
+            )
+            .is_err()
+        );
+        let trav_id = "iqqqq-0000-0000-0000-00000000000i";
+        insert_skill_full(&conn, trav_id, "ns", "trav", "d", "body");
+        conn.execute(
+            "INSERT INTO skill_resources (skill_id, resource_path, resource_kind, content_blob, digest) \
+             VALUES (?1, '../escape.txt', 'reference', ?2, ?3)",
+            params![trav_id, res_blob, res_dig],
+        )
+        .unwrap();
+        reseal(&conn, trav_id);
+        assert_eq!(
+            handle_skill_export_in_root(
+                &conn,
+                &json!({"skill_id": trav_id, "target_folder": "trav"}),
+                None,
+                &root,
+                None,
+            )
+            .unwrap_err(),
+            EXPORT_RESOURCE_PATH_REFUSED
+        );
+
+        let clean_id = "jrrrr-0000-0000-0000-00000000000j";
+        insert_skill_full(&conn, clean_id, "ns", "clean", "d", "body");
+        conn.execute(
+            "INSERT INTO skill_resources (skill_id, resource_path, resource_kind, content_blob, digest) \
+             VALUES (?1, 'sub/ok.txt', 'reference', ?2, ?3)",
+            params![clean_id, res_blob, res_dig],
+        )
+        .unwrap();
+        reseal(&conn, clean_id);
+
+        // create_dir_all(&target) failure.
+        let target_file = root.join("file-at-target");
+        std::fs::write(&target_file, b"x").unwrap();
+        assert!(
+            handle_skill_export_in_root(
+                &conn,
+                &json!({"skill_id": clean_id, "target_folder": "file-at-target/child"}),
+                None,
+                &root,
+                None,
+            )
+            .is_err()
+        );
+        // SKILL.md write failure (directory at SKILL.md).
+        std::fs::create_dir_all(root.join("md-dir/SKILL.md")).unwrap();
+        assert!(
+            handle_skill_export_in_root(
+                &conn,
+                &json!({"skill_id": clean_id, "target_folder": "md-dir"}),
+                None,
+                &root,
+                None,
+            )
+            .is_err()
+        );
+        // resource create_dir_all failure (file at resources).
+        let res_blocker_dir = root.join("res-dir-blocker");
+        std::fs::create_dir_all(&res_blocker_dir).unwrap();
+        std::fs::write(res_blocker_dir.join("resources"), b"x").unwrap();
+        assert!(
+            handle_skill_export_in_root(
+                &conn,
+                &json!({"skill_id": clean_id, "target_folder": "res-dir-blocker"}),
+                None,
+                &root,
+                None,
+            )
+            .is_err()
+        );
+        // resource write failure (directory at resource file path).
+        std::fs::create_dir_all(root.join("res-file-blocker/resources/sub/ok.txt")).unwrap();
+        assert!(
+            handle_skill_export_in_root(
+                &conn,
+                &json!({"skill_id": clean_id, "target_folder": "res-file-blocker"}),
+                None,
+                &root,
+                None,
+            )
+            .is_err()
+        );
+    });
+}

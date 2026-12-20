@@ -1025,3 +1025,52 @@ async fn build_sync_client_accepts_valid_ca_cert_and_mtls_identity() {
     );
     assert!(parse_ca_certificate(cert_pem.as_bytes(), &cert_path).is_ok());
 }
+
+#[test]
+fn require_sync_tls_pins_returns_loaded_pins() {
+    let map = std::collections::HashMap::from([(
+        "peer-a.example".to_string(),
+        std::collections::HashSet::from([[0x11_u8; 32]]),
+    )]);
+    let pins = tls::PinnedFingerprints::try_from_map(map).unwrap();
+    let out = require_sync_tls_pins(Some(pins)).expect("Some(pins) must unwrap cleanly");
+    assert!(!out.is_empty());
+}
+
+#[test]
+fn build_sync_client_accept_any_mode_with_policy_override() {
+    let env = TestEnv::fresh();
+    let dir = env.db_path.parent().expect("db parent");
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let cert_path = dir.join("accept-any.pem");
+    let key_path = dir.join("accept-any.key");
+    std::fs::write(&cert_path, cert.cert.pem().as_bytes()).unwrap();
+    std::fs::write(&key_path, cert.signing_key.serialize_pem().as_bytes()).unwrap();
+
+    let policy = crate::effective_policy::EffectivePolicy::resolve(
+        &crate::config::AppConfig::default(),
+        &crate::effective_policy::EnvSnapshot::from_pairs([(
+            crate::tls::FED_REQUIRE_SERVER_VERIFY_ENV,
+            "0",
+        )]),
+    )
+    .expect("resolve policy with server verify disabled");
+    let args = SyncDaemonArgs {
+        peers: vec!["https://localhost:9077".to_string()],
+        interval: 2,
+        api_key: None,
+        batch_size: 100,
+        client_cert: Some(cert_path),
+        client_key: Some(key_path),
+        insecure_skip_server_verify: true,
+        ca_cert: None,
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    crate::effective_policy::with_effective_policy(policy, || {
+        rt.block_on(build_sync_client(&args))
+            .expect("AcceptAny mode with mTLS identity and verify disabled must build");
+    });
+}
