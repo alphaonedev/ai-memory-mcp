@@ -63,17 +63,7 @@ pub async fn broadcast_store_quorum_with_embedding(
     // `tests/federation_x_api_key.rs::*`. Info-level (not debug) so
     // operators tailing `docker logs alice | grep federation` see
     // it without flipping `RUST_LOG=debug`.
-    tracing::info!(
-        target: crate::federation::constants::SYNC_TRACE_TARGET,
-        memory_id = %mem.id,
-        namespace = %mem.namespace,
-        peer_count = config.peers.len(),
-        quorum_w = config.policy.w,
-        "federation::broadcast: store {} -> {} peer(s) (quorum W={})",
-        mem.id,
-        config.peers.len(),
-        config.policy.w,
-    );
+    tracing::info!(target: crate::federation::constants::SYNC_TRACE_TARGET, memory_id = %mem.id, namespace = %mem.namespace, peer_count = config.peers.len(), quorum_w = config.policy.w, "federation::broadcast: store {} -> {} peer(s) (quorum W={})", mem.id, config.peers.len(), config.policy.w);
     let now = Instant::now();
     let tracker = Arc::new(Mutex::new(AckTracker::new(config.policy.clone(), now)));
     tracker.lock().await.record_local();
@@ -83,12 +73,9 @@ pub async fn broadcast_store_quorum_with_embedding(
     if crate::federation::peer_reputation::skip_private_push_enabled()
         && crate::federation::peer_reputation::is_private_scope(mem)
     {
-        tracing::info!(
-            target: crate::federation::constants::SYNC_TRACE_TARGET,
-            memory_id = %mem.id,
-            namespace = %mem.namespace,
-            "federation::broadcast: skipping outbound push of scope=private memory (#9099)"
-        );
+        const M_BCM_02: &str =
+            "federation::broadcast: skipping outbound push of scope=private memory (#9099)";
+        tracing::info!(target: crate::federation::constants::SYNC_TRACE_TARGET, memory_id = %mem.id, namespace = %mem.namespace, "{M_BCM_02}");
         return Ok(Arc::try_unwrap(tracker)
             .expect("tracker has no spawned peer tasks when skipping private push")
             .into_inner());
@@ -213,18 +200,17 @@ pub async fn broadcast_store_quorum_with_embedding(
                         tracing::debug!("federation: post-quorum ack from {peer_id}");
                     }
                     Ok((peer_id, AckOutcome::IdDrift)) => {
-                        tracing::warn!(
-                            "federation: post-quorum id-drift from {peer_id} (peer rewrote id)"
-                        );
+                        const M_BCM_DRIFT: &str = "federation: post-quorum id-drift from";
+                        tracing::warn!("{M_BCM_DRIFT} {peer_id} (peer rewrote id)");
                         crate::metrics::registry()
                             .federation_fanout_dropped_total
                             .with_label_values(&["id_drift"])
                             .inc();
                     }
                     Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))) => {
-                        tracing::warn!(
-                            "federation: post-quorum peer {peer_id} did not ack for {mem_id}: {reason}"
-                        );
+                        const M_BCM_NOACK: &str = "federation: post-quorum peer";
+                        const M_DNA: &str = "did not ack for";
+                        tracing::warn!("{M_BCM_NOACK} {peer_id} {M_DNA} {mem_id}: {reason}");
                         crate::metrics::registry()
                             .federation_fanout_dropped_total
                             .with_label_values(&["peer_fail"])
@@ -266,14 +252,7 @@ pub async fn broadcast_store_quorum_with_embedding(
             .collect();
         if !missing.is_empty() {
             missing.sort();
-            tracing::warn!(
-                memory_id = %mem.id,
-                n_missing = missing.len(),
-                peer_urls = ?missing,
-                "federation: quorum met but {} peer(s) did not ack: {:?}",
-                missing.len(),
-                missing,
-            );
+            tracing::warn!(memory_id = %mem.id, n_missing = missing.len(), peer_urls = ?missing, "federation: quorum met but {} peer(s) did not ack: {:?}", missing.len(), missing);
             crate::metrics::registry()
                 .federation_partial_quorum_total
                 .inc();
@@ -484,9 +463,9 @@ async fn delete_quorum(
             while let Some(res) = joins.join_next().await {
                 if let Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))) = res
                 {
-                    tracing::debug!(
-                        "federation: post-quorum delete peer {peer_id} did not ack: {reason}"
-                    );
+                    const M_BCM_DEL: &str = "federation: post-quorum delete peer";
+                    const M_NOACK: &str = "did not ack:";
+                    tracing::debug!("{M_BCM_DEL} {peer_id} {M_NOACK} {reason}");
                 }
             }
         });
@@ -702,9 +681,9 @@ pub async fn broadcast_archive_quorum(
             while let Some(res) = joins.join_next().await {
                 if let Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))) = res
                 {
-                    tracing::debug!(
-                        "federation: post-quorum archive peer {peer_id} did not ack: {reason}"
-                    );
+                    const M_BCM_ARC: &str = "federation: post-quorum archive peer";
+                    const M_NOACK: &str = "did not ack:";
+                    tracing::debug!("{M_BCM_ARC} {peer_id} {M_NOACK} {reason}");
                 }
             }
         });
@@ -824,9 +803,9 @@ pub async fn broadcast_restore_quorum(
             while let Some(res) = joins.join_next().await {
                 if let Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))) = res
                 {
-                    tracing::debug!(
-                        "federation: post-quorum restore peer {peer_id} did not ack: {reason}"
-                    );
+                    const M_BCM_RST: &str = "federation: post-quorum restore peer";
+                    const M_NOACK: &str = "did not ack:";
+                    tracing::debug!("{M_BCM_RST} {peer_id} {M_NOACK} {reason}");
                 }
             }
         });

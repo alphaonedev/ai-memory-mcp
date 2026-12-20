@@ -91,10 +91,8 @@ pub(super) async fn run(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let Some(session) = state.router.alloc_session() else {
-        tracing::error!(
-            "wake-hub: session handle space exhausted; refusing the connection rather \
-             than reusing a live handle"
-        );
+        const M_WHC_01: &str = "wake-hub: session handle space exhausted; refusing the connection rather than reusing a live handle";
+        tracing::error!("{M_WHC_01}");
         return;
     };
     state.metrics.connection_opened();
@@ -273,12 +271,9 @@ impl Conn {
             dropped
         };
         self.state.router.unsubscribe(&agent, &dropped);
-        tracing::info!(
-            agent = %agent,
-            dropped = dropped.len(),
-            remaining = self.subscribed.len(),
-            "wake-hub: dropped subscriptions the refreshed snapshot no longer proves"
-        );
+        const M_WHC_02: &str =
+            "wake-hub: dropped subscriptions the refreshed snapshot no longer proves";
+        tracing::info!(agent = %agent, dropped = dropped.len(), remaining = self.subscribed.len(), "{M_WHC_02}");
     }
 
     /// Handle one decoded body. Returns `false` when the connection must close.
@@ -342,12 +337,9 @@ impl Conn {
             Ok(v) => v,
             Err(deny) => {
                 self.state.metrics.denied_hello();
-                tracing::info!(
-                    session = self.session,
-                    peer_uid = self.peer.uid,
-                    reason = deny.label(),
-                    "wake-hub: hello DENIED — {deny}"
-                );
+                const M_WHC_DENY: &str = "wake-hub: hello DENIED —";
+                let (s, u, r) = (self.session, self.peer.uid, deny.label());
+                tracing::info!(session = s, peer_uid = u, reason = r, "{M_WHC_DENY} {deny}");
                 // One wire answer for every identity refusal: a peer must not be
                 // able to tell "unknown agent" from "bad signature" by probing.
                 let _ = self.send_error(deny.wire_code(), deny.wire_reason());
@@ -372,11 +364,8 @@ impl Conn {
         // revalidation re-verifies it.
         self.subscribed = topics.to_vec();
         if !self.state.router.note_known(&agent) {
-            tracing::warn!(
-                agent = %agent,
-                "wake-hub: offline-coalescing table is full; this session gets no \
-                 pending set (wakes while offline degrade to the backstop poll)"
-            );
+            const M_WHC_04: &str = "wake-hub: offline-coalescing table is full; this session gets no pending set (wakes while offline degrade to the backstop poll)";
+            tracing::warn!(agent = %agent, "{M_WHC_04}");
         }
         if let Some(prior) = self
             .state
@@ -405,12 +394,8 @@ impl Conn {
                 let _ = prior.handle.try_enqueue(b);
             }
             prior.handle.request_close();
-            tracing::info!(
-                agent = %agent,
-                replaced = prior.session,
-                by = self.session,
-                "wake-hub: session replaced"
-            );
+            const M_WHC_05: &str = "wake-hub: session replaced";
+            tracing::info!(agent = %agent, replaced = prior.session, by = self.session, "{M_WHC_05}");
         }
 
         let pending = self.state.router.take_pending(&agent);
@@ -448,12 +433,9 @@ impl Conn {
         // `from` is bound to the hello identity. This is the forged-sender gate.
         if frame.from != agent.agent_id {
             self.state.metrics.denied_forged_from();
-            tracing::warn!(
-                session = self.session,
-                bound = %agent.agent_id,
-                claimed = %frame.from,
-                "wake-hub: refused a frame whose `from` is not the authenticated identity"
-            );
+            const M_WHC_06: &str =
+                "wake-hub: refused a frame whose `from` is not the authenticated identity";
+            tracing::warn!(session = self.session, bound = %agent.agent_id, claimed = %frame.from, "{M_WHC_06}");
             return self.send_error(
                 ErrorCode::Forbidden,
                 "from does not match the session identity",
@@ -534,12 +516,9 @@ impl Conn {
                 .verify_topics(&agent.agent_id, std::slice::from_ref(&frame.to))
         {
             self.state.metrics.denied_forged_from();
-            tracing::debug!(
-                agent = %agent.agent_id,
-                topic = %frame.to,
-                reason = ?reason,
-                "wake-hub: refused a topic wake outside the sender's proven scope"
-            );
+            const M_WHC_07: &str =
+                "wake-hub: refused a topic wake outside the sender's proven scope";
+            tracing::debug!(agent = %agent.agent_id, topic = %frame.to, reason = ?reason, "{M_WHC_07}");
             return self.send_error(
                 ErrorCode::Forbidden,
                 "topic outside the sender's proven read scope",
@@ -747,13 +726,7 @@ impl Conn {
         };
         if let Err(deny) = self.state.deps.verifier.verify_membership(&req) {
             self.state.metrics.denied_hello();
-            tracing::info!(
-                session = self.session,
-                agent = %agent.agent_id,
-                action = ?action,
-                reason = deny.label(),
-                "wake-hub: membership change DENIED — {deny}"
-            );
+            tracing::info!(session = self.session, agent = %agent.agent_id, action = ?action, reason = deny.label(), "wake-hub: membership change DENIED — {deny}");
             return self.send_error(deny.wire_code(), deny.wire_reason());
         }
         if action == MembershipAction::Join {
@@ -762,11 +735,8 @@ impl Conn {
             // the durable identity root (#3468). A verified `join` is therefore
             // a no-op here BY DESIGN, not an oversight: there is nothing for a
             // disposable, content-free transport to durably admit.
-            tracing::info!(
-                agent = %agent.agent_id,
-                "wake-hub: join verified; membership state lives in the ai-memory \
-                 identity root, not the hub"
-            );
+            const M_WHC_09: &str = "wake-hub: join verified; membership state lives in the ai-memory identity root, not the hub";
+            tracing::info!(agent = %agent.agent_id, "{M_WHC_09}");
             return true;
         }
         if action == MembershipAction::Depart {
@@ -845,11 +815,8 @@ async fn teardown(conn: Conn, mut writer_task: tokio::task::JoinHandle<()>) {
         .await
         .is_err()
     {
-        tracing::warn!(
-            session,
-            "wake-hub: writer did not drain within the grace period (peer stopped \
-             reading); aborting it so the connection slot is not pinned"
-        );
+        const M_WHC_10: &str = "wake-hub: writer did not drain within the grace period (peer stopped reading); aborting it so the connection slot is not pinned";
+        tracing::warn!(session, "{M_WHC_10}");
         writer_task.abort();
     }
     state.router.release_session(session);

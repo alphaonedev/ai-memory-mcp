@@ -108,9 +108,9 @@ impl DeferredAuditQueue {
             && let Err(e) = journal.append(&event)
         {
             self.metrics.send_failures.fetch_add(1, Ordering::Relaxed);
-            tracing::warn!(
-                "deferred_audit_queue: journal append failed; refusing unjournaled delivery: {e:#}"
-            );
+            const M_DAQ_JRN: &str =
+                "deferred_audit_queue: journal append failed; refusing unjournaled delivery:";
+            tracing::warn!("{M_DAQ_JRN} {e:#}");
             return false;
         }
         match self.sender.send(event) {
@@ -118,15 +118,11 @@ impl DeferredAuditQueue {
             Err(_) => {
                 self.metrics.send_failures.fetch_add(1, Ordering::Relaxed);
                 if self.journal.is_some() {
-                    tracing::warn!(
-                        "deferred_audit_queue: submit failed (drainer receiver closed); \
-                         refusal remains durably journaled for boot recovery"
-                    );
+                    const M_DAQ_02: &str = "deferred_audit_queue: submit failed (drainer receiver closed); refusal remains durably journaled for boot recovery";
+                    tracing::warn!("{M_DAQ_02}");
                 } else {
-                    tracing::warn!(
-                        "deferred_audit_queue: submit failed (drainer receiver closed); \
-                         audit chain row LOST for this journal-less refusal"
-                    );
+                    const M_DAQ_03: &str = "deferred_audit_queue: submit failed (drainer receiver closed); audit chain row LOST for this journal-less refusal";
+                    tracing::warn!("{M_DAQ_03}");
                 }
                 false
             }
@@ -188,11 +184,8 @@ pub fn spawn_drainer_task<S: DeferredAuditSink + 'static>(
                     // the row went into.
                     metrics.append_failures.fetch_add(1, Ordering::Relaxed);
                     metrics.completed.fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!(
-                        "deferred_audit drainer: event landed in DLQ \
-                         (audit chain row NOT advanced; chain-aware operator \
-                         disposition needed; no automatic replay)"
-                    );
+                    const M_DAQ_04: &str = "deferred_audit drainer: event landed in DLQ (audit chain row NOT advanced; chain-aware operator disposition needed; no automatic replay)";
+                    tracing::warn!("{M_DAQ_04}");
                 }
                 Err(e) => {
                     metrics.append_failures.fetch_add(1, Ordering::Relaxed);
@@ -299,11 +292,8 @@ where
                     Ok(Ok(AppendOutcome::DlqLanded)) => {
                         metrics.append_failures.fetch_add(1, Ordering::Relaxed);
                         metrics.completed.fetch_add(1, Ordering::Relaxed);
-                        tracing::warn!(
-                            "deferred_audit drainer: event landed in DLQ \
-                             (audit chain row NOT advanced; chain-aware operator \
-                             disposition needed; no automatic replay)"
-                        );
+                        const M_DAQ_05: &str = "deferred_audit drainer: event landed in DLQ (audit chain row NOT advanced; chain-aware operator disposition needed; no automatic replay)";
+                        tracing::warn!("{M_DAQ_05}");
                         consecutive_restarts = 0;
                         break;
                     }
@@ -317,21 +307,15 @@ where
                                 detail: format!("{e:#}"),
                             };
                             metrics.record_terminal_state(err.terminal_state());
-                            tracing::error!(
-                                terminal_state = err.terminal_state().as_str(),
-                                max_restarts,
-                                "{err}"
-                            );
+                            let ts = err.terminal_state().as_str();
+                            tracing::error!(terminal_state = ts, max_restarts, "{err}");
                             return Err(err);
                         }
                         consecutive_restarts += 1;
                         is_retry = true;
-                        tracing::error!(
-                            retry = consecutive_restarts,
-                            max_restarts,
-                            "deferred_audit supervisor: sink append unresolved; rebuilding \
-                             sink and retrying the same in-flight occurrence: {e:#}"
-                        );
+                        const M_DAQ_SINK: &str = "deferred_audit supervisor: sink append unresolved; rebuilding sink and retrying the same in-flight occurrence:";
+                        let r = consecutive_restarts;
+                        tracing::error!(retry = r, max_restarts, "{M_DAQ_SINK} {e:#}");
                         sink = make_sink();
                         tokio::time::sleep(panic_retry_backoff(consecutive_restarts)).await;
                     }
@@ -341,22 +325,15 @@ where
                             metrics.append_failures.fetch_add(1, Ordering::Relaxed);
                             let err = DrainError::SinkPanicked { max_restarts };
                             metrics.record_terminal_state(err.terminal_state());
-                            tracing::error!(
-                                terminal_state = err.terminal_state().as_str(),
-                                max_restarts,
-                                "{err}"
-                            );
+                            let ts = err.terminal_state().as_str();
+                            tracing::error!(terminal_state = ts, max_restarts, "{err}");
                             return Err(err);
                         }
 
                         consecutive_restarts += 1;
                         is_retry = true;
-                        tracing::error!(
-                            restart = consecutive_restarts,
-                            max_restarts,
-                            "deferred_audit supervisor: sink panicked; rebuilding sink \
-                             and retrying the in-flight event"
-                        );
+                        const M_DAQ_09: &str = "deferred_audit supervisor: sink panicked; rebuilding sink and retrying the in-flight event";
+                        tracing::error!(restart = consecutive_restarts, max_restarts, "{M_DAQ_09}");
                         sink = make_sink();
                         tokio::time::sleep(panic_retry_backoff(consecutive_restarts)).await;
                     }

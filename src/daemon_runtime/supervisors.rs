@@ -85,11 +85,8 @@ pub(super) fn spawn_sqlite_fold_loop_if_enabled(
             Duration::from_secs(fold_interval_secs),
         ));
     } else {
-        tracing::info!(
-            "recall-access fold: dedicated loop disabled \
-             (AI_MEMORY_ACCESS_FOLD_INTERVAL_SECS=0); folding rides the gc tick \
-             every {GC_INTERVAL_SECS}s"
-        );
+        const M_SUP_FOLD: &str = "recall-access fold: dedicated loop disabled (AI_MEMORY_ACCESS_FOLD_INTERVAL_SECS=0); folding rides the gc tick every";
+        tracing::info!("{M_SUP_FOLD} {GC_INTERVAL_SECS}s");
     }
 }
 
@@ -166,11 +163,8 @@ pub(super) fn run_sqlite_embedding_space_boot_maintenance(
             db::embedding_space_boot_maintenance(&boot_conn, active_fp, active_dim);
         }
         Err(e) => {
-            tracing::warn!(
-                err = %e,
-                "#2167: could not open DB for embedding-space adoption/census at boot; \
-                 legacy NULL-space rows stay excluded until reembed"
-            );
+            const M_SUP_02: &str = "#2167: could not open DB for embedding-space adoption/census at boot; legacy NULL-space rows stay excluded until reembed";
+            tracing::warn!(err = %e, "{M_SUP_02}");
         }
     }
 }
@@ -211,29 +205,21 @@ pub(super) fn spawn_family_embedding_precompute_if_enabled(
             })
             .await
             .unwrap_or_else(|e| {
-                tracing::warn!(
-                    error = %e,
-                    "B3: family-descriptor precompute task panicked; \
-                     family_embeddings will stay empty",
-                );
+                const M_SUP_03: &str = "B3: family-descriptor precompute task panicked; family_embeddings will stay empty";
+                tracing::warn!(error = %e, "{M_SUP_03}");
                 Vec::new()
             });
             if !computed.is_empty() {
-                tracing::info!(
-                    "B3: pre-computed {} family-descriptor embeddings (async)",
-                    computed.len(),
-                );
+                const M_SUP_B3: &str = "B3: pre-computed";
+        let n = computed.len();
+        tracing::info!("{M_SUP_B3} {n} family-descriptor embeddings (async)");
             }
             // Single-shot commit: the write lock is acquired ONCE here.
             *cache.write().await = Some(computed);
         }));
     } else {
-        tracing::debug!(
-            "B3: family-descriptor precompute disabled \
-             (AI_MEMORY_PRECOMPUTE_FAMILY_EMBEDDINGS != 1); \
-             best_family_match will return None until B2 wires \
-             the smart loader and the gate is flipped on"
-        );
+        const M_SUP_05: &str = "B3: family-descriptor precompute disabled (AI_MEMORY_PRECOMPUTE_FAMILY_EMBEDDINGS != 1); best_family_match will return None until B2 wires the smart loader and the gate is flipped on";
+        tracing::debug!("{M_SUP_05}");
     }
 }
 
@@ -304,9 +290,11 @@ pub(super) fn spawn_gc_loop_with_shadow_retention_tracked(
             // Cluster G (#767, PERF-4) — shadow-mode observation
             // retention sweep. `<= 0` is a no-op (operator opt-out).
             match crate::confidence::shadow::gc_observations(&lock.0, shadow_retention_days) {
-                Ok(n) if n > 0 => tracing::info!(
-                    "gc: purged {n} shadow observations older than {shadow_retention_days}d"
-                ),
+                Ok(n) if n > 0 => {
+                    const M_SUP_GC_SH: &str = "gc: purged";
+                    let d = shadow_retention_days;
+                    tracing::info!("{M_SUP_GC_SH} {n} shadow observations older than {d}d");
+                }
                 Ok(_) => {}
                 Err(e) => tracing::warn!("shadow observation gc failed: {e}"),
             }
@@ -359,11 +347,11 @@ pub(super) fn log_erasure_gc_report(
     result: anyhow::Result<crate::erasure::archive_sync::SweepReport>,
 ) {
     match result {
-        Ok(r) if r.bundled > 0 || r.failed > 0 => tracing::info!(
-            "gc: erasure cold tier bundled {} archived rows ({} failed, retried next tick)",
-            r.bundled,
-            r.failed
-        ),
+        Ok(r) if r.bundled > 0 || r.failed > 0 => {
+            const M_SUP_CB: &str = "gc: erasure cold tier bundled";
+            let (b, f) = (r.bundled, r.failed);
+            tracing::info!("{M_SUP_CB} {b} archived rows ({f} failed, retried next tick)");
+        }
         Ok(_) => {}
         Err(e) => tracing::warn!("erasure cold-tier sweep failed: {e:#}"),
     }
@@ -408,10 +396,9 @@ pub fn spawn_pending_timeout_sweep_loop(
             if expired.is_empty() {
                 continue;
             }
-            tracing::info!(
-                "pending_actions sweep: marked {} row(s) expired",
-                expired.len()
-            );
+            const M_SUP_PA: &str = "pending_actions sweep: marked";
+            let n = expired.len();
+            tracing::info!("{M_SUP_PA} {n} row(s) expired");
             // Best-effort fan-out via the existing subscription
             // dispatcher. K2 piggybacks on the lifecycle event
             // shape — the namespace + id are enough for downstream
@@ -471,12 +458,9 @@ pub fn spawn_transcript_lifecycle_sweep_loop(
                 }
             };
             if report.archived > 0 || report.pruned > 0 || report.errors > 0 {
-                tracing::info!(
-                    "transcript lifecycle sweep: archived={} pruned={} errors={}",
-                    report.archived,
-                    report.pruned,
-                    report.errors,
-                );
+                const M_SUP_TR: &str = "transcript lifecycle sweep:";
+                let (a, p, e) = (report.archived, report.pruned, report.errors);
+                tracing::info!("{M_SUP_TR} archived={a} pruned={p} errors={e}");
             }
         }
     })

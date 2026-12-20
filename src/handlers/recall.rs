@@ -753,10 +753,8 @@ async fn recall_response(
                     match app.store.latest_link_attest_levels(&ids).await {
                         Ok(map) => map,
                         Err(e) => {
-                            tracing::warn!(
-                                "recall (postgres): latest_link_attest_levels failed \
-                                     (verbose decoration skipped, non-fatal): {e}"
-                            );
+                            const M_RCL_ATT: &str = "recall (postgres): latest_link_attest_levels failed (verbose decoration skipped, non-fatal):";
+                            tracing::warn!("{M_RCL_ATT} {e}");
                             std::collections::HashMap::new()
                         }
                     }
@@ -798,10 +796,7 @@ async fn recall_response(
                             Some(v)
                         }
                         Err(e) => {
-                            tracing::error!(
-                                memory_id = %m.id,
-                                "recall (postgres): serialise Memory failed, skipping row: {e}"
-                            );
+                            tracing::error!(memory_id = %m.id, "recall (postgres): serialise Memory failed, skipping row: {e}");
                             None
                         }
                     })
@@ -838,9 +833,9 @@ async fn recall_response(
                         )
                         .await
                     {
-                        tracing::warn!(
-                            "recall (postgres): record_recall_observation failed (non-fatal): {e}"
-                        );
+                        const M_RCL_OBS: &str =
+                            "recall (postgres): record_recall_observation failed (non-fatal):";
+                        tracing::warn!("{M_RCL_OBS} {e}");
                     }
                     // #10646 G-01 — feed recall-fanout / monoculture / token-burn sensors.
                     let sg = crate::swarm_guard::global_guard();
@@ -948,10 +943,8 @@ async fn recall_response(
             ) {
                 Ok(ids) => Some(ids),
                 Err(e) => {
-                    tracing::warn!(
-                        "recall: §5.2 allowlist fetch failed; falling back to legacy \
-                         unfiltered ANN search: {e}"
-                    );
+                    const M_RCL_ALW: &str = "recall: §5.2 allowlist fetch failed; falling back to legacy unfiltered ANN search:";
+                    tracing::warn!("{M_RCL_ALW} {e}");
                     None
                 }
             }
@@ -1219,9 +1212,9 @@ async fn recall_response(
                             agent_for_ledger.as_deref(),
                             ns_for_ledger.as_deref(),
                         ) {
-                            tracing::warn!(
-                                "recall (sqlite-http): record_recall failed (non-fatal): {e}"
-                            );
+                            const M_RCL_REC: &str =
+                                "recall (sqlite-http): record_recall failed (non-fatal):";
+                            tracing::warn!("{M_RCL_REC} {e}");
                         }
                         let sg = crate::swarm_guard::global_guard();
                         let ns_fallback = ns_for_ledger.as_deref().unwrap_or("default");
@@ -1236,11 +1229,9 @@ async fn recall_response(
                 })
                 .await
                 {
-                    tracing::warn!(
-                        target: crate::handlers::transport::DB_OP_TRACE_TARGET,
-                        error = %e,
-                        "recall (sqlite-http): observation-ledger write could not be dispatched"
-                    );
+                    const M_RCL_06: &str =
+                        "recall (sqlite-http): observation-ledger write could not be dispatched";
+                    tracing::warn!(target: crate::handlers::transport::DB_OP_TRACE_TARGET, error = %e, "{M_RCL_06}");
                 }
             }
             // Stage (d) — verbose-provenance decoration. The
@@ -1277,11 +1268,9 @@ async fn recall_response(
                 {
                     Ok(out) => out,
                     Err(e) => {
-                        tracing::error!(
-                            target: crate::handlers::transport::DB_OP_TRACE_TARGET,
-                            error = %e,
-                            "recall (sqlite): decorate_memory_many dispatch failed"
-                        );
+                        const M_RCL_07: &str =
+                            "recall (sqlite): decorate_memory_many dispatch failed";
+                        tracing::error!(target: crate::handlers::transport::DB_OP_TRACE_TARGET, error = %e, "{M_RCL_07}");
                         return crate::handlers::errors::handler_error_500(&e);
                     }
                 }
@@ -1307,10 +1296,7 @@ async fn recall_response(
                             Some(v)
                         }
                         Err(e) => {
-                            tracing::error!(
-                                memory_id = %m.id,
-                                "recall (sqlite): serialise Memory failed, skipping row: {e}"
-                            );
+                            tracing::error!(memory_id = %m.id, "recall (sqlite): serialise Memory failed, skipping row: {e}");
                             None
                         }
                     })

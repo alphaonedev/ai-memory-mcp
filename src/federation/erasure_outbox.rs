@@ -292,30 +292,22 @@ pub fn apply_drainability(conn: &Connection, drainable_peers: Option<usize>) {
     }
     match drainable_peers {
         Some(peer_count) => match mark_federation_drainable(conn, peer_count) {
-            Ok(()) => tracing::info!(
-                target: ERASURE_OUTBOX_TRACE_TARGET,
-                peer_count,
-                "federation erasure outbox ENABLED: MCP/CLI erasures on this database queue \
-                 for fan-out to {peer_count} peer(s) (#2446)"
-            ),
-            Err(e) => tracing::warn!(
-                target: ERASURE_OUTBOX_TRACE_TARGET,
-                "federation erasure outbox: could not stamp the drainability marker; MCP/CLI \
-                 erasures stay LOCAL-ONLY until the next successful serve boot (#2446): {e}"
-            ),
+            Ok(()) => {
+                tracing::info!(target: ERASURE_OUTBOX_TRACE_TARGET, peer_count, "federation erasure outbox ENABLED: MCP/CLI erasures on this database queue for fan-out to {peer_count} peer(s) (#2446)")
+            }
+            Err(e) => {
+                tracing::warn!(target: ERASURE_OUTBOX_TRACE_TARGET, "federation erasure outbox: could not stamp the drainability marker; MCP/CLI erasures stay LOCAL-ONLY until the next successful serve boot (#2446): {e}")
+            }
         },
         None => match clear_federation_drainable(conn) {
-            Ok(true) => tracing::info!(
-                target: ERASURE_OUTBOX_TRACE_TARGET,
-                "federation erasure outbox DISABLED for this database (federation off, \
-                 postgres-backed, or a non-sal build): cleared the drainability marker so \
-                 MCP/CLI erasures stop queueing (#2446)"
-            ),
+            Ok(true) => {
+                const M_EOX_03: &str = "federation erasure outbox DISABLED for this database (federation off, postgres-backed, or a non-sal build): cleared the drainability marker so MCP/CLI erasures stop queueing (#2446)";
+                tracing::info!(target: ERASURE_OUTBOX_TRACE_TARGET, "{M_EOX_03}");
+            }
             Ok(false) => {}
-            Err(e) => tracing::warn!(
-                target: ERASURE_OUTBOX_TRACE_TARGET,
-                "federation erasure outbox: could not clear the drainability marker (#2446): {e}"
-            ),
+            Err(e) => {
+                tracing::warn!(target: ERASURE_OUTBOX_TRACE_TARGET, "federation erasure outbox: could not clear the drainability marker (#2446): {e}")
+            }
         },
     }
 }
@@ -379,14 +371,7 @@ pub fn enqueue_erasures(conn: &Connection, memory_ids: &[ErasedMemory], surface:
         }
     }
     if written > 0 {
-        tracing::info!(
-            target: ERASURE_OUTBOX_TRACE_TARGET,
-            surface,
-            queued = written,
-            requested = memory_ids.len(),
-            "erasure outbox: queued {written} erasure(s) from {surface} for federated fan-out \
-             (#2446)",
-        );
+        tracing::info!(target: ERASURE_OUTBOX_TRACE_TARGET, surface, queued = written, requested = memory_ids.len(), "erasure outbox: queued {written} erasure(s) from {surface} for federated fan-out (#2446)");
     }
     written
 }
@@ -421,25 +406,14 @@ pub fn collect_forget_ids(
     let mut rows = match matched {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!(
-                target: ERASURE_OUTBOX_TRACE_TARGET,
-                "erasure outbox: could not resolve the forget id set; the local forget \
-                 STANDS but will not propagate until re-issued: {e}",
-            );
+            tracing::warn!(target: ERASURE_OUTBOX_TRACE_TARGET, "erasure outbox: could not resolve the forget id set; the local forget STANDS but will not propagate until re-issued: {e}");
             return Vec::new();
         }
     };
     if rows.len() > MAX_ERASURE_IDS_PER_CALL {
         // LOUD rather than a silent partial propagation — the operator
         // needs to know exactly which erasures did not queue.
-        tracing::error!(
-            target: ERASURE_OUTBOX_TRACE_TARGET,
-            cap = MAX_ERASURE_IDS_PER_CALL,
-            "erasure outbox: a bulk forget matched MORE than {MAX_ERASURE_IDS_PER_CALL} rows; \
-             only the first {MAX_ERASURE_IDS_PER_CALL} are queued for federated fan-out. The \
-             remainder are erased LOCALLY but will NOT propagate — re-issue the forget in \
-             smaller batches to erase them on peers (#2446)",
-        );
+        tracing::error!(target: ERASURE_OUTBOX_TRACE_TARGET, cap = MAX_ERASURE_IDS_PER_CALL, "erasure outbox: a bulk forget matched MORE than {MAX_ERASURE_IDS_PER_CALL} rows; only the first {MAX_ERASURE_IDS_PER_CALL} are queued for federated fan-out. The remainder are erased LOCALLY but will NOT propagate — re-issue the forget in smaller batches to erase them on peers (#2446)");
         rows.truncate(MAX_ERASURE_IDS_PER_CALL);
     }
     rows.into_iter()
@@ -486,14 +460,7 @@ fn enqueue_unchecked(conn: &Connection, memory_id: &str, namespace: &str, surfac
             // MUST keep reporting success (#2446 requirement — a
             // previously-local operation must not start failing because
             // federation is unhealthy).
-            tracing::warn!(
-                target: ERASURE_OUTBOX_TRACE_TARGET,
-                memory_id,
-                surface,
-                "erasure outbox: failed to queue federated erasure for {memory_id} \
-                 from {surface}; the local erasure STANDS but will not propagate \
-                 until re-issued: {e}",
-            );
+            tracing::warn!(target: ERASURE_OUTBOX_TRACE_TARGET, memory_id, surface, "erasure outbox: failed to queue federated erasure for {memory_id} from {surface}; the local erasure STANDS but will not propagate until re-issued: {e}");
             false
         }
     }

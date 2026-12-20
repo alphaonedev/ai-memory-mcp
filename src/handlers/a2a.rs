@@ -366,15 +366,12 @@ async fn send_message(app: &AppState, agent: &str, params: &Value) -> A2aResult<
             .await
             {
                 Ok(true) => {}
-                Ok(false) => tracing::info!(
-                    target: "a2a",
-                    "a2a task {task_id} left WORKING before a storage error could mark it failed"
-                ),
-                Err(cas_err) => tracing::warn!(
-                    target: "a2a",
-                    "could not mark a2a task failed after a storage error: {}",
-                    cas_err.message
-                ),
+                Ok(false) => {
+                    tracing::info!(target: "a2a", "a2a task {task_id} left WORKING before a storage error could mark it failed")
+                }
+                Err(cas_err) => {
+                    tracing::warn!(target: "a2a", "could not mark a2a task failed after a storage error: {}", cas_err.message)
+                }
             }
             return Err(e);
         }
@@ -458,10 +455,7 @@ pub async fn a2a_complete_message(
     let memory_id = entry.memory_id.clone();
     let result = complete_message_inner(app, agent, task_id, entry).await;
     if result.is_err() {
-        tracing::info!(
-            target: "a2a",
-            "a2a task {task_id}: completion refused; inbox memory {memory_id} stays unlinked"
-        );
+        tracing::info!(target: "a2a", "a2a task {task_id}: completion refused; inbox memory {memory_id} stays unlinked");
     }
     result
 }
@@ -512,11 +506,7 @@ async fn complete_message_inner(
             return Err(A2aError::task_terminal(&row.state));
         }
     }
-    tracing::warn!(
-        target: "a2a",
-        "a2a task {task_id} kept moving; completion gave up after {} attempts",
-        a2a::A2A_COMPLETION_CAS_ATTEMPTS
-    );
+    tracing::warn!(target: "a2a", "a2a task {task_id} kept moving; completion gave up after {} attempts", a2a::A2A_COMPLETION_CAS_ATTEMPTS);
     Err(A2aError::task_completion_exhausted())
 }
 
@@ -793,10 +783,7 @@ async fn store_message(
         let pending = match app.store.get(&ctx, &id).await {
             Ok(mem) => fan_out(app, &mem).await,
             Err(e) => {
-                tracing::warn!(
-                    target: "a2a",
-                    "a2a message {id} stored but not re-readable for federation fan-out: {e}"
-                );
+                tracing::warn!(target: "a2a", "a2a message {id} stored but not re-readable for federation fan-out: {e}");
                 fan_out_unreadable(app, &id)
             }
         };
@@ -849,17 +836,11 @@ async fn store_message(
     let pending = match fanout_mem {
         Some((_, Ok(Some(mem)))) => fan_out(app, &mem).await,
         Some((read_id, Ok(None))) => {
-            tracing::warn!(
-                target: "a2a",
-                "a2a message {read_id} stored but missing on re-read for federation fan-out"
-            );
+            tracing::warn!(target: "a2a", "a2a message {read_id} stored but missing on re-read for federation fan-out");
             fan_out_unreadable(app, &read_id)
         }
         Some((read_id, Err(e))) => {
-            tracing::warn!(
-                target: "a2a",
-                "a2a message {read_id} stored but not re-readable for federation fan-out: {e}"
-            );
+            tracing::warn!(target: "a2a", "a2a message {read_id} stored but not re-readable for federation fan-out: {e}");
             fan_out_unreadable(app, &read_id)
         }
         None => false,
@@ -876,11 +857,7 @@ async fn fan_out(app: &AppState, mem: &crate::models::Memory) -> bool {
         return false;
     }
     a2a::note_replication_pending();
-    tracing::warn!(
-        target: "a2a",
-        "a2a message {} stored locally; federation quorum not met, replication is pending",
-        mem.id
-    );
+    tracing::warn!(target: "a2a", "a2a message {} stored locally; federation quorum not met, replication is pending", mem.id);
     true
 }
 
@@ -891,9 +868,6 @@ fn fan_out_unreadable(app: &AppState, id: &str) -> bool {
         return false;
     }
     a2a::note_replication_pending();
-    tracing::warn!(
-        target: "a2a",
-        "a2a message {id} stored locally; not fanned out, replication is pending"
-    );
+    tracing::warn!(target: "a2a", "a2a message {id} stored locally; not fanned out, replication is pending");
     true
 }
