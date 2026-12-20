@@ -99,7 +99,7 @@ impl PostgresStore {
         agent_id: &str,
         proposed_title: &str,
         source_ids: &[String],
-    ) -> Result<(), crate::db::ReflectError> {
+    ) -> Result<(), crate::store::sal_reflect::ReflectError> {
         use crate::curator::decorrelation_probe::{
             WriteGateAction, decorrelation_write_action, evaluate_write_quorum,
         };
@@ -122,7 +122,9 @@ impl PostgresStore {
         .fetch_one(&self.pool)
         .await
         .map_err(|e| {
-            crate::db::ReflectError::Database(to_store_err("decorrelation count", e).to_string())
+            crate::store::sal_reflect::ReflectError::Database(
+                to_store_err("decorrelation count", e).to_string(),
+            )
         })?
         .try_into()
         .unwrap_or(usize::MAX);
@@ -139,7 +141,7 @@ impl PostgresStore {
         // security-safe (more candidates only push toward Refuse). The per-row
         // `pg_model_family_row_exists` still applies the forgery gate.
         let attest_path = crate::identity::META_KEY_MODEL_FAMILY_ATTEST;
-        let scan_limit = i64::try_from(crate::storage::LIST_MAX_LIMIT).unwrap_or(i64::MAX);
+        let scan_limit = i64::try_from(crate::models::vocab::LIST_MAX_LIMIT).unwrap_or(i64::MAX);
         let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
             "SELECT metadata FROM memories \
              WHERE namespace = $1 AND memory_kind = 'reflection' \
@@ -153,23 +155,25 @@ impl PostgresStore {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| {
-            crate::db::ReflectError::Database(to_store_err("decorrelation corpus", e).to_string())
+            crate::store::sal_reflect::ReflectError::Database(
+                to_store_err("decorrelation corpus", e).to_string(),
+            )
         })?;
 
         let mut corpus_attested: Vec<String> = Vec::new();
         for (meta,) in &rows {
-            if let Some(fam) = crate::storage::model_attest::attested_family_candidate(meta) {
+            if let Some(fam) = crate::store::sal_reflect::attested_family_candidate(meta) {
                 if self.pg_model_family_row_exists(&fam).await? {
                     corpus_attested.push(fam);
                 }
             }
         }
 
-        let incoming =
-            match crate::storage::model_attest::attested_family_candidate(incoming_metadata) {
-                Some(fam) if self.pg_model_family_row_exists(&fam).await? => Some(fam),
-                _ => None,
-            };
+        let incoming = match crate::store::sal_reflect::attested_family_candidate(incoming_metadata)
+        {
+            Some(fam) if self.pg_model_family_row_exists(&fam).await? => Some(fam),
+            _ => None,
+        };
 
         let outcome = evaluate_write_quorum(&corpus_attested, incoming.as_deref(), quorum_n);
         match decorrelation_write_action(mode, &outcome, quorum_n, total_reflections) {
@@ -192,12 +196,14 @@ impl PostgresStore {
                     source_ids,
                 )
                 .await;
-                Err(crate::db::ReflectError::DecorrelationRefused {
-                    distinct_attested_families,
-                    attested_rows,
-                    quorum_n,
-                    namespace: target_namespace.to_string(),
-                })
+                Err(
+                    crate::store::sal_reflect::ReflectError::DecorrelationRefused {
+                        distinct_attested_families,
+                        attested_rows,
+                        quorum_n,
+                        namespace: target_namespace.to_string(),
+                    },
+                )
             }
         }
     }
@@ -207,14 +213,14 @@ impl PostgresStore {
     pub(super) async fn pg_model_family_row_exists(
         &self,
         model_family: &str,
-    ) -> Result<bool, crate::db::ReflectError> {
+    ) -> Result<bool, crate::store::sal_reflect::ReflectError> {
         let found: Option<i32> =
             sqlx::query_scalar("SELECT 1 FROM model_attestations WHERE model_family = $1 LIMIT 1")
                 .bind(model_family)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(|e| {
-                    crate::db::ReflectError::Database(
+                    crate::store::sal_reflect::ReflectError::Database(
                         to_store_err("model_attestations probe", e).to_string(),
                     )
                 })?;

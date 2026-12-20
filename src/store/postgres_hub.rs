@@ -26,7 +26,7 @@ impl PostgresStore {
         for agent in agents {
             crate::validate::validate_agent_id_shape(agent)?;
             let history = self.agent_pubkey_versions(agent).await?;
-            crate::storage::select_agent_pubkey_version_at(&history, &now)?;
+            crate::store::sal_types::select_agent_pubkey_version_at(&history, &now)?;
             if crate::identity::hub_authority::current_issuer(agent, &history, &now).is_err() {
                 continue;
             }

@@ -37,9 +37,10 @@ use super::{
     CallerContext, PG_PENDING_ACTION_SELECT, PostgresStore, StoreError, StoreResult,
     pg_row_to_pending_action, to_store_err,
 };
+use crate::models::sal_pure::payload_has_effect_marker;
 use crate::models::{Approval, ApproverType};
-use crate::storage::{FederatedApproveOutcome, payload_has_effect_marker};
 use crate::store::MemoryStoreGovernance as _;
+use crate::store::sal_types::FederatedApproveOutcome;
 
 /// Status string of an undecided pending action.
 const STATUS_PENDING: &str = "pending";
@@ -53,7 +54,7 @@ const SQL_COMMIT_APPROVAL: &str = concat!(
      SET status = 'approved', decided_by = $1, decided_at = $2, approvals = $3, \
          decision_sig = $4, decision_sig_version = $5 \
      WHERE id = $6 AND status = 'pending' AND ",
-    crate::storage::marker_present_pg!("payload")
+    crate::store::sal_sql_consts::marker_present_pg!("payload")
 );
 
 /// #4345 — stamp the execution marker (idempotent: an existing one is kept).
@@ -61,7 +62,7 @@ const SQL_STAMP_MARKER: &str = concat!(
     "UPDATE pending_actions \
      SET payload = jsonb_set(payload, '{__effect_applied_at}', to_jsonb($1::text)) \
      WHERE id = $2 AND jsonb_typeof(payload) = 'object' AND ",
-    crate::storage::marker_absent_pg!("payload")
+    crate::store::sal_sql_consts::marker_absent_pg!("payload")
 );
 
 impl PostgresStore {
@@ -140,7 +141,7 @@ impl PostgresStore {
                 let votes = approvals.len();
                 if u32::try_from(votes).unwrap_or(u32::MAX) < quorum {
                     // Below threshold: record the vote + signature only (nothing executes).
-                    let (sig, sig_ver) = crate::storage::pending_decision_sig_8542::sign_decision(
+                    let (sig, sig_ver) = crate::store::sal_signing::sign_decision(
                         pending_id,
                         STATUS_PENDING,
                         None,
@@ -169,9 +170,8 @@ impl PostgresStore {
 
         // Run the effect against the row AS-IF approved while the row lock is
         // held; the decision is not yet durable.
-        let decided_at = crate::storage::pending_decision_sig_8542::utc_now_micros();
-        let decided_at_str =
-            crate::storage::pending_decision_sig_8542::format_utc_micros(decided_at);
+        let decided_at = crate::models::sal_pure::utc_now_micros();
+        let decided_at_str = crate::models::sal_pure::format_utc_micros(decided_at);
         let effect_already_applied = payload_has_effect_marker(&pa.payload);
         let mut as_approved = pa;
         as_approved.status = STATUS_APPROVED.to_string();
@@ -197,7 +197,7 @@ impl PostgresStore {
                 .map_err(|e| to_store_err("approve_execute_pending stamp marker", e))?;
             id
         };
-        let (sig, sig_ver) = crate::storage::pending_decision_sig_8542::sign_decision(
+        let (sig, sig_ver) = crate::store::sal_signing::sign_decision(
             pending_id,
             STATUS_APPROVED,
             Some(&decider),
@@ -232,7 +232,7 @@ impl PostgresStore {
         if let Err(e) = self
             .pg_emit_pending_action_event(
                 &as_approved,
-                crate::storage::PENDING_ACTION_APPROVED_EVENT,
+                crate::models::vocab::PENDING_ACTION_APPROVED_EVENT,
                 Some(&decider),
             )
             .await

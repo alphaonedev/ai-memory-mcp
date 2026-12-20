@@ -406,7 +406,7 @@ pub(super) fn consult_governance_pre_write_pg(memory: &Memory) -> StoreResult<()
             // given the helper's contract), fall back to the
             // anyhow display string so the refusal still flows.
             let reason = e
-                .downcast_ref::<crate::storage::GovernanceRefusal>()
+                .downcast_ref::<crate::errors::governance_refusal::GovernanceRefusal>()
                 .map_or_else(|| e.to_string(), |r| r.reason.clone());
             Err(StoreError::PermissionDenied {
                 action: ACTION_MEMORY_WRITE.to_string(),
@@ -423,11 +423,11 @@ pub(super) fn consult_governance_pre_write_pg(memory: &Memory) -> StoreResult<()
 /// surfaces as the identical `403`/`GOVERNANCE_REFUSED` wire shape on
 /// both backends.
 pub(super) fn consult_why_trace_gate_pg(memory: &Memory) -> StoreResult<()> {
-    match crate::storage::consult_why_trace_gate(memory) {
+    match crate::store::sal_types::consult_why_trace_gate(memory) {
         Ok(()) => Ok(()),
         Err(e) => {
             let reason = e
-                .downcast_ref::<crate::storage::GovernanceRefusal>()
+                .downcast_ref::<crate::errors::governance_refusal::GovernanceRefusal>()
                 .map_or_else(|| e.to_string(), |r| r.reason.clone());
             Err(StoreError::PermissionDenied {
                 action: ACTION_MEMORY_WRITE.to_string(),
@@ -447,11 +447,14 @@ pub(super) fn consult_authorship_immutable_gate_pg(
     incoming_metadata: Option<&serde_json::Value>,
     namespace: &str,
 ) -> StoreResult<()> {
-    match crate::storage::consult_authorship_immutable_gate(existing_agent_id, incoming_metadata) {
+    match crate::store::sal_types::consult_authorship_immutable_gate(
+        existing_agent_id,
+        incoming_metadata,
+    ) {
         Ok(()) => Ok(()),
         Err(e) => {
             let reason = e
-                .downcast_ref::<crate::storage::GovernanceRefusal>()
+                .downcast_ref::<crate::errors::governance_refusal::GovernanceRefusal>()
                 .map_or_else(|| e.to_string(), |r| r.reason.clone());
             Err(StoreError::PermissionDenied {
                 action: "memory_update".to_string(),
@@ -512,7 +515,7 @@ pub(super) fn pg_store_prepare<'m>(
     // marker — cross-backend provenance drift. Mirrors the pg
     // reflect/capture_turn/consolidate funnels exactly.
     if ctx.bypass_visibility {
-        crate::storage::stamp_substrate_why_trace(&mut memory.to_mut().metadata);
+        crate::models::sal_pure::stamp_substrate_why_trace(&mut memory.to_mut().metadata);
     } else if !ctx.keep_server_principal {
         // #8443: `content_principal` is server-stamped; a non-substrate
         // caller's own value is dropped (parity with the sqlite funnel).

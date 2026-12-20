@@ -33,9 +33,9 @@ impl PostgresStore {
         ctx: &CallerContext,
         namespace: Option<&str>,
         to_id: &str,
-        select: crate::storage::ReownSelect,
+        select: crate::store::sal_types::ReownSelect,
         dry_run: bool,
-    ) -> StoreResult<crate::storage::ReownReport> {
+    ) -> StoreResult<crate::store::sal_types::ReownReport> {
         // v0.8.0 #1709/#1720 WS-B B2 — postgres twin of
         // `crate::storage::reown`. `metadata` is JSONB; `jsonb_set` on
         // the single `{agent_id}` path preserves every other key, and
@@ -53,12 +53,12 @@ impl PostgresStore {
         }
 
         let owner_filter = match select {
-            crate::storage::ReownSelect::All => String::new(),
-            crate::storage::ReownSelect::Owned => {
+            crate::store::sal_types::ReownSelect::All => String::new(),
+            crate::store::sal_types::ReownSelect::Owned => {
                 " AND metadata ? 'agent_id' AND COALESCE(metadata ->> 'agent_id', '') != ''"
                     .to_string()
             }
-            crate::storage::ReownSelect::OnlyUnowned => format!(
+            crate::store::sal_types::ReownSelect::OnlyUnowned => format!(
                 " AND {}",
                 crate::identity::owner_stamp::PG_UNSTAMPED_PREDICATE
             ),
@@ -90,12 +90,12 @@ impl PostgresStore {
         if let Some(ns) = namespace {
             plan_q = plan_q.bind(ns);
         }
-        let mut report = crate::storage::ReownReport {
+        let mut report = crate::store::sal_types::ReownReport {
             matched: 0,
             rewritten: 0,
             dry_run,
             select,
-            ..crate::storage::ReownReport::default()
+            ..crate::store::sal_types::ReownReport::default()
         };
         if dry_run {
             let planned = plan_q
@@ -103,7 +103,7 @@ impl PostgresStore {
                 .await
                 .map_err(|e| to_store_err("reown plan", e))?;
             for (id, from) in planned {
-                crate::storage::reown_plan_push(&mut report, id, from);
+                crate::store::sal_types::reown_plan_push(&mut report, id, from);
             }
             return Ok(report);
         }
@@ -119,7 +119,7 @@ impl PostgresStore {
             .map_err(|e| to_store_err("reown lock plan", e))?;
         let locked_ids: Vec<String> = planned.iter().map(|(id, _)| id.clone()).collect();
         for (id, from) in planned {
-            crate::storage::reown_plan_push(&mut report, id, from);
+            crate::store::sal_types::reown_plan_push(&mut report, id, from);
         }
         let rewritten = sqlx::query(
             "UPDATE memories \
@@ -137,12 +137,13 @@ impl PostgresStore {
 
         let now = chrono::Utc::now();
         let action_kind = crate::signed_events::event_types::MEMORY_REOWNED;
-        let payload = crate::storage::reown_audit_payload(namespace, to_id, select, rewritten);
+        let payload =
+            crate::store::sal_types::reown_audit_payload(namespace, to_id, select, rewritten);
         let ph = crate::signed_events::payload_hash(payload.as_bytes());
         let cause = crate::signed_events::compute_cause_hash(
             &ctx.agent_id,
             action_kind,
-            namespace.unwrap_or(crate::storage::REOWN_ALL_NAMESPACES_TOKEN),
+            namespace.unwrap_or(crate::models::vocab::REOWN_ALL_NAMESPACES_TOKEN),
             &payload,
         );
         let event = crate::signed_events::SignedEvent::with_daemon_signature(
@@ -172,7 +173,7 @@ impl PostgresStore {
             .map_err(|e| to_store_err("reown commit", e))?;
         tracing::warn!(
             target: "ai_memory::reown",
-            namespace = namespace.unwrap_or(crate::storage::REOWN_ALL_NAMESPACES_TOKEN),
+            namespace = namespace.unwrap_or(crate::models::vocab::REOWN_ALL_NAMESPACES_TOKEN),
             to = %to_id,
             select = select.as_str(),
             rewritten,
