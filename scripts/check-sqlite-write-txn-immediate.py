@@ -119,7 +119,7 @@ ALLOWLIST = {
         "`!conn.is_autocommit()` (a caller-owned WriteTxn is already open), so "
         "it never begins a DEFERRED transaction; autocommit callers skip it"
     ),
-    ("src/portability/atom_columns.rs", "in_row_savepoint"): (
+    ("src/storage/portability_sqlite.rs", "in_row_savepoint"): (
         "nested savepoint only: it refuses in autocommit (is_autocommit check "
         "before the SAVEPOINT), so it never opens a DEFERRED transaction; every "
         "caller holds WriteTxn::begin (BEGIN IMMEDIATE) and the row writes run in "
@@ -140,7 +140,7 @@ QUERY_ONLY_ALLOWLIST = {
 # Allowlisted (file, fn) sites whose safety rests on an is_autocommit() refusal
 # before the first SAVEPOINT (R8).  Each key must also be in ALLOWLIST.
 REQUIRES_AUTOCOMMIT_GUARD = frozenset(
-    {("src/portability/atom_columns.rs", "in_row_savepoint")}
+    {("src/storage/portability_sqlite.rs", "in_row_savepoint")}
 )
 
 FN = re.compile(r"\bfn\s+([A-Za-z0-9_]+)")
@@ -1003,7 +1003,7 @@ def _probes():
         "src/sp.rs fn sp: missing top-level `if <conn>.is_autocommit() "
         "{ bail!/return Err }` guard before the first SAVEPOINT"
     )
-    real_rel = "src/portability/atom_columns.rs"
+    real_rel = "src/storage/portability_sqlite.rs"
     real_key = (real_rel, "in_row_savepoint")
     real_path = ROOT / real_rel
     if real_path.is_file():

@@ -1349,6 +1349,7 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     rust_sources(&root.join("src"), &mut files);
+    const LINK_RESTORE_RS: &str = "src/portability/link_restore.rs";
     let mut loop_callers = Vec::new();
     let mut import_rows_callers = Vec::new();
     let mut migrate_calls = 0_usize;
@@ -1380,7 +1381,7 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
                 migrate_calls += 1;
             }
             let forwards = text[..at].trim_end().ends_with("self.inner");
-            let allowed = rel == "src/portability/link_restore.rs"
+            let allowed = rel == LINK_RESTORE_RS
                 || forwards
                 || in_migrate_phase
                 || rel == "src/store/mod_tests/trait_defaults_extended_tests.rs";
@@ -1392,7 +1393,11 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
         for name in ["restore_links_via_store(", "restore_links_on_conn("] {
             for (at, _) in text.match_indices(name) {
                 let fn_def = text[..at].ends_with("fn ");
-                if rel != "src/portability/link_restore.rs" || !fn_def {
+                let is_def_site = fn_def
+                    && (rel == LINK_RESTORE_RS
+                        || (name == "restore_links_on_conn("
+                            && rel == "src/storage/portability_link_restore_sqlite.rs"));
+                if !is_def_site {
                     loop_callers.push((rel.clone(), at));
                 }
             }
