@@ -541,3 +541,104 @@ fn not_durable_key_messages_and_canonical_history_cover_branches() {
     );
     assert!(decode_public_base64("YWJj").is_err());
 }
+
+#[test]
+fn fs_ops_helpers_cover_paths_annotations_archive_and_chain_checks() {
+    use super::fs_ops::{
+        archive_public_key_at, archive_public_key_idempotent_at, enforce_key_path_chain_secure,
+        find_existing_archived_public_key_at, key_file_dir, key_material_present,
+        writing_public_key_context,
+    };
+
+    assert_eq!(
+        key_file_dir(Path::new("daemon.pub")).unwrap(),
+        PathBuf::from(".")
+    );
+    assert_eq!(
+        key_file_dir(Path::new("/var/keys/daemon.pub")).unwrap(),
+        PathBuf::from("/var/keys")
+    );
+    assert!(key_file_dir(Path::new("/")).is_err());
+
+    let ctx = writing_public_key_context(Path::new("/nonexistent/a.pub"));
+    assert!(ctx.contains("a.pub"));
+
+    #[cfg(unix)]
+    {
+        use super::fs_ops::annotate_staging_error;
+        let other = annotate_staging_error(
+            &io::Error::new(io::ErrorKind::NotFound, "missing"),
+            Path::new("d"),
+            Path::new("d/k"),
+        );
+        assert_eq!(other.kind(), io::ErrorKind::NotFound);
+        let perm = annotate_staging_error(
+            &io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+            Path::new("d"),
+            Path::new("d/k"),
+        );
+        assert_eq!(perm.kind(), io::ErrorKind::PermissionDenied);
+        assert!(perm.to_string().contains("lsattr"));
+    }
+
+    let dir = tmp_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert!(!key_material_present("missing-agent", dir.path()));
+    let kp = generate("km-agent").unwrap();
+    save(&kp, dir.path()).unwrap();
+    assert!(key_material_present("km-agent", dir.path()));
+
+    // Archive idempotency: absent -> create -> match -> mismatch -> read error on dir.
+    let bytes = kp.public.to_bytes();
+    assert!(
+        find_existing_archived_public_key_at(dir.path(), "arc", &bytes, 1_700_000_000)
+            .unwrap()
+            .is_none()
+    );
+    let created =
+        archive_public_key_idempotent_at(dir.path(), "arc", &bytes, 1_700_000_000).unwrap();
+    let again = archive_public_key_idempotent_at(dir.path(), "arc", &bytes, 1_700_000_000).unwrap();
+    assert_eq!(created, again);
+    let other_bytes = generate("arc-other").unwrap().public.to_bytes();
+    assert!(
+        find_existing_archived_public_key_at(dir.path(), "arc", &other_bytes, 1_700_000_000)
+            .unwrap()
+            .is_none()
+    );
+    let created2 =
+        archive_public_key_idempotent_at(dir.path(), "arc", &other_bytes, 1_700_000_000).unwrap();
+    assert_ne!(created, created2);
+
+    // Non-NotFound read error & non-AlreadyExists archive error.
+    let dir_blocker = dir.path().join(format!("blk{PUB_SUFFIX}.42"));
+    fs::create_dir(&dir_blocker).unwrap();
+    assert!(find_existing_archived_public_key_at(dir.path(), "blk", &bytes, 42).is_err());
+    // File where directory should be hits ensure_parent error; overly long name hits non-AlreadyExists.
+    let file_blocker = dir.path().join("not-a-dir");
+    fs::write(&file_blocker, b"x").unwrap();
+    assert!(archive_public_key_at(&file_blocker, "blk", &bytes, 42).is_err());
+    let too_long = "a".repeat(300);
+    assert!(archive_public_key_at(dir.path(), &too_long, &bytes, 42).is_err());
+
+    // enforce_key_path_chain_secure when file is outside base.
+    let other_dir = tmp_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(other_dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    enforce_key_path_chain_secure(dir.path(), &other_dir.path().join("x.pub")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let open_dir = tmp_dir();
+        fs::set_permissions(open_dir.path(), fs::Permissions::from_mode(0o775)).unwrap();
+        let err = enforce_key_path_chain_secure(open_dir.path(), &open_dir.path().join("x.pub"))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("group- or world-writable"));
+    }
+}

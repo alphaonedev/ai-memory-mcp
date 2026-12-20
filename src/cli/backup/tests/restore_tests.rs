@@ -819,3 +819,280 @@ pub(super) fn take_backup(env: &mut TestEnv, db: &Path, backup_dir: &Path) -> Ba
     env.stderr.clear();
     manifest
 }
+
+#[test]
+fn restore_covers_missing_snapshot_pre_sync_post_sync_and_publish_errors() {
+    use super::restore_checks::probe_staged_snapshot;
+
+    struct SyncFailIo {
+        fail_pre: bool,
+        fail_post: bool,
+        fail_link: bool,
+        syncs: usize,
+    }
+    impl PublishIo for SyncFailIo {
+        fn sync_dir(&mut self, _dir: &Path) -> std::io::Result<()> {
+            self.syncs += 1;
+            if (self.fail_pre && self.syncs == 1) || (self.fail_post && self.syncs == 2) {
+                return Err(std::io::Error::other("injected sync failure"));
+            }
+            Ok(())
+        }
+        fn hard_link(&mut self, _staged: &Path, _target: &Path) -> std::io::Result<()> {
+            if self.fail_link {
+                return Err(std::io::Error::other("cross-device link"));
+            }
+            std::fs::hard_link(_staged, _target)
+        }
+    }
+
+    let store_url_outer_env =
+        crate::enterprise_federation_posture::hardened_env_fixture_tests::EnvLockGuard::acquire();
+    let _g = crate::store_url::StoreUrlEnvGuard::acquire(&store_url_outer_env);
+    let mut env = TestEnv::fresh();
+    let db = env.db_path.clone();
+    let base = db.parent().unwrap().to_path_buf();
+    seed_memory(&db, "ns", "t", "c");
+    let backup_dir = base.join("backups-cov-topup-h");
+    let manifest = take_backup(&mut env, &db, &backup_dir);
+    let snap = backup_dir.join(&manifest.snapshot);
+
+    // Missing snapshot refusal (backup.rs:820).
+    let missing_args = RestoreArgs {
+        from: base.join("missing-snap.db"),
+        snapshot: None,
+        skip_verify: true,
+        latest: false,
+        allow_unsigned_manifest: false,
+        store_url: None,
+        yes: true,
+    };
+    {
+        let mut out = env.output();
+        let mut io = RealPublishIo;
+        assert!(
+            run_restore_with(
+                &db,
+                &missing_args,
+                false,
+                &mut out,
+                test_restore_policy(false),
+                &mut io,
+            )
+            .is_err()
+        );
+    }
+
+    // pre_sync failure under standard posture (continues) + post_sync failure warning.
+    let args = RestoreArgs {
+        from: snap.clone(),
+        snapshot: None,
+        skip_verify: false,
+        latest: false,
+        allow_unsigned_manifest: false,
+        store_url: None,
+        yes: true,
+    };
+    let empty_tgt = base.join("empty-target-sync.db");
+    {
+        let mut out = env.output();
+        let mut io = SyncFailIo {
+            fail_pre: true,
+            fail_post: true,
+            fail_link: false,
+            syncs: 0,
+        };
+        run_restore_with(
+            &empty_tgt,
+            &args,
+            false,
+            &mut out,
+            test_restore_policy(false),
+            &mut io,
+        )
+        .expect("standard posture warns on sync failure");
+    }
+
+    // pre_sync failure under asi_hard refuses on empty target (backup.rs:1115).
+    let empty_tgt2 = base.join("empty-target-hard.db");
+    {
+        let mut out = env.output();
+        let mut io = SyncFailIo {
+            fail_pre: true,
+            fail_post: false,
+            fail_link: false,
+            syncs: 0,
+        };
+        assert!(
+            run_restore_with(
+                &empty_tgt2,
+                &args,
+                false,
+                &mut out,
+                test_restore_policy(true),
+                &mut io,
+            )
+            .is_err()
+        );
+    }
+
+    // publish_without_replacing non-AlreadyExists error.
+    {
+        let mut out = env.output();
+        let mut io = SyncFailIo {
+            fail_pre: false,
+            fail_post: false,
+            fail_link: true,
+            syncs: 0,
+        };
+        assert!(publish_without_replacing(&snap, &empty_tgt2, &snap, &mut io, &mut out).is_err());
+    }
+
+    // probe_staged_snapshot on a schema without schema_version table.
+    let no_sv = base.join("no-sv.db");
+    {
+        let c = raw_connection(
+            &no_sv,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE,
+        );
+        c.execute_batch("CREATE TABLE memories (id TEXT PRIMARY KEY);")
+            .unwrap();
+    }
+    let _ = probe_staged_snapshot(&no_sv, &no_sv, &db);
+
+    // StagedFile::ensure_unswapped detects inode replacement (types.rs:703-705).
+    #[cfg(unix)]
+    {
+        let staged_p = base.join("swapped-staged.db");
+        let sf_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&staged_p)
+            .unwrap();
+        let staged = StagedFile::new(staged_p.clone(), sf_file);
+        staged.ensure_unswapped().unwrap();
+        std::fs::remove_file(&staged_p).unwrap();
+        std::fs::write(&staged_p, b"replacement").unwrap();
+        assert!(staged.ensure_unswapped().is_err());
+        drop(staged);
+    }
+
+    // clear_live_sidecars: remove_sidecar returns Err (backup.rs).
+    struct RemoveFailIo;
+    impl PublishIo for RemoveFailIo {
+        fn remove_sidecar(&mut self, _path: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::other("cannot unlink"))
+        }
+    }
+    let sc_base = base.join("sc-fail.db");
+    std::fs::write(sidecar_path(&sc_base, "-wal"), b"w").unwrap();
+    assert!(clear_live_sidecars(&sc_base, &mut RemoveFailIo).is_err());
+
+    // clear_live_sidecars: remove_sidecar lies (Ok without unlinking).
+    struct RemoveNoopIo;
+    impl PublishIo for RemoveNoopIo {
+        fn remove_sidecar(&mut self, _path: &Path) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    assert!(clear_live_sidecars(&sc_base, &mut RemoveNoopIo).is_err());
+
+    // select_snapshot --latest: renamed signed manifest & invalid RFC3339 created_at.
+    let ren_dir = base.join("latest-renamed");
+    let m_ren = take_backup(&mut env, &db, &ren_dir);
+    let m_ren_path = manifest_path_for(&ren_dir, &m_ren.snapshot);
+    resign_manifest(&m_ren_path, |p| p.snapshot = "other-name.db".into());
+    {
+        let mut out = env.output();
+        assert!(
+            select_snapshot(&ren_dir, None, true, test_restore_policy(false), &mut out).is_err()
+        );
+    }
+    resign_manifest(&m_ren_path, |p| {
+        p.snapshot = m_ren.snapshot.clone();
+        p.created_at = "not-a-timestamp".into();
+    });
+    {
+        let mut out = env.output();
+        assert!(
+            select_snapshot(&ren_dir, None, true, test_restore_policy(false), &mut out).is_err()
+        );
+    }
+
+    // select_snapshot --latest: no manifest skips file and errors with none usable.
+    let nom_dir = base.join("latest-nomani");
+    std::fs::create_dir_all(&nom_dir).unwrap();
+    std::fs::write(nom_dir.join("ai-memory-2026-01-01T000000Z.db"), b"x").unwrap();
+    {
+        let mut out = env.output();
+        assert!(
+            select_snapshot(&nom_dir, None, true, test_restore_policy(false), &mut out).is_err()
+        );
+    }
+    // Also cover missing-dir refusal in select_snapshot.
+    {
+        let mut out = env.output();
+        assert!(
+            select_snapshot(
+                &base.join("no-such-backup-dir"),
+                None,
+                true,
+                test_restore_policy(false),
+                &mut out,
+            )
+            .is_err()
+        );
+    }
+
+    // cover backup.rs:1045 lock_staged failure under PublishIo (Unix-only callsite).
+    #[cfg(unix)]
+    {
+        struct LockFailIo;
+        impl PublishIo for LockFailIo {
+            fn lock_staged(
+                &mut self,
+                _staged: &Path,
+            ) -> std::result::Result<rusqlite::Connection, LockError> {
+                Err(LockError::Busy("busy".into()))
+            }
+        }
+        let lf_tgt = base.join("lock-fail-tgt.db");
+        let mut out = env.output();
+        assert!(
+            run_restore_with(
+                &lf_tgt,
+                &args,
+                false,
+                &mut out,
+                test_restore_policy(false),
+                &mut LockFailIo,
+            )
+            .is_err()
+        );
+    }
+
+    // cover backup.rs:956 checkpoint failure under PublishIo.
+    struct CkFailIo;
+    impl PublishIo for CkFailIo {
+        fn checkpoint(&mut self, _conn: &rusqlite::Connection, _target: &Path) -> Result<()> {
+            anyhow::bail!("ckpt injected failure")
+        }
+    }
+    let ck_tgt = base.join("ck-fail-tgt.db");
+    seed_memory(&ck_tgt, "ns", "old", "body");
+    {
+        let mut out = env.output();
+        assert!(
+            run_restore_with(
+                &ck_tgt,
+                &args,
+                false,
+                &mut out,
+                test_restore_policy(false),
+                &mut CkFailIo,
+            )
+            .is_err()
+        );
+    }
+}
