@@ -650,3 +650,69 @@ fn resolve_audit_path_with_override_returns_source_tag() {
     // And must end with audit.log because we passed a directory.
     assert!(path.ends_with("audit.log"), "got: {}", path.display());
 }
+
+#[test]
+fn seq_mark_read_open_advance_record_and_boot_refusal_cover_branches() {
+    let msg = super::super::boot_refusal_message(&anyhow::anyhow!("boom"));
+    assert!(msg.contains("refusing to start") && msg.contains("boom"));
+    super::super::warn_attestation_reserved_once(5);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mark = tmp.path().join("audit.log.seq");
+    assert_eq!(super::super::read_seq_mark(&mark).unwrap(), None);
+
+    std::fs::write(&mark, b"not-a-number\n").unwrap();
+    assert!(
+        super::super::read_seq_mark(&mark)
+            .expect_err("corrupt seq mark")
+            .to_string()
+            .contains("corrupt")
+    );
+
+    std::fs::write(&mark, format!("{}\n", u64::MAX)).unwrap();
+    assert!(
+        super::super::read_seq_mark(&mark)
+            .expect_err("overflow seq mark")
+            .to_string()
+            .contains("beyond the maximum sequence")
+    );
+
+    let dir_mark = tmp.path().join("dir-as-mark");
+    std::fs::create_dir(&dir_mark).unwrap();
+    assert!(super::super::read_seq_mark(&dir_mark).is_err());
+
+    // Non-fixed-width existing file falls back to atomic create_seq_mark.
+    std::fs::write(&mark, b"7\n").unwrap();
+    let mut sm = super::super::open_seq_mark(&mark, Some(7), 9).expect("recreate fixed width");
+    assert_eq!(super::super::read_seq_mark(&mark).unwrap(), Some(9));
+
+    // Advance no-op when <= recorded, writes when higher; record syncs once.
+    sm.advance(5).unwrap();
+    sm.advance(12).unwrap();
+    assert_eq!(super::super::read_seq_mark(&mark).unwrap(), Some(12));
+    sm.record(9).unwrap();
+    sm.record(15).unwrap();
+    assert_eq!(super::super::read_seq_mark(&mark).unwrap(), Some(15));
+
+    // Existing fixed-width mark with mismatched value triggers overwrite().
+    let _sm2 = super::super::open_seq_mark(&mark, Some(15), 20).expect("overwrite");
+    assert_eq!(super::super::read_seq_mark(&mark).unwrap(), Some(20));
+
+    let raw = std::fs::read_to_string(&mark).unwrap();
+    assert_eq!(raw, format!("{:020}\n", 20));
+}
+
+#[cfg(unix)]
+#[test]
+fn mark_append_only_refuses_interior_nul_and_missing_file() {
+    let nul_path = std::path::Path::new("bad\0path");
+    assert!(
+        super::super::mark_append_only(nul_path)
+            .expect_err("interior NUL")
+            .to_string()
+            .contains("NUL")
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("does-not-exist.log");
+    assert!(super::super::mark_append_only(&missing).is_err());
+}
