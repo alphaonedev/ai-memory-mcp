@@ -208,7 +208,7 @@ pub(super) fn run_decorrelation_write_gate(
     proposed_title: &str,
     source_ids: &[String],
 ) -> std::result::Result<(), ReflectError> {
-    use crate::curator::decorrelation_probe::{
+    use super::decorrelation_quorum::{
         WriteGateAction, decorrelation_write_action, evaluate_write_quorum,
     };
 

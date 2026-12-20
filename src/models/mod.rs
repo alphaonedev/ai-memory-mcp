@@ -8,6 +8,7 @@ pub mod checkpoint;
 pub mod crdt_field_clock;
 pub mod crdt_merge;
 pub mod crdt_primitives;
+pub mod dequarantine;
 pub mod field_names;
 pub mod link;
 pub mod memory;

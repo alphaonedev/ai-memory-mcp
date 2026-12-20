@@ -12,21 +12,18 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::models::dequarantine::parse_bool_val;
+pub use crate::models::dequarantine::{
+    ENV_DISABLE_AUTO_DEQUARANTINE, QUARANTINE_REASON_KEY, REASON_PEER_REPUTATION_DEGRADED,
+    disable_auto_dequarantine_enabled, is_peer_reputation_quarantined,
+};
 use crate::models::{LifecycleState, Memory};
-
-/// Metadata key recording why a row was quarantined by peer-reputation weighting.
-pub const QUARANTINE_REASON_KEY: &str = "quarantine_reason";
-/// Quarantine reason stamped when a peer has exceeded the sliding-window violation threshold.
-pub const REASON_PEER_REPUTATION_DEGRADED: &str = "peer_reputation_degraded";
 
 /// Env var controlling the sliding-window violation threshold before a peer's
 /// subsequent inbound writes are auto-quarantined (`0` disables; default `10`).
 pub const ENV_PEER_QUARANTINE_THRESHOLD: &str = "AI_MEMORY_FED_PEER_QUARANTINE_THRESHOLD";
 /// Env var controlling the sliding-window duration in seconds (default `3600`).
 pub const ENV_PEER_REPUTATION_WINDOW_SECS: &str = "AI_MEMORY_FED_PEER_REPUTATION_WINDOW_SECS";
-/// `#6162` — when set to `1`/`true`, disables automatic dequarantine-on-attest
-/// so explicit operator release (`operator_dequarantine`) is the sole route out.
-pub const ENV_DISABLE_AUTO_DEQUARANTINE: &str = "AI_MEMORY_FED_DISABLE_AUTO_DEQUARANTINE";
 /// `#9099` / `#3928` — when set to `1`/`true`, suppresses outbound push
 /// replication of `scope = 'private'` rows in `broadcast_store_quorum`.
 pub const ENV_SKIP_PRIVATE_PUSH: &str = "AI_MEMORY_FED_SKIP_PRIVATE_PUSH";
@@ -246,13 +243,6 @@ pub fn global_peer_reputation() -> &'static PeerReputationTracker {
     TRACKER.get_or_init(PeerReputationTracker::new)
 }
 
-fn parse_bool_val(raw: &str) -> bool {
-    matches!(
-        raw.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
-}
-
 /// Configured sliding-window violation threshold (`0` disables).
 #[must_use]
 pub fn configured_threshold() -> usize {
@@ -273,12 +263,6 @@ pub fn configured_window() -> Duration {
     Duration::from_secs(secs)
 }
 
-/// `#6162` — whether automatic dequarantine-on-attest is disabled.
-#[must_use]
-pub fn disable_auto_dequarantine_enabled() -> bool {
-    std::env::var(ENV_DISABLE_AUTO_DEQUARANTINE).is_ok_and(|raw| parse_bool_val(&raw))
-}
-
 /// `#9099` / `#3928` — whether outbound push of `scope = 'private'` rows is suppressed.
 #[must_use]
 pub fn skip_private_push_enabled() -> bool {
@@ -293,16 +277,6 @@ pub fn is_private_scope(mem: &Memory) -> bool {
         .get("scope")
         .and_then(serde_json::Value::as_str)
         .is_none_or(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("private"))
-}
-
-/// Whether `mem` carries a peer-reputation quarantine hold that must NOT be
-/// auto-released by `dequarantine_if_verified_unit` (`#6162`).
-#[must_use]
-pub fn is_peer_reputation_quarantined(mem: &Memory) -> bool {
-    mem.metadata
-        .get(QUARANTINE_REASON_KEY)
-        .and_then(serde_json::Value::as_str)
-        == Some(REASON_PEER_REPUTATION_DEGRADED)
 }
 
 /// Stamp `mem` as `Quarantined` with `metadata.quarantine_reason = "peer_reputation_degraded"`

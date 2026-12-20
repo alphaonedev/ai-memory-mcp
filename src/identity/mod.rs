@@ -194,6 +194,7 @@ pub mod owner_stamp;
 
 // #8771 / #8772 / #8774 / #8775 — the ONE owner gate for mutations of stored
 // non-memory objects (skill lineages, routines, agent roster entries).
+pub mod node_id;
 pub mod object_owner;
 
 /// Environment variable override for `agent_id` (used by CLI via clap's
