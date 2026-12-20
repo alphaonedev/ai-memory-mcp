@@ -655,7 +655,7 @@ pub(super) fn resolve_limits_inner(limits: Option<&LimitsSection>) -> ResolvedLi
     let vec_cap_cfg = cfg.and_then(|l| l.vector_index_capacity).filter(|n| *n > 0);
     let vector_index_capacity = vec_cap_env
         .or(vec_cap_cfg)
-        .unwrap_or(crate::hnsw::DEFAULT_MAX_ENTRIES);
+        .unwrap_or(crate::models::subsystem_consts::DEFAULT_MAX_ENTRIES);
 
     // v0.9 #1005 (G2) — hard-fail-at-cap. Truthy (`1`/`true`) or
     // falsy (`0`/`false`) env wins; anything else falls through to

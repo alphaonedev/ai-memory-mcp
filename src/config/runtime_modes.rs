@@ -100,7 +100,7 @@ pub fn active_max_decompressed_bytes() -> usize {
         .read()
         .ok()
         .and_then(|g| *g)
-        .unwrap_or(crate::transcripts::MAX_DECOMPRESSED_BYTES)
+        .unwrap_or(crate::models::subsystem_consts::MAX_DECOMPRESSED_BYTES)
 }
 
 // ---------------------------------------------------------------------------

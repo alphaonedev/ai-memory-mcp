@@ -45,7 +45,7 @@ use super::pipeline::MemoryId;
 
 /// Minimum Jaccard overlap to place two memories in the same cluster.
 /// Equals `crate::autonomy::CONSOLIDATE_JACCARD_THRESHOLD` (0.55).
-pub(crate) const JACCARD_THRESHOLD: f64 = 0.55;
+pub(crate) use crate::models::subsystem_consts::JACCARD_THRESHOLD;
 
 /// Maximum members per cluster — prevents pathological mega-merges.
 /// Equals `crate::autonomy::CONSOLIDATE_MAX_CLUSTER_SIZE` (8).
@@ -56,7 +56,7 @@ pub(crate) const MAX_CLUSTER_SIZE: usize = 8;
 /// pre-filter) are placed in the same cluster. Equals
 /// `crate::autonomy::CONSOLIDATE_COSINE_THRESHOLD` (0.75). Also surfaced as
 /// the `[curator.compaction].cosine_threshold` config default.
-pub(crate) const DEFAULT_COSINE_THRESHOLD: f32 = 0.75;
+pub(crate) use crate::models::subsystem_consts::DEFAULT_COSINE_THRESHOLD;
 
 // ---------------------------------------------------------------------------
 // Per-pair merge decision (pure — deterministically testable, no Embedder)
