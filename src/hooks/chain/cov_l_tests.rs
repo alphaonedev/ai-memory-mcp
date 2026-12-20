@@ -103,6 +103,13 @@ fn cov_l_warn_logs_for_error_and_deadline_exhaustion() {
                 FailMode::Open,
             );
             first.priority = 10;
+            let mut filler = exec_cfg(
+                HookEvent::PreRecallExpand,
+                slow_script.clone(),
+                500,
+                FailMode::Open,
+            );
+            filler.priority = 5;
             let mut second_open = exec_cfg(
                 HookEvent::PreRecallExpand,
                 ok_script.clone(),
@@ -110,7 +117,7 @@ fn cov_l_warn_logs_for_error_and_deadline_exhaustion() {
                 FailMode::Open,
             );
             second_open.priority = 1;
-            let open_deadline = HookChain::new(vec![first.clone(), second_open]);
+            let open_deadline = HookChain::new(vec![first.clone(), filler.clone(), second_open]);
             assert_eq!(
                 open_deadline
                     .fire(HookEvent::PreRecallExpand, json!({}), &mut reg)
@@ -118,11 +125,14 @@ fn cov_l_warn_logs_for_error_and_deadline_exhaustion() {
                 ChainResult::Allow
             );
 
-            // 4. HotPath (50ms class deadline) exhausted before second Closed hook.
+            // 4. HotPath (50ms class deadline) exhausted before final Closed hook.
+            // Two Open slow hooks absorb any sub-millisecond timer quantization
+            // on loaded CI runners so the final Closed hook hits code 504
+            // (`deadline exhausted`) deterministically rather than 503.
             let mut second_closed =
                 exec_cfg(HookEvent::PreRecallExpand, ok_script, 500, FailMode::Closed);
             second_closed.priority = 1;
-            let closed_deadline = HookChain::new(vec![first, second_closed]);
+            let closed_deadline = HookChain::new(vec![first, filler, second_closed]);
             let res = closed_deadline
                 .fire(HookEvent::PreRecallExpand, json!({}), &mut reg)
                 .await;

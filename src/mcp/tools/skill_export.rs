@@ -39,7 +39,7 @@ use uuid::Uuid;
 use super::skill_read_text::SkillReadClass;
 use crate::errors::msg::{SkillsJail, skills_io_kind, skills_root_label};
 use crate::identity::keypair::AgentKeypair;
-use crate::mcp::error_text::TRACE_TARGET as LOG;
+use crate::mcp::error_text::TRACE_TARGET;
 use crate::signed_events::{SignedEvent, append_signed_event, payload_hash};
 
 // Exact operator-log messages (single-line tracing calls avoid llvm-cov's 0-hit macro-arg lines).
@@ -205,7 +205,7 @@ pub fn classify_skill_export_failure(failure: &SkillExportFailure) -> (SkillExpo
             if class.is_sanitized() {
                 // #1261 — the raw loader text is operator detail.
                 let s = skill_id.as_str();
-                tracing::error!(target: LOG, skill_id = s, error = %raw, "{M_READ}");
+                tracing::error!(target: TRACE_TARGET, skill_id = s, error = %raw, "{M_READ}");
             }
             (SkillExportClass::Read(class), class.caller_text(skill_id))
         }
@@ -313,7 +313,7 @@ fn export_in_root(
     let raw_root = std::fs::canonicalize(export_root);
     let export_root = raw_root.map_err(|e| {
         let root = export_root.display();
-        tracing::error!(target: LOG, %root, error = %e, "{M_ROOT_RES}");
+        tracing::error!(target: TRACE_TARGET, %root, error = %e, "{M_ROOT_RES}");
         SkillExportFailure::Refused(format!(
             "{} is not a directory or does not exist",
             skills_root_label(SkillsJail::Export)
@@ -321,7 +321,7 @@ fn export_in_root(
     })?;
     if !export_root.is_dir() {
         let root = export_root.display();
-        tracing::error!(target: LOG, %root, "{M_ROOT_DIR}");
+        tracing::error!(target: TRACE_TARGET, %root, "{M_ROOT_DIR}");
         return Err(SkillExportFailure::Refused(format!(
             "{} is not a directory",
             skills_root_label(SkillsJail::Export)
@@ -367,7 +367,7 @@ fn export_in_root(
     })
     .map_err(|e| {
         // #9174 R2 — the serializer message quotes stored metadata.
-        tracing::error!(target: LOG, skill_id, error = %e, "{M_FM}");
+        tracing::error!(target: TRACE_TARGET, skill_id, error = %e, "{M_FM}");
         SkillExportFailure::Refused(EXPORT_FRONTMATTER_REFUSED.to_owned())
     })?;
 
@@ -399,7 +399,7 @@ fn export_in_root(
     if let Err(refusal) = crate::governance::wire_check::check(&skill_md_action) {
         // #9174 R2 — the rule reason is operator text: log only.
         let (requested, reason) = (target_str, &refusal.reason);
-        tracing::error!(target: LOG, requested, %reason, "{M_GOV_MD}");
+        tracing::error!(target: TRACE_TARGET, requested, %reason, "{M_GOV_MD}");
         return Err(SkillExportFailure::Refused(
             EXPORT_GOVERNANCE_REFUSED.to_owned(),
         ));
@@ -408,7 +408,7 @@ fn export_in_root(
     // the operator, render the failure class to the caller.
     std::fs::create_dir_all(&target).map_err(|e| {
         let (requested, path) = (target_str, target.display());
-        tracing::error!(target: LOG, requested, %path, error = %e, "{M_MKDIR}");
+        tracing::error!(target: TRACE_TARGET, requested, %path, error = %e, "{M_MKDIR}");
         let kind = skills_io_kind(e.kind());
         SkillExportFailure::Refused(format!(
             "cannot create target_folder '{target_str}': {kind}"
@@ -424,7 +424,7 @@ fn export_in_root(
     let raw_target = std::fs::canonicalize(&target);
     let target = raw_target.map_err(|e| {
         let requested = target_str;
-        tracing::error!(target: LOG, requested, error = %e, "{M_TGT_RES}");
+        tracing::error!(target: TRACE_TARGET, requested, error = %e, "{M_TGT_RES}");
         let kind = skills_io_kind(e.kind());
         SkillExportFailure::Refused(format!(
             "cannot resolve target_folder '{target_str}' after creation: {kind}"
@@ -432,7 +432,7 @@ fn export_in_root(
     })?;
     if !target.starts_with(&export_root) {
         let (requested, root) = (target_str, export_root.display());
-        tracing::error!(target: LOG, requested, %root, "{M_ESCAPE}");
+        tracing::error!(target: TRACE_TARGET, requested, %root, "{M_ESCAPE}");
         return Err(SkillExportFailure::Refused(format!(
             "refusing target_folder '{target_str}': resolves outside the {} \
              (path-escape refused; set {SKILLS_EXPORT_ROOT_ENV} to export elsewhere)",
@@ -442,7 +442,7 @@ fn export_in_root(
     let skill_md_path = target.join("SKILL.md");
     std::fs::write(&skill_md_path, skill_md_content.as_bytes()).map_err(|e| {
         let (requested, path) = (target_str, skill_md_path.display());
-        tracing::error!(target: LOG, requested, %path, error = %e, "{M_MD_W}");
+        tracing::error!(target: TRACE_TARGET, requested, %path, error = %e, "{M_MD_W}");
         let kind = skills_io_kind(e.kind());
         SkillExportFailure::Refused(format!(
             "cannot write SKILL.md for target_folder '{target_str}': {kind}"
@@ -477,7 +477,7 @@ fn export_in_root(
             }) {
                 // #9174 R2 — the stored path goes to the operator log only.
                 let resource_path = res_path;
-                tracing::error!(target: LOG, skill_id, resource_path, "{M_RP_BAD}");
+                tracing::error!(target: TRACE_TARGET, skill_id, resource_path, "{M_RP_BAD}");
                 return Err(SkillExportFailure::Refused(
                     EXPORT_RESOURCE_PATH_REFUSED.to_owned(),
                 ));
@@ -490,7 +490,7 @@ fn export_in_root(
             // normalises oddly) that slips past it.
             if !res_file.starts_with(&resources_root) {
                 let resource_path = res_path;
-                tracing::error!(target: LOG, skill_id, resource_path, "{M_RP_ESC}");
+                tracing::error!(target: TRACE_TARGET, skill_id, resource_path, "{M_RP_ESC}");
                 return Err(SkillExportFailure::Refused(
                     EXPORT_RESOURCE_PATH_REFUSED.to_owned(),
                 ));
@@ -509,7 +509,7 @@ fn export_in_root(
             // `check_governed`. See the SKILL.md write above.
             if let Err(refusal) = crate::governance::wire_check::check(&res_action) {
                 let (rp, reason) = (res_path, &refusal.reason);
-                tracing::error!(target: LOG, skill_id, resource_path = rp, %reason, "{M_GOV_R}");
+                tracing::error!(target: TRACE_TARGET, skill_id, resource_path = rp, %reason, "{M_GOV_R}");
                 return Err(SkillExportFailure::Refused(
                     EXPORT_GOVERNANCE_REFUSED.to_owned(),
                 ));
@@ -517,14 +517,14 @@ fn export_in_root(
             if let Some(parent) = res_file.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| {
                     let path = parent.display();
-                    tracing::error!(target: LOG, %path, error = %e, "{M_RES_DIR}");
+                    tracing::error!(target: TRACE_TARGET, %path, error = %e, "{M_RES_DIR}");
                     let kind = skills_io_kind(e.kind());
                     SkillExportFailure::Refused(format!("cannot create resource directory: {kind}"))
                 })?;
             }
             std::fs::write(&res_file, content).map_err(|e| {
                 let path = res_file.display();
-                tracing::error!(target: LOG, %path, error = %e, "{M_RES_W}");
+                tracing::error!(target: TRACE_TARGET, %path, error = %e, "{M_RES_W}");
                 let kind = skills_io_kind(e.kind());
                 SkillExportFailure::Refused(format!("cannot write an exported resource: {kind}"))
             })?;

@@ -44,7 +44,7 @@ fn cov_l_owner_gate_allows_owner_and_refuses_intruder() {
 fn cov_l_invalid_agent_id_rejected() {
     let _bound = crate::identity::test_agent_id::AgentIdOverride::set("ai:bound");
     let conn = fresh_conn();
-    let mem = make_mem("agent-id-check");
+    let mem = make_mem("owner-mismatch-check");
     let id = db::insert(&conn, &mem).expect("insert");
 
     let err = handle_update(
@@ -163,16 +163,9 @@ fn cov_l_update_governance_db_error_and_vanished_row_refund() {
     let conn = fresh_conn();
     let mem = make_mem("gov-err");
     let id = db::insert(&conn, &mem).expect("insert");
-    let tables: Vec<String> = conn
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%govern%'")
-        .expect("query tables")
-        .query_map([], |r| r.get(0))
-        .expect("map")
-        .filter_map(|r| r.ok())
-        .collect();
-    for tbl in tables {
-        let _ = conn.execute_batch(&format!("DROP TABLE IF EXISTS \"{tbl}\";"));
-    }
+    // Drop a concrete governance table directly (no dynamic SQL formatting).
+    conn.execute_batch("DROP TABLE IF EXISTS governance_rules;")
+        .expect("drop governance_rules");
     let _ = handle_update(
         &conn,
         &json!({"id": id, "title": "after drop"}),
