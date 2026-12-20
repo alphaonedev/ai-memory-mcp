@@ -2443,3 +2443,8 @@ ruling, ratified under adversarial review.
 ### Amendment 2026-12-19
 
 - path: src/federation/receive/tests.rs
+
+### Amendment 2026-12-20
+
+- path: src/federation/identity/resolver.rs
+- path: src/federation/peer_reputation.rs
