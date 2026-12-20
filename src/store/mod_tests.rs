@@ -536,36 +536,9 @@ async fn backfill_sweep_handles_zero_batch_embed_err_and_write_err() {
         fail_write: bool,
     }
     #[async_trait]
-    impl MemoryStore for BackfillStore {
+    impl crate::store::MemoryStoreCore for BackfillStore {
         fn capabilities(&self) -> Capabilities {
             Capabilities::DURABLE
-        }
-        async fn read_atom_columns(
-            &self,
-            _ctx: &CallerContext,
-            _ids: &[String],
-        ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
-            Err(StoreError::UnsupportedCapability {
-                capability: "READ_ATOM_COLUMNS".to_string(),
-            })
-        }
-        async fn apply_atom_columns(
-            &self,
-            _ctx: &CallerContext,
-            _entries: &[crate::portability::dto::AtomColumnsDto],
-        ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
-            Err(StoreError::UnsupportedCapability {
-                capability: "APPLY_ATOM_COLUMNS".to_string(),
-            })
-        }
-        async fn import_rows(
-            &self,
-            _ctx: &CallerContext,
-            _req: AdminImportRequest,
-        ) -> StoreResult<AdminImportOutcome> {
-            Err(StoreError::UnsupportedCapability {
-                capability: "IMPORT_ROWS".to_string(),
-            })
         }
         async fn store(&self, _ctx: &CallerContext, m: &Memory) -> StoreResult<String> {
             Ok(m.id.clone())
@@ -611,13 +584,9 @@ async fn backfill_sweep_handles_zero_batch_embed_err_and_write_err() {
         async fn list_links(&self, _ns: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
             Ok(vec![])
         }
-        async fn register_agent(
-            &self,
-            _ctx: &CallerContext,
-            _agent: &AgentRegistration,
-        ) -> StoreResult<()> {
-            Ok(())
-        }
+    }
+    #[async_trait]
+    impl crate::store::MemoryStoreBatchEmbed for BackfillStore {
         async fn list_unembedded(
             &self,
             _ctx: &CallerContext,
@@ -638,6 +607,53 @@ async fn backfill_sweep_handles_zero_batch_embed_err_and_write_err() {
             }
         }
     }
+    impl crate::store::MemoryStoreSafety for BackfillStore {}
+    #[async_trait]
+    impl crate::store::MemoryStoreIdentity for BackfillStore {
+        async fn register_agent(
+            &self,
+            _ctx: &CallerContext,
+            _agent: &AgentRegistration,
+        ) -> StoreResult<()> {
+            Ok(())
+        }
+    }
+    impl crate::store::MemoryStoreCoordination for BackfillStore {}
+    impl crate::store::MemoryStoreGovernance for BackfillStore {}
+    #[async_trait]
+    impl crate::store::MemoryStoreArchivePortability for BackfillStore {
+        async fn read_atom_columns(
+            &self,
+            _ctx: &CallerContext,
+            _ids: &[String],
+        ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            Err(StoreError::UnsupportedCapability {
+                capability: "READ_ATOM_COLUMNS".to_string(),
+            })
+        }
+        async fn apply_atom_columns(
+            &self,
+            _ctx: &CallerContext,
+            _entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+            Err(StoreError::UnsupportedCapability {
+                capability: "APPLY_ATOM_COLUMNS".to_string(),
+            })
+        }
+        async fn import_rows(
+            &self,
+            _ctx: &CallerContext,
+            _req: AdminImportRequest,
+        ) -> StoreResult<AdminImportOutcome> {
+            Err(StoreError::UnsupportedCapability {
+                capability: "IMPORT_ROWS".to_string(),
+            })
+        }
+    }
+    impl crate::store::MemoryStoreIntrospectionKg for BackfillStore {}
+    impl crate::store::MemoryStoreCognition for BackfillStore {}
+    impl crate::store::MemoryStoreFederation for BackfillStore {}
+    impl MemoryStore for BackfillStore {}
 
     struct FailingEmbedder;
     impl crate::embeddings::Embed for FailingEmbedder {

@@ -301,30 +301,9 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
     }
 
     #[async_trait::async_trait]
-    impl MemoryStore for FaultyStore {
+    impl crate::store::MemoryStoreCore for FaultyStore {
         fn capabilities(&self) -> Capabilities {
             self.inner.capabilities()
-        }
-        async fn read_atom_columns(
-            &self,
-            ctx: &CallerContext,
-            ids: &[String],
-        ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
-            self.inner.read_atom_columns(ctx, ids).await
-        }
-        async fn apply_atom_columns(
-            &self,
-            ctx: &CallerContext,
-            entries: &[crate::portability::dto::AtomColumnsDto],
-        ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
-            self.inner.apply_atom_columns(ctx, entries).await
-        }
-        async fn import_rows(
-            &self,
-            ctx: &CallerContext,
-            req: AdminImportRequest,
-        ) -> StoreResult<AdminImportOutcome> {
-            self.inner.import_rows(ctx, req).await
         }
         async fn store(&self, ctx: &CallerContext, m: &Memory) -> StoreResult<String> {
             self.inner.store(ctx, m).await
@@ -380,6 +359,11 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
         ) -> StoreResult<Vec<crate::models::MemoryLink>> {
             self.inner.list_links(namespace).await
         }
+    }
+    impl crate::store::MemoryStoreBatchEmbed for FaultyStore {}
+    impl crate::store::MemoryStoreSafety for FaultyStore {}
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreIdentity for FaultyStore {
         async fn register_agent(
             &self,
             ctx: &CallerContext,
@@ -387,6 +371,35 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
         ) -> StoreResult<()> {
             self.inner.register_agent(ctx, agent).await
         }
+    }
+    impl crate::store::MemoryStoreCoordination for FaultyStore {}
+    impl crate::store::MemoryStoreGovernance for FaultyStore {}
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreArchivePortability for FaultyStore {
+        async fn read_atom_columns(
+            &self,
+            ctx: &CallerContext,
+            ids: &[String],
+        ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            self.inner.read_atom_columns(ctx, ids).await
+        }
+        async fn apply_atom_columns(
+            &self,
+            ctx: &CallerContext,
+            entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+            self.inner.apply_atom_columns(ctx, entries).await
+        }
+        async fn import_rows(
+            &self,
+            ctx: &CallerContext,
+            req: AdminImportRequest,
+        ) -> StoreResult<AdminImportOutcome> {
+            self.inner.import_rows(ctx, req).await
+        }
+    }
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreIntrospectionKg for FaultyStore {
         async fn list_namespaces(&self) -> StoreResult<Vec<NamespaceCount>> {
             if self.fail_list_namespaces {
                 return Err(StoreError::Backend(crate::store::BoxBackendError::new(
@@ -395,6 +408,9 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
             }
             self.inner.list_namespaces().await
         }
+    }
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreCognition for FaultyStore {
         async fn reflect(
             &self,
             ctx: &CallerContext,
@@ -416,6 +432,8 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
             self.inner.reflect(ctx, input, keypair).await
         }
     }
+    impl crate::store::MemoryStoreFederation for FaultyStore {}
+    impl MemoryStore for FaultyStore {}
 
     struct FailingLlm;
     impl AutonomyLlm for FailingLlm {

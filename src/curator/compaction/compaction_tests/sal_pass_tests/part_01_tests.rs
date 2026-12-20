@@ -536,31 +536,9 @@ async fn compaction_helpers_and_fault_paths() {
         corrupt_lifecycle_on_get: bool,
     }
     #[async_trait::async_trait]
-    impl MemoryStore for FaultyStore {
+    impl crate::store::MemoryStoreCore for FaultyStore {
         fn capabilities(&self) -> crate::store::Capabilities {
             self.inner.capabilities()
-        }
-        async fn read_atom_columns(
-            &self,
-            ctx: &CallerContext,
-            ids: &[String],
-        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
-            self.inner.read_atom_columns(ctx, ids).await
-        }
-        async fn apply_atom_columns(
-            &self,
-            ctx: &CallerContext,
-            entries: &[crate::portability::dto::AtomColumnsDto],
-        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
-        {
-            self.inner.apply_atom_columns(ctx, entries).await
-        }
-        async fn import_rows(
-            &self,
-            ctx: &CallerContext,
-            req: crate::store::AdminImportRequest,
-        ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
-            self.inner.import_rows(ctx, req).await
         }
         async fn store(
             &self,
@@ -640,13 +618,16 @@ async fn compaction_helpers_and_fault_paths() {
         ) -> crate::store::StoreResult<Vec<crate::models::MemoryLink>> {
             self.inner.list_links(namespace).await
         }
-        async fn register_agent(
+        async fn restore_or_conflict(
             &self,
             ctx: &CallerContext,
-            agent: &crate::models::AgentRegistration,
-        ) -> crate::store::StoreResult<()> {
-            self.inner.register_agent(ctx, agent).await
+            m: &Memory,
+        ) -> crate::store::StoreResult<String> {
+            self.inner.restore_or_conflict(ctx, m).await
         }
+    }
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreBatchEmbed for FaultyStore {
         async fn get_embedding_with_space(
             &self,
             ctx: &CallerContext,
@@ -659,6 +640,48 @@ async fn compaction_helpers_and_fault_paths() {
             }
             self.inner.get_embedding_with_space(ctx, id).await
         }
+    }
+    impl crate::store::MemoryStoreSafety for FaultyStore {}
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreIdentity for FaultyStore {
+        async fn register_agent(
+            &self,
+            ctx: &CallerContext,
+            agent: &crate::models::AgentRegistration,
+        ) -> crate::store::StoreResult<()> {
+            self.inner.register_agent(ctx, agent).await
+        }
+    }
+    impl crate::store::MemoryStoreCoordination for FaultyStore {}
+    impl crate::store::MemoryStoreGovernance for FaultyStore {}
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreArchivePortability for FaultyStore {
+        async fn read_atom_columns(
+            &self,
+            ctx: &CallerContext,
+            ids: &[String],
+        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            self.inner.read_atom_columns(ctx, ids).await
+        }
+        async fn apply_atom_columns(
+            &self,
+            ctx: &CallerContext,
+            entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
+            self.inner.apply_atom_columns(ctx, entries).await
+        }
+        async fn import_rows(
+            &self,
+            ctx: &CallerContext,
+            req: crate::store::AdminImportRequest,
+        ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
+            self.inner.import_rows(ctx, req).await
+        }
+    }
+    impl crate::store::MemoryStoreIntrospectionKg for FaultyStore {}
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreCognition for FaultyStore {
         async fn consolidate_with_expected_versions(
             &self,
             ctx: &CallerContext,
@@ -685,14 +708,9 @@ async fn compaction_helpers_and_fault_paths() {
                 )
                 .await
         }
-        async fn restore_or_conflict(
-            &self,
-            ctx: &CallerContext,
-            m: &Memory,
-        ) -> crate::store::StoreResult<String> {
-            self.inner.restore_or_conflict(ctx, m).await
-        }
     }
+    impl crate::store::MemoryStoreFederation for FaultyStore {}
+    impl MemoryStore for FaultyStore {}
 
     struct FailingSummarizeLlm;
     impl AutonomyLlm for FailingSummarizeLlm {

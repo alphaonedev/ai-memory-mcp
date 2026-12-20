@@ -560,7 +560,7 @@ async fn reverse_rollback_entry_store_covers_priority_and_conserve_arms() {
     let store = crate::store::sqlite::SqliteStore::open(&db_path).expect("open sqlite store");
     let ctx = crate::store::CallerContext::for_agent("ai:owner".to_string());
 
-    use crate::store::MemoryStore as _;
+    use crate::store::MemoryStoreCore as _;
     let mut mem = sample_mem("sp-1", "app", "store prio", "body", Tier::Long);
     mem.priority = 9;
     mem.metadata = serde_json::json!({
