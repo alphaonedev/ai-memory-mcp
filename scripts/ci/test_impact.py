@@ -166,7 +166,7 @@ FOUNDATIONAL_PATTERNS = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
     "build.rs", "deny.toml", "rustfmt.toml", "clippy.toml", ".cargo/*",
     # Library / dispatch root + cross-cutting validation
-    *(f"src/{rel}" for rel in ("lib.rs", "main.rs", "validate.rs", "validate/*", "profile.rs")),
+    *(f"src/{rel}" for rel in ("lib.rs", "main.rs", "validate.rs", "validate/*", "profile.rs", "profile/*")),
     *(f"src/{rel}" for rel in ("errors.rs", "errors/*", "identity.rs", "identity/*")),
     # Configuration + boot
     "src/config.rs", "src/config/*", "src/daemon_runtime.rs", "src/daemon_runtime/*",
@@ -573,6 +573,8 @@ def run_self_test():
     for rel, expected in (
         ("errors/messages.rs", "yes"),
         ("errors_other.rs", "no"),
+        ("profile/tool_tables.rs", "yes"),
+        ("profile_other.rs", "no"),
         ("visibility/scope_and_title.rs", "yes"),
         ("visibility_other.rs", "no"),
     ):
