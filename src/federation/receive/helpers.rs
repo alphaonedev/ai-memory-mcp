@@ -178,7 +178,7 @@ pub(super) fn log_catchup_ns_probe_failed(
     e: impl std::fmt::Display,
 ) {
     tracing::warn!(
-        target: crate::handlers::federation_receive::ATTESTATION_TRACE_TARGET,
+        target: crate::federation::wire_consts::ATTESTATION_TRACE_TARGET,
         memory_id = %memory_id,
         "catchup: namespace-scope pre-resolve failed for {memory_id} from peer {peer_id}: {e}; \
          refusing the write (#3195 fail-closed, halt watermark — transient probe error)"
@@ -465,7 +465,7 @@ pub(super) fn sync_since_url(
 ) -> String {
     let mut url = format!(
         "{base}{}?peer={local_id}",
-        crate::handlers::routes::SYNC_SINCE
+        crate::federation::wire_consts::SYNC_SINCE
     );
     if let Some(s) = since {
         url.push_str("&since=");

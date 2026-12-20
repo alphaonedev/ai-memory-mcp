@@ -142,8 +142,7 @@ pub const ADMIN_QUARANTINE_SUBTREE: &str = "/api/v1/admin/quarantine/{id}/releas
 pub const ADMIN_RECORD_STOP: &str = "/api/v1/admin/record-stop";
 pub const STATS: &str = "/api/v1/stats";
 pub const SUBSCRIPTIONS: &str = "/api/v1/subscriptions";
-pub const SYNC_PUSH: &str = "/api/v1/sync/push";
-pub const SYNC_SINCE: &str = "/api/v1/sync/since";
+pub use crate::federation::wire_consts::{SYNC_PUSH, SYNC_SINCE};
 pub const TAXONOMY: &str = "/api/v1/taxonomy";
 pub const TOOLS_LIST: &str = "/api/v1/tools/list";
 pub const METRICS_BARE: &str = "/metrics";

@@ -2443,3 +2443,27 @@ ruling, ratified under adversarial review.
 ### Amendment 2026-12-19
 
 - path: src/federation/receive/tests.rs
+
+### Amendment 2026-12-20
+
+- path: src/federation/db_handle.rs
+- path: src/federation/identity/renewal.rs
+- path: src/federation/inbound_attest.rs
+- path: src/federation/mod.rs
+- path: src/federation/peer_enrollment_policy.rs
+- path: src/federation/peer_posture.rs
+- path: src/federation/pull_cursor.rs
+- path: src/federation/push_dlq/classify.rs
+- path: src/federation/push_dlq/sqlite.rs
+- path: src/federation/receive/helpers.rs
+- path: src/federation/receive/legacy.rs
+- path: src/federation/receive/mod.rs
+- path: src/federation/receive/sal.rs
+- path: src/federation/receive_auth/namespace.rs
+- path: src/federation/receive_auth/transition.rs
+- path: src/federation/sync/ack.rs
+- path: src/federation/wire_consts.rs
+- path: src/handlers/federation_receive.rs
+- path: src/handlers/federation_receive/attestation.rs
+- path: src/handlers/federation_receive/wire_types.rs
+- path: src/handlers/federation_signing_check/verify.rs

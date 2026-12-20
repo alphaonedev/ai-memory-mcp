@@ -19,6 +19,11 @@ mod push_types;
 mod wire_types;
 
 #[cfg(feature = "sal")]
+pub(crate) use attestation::historical_author_key_or_warn;
+#[cfg(any(feature = "sal", test))]
+pub(crate) use attestation::maybe_quarantine_unattributed;
+pub(crate) use attestation::rejections_in_wire_order;
+#[cfg(feature = "sal")]
 pub(crate) use attestation::{
     InboundAttestationRejection, normalise_inbound_node_local_overlay_or_warn,
     report_inbound_attestation_rejection, strip_federated_pubkey_binding_or_warn,
@@ -28,10 +33,6 @@ pub(super) use attestation::{
     apply_inbound_write_attestation, attest_dequarantine_target, inbound_claim_is_write_attested,
     resolve_inbound_attribution, resolve_inbound_decider, row_is_agent_attested,
     signal_author_authorized, signal_wire_signature_forged,
-};
-pub(crate) use attestation::{
-    attest_inbound_pull_memory, historical_author_key_or_warn, maybe_quarantine_unattributed,
-    rejections_in_wire_order, sanitize_inbound_pull_memory,
 };
 pub use attestation::{resolve_author_bound_key, resolve_author_bound_key_in};
 

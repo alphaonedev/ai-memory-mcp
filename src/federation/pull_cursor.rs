@@ -636,18 +636,18 @@ pub(crate) fn apply_sync_cycle_window(
         // sibling of the `/sync/push` gate. #8788 — a refusal is recorded and
         // settled (the cursor passes it) instead of halting every later row.
         let mut to_insert = mem.clone();
-        crate::handlers::federation_receive::sanitize_inbound_pull_memory(&mut to_insert);
+        crate::federation::inbound_attest::sanitize_inbound_pull_memory(&mut to_insert);
         let author_bound_key =
             crate::identity::attest::presented_attestation_author_needing_bound_key(
                 &to_insert, None,
             )
             .and_then(|author| {
-                crate::handlers::federation_receive::historical_author_key_or_warn(
+                crate::federation::inbound_attest::historical_author_key_or_warn(
                     crate::db::agent_pubkey_for_attestation_at(conn, author, &to_insert.created_at),
                     author,
                 )
             });
-        if !crate::handlers::federation_receive::attest_inbound_pull_memory(
+        if !crate::federation::inbound_attest::attest_inbound_pull_memory(
             &mut to_insert,
             author_bound_key.as_ref(),
         ) {
@@ -660,7 +660,7 @@ pub(crate) fn apply_sync_cycle_window(
             continue;
         }
         // #10646 G-04 — route-IN quarantine parity on sync-daemon pull.
-        crate::handlers::federation_receive::maybe_quarantine_unattributed(
+        crate::federation::inbound_attest::maybe_quarantine_unattributed(
             &mut to_insert,
             crate::federation::receive_auth::flags::quarantine_unattributed_enabled(),
         );

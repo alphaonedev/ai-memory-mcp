@@ -62,12 +62,14 @@ pub(crate) mod applied_wake;
 pub mod capped_body;
 pub(crate) mod config;
 pub(crate) mod constants;
+pub mod db_handle;
 /// v1.0.0 #2672 — typed, peer-unforgeable push-DLQ error class (replaces the
 /// steerable `last_error LIKE '%429%'` substring classifier that a peer could
 /// steer with a count containing `429`).
 mod dlq_class;
 pub(crate) mod embedding;
 pub mod erasure_outbox;
+pub(crate) mod inbound_attest;
 pub mod inbound_taint;
 // #3654 — per-peer federation freshness (census, attempt/success, streaks,
 // clock skew, per-peer DLQ backlog) and its Prometheus series.
@@ -79,6 +81,7 @@ pub mod outbound_scope;
 pub mod outbound_scope_serve;
 pub mod peer;
 pub mod peer_attestation;
+pub(crate) mod peer_enrollment_policy;
 pub(crate) mod peer_id;
 pub mod peer_posture;
 pub mod peer_reputation;
@@ -117,6 +120,7 @@ pub mod signing;
 pub mod sync;
 pub mod sync_daemon_push;
 pub mod vector_clock;
+pub mod wire_consts;
 
 #[cfg(test)]
 mod tests;

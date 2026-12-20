@@ -69,7 +69,7 @@ pub(crate) const QUOTA_REFUSED_FIELD: &str = "quota_refused";
 /// the sender-side ack classifier
 /// (`crate::federation::sync::success_report_non_ack_reason`) so the
 /// receiver report and the quorum/DLQ ack decision cannot drift apart.
-pub(crate) const SKIPPED_FIELD: &str = "skipped";
+pub(crate) use crate::federation::wire_consts::SKIPPED_FIELD;
 
 /// #9147 C5 — `merge_barrier_dropped` count field on the federation
 /// `/sync/push` response envelope (sqlite + postgres arms, success and
@@ -88,7 +88,7 @@ pub(crate) const ATTESTATION_REJECTIONS_FIELD: &str = "attestation_rejections";
 /// honest count of subcollections the pg receiver cannot apply). Shared
 /// with the sender-side ack classifier for the same no-drift reason as
 /// [`SKIPPED_FIELD`].
-pub(crate) const UNSUPPORTED_ON_POSTGRES_FIELD: &str = "unsupported_on_postgres";
+pub(crate) use crate::federation::wire_consts::UNSUPPORTED_ON_POSTGRES_FIELD;
 
 /// #1789 — ONE shared test lock serialising every test that mutates the
 /// federation peer-enrollment env vars
