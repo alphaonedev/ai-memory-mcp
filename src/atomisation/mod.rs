@@ -909,7 +909,7 @@ fn write_atom(
             source_id: &source.id,
             source_owner: source
                 .metadata
-                .get(crate::mcp::param_names::AGENT_ID)
+                .get(crate::META_KEY_AGENT_ID)
                 .and_then(serde_json::Value::as_str),
         },
     );

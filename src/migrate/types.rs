@@ -309,9 +309,9 @@ pub fn render_report_text(
 /// construction failures (bad path, unreachable Postgres, etc.).
 #[allow(clippy::unused_async)]
 // #1558 batch 5 collapsed four copies of the two-prefix scheme check into one
-// SSOT here; #2444 MOVED that SSOT into `crate::daemon_runtime` (an ungated
-// module) because `backup` / `restore` must fail closed on a postgres store in
-// the DEFAULT build, where this module does not compile at all. The names are
+// SSOT here; #2444 moved that SSOT out of this gated module so `backup` /
+// `restore` can fail closed on a postgres store in the DEFAULT build, and it
+// now lives in the ungated L1 `crate::store_url` leaf. The names are
 // re-exported verbatim so `migrate::{SQLITE_URL_SCHEME, POSTGRES_URL_SCHEMES,
 // is_postgres_url}` keep resolving for every existing caller.
-pub use crate::daemon_runtime::{POSTGRES_URL_SCHEMES, SQLITE_URL_SCHEME, is_postgres_url};
+pub use crate::store_url::{POSTGRES_URL_SCHEMES, SQLITE_URL_SCHEME, is_postgres_url};

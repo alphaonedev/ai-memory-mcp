@@ -357,7 +357,7 @@ pub async fn agent_notified_webhook_postgres(
 pub fn owner_of(memory: &crate::models::Memory) -> Option<String> {
     memory
         .metadata
-        .get(crate::mcp::param_names::AGENT_ID)
+        .get(crate::META_KEY_AGENT_ID)
         .and_then(serde_json::Value::as_str)
         .map(str::to_string)
 }
