@@ -5,6 +5,7 @@ pub mod action;
 pub mod audit;
 pub mod capture_turn;
 pub mod checkpoint;
+pub mod config_defaults;
 pub mod crdt_field_clock;
 pub mod crdt_merge;
 pub mod crdt_primitives;

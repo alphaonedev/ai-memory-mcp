@@ -167,7 +167,8 @@ impl AppConfig {
         // "no `--db` was passed" on this signature, which is exactly why
         // #3431 introduced [`AppConfig::effective_db_explicit`]. Preserved
         // verbatim for the callers that only hold a resolved path.
-        let explicit = (cli_db != Path::new(crate::daemon_runtime::DEFAULT_DB)).then_some(cli_db);
+        let explicit =
+            (cli_db != Path::new(crate::models::config_defaults::DEFAULT_DB)).then_some(cli_db);
         self.effective_db_explicit(explicit)
     }
 
@@ -184,7 +185,7 @@ impl AppConfig {
     ///
     /// Precedence: explicit CLI/env > `[db]` in `config.toml` (with a leading
     /// `~` expanded against `$HOME`, issue #507) > the compiled
-    /// `crate::daemon_runtime::DEFAULT_DB`.
+    /// `crate::models::config_defaults::DEFAULT_DB`.
     #[must_use]
     pub fn effective_db_explicit(&self, cli_db: Option<&Path>) -> PathBuf {
         loader_helpers::effective_db_explicit_inner(self.db.as_deref(), cli_db)

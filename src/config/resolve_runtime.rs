@@ -484,7 +484,7 @@ pub(super) fn resolve_storage_inner(
         .and_then(|s| s.trim().parse::<i64>().ok())
         .filter(|n| *n >= 0)
         .or_else(|| cfg.and_then(|s| s.db_mmap_size_bytes).filter(|n| *n >= 0))
-        .unwrap_or(crate::storage::DEFAULT_DB_MMAP_SIZE_BYTES);
+        .unwrap_or(crate::models::config_defaults::DEFAULT_DB_MMAP_SIZE_BYTES);
 
     // #1735 (Pillar-4 4.C) — AGE-projection mode, uniform ladder:
     // env > [storage] section > compiled default (`Sync`). Unparseable
@@ -618,7 +618,7 @@ pub(super) fn resolve_limits_inner(limits: Option<&LimitsSection>) -> ResolvedLi
     let page_cfg = cfg.and_then(|l| l.max_page_size).filter(|n| *n > 0);
     let max_page_size = page_env
         .or(page_cfg)
-        .unwrap_or(crate::handlers::MAX_BULK_SIZE);
+        .unwrap_or(crate::models::config_defaults::MAX_BULK_SIZE);
 
     // #1733 (Pillar-4 4.A) + #2032 M3 (class-a, 5-agent vote `4d3ea1c5`)
     // — admission-control cap, resolved **TRI-STATE** so an explicit

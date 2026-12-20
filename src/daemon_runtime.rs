@@ -90,6 +90,7 @@ pub use cli_subargs::MigrateArgs;
 pub use cli_subargs::{
     BenchArgs, CompletionsArgs, DoctorCliArgs, GovernanceAction, GovernanceCliArgs, ServeArgs,
 };
+#[cfg(test)]
 pub(crate) use constants::DEFAULT_DB;
 pub use constants::FatalShutdownError;
 use dispatch_core::dispatch_core_command;

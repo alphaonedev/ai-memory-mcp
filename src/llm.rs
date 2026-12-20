@@ -54,7 +54,10 @@ use serde_json::Value;
 use std::sync::Mutex;
 use std::time::Duration;
 
-pub(crate) const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
+pub use crate::config::{
+    BACKEND_OLLAMA, BACKEND_OPENAI_COMPATIBLE, BACKEND_VLLM, LOCAL_SERVER_MODEL_PLACEHOLDER,
+};
+pub(crate) use crate::config::{DEFAULT_OLLAMA_URL, default_base_url_for_alias};
 
 mod bridge;
 mod client_builders;
@@ -103,23 +106,6 @@ pub use reply_integrity::{
 #[cfg(test)]
 use serde_json::json;
 
-/// v0.7.x (#1174 PR4-remainder) — canonical name of the Ollama-native
-/// backend selector.
-///
-/// Used in `AI_MEMORY_LLM_BACKEND`, the `[llm].backend` config field,
-/// and the `ResolvedLlm::backend` runtime view. Every substrate site
-/// that needs to ask "is this the native-Ollama wire shape?" must
-/// either reference this const (for string compares against the wire
-/// value) or call [`crate::config::ResolvedLlm::is_ollama_native`]
-/// (the typed accessor that wraps the comparison).
-///
-/// Centralising the literal here keeps the heterogeneous-NHI substrate
-/// (#1067) from re-naming a single vendor across `cli/`, `mcp/`,
-/// `handlers/`, etc. Per PR #1175 + this PR, vendor names belong in
-/// `llm.rs` aliases / `config.rs` alias tables, not scattered across
-/// the codebase.
-pub const BACKEND_OLLAMA: &str = "ollama";
-
 /// Canonicalize a free-form model or vendor/model string into its
 /// coarse model-family identifier for cross-family corroboration
 /// diversity checks (#10646 G-03b).
@@ -164,67 +150,11 @@ pub fn canonical_model_family(trimmed: &str) -> String {
     base.to_string()
 }
 
-/// Generic OpenAI-compatible escape hatch (`AI_MEMORY_LLM_BACKEND` /
-/// `[llm].backend`). Requires an explicit base URL; no vendor default.
-/// Centralised for the same heterogeneous-NHI vendor-literal discipline
-/// as [`BACKEND_OLLAMA`] (#1067 / pm-v3.1 / #3627).
-pub const BACKEND_OPENAI_COMPATIBLE: &str = "openai-compatible";
-
-/// v0.8.0 #1709 §11.4.C — canonical wire value for the dedicated vLLM
-/// backend alias. vLLM serves an OpenAI-compatible API (`POST
-/// /v1/chat/completions`, `POST /v1/embeddings`) on its default
-/// `--port 8000` mount, so a `vllm` alias is sugar over
-/// `openai-compatible` that pre-fills the base URL to
-/// `http://localhost:8000/v1` (mirroring how `lmstudio` pre-fills
-/// `http://localhost:1234/v1`). Keyless by default like `lmstudio` — a
-/// Bearer token can still be supplied via `AI_MEMORY_LLM_API_KEY` for a
-/// secured deployment. Centralised here for the same heterogeneous-NHI
-/// vendor-literal discipline as [`BACKEND_OLLAMA`] (#1067 / pm-v3.1);
-/// every site references this const, never the bare `"vllm"` literal.
-pub const BACKEND_VLLM: &str = "vllm";
-
-/// Placeholder model identifier for single-model OpenAI-compatible
-/// servers (LMStudio, vLLM) that serve whatever single model the
-/// process was launched with and ignore the request's `model` field.
-/// Centralised so the `lmstudio` + `vllm` default-model arms — in both
-/// [`OllamaClient::from_env`] (here) and
-/// `crate::config::default_model_for_alias` — share one definition
-/// (pm-v3.1 no-scattered-literal discipline / hardcoded-literal gate).
-pub const LOCAL_SERVER_MODEL_PLACEHOLDER: &str = "local-model";
-
 /// #1598 — OpenAI-compatible embeddings endpoint path suffix, appended
 /// to the resolved base URL (e.g. `https://openrouter.ai/api/v1`).
 /// Single source for the embed wire path across the client's two embed
 /// call sites and the doctor reachability probe.
 pub const OPENAI_COMPAT_EMBEDDINGS_PATH: &str = "/embeddings";
-
-/// Per-vendor default base URLs for the OpenAI-compatible alias
-/// backends. Operator-provided `AI_MEMORY_LLM_BASE_URL` overrides
-/// these. Verified against vendor documentation as of 2026-Q2.
-///
-/// `pub(crate)` since #1598: the embeddings resolver
-/// (`AppConfig::resolve_embeddings`) reuses the same alias → default
-/// base-URL table for API-wired embedding backends, so the vendor
-/// URLs stay declared once, in `llm.rs`.
-pub(crate) fn default_base_url_for_alias(alias: &str) -> Option<&'static str> {
-    match alias {
-        "openai" => Some("https://api.openai.com/v1"),
-        "xai" => Some("https://api.x.ai/v1"),
-        "anthropic" => Some("https://api.anthropic.com/v1"),
-        "gemini" => Some("https://generativelanguage.googleapis.com/v1beta/openai"),
-        "mistral" => Some("https://api.mistral.ai/v1"),
-        "groq" => Some("https://api.groq.com/openai/v1"),
-        "together" => Some("https://api.together.xyz/v1"),
-        "cerebras" => Some("https://api.cerebras.ai/v1"),
-        "openrouter" => Some("https://openrouter.ai/api/v1"),
-        "fireworks" => Some("https://api.fireworks.ai/inference/v1"),
-        "lmstudio" => Some("http://localhost:1234/v1"),
-        // v0.8.0 #1709 §11.4.C — vLLM's OpenAI-compatible server
-        // defaults to `--port 8000` with the `/v1` OpenAI route mount.
-        BACKEND_VLLM => Some("http://localhost:8000/v1"),
-        _ => None,
-    }
-}
 
 /// Per-alias environment-variable fallback for the API key. Lets
 /// operators set `XAI_API_KEY`, `OPENAI_API_KEY`, etc. (the vendor's

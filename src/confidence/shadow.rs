@@ -49,7 +49,7 @@ pub const ENV_SHADOW_SAMPLE_RATE: &str = "AI_MEMORY_CONFIDENCE_SHADOW_SAMPLE_RAT
 /// Operators tune this per `[confidence] shadow_retention_days = N` in
 /// `config.toml`. The sweep deletes rows whose `observed_at` is older
 /// than `now - N days`.
-pub const DEFAULT_SHADOW_RETENTION_DAYS: i64 = 30;
+pub use crate::models::config_defaults::DEFAULT_SHADOW_RETENTION_DAYS;
 
 /// Cached shadow config — captured on first access from the env-var
 /// pair. The recall hot path reads this OnceLock instead of calling
