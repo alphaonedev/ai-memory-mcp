@@ -722,6 +722,7 @@ fn cov_i_payload_namespaces_and_stamp_namespaces_all_arms() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn cov_i_observers_and_dispatch_pre_event_unresolved_namespace_deny() {
     use super::observers::{build_post_event_runtime, recv_next_eviction, spawn_eviction_rx};
@@ -744,7 +745,7 @@ async fn cov_i_observers_and_dispatch_pre_event_unresolved_namespace_deny() {
     let allow = write_exec_script(
         &dir,
         "allow_scoped.sh",
-        "#!/bin/sh\ncat >/dev/null\nprintf '{\"decision\":\"allow\"}\\n'\n",
+        "cat >/dev/null\nprintf '{\"decision\":\"allow\"}\\n'\n",
     );
     let mut scoped = exec_cfg(HookEvent::PreStore, allow, 1_000, FailMode::Open);
     scoped.namespace = "team/*".to_string();
