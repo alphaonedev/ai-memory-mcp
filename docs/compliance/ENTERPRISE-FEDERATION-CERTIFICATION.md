@@ -2443,3 +2443,10 @@ ruling, ratified under adversarial review.
 ### Amendment 2026-12-19
 
 - path: src/federation/receive/tests.rs
+
+### Amendment 2026-12-20
+
+- id: AI_MEMORY_FED_GOVERNANCE_FAIL_OPEN_ON_ERROR
+- id: AI_MEMORY_FED_PERMISSIONS_MODE
+- id: AI_MEMORY_FED_REQUIRE_
+- id: AI_MEMORY_FED_REQUIRE_POLICY_CURRENT
