@@ -84,7 +84,7 @@ pub fn run(
             anyhow::bail!(crate::errors::msg::memory_not_found(id));
         }
         if caller.as_deref().is_some_and(|c| {
-            !crate::visibility::caller_owns_for_mutation(
+            !crate::identity::owner_stamp::caller_owns_for_mutation(
                 &mem,
                 c,
                 false,
@@ -206,7 +206,7 @@ pub fn run_auto(
                     caller.as_deref(),
                     args.namespace.as_deref(),
                 ) && caller.as_deref().is_none_or(|c| {
-                    crate::visibility::caller_owns_for_mutation(
+                    crate::identity::owner_stamp::caller_owns_for_mutation(
                         mem,
                         c,
                         false,

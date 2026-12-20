@@ -22,11 +22,11 @@
 // not silently re-drop the optionals.
 
 use ai_memory::mcp::tool_definitions_for_profile;
-use ai_memory::profile::Profile;
-use ai_memory::sizes::{
+use ai_memory::mcp::tool_sizes::{
     VERBOSE_FULL_PROFILE_CEILING_TOKENS, full_profile_total_tokens,
     trimmed_full_profile_total_tokens,
 };
+use ai_memory::profile::Profile;
 use serde_json::Value;
 
 /// Issue #859 ceilings.

@@ -171,7 +171,7 @@ fn handle_update_inner(
         let target = db::get(conn, &resolved_id)
             .map_err(|e| crate::mcp::error_text::mcp_foreign_err("get", e))?
             .ok_or(crate::errors::msg::MEMORY_NOT_FOUND)?;
-        if !crate::visibility::caller_owns_for_mutation(
+        if !crate::identity::owner_stamp::caller_owns_for_mutation(
             &target,
             &caller,
             false,

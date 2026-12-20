@@ -28,8 +28,6 @@
 //! the whole read when any row was sealed. A sealed row therefore has no value
 //! that could reach a writer: the `Sealed` arm holds no content to write.
 
-use std::fmt;
-
 /// One exportable row as the reader classified it, before any decrypt.
 ///
 /// `Sealed` carries the row id only: there is no field a plaintext could sit
@@ -107,36 +105,7 @@ impl SealedRowGuard {
     }
 }
 
-/// The export refused because the source holds rows sealed at rest.
-///
-/// The message names the table, the number of sealed rows and the first row
-/// id; it never carries content (the content was never decrypted).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SealedExportRefused {
-    /// The table the sealed rows are in.
-    pub table: &'static str,
-    /// How many rows of the read were sealed.
-    pub count: usize,
-    /// The id of the first sealed row met.
-    pub first_id: String,
-}
-
-impl fmt::Display for SealedExportRefused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{code}: {count} row(s) of {table} are sealed at rest (first id {id}); \
-             no export format carries the at-rest envelope, so the export is refused \
-             and nothing was written. Move an encrypted store with backup/restore (#10028)",
-            code = crate::errors::error_codes::SEALED_EXPORT_REFUSED,
-            count = self.count,
-            table = self.table,
-            id = self.first_id,
-        )
-    }
-}
-
-impl std::error::Error for SealedExportRefused {}
+pub use crate::errors::storage_dtos::SealedExportRefused;
 
 /// Classify a SQLite row by its `encrypted_envelope` column, BEFORE any
 /// decrypt; `project` runs only for a row with no envelope.

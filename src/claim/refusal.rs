@@ -33,8 +33,8 @@
 //! and the refusal-Claim's visibility/ownership scope is undesigned. The full
 //! safety model is v1.x — see §12.
 
-use crate::governance::refusal::GovernanceRefusal;
 use crate::models::MemoryKind;
+use crate::models::governance_refusal::{DenyGate, GovernanceRefusal, deny_message};
 
 /// `true` only when governance refusals are persisted as recallable Claim-kind
 /// memories. They are NOT at v1.0.0 (TRACT G10.2, #1862) — a refusal is a typed
@@ -93,6 +93,30 @@ impl RefusalClaim {
         MemoryKind::Claim
     }
 }
+
+impl std::fmt::Display for GovernanceRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Byte-identical to pre-#963 `Deny(String)` Display: routes
+        // through the canonical deny_message helper so the wire shape
+        // ("<action> denied by governance: <reason>") cannot drift.
+        //
+        // v1.0.0 #1862 (TRACT-gap G10.2) — the render goes THROUGH the
+        // read-only `RefusalClaim` projection so the G10.2 anchor has a
+        // live constructor on every refusal-format path (wired, not
+        // floating). The projection copies `action.as_str()` and
+        // `reason` verbatim, so the wire string is byte-identical —
+        // pinned by `display_is_byte_identical_through_the_projection`.
+        let claim_shape = RefusalClaim::of_refusal(self);
+        let msg = deny_message(
+            &claim_shape.action,
+            DenyGate::Governance,
+            &claim_shape.reason,
+        );
+        f.write_str(&msg)
+    }
+}
+
+impl std::error::Error for GovernanceRefusal {}
 
 #[cfg(test)]
 mod tests {

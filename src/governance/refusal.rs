@@ -34,98 +34,9 @@
 //! the sister pattern landed under #962 — that envelope is also
 //! Display-back-compat + typed-field-rich; same design ethos here.
 
-use serde::{Deserialize, Serialize};
-
 use crate::models::{GovernedAction, namespace::GovernanceLevel};
 
-/// Typed governance gate refusal. Carried by
-/// [`crate::models::GovernanceDecision::Deny`] (was `Deny(String)`
-/// pre-#963).
-///
-/// `Display` produces the canonical wire string
-/// `"<action> denied by governance: <reason>"` via
-/// [`crate::governance::deny_message`] with
-/// [`crate::governance::DenyGate::Governance`] — byte-identical to
-/// the pre-#963 `Deny(String)` shape so substring-matching consumers
-/// (`tests/...starts_with("denied by governance")`, MCP error-blob
-/// asserts) keep matching through the typed envelope.
-///
-/// The struct fields surface the structured info handlers want to
-/// react on (policy lookup, retry hint based on owner, structured
-/// error-blob projection):
-///
-/// - `action`   — the [`GovernedAction`] that was attempted.
-/// - `denied_level` — the [`GovernanceLevel`] (`Any` / `Registered` /
-///   `Owner` / `Approve`) that produced the refusal.
-/// - `agent_id` — the caller principal that failed the gate.
-/// - `namespace` — the namespace the gated action targeted (None
-///   when the caller passes an unscoped action).
-/// - `owner` — the principal who WOULD have satisfied an Owner-level
-///   gate (memory's `metadata.agent_id` or the namespace standard's
-///   owner). None for non-Owner refusals.
-/// - `reason` — the human-readable refusal explanation. Carries the
-///   exact string the pre-#963 `Deny(String)` carried.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GovernanceRefusal {
-    pub action: GovernedAction,
-    pub denied_level: GovernanceLevel,
-    pub agent_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub namespace: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
-    pub reason: String,
-}
-
-impl GovernanceRefusal {
-    /// Construct a [`GovernanceRefusal`] with the canonical fields. The
-    /// `reason` should be the human-readable explanation the gate
-    /// surfaces; callers SHOULD use a phrase that round-trips through
-    /// [`crate::governance::deny_message`] cleanly (i.e. no leading
-    /// `"<action> denied by governance: "` — that prefix is added by
-    /// `Display`).
-    #[must_use]
-    pub fn new(
-        action: GovernedAction,
-        denied_level: GovernanceLevel,
-        agent_id: impl Into<String>,
-        reason: impl Into<String>,
-    ) -> Self {
-        Self {
-            action,
-            denied_level,
-            agent_id: agent_id.into(),
-            namespace: None,
-            owner: None,
-            reason: reason.into(),
-        }
-    }
-
-    /// Attach the namespace the gated action targeted.
-    #[must_use]
-    pub fn with_namespace(mut self, namespace: impl Into<String>) -> Self {
-        self.namespace = Some(namespace.into());
-        self
-    }
-
-    /// Attach the principal who WOULD have satisfied an Owner-level
-    /// gate (no-op for non-Owner refusals; the field stays `None`).
-    #[must_use]
-    pub fn with_owner(mut self, owner: impl Into<String>) -> Self {
-        self.owner = Some(owner.into());
-        self
-    }
-
-    /// #3292 M7 — `Owner` level with no resolvable standard owner. The
-    /// same state is unowned-PASS in `clear_namespace_standard`; MCP
-    /// `memory_update` / `memory_capture_turn` use this to avoid locking
-    /// the namespace for every caller. Store still fail-closes at
-    /// `evaluate_level`.
-    #[must_use]
-    pub fn is_unowned_owner_lock(&self) -> bool {
-        self.denied_level == GovernanceLevel::Owner && self.reason.contains("no resolvable owner")
-    }
-}
+pub use crate::models::governance_refusal::GovernanceRefusal;
 
 /// OPT-IN strict admission posture: under `permissions.mode = "enforce"`,
 /// refuse a `Store`/`Delete`/`Promote` whose namespace chain resolves NO
@@ -283,30 +194,6 @@ pub fn required_scope_refusal(
         .with_namespace(namespace),
     )
 }
-
-impl std::fmt::Display for GovernanceRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Byte-identical to pre-#963 `Deny(String)` Display: routes
-        // through the canonical deny_message helper so the wire shape
-        // ("<action> denied by governance: <reason>") cannot drift.
-        //
-        // v1.0.0 #1862 (TRACT-gap G10.2) — the render goes THROUGH the
-        // read-only `crate::claim::refusal::RefusalClaim` projection so the
-        // G10.2 anchor has a live constructor on every refusal-format path
-        // (wired, not floating). The projection copies `action.as_str()` and
-        // `reason` verbatim, so the wire string is byte-identical — pinned by
-        // `claim::refusal::tests::display_is_byte_identical_through_the_projection`.
-        let claim_shape = crate::claim::refusal::RefusalClaim::of_refusal(self);
-        let msg = crate::governance::deny_message(
-            &claim_shape.action,
-            crate::governance::DenyGate::Governance,
-            &claim_shape.reason,
-        );
-        f.write_str(&msg)
-    }
-}
-
-impl std::error::Error for GovernanceRefusal {}
 
 #[cfg(test)]
 mod tests {

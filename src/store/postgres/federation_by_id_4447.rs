@@ -783,7 +783,7 @@ impl PostgresStore {
                 // against the loaded candidate (same row, same single predicate).
                 if !ctx.bypass_visibility
                     && !admit_unstamped_row
-                    && !crate::visibility::caller_owns_for_mutation(
+                    && !crate::identity::owner_stamp::caller_owns_for_mutation(
                         &candidate,
                         ctx.effective_principal(),
                         true,

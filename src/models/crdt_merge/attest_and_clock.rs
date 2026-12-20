@@ -203,7 +203,7 @@ pub fn persisted_is_verified_unit(persisted: &Memory, verified_inbound: &Memory)
         .metadata
         .get(field_names::ATTEST_LEVEL)
         .and_then(Value::as_str)
-        == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
+        == Some(crate::models::attest_level::AttestLevel::AgentAttested.as_str());
     attested
         && persisted.content == verified_inbound.content
         && persisted.title == verified_inbound.title

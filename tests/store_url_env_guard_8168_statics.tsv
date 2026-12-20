@@ -74,8 +74,6 @@ src/config/permissions_state.rs	DISABLED	once: value computed once; no lock is h
 src/config/permissions_state.rs	GATE_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Test-only:)
 src/config/permissions_state.rs	UNINIT_GATE_WARN_ONCE	once: value computed once; no lock is held after init (Read the process-wide active [`PermissionsMode`] installed at boot by [`set_active_permissions_mode`] ...)
 src/config/resolve_runtime.rs	DEFAULT_ON_NOTE_ONCE	once: value computed once; no lock is held after init
-src/config/resolved_storage_limits.rs	CONFIGURED_DEFAULT_NAMESPACE	lock: shared state behind a lock; guards data, not the process environment (#1590 — process-wide operator-configured default namespace, seeded once at boot by ...)
-src/config/resolved_storage_limits.rs	GATE_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Test-only gate serialising mutations of the process-wide [`CONFIGURED_DEFAULT_NAMESPACE`] slot (same pattern ...)
 src/config/runtime_modes.rs	AGE_PROJECTION_MODE	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide AGE-projection mode, seeded once at daemon boot from the resolved `[storage]` config ...)
 src/config/runtime_modes.rs	ALLOW_LOOPBACK_WEBHOOKS	atomic: atomic value; single atomic operations, not a lock over the environment (Default-OFF in production builds so the SSRF guard rejects loopback without explicit opt-in.)
 src/config/runtime_modes.rs	APPEND_ONLY	atomic: atomic value; single atomic operations, not a lock over the environment (v0.9.0 G6 (#1823) — process-wide append-only spine flag, seeded once at daemon boot from the resolved ...)
@@ -247,12 +245,16 @@ src/mcp/signal_hooks.rs	PRE_SIGNAL_SEND_GATE	lock: value computed once that hold
 src/mcp/tests/passphrase_window_8659.rs	OBSERVED	thread-local: thread-local state; orders nothing across threads
 src/mcp/tests/passphrase_window_8659.rs	OPEN_OBSERVED	thread-local: thread-local state; orders nothing across threads
 src/mcp/tests/passphrase_window_8659.rs	PRE_OPEN_ARMED	thread-local: thread-local state; orders nothing across threads
+src/mcp/tool_sizes.rs	TRIMMED_TABLE	once: value computed once; no lock is held after init (pm-v3.1 PR8 (issue #1174) — shared cache for the trimmed (wire- form) table, matching `VERBOSE_TABLE` above.)
+src/mcp/tool_sizes.rs	VERBOSE_TABLE	once: value computed once; no lock is held after init (pm-v3.1 PR8 (issue #1174) — shared one-shot cache for the verbose table.)
 src/mcp/tools/capture_turn.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialize the allowlist-env mutations across these tests.)
 src/mcp/tools/recall_tests.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide serial guard for the env-mutating `scheduled_validity` decorator tests, so toggling ...)
 src/mcp/tools/rule_list.rs	ENV_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Lock the process-wide env state for the duration of the test so a sibling test can't race the env var.)
 src/metrics.rs	HANDLE	once: value computed once; no lock is held after init (Lazily-built process-global metrics handle.)
 src/metrics.rs	HNSW_EVICTIONS_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment
 src/metrics.rs	HNSW_LAST_EVICTION_AT_NANOS	atomic: atomic value; single atomic operations, not a lock over the environment
+src/models/default_namespace.rs	CONFIGURED_DEFAULT_NAMESPACE	lock: shared state behind a lock; guards data, not the process environment (#1590 — process-wide operator-configured default namespace, seeded once at boot by ...)
+src/models/default_namespace.rs	GATE_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Test-only gate serialising mutations of the process-wide [`CONFIGURED_DEFAULT_NAMESPACE`] slot (same pattern ...)
 src/portability/import.rs	IMPORT_TRACE_GUARD	lock: lib serialisation lock in a file that writes no env variable
 src/portability/import.rs	IMPORT_TRACE_LOG	lock: shared state behind a lock; guards data, not the process environment
 src/quotas.rs	QUOTA_DEFAULTS	once: value computed once; no lock is held after init
@@ -267,8 +269,6 @@ src/secret_screen.rs	COST	thread-local: thread-local state; orders nothing acros
 src/secret_screen.rs	SCREEN_MODE	once: value computed once; no lock is held after init (The process-wide resolved [`SecretScreenMode`], seeded once at boot from ...)
 src/security_profile.rs	BOOT_ENFORCEMENT	once: value computed once; no lock is held after init (The boot enforcement outcome stashed by [`enforce_at_boot_pre_runtime`] so the async dispatch body can LOG it ...)
 src/signed_events.rs	ROLLBACK_AFTER_GENESIS_ERROR	thread-local: thread-local state; orders nothing across threads
-src/sizes.rs	TRIMMED_TABLE	once: value computed once; no lock is held after init (pm-v3.1 PR8 (issue #1174) — shared cache for the trimmed (wire- form) table, matching `VERBOSE_TABLE` above.)
-src/sizes.rs	VERBOSE_TABLE	once: value computed once; no lock is held after init (pm-v3.1 PR8 (issue #1174) — shared one-shot cache for the verbose table.)
 src/spawn_audit.rs	SPAWN_AUDIT_DB_PATH	once: value computed once; no lock is held after init (Process-wide audit DB path, seeded once at boot by [`seed_spawn_audit_db_path`].)
 src/storage/admission_hook.rs	HOOK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/storage/agent_projection.rs	PROJECTION_SQL	once: value computed once; no lock is held after init

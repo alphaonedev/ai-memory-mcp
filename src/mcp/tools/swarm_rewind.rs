@@ -332,7 +332,7 @@ pub fn handle_swarm_rewind_with_auto_freeze(
         else {
             return Err(SwarmRewindError(resolved_target_not_found(to, target_kind)));
         };
-        if !crate::visibility::caller_owns_for_mutation(
+        if !crate::identity::owner_stamp::caller_owns_for_mutation(
             &root,
             &caller,
             false,

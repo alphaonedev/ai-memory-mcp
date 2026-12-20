@@ -151,7 +151,7 @@ pub async fn detect_contradiction_http(
         }
         let (winner, loser) = crate::decision::pick_contradiction_winner_loser(&mem_a, &mem_b);
         if let Some(ref c) = caller
-            && !crate::visibility::caller_owns_for_mutation(
+            && !crate::identity::owner_stamp::caller_owns_for_mutation(
                 loser,
                 c,
                 false,
@@ -251,7 +251,7 @@ async fn detect_contradiction_pg(
         #[cfg_attr(not(feature = "sal-postgres"), allow(unused_variables))]
         let (winner, loser) = crate::decision::pick_contradiction_winner_loser(&mem_a, &mem_b);
         if !ctx.bypass_visibility
-            && !crate::visibility::caller_owns_for_mutation(
+            && !crate::identity::owner_stamp::caller_owns_for_mutation(
                 loser,
                 ctx.effective_principal(),
                 false,

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod action;
+pub mod attest_level;
 pub mod audit;
 pub mod audit_stage;
 pub mod capture_turn;
@@ -11,14 +12,17 @@ pub(crate) mod config_section_types;
 pub mod crdt_field_clock;
 pub mod crdt_merge;
 pub mod crdt_primitives;
+pub mod default_namespace;
 pub mod dequarantine;
 pub mod field_names;
 pub mod fts_integrity_status;
+pub mod governance_refusal;
 pub mod layer_consts;
 pub mod link;
 pub mod mcp_names;
 pub mod memory;
 pub mod namespace;
+pub mod owner_stamp;
 pub(crate) mod protocol_names;
 pub mod recall_filters;
 pub mod recall_request;
@@ -29,7 +33,9 @@ pub mod routine;
 pub(crate) mod sal_pure;
 pub mod sentinels;
 pub mod signal;
+pub mod signed_event;
 pub mod skill;
+pub mod storage_dtos;
 pub mod subsystem_consts;
 pub mod tag;
 pub mod tokens;

@@ -927,39 +927,7 @@ pub fn clear_active_permission_rules_for_test() {
 /// The wire shape is preserved byte-identical to the pre-#971
 /// `format!()` output so existing test expectations + client
 /// substring-matches remain valid.
-#[must_use]
-pub fn deny_message(action: &str, gate: DenyGate, reason: &str) -> String {
-    let gate_str = gate.as_str();
-    let mut out = String::with_capacity(action.len() + 12 + gate_str.len() + 2 + reason.len());
-    out.push_str(action);
-    out.push_str(" denied by ");
-    out.push_str(gate_str);
-    out.push_str(": ");
-    out.push_str(reason);
-    out
-}
-
-/// Which gate produced a refusal — controls the `"denied by X"`
-/// substring in the message built by [`deny_message`]. Closed set so
-/// the wire contract cannot drift via free-form string literals.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DenyGate {
-    /// K9 / namespace-standard rule refusal.
-    PermissionRule,
-    /// Substrate governance-level refusal (e.g. `enforce_governance`
-    /// returning `GovernanceDecision::Deny`).
-    Governance,
-}
-
-impl DenyGate {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            DenyGate::PermissionRule => "permission rule",
-            DenyGate::Governance => crate::models::field_names::GOVERNANCE,
-        }
-    }
-}
+pub use crate::models::governance_refusal::{DenyGate, deny_message};
 
 // ---------------------------------------------------------------------------
 // Tests — unit-level coverage for the matcher + combiner.

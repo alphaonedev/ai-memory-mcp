@@ -32,8 +32,7 @@ pub(in crate::storage::row_attest) const TABLE_UNSIGNED_CUTOVER_SQL: &str = "SEL
 pub const ATTEST_FN: &str = "ai_memory_row_attest_10040";
 
 /// Prefix of every refusal the funnel returns (C-4 exact error).
-pub const ROW_ATTEST_REFUSAL_PREFIX: &str =
-    "ATTESTATION_FAILED: row attestation (#10040) refused this write";
+pub use crate::errors::session_signer_funnel::ROW_ATTEST_REFUSAL_PREFIX;
 
 /// Refusal: the database has no `row_attestations` cutover for the table.
 pub const REFUSE_NO_CUTOVER: &str = "the table has no cutover watermark";

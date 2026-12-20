@@ -281,7 +281,7 @@ pub(super) fn handle_delete(
     // (pinned by recipient_gate_derived_from_namespace_3730). Mirrors the HTTP
     // delete-side gate and both SAL stores.
     if let Some(caller) = crate::identity::resolve_read_visibility_caller() {
-        if !crate::visibility::caller_owns_for_mutation(
+        if !crate::identity::owner_stamp::caller_owns_for_mutation(
             &target,
             &caller,
             crate::visibility::inbox_delete_retains(&target.namespace),
