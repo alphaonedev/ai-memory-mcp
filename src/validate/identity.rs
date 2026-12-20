@@ -59,22 +59,22 @@ use super::{
 ///   in cross-tenant gates, so wire spoofing it would let the caller
 ///   silently claim ownership of legacy-unowned rows).
 pub const RESERVED_AGENT_IDS: &[&str] = &[
-    crate::identity::sentinels::DAEMON_PRINCIPAL,
-    crate::identity::sentinels::SYSTEM_PRINCIPAL,
-    crate::identity::sentinels::FEDERATION_CATCHUP,
-    crate::identity::sentinels::SUBSCRIPTION_DISPATCH,
-    crate::identity::sentinels::AI_HTTP_INTERNAL,
-    crate::identity::sentinels::AI_MIGRATE,
-    crate::identity::sentinels::EXPORT_INTERNAL,
-    crate::identity::sentinels::GOVERNANCE_INTERNAL,
-    crate::identity::sentinels::EMBEDDING_BACKFILL,
-    crate::identity::sentinels::WAKE_HUB_PRODUCER,
+    crate::models::sentinels::DAEMON_PRINCIPAL,
+    crate::models::sentinels::SYSTEM_PRINCIPAL,
+    crate::models::sentinels::FEDERATION_CATCHUP,
+    crate::models::sentinels::SUBSCRIPTION_DISPATCH,
+    crate::models::sentinels::AI_HTTP_INTERNAL,
+    crate::models::sentinels::AI_MIGRATE,
+    crate::models::sentinels::EXPORT_INTERNAL,
+    crate::models::sentinels::GOVERNANCE_INTERNAL,
+    crate::models::sentinels::EMBEDDING_BACKFILL,
+    crate::models::sentinels::WAKE_HUB_PRODUCER,
     // #8443 (sec S1): the writer id every background pass (curator,
     // compaction, reflection, persona, autonomy) writes under. A wire caller
     // that could claim it would have its rows read as the substrate's own
     // (owner content) by those passes.
-    crate::identity::sentinels::AI_CURATOR,
-    crate::identity::hub_delegation::A2A_HUB_SCOPE,
+    crate::models::sentinels::AI_CURATOR,
+    crate::models::sentinels::A2A_HUB_SCOPE,
     // #8443 (sec M4): the content-principal words `owner` / `unknown` /
     // `mixed` are NOT reserved agent ids. An agent named `owner` stays a valid
     // writer; the grounding seam (`ContentPrincipal::from_agent_id_or_unknown`)
@@ -175,7 +175,7 @@ pub fn validate_agent_id(agent_id: &str) -> Result<()> {
     // the daemon's own keypair load (via `validate_agent_id_shape`)
     // skip this reserved-name reject by design.
     let hub_scoped_form = agent_id
-        .strip_prefix(crate::identity::hub_delegation::A2A_HUB_SCOPE)
+        .strip_prefix(crate::models::sentinels::A2A_HUB_SCOPE)
         .is_some_and(|suffix| suffix.starts_with('/'));
     if RESERVED_AGENT_IDS.contains(&agent_id) || hub_scoped_form {
         bail!(
@@ -199,7 +199,7 @@ pub fn validate_agent_id(agent_id: &str) -> Result<()> {
 ///
 /// Returns the [`validate_agent_id`] error (or the shape error) unchanged.
 pub fn validate_reflect_writer(agent_id: &str, internal: bool) -> Result<()> {
-    if internal && agent_id == crate::identity::sentinels::AI_CURATOR {
+    if internal && agent_id == crate::models::sentinels::AI_CURATOR {
         validate_agent_id_shape(agent_id)
     } else {
         validate_agent_id(agent_id)

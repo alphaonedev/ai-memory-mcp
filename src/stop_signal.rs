@@ -31,7 +31,7 @@ pub const SIGNAL_NAME_TERM: &str = "SIGTERM";
 /// the `mcp` listeners use, so one switch drives every unix verb. The
 /// non-unix Ctrl-C path has no injected failure.
 #[cfg(any(test, debug_assertions))]
-pub const TEST_FAIL_REGISTER_ENV: &str = crate::mcp::shutdown::TEST_FAIL_STOP_INSTALL_ENV;
+pub const TEST_FAIL_REGISTER_ENV: &str = crate::models::sentinels::TEST_FAIL_STOP_INSTALL_ENV;
 
 /// Value of [`TEST_FAIL_REGISTER_ENV`] that fails every registration.
 #[cfg(all(unix, any(test, debug_assertions)))]

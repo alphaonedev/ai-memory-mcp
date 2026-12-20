@@ -26,6 +26,7 @@ pub mod reflection;
 pub mod replicated_version;
 pub mod routine;
 pub(crate) mod sal_pure;
+pub mod sentinels;
 pub mod signal;
 pub mod skill;
 pub mod subsystem_consts;

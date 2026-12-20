@@ -273,8 +273,7 @@ pub fn legacy_owner_admits_read(mem: &Memory, caller: &str, allow_inbox: bool) -
         .get(crate::META_KEY_AGENT_ID)
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
-    if owner.is_empty() || owner == caller || caller == crate::identity::sentinels::DAEMON_PRINCIPAL
-    {
+    if owner.is_empty() || owner == caller || caller == crate::models::sentinels::DAEMON_PRINCIPAL {
         return true;
     }
     if allow_inbox {

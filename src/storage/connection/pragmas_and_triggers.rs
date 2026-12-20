@@ -12,7 +12,7 @@ use super::WriteTxn;
 /// #2266 — exact, parse-tolerant RFC3339 instant projection for SQLite KG
 /// predicates. Returning NULL for malformed text makes comparisons fail
 /// closed without modifying the H2-signed source bytes.
-pub const SQL_FN_RFC3339_EPOCH_MICROS: &str = "rfc3339_epoch_micros";
+pub use crate::models::sentinels::SQL_FN_RFC3339_EPOCH_MICROS;
 
 pub(super) fn register_valid_time_functions(conn: &Connection) -> rusqlite::Result<()> {
     use rusqlite::functions::FunctionFlags;

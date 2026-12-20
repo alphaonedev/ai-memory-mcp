@@ -136,7 +136,7 @@ const MEMORY_FIELDS: &[&str] = &[
 /// author is not the reader, else `unknown` when the provenance is unknowable.
 /// Empty means the reader's own unmarked content; with no reader there is no
 /// owner (sec M2), so no row renders empty.
-const CONTENT_PRINCIPAL_COLUMN: &str = crate::role_grounding::META_CONTENT_PRINCIPAL;
+const CONTENT_PRINCIPAL_COLUMN: &str = crate::models::sentinels::META_CONTENT_PRINCIPAL;
 
 /// Compact memory fields — omits timestamps for tighter output.
 /// Includes `agent_id` (pulled out of `metadata.agent_id`) so AI clients using
