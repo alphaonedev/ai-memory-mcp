@@ -838,3 +838,190 @@ async fn tls_helpers_cover_pem_identity_pins_and_client_builder_branches() {
     let valid_default = make_https(None);
     assert!(build_sync_client(&valid_default).await.is_ok());
 }
+
+#[test]
+fn attest_helpers_cover_claim_strip_tally_and_reconcile_branches() {
+    use super::attest::{
+        original_agent_claim, reconcile_inbound_attestation, resolve_sync_attestation_key,
+        strip_sync_pubkey_binding, write_attestation_tally,
+    };
+    use super::types::InboundAttestTally;
+    use crate::cli::CliOutput;
+
+    let env = TestEnv::fresh();
+    let conn = crate::db::open(&env.db_path).expect("open db");
+
+    let make_mem = |id: &str, content: &str, metadata: serde_json::Value| models::Memory {
+        cid: None,
+        valid_from: None,
+        valid_until: None,
+        id: id.to_string(),
+        tier: models::Tier::Mid,
+        namespace: "ns".to_string(),
+        title: "t".to_string(),
+        content: content.to_string(),
+        tags: vec![],
+        priority: 5,
+        confidence: 1.0,
+        source: "test".to_string(),
+        access_count: 0,
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        updated_at: "2026-01-01T00:00:00Z".to_string(),
+        last_accessed_at: None,
+        expires_at: None,
+        metadata,
+        reflection_depth: 0,
+        memory_kind: crate::models::MemoryKind::Observation,
+        entity_id: None,
+        persona_version: None,
+        citations: Vec::new(),
+        source_uri: None,
+        source_span: None,
+        confidence_source: crate::models::ConfidenceSource::CallerProvided,
+        confidence_signals: None,
+        confidence_decayed_at: None,
+        version: 1,
+        lifecycle_state: crate::models::LifecycleState::Open,
+    };
+
+    // original_agent_claim: Some vs None.
+    let mut mem = make_mem("m-sync-attest", "sync attest body", serde_json::json!({}));
+    assert_eq!(original_agent_claim(&mem), None);
+    if let Some(obj) = mem.metadata.as_object_mut() {
+        obj.insert("agent_id".into(), serde_json::json!("alice"));
+    }
+    assert_eq!(original_agent_claim(&mem).as_deref(), Some("alice"));
+
+    // Unattested row resolves no attestation key.
+    assert!(
+        resolve_sync_attestation_key(&conn, &mem, Some("alice"))
+            .unwrap()
+            .is_none()
+    );
+
+    // strip_sync_pubkey_binding: clean row is a no-op; unproven _agents binding strips.
+    let mut stripped = 0usize;
+    strip_sync_pubkey_binding(&mut mem, &mut stripped);
+    assert_eq!(stripped, 0);
+    mem.namespace = crate::models::AGENTS_NAMESPACE.to_string();
+    mem.title = crate::models::agent_registration_title("alice");
+    if let Some(obj) = mem.metadata.as_object_mut() {
+        obj.insert(
+            crate::models::field_names::AGENT_PUBKEY.into(),
+            serde_json::json!("deadbeef"),
+        );
+        obj.insert("attest_level".into(), serde_json::json!("agent_attested"));
+    }
+    strip_sync_pubkey_binding(&mut mem, &mut stripped);
+    assert_eq!(stripped, 1);
+
+    // reconcile_inbound_attestation: forged/malformed signature skips the row.
+    let mut tally = InboundAttestTally::default();
+    let mut forged = make_mem(
+        "m-sync-forged",
+        "forged body",
+        serde_json::json!({
+            "agent_id": "alice",
+            "attest_level": "agent_attested",
+            "write_signature": "not-valid-sig",
+        }),
+    );
+    assert!(!reconcile_inbound_attestation(
+        &mut forged,
+        Some("alice"),
+        true,
+        None,
+        &mut tally,
+    ));
+    assert_eq!(tally.forged_skipped, 1);
+
+    // reconcile_inbound_attestation: unsigned agent_attested claim downgrades and keeps row.
+    let mut unsigned_claim = make_mem(
+        "m-sync-downgrade",
+        "downgrade body",
+        serde_json::json!({
+            "agent_id": "alice",
+            "attest_level": "agent_attested",
+        }),
+    );
+    assert!(reconcile_inbound_attestation(
+        &mut unsigned_claim,
+        Some("alice"),
+        true,
+        None,
+        &mut tally,
+    ));
+    assert_eq!(tally.downgraded, 1);
+
+    // write_attestation_tally: zero tally emits nothing.
+    let mut zero_out = Vec::new();
+    let mut zero_err = Vec::new();
+    write_attestation_tally(
+        &mut CliOutput {
+            stdout: &mut zero_out,
+            stderr: &mut zero_err,
+        },
+        &InboundAttestTally::default(),
+    )
+    .unwrap();
+    assert!(zero_out.is_empty());
+
+    // write_attestation_tally: all four counters emit their operator notices.
+    tally.pubkey_bindings_stripped = 2;
+    tally.key_history_refused = 3;
+    let mut out_buf = Vec::new();
+    let mut err_buf = Vec::new();
+    write_attestation_tally(
+        &mut CliOutput {
+            stdout: &mut out_buf,
+            stderr: &mut err_buf,
+        },
+        &tally,
+    )
+    .unwrap();
+    let stdout = String::from_utf8(out_buf).unwrap();
+    assert!(stdout.contains("landed claimed"), "{stdout}");
+    assert!(
+        stdout.contains("SKIPPED: presented write_signature"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("public-key binding(s) stripped"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("key history unavailable"), "{stdout}");
+}
+
+#[tokio::test]
+async fn build_sync_client_accepts_valid_ca_cert_and_mtls_identity() {
+    let env = TestEnv::fresh();
+    let dir = env.db_path.parent().expect("db parent");
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let cert_pem = cert.cert.pem();
+    let key_pem = cert.signing_key.serialize_pem();
+    let cert_path = dir.join("valid-ca.pem");
+    let key_path = dir.join("valid-client.key");
+    std::fs::write(&cert_path, cert_pem.as_bytes()).unwrap();
+    std::fs::write(&key_path, key_pem.as_bytes()).unwrap();
+
+    // Valid CA cert + valid mTLS client identity builds cleanly in CaValidated mode.
+    let ca_mtls = SyncDaemonArgs {
+        peers: vec!["https://localhost:9077".to_string()],
+        interval: 2,
+        api_key: None,
+        batch_size: 100,
+        client_cert: Some(cert_path.clone()),
+        client_key: Some(key_path.clone()),
+        insecure_skip_server_verify: false,
+        ca_cert: Some(cert_path.clone()),
+    };
+    assert!(build_sync_client(&ca_mtls).await.is_ok());
+
+    // Valid PEM pair builds reqwest::Identity directly.
+    assert!(
+        sync_client_identity(Some(&cert_path), Some(&key_path))
+            .unwrap()
+            .is_some()
+    );
+    assert!(parse_ca_certificate(cert_pem.as_bytes(), &cert_path).is_ok());
+}
