@@ -542,8 +542,10 @@ impl McpTool for RoutineListTool {
 }
 
 #[cfg(test)]
+#[path = "routine_d1_6_1709_tests.rs"]
 mod routine_d1_6_1709_tests;
 #[cfg(test)]
+#[path = "routine_handler_tests.rs"]
 mod routine_handler_tests;
 
 #[cfg(test)]
