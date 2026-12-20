@@ -290,6 +290,7 @@ pub mod migrations;
 mod migrations_attested_fixture_tests;
 pub mod model_attest;
 pub mod notify_dedup;
+pub mod operator_key_load;
 // #4025 — federated approval committed only after its effect landed.
 mod pending_approve_execute_4025;
 pub mod pending_decision_sig_8542;

@@ -20,16 +20,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-/// Store-URL scheme prefix for the sqlite adapter.
-///
-/// \#2444 — HOISTED here out of [`crate::migrate`] (which is
-/// `#[cfg(feature = "sal")]`-gated, so it does not exist in a default build)
-/// because the ungated `backup` / `restore` fail-closed store guard has to
-/// sniff the configured store's scheme on EVERY build leg. `crate::migrate`
-/// re-exports this const, [`POSTGRES_URL_SCHEMES`] and [`is_postgres_url`]
-/// verbatim, so every pre-existing call site is unchanged and the literals
-/// still live in exactly one place (the pm-v3.1 no-hardcoded-literal rule).
-pub const SQLITE_URL_SCHEME: &str = "sqlite://";
+pub use crate::models::url_schemes::SQLITE_URL_SCHEME;
 
 /// Store-URL scheme prefixes the postgres adapter accepts. See
 /// [`SQLITE_URL_SCHEME`] for why this lives here rather than in
