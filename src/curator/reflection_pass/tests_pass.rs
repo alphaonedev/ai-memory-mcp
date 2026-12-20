@@ -1012,3 +1012,20 @@ async fn cov_i_run_reflection_pass_enabled_false_keypair_and_store_errors() {
         list_err.errors
     );
 }
+
+#[tokio::test]
+async fn cov_m_reflection_pass_logs_skipped_private_row() {
+    let (store, _dir) = open_db();
+    let conn = conn_of(&store);
+    let mut priv_mem = make_obs("cov-priv", "cov-vis", "T", "private obs", 2);
+    priv_mem.metadata = serde_json::json!({
+        "agent_id": "ai:alice",
+        (crate::META_KEY_SCOPE): "private",
+    });
+    crate::db::insert(&conn, &priv_mem).expect("insert private");
+    let llm = StubLlm::new("S");
+    let r = run_reflection_pass(&store, &llm, None, Some("cov-vis"), None, false, |_| true)
+        .await
+        .expect("pass ok");
+    assert_eq!(r.observations_scanned, 0);
+}

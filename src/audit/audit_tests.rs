@@ -482,3 +482,47 @@ fn cov_i_sink_init_rejects_overflow_tail_and_undo_failed_append_branches() {
     );
     shutdown_for_test();
 }
+
+#[test]
+fn cov_m_seq_mark_io_errors_and_append_only_ioctl() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"not-a-dir").expect("write blocker");
+
+    // Parent is a regular file -> non-NotFound ENOTDIR on read_seq_mark (227-228).
+    assert!(read_seq_mark(&blocker.join("x.seq")).is_err());
+
+    // Missing parent dir -> create_seq_mark error (295).
+    let missing_parent = dir.path().join("no-such-dir").join("x.seq");
+    assert!(open_seq_mark(&missing_parent, None, 1).is_err());
+
+    // Read-only File handle hits write_in_place error in advance (155-160), record (178), overwrite (192-197).
+    let ro_path = dir.path().join("ro.seq");
+    std::fs::write(&ro_path, seq_mark_record(1)).expect("seed ro.seq");
+    let ro_file = std::fs::File::open(&ro_path).expect("open read-only");
+    let mut ro_mark = SeqMark {
+        file: ro_file,
+        path: ro_path.clone(),
+        recorded: 1,
+        synced: 1,
+    };
+    assert!(ro_mark.advance(2).is_err());
+    assert!(ro_mark.record(3).is_err());
+    assert!(ro_mark.overwrite(4).is_err());
+
+    // Non-file path with existing=Some(1) -> open_seq_mark error (263).
+    assert!(open_seq_mark(&dir.path().join("missing-existing.seq"), Some(1), 2).is_err());
+
+    // Real file under unix exercises mark_append_only ioctl path (560-574).
+    // #5752: AppendOnlyScratch clears UF_APPEND / FS_APPEND_FL on every exit
+    // path (including panic) before `dir` drops so runners never keep an
+    // undeletable file.
+    #[cfg(unix)]
+    {
+        let target = dir.path().join("append.log");
+        std::fs::write(&target, b"line\n").expect("write target");
+        let _scratch =
+            super::append_only_scratch_5752_tests::AppendOnlyScratch::new(target.clone());
+        let _ = mark_append_only(&target);
+    }
+}

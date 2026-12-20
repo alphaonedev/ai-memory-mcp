@@ -128,3 +128,188 @@ fn key_ordering_is_lexicographic_via_btreemap() {
     .expect("encode none again");
     assert_eq!(no_peer, no_peer2);
 }
+
+#[test]
+fn cov_m_reflect_validation_and_caller_entrypoints() {
+    use super::{
+        ReflectError, ReflectHooks, ReflectInput, reflect_with_hooks, reflect_with_hooks_derived,
+        reflect_with_hooks_for_caller,
+    };
+    let conn = crate::storage::open(std::path::Path::new(":memory:")).expect("open");
+    let hooks = ReflectHooks::empty();
+    let base = || ReflectInput {
+        title: "t".into(),
+        content: "valid reflection body".into(),
+        tags: vec!["tag".into()],
+        priority: 5,
+        confidence: 0.5,
+        source: "consolidation".into(),
+        agent_id: "ai:alice".into(),
+        source_ids: vec!["00000000-0000-0000-0000-000000000001".into()],
+        namespace: Some("app".into()),
+        tier: crate::models::Tier::Mid,
+        metadata: serde_json::json!({}),
+    };
+    let mut bad = base();
+    bad.content = String::new();
+    assert!(matches!(
+        reflect_with_hooks(&conn, &bad, &hooks),
+        Err(ReflectError::Validation(_))
+    ));
+    let mut bad = base();
+    bad.priority = 99;
+    assert!(matches!(
+        reflect_with_hooks(&conn, &bad, &hooks),
+        Err(ReflectError::Validation(_))
+    ));
+    let mut bad = base();
+    bad.confidence = 2.0;
+    assert!(matches!(
+        reflect_with_hooks(&conn, &bad, &hooks),
+        Err(ReflectError::Validation(_))
+    ));
+    let mut bad = base();
+    bad.source = "bad source!".into();
+    assert!(matches!(
+        reflect_with_hooks(&conn, &bad, &hooks),
+        Err(ReflectError::Validation(_))
+    ));
+    let mut bad = base();
+    bad.agent_id = "bad id!".into();
+    assert!(matches!(
+        reflect_with_hooks(&conn, &bad, &hooks),
+        Err(ReflectError::Validation(_))
+    ));
+    let mut bad = base();
+    bad.source_ids.clear();
+    assert!(matches!(
+        reflect_with_hooks(&conn, &bad, &hooks),
+        Err(ReflectError::Validation(_))
+    ));
+    let mut bad = base();
+    bad.source_ids = vec!["not-a-uuid!".into()];
+    assert!(matches!(
+        reflect_with_hooks(&conn, &bad, &hooks),
+        Err(ReflectError::Validation(_))
+    ));
+    let mut bad = base();
+    bad.source_ids = vec![
+        "00000000-0000-0000-0000-000000000001".into(),
+        "00000000-0000-0000-0000-000000000001".into(),
+    ];
+    assert!(matches!(
+        reflect_with_hooks(&conn, &bad, &hooks),
+        Err(ReflectError::Validation(_))
+    ));
+    let mut bad = base();
+    bad.namespace = Some("INVALID NS!".into());
+    assert!(matches!(
+        reflect_with_hooks(&conn, &bad, &hooks),
+        Err(ReflectError::Validation(_))
+    ));
+    let mut bad = base();
+    bad.metadata = serde_json::json!("not-an-object");
+    assert!(matches!(
+        reflect_with_hooks(&conn, &bad, &hooks),
+        Err(ReflectError::Validation(_))
+    ));
+
+    // Direct reflect() shim + bad namespace (empty) + caller/derived/internal entrypoints.
+    let mut empty_ns = base();
+    empty_ns.namespace = Some("   ".into());
+    assert!(matches!(
+        super::reflect(&conn, &empty_ns),
+        Err(ReflectError::Validation(_))
+    ));
+    assert!(matches!(
+        super::reflect(&conn, &base()),
+        Err(ReflectError::SourceNotFound(_))
+    ));
+    // Caller & derived entrypoints + internal SAL hooks hit SourceRead arms.
+    assert!(matches!(
+        reflect_with_hooks_for_caller(&conn, &base(), &hooks, Some("ai:alice")),
+        Err(ReflectError::SourceNotFound(_))
+    ));
+    assert!(matches!(
+        reflect_with_hooks_derived(&conn, &base(), &hooks, "ai:alice"),
+        Err(ReflectError::SourceNotFound(_))
+    ));
+    #[cfg(feature = "sal")]
+    {
+        assert!(matches!(
+            super::reflect_with_hooks_internal(&conn, &base(), &hooks),
+            Err(ReflectError::SourceNotFound(_))
+        ));
+        assert!(matches!(
+            super::reflect_with_hooks_derived_internal(&conn, &base(), &hooks, "ai:alice"),
+            Err(ReflectError::SourceNotFound(_))
+        ));
+    }
+
+    // Valid collective source: hits caller visibility predicate (339-340),
+    // namespace=None defaulting to source namespace (368), and pre_reflect Allow/Deny (393-396).
+    let src_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    let src_mem = crate::models::Memory {
+        cid: None,
+        valid_from: None,
+        valid_until: None,
+        id: src_id.clone(),
+        tier: crate::models::Tier::Mid,
+        namespace: "app".into(),
+        title: "src".into(),
+        content: "collective source content".into(),
+        tags: vec![],
+        priority: 5,
+        confidence: 1.0,
+        source: "consolidation".into(),
+        access_count: 0,
+        created_at: now.clone(),
+        updated_at: now,
+        last_accessed_at: None,
+        expires_at: None,
+        metadata: serde_json::json!({
+            "agent_id": "ai:alice",
+            (crate::META_KEY_SCOPE): "collective",
+        }),
+        reflection_depth: 0,
+        memory_kind: crate::models::MemoryKind::Observation,
+        entity_id: None,
+        persona_version: None,
+        citations: vec![],
+        source_uri: None,
+        source_span: None,
+        confidence_source: crate::models::ConfidenceSource::CallerProvided,
+        confidence_signals: None,
+        confidence_decayed_at: None,
+        version: 1,
+        lifecycle_state: crate::models::LifecycleState::Open,
+    };
+    crate::storage::insert(&conn, &src_mem).expect("insert source");
+    let mut with_default_ns = base();
+    with_default_ns.source_ids = vec![src_id];
+    with_default_ns.namespace = None;
+    let deny_hooks = ReflectHooks {
+        pre_reflect: Some(Box::new(|_| {
+            crate::store::sal_reflect::ReflectHookDecision::Deny {
+                reason: "cov-deny".into(),
+                code: -32000,
+            }
+        })),
+        ..Default::default()
+    };
+    assert!(matches!(
+        reflect_with_hooks_for_caller(&conn, &with_default_ns, &deny_hooks, Some("ai:alice")),
+        Err(ReflectError::HookVeto { .. })
+    ));
+    let allow_hooks = ReflectHooks {
+        pre_reflect: Some(Box::new(|_| {
+            crate::store::sal_reflect::ReflectHookDecision::Allow
+        })),
+        ..Default::default()
+    };
+    assert!(
+        reflect_with_hooks_for_caller(&conn, &with_default_ns, &allow_hooks, Some("ai:alice"))
+            .is_ok()
+    );
+}
