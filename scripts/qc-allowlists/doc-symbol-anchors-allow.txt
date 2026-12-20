@@ -55,3 +55,6 @@ docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/tls.rs:1200          
 docs/compliance/_inventory/v0.7.0-summary.md src/models/memory.rs:482                              #10749 pre-P3B line anchor in frozen compliance inventory (now src/models/memory.rs:132)
 docs/compliance/_inventory/v1.0.0-summary.md src/models/memory.rs:1097                             #10749 pre-P3B line anchor in frozen compliance inventory (now src/models/memory.rs:247)
 docs/v1.0.0/test-campaign-performance/README.md src/signed_events.rs:2454                          #10749 historical campaign report file:line pre-P3B (now src/signed_events/verdicts.rs)
+docs/reference/ARCHITECTURE_REFERENCE.md src/store/types.rs::PoolConfig                            #10749 Phase 3A 3A-2c-config lift (frozen doc; defined in src/models/config_section_types.rs, re-exported in src/store/types.rs)
+docs/reference/ARCHITECTURE_REFERENCE.md src/store/types.rs::DEFAULT_MAX_CONNECTIONS               #10749 Phase 3A 3A-2c-config lift (frozen doc; defined in src/models/config_section_types.rs, re-exported in src/store/types.rs)
+docs/reference/ARCHITECTURE_REFERENCE.md src/store/types.rs::DEFAULT_MIN_CONNECTIONS               #10749 Phase 3A 3A-2c-config lift (frozen doc; defined in src/models/config_section_types.rs, re-exported in src/store/types.rs)

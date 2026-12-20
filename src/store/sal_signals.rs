@@ -17,8 +17,7 @@ use crate::models::LifecycleState;
 
 // ---- Corroboration ---------------------------------------------------------
 
-/// Metadata key storing the serialized [`CorroborationRecord`].
-pub const CORROBORATION_METADATA_KEY: &str = "corroboration";
+pub use crate::models::config_section_types::CORROBORATION_METADATA_KEY;
 
 /// Optional metadata key storing the writer's model family at create time.
 pub const MODEL_FAMILY_METADATA_KEY: &str = "model_family";

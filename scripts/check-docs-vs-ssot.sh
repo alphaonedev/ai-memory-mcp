@@ -266,7 +266,7 @@ CANONICAL_CORE_TOOL_COUNT=$(
 
 # HookEvent variants — count `pub enum HookEvent` body lines
 CANONICAL_HOOK_EVENTS=$(
-    awk '/^pub enum HookEvent/,/^}/' src/hooks/events.rs 2>/dev/null \
+    awk '/^pub enum HookEvent/,/^}/' src/models/config_section_types.rs 2>/dev/null \
         | grep -cE '^    [A-Z][a-zA-Z0-9]*,$'
 )
 
@@ -2312,7 +2312,7 @@ EOF
             tn::G,
         ],
 PROFILEEOF
-    # One variant per line (matching the real src/hooks/events.rs shape) so
+    # One variant per line (matching the real config_section_types.rs shape) so
     # the CANONICAL_HOOK_EVENTS `awk | grep -c '^    [A-Z]...,$'` extraction
     # actually matches >0 lines. A single joined line here (the pre-#12
     # fixture shape) makes that grep -c return zero matches; grep exits 1
@@ -2320,7 +2320,8 @@ PROFILEEOF
     # BEFORE any narrative rule ever runs — the self-test was then only
     # "passing" because a nonzero exit from that unrelated abort looked
     # identical to "the gate caught the contrived drift".
-    cat > src/hooks/events.rs <<'HOOKEOF'
+    # Write both paths so the frozen pre-fix #2492 fixture still finds hooks/events.rs.
+    tee src/models/config_section_types.rs > src/hooks/events.rs <<'HOOKEOF'
 pub enum HookEvent {
     A,
     B,
