@@ -52,7 +52,8 @@ CERT_DOC = "docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md"
 FLOOR_BUILD_GIB = 120
 FLOOR_ROOT_GIB = 60
 
-# Batch-6 baseline (cert-385da3a05/test-results.txt). A difference is logged as COUNT_DIFF, never silently accepted.
+# Current tree count (8c84d4f5a399; enterprise_federation_posture includes +1
+# substring match in effective_policy.rs). Differences are logged as COUNT_DIFF.
 BINS = {
     "boot_fail_closed_config_3166": 15,
     "doctor_posture_exit_code_3003": 2,
@@ -63,9 +64,9 @@ BINS = {
     "federation_write_ns_scope_2447": 6,
     "posture_control15_pg_resolution_3106": 3,
 }
-LIBS = {"enterprise_federation_posture": 37, "federation::peer_posture": 5, "cli::backup::tests": 81}
+LIBS = {"enterprise_federation_posture": 60, "federation::peer_posture": 5, "cli::backup::tests": 81}
 PG_BIN = ("posture_control15_pg_resolution_3106", 4)
-PG_LIB = ("enterprise_federation_posture", 39)
+PG_LIB = ("enterprise_federation_posture", 63)
 RESULT_RE = re.compile(r"^test result: (\w+)\. (\d+) passed; (\d+) failed", re.M)
 
 
