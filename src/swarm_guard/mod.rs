@@ -991,7 +991,7 @@ pub fn emit_trip_audit_sqlite(conn: &rusqlite::Connection, snap: &TripSnapshot) 
             conn,
             true,
             "system:swarm-guard",
-            crate::storage::record_stop::SCOPE_RECORD_PLANE,
+            crate::models::record_stop_consts::SCOPE_RECORD_PLANE,
         )
     {
         tracing::warn!(

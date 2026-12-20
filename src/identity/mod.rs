@@ -150,6 +150,7 @@ pub mod lineage;
 // and no schema migration this stage. The v1 map-based `sign` path is
 // untouched and never cross-verifies with v2 (distinct domain tag).
 pub mod cbor_array;
+pub mod checkpoint_attest;
 pub mod hub_authority;
 pub mod hub_cache;
 /// v1.0.0 #3468 (EPIC #3466) — the scoped `a2a-hub/join/v1` delegation: a

@@ -18,48 +18,13 @@
 //! attested-resolution signing logic lands in a subsequent unit.
 
 use crate::identity::keypair::AgentKeypair;
-use crate::identity::sign::{SignableCheckpointResolution, sign_checkpoint_resolution};
-use crate::identity::verify::verify_checkpoint_resolution;
 use crate::models::{Checkpoint, CheckpointState, ConditionType};
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// Build the [`SignableCheckpointResolution`] view of a [`Checkpoint`] — the
-/// immutable-once-resolved fields the resolution signature commits to,
-/// borrowing from `cp`. Shared by [`sign_resolution_into`] (outbound) and
-/// [`verify`] (inbound) so both commit to byte-identical canonical bytes —
-/// the same shared-view discipline [`crate::signals::signable`] uses for the
-/// signed-signal surface.
-///
-/// FED-RQ-01 (#1936) — also consumed by the federation receive funnel to
-/// re-derive the canonical bytes an inbound resolution's attestation must
-/// verify against the resolver's ENROLLED key, so `pub(crate)`.
-pub(crate) fn resolution_signable(cp: &Checkpoint) -> SignableCheckpointResolution<'_> {
-    SignableCheckpointResolution {
-        checkpoint_id: &cp.id,
-        namespace: &cp.namespace,
-        state: cp.state.as_str(),
-        resolved_by: cp.resolved_by.as_deref().unwrap_or(""),
-        resolution: cp.resolution.as_deref(),
-        resolved_at: cp.resolved_at.unwrap_or(0),
-    }
-}
-
-/// Sign `cp`'s resolution in place with `keypair`'s private key.
-///
-/// Builds the [`SignableCheckpointResolution`] view, signs the canonical CBOR
-/// via [`sign_checkpoint_resolution`], then sets `cp.signature` to the 64-byte
-/// signature and `cp.resolver_pubkey` to the signer's 32 public-key bytes.
-/// Mirrors [`crate::signals::sign_into`] for the signed-signal surface.
-///
-/// # Errors
-/// Returns the [`sign_checkpoint_resolution`] error when `keypair` is
-/// public-only (`can_sign() == false`) or the CBOR encode fails.
-pub fn sign_resolution_into(cp: &mut Checkpoint, keypair: &AgentKeypair) -> anyhow::Result<()> {
-    let sig = sign_checkpoint_resolution(keypair, &resolution_signable(cp))?;
-    cp.signature = sig;
-    cp.resolver_pubkey = keypair.public.to_bytes().to_vec();
-    Ok(())
-}
+/// Canonical checkpoint-resolution attestation helpers (re-exported from L1
+/// `crate::identity::checkpoint_attest` so callers stay compatible).
+pub(crate) use crate::identity::checkpoint_attest::resolution_signable;
+pub use crate::identity::checkpoint_attest::{sign_resolution_into, verify};
 
 /// #3007 (Wave-2 Cluster B) — persist an EXTERNALLY-produced resolution
 /// attestation (a detached operator Ed25519 signature + the resolver's ENROLLED
@@ -118,21 +83,6 @@ pub fn withhold_daemon_signature(cp: &Checkpoint) -> bool {
     cp.condition_type == ConditionType::EpochAdvance
         && (crate::security_profile::is_asi_hard()
             || crate::enterprise_federation_posture::enterprise_federation_posture_required())
-}
-
-/// Verify a checkpoint's Ed25519 attested-resolution signature against its
-/// embedded `resolver_pubkey`.
-///
-/// Returns `false` for an unattested checkpoint (empty `signature` OR empty
-/// `resolver_pubkey`) and for any signature that does not validate against the
-/// re-derived canonical resolution bytes. Never panics. Mirrors
-/// [`crate::signals::verify`].
-#[must_use]
-pub fn verify(cp: &Checkpoint) -> bool {
-    if cp.signature.is_empty() || cp.resolver_pubkey.is_empty() {
-        return false;
-    }
-    verify_checkpoint_resolution(&resolution_signable(cp), &cp.signature, &cp.resolver_pubkey)
 }
 
 /// SELECT column list for the `checkpoints` table, in the canonical order
