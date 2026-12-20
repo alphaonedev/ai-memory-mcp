@@ -26,7 +26,7 @@ pub const HUB_REVOKE_EVENT: &str = "identity.hub_revoke";
 /// Refuses missing, unproven, closed, malformed or future history.
 pub fn entry(
     agent_id: &str,
-    history: &[crate::storage::AgentPubkeyVersion],
+    history: &[crate::models::pubkey_history::AgentPubkeyVersion],
     mut revoked_keys: Vec<String>,
     readable_prefixes: Vec<String>,
     now: &str,
@@ -237,7 +237,7 @@ pub fn derive_sqlite(conn: &rusqlite::Connection, agents: &[String]) -> Result<A
     for agent in agents {
         crate::validate::validate_agent_id_shape(agent)?;
         let history = crate::db::agent_pubkey_versions(conn, agent)?;
-        crate::storage::select_agent_pubkey_version_at(&history, &now)?;
+        crate::identity::pubkey_version::select_agent_pubkey_version_at(&history, &now)?;
         if super::hub_authority::current_issuer(agent, &history, &now).is_err() {
             continue;
         }
@@ -348,10 +348,9 @@ pub fn publish(path: &Path, snapshot: &AllowlistFile) -> Result<()> {
     file.persist(path).map_err(|error| error.error)?;
     // #10214: a failed directory fsync is "written, not confirmed durable";
     // the new snapshot stays and the error says so.
-    crate::storage::snapshot_file::require_durable(crate::storage::snapshot_file::sync_parent_dir(
-        path,
-        HUB_SNAPSHOT_WHAT,
-    ))
+    crate::models::snapshot_durability::require_durable(
+        crate::storage::snapshot_file::sync_parent_dir(path, HUB_SNAPSHOT_WHAT),
+    )
 }
 
 /// The `what` of the hub allowlist snapshot in a publish error (#10214).

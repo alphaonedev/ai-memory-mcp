@@ -227,7 +227,7 @@ pub fn reconcile_imported_attestation(
     staged: &mut Memory,
     original_claim: Option<&str>,
     strip_wire_identity_key: bool,
-    resolved_pubkeys: Option<&crate::storage::AttestationPubkeyAt>,
+    resolved_pubkeys: Option<&crate::models::pubkey_history::AttestationPubkeyAt>,
 ) -> ImportAttestOutcome {
     use crate::models::field_names;
 

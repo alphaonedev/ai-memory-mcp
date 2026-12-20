@@ -681,7 +681,7 @@ pub(crate) fn archive_public_key_idempotent_at(
         return Ok(existing);
     }
     let (path, durability) = archive_public_key_at(dir, agent_id, pub_bytes, ts)?;
-    crate::storage::snapshot_file::require_durable(durability)?;
+    crate::models::snapshot_durability::require_durable(durability)?;
     Ok(path)
 }
 

@@ -312,22 +312,22 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: notify idempotency key",
     ),
     (
-        "src/storage/row_attest/anchor.rs",
+        "src/identity/row_attest_anchor.rs",
         "if !verifies(&k.key) {",
         "unrelated: trust-anchor Ed25519 key",
     ),
     (
-        "src/storage/row_attest/anchor.rs",
+        "src/identity/row_attest_anchor.rs",
         "if verifies(&k.key) {",
         "unrelated: trust-anchor Ed25519 key",
     ),
     (
-        "src/storage/row_attest/anchor.rs",
+        "src/identity/row_attest_anchor.rs",
         "k.check_window(at, true).map(|()| &k.key)",
         "unrelated: trust-anchor Ed25519 key",
     ),
     (
-        "src/storage/row_attest/anchor.rs",
+        "src/identity/row_attest_anchor.rs",
         "let id = key_id_of(&key.key);",
         "unrelated: trust-anchor Ed25519 key",
     ),

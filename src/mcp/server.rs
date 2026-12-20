@@ -242,7 +242,7 @@ pub fn run_mcp_server(
     // naming `ai-memory reown` as the fix. No-op when the env id is unset
     // (single-operator trust-all default). The `?` makes the refuse posture
     // abort MCP startup before the stdio loop opens.
-    crate::identity::enforce_owner_lockout_guard(&conn)?;
+    crate::storage::lockout::enforce_owner_lockout_guard(&conn)?;
     // #4285 — boot WARN listing every corrupt governance standard.
     crate::storage::boot_warn_corrupt_governance_standards(&conn);
 

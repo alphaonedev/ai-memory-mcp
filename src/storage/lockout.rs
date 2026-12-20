@@ -4,7 +4,7 @@
 //! #1720 B3 — boot-time owner-lockout probe.
 //!
 //! A read-only COUNT over the indexed visibility generated columns that
-//! tells the boot guard ([`crate::identity::enforce_owner_lockout_guard`])
+//! tells the boot guard ([`enforce_owner_lockout_guard`])
 //! how many pre-existing `scope=private` rows would become invisible to a
 //! freshly-configured `AI_MEMORY_AGENT_ID` caller. Split out of the
 //! oversized `storage/mod.rs` per the qual_10 module-size ceiling.
@@ -63,6 +63,45 @@ pub fn count_private_rows_hidden_from(
         )
         .optional()?;
     Ok((hidden, sample))
+}
+
+/// #1720 B3 — boot-time owner-lockout guard. Moved from `identity` to L3
+/// `storage::lockout` so `identity` holds zero upward `storage` edge.
+///
+/// # Errors
+///
+/// Returns an error only when a lockout is detected AND
+/// [`crate::identity::require_owned_rows_enabled`] is true (refuse-on-lockout
+/// posture), or when the underlying COUNT query fails.
+pub fn enforce_owner_lockout_guard(conn: &Connection) -> Result<()> {
+    let Some(caller) = crate::identity::resolve_read_visibility_caller() else {
+        return Ok(());
+    };
+    let (hidden, sample) = count_private_rows_hidden_from(conn, &caller)?;
+    if hidden == 0 {
+        return Ok(());
+    }
+    let owned_by = sample.map_or_else(
+        || "(unowned rows)".to_string(),
+        |s| format!("e.g. owned by `{s}`"),
+    );
+    let detail = format!(
+        "AI_MEMORY_AGENT_ID is set to `{caller}`, but {hidden} private \
+         row(s) in this database are NOT owned by it ({owned_by}). With \
+         read-path ownership filtering those rows are HIDDEN from `{caller}` \
+         — the operator self-lockout trap (#1720). Re-own them first:\n    \
+         ai-memory reown --namespace <ns> --to {caller} --take-owned --yes\n  \
+         (the bare command adopts only rows with NO owner, #3694; --dry-run \
+         to preview what would move and from whom)."
+    );
+    if crate::identity::require_owned_rows_enabled() {
+        anyhow::bail!(
+            "ai-memory: refusing to start ({} set) — {detail}",
+            crate::identity::ENV_REQUIRE_OWNED_ROWS
+        );
+    }
+    eprintln!("ai-memory: WARN (#1720 B3 owner-lockout) — {detail}");
+    Ok(())
 }
 
 #[cfg(test)]

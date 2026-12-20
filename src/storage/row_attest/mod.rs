@@ -912,10 +912,7 @@ pub struct Attestation {
 }
 
 /// SHA-256 (hex) of a public key: the `key_id` bound into a preimage.
-#[must_use]
-pub fn key_id_of(public: &ed25519_dalek::VerifyingKey) -> String {
-    hex::encode(Sha256::digest(public.to_bytes()))
-}
+pub use crate::identity::row_attest_anchor::key_id_of;
 
 /// The signed bytes of one attestation (C-1).
 #[must_use]

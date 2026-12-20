@@ -199,6 +199,8 @@ pub mod owner_stamp;
 // non-memory objects (skill lineages, routines, agent roster entries).
 pub mod node_id;
 pub mod object_owner;
+pub mod pubkey_version;
+pub mod row_attest_anchor;
 
 /// Environment variable override for `agent_id` (used by CLI via clap's
 /// `env = "AI_MEMORY_AGENT_ID"`; read directly for MCP fallback).
@@ -785,7 +787,7 @@ pub fn is_admin_agent(caller: &str) -> bool {
 
 /// #1720 B3 — env flag that turns a detected boot-time owner-lockout into a
 /// hard REFUSAL instead of a WARN. Truthy (`1`/`true`/`yes`/`on`) makes
-/// [`enforce_owner_lockout_guard`] return an error (aborting MCP boot) when
+/// [`crate::storage::lockout::enforce_owner_lockout_guard`] return an error (aborting MCP boot) when
 /// `AI_MEMORY_AGENT_ID` is set but pre-existing private rows are owned by a
 /// different / pid-suffixed / unowned id. Default (unset) = WARN-only.
 pub const ENV_REQUIRE_OWNED_ROWS: &str = "AI_MEMORY_REQUIRE_OWNED_ROWS";
@@ -831,42 +833,6 @@ pub fn require_owned_rows_enabled() -> bool {
 /// Filtering itself is NOT changed here — this is purely an advisory probe
 /// over the rows the existing predicate would hide.
 ///
-/// # Errors
-///
-/// Returns an error only when a lockout is detected AND
-/// [`require_owned_rows_enabled`] is true (refuse-on-lockout posture), or
-/// when the underlying COUNT query fails.
-pub fn enforce_owner_lockout_guard(conn: &rusqlite::Connection) -> Result<()> {
-    let Some(caller) = resolve_read_visibility_caller() else {
-        return Ok(());
-    };
-    let (hidden, sample) = crate::storage::count_private_rows_hidden_from(conn, &caller)?;
-    if hidden == 0 {
-        return Ok(());
-    }
-    let owned_by = sample.map_or_else(
-        || "(unowned rows)".to_string(),
-        |s| format!("e.g. owned by `{s}`"),
-    );
-    let detail = format!(
-        "AI_MEMORY_AGENT_ID is set to `{caller}`, but {hidden} private \
-         row(s) in this database are NOT owned by it ({owned_by}). With \
-         read-path ownership filtering those rows are HIDDEN from `{caller}` \
-         — the operator self-lockout trap (#1720). Re-own them first:\n    \
-         ai-memory reown --namespace <ns> --to {caller} --take-owned --yes\n  \
-         (the bare command adopts only rows with NO owner, #3694; --dry-run \
-         to preview what would move and from whom)."
-    );
-    if require_owned_rows_enabled() {
-        anyhow::bail!(
-            "ai-memory: refusing to start ({} set) — {detail}",
-            ENV_REQUIRE_OWNED_ROWS
-        );
-    }
-    eprintln!("ai-memory: WARN (#1720 B3 owner-lockout) — {detail}");
-    Ok(())
-}
-
 /// Resolve `agent_id` for a single HTTP request.
 ///
 /// `body` is the (optional) `agent_id` field from `CreateMemory`;
@@ -1601,7 +1567,7 @@ mod tests {
         // A row exists that WOULD be hidden, but with no env caller the guard
         // never queries — single-operator trust-all default.
         let conn = db_with_private_row("host:laptop:pid-9");
-        assert!(enforce_owner_lockout_guard(&conn).is_ok());
+        assert!(crate::storage::lockout::enforce_owner_lockout_guard(&conn).is_ok());
     }
 
     #[test]
@@ -1616,14 +1582,14 @@ mod tests {
         }
         // WARN-only posture: returns Ok (the warning goes to stderr).
         assert!(
-            enforce_owner_lockout_guard(&conn).is_ok(),
+            crate::storage::lockout::enforce_owner_lockout_guard(&conn).is_ok(),
             "default posture must WARN, not refuse"
         );
         // Refuse posture: hard error naming reown.
         unsafe {
             std::env::set_var(ENV_REQUIRE_OWNED_ROWS, "1");
         }
-        let err = enforce_owner_lockout_guard(&conn).unwrap_err();
+        let err = crate::storage::lockout::enforce_owner_lockout_guard(&conn).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("reown"), "error must name the fix; got: {msg}");
         assert!(msg.contains("host:laptop:pid-9"), "got: {msg}");
@@ -1631,7 +1597,7 @@ mod tests {
         unsafe {
             std::env::set_var(ENV_AGENT_ID, "host:laptop:pid-9");
         }
-        assert!(enforce_owner_lockout_guard(&conn).is_ok());
+        assert!(crate::storage::lockout::enforce_owner_lockout_guard(&conn).is_ok());
         unsafe {
             std::env::remove_var(ENV_AGENT_ID);
             std::env::remove_var(ENV_REQUIRE_OWNED_ROWS);

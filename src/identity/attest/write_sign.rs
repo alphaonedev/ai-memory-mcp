@@ -253,7 +253,7 @@ pub fn stamp_attestation(
 pub fn resolve_historical_write_attest_level(
     mem: &Memory,
     agent_id: &str,
-    resolved: Option<&crate::storage::AttestationPubkeyAt>,
+    resolved: Option<&crate::models::pubkey_history::AttestationPubkeyAt>,
     signature: Option<&[u8]>,
     require: bool,
 ) -> Result<AttestLevel> {
@@ -302,7 +302,7 @@ pub fn resolve_historical_write_attest_level(
 pub fn stamp_historical_attestation(
     mem: &mut Memory,
     agent_id: &str,
-    resolved: Option<&crate::storage::AttestationPubkeyAt>,
+    resolved: Option<&crate::models::pubkey_history::AttestationPubkeyAt>,
     signature: Option<&[u8]>,
     require: bool,
 ) -> Result<AttestLevel> {
