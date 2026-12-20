@@ -60,7 +60,9 @@ pub const CAUSE_NO_ELIGIBLE_KEY_AT_CREATED_AT: &str = "no_eligible_key_at_create
 /// Lane token for the `/sync/push` `deletions[]` subcollection. Shared by both
 /// receive funnels and by the Layer-2 refusal prose (#2488) so the string that
 /// selects the delete-lane wording cannot drift from the string the funnels pass.
-pub const LANE_DELETIONS: &str = "deletions";
+/// Bound to the L0 SSOT constant (`pub const` preserves `doc-symbol-anchors`
+/// and `certification_scope_8262_pins.json` verbatim).
+pub const LANE_DELETIONS: &str = crate::models::layer_consts::LANE_DELETIONS;
 
 /// #2478 — lane token for the `/sync/push` `pendings[]` subcollection (the
 /// inbound governance-row upsert), distinct from [`LANE_PENDING_DECISIONS`]
@@ -102,7 +104,7 @@ pub const LANE_MEMORIES: &str = "memories";
 pub const LANE_EMBEDDINGS: &str = "embeddings";
 
 /// Gate 1 / #2489 — `/sync/push` `links[]` subcollection (endpoint-namespace confined).
-pub const LANE_LINKS: &str = "links";
+pub use crate::models::layer_consts::LANE_LINKS;
 
 /// Gate 1 / #2489 — `/sync/push` `signals[]` subcollection (claimed-namespace confined).
 pub const LANE_SIGNALS: &str = "signals";
@@ -111,7 +113,7 @@ pub const LANE_SIGNALS: &str = "signals";
 pub const LANE_ACTION_TRANSITIONS: &str = "action_transitions";
 
 /// Gate 1 / #2650 — `/sync/push` `checkpoints[]` (crypto + namespace).
-pub const LANE_CHECKPOINTS: &str = "checkpoints";
+pub use crate::models::layer_consts::LANE_CHECKPOINTS;
 
 /// #10646 (`G-02` Wave 2A) — `/sync/push` `rewind_intents[]` (Ed25519-signed fleet control).
 pub const LANE_REWIND_INTENTS: &str = "rewind_intents";
@@ -120,10 +122,10 @@ pub const LANE_REWIND_INTENTS: &str = "rewind_intents";
 pub const LANE_FLEET_RECORD_STOPS: &str = "fleet_record_stops";
 
 /// Gate 1 — `/sync/push` `archives[]`.
-pub const LANE_ARCHIVES: &str = "archives";
+pub use crate::models::layer_consts::LANE_ARCHIVES;
 
 /// Gate 1 — `/sync/push` `restores[]`.
-pub const LANE_RESTORES: &str = "restores";
+pub use crate::models::layer_consts::LANE_RESTORES;
 
 /// Whether `lane` names a funnel whose refusal prose must describe a
 /// DESTRUCTIVE effect rather than a write.

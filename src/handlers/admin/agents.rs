@@ -319,7 +319,7 @@ pub async fn register_agent(
 /// #1539 — canonical action/endpoint label for the pubkey-bind
 /// surface: the `require_admin` endpoint tag, the #911 audit action,
 /// and the postgres adapter's error label all share this spelling.
-pub const BIND_AGENT_PUBKEY_ACTION: &str = "bind_agent_pubkey";
+pub use crate::models::layer_consts::BIND_AGENT_PUBKEY_ACTION;
 
 pub(super) fn record_pubkey_bind_decision(
     caller: &str,

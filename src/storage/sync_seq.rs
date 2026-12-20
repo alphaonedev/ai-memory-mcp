@@ -384,7 +384,7 @@ fn bind_node_identity(
             .optional()?;
         let epoch = epoch.ok_or_else(|| anyhow!(SYNC_SEQ_COUNTER_MISSING))?;
         tracing::warn!(
-            target: crate::federation::peer::FED_LOG_TARGET,
+            target: crate::models::layer_consts::FED_LOG_TARGET,
             epoch = %epoch,
             "restored database: sync_seq epoch regenerated, pullers re-walk from 0 (#9082)"
         );
@@ -427,7 +427,7 @@ fn bind_node_identity(
                 return Ok(None);
             };
             tracing::warn!(
-                target: crate::federation::peer::FED_LOG_TARGET,
+                target: crate::models::layer_consts::FED_LOG_TARGET,
                 epoch = %epoch,
                 "database file changed identity since the last open (a copy): \
                  sync_seq epoch regenerated, pullers re-walk from 0 (#9176)"

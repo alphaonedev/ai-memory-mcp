@@ -462,7 +462,7 @@ pub fn insert_if_newer_outcome(conn: &Connection, mem: &Memory) -> Result<Inboun
         if actual_id != mem.id {
             crate::metrics::inc_fed_cross_id_title_merge();
             tracing::warn!(
-                target: crate::federation::CROSS_ID_TITLE_MERGE_TARGET,
+                target: crate::models::layer_consts::CROSS_ID_TITLE_MERGE_TARGET,
                 inbound_id = %mem.id,
                 local_id = %actual_id,
                 namespace = %mem.namespace,

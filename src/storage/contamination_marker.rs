@@ -78,7 +78,7 @@ impl StampAuthority<'_> {
 pub(crate) fn warn_skipped_unauthorized(root_id: &str, skipped: usize) {
     if skipped > 0 {
         tracing::warn!(
-            target: crate::notification::invalidation::TRACE_TARGET,
+            target: crate::models::layer_consts::INVALIDATION_TRACE_TARGET,
             invalidated_id = %root_id,
             skipped_unauthorized = skipped,
             "contaminated auto-stamp left rows outside the caller's authority untouched; \
@@ -125,7 +125,7 @@ pub(crate) fn stamp_on_reflection_supersedes_sqlite(
         (Ok(s), Ok(t)) => (s, t),
         (Err(e), _) | (_, Err(e)) => {
             tracing::warn!(
-                target: crate::notification::invalidation::TRACE_TARGET,
+                target: crate::models::layer_consts::INVALIDATION_TRACE_TARGET,
                 invalidated_id = %target_id,
                 invalidating_id = %source_id,
                 "contaminated auto-stamp skipped: kind probe failed: {e}"
@@ -153,7 +153,7 @@ pub(crate) fn stamp_on_reflection_supersedes_sqlite(
         Ok(report) => report.stamped,
         Err(e) => {
             tracing::warn!(
-                target: crate::notification::invalidation::TRACE_TARGET,
+                target: crate::models::layer_consts::INVALIDATION_TRACE_TARGET,
                 invalidated_id = %target_id,
                 invalidating_id = %source_id,
                 error = %e,
@@ -195,7 +195,7 @@ impl AutoContaminatePolicy {
         match std::env::var(ENV_AUTO_CONTAMINATE_LINKS) {
             Ok(raw) => Self::parse(&raw).unwrap_or_else(|| {
                 tracing::warn!(
-                    target: crate::notification::invalidation::TRACE_TARGET,
+                    target: crate::models::layer_consts::INVALIDATION_TRACE_TARGET,
                     value = %raw,
                     "unrecognized AI_MEMORY_AUTO_CONTAMINATE_LINKS value; falling back to `reflections`"
                 );

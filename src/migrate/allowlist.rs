@@ -201,7 +201,7 @@ pub const MIGRATE_OMITTED_TABLES_ALLOWLIST: &[(&str, &str)] = &[
         "tracked in #10036: workflow action DAG edges",
     ),
     (
-        crate::federation::receive_auth::LANE_CHECKPOINTS,
+        crate::models::layer_consts::LANE_CHECKPOINTS,
         "tracked in #10036 and #8908: workflow checkpoint records",
     ),
     (

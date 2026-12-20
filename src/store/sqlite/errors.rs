@@ -129,7 +129,7 @@ pub(super) fn archive_refusal(
     } else {
         let owner = stamp.owner_for_display();
         tracing::warn!(
-            target: crate::handlers::AUTHZ_TRACE_TARGET,
+            target: crate::models::layer_consts::AUTHZ_TRACE_TARGET,
             "sal owner-gate refusal on {ARCHIVE_ACTION}: caller {caller} != owner {owner} (id={id})"
         );
         crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.to_string()
@@ -287,7 +287,7 @@ pub(super) fn pubkey_bind_err(error: anyhow::Error, agent_id: &str) -> StoreErro
                 cause.audit_reason()
             });
         StoreError::PermissionDenied {
-            action: crate::handlers::BIND_AGENT_PUBKEY_ACTION.to_string(),
+            action: crate::models::layer_consts::BIND_AGENT_PUBKEY_ACTION.to_string(),
             target: agent_id.to_string(),
             reason: reason.to_string(),
         }

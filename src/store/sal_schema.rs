@@ -10,10 +10,10 @@
 use std::fmt;
 
 /// Backend discriminator for SQLite.
-pub const BACKEND_SQLITE: &str = "sqlite";
+pub use crate::models::layer_consts::BACKEND_SQLITE;
 
 /// Backend discriminator for PostgreSQL.
-pub const BACKEND_POSTGRES: &str = "postgres";
+pub use crate::models::layer_consts::BACKEND_POSTGRES;
 
 /// Selector that points the CLI at a sqlite backup copy.
 pub const COPY_SELECTOR_SQLITE: &str = "--db <copy>";
