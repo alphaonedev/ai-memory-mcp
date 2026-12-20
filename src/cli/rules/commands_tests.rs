@@ -888,7 +888,8 @@ fn load_operator_signing_key_from_dir_covers_all_three_layouts_and_errors() {
     assert!(err.contains("no operator key found"), "{err}");
 
     // Layout 1: legacy operator.priv + operator.pub.
-    let l1_dir = crate::identity::test_key_dir::private_tempdir();
+    let l1_dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(l1_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let kp = kp::generate(OPERATOR_KEY_ID).expect("generate");
     kp::save(&kp, l1_dir.path()).expect("save kp");
     let loaded_l1 = load_operator_signing_key_from_dir(l1_dir.path()).unwrap();

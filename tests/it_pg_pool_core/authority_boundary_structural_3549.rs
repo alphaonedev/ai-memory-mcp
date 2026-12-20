@@ -605,7 +605,8 @@ fn http_route_registrations_live_only_in_the_router_builder_3549() {
 
 #[test]
 fn http_exempt_paths_are_exactly_the_allowlist_3549() {
-    let consts = parse_route_consts(&read(ROUTES));
+    let mut consts = parse_route_consts(&read(ROUTES));
+    consts.extend(parse_route_consts(&read("src/federation/wire_consts.rs")));
     let shape = parse_router(&read(LIB));
     let registered: BTreeSet<String> = shape
         .route_consts
@@ -768,7 +769,7 @@ fn every_read_only_tool_calls_the_read_funnel_or_is_allowlisted_3549() {
     // #8753/#8754: `src/visibility.rs::admit_derived_source` is the single
     // read/derived visibility SSOT delegating to `is_readable_on_query`;
     // verify the delegator itself still calls `is_readable_on_query`.
-    let visibility_src = strip_line_comments(&production_part(&read("src/visibility.rs")));
+    let visibility_src = strip_line_comments(&production_part(&read(VISIBILITY)));
     assert!(
         visibility_src.contains("fn admit_derived_source")
             && visibility_src.contains("is_readable_on_query"),

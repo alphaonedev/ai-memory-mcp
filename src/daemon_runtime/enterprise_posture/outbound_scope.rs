@@ -232,7 +232,7 @@ pub(super) mod tests {
         for (raw, peers, want, text) in cases {
             let (pass, actual) = judge_peers(Some(&peers), scope::parse(&raw));
             assert_eq!((pass, actual.as_str()), (want, text.as_str()), "{raw}");
-            assert!(!actual.contains("pw"), "no credential in the row: {actual}");
+            assert!(!actual.contains("pw"), "credential leaked in posture row");
         }
         let (pass, actual) = judge_peers(Some(&urls(&[PEER_B])), scope::parse("not json"));
         assert!(!pass);
@@ -371,6 +371,6 @@ pub(super) mod tests {
                  an edit applies only after a daemon restart"
             )
         );
-        assert!(!actual.contains("pw"), "no credential in the row: {actual}");
+        assert!(!actual.contains("pw"), "credential leaked in posture row");
     }
 }

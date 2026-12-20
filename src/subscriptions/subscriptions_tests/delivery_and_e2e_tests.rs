@@ -384,31 +384,31 @@ fn approval_requested_event_in_canonical_list() {
 /// Unit tests run with the crate root as CWD.
 #[test]
 fn webhook_event_consts_appear_in_array() {
-    let src = std::fs::read_to_string("src/subscriptions.rs")
-        .expect("read src/subscriptions.rs")
-        .replace("\r\n", "\n");
-    let start = src
-        .find("\npub mod webhook_events {")
-        .expect("locate `pub mod webhook_events`");
-    let body = &src[start..];
-    let end = body
-        .find("\n}\n")
-        .expect("locate end of webhook_events mod");
-    let body = &body[..end];
-
     let mut found = Vec::new();
-    for line in body.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix("pub const ") else {
-            continue;
-        };
-        let Some((_, literal)) = rest.split_once("= \"") else {
-            continue;
-        };
-        let Some((value, _)) = literal.split_once('"') else {
-            continue;
-        };
-        found.push(value.to_string());
+    for path in ["src/subscriptions.rs", "src/models/config_defaults.rs"] {
+        let src = std::fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("read {path}: {e}"))
+            .replace("\r\n", "\n");
+        let start = src
+            .find("\npub mod webhook_events {")
+            .unwrap_or_else(|| panic!("locate `pub mod webhook_events` in {path}"));
+        let body = &src[start..];
+        let end = body
+            .find("\n}\n")
+            .unwrap_or_else(|| panic!("locate end of webhook_events mod in {path}"));
+        for line in body[..end].lines() {
+            let line = line.trim();
+            let Some(rest) = line.strip_prefix("pub const ") else {
+                continue;
+            };
+            let Some((_, literal)) = rest.split_once("= \"") else {
+                continue;
+            };
+            let Some((value, _)) = literal.split_once('"') else {
+                continue;
+            };
+            found.push(value.to_string());
+        }
     }
     assert!(
         found.len() >= 5,

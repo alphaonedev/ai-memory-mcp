@@ -171,14 +171,10 @@ mod tests {
             let row = check_data_tier(Some(check_url), Some(&obs));
             assert!(!row.pass, "malformed DSN must fail check_data_tier");
             for secret in secrets {
-                assert!(
-                    !err.contains(secret),
-                    "probe_error leaked secret `{secret}`: {err}"
-                );
+                assert!(!err.contains(secret), "probe_error leaked secret");
                 assert!(
                     !row.actual.contains(secret),
-                    "PostureCheck.actual leaked secret `{secret}`: {}",
-                    row.actual
+                    "PostureCheck.actual leaked secret"
                 );
             }
         }

@@ -20,7 +20,7 @@ fn autonomy_llm_default_and_ollama_delegates_cover_trait_surface() {
     // Point at a closed loopback port so every delegation method executes its
     // real body without touching the network or relying on a live daemon.
     let client =
-        OllamaClient::new_for_tests_without_probe("http://127.0.0.1:1", "test-model").unwrap();
+        OllamaClient::new_with_url_no_health_check("http://127.0.0.1:1", "test-model").unwrap();
     let _ = AutonomyLlm::auto_tag(&client, "title", "content");
     let _ = AutonomyLlm::detect_contradiction(&client, "alpha", "beta");
     let _ = AutonomyLlm::summarize_memories(&client, &[("t".into(), "c".into())]);

@@ -419,7 +419,7 @@ mod tests {
             let key = crate::tls::peer_url_host_key(peer).expect("host key");
             assert!(
                 loaded.get(&key).is_some(),
-                "runtime pin map must contain host key {key:?} for {peer:?}"
+                "runtime pin map must contain configured peer host key"
             );
         }
     }
