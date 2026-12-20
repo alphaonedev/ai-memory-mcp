@@ -705,6 +705,9 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "125f96cc5bfaeb5afc58198cbb05599e",
         "125f96cc5bfaeb5afc58198cbb05599e",
     ]),
+    ("src/daemon_runtime/enterprise_posture/source.rs", &[
+        "540a060d54e79aa688c922284cf3f0f1",
+    ]),
     ("src/daemon_runtime/escalate_producer_2991_tests.rs", &[
         "581bac83763fca309045ca99c0025b67",
         "581bac83763fca309045ca99c0025b67",
@@ -727,9 +730,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/daemon_runtime/store_binding.rs", &[
         "a24c0c5986657027afc6fdc518f12dfe",
         "f459587ecfbe65fcd92da1a8ad54b2b9",
-    ]),
-    ("src/daemon_runtime/enterprise_posture/source.rs", &[
-        "540a060d54e79aa688c922284cf3f0f1",
     ]),
     ("src/daemon_runtime_10292_tests.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
