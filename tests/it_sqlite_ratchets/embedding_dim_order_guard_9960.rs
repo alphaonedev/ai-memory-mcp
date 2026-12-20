@@ -80,7 +80,7 @@ const ALLOWED: &[Row] = &[
     // its lib tests.
     Row("src/cli/schema_init.rs", [14, 2, 5, 3, 2, 3, 5]),
     // Boot: Configured/Defaulted intents only, no order, no conversion call.
-    Row("src/daemon_runtime.rs", [3, 4, 0, 0, 0, 0, 0]),
+    Row("src/daemon_runtime/store_factory.rs", [3, 4, 0, 0, 0, 0, 0]),
     Row("src/daemon_runtime_1579_tests.rs", [1, 1, 0, 0, 0, 0, 0]),
     // The policy: defines the enum, the order and its argv-only constructor.
     Row("src/store/embedding_dim_policy.rs", [17, 0, 5, 1, 0, 0, 5]),

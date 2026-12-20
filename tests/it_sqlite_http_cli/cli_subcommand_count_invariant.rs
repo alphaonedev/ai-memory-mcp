@@ -52,13 +52,13 @@ fn keys_prune_is_present_in_the_counted_cli_surface() {
 /// `#[cfg(feature = "sal")]` attribute lines.
 fn count_command_variants() -> (usize, usize) {
     // Normalise CRLF → LF for hermeticity across Windows checkouts.
-    let src = fs::read_to_string("src/daemon_runtime.rs")
-        .expect("read src/daemon_runtime.rs")
+    let src = fs::read_to_string("src/daemon_runtime/cli_command.rs")
+        .expect("read src/daemon_runtime/cli_command.rs")
         .replace("\r\n", "\n");
 
     let enum_start = src
         .find("pub enum Command {")
-        .expect("locate `pub enum Command {` in src/daemon_runtime.rs");
+        .expect("locate `pub enum Command {` in src/daemon_runtime/cli_command.rs");
 
     let after_open = &src[enum_start..];
     let close_offset = after_open

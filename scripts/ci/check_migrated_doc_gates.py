@@ -951,6 +951,7 @@ def check_fit_docs_b_false_claims_4000_4009(root: Path) -> None:
     for rel in (CLI_REFERENCE_REL, DOCS_SECURITY_REL):
         _assert_present(root, rel, "v1.0.0 ships `ai-memory tls init`, `tls import`, and `tls status`", "#4006", cache)
     _assert_absent(root, (SRC_DIR, "daemon_runtime.rs"), "flags = plain HTTP", "#4006", cache)
+    _assert_absent(root, (SRC_DIR, "daemon_runtime", "cli_subargs.rs"), "flags = plain HTTP", "#4006", cache)
 
     # #9017
     for sentence in SECURITY_MD_DEFAULT_SENTENCES:

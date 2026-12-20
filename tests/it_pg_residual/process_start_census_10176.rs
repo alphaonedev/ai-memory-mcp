@@ -3018,7 +3018,8 @@ fn a_wrong_count_and_a_stale_row_of_the_token_tables_are_red_10176() {
     let got: Vec<String> = census(&tree)
         .into_iter()
         .filter(|l| {
-            (l.starts_with("tests/common/tls_serve.rs:") || l.starts_with("src/daemon_runtime.rs:"))
+            (l.starts_with("tests/common/tls_serve.rs:")
+                || l.starts_with("src/daemon_runtime/cli_command.rs:"))
                 && (l.contains("TOKEN_ROWS") || l.contains("SHAPE_ROWS"))
         })
         .collect();
@@ -3026,8 +3027,8 @@ fn a_wrong_count_and_a_stale_row_of_the_token_tables_are_red_10176() {
         got,
         vec![
             "tests/common/tls_serve.rs: 1 watched process, libc, nix or proptest tokens, TOKEN_ROWS has 6; every reference under any cfg, in any macro or by any path needs its exact row (#10176)".to_string(),
-            "src/daemon_runtime.rs: 0 watched process, libc, nix or proptest tokens, TOKEN_ROWS has 181; every reference under any cfg, in any macro or by any path needs its exact row (#10176)".to_string(),
-            "src/daemon_runtime.rs: 0 forms the census does not model, SHAPE_ROWS has 1; each needs its exact row with its reason (#10176)".to_string(),
+            "src/daemon_runtime/cli_command.rs: 0 watched process, libc, nix or proptest tokens, TOKEN_ROWS has 7; every reference under any cfg, in any macro or by any path needs its exact row (#10176)".to_string(),
+            "src/daemon_runtime/cli_command.rs: 0 forms the census does not model, SHAPE_ROWS has 1; each needs its exact row with its reason (#10176)".to_string(),
             "tests/common/tls_serve.rs: 0 forms the census does not model, SHAPE_ROWS has 3; each needs its exact row with its reason (#10176)".to_string(),
         ]
     );

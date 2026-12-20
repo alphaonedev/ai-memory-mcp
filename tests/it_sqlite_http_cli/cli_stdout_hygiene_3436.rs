@@ -59,7 +59,10 @@ fn production_text(src: &str) -> String {
 /// Every production surface that installs a CONSOLE tracing subscriber,
 /// with the funnel it must route through.
 const CONSOLE_SUBSCRIBER_SURFACES: &[(&str, &str)] = &[
-    ("src/daemon_runtime.rs", "serve / boot posture reports"),
+    (
+        "src/daemon_runtime/boot_env.rs",
+        "serve / boot posture reports",
+    ),
     ("src/cli/sync.rs", "sync-daemon"),
     (
         "src/mcp/server.rs",

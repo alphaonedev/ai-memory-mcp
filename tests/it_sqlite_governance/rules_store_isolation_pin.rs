@@ -293,15 +293,20 @@ fn governance_hooks_capture_consultation_connection_at_install_time_1017() {
     //
     // A future change that re-introduces per-invocation `db::open`
     // calls inside the hook closures will fail this pin.
+    let serve_body = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/daemon_runtime/serve_entry.rs"
+    ))
+    .expect("read daemon_runtime/serve_entry.rs");
     let body = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/daemon_runtime.rs"
+        "/src/daemon_runtime/governance_hooks.rs"
     ))
-    .expect("read daemon_runtime.rs");
+    .expect("read daemon_runtime/governance_hooks.rs");
 
     assert!(
-        body.contains("let hook_consultation_conn"),
-        "post-#1017: daemon_runtime.rs must declare a long-lived \
+        serve_body.contains("let hook_consultation_conn"),
+        "post-#1017: daemon_runtime/serve_entry.rs must declare a long-lived \
          `hook_consultation_conn` Arc<Mutex<Connection>> shared by \
          both governance hooks"
     );
@@ -318,7 +323,7 @@ fn governance_hooks_capture_consultation_connection_at_install_time_1017() {
         ),
         (
             "crate::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(",
-            "fn governance_consultation_refusal_reason(",
+            "pub(super) fn governance_consultation_refusal_reason(",
         ),
     ] {
         let install_idx = body.find(hook_marker).unwrap_or_else(|| {
@@ -433,9 +438,9 @@ fn governance_hooks_fail_closed_on_rule_consultation_error_1054() {
     // arm fails this pin.
     let body = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/daemon_runtime.rs"
+        "/src/daemon_runtime/governance_hooks.rs"
     ))
-    .expect("read daemon_runtime.rs");
+    .expect("read daemon_runtime/governance_hooks.rs");
 
     assert!(
         body.contains("AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR"),

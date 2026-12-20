@@ -185,7 +185,7 @@ const ALLOWLIST: [Allowed; 10] = [
         proxy: Proxy::Disabled,
     },
     Allowed {
-        file: "src/daemon_runtime.rs",
+        file: "src/daemon_runtime/sync_entry.rs",
         func: "run_sync_daemon_with_shutdown",
         count: 1,
         reason: "non-inference: sync daemon peer client (not an LLM endpoint); default redirect and env-proxy behaviour tracked #9318",
