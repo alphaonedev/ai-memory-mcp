@@ -42,7 +42,7 @@ mod tests {
     #[test]
     fn no_operator_pubkey_fails_backup_signing_check_22() {
         if crate::config::run_env_isolated_child_or_spawn(
-            "enterprise_federation_posture::backup_signing::tests::no_operator_pubkey_fails_backup_signing_check_22",
+            "daemon_runtime::enterprise_posture::backup_signing::tests::no_operator_pubkey_fails_backup_signing_check_22",
         ) {
             return;
         }
@@ -64,7 +64,7 @@ mod tests {
     #[test]
     fn postgres_backend_backup_signing_row_10021() {
         if crate::config::run_env_isolated_child_or_spawn(
-            "enterprise_federation_posture::backup_signing::tests::postgres_backend_backup_signing_row_10021",
+            "daemon_runtime::enterprise_posture::backup_signing::tests::postgres_backend_backup_signing_row_10021",
         ) {
             return;
         }

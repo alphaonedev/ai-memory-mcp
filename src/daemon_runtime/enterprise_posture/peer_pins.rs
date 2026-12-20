@@ -430,7 +430,7 @@ mod tests {
     #[test]
     fn hardened_fixture_pin_file_is_valid_9954() {
         if crate::config::run_env_isolated_child_or_spawn(
-            "enterprise_federation_posture::peer_pins::tests::hardened_fixture_pin_file_is_valid_9954",
+            "daemon_runtime::enterprise_posture::peer_pins::tests::hardened_fixture_pin_file_is_valid_9954",
         ) {
             return;
         }

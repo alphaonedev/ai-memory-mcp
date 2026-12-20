@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn golden_parity_evaluate_vs_evaluate_with_policy_all_25_checks_10749() {
         if crate::config::run_env_isolated_child_or_spawn(
-            "enterprise_federation_posture::source::tests::golden_parity_evaluate_vs_evaluate_with_policy_all_25_checks_10749",
+            "daemon_runtime::enterprise_posture::source::tests::golden_parity_evaluate_vs_evaluate_with_policy_all_25_checks_10749",
         ) {
             return;
         }

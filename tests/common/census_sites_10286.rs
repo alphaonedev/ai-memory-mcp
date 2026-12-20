@@ -670,6 +670,9 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "581bac83763fca309045ca99c0025b67",
         "581bac83763fca309045ca99c0025b67",
     ]),
+    ("src/daemon_runtime/enterprise_posture/source.rs", &[
+        "540a060d54e79aa688c922284cf3f0f1",
+    ]),
     ("src/daemon_runtime_10292_tests.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
     ]),
@@ -730,9 +733,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "062ce5dda8422008273dd0b5923b61d6",
         "c410a919b168064880a52a6b2aeeebce",
         "7578cbac85b1a089716479a0579741d2",
-    ]),
-    ("src/enterprise_federation_posture/source.rs", &[
-        "540a060d54e79aa688c922284cf3f0f1",
     ]),
     ("src/erasure/archive_sync.rs", &[
         "7a4e6cb38770fda874e23d49d19ce2c6",

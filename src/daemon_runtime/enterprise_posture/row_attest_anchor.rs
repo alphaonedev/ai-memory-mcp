@@ -52,4 +52,4 @@ fn row_from(load: &AnchorLoad) -> PostureCheck {
 mod tests;
 
 #[cfg(test)]
-pub(super) use tests::seed_anchor_key;
+pub(crate) use tests::seed_anchor_key;

@@ -55,3 +55,6 @@ docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/tls.rs:1200          
 docs/compliance/_inventory/v0.7.0-summary.md src/models/memory.rs:482                              #10749 pre-P3B line anchor in frozen compliance inventory (now src/models/memory.rs:132)
 docs/compliance/_inventory/v1.0.0-summary.md src/models/memory.rs:1097                             #10749 pre-P3B line anchor in frozen compliance inventory (now src/models/memory.rs:247)
 docs/v1.0.0/test-campaign-performance/README.md src/signed_events.rs:2454                          #10749 historical campaign report file:line pre-P3B (now src/signed_events/verdicts.rs)
+docs/reference/ARCHITECTURE_REFERENCE.md src/enterprise_federation_posture.rs:611                  #10749 pinned by 8262; composite evaluator moved to src/daemon_runtime/enterprise_posture.rs
+docs/reference/ARCHITECTURE_REFERENCE.md src/enterprise_federation_posture.rs::evaluate            #10749 pinned by 8262; moved to src/daemon_runtime/enterprise_posture.rs::evaluate
+docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/enterprise_federation_posture.rs:516    #10749 pinned by 8262; composite evaluator moved to src/daemon_runtime/enterprise_posture.rs

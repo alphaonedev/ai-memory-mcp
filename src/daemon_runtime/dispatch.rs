@@ -24,7 +24,7 @@ pub(super) fn with_cli_output<T>(f: impl FnOnce(&mut cli::CliOutput<'_>) -> T) -
 
 /// Emit the v1.0.0 §5.3 enterprise-federation posture boot banner when armed.
 pub(super) fn log_enterprise_federation_banner(app_config: &AppConfig) {
-    let checks = crate::enterprise_federation_posture::evaluate(app_config);
+    let checks = crate::daemon_runtime::enterprise_posture::evaluate(app_config);
     let mut fail_count = 0usize;
     for c in &checks {
         if c.pass {

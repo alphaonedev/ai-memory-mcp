@@ -108,6 +108,7 @@ mod bootstrap;
 mod builders;
 mod constants;
 mod dispatch;
+pub mod enterprise_posture;
 #[path = "daemon_runtime_maintenance_tick_10009.rs"]
 mod maintenance_tick_10009;
 mod serve;

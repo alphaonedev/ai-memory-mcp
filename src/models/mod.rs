@@ -9,6 +9,7 @@ pub mod crdt_field_clock;
 pub mod crdt_merge;
 pub mod crdt_primitives;
 pub mod field_names;
+pub mod fts_integrity_status;
 pub mod link;
 pub mod memory;
 pub mod namespace;
