@@ -3,6 +3,8 @@
 
 //! Full SQLite dispatch against an isolated, verifying TLS receiver (#6401).
 
+#![cfg(test)]
+
 use super::super::*;
 use axum::{
     Json,
