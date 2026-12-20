@@ -19,12 +19,10 @@ use std::path::Path;
 
 // #9367 V-1 — the env names and the reader live in the neutral
 // `crate::agent_key_file` module the MCP forwarder shares. The lax-perms name
-// keeps its #3813 `pub` (test/test-support) / `pub(crate)` pair here so
-// `crate::cli::agents::AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV` still resolves.
+// keeps its #3813 `pub` (test/test-support) re-export here so
+// `crate::cli::agents::AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV` still resolves in tests.
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::agent_key_file::AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV;
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use crate::agent_key_file::AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV;
 
 /// Resolve the per-agent API-key token for `ai-memory agents bind-api-key`.
 ///
