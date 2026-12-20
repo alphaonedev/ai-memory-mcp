@@ -4,6 +4,8 @@
 //! recall runs above the same recall on an unsigned store is written out
 //! below, and none of them reads the whole store.
 
+#![cfg(test)]
+
 use super::*;
 use std::cell::Cell;
 
