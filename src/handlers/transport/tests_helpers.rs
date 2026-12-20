@@ -393,7 +393,7 @@ async fn health_metrics_sqlite_liveness_and_db_op_error_paths() {
     assert!(std::error::Error::source(&DbOpError::OrphanedTransaction).is_none());
 
     // Empty in-memory DB without schema exercises ping Ok + fts_probe Err branch.
-    let raw_conn = rusqlite::Connection::open_in_memory().unwrap();
+    let raw_conn = crate::storage::open_unmigrated(std::path::Path::new(":memory:")).unwrap();
     let raw_db = Arc::new(Mutex::new((
         raw_conn,
         std::path::PathBuf::new(),

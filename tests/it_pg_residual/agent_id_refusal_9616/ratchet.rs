@@ -279,6 +279,12 @@ const ALLOW: &[Allow] = &[
         "three refusal texts and the insert that sets the resolved caller",
     ),
     allow(
+        "src/handlers/transport/tests_helpers.rs",
+        HeaderName,
+        Exactly(4),
+        "cfg(test) request builders",
+    ),
+    allow(
         "src/mtls_agent_binding.rs",
         HeaderName,
         Exactly(4),
