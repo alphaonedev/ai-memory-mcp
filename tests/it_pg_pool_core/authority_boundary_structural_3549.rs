@@ -480,16 +480,43 @@ fn mcp_ctx_is_constructed_at_exactly_one_site_3549() {
     );
 }
 
+/// Scan comment- and `cfg(test)`-stripped wrapper source for any forbidden
+/// caller re-derivation token.
+fn find_wrapper_rederivation_violation(src: &str) -> Option<&'static str> {
+    let cleaned = strip_line_comments(&production_part(src));
+    WRAPPER_REDERIVATION_TOKENS
+        .iter()
+        .copied()
+        .find(|tok| cleaned.contains(tok))
+}
+
 #[test]
 fn mcp_dispatch_wrappers_do_not_rederive_the_caller_3549() {
     let mcp = read_mcp(MCP_DISPATCH_WRAPPERS);
-    let region = strip_line_comments(wrapper_region(&mcp));
-    for tok in WRAPPER_REDERIVATION_TOKENS {
-        assert!(
-            !region.contains(tok),
-            "a dispatch wrapper calls `{tok}` — the chokepoint resolved the caller once; \
-             read `ctx.authority` instead"
+    if let Some(tok) = find_wrapper_rederivation_violation(wrapper_region(&mcp)) {
+        panic!(
+            "a dispatch wrapper in {MCP_DISPATCH_WRAPPERS} calls `{tok}` — the chokepoint \
+             resolved the caller once; read `ctx.authority` instead"
         );
+    }
+    let sub_dir = pathpin::pin_rs_root(root().join(MCP_DIR).join("dispatch_wrappers"), 1);
+    let mut sub_files = Vec::new();
+    collect_rs(&sub_dir, &mut sub_files);
+    assert!(
+        !sub_files.is_empty(),
+        "expected extracted dispatch_wrappers submodules under {}",
+        rel(&sub_dir)
+    );
+    for file in sub_files {
+        let src =
+            fs::read_to_string(&file).unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+        if let Some(tok) = find_wrapper_rederivation_violation(&src) {
+            panic!(
+                "dispatch wrapper submodule {} calls `{tok}` — the chokepoint resolved the \
+                 caller once; read `ctx.authority` instead",
+                rel(&file)
+            );
+        }
     }
 }
 
@@ -872,4 +899,28 @@ fn detector_rejects_a_malformed_allowlist_entry_3549() {
     assert!(std::panic::catch_unwind(|| parse_allowlist(bad)).is_err());
     let bad_surface = "cli\t/x\ta perfectly long reason that names an unknown surface\n";
     assert!(std::panic::catch_unwind(|| parse_allowlist(bad_surface)).is_err());
+}
+
+#[test]
+fn detector_catches_wrapper_rederivation_in_submodule_3549() {
+    for tok in WRAPPER_REDERIVATION_TOKENS {
+        let bad_submod = format!("pub(super) fn helper() {{ let _ = {tok}); }}\n");
+        assert_eq!(
+            find_wrapper_rederivation_violation(&bad_submod),
+            Some(*tok),
+            "must detect `{tok}` in a dispatch_wrappers submodule"
+        );
+        let commented = format!("// {tok})\npub(super) fn helper() {{}}\n");
+        assert_eq!(find_wrapper_rederivation_violation(&commented), None);
+        let in_cfg_test = format!(
+            "pub(super) fn helper() {{}}\n#[cfg(test)]\nmod tests {{\n    fn t() {{ let _ = {tok}); }}\n}}\n"
+        );
+        assert_eq!(find_wrapper_rederivation_violation(&in_cfg_test), None);
+    }
+    assert_eq!(
+        find_wrapper_rederivation_violation(
+            "pub(super) fn clean(c: &Authority) { let _ = c.read_caller(); }\n"
+        ),
+        None
+    );
 }
