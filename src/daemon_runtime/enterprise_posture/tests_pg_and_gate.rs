@@ -350,7 +350,7 @@ fn boot_gate_passes_when_required_and_posture_satisfied_or_only_sqlcipher_missin
     let app_config = AppConfig::default();
     let result = enforce_at_boot_pre_runtime(&app_config);
     if crate::build_features::has_feature("sqlcipher") {
-        assert!(result.is_ok(), "expected boot to proceed: {result:?}");
+        assert!(result.is_ok(), "expected boot to proceed");
     } else {
         let err = result.unwrap_err();
         assert!(format!("{err}").contains("sqlcipher"));

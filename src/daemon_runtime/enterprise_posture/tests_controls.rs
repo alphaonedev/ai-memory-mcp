@@ -105,8 +105,7 @@ fn pins_row_fails_and_states_floor_unevaluated_under_standard_profile_2923() {
     assert!(
         !c.actual
             .contains(&format!("{knob_count}/{knob_count} at floor")),
-        "the vacuous all-at-floor rendering is the #2923 defect: {:?}",
-        c.actual
+        "the vacuous all-at-floor rendering is the #2923 defect"
     );
     assert!(
         c.actual.contains("profile=standard"),
