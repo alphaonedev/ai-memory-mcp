@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use crate::cli::agents::AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV;
+use crate::agent_key_file::AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV;
 use crate::config::shape::{
     DeploymentShape, ShapeBootReport, evaluate_boot, evaluate_quarantine_unattributed,
 };

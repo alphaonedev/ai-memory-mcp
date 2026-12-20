@@ -166,7 +166,7 @@ impl CapabilityConfidenceCalibration {
             calibration_cli: IMPLEMENTED.to_string(),
             calibration_tool: IMPLEMENTED.to_string(),
             signals_schema: "v1".to_string(),
-            default_half_life_days: crate::confidence::DEFAULT_HALF_LIFE_DAYS,
+            default_half_life_days: crate::models::vocab::DEFAULT_HALF_LIFE_DAYS,
             tier_thresholds: ConfidenceTierThresholds::default(),
         }
     }
