@@ -667,3 +667,7 @@ mod tests_provenance_and_governance;
 #[cfg(test)]
 #[path = "update/tests_lifecycle_and_patch.rs"]
 mod tests_lifecycle_and_patch;
+
+#[cfg(test)]
+#[path = "update/tests_cov_l.rs"]
+mod tests_cov_l;

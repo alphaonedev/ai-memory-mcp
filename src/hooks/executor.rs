@@ -151,6 +151,9 @@ const STDERR_RING_CAPACITY: usize = 4 * 1024;
 /// (5_000ms in the v0.7 G8 test fixture).
 const SPAWN_RETRY_BACKOFF_MS: &[u64] = &[10, 50, 200, 1_000];
 
+const MSG_TRANSIENT_SPAWN_RETRY: &str = "hooks: transient spawn errno, retrying after backoff";
+const MSG_DAEMON_SPAWN_FAILED: &str = "hooks: daemon spawn attempt failed";
+
 /// Returns `true` iff the io::Error is a transient errno the kernel
 /// will likely recover from on a short backoff. On non-unix platforms
 /// always returns `false` (Windows doesn't expose these errnos; the
@@ -249,12 +252,13 @@ where
         match spawn_once() {
             Ok(child) => return Ok(child),
             Err(e) if is_transient_spawn_errno(&e) => {
-                tracing::debug!(
-                    attempt = attempt + 1,
-                    max = total_attempts,
-                    errno = ?e.raw_os_error(),
-                    "hooks: transient spawn errno, retrying after backoff"
+                let (n, max, errno, msg) = (
+                    attempt + 1,
+                    total_attempts,
+                    e.raw_os_error(),
+                    MSG_TRANSIENT_SPAWN_RETRY,
                 );
+                tracing::debug!(attempt = n, max, ?errno, message = msg);
                 last_err = Some(e);
                 continue;
             }
@@ -298,6 +302,15 @@ fn os_str_lossless_for_wire_check(s: &std::ffi::OsStr) -> String {
     // shrinking the byte length (each invalid byte becomes one
     // replacement char), so a substring matcher sees a stable shape.
     String::from_utf8_lossy(s.as_bytes()).into_owned()
+}
+
+fn take_pipe<T>(pipe: Option<T>, label: &str) -> Result<T> {
+    pipe.ok_or_else(|| {
+        ExecutorError::Io(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            format!("child {label} not piped"),
+        ))
+    })
 }
 
 /// Non-Unix fallback — `to_string_lossy` is the best the platform
@@ -612,12 +625,8 @@ impl DaemonExecutor {
             match self.spawn_one().await {
                 Ok(conn) => return Ok(conn),
                 Err(e) => {
-                    tracing::warn!(
-                        attempt = attempt + 1,
-                        max = MAX_ATTEMPTS,
-                        error = %e,
-                        "hooks: daemon spawn attempt failed"
-                    );
+                    let (n, max, msg) = (attempt + 1, MAX_ATTEMPTS, MSG_DAEMON_SPAWN_FAILED);
+                    tracing::warn!(attempt = n, max, error = %e, message = msg);
                     last_err = Some(e);
                 }
             }
@@ -669,29 +678,14 @@ impl DaemonExecutor {
                 command: self.config.command.display().to_string(),
                 source,
             })?;
-        let stdin = child.stdin.take().ok_or_else(|| {
-            ExecutorError::Io(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "child stdin not piped",
-            ))
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            ExecutorError::Io(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "child stdout not piped",
-            ))
-        })?;
+        let stdin = take_pipe(child.stdin.take(), "stdin")?;
+        let stdout = take_pipe(child.stdout.take(), "stdout")?;
         // H9 fix — drain stderr in the background so a verbose hook
         // can't fill the OS pipe buffer (typically 64 KiB on Linux,
         // ~16 KiB on macOS) and deadlock the child on its next
         // `write(2)` to stderr — which would in turn deadlock us
         // waiting for the next NDJSON response on stdout.
-        let stderr = child.stderr.take().ok_or_else(|| {
-            ExecutorError::Io(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "child stderr not piped",
-            ))
-        })?;
+        let stderr = take_pipe(child.stderr.take(), "stderr")?;
         let stderr_buf: StderrRing =
             Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_CAPACITY)));
         let stderr_task = spawn_stderr_drain(stderr, Arc::clone(&stderr_buf));
@@ -952,3 +946,6 @@ mod spawn_expect_tests {
 
 #[cfg(test)]
 mod executor_tests;
+
+#[cfg(all(test, unix))]
+mod cov_l_tests;
