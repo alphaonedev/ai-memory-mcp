@@ -491,77 +491,25 @@ fn confirm_proceed(out: &mut CliOutput<'_>) -> Result<bool> {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+mod governance_install_defaults_tests;
+
+#[cfg(test)]
 mod tests {
+    use super::governance_install_defaults_tests::{fresh_db, seed_rules_into, yes_args};
     use super::*;
     use rusqlite::params;
 
     /// Seed `db_path` with the `governance_rules` table + the four
     /// seeded rows at `enabled = 0`. Avoids pulling in the full
     /// migration ladder (which would also drag in fts5 / hnsw).
-    fn seed_db_at(db_path: &std::path::Path) {
+    pub(super) fn seed_db_at(db_path: &std::path::Path) {
         let conn = rusqlite::Connection::open(db_path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS governance_rules (
-                 id TEXT PRIMARY KEY,
-                 kind TEXT NOT NULL,
-                 matcher TEXT NOT NULL,
-                 severity TEXT NOT NULL,
-                 reason TEXT NOT NULL,
-                 namespace TEXT NOT NULL DEFAULT '_global',
-                 created_by TEXT NOT NULL,
-                 created_at INTEGER NOT NULL,
-                 enabled INTEGER NOT NULL DEFAULT 1,
-                 signature BLOB,
-                 attest_level TEXT NOT NULL DEFAULT 'unsigned'
-             );",
-        )
-        .unwrap();
-        for (id, kind, matcher) in [
-            ("R001", "filesystem_write", r#"{"glob":"/tmp/**"}"#),
-            ("R002", "filesystem_write", r#"{"glob":"/var/tmp/**"}"#),
-            ("R003", "filesystem_write", r#"{"glob":"/private/tmp/**"}"#),
-            (
-                "R004",
-                "process_spawn",
-                r#"{"binary":"cargo","disk_free_min_gib":20}"#,
-            ),
-        ] {
-            conn.execute(
-                "INSERT INTO governance_rules (id, kind, matcher, severity, reason, \
-                 namespace, created_by, created_at, enabled, signature, attest_level) \
-                 VALUES (?1, ?2, ?3, 'refuse', 'seed', '_global', 'system:seed', 0, 0, NULL, 'unsigned')",
-                params![id, kind, matcher],
-            )
-            .unwrap();
-        }
-    }
-
-    /// Build an `InstallDefaultsArgs` with `--yes` set so the prompt
-    /// is skipped.
-    fn yes_args() -> InstallDefaultsArgs {
-        InstallDefaultsArgs {
-            yes: true,
-            json: false,
-            key_dir: None,
-        }
-    }
-
-    #[test]
-    fn seed_rule_ids_is_the_canonical_four() {
-        assert_eq!(SEED_RULE_IDS, &["R001", "R002", "R003", "R004"]);
-    }
-
-    /// Build a fresh on-disk DB in a scoped tempdir and seed it.
-    fn fresh_db() -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("governance.db");
-        seed_db_at(&db_path);
-        (dir, db_path)
+        seed_rules_into(&conn);
     }
 
     /// v0.7.0 #1042 lock — env-var manipulation in these tests races
     /// when run in parallel. Use a process-wide mutex to serialise.
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    pub(super) fn env_lock() -> std::sync::MutexGuard<'static, ()> {
         use std::sync::{Mutex, OnceLock};
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
@@ -573,7 +521,7 @@ mod tests {
     /// into `AI_MEMORY_OPERATOR_PUBKEY` so
     /// `resolve_operator_pubkey()` returns `Some(_)`. Returns a
     /// guard that clears the env var on drop.
-    struct TestPubkeyGuard;
+    pub(super) struct TestPubkeyGuard;
     impl Drop for TestPubkeyGuard {
         fn drop(&mut self) {
             // SAFETY: env mutation; the env_lock guard's lifetime
@@ -581,7 +529,7 @@ mod tests {
             unsafe { std::env::remove_var("AI_MEMORY_OPERATOR_PUBKEY") };
         }
     }
-    fn install_test_pubkey() -> TestPubkeyGuard {
+    pub(super) fn install_test_pubkey() -> TestPubkeyGuard {
         use base64::Engine;
         use ed25519_dalek::SigningKey;
         use rand_core::OsRng;
@@ -705,101 +653,6 @@ mod tests {
         assert!(stdout.contains("4 already-enabled"));
     }
 
-    /// v1.0.0 #3430 — the human summary must state the REAL enforcement
-    /// posture, not just the raw `enabled` counts.
-    #[test]
-    fn install_defaults_human_render_states_real_enforcement_3430() {
-        let _g = env_lock();
-        let _no_pubkey = crate::governance::rules_store::force_no_operator_pubkey_for_test();
-        let (_dir, db_path) = fresh_db();
-
-        let mut so = Vec::<u8>::new();
-        let mut se = Vec::<u8>::new();
-        let mut out = CliOutput::from_std(&mut so, &mut se);
-        run(&db_path, yes_args(), &mut out).unwrap();
-        drop(out);
-
-        let stdout = String::from_utf8(so).unwrap();
-        assert!(stdout.contains("Activated 4 rule(s)"), "got: {stdout}");
-        assert!(
-            stdout.contains(
-                "Enforcement (real state, verified against the operator signature): \
-                             4 enforced, 0 inert."
-            ),
-            "#3430: the summary must report the engine's verdict; got: {stdout}"
-        );
-        assert!(
-            !stdout.contains("NOT ENFORCED"),
-            "no rule is inert in the pre-L1-6 posture"
-        );
-    }
-
-    /// v1.0.0 #3430 — the JSON envelope carries the enforcement lists so
-    /// a bootstrap script can gate on them.
-    #[test]
-    fn install_defaults_json_envelope_carries_enforcement_lists_3430() {
-        let _g = env_lock();
-        let _no_pubkey = crate::governance::rules_store::force_no_operator_pubkey_for_test();
-        let (_dir, db_path) = fresh_db();
-        let mut so = Vec::<u8>::new();
-        let mut se = Vec::<u8>::new();
-        let mut out = CliOutput::from_std(&mut so, &mut se);
-        run(
-            &db_path,
-            InstallDefaultsArgs {
-                yes: true,
-                json: true,
-                key_dir: None,
-            },
-            &mut out,
-        )
-        .unwrap();
-        drop(out);
-        let v: serde_json::Value =
-            serde_json::from_str(String::from_utf8(so).unwrap().trim()).expect("JSON envelope");
-        let result = &v["result"];
-        assert_eq!(result["enforced"].as_array().unwrap().len(), 4);
-        assert!(result["not_enforced"].as_array().unwrap().is_empty());
-        // Pre-L1-6 posture: no operator key was needed, so nothing was
-        // re-signed and nothing was repaired.
-        assert!(result["resigned"].as_array().unwrap().is_empty());
-        assert!(result["repaired"].as_array().unwrap().is_empty());
-    }
-
-    /// v1.0.0 #3430 — `render_preview` must not call an inert row
-    /// "already-on". Pre-#3430 an enabled row whose signature no longer
-    /// verified rendered exactly like a healthy one.
-    #[test]
-    fn render_preview_flags_an_enabled_but_inert_row_3430() {
-        use ed25519_dalek::Signer;
-        let mut csprng = rand_core::OsRng;
-        let signing = ed25519_dalek::SigningKey::generate(&mut csprng);
-        let pk = signing.verifying_key();
-
-        // Sign R001 while disabled, then flip `enabled` beneath the
-        // signature — the exact pre-#3430 corruption.
-        let mut row = preview_rule("R001", r#"{"glob":"/tmp/**"}"#, false);
-        row.attest_level = "operator_signed".into();
-        let canonical = rules_store::canonical_bytes_for_signing(&row).unwrap();
-        row.signature = Some(signing.sign(&canonical).to_bytes().to_vec());
-        row.enabled = true;
-
-        let mut so = Vec::<u8>::new();
-        let mut se = Vec::<u8>::new();
-        let mut out = CliOutput::from_std(&mut so, &mut se);
-        render_preview(&mut out, std::slice::from_ref(&row), &[], Some(&pk)).unwrap();
-        drop(out);
-        let stdout = String::from_utf8(so).unwrap();
-        assert!(
-            stdout.contains("inert-badsig/will-repair"),
-            "#3430: preview must not claim an inert row is already-on; got: {stdout}"
-        );
-        assert!(
-            !stdout.contains("already-on"),
-            "the output must not contain the forbidden text"
-        );
-    }
-
     #[test]
     fn install_defaults_reports_missing_rows() {
         let _g = env_lock();
@@ -822,124 +675,6 @@ mod tests {
             stdout.contains("1 missing") || stdout.contains("missing:   R003"),
             "stdout was: {stdout}",
         );
-    }
-
-    #[test]
-    fn json_mode_emits_envelope() {
-        let _g = env_lock();
-        let _no_pubkey = crate::governance::rules_store::force_no_operator_pubkey_for_test();
-        let (_dir, db_path) = fresh_db();
-        let mut so = Vec::<u8>::new();
-        let mut se = Vec::<u8>::new();
-        let mut out = CliOutput::from_std(&mut so, &mut se);
-        run(
-            &db_path,
-            InstallDefaultsArgs {
-                yes: true,
-                json: true,
-                key_dir: None,
-            },
-            &mut out,
-        )
-        .unwrap();
-        let stdout = String::from_utf8(so).unwrap();
-        let v: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
-        assert_eq!(v["verb"], "governance.install-defaults");
-        assert_eq!(v["result"]["activated"].as_array().unwrap().len(), 4);
-    }
-
-    #[test]
-    fn json_without_yes_refuses() {
-        let _g = env_lock();
-        let _no_pubkey = crate::governance::rules_store::force_no_operator_pubkey_for_test();
-        let (_dir, db_path) = fresh_db();
-        let mut so = Vec::<u8>::new();
-        let mut se = Vec::<u8>::new();
-        let mut out = CliOutput::from_std(&mut so, &mut se);
-        let err = run(
-            &db_path,
-            InstallDefaultsArgs {
-                yes: false,
-                json: true,
-                key_dir: None,
-            },
-            &mut out,
-        )
-        .expect_err("expected refusal");
-        assert!(
-            err.to_string().contains("--json requires --yes"),
-            "got: {err}"
-        );
-    }
-
-    // ------------------------------------------------------------------
-    // Coverage-uplift block (2026-05-19): exercise helper functions
-    // (render_preview, load_seed_row) and additional run() branches that
-    // the original 6 tests did not cover.
-    // ------------------------------------------------------------------
-
-    /// Build a preview-shaped [`Rule`] without touching SQLite.
-    fn preview_rule(id: &str, matcher: &str, enabled: bool) -> Rule {
-        Rule {
-            id: id.into(),
-            kind: "filesystem_write".into(),
-            matcher: matcher.into(),
-            severity: "refuse".into(),
-            reason: "seed".into(),
-            namespace: "_global".into(),
-            created_by: "system:seed".into(),
-            created_at: 0,
-            enabled,
-            signature: None,
-            attest_level: "unsigned".into(),
-        }
-    }
-
-    #[test]
-    fn render_preview_emits_one_row_per_seeded_rule() {
-        let preview = vec![
-            preview_rule("R001", r#"{"glob":"/tmp/**"}"#, false),
-            preview_rule("R002", r#"{"glob":"/var/tmp/**"}"#, true),
-        ];
-        let missing: Vec<String> = vec![];
-
-        let mut so = Vec::<u8>::new();
-        let mut se = Vec::<u8>::new();
-        let mut out = CliOutput::from_std(&mut so, &mut se);
-        // No operator pubkey resolved -> pre-L1-6 posture, so the
-        // enabled row renders `already-on` exactly as before #3430.
-        render_preview(&mut out, &preview, &missing, None).unwrap();
-        drop(out);
-        let stdout = String::from_utf8(so).unwrap();
-        // Header line is present.
-        assert!(stdout.contains("The following seed rules will be enabled"));
-        // Both rule ids appear in the preview.
-        assert!(stdout.contains("R001"));
-        assert!(stdout.contains("R002"));
-        // Disabled row prints "will-enable"; enabled row prints
-        // "already-on" — both arms exercised.
-        assert!(stdout.contains("will-enable"));
-        assert!(stdout.contains("already-on"));
-        // No "Warning" line — the missing list is empty.
-        assert!(!stdout.contains("Warning"));
-    }
-
-    #[test]
-    fn render_preview_emits_warning_block_when_missing_present() {
-        let preview: Vec<Rule> = vec![];
-        let missing = vec!["R003".to_string(), "R004".to_string()];
-
-        let mut so = Vec::<u8>::new();
-        let mut se = Vec::<u8>::new();
-        let mut out = CliOutput::from_std(&mut so, &mut se);
-        render_preview(&mut out, &preview, &missing, None).unwrap();
-        drop(out);
-        let stdout = String::from_utf8(so).unwrap();
-        // Warning + remediation lines fire.
-        assert!(stdout.contains("Warning"));
-        assert!(stdout.contains("R003"));
-        assert!(stdout.contains("R004"));
-        assert!(stdout.contains("re-run `ai-memory schema-init`"));
     }
 
     #[test]
@@ -1031,25 +766,5 @@ mod tests {
         assert_eq!(missing.len(), 2);
         assert!(missing.iter().any(|x| x == "R003"));
         assert!(missing.iter().any(|x| x == "R004"));
-    }
-
-    #[test]
-    fn run_propagates_open_error_for_non_existent_db_with_unwritable_parent() {
-        // db path under a non-existent directory cannot be opened —
-        // exercises the with_context closure on Connection::open (lines
-        // 101-106). The closure body fires only on the error path.
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("nonexistent-dir/missing.db");
-        let mut so = Vec::<u8>::new();
-        let mut se = Vec::<u8>::new();
-        let mut out = CliOutput::from_std(&mut so, &mut se);
-        let err = run(&db_path, yes_args(), &mut out).expect_err("must fail");
-        // The with_context closure runs and the formatted context is
-        // attached to the error chain.
-        let chain = format!("{err:#}");
-        assert!(
-            chain.contains("governance install-defaults: open db at"),
-            "expected context, got: {chain}"
-        );
     }
 }
