@@ -52,6 +52,8 @@
 // ---- Backend-agnostic Phase 3A SAL leaf modules (always compiled) ----------
 pub(crate) mod sal_a2a;
 pub(crate) mod sal_attest;
+pub(crate) mod sal_bulk_row_error;
+pub(crate) mod sal_curator_reports;
 pub(crate) mod sal_embed;
 pub(crate) mod sal_portability;
 pub(crate) mod sal_portability_dto;
@@ -63,6 +65,7 @@ pub(crate) mod sal_signing;
 pub(crate) mod sal_snapshot_file;
 pub(crate) mod sal_sql_consts;
 pub(crate) mod sal_sync_seq;
+pub(crate) mod sal_transcript;
 pub(crate) mod sal_types;
 pub(crate) mod sal_workflows;
 
@@ -199,13 +202,13 @@ pub(crate) type AtomColumnsApplied = crate::store::sal_portability_dto::AtomColu
 #[cfg(feature = "sal")]
 pub(crate) type ArchivedMemoryRow = crate::store::sal_portability::dto_pure::ArchivedMemoryRow;
 #[cfg(feature = "sal")]
-pub(crate) type Transcript = crate::transcripts::storage::Transcript;
+pub(crate) type Transcript = crate::store::sal_transcript::Transcript;
 #[cfg(feature = "sal")]
 pub(crate) type ReflectionOrigin = crate::federation::reflection_bookkeeping::ReflectionOrigin;
 #[cfg(feature = "sal")]
 pub(crate) type InboundTaintOp<'a> = crate::federation::inbound_taint::InboundTaintOp<'a>;
 #[cfg(feature = "sal")]
-pub(crate) type PruneReport = crate::curator::reports::PruneReport;
+pub(crate) type PruneReport = crate::store::sal_curator_reports::PruneReport;
 
 #[cfg(feature = "sal")]
 use crate::models::Memory;
@@ -429,7 +432,7 @@ pub async fn run_embedding_backfill_on_store(
     // Same coercion as the MCP twin (`chunks(0)` panics there; here a
     // `LIMIT 0` scan would return empty and silently skip the sweep).
     let batch_size = if batch_size == 0 {
-        crate::mcp::DEFAULT_EMBED_BACKFILL_BATCH_SIZE
+        crate::models::vocab::DEFAULT_EMBED_BACKFILL_BATCH_SIZE
     } else {
         batch_size
     };

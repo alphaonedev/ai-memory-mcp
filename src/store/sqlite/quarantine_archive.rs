@@ -575,8 +575,10 @@ impl SqliteStore {
                 }
                 crate::store::sal_portability::dto_pure::normalise_import_overlay(&mut mem, false);
                 if let Err(e) = crate::validate::RequestValidator::validate_memory(&mem) {
-                    errors
-                        .push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
+                    errors.push(
+                        crate::store::sal_bulk_row_error::sanitize_bulk_row_error(&e.to_string())
+                            .to_string(),
+                    );
                     continue;
                 }
                 if crate::store::sal_portability::dto_pure::quarantine_if_unverified_import(
@@ -678,7 +680,10 @@ impl SqliteStore {
                     }
                     Err(e) => {
                         errors.push(
-                            crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string(),
+                            crate::store::sal_bulk_row_error::sanitize_bulk_row_error(
+                                &e.to_string(),
+                            )
+                            .to_string(),
                         );
                     }
                 }
@@ -689,7 +694,7 @@ impl SqliteStore {
                     conn,
                     links,
                     &caller,
-                    crate::handlers::sanitize_bulk_row_error,
+                    crate::store::sal_bulk_row_error::sanitize_bulk_row_error,
                 );
 
             let mut atoms_absent = None;

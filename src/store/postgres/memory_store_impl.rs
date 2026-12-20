@@ -247,7 +247,7 @@ impl crate::store::MemoryStoreBatchEmbed for PostgresStore {
         &self,
         ctx: &CallerContext,
         apply: bool,
-    ) -> StoreResult<crate::curator::reports::PruneReport> {
+    ) -> StoreResult<crate::store::sal_curator_reports::PruneReport> {
         self.prune_curator_reports_inner(ctx, apply).await
     }
 
@@ -1674,7 +1674,7 @@ impl crate::store::MemoryStoreCognition for PostgresStore {
         &self,
         namespace: &str,
         content: &str,
-    ) -> StoreResult<crate::transcripts::storage::Transcript> {
+    ) -> StoreResult<crate::store::sal_transcript::Transcript> {
         crate::store::postgres_parity::store_transcript(&self.pool, namespace, content).await
     }
 

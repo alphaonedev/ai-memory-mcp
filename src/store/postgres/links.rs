@@ -192,7 +192,7 @@ impl PostgresStore {
                     ));
             if !admitted {
                 tracing::warn!(
-                    target: crate::handlers::AUTHZ_TRACE_TARGET,
+                    target: crate::models::layer_consts::AUTHZ_TRACE_TARGET,
                     "postgres link 403: caller {caller_principal} != source owner \
                      {source_owner} (source_id={})",
                     link.source_id

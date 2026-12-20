@@ -529,7 +529,7 @@ async fn live_list_agents_roundtrip() {
     let listed = store
         .list_agents()
         .await
-        .expect(crate::mcp::error_text::site::LIST_AGENTS);
+        .expect(crate::models::mcp_site_labels::LIST_AGENTS);
     assert!(
         listed.iter().any(|r| r.agent_id == agent_id),
         "registered agent must surface in list_agents"

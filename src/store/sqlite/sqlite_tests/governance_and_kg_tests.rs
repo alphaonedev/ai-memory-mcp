@@ -408,7 +408,7 @@ async fn list_agents_roundtrip_through_register() {
     let listed = store
         .list_agents()
         .await
-        .expect(crate::mcp::error_text::site::LIST_AGENTS);
+        .expect(crate::models::mcp_site_labels::LIST_AGENTS);
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].agent_id, "ai:tester@host");
     assert_eq!(listed[0].agent_type, "test");
@@ -422,7 +422,7 @@ async fn list_agents_empty_store_returns_empty_vec() {
     let listed = store
         .list_agents()
         .await
-        .expect(crate::mcp::error_text::site::LIST_AGENTS);
+        .expect(crate::models::mcp_site_labels::LIST_AGENTS);
     assert!(listed.is_empty());
 }
 

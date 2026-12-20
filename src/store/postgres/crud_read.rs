@@ -236,7 +236,7 @@ impl PostgresStore {
         // `store_err_to_response` renders into the 403 body.
         let existing_owner = stamp.owner_for_display();
         tracing::warn!(
-            target: crate::handlers::AUTHZ_TRACE_TARGET,
+            target: crate::models::layer_consts::AUTHZ_TRACE_TARGET,
             "sal owner-gate refusal on {action}: caller {caller} != owner {existing_owner} (id={id})"
         );
         Err(StoreError::PermissionDenied {

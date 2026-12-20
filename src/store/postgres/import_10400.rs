@@ -142,9 +142,8 @@ impl PostgresStore {
             let original_claim = restamp_imported_agent_id(&mut mem, &caller);
             if crate::storage::strip_unproven_agent_pubkey_binding(&mut mem) {
                 pubkey_bindings_stripped += 1;
-                errors.push(crate::handlers::errors::import_pubkey_stripped_warning(
-                    &mem.id,
-                ));
+                errors
+                    .push(crate::errors::import_messages::import_pubkey_stripped_warning(&mem.id));
                 tracing::warn!(
                     memory_id = %mem.id,
                     "import_memories(postgres): _agents public-key binding stripped (#3464)"
@@ -166,7 +165,9 @@ impl PostgresStore {
                             memory_id = %mem.id,
                             "import_memories(postgres): signed row refused because destination key-history resolution failed: {e}"
                         );
-                        errors.push(crate::handlers::errors::import_key_history_unavailable_msg());
+                        errors.push(
+                            crate::errors::import_messages::import_key_history_unavailable_msg(),
+                        );
                         continue;
                     }
                 }
@@ -185,7 +186,9 @@ impl PostgresStore {
                     memory_id = %mem.id,
                     "import_memories(postgres): row skipped — {cause} (#3421)"
                 );
-                errors.push(crate::handlers::errors::import_attest_refused_msg(&cause));
+                errors.push(crate::errors::import_messages::import_attest_refused_msg(
+                    &cause,
+                ));
                 continue;
             }
             if let Some(cause) = attest.downgraded() {
@@ -202,7 +205,10 @@ impl PostgresStore {
                     "import_memories(postgres): validate_memory failed for {}: {e}",
                     mem.id
                 );
-                errors.push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
+                errors.push(
+                    crate::store::sal_bulk_row_error::sanitize_bulk_row_error(&e.to_string())
+                        .to_string(),
+                );
                 continue;
             }
             if crate::store::sal_portability::dto_pure::quarantine_if_unverified_import(
@@ -224,9 +230,11 @@ impl PostgresStore {
                 agent_id,
                 None,
             ) {
-                errors.push(crate::handlers::errors::import_pre_governance_refusal_msg(
-                    &mem.id, &reason,
-                ));
+                errors.push(
+                    crate::errors::import_messages::import_pre_governance_refusal_msg(
+                        &mem.id, &reason,
+                    ),
+                );
                 continue;
             }
             match self
@@ -264,7 +272,7 @@ impl PostgresStore {
                     continue;
                 }
                 Err(e) => {
-                    errors.push(crate::handlers::errors::import_governance_error_msg(
+                    errors.push(crate::errors::import_messages::import_governance_error_msg(
                         &mem.id, &e,
                     ));
                     continue;
@@ -338,8 +346,10 @@ impl PostgresStore {
                         "import_memories(postgres): store in tx failed for {}: {e}",
                         mem.id
                     );
-                    errors
-                        .push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
+                    errors.push(
+                        crate::store::sal_bulk_row_error::sanitize_bulk_row_error(&e.to_string())
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -397,7 +407,8 @@ impl PostgresStore {
                         target: "ai_memory::import",
                         "link restore refused in tx: {e}"
                     );
-                    let sanitized = crate::handlers::sanitize_bulk_row_error(&e.to_string());
+                    let sanitized =
+                        crate::store::sal_bulk_row_error::sanitize_bulk_row_error(&e.to_string());
                     let _ = link_receipt.settle(&link, Err(sanitized));
                 }
             }

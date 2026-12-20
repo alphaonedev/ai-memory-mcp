@@ -59,7 +59,7 @@ use llm::note_rollback_write;
 // value on consolidated rows — preserving byte-continuity of the `source`
 // column across the autonomy→SAL cutover (the "(autonomy)" suffix is historical
 // and kept stable deliberately; it denotes the curator, not the internal pass).
-pub(crate) const CURATOR_SOURCE_LABEL: &str = "ai-memory curator (autonomy)";
+pub(crate) use crate::store::sal_curator_reports::CURATOR_SOURCE_LABEL;
 
 /// Minimum Jaccard-keyword overlap required to treat two memories as
 /// "near-duplicates" candidates for a consolidation cluster. Tuned
@@ -116,7 +116,7 @@ pub use crate::models::layer_consts::CURATOR_REPORTS_NAMESPACE;
 /// v1.0.0 #3345 — the namespace the DAILY rollup lands in (one row per UTC
 /// date). A child of [`CURATOR_REPORTS_NAMESPACE`], so it inherits the same
 /// substrate posture (`_curator/` prefix) without a second SSOT entry.
-pub const CURATOR_REPORTS_DAILY_NAMESPACE: &str = "_curator/reports/daily";
+pub use crate::store::sal_curator_reports::CURATOR_REPORTS_DAILY_NAMESPACE;
 
 /// v1.0.0 #3345 — how long a PER-SWEEP curator self-report stays live.
 ///
@@ -128,12 +128,12 @@ pub const CURATOR_REPORTS_DAILY_NAMESPACE: &str = "_curator/reports/daily";
 /// default. The day's detail is not lost when a row expires: the rollup folds
 /// every cycle into the day's summary BEFORE any of the day's rows can reach
 /// this TTL, and GC archives what it reaps when `archive_on_gc` is on.
-pub const CURATOR_REPORT_TTL_HOURS: i64 = 24;
+pub use crate::store::sal_curator_reports::CURATOR_REPORT_TTL_HOURS;
 
 /// v1.0.0 #3345 — how long a DAILY rollup row stays live. One row per day, so
 /// this is a ~90-row steady state — bounded, and long enough that an operator
 /// auditing a quarter of curator activity still has it.
-pub const CURATOR_REPORT_ROLLUP_TTL_DAYS: i64 = 90;
+pub use crate::store::sal_curator_reports::CURATOR_REPORT_ROLLUP_TTL_DAYS;
 
 /// Run all autonomy passes over the provided candidates in order:
 /// consolidate → forget superseded → priority feedback → record

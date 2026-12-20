@@ -226,7 +226,7 @@ mod tests {
 /// THAN ONE FILE live here, once. A per-file const cannot see repo-wide
 /// duplication, and the ratchet counts repo-wide.
 pub mod site {
-    pub const LIST_AGENTS: &str = "list_agents";
+    pub use crate::models::mcp_site_labels::LIST_AGENTS;
     pub const RESOLVE_ID: &str = "resolve_id";
     /// `db::enforce_governance`, wrapped at the delete, promote, store and
     /// update funnels (#6894).
