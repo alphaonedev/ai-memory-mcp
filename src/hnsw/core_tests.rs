@@ -562,3 +562,79 @@ fn overflow_reaching_rebuild_threshold_captures_rebuild_snapshot() {
     idx.rebuild();
     assert_eq!(idx.len(), REBUILD_THRESHOLD);
 }
+
+#[test]
+fn hnsw_tracing_paths_cover_hard_fail_eviction_and_rate_ceiling() {
+    #[derive(Clone, Default)]
+    struct CapSink(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for CapSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapSink {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    let sink = CapSink::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(sink.clone())
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        let hf = VectorIndex::with_max_entries_for_test(1);
+        hf.inner.lock().unwrap().hard_fail_at_cap = true;
+        hf.insert("hf-0".into(), make_embedding(&[1.0, 0.0, 0.0]));
+        hf.insert("hf-1".into(), make_embedding(&[0.0, 1.0, 0.0]));
+        assert_eq!(hf.len(), 1);
+
+        let ev = VectorIndex::with_max_entries_for_test(1);
+        for i in 0..=(EVICTION_RATE_CEILING_PER_HOUR + 2) {
+            #[allow(clippy::cast_precision_loss)]
+            let angle = i as f32 * 0.07;
+            ev.insert(
+                format!("tr-ev-{i}"),
+                make_embedding(&[angle.cos(), angle.sin(), 0.0]),
+            );
+        }
+        assert_eq!(ev.len(), 1);
+    });
+    let text =
+        String::from_utf8_lossy(&sink.0.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+    assert!(
+        text.contains("hard-fail-at-cap"),
+        "expected hard-fail-at-cap trace, got: {text}"
+    );
+    assert!(
+        text.contains("HNSW eviction"),
+        "expected eviction trace, got: {text}"
+    );
+}
+
+#[test]
+fn hnsw_poisoned_inner_mutex_recovers_on_insert_remove_and_search() {
+    let idx = Arc::new(VectorIndex::empty());
+    let idx_panic = Arc::clone(&idx);
+    let _ = std::thread::spawn(move || {
+        let _guard = idx_panic.inner.lock().unwrap();
+        panic!("intentional poison for recovery test");
+    })
+    .join();
+    idx.insert("after-poison".into(), make_embedding(&[1.0, 0.0, 0.0]));
+    let hits = idx.search_filtered(&make_embedding(&[1.0, 0.0, 0.0]), 3, None);
+    assert_eq!(hits.first().map(|h| h.id.as_str()), Some("after-poison"));
+    idx.remove("after-poison");
+    assert!(idx.is_empty());
+}

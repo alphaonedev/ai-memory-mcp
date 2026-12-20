@@ -598,3 +598,156 @@ fn ensure_and_load_label_keypair_in_covers_err_gen_and_pub_only() {
         Some(EnsureOutcome::PublicOnlyDegraded { .. })
     ));
 }
+
+#[test]
+fn ensure_keypair_and_label_loader_cover_self_heal_corrupt_and_seam_errors() {
+    let dir = tmp_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    // Disabled short-circuit.
+    let (disabled, _rep) = ensure_keypair_reported("dis", dir.path(), true).unwrap();
+    assert_eq!(disabled, EnsureOutcome::SkippedDisabled);
+
+    // Self-heal when .priv exists without .pub (lines 450-480).
+    let kp = generate("heal").unwrap();
+    let priv_bytes = kp.private.as_ref().unwrap().to_bytes();
+    write_with_mode(&agent_priv_path(dir.path(), "heal"), &priv_bytes, 0o600).unwrap();
+    let (repaired, rep) = ensure_keypair_reported("heal", dir.path(), false).unwrap();
+    assert!(rep.is_empty());
+    assert!(matches!(
+        repaired,
+        EnsureOutcome::RepairedPublicFromPrivate { .. }
+    ));
+    assert_eq!(
+        load("heal", dir.path()).unwrap().public.to_bytes(),
+        kp.public.to_bytes()
+    );
+
+    // ensure_and_load_label_keypair_in when ensure_keypair_reported fails (0o775 dir).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let open_dir = tmp_dir();
+        fs::set_permissions(open_dir.path(), fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(
+            ensure_and_load_label_keypair_in(Ok(open_dir.path().to_path_buf()), "d3", true)
+                .is_err()
+        );
+        let (none_kp, none_out) =
+            ensure_and_load_label_keypair_in(Ok(open_dir.path().to_path_buf()), "d3", false)
+                .unwrap();
+        assert!(none_kp.is_none() && none_out.is_none());
+    }
+
+    // ensure_and_load_label_keypair_in when load fails on a corrupt .priv (pub+priv exist).
+    let bad_dir = tmp_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(bad_dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    write_with_mode(
+        &agent_pub_path(bad_dir.path(), "bad"),
+        &kp.public.to_bytes(),
+        0o644,
+    )
+    .unwrap();
+    write_with_mode(&agent_priv_path(bad_dir.path(), "bad"), b"short", 0o600).unwrap();
+    assert!(
+        ensure_and_load_label_keypair_in(Ok(bad_dir.path().to_path_buf()), "bad", true).is_err()
+    );
+    let (bad_kp, bad_out) =
+        ensure_and_load_label_keypair_in(Ok(bad_dir.path().to_path_buf()), "bad", false).unwrap();
+    assert!(bad_kp.is_none() && matches!(bad_out, Some(EnsureOutcome::AlreadyExists { .. })));
+
+    // Seam failures in write_with_mode_durable (FileSync + Rename) and claim_new_with_mode.
+    use crate::storage::snapshot_file::seam;
+    let target = dir.path().join("seam.priv");
+    seam::reset();
+    seam::inject_step_errno(seam::Step::FileSync, 5);
+    assert!(write_with_mode_durable(&target, &priv_bytes, 0o600, PRIVATE_KEY_WHAT).is_err());
+    seam::reset();
+    seam::inject_step_errno(seam::Step::Rename, 5);
+    assert!(write_with_mode_durable(&target, &priv_bytes, 0o600, PRIVATE_KEY_WHAT).is_err());
+    seam::reset();
+    seam::inject_link_errno(Some(5));
+    assert!(super::fs_ops::claim_new_with_mode(&target, &priv_bytes, 0o600).is_err());
+    seam::reset();
+    assert!(write_with_mode(&dir.path().join("bad-dir-target"), b"abc", 0o600).is_ok());
+    // Directory fsync failure through public write_with_mode converts NotDurable -> Err.
+    seam::inject_step_errno(seam::Step::DirSync, 5);
+    assert!(write_with_mode(&dir.path().join("nd.priv"), &priv_bytes, 0o600).is_err());
+    seam::reset();
+    // ensure_generate non-AlreadyExists claim error (line 697).
+    seam::inject_link_errno(Some(5));
+    assert!(ensure_keypair_reported("claim-fail", dir.path(), false).is_err());
+    seam::reset();
+
+    // ensure_and_load_label_keypair_in not-durable path (DirSync failure, lines 564-567).
+    let nd_dir = tmp_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(nd_dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    seam::inject_step_errno(seam::Step::DirSync, 5);
+    let (nd_kp, _) =
+        ensure_and_load_label_keypair_in(Ok(nd_dir.path().to_path_buf()), "nd-lbl", false).unwrap();
+    assert!(nd_kp.is_some());
+    seam::reset();
+    let nd_hard = tmp_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(nd_hard.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    seam::inject_step_errno(seam::Step::DirSync, 5);
+    assert!(
+        ensure_and_load_label_keypair_in(Ok(nd_hard.path().to_path_buf()), "nd-lbl2", true)
+            .is_err()
+    );
+    seam::reset();
+
+    // ensure_and_load_daemon_keypair_at: pub-only + corrupt .priv + err dir.
+    let d_pub = tmp_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(d_pub.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let only_pub = AgentKeypair {
+        agent_id: DAEMON_KEYPAIR_LABEL.to_string(),
+        public: kp.public,
+        private: None,
+    };
+    save_public_only(&only_pub, d_pub.path()).unwrap();
+    assert!(ensure_and_load_daemon_keypair_at(d_pub.path(), true).is_err());
+    let (dp_kp, dp_out) = ensure_and_load_daemon_keypair_at(d_pub.path(), false).unwrap();
+    assert!(dp_kp.is_none() && matches!(dp_out, Some(EnsureOutcome::PublicOnlyDegraded { .. })));
+
+    let d_bad = tmp_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(d_bad.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    write_with_mode(
+        &agent_pub_path(d_bad.path(), DAEMON_KEYPAIR_LABEL),
+        &kp.public.to_bytes(),
+        0o644,
+    )
+    .unwrap();
+    write_with_mode(
+        &agent_priv_path(d_bad.path(), DAEMON_KEYPAIR_LABEL),
+        b"short",
+        0o600,
+    )
+    .unwrap();
+    assert!(ensure_and_load_daemon_keypair_at(d_bad.path(), true).is_err());
+    let (db_kp, _) = ensure_and_load_daemon_keypair_at(d_bad.path(), false).unwrap();
+    assert!(db_kp.is_none());
+}
