@@ -17,7 +17,7 @@
 use chrono::{DateTime, Utc};
 
 use super::{CallerContext, PostgresStore, StoreError, StoreResult, to_store_err};
-use crate::confidence::calibrate::{
+use crate::store::sal_signals::{
     CalibrationAudience, CalibrationReport, ConsumeAccessDivergence, PerSourceBaseline,
 };
 
@@ -59,7 +59,7 @@ struct ScopedFragmentsPg {
     /// The caller principal bound at the visibility clause's caller slot.
     caller: String,
     /// The four namespace prefixes (private/team/unit/org) for the caller.
-    prefixes: crate::storage::VisibilityPrefixes,
+    prefixes: crate::store::sal_types::VisibilityPrefixes,
     /// `AND (...)` visibility predicate over the joined `memories m`.
     visibility: String,
     /// Fail-closed lifecycle allow-list + the #3348 substrate exclusion over

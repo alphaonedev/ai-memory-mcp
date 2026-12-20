@@ -178,7 +178,7 @@ impl PostgresStore {
         let capture_verdict = pg_title_slot_admission(
             &mut tx,
             memory,
-            crate::storage::InsertConflictArm::Merge,
+            crate::store::sal_types::InsertConflictArm::Merge,
             pg_admission_viewer(ctx),
         )
         .await?;
@@ -603,7 +603,7 @@ impl PostgresStore {
         let recover_verdict = pg_title_slot_admission(
             &mut tx,
             memory,
-            crate::storage::InsertConflictArm::Merge,
+            crate::store::sal_types::InsertConflictArm::Merge,
             pg_admission_viewer(ctx),
         )
         .await?;

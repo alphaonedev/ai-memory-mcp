@@ -17,7 +17,7 @@
 //! (ceilings only fall).
 
 use super::{PostgresStore, StoreResult, to_store_err};
-use crate::actions::{CasOutcome, RemoteCasOutcome, RemoteTransition};
+use crate::store::sal_workflows::{CasOutcome, RemoteCasOutcome, RemoteTransition};
 
 impl PostgresStore {
     /// Row count of `action_transition_nonces` for `stats` / `doctor` (the
@@ -66,7 +66,7 @@ impl PostgresStore {
         )
         .bind(t.action_id)
         .bind(t.nonce.as_bytes())
-        .bind(crate::actions::identity_signer(t.claimed_by))
+        .bind(crate::store::sal_workflows::identity_signer(t.claimed_by))
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| to_store_err("action_transition_cas_once identity probe", e))?;
@@ -106,7 +106,7 @@ impl PostgresStore {
         .bind(to.as_str())
         .bind(chrono::Utc::now().timestamp())
         .bind(t.digest.as_bytes().as_slice())
-        .bind(crate::actions::identity_signer(t.claimed_by))
+        .bind(crate::store::sal_workflows::identity_signer(t.claimed_by))
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("action_transition_cas_once identity insert", e))?;

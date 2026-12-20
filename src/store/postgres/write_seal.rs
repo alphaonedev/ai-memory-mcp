@@ -406,7 +406,7 @@ pub(super) fn consult_governance_pre_write_pg(memory: &Memory) -> StoreResult<()
             // given the helper's contract), fall back to the
             // anyhow display string so the refusal still flows.
             let reason = e
-                .downcast_ref::<crate::storage::GovernanceRefusal>()
+                .downcast_ref::<crate::errors::governance_refusal::GovernanceRefusal>()
                 .map_or_else(|| e.to_string(), |r| r.reason.clone());
             Err(StoreError::PermissionDenied {
                 action: ACTION_MEMORY_WRITE.to_string(),
@@ -427,7 +427,7 @@ pub(super) fn consult_why_trace_gate_pg(memory: &Memory) -> StoreResult<()> {
         Ok(()) => Ok(()),
         Err(e) => {
             let reason = e
-                .downcast_ref::<crate::storage::GovernanceRefusal>()
+                .downcast_ref::<crate::errors::governance_refusal::GovernanceRefusal>()
                 .map_or_else(|| e.to_string(), |r| r.reason.clone());
             Err(StoreError::PermissionDenied {
                 action: ACTION_MEMORY_WRITE.to_string(),
@@ -451,7 +451,7 @@ pub(super) fn consult_authorship_immutable_gate_pg(
         Ok(()) => Ok(()),
         Err(e) => {
             let reason = e
-                .downcast_ref::<crate::storage::GovernanceRefusal>()
+                .downcast_ref::<crate::errors::governance_refusal::GovernanceRefusal>()
                 .map_or_else(|| e.to_string(), |r| r.reason.clone());
             Err(StoreError::PermissionDenied {
                 action: "memory_update".to_string(),

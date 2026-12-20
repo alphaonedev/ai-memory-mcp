@@ -36,7 +36,9 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use super::{CURRENT_SCHEMA_VERSION, PostgresStore, SELECT_SCHEMA_VERSION_BIGINT_SQL};
-use crate::storage::schema_guard::{BACKEND_POSTGRES, LIVE_TARGET_LABEL, live_write_verdict};
+use crate::models::vocab::LIVE_TARGET_LABEL;
+use crate::storage::schema_guard::live_write_verdict;
+use crate::store::sal_schema::BACKEND_POSTGRES;
 use crate::store::{StoreError, StoreResult};
 
 /// The shared, pool-clone-wide cache of the last observed schema version.
@@ -60,7 +62,7 @@ impl PostgresStore {
             // it in `gate_schema_live` (CONCURRENCY-08).
             Ok(v) => self.schema_observed.store(v, Ordering::Release),
             Err(e) => tracing::debug!(
-                target: crate::storage::schema_guard::TRACE_TARGET,
+                target: crate::models::vocab::SCHEMA_GUARD_TRACE_TARGET,
                 error = %e,
                 "schema lifetime re-probe failed; keeping the last observed version"
             ),
@@ -80,7 +82,7 @@ impl PostgresStore {
         let supported = i64::from(CURRENT_SCHEMA_VERSION);
         live_write_verdict(observed, supported, BACKEND_POSTGRES).map_err(|refusal| {
             tracing::warn!(
-                target: crate::storage::schema_guard::TRACE_TARGET,
+                target: crate::models::vocab::SCHEMA_GUARD_TRACE_TARGET,
                 observed,
                 supported,
                 target_label = LIVE_TARGET_LABEL,

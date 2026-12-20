@@ -10,7 +10,7 @@ impl PostgresStore {
         memory: &Memory,
         embedding: Option<&[f32]>,
         space: Option<&str>,
-        conflict_arm: crate::storage::InsertConflictArm,
+        conflict_arm: crate::store::sal_types::InsertConflictArm,
         // #8487 — the sender idempotency key row, written in THIS transaction
         // after the inbox row and before the quota records. `None` everywhere
         // except the keyed notify.
@@ -347,10 +347,10 @@ impl PostgresStore {
         // CAS: merge a same-id restore, skip — no RETURNed row — a foreign-id
         // owner, mirroring the sqlite `insert_inner` twin).
         let embed_sql: std::borrow::Cow<'_, str> = match conflict_arm {
-            crate::storage::InsertConflictArm::Merge => {
+            crate::store::sal_types::InsertConflictArm::Merge => {
                 std::borrow::Cow::Borrowed(embed_upsert_sql)
             }
-            crate::storage::InsertConflictArm::Refuse => {
+            crate::store::sal_types::InsertConflictArm::Refuse => {
                 let head = embed_upsert_sql
                     .split("ON CONFLICT")
                     .next()
@@ -366,7 +366,7 @@ impl PostgresStore {
             // visible-only backstop removed (the sqlite `insert_inner` twin).
             // #2894 — the arm's lifecycle CASE re-opens the tombstone to the
             // snapshot's visible state (it is not part of the removed backstop).
-            crate::storage::InsertConflictArm::RestoreSameId
+            crate::store::sal_types::InsertConflictArm::RestoreSameId
                 if slot_verdict.restore_tombstone_by_id =>
             {
                 let body = embed_upsert_sql
@@ -381,7 +381,7 @@ impl PostgresStore {
                     )
                 ))
             }
-            crate::storage::InsertConflictArm::RestoreSameId => {
+            crate::store::sal_types::InsertConflictArm::RestoreSameId => {
                 let body = embed_upsert_sql
                     .rsplit_once("RETURNING id")
                     .map_or(embed_upsert_sql, |(head, _)| head);
@@ -395,16 +395,16 @@ impl PostgresStore {
             }
         };
         let embed_stamped_metadata = match conflict_arm {
-            crate::storage::InsertConflictArm::RestoreSameId => {
+            crate::store::sal_types::InsertConflictArm::RestoreSameId => {
                 local_stamped_metadata(&memory.metadata, write_clock)
             }
-            crate::storage::InsertConflictArm::Refuse => local_derived_stamped_metadata(
+            crate::store::sal_types::InsertConflictArm::Refuse => local_derived_stamped_metadata(
                 &memory.metadata,
                 None,
                 write_clock,
                 PgWriteClock::now()?,
             ),
-            crate::storage::InsertConflictArm::Merge => {
+            crate::store::sal_types::InsertConflictArm::Merge => {
                 pg_local_stamped_for_upsert(&mut tx, memory, write_clock).await?
             }
         };
@@ -535,7 +535,7 @@ impl PostgresStore {
         // id. Same tx as the insert (sqlite twin: `db::insert_inner`).
         if matches!(
             conflict_arm,
-            crate::storage::InsertConflictArm::RestoreSameId
+            crate::store::sal_types::InsertConflictArm::RestoreSameId
         ) {
             sqlx::query(SQL_DELETE_FORGET_TOMBSTONE_BY_MEMORY_ID)
                 .bind(&id)

@@ -47,7 +47,7 @@ impl PostgresStore {
         let store_verdict = pg_title_slot_admission(
             tx,
             memory,
-            crate::storage::InsertConflictArm::Merge,
+            crate::store::sal_types::InsertConflictArm::Merge,
             pg_admission_viewer(ctx),
         )
         .await?;
@@ -458,7 +458,7 @@ impl PostgresStore {
             memory,
             embedding,
             space,
-            crate::storage::InsertConflictArm::Refuse,
+            crate::store::sal_types::InsertConflictArm::Refuse,
             None,
         )
         .await
@@ -538,7 +538,7 @@ impl PostgresStore {
             return Ok(Vec::new());
         }
         self.embed_skip_prepare_scan().await;
-        let not_skipped = crate::storage::embed_skip::SQL_AND_NOT_SKIPPED;
+        let not_skipped = crate::store::sal_sql_consts::SQL_AND_NOT_SKIPPED;
         let cap: i64 = i64::try_from(limit).unwrap_or(LIST_FALLBACK_LIMIT_I64);
         // v1.0.0 #2167 (#2183) — the always-on predicate re-embeds
         // NULL-embedding and NULL-space rows (the [G1]/[G2]-blocked legacy
@@ -580,7 +580,8 @@ impl PostgresStore {
                          AND embedding_space <> $2)){not_skipped}{not_substrate} \
                   ORDER BY created_at ASC \
                   LIMIT $1",
-                unattributed = crate::storage::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED,
+                unattributed =
+                    crate::store::sal_sql_consts::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED,
                 not_substrate = *crate::visibility::SQL_AND_NOT_SUBSTRATE
             ))
             .bind(cap)
@@ -597,7 +598,8 @@ impl PostgresStore {
                      OR (embedding IS NOT NULL AND {unattributed})){not_skipped}{not_substrate} \
                   ORDER BY created_at ASC \
                   LIMIT $1",
-                unattributed = crate::storage::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED,
+                unattributed =
+                    crate::store::sal_sql_consts::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED,
                 not_substrate = *crate::visibility::SQL_AND_NOT_SUBSTRATE
             ))
             .bind(cap)
@@ -624,15 +626,19 @@ impl PostgresStore {
                 .try_get::<String, _>("metadata_json")
                 .map_err(|e| to_store_err("read unembedded metadata", e))?;
             let agent_id = crate::storage::embed_skip::agent_id_from_metadata_json(&metadata_json);
-            match crate::storage::resolve_embeddable_content(&id, content, envelope, &metadata_json)
-            {
+            match crate::store::sal_embed::resolve_embeddable_content(
+                &id,
+                content,
+                envelope,
+                &metadata_json,
+            ) {
                 Some(plaintext) => {
                     let doc = crate::embeddings::embedding_document(&title, &plaintext);
                     if crate::embeddings::oversize_embed_reason(doc.len()).is_some() {
                         self.embed_skip_record_best_effort(
                             &id,
                             &agent_id,
-                            crate::storage::embed_skip::EmbedSkipReason::Oversize,
+                            crate::store::sal_embed::EmbedSkipReason::Oversize,
                         )
                         .await;
                         decrypt_skipped += 1;
@@ -644,7 +650,7 @@ impl PostgresStore {
                     self.embed_skip_record_best_effort(
                         &id,
                         &agent_id,
-                        crate::storage::embed_skip::EmbedSkipReason::Undecryptable,
+                        crate::store::sal_embed::EmbedSkipReason::Undecryptable,
                     )
                     .await;
                     decrypt_skipped += 1;

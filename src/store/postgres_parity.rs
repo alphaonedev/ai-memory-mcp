@@ -55,7 +55,7 @@ type PgTx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 /// knob (bounded memory + bounded statement time per round-trip), never a
 /// cap: the walk continues until the corpus is exhausted.
 fn export_page_rows() -> i64 {
-    i64::try_from(crate::storage::LIST_MAX_LIMIT).unwrap_or(1_000)
+    i64::try_from(crate::models::vocab::LIST_MAX_LIMIT).unwrap_or(1_000)
 }
 
 /// #3174 — clamp a caller-supplied page limit to
@@ -77,15 +77,15 @@ fn export_page_rows() -> i64 {
 /// conversion failure, kept per-surface so this refactor changes no behaviour
 /// beyond adding the WARN.
 pub(crate) fn clamp_caller_limit(surface: &str, requested: usize, fallback: i64) -> i64 {
-    if requested > crate::storage::LIST_MAX_LIMIT {
+    if requested > crate::models::vocab::LIST_MAX_LIMIT {
         tracing::warn!(
             surface,
             requested,
-            cap = crate::storage::LIST_MAX_LIMIT,
+            cap = crate::models::vocab::LIST_MAX_LIMIT,
             "caller limit clamped to LIST_MAX_LIMIT — this result set is TRUNCATED, not complete; page for the full set"
         );
     }
-    i64::try_from(requested.clamp(1, crate::storage::LIST_MAX_LIMIT)).unwrap_or(fallback)
+    i64::try_from(requested.clamp(1, crate::models::vocab::LIST_MAX_LIMIT)).unwrap_or(fallback)
 }
 
 /// #3174 — UNCAPPED keyset-paged read of the exportable corpus.
@@ -475,14 +475,14 @@ pub(crate) async fn evict_tombstone_and_erase_in_tx(
     let ts = now.to_rfc3339();
     for (id, _ns, agent) in victims {
         let kind = if erased.contains(id) {
-            crate::storage::ErasureKind::KeyDestroyed
+            crate::store::sal_types::ErasureKind::KeyDestroyed
         } else {
-            crate::storage::ErasureKind::RowDeletedTombstoned
+            crate::store::sal_types::ErasureKind::RowDeletedTombstoned
         };
         let actor = agent
             .as_deref()
             .filter(|s| !s.is_empty())
-            .unwrap_or(crate::storage::CRYPTO_ERASE_ACTOR_SUBSTRATE);
+            .unwrap_or(crate::models::vocab::CRYPTO_ERASE_ACTOR_SUBSTRATE);
         let signable = crate::storage::crypto_erase_signable_bytes(id, kind, actor, &ts);
         let event = crate::signed_events::SignedEvent::with_daemon_signature(
             crate::signed_events::payload_hash(&signable),

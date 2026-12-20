@@ -690,7 +690,7 @@ impl PostgresStore {
                             .map_err(|e| crate::encryption::read_failure_detail(&e)),
                     )
                 }
-                Err(_) => Some(Err(crate::storage::malformed_envelope_detail(
+                Err(_) => Some(Err(crate::models::sal_pure::malformed_envelope_detail(
                     "undecodable",
                 ))),
             };

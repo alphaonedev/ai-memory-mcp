@@ -34,14 +34,21 @@ impl PostgresStore {
     pub async fn reflect(
         &self,
         ctx: &crate::store::CallerContext,
-        input: &crate::db::ReflectInput,
-    ) -> std::result::Result<crate::db::ReflectOutcome, crate::db::ReflectError> {
+        input: &crate::store::sal_reflect::ReflectInput,
+    ) -> std::result::Result<
+        crate::store::sal_reflect::ReflectOutcome,
+        crate::store::sal_reflect::ReflectError,
+    > {
         // Thin shim over [`reflect_with_hooks`] with an empty hook
         // bundle — keeps the public entry-point shape stable while
         // the v0.7.0 Task 6/8 pre_reflect / post_reflect surface
         // lands behind an opt-in second function.
-        self.reflect_with_hooks(ctx, input, &crate::db::ReflectHooks::empty())
-            .await
+        self.reflect_with_hooks(
+            ctx,
+            input,
+            &crate::store::sal_reflect::ReflectHooks::empty(),
+        )
+        .await
     }
 
     /// v0.7.0 recursive-learning Task 6/8 — Postgres twin of
@@ -59,10 +66,13 @@ impl PostgresStore {
     pub async fn reflect_with_hooks(
         &self,
         ctx: &crate::store::CallerContext,
-        input: &crate::db::ReflectInput,
-        hooks: &crate::db::ReflectHooks<'_>,
-    ) -> std::result::Result<crate::db::ReflectOutcome, crate::db::ReflectError> {
-        use crate::db::ReflectError;
+        input: &crate::store::sal_reflect::ReflectInput,
+        hooks: &crate::store::sal_reflect::ReflectHooks<'_>,
+    ) -> std::result::Result<
+        crate::store::sal_reflect::ReflectOutcome,
+        crate::store::sal_reflect::ReflectError,
+    > {
+        use crate::store::sal_reflect::ReflectError;
         use crate::validate;
 
         self.gate_record_stop()
@@ -155,8 +165,8 @@ impl PostgresStore {
         // and does NOT emit the Task 5 depth-cap audit row.
         if let Some(pre) = hooks.pre_reflect.as_ref() {
             match (pre)(input) {
-                crate::db::ReflectHookDecision::Allow => {}
-                crate::db::ReflectHookDecision::Deny { reason, code } => {
+                crate::store::sal_reflect::ReflectHookDecision::Allow => {}
+                crate::store::sal_reflect::ReflectHookDecision::Deny { reason, code } => {
                     return Err(ReflectError::HookVeto { reason, code });
                 }
             }
@@ -444,7 +454,7 @@ impl PostgresStore {
         let _reflect_verdict = pg_title_slot_admission(
             &mut tx,
             &candidate,
-            crate::storage::InsertConflictArm::Merge,
+            crate::store::sal_types::InsertConflictArm::Merge,
             pg_admission_viewer(ctx),
         )
         .await
@@ -683,7 +693,7 @@ impl PostgresStore {
             .await
             .map_err(|e| ReflectError::Database(format!("commit reflect tx: {e}")))?;
 
-        let outcome = crate::db::ReflectOutcome {
+        let outcome = crate::store::sal_reflect::ReflectOutcome {
             id: actual_id,
             reflection_depth: new_depth_i32,
             reflects_on: input.source_ids.clone(),
