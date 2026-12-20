@@ -70,7 +70,7 @@ pub fn canonicalize_attested_created_at(raw: &str) -> Option<String> {
 /// re-renders.
 #[must_use]
 pub(crate) fn canonical_created_at_stamp(instant: chrono::DateTime<chrono::Utc>) -> String {
-    crate::storage::truncate_to_microseconds(instant).to_rfc3339()
+    crate::models::sal_pure::truncate_to_microseconds(instant).to_rfc3339()
 }
 
 /// #3422 — is `raw` byte-identical to its own canonical form, i.e. will BOTH
