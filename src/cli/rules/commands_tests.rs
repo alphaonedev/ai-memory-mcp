@@ -858,3 +858,188 @@ fn load_operator_signing_key_refuses_wrong_mode_and_wrong_length() {
     let err_len = load_operator_signing_key(&short).unwrap_err().to_string();
     assert!(err_len.contains("16 bytes"), "{err_len}");
 }
+
+#[cfg(unix)]
+#[test]
+fn load_operator_signing_key_from_dir_covers_all_three_layouts_and_errors() {
+    use base64::Engine;
+    use std::os::unix::fs::PermissionsExt;
+
+    let write_0600 = |p: &Path, bytes: &[u8]| {
+        std::fs::write(p, bytes).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+
+    let sk = SigningKey::from_bytes(&[7u8; ED25519_SEED_LEN]);
+    let other_sk = SigningKey::from_bytes(&[9u8; ED25519_SEED_LEN]);
+    let pub_b64 =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sk.verifying_key().to_bytes());
+    let wrong_pub_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(other_sk.verifying_key().to_bytes());
+    let short_pub_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([1u8; 8]);
+
+    // Empty dir -> unified error naming all three layouts.
+    let empty_root = tempfile::tempdir().unwrap();
+    let empty_child = empty_root.path().join("keys");
+    std::fs::create_dir_all(&empty_child).unwrap();
+    let err = load_operator_signing_key_from_dir(&empty_child)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no operator key found"), "{err}");
+
+    // Layout 1: legacy operator.priv + operator.pub.
+    let l1_dir = crate::identity::test_key_dir::private_tempdir();
+    let kp = kp::generate(OPERATOR_KEY_ID).expect("generate");
+    kp::save(&kp, l1_dir.path()).expect("save kp");
+    let loaded_l1 = load_operator_signing_key_from_dir(l1_dir.path()).unwrap();
+    assert_eq!(
+        loaded_l1.to_bytes(),
+        kp.private.expect("private half").to_bytes()
+    );
+
+    // Layout 2: operator.key + operator.key.pub (valid, bad b64, wrong len, mismatch).
+    let l2_dir = tempfile::tempdir().unwrap();
+    let l2_priv = l2_dir.path().join(OPERATOR_KEY_FILENAME);
+    let l2_pub = l2_dir.path().join("operator.key.pub");
+    write_0600(&l2_priv, &sk.to_bytes());
+    // Without .pub file still loads.
+    assert_eq!(
+        load_operator_signing_key_from_dir(l2_dir.path())
+            .unwrap()
+            .to_bytes(),
+        sk.to_bytes()
+    );
+    std::fs::write(&l2_pub, &pub_b64).unwrap();
+    assert_eq!(
+        load_operator_signing_key_from_dir(l2_dir.path())
+            .unwrap()
+            .to_bytes(),
+        sk.to_bytes()
+    );
+    std::fs::write(&l2_pub, "!!!not-base64!!!").unwrap();
+    assert!(
+        load_operator_signing_key_from_dir(l2_dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("decode base64url")
+    );
+    std::fs::write(&l2_pub, &short_pub_b64).unwrap();
+    assert!(
+        load_operator_signing_key_from_dir(l2_dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("decoded to 8 bytes")
+    );
+    std::fs::write(&l2_pub, &wrong_pub_b64).unwrap();
+    assert!(
+        load_operator_signing_key_from_dir(l2_dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("does not match public key")
+    );
+
+    // Layout 3: parent directory fallback (valid, bad b64, wrong len, mismatch).
+    let l3_parent = tempfile::tempdir().unwrap();
+    let l3_child = l3_parent.path().join("keys");
+    std::fs::create_dir_all(&l3_child).unwrap();
+    let l3_priv = l3_parent.path().join(OPERATOR_KEY_FILENAME);
+    let l3_pub = l3_parent.path().join("operator.key.pub");
+    write_0600(&l3_priv, &sk.to_bytes());
+    std::fs::write(&l3_pub, &pub_b64).unwrap();
+    assert_eq!(
+        load_operator_signing_key_from_dir(&l3_child)
+            .unwrap()
+            .to_bytes(),
+        sk.to_bytes()
+    );
+    std::fs::write(&l3_pub, "!!!not-base64!!!").unwrap();
+    assert!(
+        load_operator_signing_key_from_dir(&l3_child)
+            .unwrap_err()
+            .to_string()
+            .contains("decode base64url")
+    );
+    std::fs::write(&l3_pub, &short_pub_b64).unwrap();
+    assert!(
+        load_operator_signing_key_from_dir(&l3_child)
+            .unwrap_err()
+            .to_string()
+            .contains("decoded to 8 bytes")
+    );
+    std::fs::write(&l3_pub, &wrong_pub_b64).unwrap();
+    assert!(
+        load_operator_signing_key_from_dir(&l3_child)
+            .unwrap_err()
+            .to_string()
+            .contains("does not match public key")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn sign_seed_rules_is_idempotent_and_rejects_missing_key() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let conn = fresh_rules_conn();
+    let rule = Rule {
+        id: "r-idem-seed".into(),
+        kind: "bash".into(),
+        matcher: r#"{"command_substring":"echo"}"#.into(),
+        severity: "refuse".into(),
+        reason: "test".into(),
+        namespace: "global".into(),
+        created_by: "tester".into(),
+        created_at: chrono::Utc::now().timestamp(),
+        enabled: false,
+        signature: None,
+        attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
+    };
+    rules_store::insert(&conn, &rule).unwrap();
+
+    let missing_key = dir.path().join("missing.key");
+    let (mut s0, mut e0) = (Vec::new(), Vec::new());
+    assert!(
+        sign_seed_rules(
+            &conn,
+            Some(&missing_key),
+            true,
+            &mut CliOutput {
+                stdout: &mut s0,
+                stderr: &mut e0,
+            },
+        )
+        .is_err()
+    );
+
+    let key_path = dir.path().join("operator.key");
+    let sk = SigningKey::from_bytes(&[11u8; ED25519_SEED_LEN]);
+    std::fs::write(&key_path, sk.to_bytes()).unwrap();
+    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let (mut s1, mut e1) = (Vec::new(), Vec::new());
+    let first = sign_seed_rules(
+        &conn,
+        Some(&key_path),
+        true,
+        &mut CliOutput {
+            stdout: &mut s1,
+            stderr: &mut e1,
+        },
+    )
+    .unwrap();
+    assert_eq!(first, 1);
+
+    let (mut s2, mut e2) = (Vec::new(), Vec::new());
+    let second = sign_seed_rules(
+        &conn,
+        Some(&key_path),
+        true,
+        &mut CliOutput {
+            stdout: &mut s2,
+            stderr: &mut e2,
+        },
+    )
+    .unwrap();
+    assert_eq!(second, 0);
+}
