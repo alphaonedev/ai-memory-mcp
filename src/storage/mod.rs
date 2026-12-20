@@ -16,7 +16,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 mod sql_constants;
+// Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::models::sal_pure`.
 #[cfg(feature = "sal-postgres")]
+#[allow(unused_imports)]
 pub(crate) use sql_constants::render_valid_until_stamp;
 pub(crate) use sql_constants::{
     MEMORY_METADATA_BY_ID_SQL, SQL_UPDATE_METADATA_AND_UPDATED_AT_BY_ID, TABLE_ARCHIVED_MEMORIES,
@@ -37,8 +39,8 @@ use sql_constants::{
 use crate::models::{
     AGENTS_NAMESPACE, AgentRegistration, Approval, ApproverType, ConfidenceSource, DuplicateCheck,
     DuplicateMatch, GovernanceDecision, GovernanceLevel, GovernancePolicy, GovernedAction,
-    MAX_NAMESPACE_DEPTH, Memory, MemoryKind, MemoryLink, NamespaceCount, PendingAction, SourceSpan,
-    Stats, Taxonomy, TaxonomyNode, Tier, TierCount, namespace_ancestors,
+    MAX_NAMESPACE_DEPTH, Memory, MemoryLink, NamespaceCount, PendingAction, SourceSpan, Stats,
+    Taxonomy, TaxonomyNode, Tier, TierCount,
 };
 
 // #962 — typed substrate-layer error envelope. Substrate code emits
@@ -138,64 +140,11 @@ pub(crate) fn consult_governance_pre_write(mem: &Memory) -> Result<()> {
     Ok(())
 }
 
-/// #2059 — TRACT covenant clause 1 (`docs/spec/TRACT-L1-CLAIM-CONTRACT.md`
-/// §8.1): env knob gating the WRITE path, mirroring the shape of the
-/// existing VERIFY-time `AI_MEMORY_REQUIRE_CAUSE_BINDING`
-/// (`governance::audit::REQUIRE_CAUSE_BINDING_ENV`) — same truthy grammar,
-/// same secure-opt-in default (`false` = permissive/advisory). Default
-/// `false` keeps every write path byte-identical to pre-#2059 behavior.
-pub const REQUIRE_WHY_TRACE_ENV: &str = "AI_MEMORY_REQUIRE_WHY_TRACE";
-
-/// Metadata key a caller supplies as the write's provenance rationale —
-/// the covenant's `why_trace` (clause 1). Free text; only PRESENCE
-/// (non-empty after trim) is checked here. This is deliberately distinct
-/// from `signed_events.cause_hash` (#1822 G5a): that binds an
-/// identity-derived pre-image into the append-only audit chain for
-/// specific privileged actions, while `why_trace` is a caller-authored
-/// rationale carried on the memory itself, checked at the point of
-/// authorship rather than the point of audit.
-pub use crate::models::vocab::META_KEY_WHY_TRACE;
-
-/// `true` when [`REQUIRE_WHY_TRACE_ENV`] is set truthy (`1`/`true`/`yes`/
-/// `on`). Delegates to the shared `governance::audit::env_flag_enabled`
-/// truthy-grammar helper (#2106 review item 6 — one truthy parser, not a
-/// third copy alongside the K2 witness/cause-binding knobs).
-#[must_use]
-pub fn require_why_trace_enabled() -> bool {
-    crate::governance::audit::env_flag_enabled(REQUIRE_WHY_TRACE_ENV)
-}
-
-/// `true` when `metadata.why_trace` is a non-empty string.
-pub use crate::models::sal_pure::why_trace_present;
-
-/// #2110 — canonical `metadata.why_trace` rationales the SUBSTRATE stamps on
-/// its OWN internally-authored writes (curator reflection pass, `db::reflect`,
-/// persona generation, atomisation, curator autonomy rollback/report). Because
-/// the #2110 fix keys the why_trace requirement on the write's AUTHENTICATED
-/// ORIGIN — never on the caller-controlled `memory_kind` (which any external
-/// HTTP/MCP caller can set to `reflection`/`persona` to forge an exemption) —
-/// substrate code records its own rationale here so its writes satisfy
-/// `AI_MEMORY_REQUIRE_WHY_TRACE` WITHOUT a forgeable kind-exemption hole. An
-/// external caller cannot reach these construction sites nor set
-/// `CallerContext::bypass_visibility`, so this is an origin marker, not a
-/// self-asserted flag.
-pub const WHY_TRACE_SUBSTRATE_SYSTEM: &str = "substrate:system-authored";
-
-/// #2110 — stamp [`WHY_TRACE_SUBSTRATE_SYSTEM`] on a substrate-authored write's
-/// metadata when it carries no caller-supplied `why_trace`. Idempotent +
-/// non-clobbering (preserves any why_trace already present) and a no-op on a
-/// non-object metadata value.
-pub fn stamp_substrate_why_trace(metadata: &mut serde_json::Value) {
-    if why_trace_present(metadata) {
-        return;
-    }
-    if let Some(obj) = metadata.as_object_mut() {
-        obj.insert(
-            META_KEY_WHY_TRACE.to_string(),
-            serde_json::Value::String(WHY_TRACE_SUBSTRATE_SYSTEM.to_string()),
-        );
-    }
-}
+pub use crate::models::sal_pure::{stamp_substrate_why_trace, why_trace_present};
+pub use crate::models::vocab::{
+    META_KEY_WHY_TRACE, REQUIRE_WHY_TRACE_ENV, WHY_TRACE_SUBSTRATE_SYSTEM,
+};
+pub use crate::store::sal_types::require_why_trace_enabled;
 
 /// #2104 — emit the covenant clause-1 signal on a why_trace miss: an
 /// always-on WARN (`covenant.why_trace` target) PLUS a durable forensic
@@ -215,7 +164,9 @@ pub fn stamp_substrate_why_trace(metadata: &mut serde_json::Value) {
 pub mod admission_hook;
 pub(crate) mod connection;
 mod governance_read;
+// Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_types`.
 #[cfg(feature = "sal-postgres")]
+#[allow(unused_imports)]
 pub(crate) use governance_read::warn_corrupt_standard;
 pub use governance_read::{
     CORRUPT_STANDARD_BACKEND_POSTGRES, CORRUPT_STANDARD_BACKEND_SQLITE, CorruptReason,
@@ -282,7 +233,9 @@ pub use federation_by_id_4447::{
     archive_memory_authorized, create_link_inbound_authorized, delete_authorized, delete_federated,
     inbound_by_id_namespace_refused, restore_archived_authorized,
 };
+// Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_types`.
 #[cfg(feature = "sal-postgres")]
+#[allow(unused_imports)]
 pub(crate) use title_slot_archive::preimage_plaintext;
 use title_slot_archive::{
     FederationMergePreimage, probe_federation_merge_preimage,
@@ -346,7 +299,9 @@ pub use pending_approve_execute_4025::{
     approve_execute_pending_action, count_approved_without_effect_marker, mark_effect_applied,
     payload_has_effect_marker, strip_reserved_payload_keys,
 };
+// Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_sql_consts`.
 #[cfg(feature = "sal-postgres")]
+#[allow(unused_imports)]
 pub(crate) use pending_approve_execute_4025::{marker_absent_pg, marker_present_pg};
 pub(crate) use pending_approve_execute_4025::{marker_absent_sqlite, marker_present_sqlite};
 /// #1955 [P1][R45] — substrate record-stop actuator (storage layer): the
@@ -521,7 +476,9 @@ pub use fold_accesses::fold_recall_accesses;
 pub use lifecycle_write::set_lifecycle_state;
 
 mod pending_replay_recheck_4419;
+// Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::models::vocab`.
 #[cfg(feature = "sal-postgres")]
+#[allow(unused_imports)]
 pub(crate) use pending_replay_recheck_4419::PENDING_ACTION_REFUSED_STALE_ADMISSION_EVENT;
 mod pubkey_history;
 pub(crate) use pubkey_history::SQL_COUNT_MEMORY_BY_NS_TITLE;
@@ -537,7 +494,9 @@ pub(crate) use pubkey_history::{
     LineageRebindStep, restore_lineage_bindings_no_tx, select_agent_pubkey_version_at,
     strip_unproven_agent_pubkey_binding, validate_agent_pubkey_transition_time,
 };
+// Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_types`.
 #[cfg(feature = "sal-postgres")]
+#[allow(unused_imports)]
 pub(crate) use pubkey_history::{
     downgrade_registration_attestation, select_agent_pubkey_versions_for_attestation,
 };
@@ -735,7 +694,9 @@ pub(crate) use lineage_rewind::{
     SWARM_REWIND_MARKER_KEY, SWARM_REWIND_ROUTINES_FROZEN_KEY, SWARM_REWIND_TARGET_KIND_KEY,
     stamp_contaminated_descendants_as, swarm_rewind_audit_payload,
 };
+// Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_workflows`.
 #[cfg(feature = "sal-postgres")]
+#[allow(unused_imports)]
 pub(crate) use link_validate::evaluate_link_permission;
 pub use link_validate::validate_link_pre_create;
 pub(crate) use link_validate::{StoredMemoryCid, read_memory_cid, read_memory_cid_presence};
@@ -770,7 +731,9 @@ pub use pending_actions::{
 pub(crate) use pending_actions::{PENDING_ACTION_APPROVED_EVENT, verify_payload_agent_id};
 use pending_actions::{emit_pending_action_event, evaluate_approver_eligibility};
 use pending_execute::execute_pending_effect;
+// Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_workflows`.
 #[cfg(any(test, feature = "sal-postgres"))]
+#[allow(unused_imports)]
 pub(crate) use pending_execute::prepare_pending_store_memory;
 pub use pending_execute::{
     ExecuteArm, ExecuteOwnerGate, execute_pending_action, execute_pending_action_gated,
@@ -782,7 +745,9 @@ pub use proactive_conflict::{
     ProactiveConflict, check_duplicate_with_text, proactive_conflict_check,
     proactive_conflict_check_candidates, proactive_conflict_check_with_index,
 };
+// Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_workflows`.
 #[cfg(feature = "sal-postgres")]
+#[allow(unused_imports)]
 pub(crate) use recall::{build_promotion_clone, validate_promotion_target};
 pub use recall::{find_by_title_namespace, next_versioned_title, promote_to_namespace, recall};
 use recall::{same_id_hidden_row_under_key, title_slot_holder};
@@ -792,7 +757,9 @@ use recall_hybrid_stages::{fts_keyword_phase, prepare_hybrid_query, semantic_pha
 pub use recall_hybrid_telemetry::{
     recall_hybrid_with_telemetry, recall_hybrid_with_telemetry_precomputed_hnsw,
 };
+// Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_types`.
 #[cfg(feature = "sal-postgres")]
+#[allow(unused_imports)]
 pub(crate) use row_decode::{
     DecryptFailurePolicy, UNDECRYPTABLE_ROW_SKIPPED_MSG, UNDECRYPTABLE_ROW_TRACE_TARGET,
 };
@@ -812,13 +779,13 @@ pub use sync_health::{
     ping, sync_peer_record_contact, sync_state_last_pushed, sync_state_load, sync_state_merge,
     sync_state_merge_authorized, sync_state_observe, sync_state_record_push,
 };
+use taxonomy_fts::sanitize_fts_query;
 pub use taxonomy_fts::{
     ARCHIVE_DEFAULT_PAGE_LIMIT, DUPLICATE_THRESHOLD_DEFAULT, DUPLICATE_THRESHOLD_MIN,
     LIST_DEFAULT_CAP, LIST_FALLBACK_LIMIT, LIST_MAX_LIMIT, MAX_FTS_OR_TERMS,
     PENDING_DEFAULT_PAGE_LIMIT, TAXONOMY_DEFAULT_LIMIT, TAXONOMY_MAX_LIMIT, canonical_content_hash,
     check_duplicate, fold_taxonomy_groups, get_taxonomy, list_namespaces, set_row_metadata,
 };
-use taxonomy_fts::{sanitize_fts_query, strip_invisible};
 use tokens::apply_proximity_boost;
 pub use tokens::{
     BudgetOutcome, SOFT_LOSER_SCORE_FACTOR, apply_token_budget, count_memory_tokens,
@@ -831,7 +798,9 @@ use turn_capture::insert_with_conflict_inner;
 pub use turn_capture::{
     capture_turn_idempotent, capture_turn_idempotent_auto, recover_turn_idempotent,
 };
+// Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::models::sal_pure`.
 #[cfg(feature = "sal-postgres")]
+#[allow(unused_imports)]
 pub(crate) use update_delete::namespace_standard_severed_signable_bytes;
 pub(crate) use update_delete::sever_namespace_standards;
 pub use update_delete::{

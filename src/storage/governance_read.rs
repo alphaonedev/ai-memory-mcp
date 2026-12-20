@@ -14,8 +14,7 @@ use crate::models::GovernancePolicy;
 /// #4043 — the one `namespace_meta.standard_id` probe the storage layer issues.
 pub(crate) const SQL_SELECT_NAMESPACE_STANDARD_ID: &str =
     "SELECT standard_id FROM namespace_meta WHERE namespace = ?1";
-/// Tracing target for governance-policy read drift / faults (#1384, #4043).
-pub(crate) const TRACE_TARGET_GOVERNANCE_POLICY_READ: &str = "ai_memory::governance::policy_read";
+pub(crate) use crate::models::vocab::TRACE_TARGET_GOVERNANCE_POLICY_READ;
 /// #4285 — the RAW `metadata` column of a standard memory (classified
 /// Rust-side; the lenient row mapper defaults an unparseable cell to `{}`).
 const SQL_SELECT_STANDARD_RAW_METADATA: &str = "SELECT m.metadata FROM memories m WHERE m.id = ?1";
@@ -152,72 +151,12 @@ pub const CORRUPT_STANDARD_BACKEND_SQLITE: &str = "sqlite";
 /// Backend label for the postgres corrupt-standard WARN / doctor section.
 pub const CORRUPT_STANDARD_BACKEND_POSTGRES: &str = "postgres";
 
-pub use crate::store::sal_types::{CorruptReason, CorruptStandard, StandardMetadata};
-
-/// #4285 — classify a parsed `metadata` value. Anything that is not a JSON
-/// object, or whose `governance` blob fails the typed deserialise, is
-/// `Corrupt`.
-#[must_use]
-pub fn classify_standard_metadata_value(metadata: &serde_json::Value) -> StandardMetadata {
-    if !metadata.is_object() {
-        return StandardMetadata::Corrupt(CorruptReason::MetadataNotObject);
-    }
-    match GovernancePolicy::from_metadata(metadata) {
-        None => StandardMetadata::NoGovernance,
-        Some(Ok(p)) => {
-            let raw = metadata
-                .get(crate::META_KEY_GOVERNANCE)
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
-            StandardMetadata::Policy(Box::new(p), raw)
-        }
-        Some(Err(e)) => StandardMetadata::Corrupt(CorruptReason::from_governance_error(&e)),
-    }
-}
-
-/// #4285 — classify the RAW stored `metadata` text of a bound standard. This is
-/// the reusable fail-closed classifier (`ns_standard_ancestor` delegates its
-/// corrupt / no-policy decision to it, #4356): the lenient row mapper
-/// defaults unparseable metadata to `{}`, which reads as "no policy" — fail
-/// OPEN — so a governance read must classify the raw column, not the mapped
-/// `Memory.metadata`.
-#[must_use]
-pub fn classify_standard_metadata_text(raw: &str) -> StandardMetadata {
-    match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(v) => classify_standard_metadata_value(&v),
-        Err(e) => StandardMetadata::Corrupt(CorruptReason::from_metadata_error(&e)),
-    }
-}
-
-/// #4285 — census projection of [`classify_standard_metadata_value`]: `Some`
-/// iff the standard is corrupt.
-#[must_use]
-pub fn classify_standard_metadata(
-    namespace: &str,
-    standard_id: &str,
-    metadata: &serde_json::Value,
-) -> Option<CorruptStandard> {
-    corrupt_standard_of(
-        namespace,
-        standard_id,
-        classify_standard_metadata_value(metadata),
-    )
-}
-
-fn corrupt_standard_of(
-    namespace: &str,
-    standard_id: &str,
-    class: StandardMetadata,
-) -> Option<CorruptStandard> {
-    match class {
-        StandardMetadata::Corrupt(reason) => Some(CorruptStandard {
-            namespace: namespace.to_string(),
-            standard_id: standard_id.to_string(),
-            error: reason.to_string(),
-        }),
-        StandardMetadata::NoGovernance | StandardMetadata::Policy(..) => None,
-    }
-}
+pub use crate::store::sal_types::{
+    CorruptReason, CorruptStandard, StandardMetadata, classify_standard_metadata,
+    classify_standard_metadata_text, classify_standard_metadata_value,
+    warn_corrupt_governance_standards,
+};
+pub(crate) use crate::store::sal_types::{corrupt_standard_of, warn_corrupt_standard};
 
 /// #4285 — read the RAW `metadata` text of a standard memory (`Ok(None)` when
 /// the row is gone). A read fault is an `Err` (refuse), never an absence.
@@ -258,28 +197,6 @@ pub(super) fn classify_bound_standard(
         );
     }
     Ok(Some(class))
-}
-
-/// #4285 — structured WARN for one corrupt standard met while resolving. The
-/// walk continues as a SEVERED level (Owner floor). Shared by both backends.
-pub(crate) fn warn_corrupt_standard(
-    backend: &str,
-    namespace: &str,
-    standard_id: &str,
-    reason: &CorruptReason,
-) {
-    tracing::warn!(
-        target: TRACE_TARGET_GOVERNANCE_POLICY_READ,
-        backend = %backend,
-        namespace = %namespace,
-        standard_id = %standard_id,
-        reason = %reason,
-        "stored governance standard is corrupt — treated as a SEVERED \
-         standard (#2503): the walk continues and write/promote/delete resolve to at \
-         least the Owner floor (#4285). A policy that meant stricter than Owner \
-         (approve/consensus) is degraded to Owner until repaired. Re-run \
-         `memory_namespace_set_standard` for this namespace to restore the typed shape."
-    );
 }
 
 /// #4285 — `Some(reason)` iff the standard memory's RAW metadata is corrupt
@@ -349,29 +266,6 @@ pub(super) fn bound_standard_classes(
             (ns, id, class)
         })
         .collect())
-}
-
-/// #4285 — boot WARN naming EVERY corrupt standard (one summary line; silent
-/// when none). Best-effort by contract: the census never gates boot.
-pub fn warn_corrupt_governance_standards(backend: &str, corrupt: &[CorruptStandard]) {
-    if corrupt.is_empty() {
-        return;
-    }
-    let listing = corrupt
-        .iter()
-        .map(|c| format!("{} (standard {}: {})", c.namespace, c.standard_id, c.error))
-        .collect::<Vec<_>>()
-        .join("; ");
-    tracing::warn!(
-        target: TRACE_TARGET_GOVERNANCE_POLICY_READ,
-        backend = %backend,
-        count = corrupt.len(),
-        namespaces = %listing,
-        "{} namespace governance standard(s) are CORRUPT (metadata.governance does not \
-         deserialize) and resolve as SEVERED (Owner floor, #4285) — repair each with \
-         `memory_namespace_set_standard`; `ai-memory doctor` reports this as Critical",
-        corrupt.len()
-    );
 }
 
 /// #4285 — the sqlite boot hook (serve + MCP stdio): census then WARN.

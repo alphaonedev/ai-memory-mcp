@@ -15,7 +15,9 @@
 
 use super::{ExecuteArm, PendingAction, emit_pending_action_event};
 use crate::identity::owner_stamp::{MutationSite, OwnerStamp, funnel};
-use crate::models::{Memory, field_names};
+use crate::models::Memory;
+#[cfg(test)]
+use crate::models::field_names;
 use rusqlite::Connection;
 
 /// The audit-chain event type written when the owner precondition refuses
@@ -54,20 +56,8 @@ pub fn arm_labels(arm: ExecuteArm) -> (&'static str, &'static str) {
     }
 }
 
-/// The execute arm and target memory id of a pending action the owner rule
-/// governs: a `delete`, or a `promote` that is a tier bump (a cross-namespace
-/// promote carries `to_namespace` and runs its own destination gate).
-#[must_use]
-pub fn execute_arm_target(pa: &PendingAction) -> Option<(ExecuteArm, &str)> {
-    let mid = pa.memory_id.as_deref()?;
-    match pa.action_type.as_str() {
-        "delete" => Some((ExecuteArm::Delete, mid)),
-        "promote" if pa.payload.get(field_names::TO_NAMESPACE).is_none() => {
-            Some((ExecuteArm::TierBump, mid))
-        }
-        _ => None,
-    }
-}
+/// The execute arm and target memory id of a pending action the owner rule governs.
+pub use crate::store::sal_workflows::execute_arm_target;
 
 /// The row-owner rule: the target must be stamped and owned by the agent
 /// that REQUESTED the action (the approver only admits it). An unstamped row

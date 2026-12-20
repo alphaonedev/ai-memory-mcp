@@ -195,32 +195,8 @@ pub use crate::models::vocab::{
     CRYPTO_ERASE_ACTOR_DELETE, CRYPTO_ERASE_ACTOR_FORGET, CRYPTO_ERASE_ACTOR_SUBSTRATE,
 };
 
-/// #1956 [R56] — canonical signable bytes for a `substrate.crypto_erase`
-/// erasure attestation. Identity + erasure-kind + actor + time ONLY (NEVER
-/// content — a content fingerprint would re-leak the erased row). Versioned
-/// domain-separation prefix so a future shape change cannot collide with v1.
-#[must_use]
-pub fn crypto_erase_signable_bytes(
-    memory_id: &str,
-    kind: ErasureKind,
-    actor: &str,
-    erased_at: &str,
-) -> Vec<u8> {
-    const DOMAIN: &[u8] = b"crypto-erase-v1\x00";
-    let kind_str = kind.as_str();
-    let mut bytes = Vec::with_capacity(
-        DOMAIN.len() + memory_id.len() + kind_str.len() + actor.len() + erased_at.len() + 3,
-    );
-    bytes.extend_from_slice(DOMAIN);
-    bytes.extend_from_slice(memory_id.as_bytes());
-    bytes.push(0);
-    bytes.extend_from_slice(kind_str.as_bytes());
-    bytes.push(0);
-    bytes.extend_from_slice(actor.as_bytes());
-    bytes.push(0);
-    bytes.extend_from_slice(erased_at.as_bytes());
-    bytes
-}
+/// #1956 [R56] — canonical signable bytes for a `substrate.crypto_erase` attestation.
+pub use crate::store::sal_types::crypto_erase_signable_bytes;
 
 /// #1956 [R56] — CRYPTO-ERASE an encrypted record's per-record envelope key.
 ///

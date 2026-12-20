@@ -33,27 +33,11 @@ pub fn set_row_metadata(conn: &Connection, id: &str, metadata_json: &str) -> Res
 // ---------------------------------------------------------------------------
 
 /// Strip zero-width and invisible Unicode characters that could bypass FTS search.
-pub(super) fn strip_invisible(s: &str) -> String {
-    s.chars()
-        .filter(|c| {
-            !matches!(c,
-                '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' |
-                '\u{00AD}' | '\u{034F}' | '\u{061C}' |
-                '\u{180E}' | '\u{2060}' | '\u{2061}'..='\u{2064}' |
-                '\u{FE00}'..='\u{FE0F}' | '\u{200E}' | '\u{200F}' |
-                '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-            )
-        })
-        .collect()
-}
+pub(super) use crate::models::sal_pure::strip_invisible;
 
 /// #1846 (security review S4, CWE-400) — hard cap on the number of terms
-/// any caller query expands into. Without it, a ~2 MiB whitespace-token
-/// `context` builds a ~1M-phrase FTS5 MATCH OR-tree per request, and a
-/// handful of concurrent such requests exhaust the fixed read pool. Every
-/// recall/search path (HTTP / MCP / CLI / postgres) funnels through here, so
-/// clamping at this chokepoint bounds the OR-tree for all of them.
-pub const MAX_FTS_OR_TERMS: usize = 128;
+/// any caller query expands into.
+pub use crate::models::vocab::MAX_FTS_OR_TERMS;
 
 pub(super) fn sanitize_fts_query(input: &str, use_or: bool) -> String {
     let joiner = if use_or { " OR " } else { " " };
@@ -332,7 +316,7 @@ pub fn get_taxonomy(
         }
     }
 
-    sort_taxonomy(&mut root);
+    crate::models::sal_pure::sort_taxonomy(&mut root);
 
     Ok(Taxonomy {
         tree: root,
@@ -341,108 +325,9 @@ pub fn get_taxonomy(
     })
 }
 
-fn sort_taxonomy(node: &mut TaxonomyNode) {
-    node.children.sort_by(|a, b| a.name.cmp(&b.name));
-    for child in &mut node.children {
-        sort_taxonomy(child);
-    }
-}
-
-/// v0.7.0 ARCH-2 followup (FX-C2-batch3) — backend-blind taxonomy
-/// tree-folding helper. Lifted out of `get_taxonomy` so the Postgres
-/// SAL adapter can share the exact same fold logic with the SQLite
-/// adapter, holding the cross-backend wire shape byte-for-byte.
-///
-/// Inputs:
-/// - `prefix`: the namespace prefix the caller queried (`""` = global root).
-/// - `effective_depth`: clamped depth, already `min(MAX_NAMESPACE_DEPTH)`.
-/// - `total_count`: full prefix total (NOT truncated by the row walk).
-/// - `truncated`: caller-computed truncation flag.
-/// - `groups`: walked `(namespace, count)` rows.
-///
-/// Returns the assembled [`Taxonomy`] tree with sorted children.
+/// v0.7.0 ARCH-2 followup (FX-C2-batch3) — backend-blind taxonomy tree-folding helper.
 #[doc(hidden)]
-pub fn fold_taxonomy_groups(
-    prefix: &str,
-    effective_depth: usize,
-    total_count: usize,
-    truncated: bool,
-    groups: Vec<(String, usize)>,
-) -> Taxonomy {
-    let root_name = prefix.rsplit('/').next().unwrap_or("").to_string();
-    let mut root = TaxonomyNode {
-        namespace: prefix.to_string(),
-        name: root_name,
-        count: 0,
-        subtree_count: 0,
-        children: Vec::new(),
-    };
-
-    for (ns, c) in groups {
-        let suffix: &str = if prefix.is_empty() {
-            ns.as_str()
-        } else if ns == prefix {
-            ""
-        } else if ns.len() > prefix.len() + 1
-            && ns.starts_with(prefix)
-            && ns.as_bytes()[prefix.len()] == b'/'
-        {
-            &ns[prefix.len() + 1..]
-        } else {
-            continue;
-        };
-        let all_segments: Vec<&str> = if suffix.is_empty() {
-            Vec::new()
-        } else {
-            suffix.split('/').collect()
-        };
-        let take = all_segments.len().min(effective_depth);
-        let used = &all_segments[..take];
-        let exact_match_in_view = take == all_segments.len();
-
-        root.subtree_count += c;
-        if used.is_empty() {
-            root.count += c;
-            continue;
-        }
-
-        let mut path_so_far = prefix.to_string();
-        let mut node = &mut root;
-        for (i, seg) in used.iter().enumerate() {
-            if !path_so_far.is_empty() {
-                path_so_far.push('/');
-            }
-            path_so_far.push_str(seg);
-            let pos = node.children.iter().position(|ch| ch.name == *seg);
-            let idx = if let Some(p) = pos {
-                p
-            } else {
-                node.children.push(TaxonomyNode {
-                    namespace: path_so_far.clone(),
-                    name: (*seg).to_string(),
-                    count: 0,
-                    subtree_count: 0,
-                    children: Vec::new(),
-                });
-                node.children.len() - 1
-            };
-            node = &mut node.children[idx];
-            node.subtree_count += c;
-            let is_leaf = i + 1 == used.len();
-            if is_leaf && exact_match_in_view {
-                node.count += c;
-            }
-        }
-    }
-
-    sort_taxonomy(&mut root);
-
-    Taxonomy {
-        tree: root,
-        total_count,
-        truncated,
-    }
-}
+pub use crate::models::sal_pure::fold_taxonomy_groups;
 
 /// Default row cap for memory list/search surfaces when the caller
 /// passes no explicit limit. Mirrored by the postgres SAL adapter

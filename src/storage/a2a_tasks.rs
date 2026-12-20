@@ -25,9 +25,10 @@
 
 use std::collections::HashSet;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use chrono::Utc;
 use rusqlite::{Connection, params};
+#[cfg(test)]
 use serde_json::Value;
 
 pub use crate::models::sal_pure::{abandoned_cutoff, filter_linked_history};
@@ -50,13 +51,7 @@ const SELECT_COLUMNS: &str = "id, context_id, agent_id, state, status_timestamp,
 
 /// Decode one JSON column. A corrupt column is an error, never replaced by a
 /// default (a silent default would present fabricated state to the caller).
-///
-/// # Errors
-///
-/// Fails when `raw` is not valid JSON.
-pub fn parse_json_column(raw: &str, column: &str) -> Result<Value> {
-    serde_json::from_str(raw).with_context(|| format!("a2a_tasks.{column} holds corrupt JSON"))
-}
+pub use crate::store::sal_a2a::parse_json_column;
 
 fn conversion_error(idx: usize, err: &anyhow::Error) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(

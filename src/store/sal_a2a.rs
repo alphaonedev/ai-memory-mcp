@@ -107,3 +107,14 @@ pub struct A2aTaskUpdate {
     /// `Some` appends one artifact to `artifacts_json`.
     pub artifact_append: Option<Value>,
 }
+
+/// Decode one JSON column. A corrupt column is an error, never replaced by a
+/// default (a silent default would present fabricated state to the caller).
+///
+/// # Errors
+///
+/// Fails when `raw` is not valid JSON.
+pub fn parse_json_column(raw: &str, column: &str) -> anyhow::Result<Value> {
+    use anyhow::Context as _;
+    serde_json::from_str(raw).with_context(|| format!("a2a_tasks.{column} holds corrupt JSON"))
+}

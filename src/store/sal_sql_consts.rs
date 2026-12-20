@@ -40,3 +40,53 @@ pub const MIGRATION_V102_ONCE_MARKER: &str = "-- @@v102-once@@";
 
 /// Edge-preservation snapshot table of `memory_links` (v70 / #1771 / #3250).
 pub(crate) const TABLE_ARCHIVED_MEMORY_LINKS: &str = "archived_memory_links";
+
+/// Embedded Postgres DDL doc twin, applied by `PostgresStore::migrate_v96`.
+pub const MIGRATION_V96_POSTGRES: &str =
+    include_str!("../../migrations/postgres/0053_v96_embed_skip.sql");
+
+/// Transactional teardown for the Postgres v96 embedding-dependent trigger.
+#[cfg(any(test, feature = "sal-postgres"))]
+pub(crate) const POSTGRES_DROP_CLEAR_TRIGGER: &str =
+    "DROP TRIGGER IF EXISTS memories_embed_skip_clear ON memories";
+
+/// Canonical recreation of the v96 clear trigger after an embedding column
+/// type conversion.
+#[cfg(any(test, feature = "sal-postgres"))]
+pub(crate) const POSTGRES_CREATE_CLEAR_TRIGGER: &str = "\
+CREATE TRIGGER memories_embed_skip_clear
+AFTER UPDATE OF content, encrypted_envelope, embedding ON memories
+FOR EACH ROW
+EXECUTE FUNCTION trg_embed_skip_clear()";
+
+/// PostgreSQL (jsonb): boolean SQL expression, true when column `$col` holds
+/// the effect-applied marker (mirror of `payload_has_effect_marker`).
+#[cfg_attr(not(feature = "sal-postgres"), allow(unused_macros))]
+macro_rules! marker_present_pg {
+    ($col:literal) => {
+        concat!(
+            "COALESCE(jsonb_typeof(",
+            $col,
+            ") = 'object' AND jsonb_typeof(",
+            $col,
+            " -> '__effect_applied_at') = 'string', false)"
+        )
+    };
+}
+
+/// PostgreSQL: true when column `$col` carries NO effect-applied marker.
+#[cfg_attr(not(feature = "sal-postgres"), allow(unused_macros))]
+macro_rules! marker_absent_pg {
+    ($col:literal) => {
+        concat!(
+            "(NOT COALESCE(jsonb_typeof(",
+            $col,
+            ") = 'object' AND jsonb_typeof(",
+            $col,
+            " -> '__effect_applied_at') = 'string', false))"
+        )
+    };
+}
+pub(crate) use marker_absent_pg;
+#[cfg(feature = "sal-postgres")]
+pub(crate) use marker_present_pg;
