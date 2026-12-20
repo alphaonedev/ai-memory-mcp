@@ -720,6 +720,31 @@ fn snippet_not_emitted_on_uninstall() {
     let cfg = config_path(&env, "settings.json");
     // Seed an existing managed block so uninstall has work to do.
     seed(&cfg, "{}\n");
+    // Exercise snippet-write warning stderr `?` when snippet path is a directory.
+    let snippet_blocker = snippet_dir.path().join("system-prompt-claude-code.md");
+    fs::create_dir(&snippet_blocker).unwrap();
+    struct FailStderr;
+    impl std::io::Write for FailStderr {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+    }
+    let mut ok_out = Vec::new();
+    let mut fail_err = FailStderr;
+    assert!(
+        run(
+            &args_for_apply(Target::ClaudeCode, cfg.clone()),
+            &mut CliOutput {
+                stdout: &mut ok_out,
+                stderr: &mut fail_err,
+            },
+        )
+        .is_err()
+    );
+    fs::remove_dir(&snippet_blocker).unwrap();
     run(
         &args_for_apply(Target::ClaudeCode, cfg.clone()),
         &mut env.output(),

@@ -611,3 +611,103 @@ fn run_with_curator_unopenable_db_maps_to_db_error_3458() {
         "#3458: the db-open failure is reported on stderr"
     );
 }
+
+#[test]
+fn human_error_message_covers_depth_exceeded() {
+    let msg = human_error_message(
+        &AtomiseError::DepthExceeded {
+            attempted: 5,
+            cap: 4,
+        },
+        "mem-depth",
+    );
+    assert!(msg.contains("depth 5"));
+    assert!(msg.contains("max_atomisation_depth 4"));
+}
+
+#[test]
+fn build_cli_atomiser_with_keyword_and_err_return_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("a.db");
+
+    // Keyword tier short-circuits before invoking the curator builder.
+    let mut kw_cfg = AppConfig::default();
+    kw_cfg.tier = Some("keyword".to_string());
+    let called = std::cell::Cell::new(false);
+    assert!(
+        build_cli_atomiser_with(&kw_cfg, &db_path, "ai:test", |_, _| {
+            called.set(true);
+            Err("should not run".to_string())
+        })
+        .is_none()
+    );
+    assert!(!called.get());
+
+    // Smart tier + builder Err degrades cleanly to None.
+    let mut smart_cfg = AppConfig::default();
+    smart_cfg.tier = Some("smart".to_string());
+    assert!(
+        build_cli_atomiser_with(&smart_cfg, &db_path, "ai:test", |_, _| {
+            Err("no curator".to_string())
+        })
+        .is_none()
+    );
+}
+
+#[test]
+fn run_with_curator_reports_invalid_agent_id_and_emit_success_write_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("a.db");
+    let cfg = smart_cfg();
+    let args = AtomiseArgs {
+        memory_id: "mem-bad-agent".to_string(),
+        max_atom_tokens: 20,
+        force: false,
+        json: false,
+        quiet: false,
+    };
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let code = run_with_curator(
+        &db_path,
+        &args,
+        &cfg,
+        Some("bad agent id with spaces"),
+        &mut CliOutput {
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        },
+        Some(Box::new(NeverCalledMock)),
+    )
+    .expect("invalid agent id returns Ok(exit_code)");
+    assert_eq!(code, exit_code(&AtomiseError::DbError(String::new())));
+    assert!(String::from_utf8_lossy(&stderr).contains("agent_id"));
+
+    struct FailingWriter;
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+    }
+    let r = crate::atomisation::AtomiseResult {
+        source_id: "src-1".into(),
+        atom_ids: vec!["a1".into()],
+        atom_count: 1,
+        archived_at: "2026-05-14T00:00:00Z".into(),
+    };
+    let mut fail_out = FailingWriter;
+    let mut ok_err = Vec::new();
+    assert!(
+        emit_success(
+            &r,
+            false,
+            &mut CliOutput {
+                stdout: &mut fail_out,
+                stderr: &mut ok_err,
+            },
+        )
+        .is_err()
+    );
+}

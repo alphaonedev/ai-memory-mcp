@@ -584,6 +584,33 @@ mod tests {
             std::env::set_var(crate::egress::ENV_INFERENCE_EGRESS, "deny");
         }
         let result = build_llm_curator(FeatureTier::Smart, &db_path);
+        // Also cover run_with_curator's None-curator error arm under deny.
+        let mut smart_cfg = AppConfig::default();
+        smart_cfg.tier = Some("smart".to_string());
+        let args = AtomiseArgs {
+            memory_id: "mem-deny".to_string(),
+            max_atom_tokens: 200,
+            force: false,
+            json: false,
+            quiet: true,
+        };
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let deny_code = run_with_curator(
+            &db_path,
+            &args,
+            &smart_cfg,
+            Some("ai:test-deny"),
+            &mut CliOutput {
+                stdout: &mut stdout,
+                stderr: &mut stderr,
+            },
+            None,
+        )
+        .expect("run_with_curator returns Ok(code)");
+        assert_eq!(
+            deny_code,
+            exit_code(&AtomiseError::CuratorFailed(String::new()))
+        );
         // SAFETY: serialized by `test_env_lock` (see above).
         unsafe {
             match &prior_egress {
@@ -595,6 +622,8 @@ mod tests {
                 None => std::env::remove_var("AI_MEMORY_NO_CONFIG"),
             }
         }
+        // Under the restored default (allow when unset), exercise the post-egress LLM init path.
+        let _allow_res = build_llm_curator(FeatureTier::Smart, &db_path);
         assert!(
             result.is_err(),
             "under AI_MEMORY_INFERENCE_EGRESS=deny the atomise curator LLM builder must \

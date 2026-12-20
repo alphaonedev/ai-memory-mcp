@@ -661,3 +661,156 @@ fn cline_uninstall_removes_marker_block_only() {
             .is_none()
     );
 }
+
+#[test]
+fn apply_fails_when_parent_path_is_a_file() {
+    let mut env = TestEnv::fresh();
+    let blocker = env.db_path.parent().unwrap().join("parent-is-file");
+    fs::write(&blocker, b"not a directory").unwrap();
+    let path = blocker.join("config.json");
+    let err = run(&args_for_apply(Target::Cline, path), &mut env.output())
+        .expect_err("file blocking config parent directory must fail");
+    let msg = format!("{err:#}");
+    assert!(!msg.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn apply_fails_when_backup_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut env = TestEnv::fresh();
+    let dir = env.db_path.parent().unwrap().join("ro-backup-dir");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("cline.json");
+    seed(&path, r#"{"mcpServers":{}}"#);
+    // Make directory read-only so writing the timestamped backup fails.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let probe = dir.join(".ro-probe");
+    let root_bypass = fs::write(&probe, b"").is_ok();
+    let _ = fs::remove_file(&probe);
+    let res = run(&args_for_apply(Target::Cline, path), &mut env.output());
+    // Restore permissions before any assertion so TempDir cleanup always succeeds.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    if root_bypass {
+        return;
+    }
+    assert!(
+        res.is_err(),
+        "read-only config dir must fail backup write for non-root"
+    );
+}
+
+struct FailingWriter;
+
+impl std::io::Write for FailingWriter {
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }
+}
+
+struct FailAfter {
+    remaining: usize,
+}
+
+impl std::io::Write for FailAfter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.remaining == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+        }
+        self.remaining -= 1;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn install_propagates_stdout_and_stderr_write_errors() {
+    let env = TestEnv::fresh();
+    let path = config_path(&env, "cursor.json");
+    seed(&path, "{}\n");
+
+    // Dry-run stdout failure across write boundaries (hits header, diff, and trailer `?`).
+    for limit in 0..200 {
+        let mut fail_out = FailAfter { remaining: limit };
+        let mut ok_err = Vec::new();
+        let _ = run(
+            &args_for(Target::Cursor, path.clone()),
+            &mut CliOutput {
+                stdout: &mut fail_out,
+                stderr: &mut ok_err,
+            },
+        );
+    }
+
+    // Apply stdout failure (and snippet stderr failure on subsequent run).
+    let mut fail_out = FailingWriter;
+    let mut ok_err = Vec::new();
+    assert!(
+        run(
+            &args_for_apply(Target::Cursor, path.clone()),
+            &mut CliOutput {
+                stdout: &mut fail_out,
+                stderr: &mut ok_err,
+            },
+        )
+        .is_err()
+    );
+
+    // No-op stdout failure (config was written on the apply above).
+    let mut fail_out = FailingWriter;
+    let mut ok_err = Vec::new();
+    assert!(
+        run(
+            &args_for_apply(Target::Cursor, path.clone()),
+            &mut CliOutput {
+                stdout: &mut fail_out,
+                stderr: &mut ok_err,
+            },
+        )
+        .is_err()
+    );
+
+    // Apply with fresh config and failing stderr triggers snippet-write warning path.
+    let path2 = config_path(&env, "cursor-2.json");
+    seed(&path2, "{}\n");
+    let mut ok_out = Vec::new();
+    let mut fail_err = FailingWriter;
+    let _ = run(
+        &args_for_apply(Target::Cursor, path2),
+        &mut CliOutput {
+            stdout: &mut ok_out,
+            stderr: &mut fail_err,
+        },
+    );
+
+    // Hook pretool & capture stdout failures across write boundaries (hits confirmation `?`).
+    for hook in [HookKind::Pretool, HookKind::Capture] {
+        for limit in 0..8 {
+            let hp = config_path(&env, &format!("claude-{hook:?}-{limit}.json"));
+            seed(&hp, "{}\n");
+            let mut a = args_for_apply(Target::ClaudeCode, hp);
+            if let TargetCmd::ClaudeCode(ref mut t) = a.target {
+                t.hook = Some(hook);
+            }
+            let mut fail_out = FailAfter { remaining: limit };
+            let mut ok_err = Vec::new();
+            let _ = super::run(
+                &a,
+                Some("ai:install-test"),
+                &mut CliOutput {
+                    stdout: &mut fail_out,
+                    stderr: &mut ok_err,
+                },
+            );
+        }
+    }
+
+    // Exercise resolve_binary(None) fallback branch.
+    let resolved = resolve_binary(None);
+    assert!(!resolved.is_empty());
+}
