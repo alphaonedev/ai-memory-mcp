@@ -363,3 +363,111 @@ fn export_in_root_resource_mkdir_and_write_failures_render_kind_not_path() {
     );
     assert!(!file_err.contains(canon_spelling));
 }
+
+#[test]
+fn resolve_export_root_covers_whitespace_in_memory_and_blocker_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("ai-memory.db");
+
+    // Whitespace-only configured root falls through to default root beside store.
+    let resolved = resolve_export_root(Some("   \t  "), &db_path).expect("default root");
+    assert!(resolved.is_dir());
+
+    // In-memory store with no configured root refuses cleanly.
+    let err = resolve_export_root(None, Path::new(":memory:")).expect_err("in-memory must refuse");
+    assert!(err.contains("in-memory"), "{err}");
+
+    // Default root already existing as a regular file refuses.
+    let file_blocker_dir = tempfile::tempdir().expect("blocker dir");
+    let file_blocker_db = file_blocker_dir.path().join("ai-memory.db");
+    std::fs::write(
+        file_blocker_dir.path().join(DEFAULT_EXPORT_DIR_NAME),
+        b"not a dir",
+    )
+    .expect("write blocker");
+    let err_file =
+        resolve_export_root(None, &file_blocker_db).expect_err("regular file default root");
+    assert!(err_file.contains("not a directory"), "{err_file}");
+
+    // Parent path blocked by a regular file fails create_dir_all cleanly.
+    let parent_blocker = dir.path().join("not-a-dir");
+    std::fs::write(&parent_blocker, b"x").expect("write parent blocker");
+    let blocked_db = parent_blocker.join("ai-memory.db");
+    let err_mk = resolve_export_root(None, &blocked_db).expect_err("mkdir through file");
+    assert!(
+        err_mk.contains("cannot create the default skills-export root"),
+        "{err_mk}"
+    );
+}
+
+#[test]
+fn export_in_root_covers_missing_root_none_resource_and_symlink_escape() {
+    let (conn, dir, _db_path) = open_db();
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(&root).expect("mkdir root");
+
+    let skill_id = "37623333-0000-0000-0000-000000000009";
+    seed_skill(&conn, skill_id);
+    // Non-existent export root refuses without revealing raw path.
+    let missing_root = dir.path().join("does-not-exist");
+    let err_missing = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": skill_id, "target_folder": "out"}),
+        None,
+        &missing_root,
+        None,
+    )
+    .expect_err("missing root must refuse");
+    assert!(err_missing.contains("does not exist"), "{err_missing}");
+
+    // Unreadable/missing resource row with NULL content skips cleanly and exports SKILL.md.
+    conn.execute(
+        "INSERT INTO skill_resources (skill_id, path, content, digest) VALUES (?1, 'empty.bin', NULL, zeroblob(32))",
+        [skill_id],
+    )
+    .ok();
+    let ok = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": skill_id, "target_folder": "clean-out"}),
+        None,
+        &root,
+        None,
+    )
+    .expect("export succeeds");
+    assert_eq!(ok["exported"], true);
+    assert!(root.join("clean-out/SKILL.md").is_file());
+
+    // Symlink inside root pointing outside root refuses cleanly.
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().expect("outside dir");
+        let link = root.join("escape-link");
+        std::os::unix::fs::symlink(outside.path(), &link).expect("symlink");
+        let err_esc = handle_skill_export_in_root(
+            &conn,
+            &json!({"skill_id": skill_id, "target_folder": "escape-link"}),
+            None,
+            &root,
+            None,
+        )
+        .expect_err("symlink escape must refuse");
+        assert!(err_esc.contains("outside"), "{err_esc}");
+    }
+
+    // classify_skill_export_failure sanitizes raw internal read error strings.
+    let (class, text) = classify_skill_export_failure(&SkillExportFailure::Read {
+        skill_id: skill_id.to_string(),
+        raw: "sqlite error: disk I/O error at /secret/operator/path".to_string(),
+    });
+    assert!(matches!(class, SkillExportClass::Read(_)));
+    assert!(!text.contains("/secret/operator/path"), "{text}");
+
+    // Export with non-existent configured root fails closed via handle_skill_export_classified.
+    let bad_cfg = dir.path().join("no-such-configured-root");
+    let err_bad_cfg = resolve_export_root(
+        Some(bad_cfg.to_str().expect("utf8")),
+        &dir.path().join("db"),
+    )
+    .expect_err("missing configured root");
+    assert!(err_bad_cfg.contains("does not exist"), "{err_bad_cfg}");
+}

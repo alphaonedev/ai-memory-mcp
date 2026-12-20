@@ -190,3 +190,250 @@ async fn api_key_auth_rejects_removed_query_string_key_2032() {
     let resp = app.oneshot(req).await.expect("dispatch request");
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn api_key_auth_covers_keyless_health_mtls_and_per_agent_modes() {
+    use crate::config::HttpIdentityMode;
+    use crate::handlers::identity_binding::{EnrolledAgentKeys, api_key_sha256_hex};
+    use crate::handlers::{ApiKeyState, api_key_auth};
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let router_with = |auth: ApiKeyState| {
+        axum::Router::new()
+            .route(
+                "/echo",
+                axum::routing::get(|req: Request<Body>| async move {
+                    req.headers()
+                        .get(crate::HEADER_AGENT_ID)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string()
+                }),
+            )
+            .route("/api/v1/health", axum::routing::get(|| async { "ok" }))
+            .route("/api/v1/sync/push", axum::routing::post(|| async { "ok" }))
+            .layer(axum::middleware::from_fn_with_state(auth, api_key_auth))
+    };
+
+    // 1. Keyless mode allows requests through.
+    let resp = router_with(ApiKeyState::default())
+        .oneshot(Request::builder().uri("/echo").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 2. Health endpoint exempt when key configured.
+    let global_auth = ApiKeyState {
+        key: Some("g-secret".to_string()),
+        ..Default::default()
+    };
+    let resp = router_with(global_auth.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 3. mTLS bypass applies to /api/v1/sync/*.
+    let mtls_auth = ApiKeyState {
+        key: Some("g-secret".to_string()),
+        mtls_enforced: true,
+        ..Default::default()
+    };
+    let resp = router_with(mtls_auth)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sync/push")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 4. Matching global header passes; missing/wrong return 401.
+    let resp_ok = router_with(global_auth.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/echo")
+                .header(crate::HEADER_API_KEY, "g-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_ok.status(), StatusCode::OK);
+
+    let resp_miss = router_with(global_auth.clone())
+        .oneshot(Request::builder().uri("/echo").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp_miss.status(), StatusCode::UNAUTHORIZED);
+
+    let resp_bad = router_with(global_auth)
+        .oneshot(
+            Request::builder()
+                .uri("/echo")
+                .header(crate::HEADER_API_KEY, "wrong")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_bad.status(), StatusCode::UNAUTHORIZED);
+
+    // 5. Per-agent key binding under Enforce (403), Advisory (rewrites header), and Off.
+    let agent_token = "tok-agent-alice";
+    let mut enrolled = HashMap::new();
+    enrolled.insert(api_key_sha256_hex(agent_token), "alice".to_string());
+    let enrolled = Arc::new(EnrolledAgentKeys::from_map(enrolled));
+
+    let enforce_auth = ApiKeyState {
+        key: Some("g-secret".to_string()),
+        enrolled_agent_keys: Arc::clone(&enrolled),
+        identity_mode: HttpIdentityMode::Enforce,
+        ..Default::default()
+    };
+    let resp_403 = router_with(enforce_auth)
+        .oneshot(
+            Request::builder()
+                .uri("/echo")
+                .header(crate::HEADER_API_KEY, agent_token)
+                .header(crate::HEADER_AGENT_ID, "bob")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_403.status(), StatusCode::FORBIDDEN);
+
+    let advisory_auth = ApiKeyState {
+        key: Some("g-secret".to_string()),
+        enrolled_agent_keys: Arc::clone(&enrolled),
+        identity_mode: HttpIdentityMode::Advisory,
+        ..Default::default()
+    };
+    let resp_adv = router_with(advisory_auth)
+        .oneshot(
+            Request::builder()
+                .uri("/echo")
+                .header(crate::HEADER_API_KEY, agent_token)
+                .header(crate::HEADER_AGENT_ID, "bob")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_adv.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp_adv.into_body(), 1024)
+        .await
+        .unwrap();
+    assert_eq!(body.as_ref(), b"alice");
+
+    let off_auth = ApiKeyState {
+        key: Some("g-secret".to_string()),
+        enrolled_agent_keys: enrolled,
+        identity_mode: HttpIdentityMode::Off,
+        ..Default::default()
+    };
+    let resp_off = router_with(off_auth)
+        .oneshot(
+            Request::builder()
+                .uri("/echo")
+                .header(crate::HEADER_API_KEY, agent_token)
+                .header(crate::HEADER_AGENT_ID, "bob")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_off.status(), StatusCode::OK);
+    let body_off = axum::body::to_bytes(resp_off.into_body(), 1024)
+        .await
+        .unwrap();
+    assert_eq!(body_off.as_ref(), b"bob");
+}
+
+#[tokio::test]
+async fn health_metrics_sqlite_liveness_and_db_op_error_paths() {
+    use super::health_status_code;
+    use crate::background::fts_integrity::Verdict;
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    // All 4 status-code combinations.
+    assert_eq!(health_status_code(true, Verdict::Ok), StatusCode::OK);
+    assert_eq!(health_status_code(true, Verdict::Pending), StatusCode::OK);
+    assert_eq!(
+        health_status_code(true, Verdict::Failed),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        health_status_code(false, Verdict::Ok),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    // flatten_db_op Ok(Ok) and Ok(Err) arms + Error::source().
+    let ok_val: Result<u32, anyhow::Error> = flatten_db_op(Ok(Ok(7)));
+    assert_eq!(ok_val.unwrap(), 7);
+    let inner_err: Result<u32, anyhow::Error> = flatten_db_op(Ok(Err(anyhow::anyhow!("boom"))));
+    assert!(inner_err.unwrap_err().to_string().contains("boom"));
+    assert!(std::error::Error::source(&DbOpError::OrphanedTransaction).is_none());
+
+    // Empty in-memory DB without schema exercises ping Ok + fts_probe Err branch.
+    let raw_conn = crate::storage::open_unmigrated(std::path::Path::new(":memory:")).unwrap();
+    let raw_db = Arc::new(Mutex::new((
+        raw_conn,
+        std::path::PathBuf::new(),
+        crate::config::ResolvedTtl::default(),
+        false,
+    )));
+    let raw_state = crate::handlers::tests::test_app_state(raw_db);
+    let (conn_ok, fts_state) = super::sqlite_liveness(&raw_state).await;
+    assert!(conn_ok);
+    assert_eq!(fts_state, super::PROBE_ERROR);
+
+    // Health endpoint returns 503 when fts_probe errors, and 200 on full schema.
+    let resp_err = super::health(State(raw_state)).await.into_response();
+    assert_eq!(resp_err.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let full_conn = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+    let full_db = Arc::new(Mutex::new((
+        full_conn,
+        std::path::PathBuf::new(),
+        crate::config::ResolvedTtl::default(),
+        false,
+    )));
+    let full_state = crate::handlers::tests::test_app_state(full_db);
+    let (conn_ok2, fts_state2) = super::sqlite_liveness(&full_state).await;
+    assert!(conn_ok2);
+    assert_eq!(fts_state2, super::PROBE_REACHABLE);
+    let resp_ok = super::health(State(full_state.clone()))
+        .await
+        .into_response();
+    assert_eq!(resp_ok.status(), StatusCode::OK);
+
+    // prometheus_metrics returns 200 with text/plain content type.
+    let metrics_resp = super::prometheus_metrics(State(full_state))
+        .await
+        .into_response();
+    assert_eq!(metrics_resp.status(), StatusCode::OK);
+    let ct = metrics_resp
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(ct.starts_with("text/plain"), "{ct}");
+}
