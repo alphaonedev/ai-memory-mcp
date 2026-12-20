@@ -23,7 +23,7 @@
 0 4 src/cli/identity/lineage_tests.rs
 0 3 src/cli/install/hooks_tests.rs
 0 4 src/cli/install/targets_snippet_tests.rs
-0 6 src/cli/link.rs
+0 6 src/cli/link_tests.rs
 4 6 src/cli/recall.rs
 0 6 src/cli/rules/signing_tests.rs
 0 5 src/cli/store.rs
