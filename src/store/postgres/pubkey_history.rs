@@ -147,7 +147,7 @@ impl PostgresStore {
             });
         }
         if let Some((_, _, bound_at, superseded_at)) = latest.as_ref() {
-            crate::storage::validate_agent_pubkey_transition_time(
+            crate::store::sal_types::validate_agent_pubkey_transition_time(
                 bound_at,
                 superseded_at.as_deref(),
                 now,

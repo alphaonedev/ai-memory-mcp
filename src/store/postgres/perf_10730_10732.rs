@@ -549,7 +549,10 @@ impl PostgresStore {
         filter: &Filter,
         source_uri: Option<&str>,
     ) -> StoreResult<Vec<Memory>> {
-        let limit_usize = filter.limit.min(crate::storage::LIST_MAX_LIMIT).max(1);
+        let limit_usize = filter
+            .limit
+            .min(crate::models::vocab::LIST_MAX_LIMIT)
+            .max(1);
         let limit: i64 = i64::try_from(limit_usize).unwrap_or(50);
         let caller = ctx.effective_principal();
         let caller_opt: Option<&str> = if ctx.bypass_visibility {
@@ -705,7 +708,7 @@ impl PostgresStore {
             JOIN memories m ON m.ctid = top.row_ctid
             ORDER BY top.top_rank DESC, top.top_priority DESC, top.top_updated_at DESC",
             where_sql = where_parts.join(" AND "),
-            soft_loser_factor = crate::storage::SOFT_LOSER_SCORE_FACTOR,
+            soft_loser_factor = crate::models::vocab::SOFT_LOSER_SCORE_FACTOR,
             cap = crate::models::ACCESS_SCORE_CAP,
         );
         bind_dyn_params(sqlx::query(&sql), params)
@@ -807,7 +810,8 @@ impl PostgresStore {
                         Some(mem.namespace.as_str()),
                     );
                 let is_soft_loser =
-                    (crate::storage::soft_loser_penalty(&mem.metadata) - 1.0).abs() > f64::EPSILON;
+                    (crate::models::sal_pure::soft_loser_penalty(&mem.metadata) - 1.0).abs()
+                        > f64::EPSILON;
                 let id = mem.id.clone();
                 if let Some(existing) = scored.get_mut(&id) {
                     if fts_score > existing.1 {
@@ -1079,7 +1083,7 @@ impl PostgresStore {
         for src in batch.sources {
             if !seen_sources.insert(src.id.as_str()) {
                 return Err(StoreError::InvalidTransition {
-                    detail: crate::storage::consolidate_source_hidden(&src.id).to_string(),
+                    detail: crate::store::sal_types::consolidate_source_hidden(&src.id).to_string(),
                 });
             }
         }
@@ -1183,7 +1187,7 @@ impl PostgresStore {
         for src in batch.sources {
             if !updated_ids.remove(src.id.as_str()) {
                 return Err(StoreError::InvalidTransition {
-                    detail: crate::storage::consolidate_source_hidden(&src.id).to_string(),
+                    detail: crate::store::sal_types::consolidate_source_hidden(&src.id).to_string(),
                 });
             }
         }

@@ -15,11 +15,11 @@
 use sqlx::{PgPool, Row};
 
 use crate::portability::atom_columns::{
-    AtomColumnsApplied, parent_present_sql, parent_state_sql, reason_atomised_into_range,
-    reason_row_absent, record_absent, state_label,
+    parent_present_sql, parent_state_sql, reason_atomised_into_range, reason_row_absent,
+    record_absent, state_label,
 };
-use crate::portability::dto::AtomColumnsDto;
 use crate::store::postgres::to_store_err;
+use crate::store::sal_portability_dto::{AtomColumnsApplied, AtomColumnsDto};
 use crate::store::{StoreError, StoreResult};
 
 const OP_READ_ATOM_COLUMNS_DECODE: &str = "read_atom_columns decode";

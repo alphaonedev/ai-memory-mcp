@@ -102,7 +102,8 @@ impl PostgresStore {
         if self.signal_get(ctx, &signal.id).await?.is_some() {
             return Ok(RemoteSignalApply::AlreadyPresent);
         }
-        let signed_ok = !signal.signature.is_empty() && crate::signals::verify(signal);
+        let signed_ok = !signal.signature.is_empty()
+            && crate::store::sal_workflows::verify_signal_embedded(signal);
         if !signal.signature.is_empty() && !signed_ok {
             return Err(StoreError::InvalidInput {
                 detail: format!("signal {} has an invalid signature", signal.id),

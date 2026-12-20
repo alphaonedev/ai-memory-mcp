@@ -34,14 +34,21 @@ impl PostgresStore {
     pub async fn reflect(
         &self,
         ctx: &crate::store::CallerContext,
-        input: &crate::db::ReflectInput,
-    ) -> std::result::Result<crate::db::ReflectOutcome, crate::db::ReflectError> {
+        input: &crate::store::sal_reflect::ReflectInput,
+    ) -> std::result::Result<
+        crate::store::sal_reflect::ReflectOutcome,
+        crate::store::sal_reflect::ReflectError,
+    > {
         // Thin shim over [`reflect_with_hooks`] with an empty hook
         // bundle — keeps the public entry-point shape stable while
         // the v0.7.0 Task 6/8 pre_reflect / post_reflect surface
         // lands behind an opt-in second function.
-        self.reflect_with_hooks(ctx, input, &crate::db::ReflectHooks::empty())
-            .await
+        self.reflect_with_hooks(
+            ctx,
+            input,
+            &crate::store::sal_reflect::ReflectHooks::empty(),
+        )
+        .await
     }
 
     /// v0.7.0 recursive-learning Task 6/8 — Postgres twin of
@@ -59,10 +66,13 @@ impl PostgresStore {
     pub async fn reflect_with_hooks(
         &self,
         ctx: &crate::store::CallerContext,
-        input: &crate::db::ReflectInput,
-        hooks: &crate::db::ReflectHooks<'_>,
-    ) -> std::result::Result<crate::db::ReflectOutcome, crate::db::ReflectError> {
-        use crate::db::ReflectError;
+        input: &crate::store::sal_reflect::ReflectInput,
+        hooks: &crate::store::sal_reflect::ReflectHooks<'_>,
+    ) -> std::result::Result<
+        crate::store::sal_reflect::ReflectOutcome,
+        crate::store::sal_reflect::ReflectError,
+    > {
+        use crate::store::sal_reflect::ReflectError;
         use crate::validate;
 
         self.gate_record_stop()
@@ -88,7 +98,10 @@ impl PostgresStore {
             None
         };
         if derived_principal == Some(input.agent_id.as_str()) {
-            crate::storage::validate_reflection_author(&input.agent_id, derived_principal)?;
+            crate::store::sal_reflect::validate_reflection_author(
+                &input.agent_id,
+                derived_principal,
+            )?;
         } else {
             validate::validate_reflect_writer(&input.agent_id, ctx.bypass_visibility)
                 .map_err(|e| ReflectError::Validation(e.to_string()))?;
@@ -155,8 +168,8 @@ impl PostgresStore {
         // and does NOT emit the Task 5 depth-cap audit row.
         if let Some(pre) = hooks.pre_reflect.as_ref() {
             match (pre)(input) {
-                crate::db::ReflectHookDecision::Allow => {}
-                crate::db::ReflectHookDecision::Deny { reason, code } => {
+                crate::store::sal_reflect::ReflectHookDecision::Allow => {}
+                crate::store::sal_reflect::ReflectHookDecision::Deny { reason, code } => {
                     return Err(ReflectError::HookVeto { reason, code });
                 }
             }
@@ -267,7 +280,7 @@ impl PostgresStore {
         // here (before `candidate` is composed) so the persisted INSERT carries
         // the marker too — postgres parity with `SqliteStore::reflect`.
         if ctx.bypass_visibility {
-            crate::storage::stamp_substrate_why_trace(&mut metadata_value);
+            crate::models::sal_pure::stamp_substrate_why_trace(&mut metadata_value);
         }
         validate::validate_metadata(&metadata_value)
             .map_err(|e| ReflectError::Validation(e.to_string()))?;
@@ -390,7 +403,7 @@ impl PostgresStore {
                 .iter()
                 .filter_map(|id| by_id.remove(id.as_str()))
                 .collect();
-            crate::storage::verify_derived_sources(
+            crate::store::sal_reflect::verify_derived_sources(
                 principal,
                 &target_namespace,
                 &input.metadata,
@@ -417,7 +430,7 @@ impl PostgresStore {
         // passed `metadata.entity_id` through `memory_reflect`. SQLite
         // populates it at `src/storage/mod.rs:616`; this brings the
         // postgres adapter to parity.
-        let mentioned_entity_id = crate::storage::extract_mentioned_entity_id(&candidate);
+        let mentioned_entity_id = crate::models::sal_pure::extract_mentioned_entity_id(&candidate);
 
         // v0.9.0 G8 (#1825) — a reflection is a fresh genesis, so it stamps
         // its own content-id from the (plaintext) candidate identity. OMITTED
@@ -444,7 +457,7 @@ impl PostgresStore {
         let _reflect_verdict = pg_title_slot_admission(
             &mut tx,
             &candidate,
-            crate::storage::InsertConflictArm::Merge,
+            crate::store::sal_types::InsertConflictArm::Merge,
             pg_admission_viewer(ctx),
         )
         .await
@@ -553,7 +566,7 @@ impl PostgresStore {
         // The sqlite reflect twin routes through `insert_with_conflict` →
         // `storage::insert`, which binds this column, so omitting it here
         // landed NULL on postgres for every synthesized reflection.
-        .bind(crate::storage::extract_kind_provenance(&candidate))
+        .bind(crate::models::sal_pure::extract_kind_provenance(&candidate))
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| ReflectError::Database(format!("insert reflection memory: {e}")))?
@@ -582,7 +595,8 @@ impl PostgresStore {
                 crate::revisions::RecordKind::Supersede,
                 Some(prior_version),
                 &target_namespace,
-                Some(crate::storage::memory_agent_id(&candidate)).filter(|s| !s.is_empty()),
+                Some(crate::models::sal_pure::memory_agent_id(&candidate))
+                    .filter(|s| !s.is_empty()),
                 &candidate.updated_at,
             )
             .await
@@ -683,7 +697,7 @@ impl PostgresStore {
             .await
             .map_err(|e| ReflectError::Database(format!("commit reflect tx: {e}")))?;
 
-        let outcome = crate::db::ReflectOutcome {
+        let outcome = crate::store::sal_reflect::ReflectOutcome {
             id: actual_id,
             reflection_depth: new_depth_i32,
             reflects_on: input.source_ids.clone(),

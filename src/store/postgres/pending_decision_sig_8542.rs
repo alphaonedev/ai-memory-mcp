@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use sqlx::Row as _;
 
 use super::field_names;
-use crate::storage::pending_decision_sig_8542::{COL_DECISION_SIG, COL_DECISION_SIG_VERSION};
+use crate::models::vocab::{COL_DECISION_SIG, COL_DECISION_SIG_VERSION};
 use crate::store::StoreResult;
 
 /// v109 (#8542): add nullable `decision_sig` (BYTEA) and
@@ -74,11 +74,10 @@ pub(super) fn pg_row_to_pending_action(
         .try_get("status")
         .map_err(|e| super::to_store_err("read status", e))?;
     let decided_by: Option<String> = r.try_get(field_names::DECIDED_BY).unwrap_or(None);
-    let decided_at_str =
-        decided_at.map(crate::storage::pending_decision_sig_8542::format_utc_micros);
+    let decided_at_str = decided_at.map(crate::models::sal_pure::format_utc_micros);
     let decision_sig: Option<Vec<u8>> = r.try_get(COL_DECISION_SIG).unwrap_or(None);
     let decision_sig_version: Option<i32> = r.try_get(COL_DECISION_SIG_VERSION).unwrap_or(None);
-    let decision_attestation = crate::storage::pending_decision_sig_8542::attest_decision_row(
+    let decision_attestation = crate::store::sal_signing::attest_decision_row(
         &id,
         &status,
         decided_by.as_deref(),

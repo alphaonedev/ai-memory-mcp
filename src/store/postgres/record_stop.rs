@@ -181,7 +181,7 @@ impl PostgresStore {
         &self,
         memory_id: &str,
         agent_id: &str,
-        reason: crate::storage::embed_skip::EmbedSkipReason,
+        reason: crate::store::sal_embed::EmbedSkipReason,
     ) -> bool {
         if self.gate_record_stop().await.is_err() {
             return false;

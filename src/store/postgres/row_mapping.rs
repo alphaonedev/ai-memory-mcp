@@ -449,7 +449,7 @@ impl PostgresStore {
     pub(super) fn row_to_memory(row: &sqlx::postgres::PgRow) -> StoreResult<Memory> {
         match Self::row_to_memory_with_policy(
             row,
-            crate::storage::DecryptFailurePolicy::FailClosed,
+            crate::store::sal_types::DecryptFailurePolicy::FailClosed,
         )? {
             Some(memory) => Ok(memory),
             // Unreachable by construction: `FailClosed` converts an
@@ -468,12 +468,12 @@ impl PostgresStore {
     /// `crate::storage::DecryptFailurePolicy` for why targeted reads stay
     /// fail-closed while bulk scans degrade.
     pub(super) fn row_to_memory_scan(row: &sqlx::postgres::PgRow) -> StoreResult<Option<Memory>> {
-        Self::row_to_memory_with_policy(row, crate::storage::DecryptFailurePolicy::SkipRow)
+        Self::row_to_memory_with_policy(row, crate::store::sal_types::DecryptFailurePolicy::SkipRow)
     }
 
     pub(super) fn row_to_memory_with_policy(
         row: &sqlx::postgres::PgRow,
-        policy: crate::storage::DecryptFailurePolicy,
+        policy: crate::store::sal_types::DecryptFailurePolicy,
     ) -> StoreResult<Option<Memory>> {
         let created_at: DateTime<Utc> = row
             .try_get(field_names::CREATED_AT)
@@ -690,7 +690,7 @@ impl PostgresStore {
                             .map_err(|e| crate::encryption::read_failure_detail(&e)),
                     )
                 }
-                Err(_) => Some(Err(crate::storage::malformed_envelope_detail(
+                Err(_) => Some(Err(crate::models::sal_pure::malformed_envelope_detail(
                     "undecodable",
                 ))),
             };
@@ -708,8 +708,8 @@ impl PostgresStore {
                 // denying an entire namespace's list/search/recall. The row
                 // is NOT modified or deleted; it becomes readable again the
                 // moment the correct keypair is restored.
-                if policy == crate::storage::DecryptFailurePolicy::SkipRow
-                    && !crate::storage::strict_decrypt_reads_enabled()
+                if policy == crate::store::sal_types::DecryptFailurePolicy::SkipRow
+                    && !crate::store::sal_types::strict_decrypt_reads_enabled()
                 {
                     let agent_id = memory
                         .metadata
@@ -717,12 +717,12 @@ impl PostgresStore {
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
                     tracing::warn!(
-                        target: crate::storage::UNDECRYPTABLE_ROW_TRACE_TARGET,
+                        target: crate::models::vocab::UNDECRYPTABLE_ROW_TRACE_TARGET,
                         row_id = %memory.id,
                         namespace = %memory.namespace,
                         agent_id = %agent_id,
                         error = %detail,
-                        "{}", crate::storage::UNDECRYPTABLE_ROW_SKIPPED_MSG
+                        "{}", crate::models::vocab::UNDECRYPTABLE_ROW_SKIPPED_MSG
                     );
                     crate::metrics::record_corrupt_provenance(field_names::ENCRYPTED_ENVELOPE);
                     return Ok(None);
