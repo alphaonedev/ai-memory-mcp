@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Internal promotion pipeline steps for `memory_skill_promote_from_reflection`:
-//! argument parsing, snapshot-verified reflection/source loading,
-//! `reflects_on` edge collection, registration with in-lock sealed recheck,
-//! audit logging, response shaping, and `register_core` error classification.
+//! snapshot-verified reflection/source loading, `reflects_on` edge collection,
+//! registration with in-lock sealed recheck, audit logging, response shaping,
+//! and `register_core` error classification.
 
 use anyhow::Context as _;
 use rusqlite::Connection;
@@ -14,10 +14,8 @@ use crate::identity::keypair::AgentKeypair;
 use crate::identity::object_owner::MutationPrincipal;
 use crate::mcp::export_reflection::row_version_mismatch_msg;
 use crate::mcp::export_reflection::sealed_recheck::{RecheckedRow, classify_member_for_recheck};
-use crate::mcp::param_names;
 use crate::mcp::skill_register::{
     RegisterCoreError, RegisterResult, SupersedeGuard, register_core_with_precommit,
-    validate_parameters_schema,
 };
 use crate::models::{MemoryKind, MemoryLinkRelation, field_names};
 
@@ -70,74 +68,6 @@ struct PromoteOutcome {
     superseded: Option<String>,
     /// v0.9.0 §11.5 B7-SKILL (#1865) — 1-indexed version-chain position.
     version: i64,
-}
-
-/// Parse and fail-closed-validate promotion request parameters BEFORE any DB work.
-pub(super) fn parse_promote_args(params: &Value) -> anyhow::Result<PromoteArgs<'_>> {
-    let reflection_id = params[field_names::REFLECTION_ID]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            crate::errors::invalid_input(
-                "memory_skill_promote_from_reflection requires 'reflection_id'",
-            )
-        })?;
-    let skill_name = params[param_names::SKILL_NAME]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            crate::errors::invalid_input(
-                "memory_skill_promote_from_reflection requires 'skill_name'",
-            )
-        })?;
-    let skill_description = params[field_names::SKILL_DESCRIPTION]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            crate::errors::invalid_input(
-                "memory_skill_promote_from_reflection requires 'skill_description'",
-            )
-        })?;
-    // v0.9.0 §11.5 B7-SKILL (#1865) — widened from `!v.is_null() &&
-    // v.is_object()` to `!v.is_null()` so a non-object value reaches
-    // `validate_parameters_schema` below and is REJECTED (fail-closed)
-    // rather than silently dropped as if the caller had omitted it.
-    let parameters_schema: Option<&Value> = params
-        .get(field_names::PARAMETERS_SCHEMA)
-        .filter(|v| !v.is_null());
-
-    // Validate skill name against agentskills.io §3.1 BEFORE any DB work
-    // so the caller sees the parse error at the boundary.
-    crate::parsing::skill_md::validate_skill_name(skill_name)
-        .map_err(crate::errors::invalid_input)?;
-
-    // v0.9.0 §11.5 B7-SKILL (#1865) — FAIL CLOSED on a malformed
-    // parameters_schema here too, same structural gate `skill_register`
-    // enforces, so a promoted skill can't slip an invalid schema past
-    // the register-time contract by going through the reflection-promote
-    // path instead.
-    if let Some(schema) = parameters_schema {
-        validate_parameters_schema(schema).map_err(|e| {
-            crate::errors::invalid_input(format!(
-                "parameters_schema rejected at promote (fail-closed): {e}"
-            ))
-        })?;
-    }
-
-    if skill_description.len() > 1024 {
-        return Err(crate::errors::invalid_input(format!(
-            "skill 'description' must be ≤ 1024 characters \
-             (agentskills.io spec §3.2): got {} characters",
-            skill_description.len()
-        )));
-    }
-
-    Ok(PromoteArgs {
-        reflection_id,
-        skill_name,
-        skill_description,
-        parameters_schema,
-    })
 }
 
 /// Fetch + recheck the reflection and every `reflects_on` source inside ONE

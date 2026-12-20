@@ -64,19 +64,17 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use crate::identity::keypair::AgentKeypair;
+use crate::mcp::param_names;
 use crate::models::field_names;
 
 use super::export_reflection::sealed_recheck::{RecheckedRow, read_and_recheck_unsealed_default};
-use super::skill_register::resource_digest;
+use super::skill_register::{resource_digest, validate_parameters_schema};
 
 #[path = "skill_promote/steps.rs"]
 mod steps;
-#[cfg(test)]
-#[path = "skill_promote/tests_toctou.rs"]
-mod tests_toctou;
 
 use steps::{
-    PromoteArgs, VerifiedSkillArtifacts, load_verified_promotion_inputs, parse_promote_args,
+    PromoteArgs, VerifiedSkillArtifacts, load_verified_promotion_inputs,
     register_and_format_outcome,
 };
 
@@ -184,6 +182,76 @@ where
         read_caller,
         principal,
     )
+}
+
+/// Parse and fail-closed-validate promotion request parameters BEFORE any DB work.
+/// Kept in root `skill_promote.rs` so `mcp_handler_params_subset_of_schema` (#3171)
+/// binds every `params` read to `SkillPromoteFromReflectionTool`'s 5-property schema.
+fn parse_promote_args(params: &Value) -> anyhow::Result<PromoteArgs<'_>> {
+    let reflection_id = params[field_names::REFLECTION_ID]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            crate::errors::invalid_input(
+                "memory_skill_promote_from_reflection requires 'reflection_id'",
+            )
+        })?;
+    let skill_name = params[param_names::SKILL_NAME]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            crate::errors::invalid_input(
+                "memory_skill_promote_from_reflection requires 'skill_name'",
+            )
+        })?;
+    let skill_description = params[field_names::SKILL_DESCRIPTION]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            crate::errors::invalid_input(
+                "memory_skill_promote_from_reflection requires 'skill_description'",
+            )
+        })?;
+    // v0.9.0 §11.5 B7-SKILL (#1865) — widened from `!v.is_null() &&
+    // v.is_object()` to `!v.is_null()` so a non-object value reaches
+    // `validate_parameters_schema` below and is REJECTED (fail-closed)
+    // rather than silently dropped as if the caller had omitted it.
+    let parameters_schema: Option<&Value> = params
+        .get(field_names::PARAMETERS_SCHEMA)
+        .filter(|v| !v.is_null());
+
+    // Validate skill name against agentskills.io §3.1 BEFORE any DB work
+    // so the caller sees the parse error at the boundary.
+    crate::parsing::skill_md::validate_skill_name(skill_name)
+        .map_err(crate::errors::invalid_input)?;
+
+    // v0.9.0 §11.5 B7-SKILL (#1865) — FAIL CLOSED on a malformed
+    // parameters_schema here too, same structural gate `skill_register`
+    // enforces, so a promoted skill can't slip an invalid schema past
+    // the register-time contract by going through the reflection-promote
+    // path instead.
+    if let Some(schema) = parameters_schema {
+        validate_parameters_schema(schema).map_err(|e| {
+            crate::errors::invalid_input(format!(
+                "parameters_schema rejected at promote (fail-closed): {e}"
+            ))
+        })?;
+    }
+
+    if skill_description.len() > 1024 {
+        return Err(crate::errors::invalid_input(format!(
+            "skill 'description' must be ≤ 1024 characters \
+             (agentskills.io spec §3.2): got {} characters",
+            skill_description.len()
+        )));
+    }
+
+    Ok(PromoteArgs {
+        reflection_id,
+        skill_name,
+        skill_description,
+        parameters_schema,
+    })
 }
 
 /// Build the SKILL.md body, per-source resources, metadata, and resource digests
@@ -355,6 +423,10 @@ impl McpTool for SkillPromoteFromReflectionTool {
         crate::profile::Family::Other.name()
     }
 }
+
+#[cfg(test)]
+#[path = "skill_promote/tests_toctou.rs"]
+mod tests_toctou;
 
 #[cfg(test)]
 mod d1_5_986_tests {
