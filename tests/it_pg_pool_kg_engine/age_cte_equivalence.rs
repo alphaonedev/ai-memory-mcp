@@ -65,10 +65,9 @@
 
 use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{Memory, Tier};
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{
-    CallerContext, KgBackend, KgInvalidateRow, KgQueryRow, KgTimelineRow, MemoryStore,
-};
+use ai_memory::store::{CallerContext, KgBackend, KgInvalidateRow, KgQueryRow, KgTimelineRow};
 
 #[allow(unused_imports)]
 use crate::common;

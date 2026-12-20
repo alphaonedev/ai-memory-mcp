@@ -134,7 +134,11 @@ pub use query::{
     AdminImportOutcome, AdminImportRequest, Filter, LineageImportOutcome, LineageImportRequest,
     MetadataEq, Transaction, prove_possession_via_store,
 };
-pub use traits::MemoryStore;
+pub use traits::{
+    MemoryStore, MemoryStoreArchivePortability, MemoryStoreBatchEmbed, MemoryStoreCognition,
+    MemoryStoreCoordination, MemoryStoreCore, MemoryStoreFederation, MemoryStoreGovernance,
+    MemoryStoreIdentity, MemoryStoreIntrospectionKg, MemoryStoreSafety,
+};
 pub use types::{
     Capabilities, KgBackend, KgInvalidateRow, KgQueryRow, KgTimelineRow, NotifyOutcome, PoolConfig,
 };
@@ -249,7 +253,7 @@ pub(crate) fn consolidation_version_conflict(id: &str, expected: i64, stored: i6
     StoreError::Conflict { id: id.to_string() }
 }
 
-/// #1624 — shared integrity finding-checks for [`MemoryStore::verify`]
+/// #1624 — shared integrity finding-checks for [`MemoryStoreCore::verify`]
 /// so both adapters report IDENTICAL findings for identical rows.
 /// Union of the two pre-#1624 checkers (sqlite: title/content/agent_id;
 /// postgres: content + a HARD error on unparseable `created_at`).
@@ -332,9 +336,9 @@ pub(crate) fn restamp_imported_agent_id(mem: &mut Memory, caller: &str) -> Optio
 }
 
 /// #1579 A4 — SAL-level embedding-backfill sweep. Drains every row the
-/// adapter reports as unembedded ([`MemoryStore::list_unembedded`]) in
+/// adapter reports as unembedded ([`MemoryStoreBatchEmbed::list_unembedded`]) in
 /// bounded `batch_size` chunks: embed via [`crate::embeddings::Embed::embed_batch`],
-/// persist via [`MemoryStore::set_embeddings_batch`] (one transaction
+/// persist via [`MemoryStoreBatchEmbed::set_embeddings_batch`] (one transaction
 /// per chunk — F5.6 bounded-batch semantics), repeat until the scan
 /// comes back empty. Returns the total number of rows written.
 ///

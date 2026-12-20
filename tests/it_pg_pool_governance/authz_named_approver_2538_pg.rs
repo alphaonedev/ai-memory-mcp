@@ -47,7 +47,8 @@ use ai_memory::models::{
     GovernanceLevel, GovernancePolicy, Memory, MemoryKind, Tier,
 };
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{ApproveOutcome, CallerContext, GovernedAction, MemoryStore};
+use ai_memory::store::{ApproveOutcome, CallerContext, GovernedAction};
+use ai_memory::store::{MemoryStoreCore, MemoryStoreGovernance, MemoryStoreIdentity};
 
 fn uid(prefix: &str) -> String {
     format!("{prefix}-{}", uuid::Uuid::new_v4())

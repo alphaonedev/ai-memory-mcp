@@ -325,6 +325,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "sal")]
+    use crate::store::MemoryStoreCore;
 
     /// An ISOLATED registry per test. The process-global `registry()` is
     /// mutated by every other test in this binary (`metrics.rs` sets
@@ -391,7 +393,6 @@ mod tests {
     #[cfg(feature = "sal")]
     #[tokio::test]
     async fn sal_refresh_counts_the_active_store_not_the_sqlite_sidecar() {
-        use crate::store::MemoryStore;
         let dir = tempfile::tempdir().expect("tempdir");
         // The ACTIVE store the daemon serves from holds a real corpus.
         let store = crate::store::sqlite::SqliteStore::open(&dir.path().join("active.db"))

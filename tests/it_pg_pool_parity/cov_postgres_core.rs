@@ -31,6 +31,10 @@ use ai_memory::models::{
 };
 use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{CallerContext, Filter, StoreError, UpdatePatch, VerifyFilter};
+use ai_memory::store::{
+    MemoryStoreArchivePortability, MemoryStoreBatchEmbed, MemoryStoreCognition, MemoryStoreCore,
+    MemoryStoreFederation, MemoryStoreIntrospectionKg,
+};
 
 fn postgres_url() -> Option<String> {
     std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()
@@ -91,7 +95,6 @@ fn mem(id: &str, ns: &str, title: &str, content: &str) -> Memory {
 
 #[tokio::test]
 async fn store_with_embedding_then_update_embedding_roundtrip() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
@@ -141,7 +144,6 @@ async fn store_with_embedding_then_update_embedding_roundtrip() {
 
 #[tokio::test]
 async fn store_batch_upserts_all_rows_in_order() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -171,7 +173,6 @@ async fn store_batch_upserts_all_rows_in_order() {
 
 #[tokio::test]
 async fn store_batch_empty_is_noop() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -182,7 +183,6 @@ async fn store_batch_empty_is_noop() {
 
 #[tokio::test]
 async fn store_batch_collapses_duplicate_title_namespace() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -203,7 +203,6 @@ async fn store_batch_collapses_duplicate_title_namespace() {
 
 #[tokio::test]
 async fn update_all_patch_fields() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -237,7 +236,6 @@ async fn update_all_patch_fields() {
 
 #[tokio::test]
 async fn update_nonexistent_returns_not_found() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -257,7 +255,6 @@ async fn update_with_expected_version_conflict_and_success() {
     let ns = uid("cov-ver");
     let id = uid("ver");
     {
-        use ai_memory::store::MemoryStore;
         store
             .store(&ctx, &mem(&id, &ns, "versioned", "v1 body"))
             .await
@@ -291,7 +288,6 @@ async fn update_enforces_lifecycle_transition_1726() {
     // open→done (skips active) is rejected with the typed
     // `StoreError::InvalidTransition` (→ HTTP 409). Skips without a live pg.
     use ai_memory::models::LifecycleState;
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -345,7 +341,6 @@ async fn update_enforces_lifecycle_transition_1726() {
 
 #[tokio::test]
 async fn delete_nonexistent_returns_not_found() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -361,7 +356,6 @@ async fn delete_nonexistent_returns_not_found() {
 
 #[tokio::test]
 async fn list_by_namespace_prefix_groups_children() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -411,7 +405,6 @@ async fn list_by_namespace_prefix_groups_children() {
 /// collation, so it deterministically pins the byte-range semantics.
 #[tokio::test]
 async fn list_by_namespace_prefix_collation_boundary_pins_byte_range() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -449,7 +442,6 @@ async fn list_by_namespace_prefix_collation_boundary_pins_byte_range() {
 
 #[tokio::test]
 async fn recall_hybrid_returns_scored_results() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -486,7 +478,6 @@ async fn recall_hybrid_returns_scored_results() {
 
 #[tokio::test]
 async fn search_empty_namespace_returns_no_hits() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -528,7 +519,6 @@ fn link(src: &str, tgt: &str) -> MemoryLink {
 
 #[tokio::test]
 async fn link_list_links_get_links_for_anchor_and_invalidate() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -584,7 +574,6 @@ async fn link_list_links_get_links_for_anchor_and_invalidate() {
 
 #[tokio::test]
 async fn link_signed_lands_attest_level() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -614,7 +603,6 @@ async fn link_signed_lands_attest_level() {
 
 #[tokio::test]
 async fn apply_remote_memory_link_deletion_and_list_since() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -677,7 +665,6 @@ async fn apply_remote_memory_link_deletion_and_list_since() {
 
 #[tokio::test]
 async fn export_memories_and_links_and_verify() {
-    use ai_memory::store::MemoryStore;
     let Some(store) = connect().await else {
         return;
     };
@@ -712,7 +699,7 @@ async fn export_memories_and_links_and_verify() {
 
 #[tokio::test]
 async fn consolidate_merges_and_hard_deletes_sources() {
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::CallerContext;
     let Some(store) = connect().await else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
@@ -768,7 +755,7 @@ async fn consolidate_merges_and_hard_deletes_sources() {
 /// pointer (which can't be reconstructed — the sources are hard-deleted).
 #[tokio::test]
 async fn consolidate_provenance_survives_metadata_update_pg_1784() {
-    use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
+    use ai_memory::store::{CallerContext, UpdatePatch};
     let Some(store) = connect().await else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
@@ -858,7 +845,7 @@ async fn consolidate_provenance_survives_metadata_update_pg_1784() {
 #[tokio::test]
 async fn reverse_rollback_restores_consolidated_sources_pg() {
     use ai_memory::autonomy::{RollbackEntry, reverse_rollback_entry_store};
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::CallerContext;
     let Some(store) = connect().await else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
@@ -933,7 +920,7 @@ async fn reverse_rollback_restores_consolidated_sources_pg() {
 #[tokio::test]
 async fn recover_turn_idempotent_writes_then_dedups_pg() {
     use ai_memory::models::RecoverTurnWrite;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::CallerContext;
     let Some(store) = connect().await else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;

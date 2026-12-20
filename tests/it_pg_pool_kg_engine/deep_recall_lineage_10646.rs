@@ -361,8 +361,9 @@ fn sqlite_include_recall_consumers_catches_unlinked_paraphrases() {
 #[cfg(feature = "sal-postgres")]
 mod pg_cells {
     use super::*;
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore, MemoryStoreSafety};
 
     async fn connect_pg() -> Option<PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;

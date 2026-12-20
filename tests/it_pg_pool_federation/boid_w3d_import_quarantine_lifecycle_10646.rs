@@ -342,7 +342,10 @@ mod pg {
     use crate::common::{pg_barrier, pg_isolate};
     use ai_memory::models::LifecycleState;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{AdminImportRequest, CallerContext, MemoryStore as _};
+    use ai_memory::store::{AdminImportRequest, CallerContext};
+    use ai_memory::store::{
+        MemoryStoreArchivePortability, MemoryStoreCore, MemoryStoreFederation, MemoryStoreIdentity,
+    };
     use serde_json::json;
 
     const SCRATCH_PREFIX: &str = "boidw3d";

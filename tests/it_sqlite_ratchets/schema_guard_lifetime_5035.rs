@@ -198,8 +198,9 @@ mod sal {
         ENV_ALLOW_SCHEMA_AHEAD, common, fresh_db, mk_memory, scratch_tempdir,
         stamp_from_another_connection, tip,
     };
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::sqlite::SqliteStore;
-    use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+    use ai_memory::store::{CallerContext, StoreError};
 
     /// Sync test with its own runtime: the env lock is a std mutex and must
     /// not be held across an `.await` (CONCURRENCY-20), but it must cover the

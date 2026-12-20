@@ -26,6 +26,7 @@
 
 #![cfg(test)]
 
+use crate::store::MemoryStoreCore;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -34,7 +35,7 @@ use crate::recover::in_tx_fault;
 use crate::recover::in_tx_fault::{
     CHILD_DB_ENV, CHILD_ID_ENV, CHILD_MARKER_ENV, child_role_is, child_var,
 };
-use crate::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+use crate::store::{CallerContext, StoreError, UpdatePatch};
 
 /// The owner every fixture row is stamped with (and the caller that edits it).
 const OWNER: &str = "ai:atomicity-3152";
@@ -306,6 +307,7 @@ async fn sqlite_sal_crash_between_patch_and_transition_leaves_row_unchanged_3152
 #[cfg(feature = "sal-postgres")]
 mod pg {
     use super::*;
+    use crate::store::MemoryStoreCore;
     use crate::store::postgres::PostgresStore;
 
     /// The live-postgres URL the pg children connect with (the house var).

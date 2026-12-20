@@ -232,7 +232,8 @@ mod sqlite {
 mod pg {
     use super::*;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, GovernedAction as StoreAction, MemoryStore};
+    use ai_memory::store::{CallerContext, GovernedAction as StoreAction};
+    use ai_memory::store::{MemoryStoreCore, MemoryStoreGovernance};
 
     fn pg_url() -> Option<String> {
         std::env::var("AI_MEMORY_TEST_POSTGRES_URL")

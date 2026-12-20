@@ -15,8 +15,9 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::{LifecycleState, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier};
+use ai_memory::store::CallerContext;
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use serde_json::json;
 
 const DEPTH: usize = ai_memory::storage::LINEAGE_MAX_DEPTH;

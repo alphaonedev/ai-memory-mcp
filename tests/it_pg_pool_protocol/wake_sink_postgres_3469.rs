@@ -26,13 +26,14 @@
 //
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreArchivePortability;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ai_memory::identity::sentinels::WAKE_HUB_PRODUCER;
 use ai_memory::inbox_wake::{InboxEvent, InboxWakeSink as _, subscribe};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore as _};
 use ai_memory::wake_hub::frame::{Frame, Kind, WakeMeta};
 use ai_memory::wake_hub::limits::{
     DEFAULT_GLOBAL_EGRESS_BYTES, DEFAULT_PENDING_MAX_AGENTS, DEFAULT_PENDING_MAX_IDS,

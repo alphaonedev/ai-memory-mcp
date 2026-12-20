@@ -29,8 +29,9 @@ use crate::portability::link_restore::{
     LinkReceipt, LinkRestoreGates, LinkRestoreOutcome, LinkTable, RestoredLink,
 };
 use crate::store::{
-    AdminImportOutcome, AdminImportRequest, CallerContext, GovernedAction, MemoryStore as _,
-    StoreError, StoreResult, restamp_imported_agent_id,
+    AdminImportOutcome, AdminImportRequest, CallerContext, GovernedAction,
+    MemoryStoreGovernance as _, MemoryStoreIdentity as _, StoreError, StoreResult,
+    restamp_imported_agent_id,
 };
 
 async fn pg_get_visible_in_tx<'e, E>(executor: E, id: &str) -> StoreResult<Option<Memory>>

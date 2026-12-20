@@ -109,8 +109,9 @@ fn posture(mode: &str) -> EnvVarGuard {
 mod sal {
     use super::*;
     use ai_memory::identity::owner_stamp::REASON_UNSTAMPED_REFUSED;
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::sqlite::SqliteStore;
-    use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+    use ai_memory::store::{CallerContext, StoreError, UpdatePatch};
 
     fn patch(content: &str) -> UpdatePatch {
         UpdatePatch {

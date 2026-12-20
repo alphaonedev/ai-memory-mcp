@@ -205,8 +205,9 @@ fn mcp_inbox_full_window_lists_every_row_with_or_without_the_flag_3730() {
 #[cfg(feature = "sal")]
 mod sal {
     use super::{inbox_ns, scratch_db, seed_inbox};
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::sqlite::SqliteStore;
-    use ai_memory::store::{CallerContext, Filter, MemoryStore};
+    use ai_memory::store::{CallerContext, Filter};
 
     #[tokio::test]
     async fn sal_list_has_no_unread_axis_and_pages_touched_rows_3730() {

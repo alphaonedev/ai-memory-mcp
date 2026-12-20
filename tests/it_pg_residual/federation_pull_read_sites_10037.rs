@@ -82,7 +82,8 @@ macro_rules! store_sub {
 
 const STORAGE_MOD: &str = storage_sub!("mod.rs");
 const STORAGE_LIFECYCLE_TESTS: &str = storage_sub!("lifecycle_erasure_tests.rs");
-const STORE_TRAITS: &str = store_sub!("traits.rs");
+const STORE_TRAITS_FEDERATION: &str = store_sub!("traits/federation.rs");
+const STORE_TRAITS_PULL_READ_TESTS: &str = store_sub!("traits/pull_read_tests.rs");
 const SQLITE_TRAIT_IMPL: &str = store_sub!("sqlite/trait_impl.rs");
 
 const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
@@ -110,10 +111,11 @@ const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
         "SQLite lifecycle-erasure unit tests split out of storage/mod.rs",
     ),
     (
-        STORE_TRAITS,
-        5,
-        "the MemoryStore trait methods, their default arms, and pull-read unit test",
+        STORE_TRAITS_FEDERATION,
+        3,
+        "the MemoryStoreFederation trait methods and their default arms",
     ),
+    (STORE_TRAITS_PULL_READ_TESTS, 2, "the pull-read unit test"),
     (
         SQLITE_TRAIT_IMPL,
         6,

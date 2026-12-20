@@ -53,11 +53,12 @@
 //! (deliberately NOT `#[ignore]`, so the PR-gating `postgres-feature` job —
 //! which runs without `--include-ignored` — can see them).
 
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore, MemoryStoreGovernance};
 use std::path::PathBuf;
 
 use ai_memory::models::{Memory, MemoryKind, Tier};
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
 use serde_json::json;
 
 /// The two wire-pinned refusal strings, spelled out HERE so the test is an
@@ -445,8 +446,9 @@ fn governance_store_owner_is_namespace_owner_not_caller_claim_3176() {
 #[cfg(feature = "sal-postgres")]
 mod pg {
     use super::{REASON_UNRESOLVABLE, memory, permission_denied_reason, reason_not_owner};
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{MemoryStoreCore, MemoryStoreGovernance};
 
     async fn store_or_skip() -> Option<PostgresStore> {
         let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {

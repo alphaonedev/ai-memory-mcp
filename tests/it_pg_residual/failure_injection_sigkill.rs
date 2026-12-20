@@ -14,6 +14,7 @@
 //
 #[allow(unused_imports)]
 use crate::common::child_stdin_report;
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore};
 //
 #[allow(unused_imports)]
 use crate::mcp_stdio_child;
@@ -26,8 +27,8 @@ use crate::mcp_wait;
 use crate::postgres_env;
 
 use ai_memory::storage::sqlite_integrity::{self, Soundness};
+use ai_memory::store::CallerContext;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use serde_json::json;
 use std::time::Duration;
 

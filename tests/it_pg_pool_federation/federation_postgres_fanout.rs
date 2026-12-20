@@ -45,6 +45,7 @@
 
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreCore;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;

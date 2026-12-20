@@ -12,7 +12,8 @@
 
 use ai_memory::models::{Memory, MemoryKind, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore, MemoryStoreIntrospectionKg};
 
 use crate::pg_test_pool::live_pg;
 

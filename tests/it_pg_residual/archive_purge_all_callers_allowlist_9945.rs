@@ -119,10 +119,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the ONLY production caller: the admin HTTP purge with an explicit AllRows bound",
     ),
     (
-        "src/store/traits.rs",
-        3,
-        "the trait method, its default body, and retention_purge doc link",
+        "src/store/traits/archive_portability.rs",
+        2,
+        "archive_purge doc link and the archive_purge_all trait method",
     ),
+    ("src/store/traits.rs", 1, "retention_purge doc link"),
     (
         "src/store/mod_tests/trait_defaults_core_tests.rs",
         1,

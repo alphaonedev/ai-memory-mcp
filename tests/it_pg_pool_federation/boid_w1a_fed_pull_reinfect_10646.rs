@@ -13,7 +13,8 @@ use ai_memory::federation::inbound_taint::InboundTaintOp;
 use ai_memory::models::{
     ConfidenceSource, LifecycleState, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier,
 };
-use ai_memory::store::{CallerContext, MemoryStore};
+use ai_memory::store::CallerContext;
+use ai_memory::store::{MemoryStoreCore, MemoryStoreFederation, MemoryStoreSafety};
 
 fn make_mem(id: &str, ns: &str, lifecycle_state: LifecycleState) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();

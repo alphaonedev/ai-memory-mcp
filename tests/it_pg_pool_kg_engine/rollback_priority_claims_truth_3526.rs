@@ -216,6 +216,7 @@ mod sal {
     use ai_memory::cli::curator::{CuratorArgs, run};
     use ai_memory::config::AppConfig;
     use ai_memory::models::{AgentRegistration, Memory, MemoryLink};
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::sqlite::SqliteStore;
     use ai_memory::store::{
         CallerContext, Capabilities, Filter, MemoryStore, StoreError, StoreResult, UpdatePatch,
@@ -397,7 +398,95 @@ mod sal {
     }
 
     #[async_trait::async_trait]
-    impl MemoryStore for AcceptsButDoesNotApply {
+    impl ai_memory::store::MemoryStoreCore for AcceptsButDoesNotApply {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::DURABLE
+        }
+
+        async fn store(&self, _ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
+            Ok(memory.id.clone())
+        }
+
+        async fn get(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+            // CONCURRENCY-20 — the guard is scoped to the read; nothing holds a
+            // blocking lock across an await point in this adapter.
+            let row = { self.row.lock().expect("row lock").clone() };
+            if row.id == id {
+                Ok(row)
+            } else {
+                Err(StoreError::NotFound { id: id.to_string() })
+            }
+        }
+
+        /// Accepts the patch and writes NOTHING — the pre-#3526 substrate
+        /// behaviour for a priority the merge refused to lower.
+        async fn update(
+            &self,
+            _ctx: &CallerContext,
+            _id: &str,
+            _patch: UpdatePatch,
+        ) -> StoreResult<()> {
+            Ok(())
+        }
+
+        async fn delete(&self, _ctx: &CallerContext, id: &str) -> StoreResult<()> {
+            Err(StoreError::NotFound { id: id.to_string() })
+        }
+
+        async fn list(&self, _ctx: &CallerContext, _filter: &Filter) -> StoreResult<Vec<Memory>> {
+            Ok(Vec::new())
+        }
+
+        async fn search(
+            &self,
+            _ctx: &CallerContext,
+            _query: &str,
+            _filter: &Filter,
+        ) -> StoreResult<Vec<Memory>> {
+            Ok(Vec::new())
+        }
+
+        async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+            Ok(VerifyReport {
+                memory_id: id.to_string(),
+                integrity_ok: true,
+                findings: Vec::new(),
+                signature_verified: false,
+                cid_ok: None,
+                cid_mismatch: None,
+            })
+        }
+
+        async fn link(&self, _ctx: &CallerContext, _link: &MemoryLink) -> StoreResult<()> {
+            Ok(())
+        }
+
+        async fn list_links(&self, _namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl ai_memory::store::MemoryStoreBatchEmbed for AcceptsButDoesNotApply {}
+
+    impl ai_memory::store::MemoryStoreSafety for AcceptsButDoesNotApply {}
+
+    #[async_trait::async_trait]
+    impl ai_memory::store::MemoryStoreIdentity for AcceptsButDoesNotApply {
+        async fn register_agent(
+            &self,
+            _ctx: &CallerContext,
+            _agent: &AgentRegistration,
+        ) -> StoreResult<()> {
+            Ok(())
+        }
+    }
+
+    impl ai_memory::store::MemoryStoreCoordination for AcceptsButDoesNotApply {}
+
+    impl ai_memory::store::MemoryStoreGovernance for AcceptsButDoesNotApply {}
+
+    #[async_trait::async_trait]
+    impl ai_memory::store::MemoryStoreArchivePortability for AcceptsButDoesNotApply {
         async fn read_atom_columns(
             &self,
             _ctx: &ai_memory::store::CallerContext,
@@ -429,71 +518,15 @@ mod sal {
                 capability: "IMPORT_ROWS".to_string(),
             })
         }
-
-        fn capabilities(&self) -> Capabilities {
-            Capabilities::DURABLE
-        }
-        async fn store(&self, _ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
-            Ok(memory.id.clone())
-        }
-        async fn get(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
-            // CONCURRENCY-20 — the guard is scoped to the read; nothing holds a
-            // blocking lock across an await point in this adapter.
-            let row = { self.row.lock().expect("row lock").clone() };
-            if row.id == id {
-                Ok(row)
-            } else {
-                Err(StoreError::NotFound { id: id.to_string() })
-            }
-        }
-        /// Accepts the patch and writes NOTHING — the pre-#3526 substrate
-        /// behaviour for a priority the merge refused to lower.
-        async fn update(
-            &self,
-            _ctx: &CallerContext,
-            _id: &str,
-            _patch: UpdatePatch,
-        ) -> StoreResult<()> {
-            Ok(())
-        }
-        async fn delete(&self, _ctx: &CallerContext, id: &str) -> StoreResult<()> {
-            Err(StoreError::NotFound { id: id.to_string() })
-        }
-        async fn list(&self, _ctx: &CallerContext, _filter: &Filter) -> StoreResult<Vec<Memory>> {
-            Ok(Vec::new())
-        }
-        async fn search(
-            &self,
-            _ctx: &CallerContext,
-            _query: &str,
-            _filter: &Filter,
-        ) -> StoreResult<Vec<Memory>> {
-            Ok(Vec::new())
-        }
-        async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
-            Ok(VerifyReport {
-                memory_id: id.to_string(),
-                integrity_ok: true,
-                findings: Vec::new(),
-                signature_verified: false,
-                cid_ok: None,
-                cid_mismatch: None,
-            })
-        }
-        async fn link(&self, _ctx: &CallerContext, _link: &MemoryLink) -> StoreResult<()> {
-            Ok(())
-        }
-        async fn list_links(&self, _namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
-            Ok(Vec::new())
-        }
-        async fn register_agent(
-            &self,
-            _ctx: &CallerContext,
-            _agent: &AgentRegistration,
-        ) -> StoreResult<()> {
-            Ok(())
-        }
     }
+
+    impl ai_memory::store::MemoryStoreIntrospectionKg for AcceptsButDoesNotApply {}
+
+    impl ai_memory::store::MemoryStoreCognition for AcceptsButDoesNotApply {}
+
+    impl ai_memory::store::MemoryStoreFederation for AcceptsButDoesNotApply {}
+
+    impl MemoryStore for AcceptsButDoesNotApply {}
 
     #[tokio::test]
     async fn a_write_the_substrate_did_not_take_is_refused_not_applied_3526() {
@@ -664,8 +697,9 @@ mod sal {
 mod pg {
     use super::{memory, uid};
     use ai_memory::autonomy::{self, RollbackEntry};
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
+    use ai_memory::store::{CallerContext, UpdatePatch};
 
     /// Printed on every arm that actually ran so a CI leg can prove the
     /// postgres cases were EXERCISED rather than silently skipped.

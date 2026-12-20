@@ -45,6 +45,7 @@ use ai_memory::models::field_names::VERSION_VECTOR;
 use ai_memory::models::{CaptureTurnWrite, EditSource, Memory, RecoverTurnWrite, Tier};
 use ai_memory::signed_events::SignedEvent;
 use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore, MemoryStoreFederation};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -1072,8 +1073,8 @@ mod pg {
     };
     use crate::common::{pg_barrier, pg_isolate};
     use ai_memory::models::EditSource;
-    use ai_memory::store::MemoryStore;
     use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore, MemoryStoreFederation};
 
     const SCRATCH_PREFIX: &str = "vv9949";
     const EXTENSIONS: &[&str] = &["age", "vector"];

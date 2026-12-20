@@ -12,7 +12,8 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreGovernance};
 
 const PG_URL_ENV: &str = "AI_MEMORY_TEST_POSTGRES_URL";
 const SENTINEL: &str = ai_memory::quotas::NOTIFY_AGGREGATE_NAMESPACE;

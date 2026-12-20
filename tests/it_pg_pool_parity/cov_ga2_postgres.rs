@@ -48,6 +48,8 @@
 //
 //
 
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore, MemoryStoreIntrospectionKg};
 use std::sync::Arc;
 
 use ai_memory::models::{
@@ -489,7 +491,9 @@ async fn find_paths_rejects_zero_and_oversized_depth() {
     );
     // The trait-level find_paths also validates depth.
     let ctx = CallerContext::for_agent("ai:ga2");
-    let trait_zero = MemoryStore::find_paths(&store, &ctx, &a, &b, Some(0), Some(5)).await;
+    let trait_zero =
+        ai_memory::store::MemoryStoreCognition::find_paths(&store, &ctx, &a, &b, Some(0), Some(5))
+            .await;
     assert!(matches!(trait_zero, Err(StoreError::InvalidInput { .. })));
 }
 
@@ -533,8 +537,15 @@ async fn find_paths_dense_clique_refuses_with_budget_3196() {
 
     // Trait-level dispatcher — the surface the HTTP `kg_find_paths` route
     // drives — must refuse identically.
-    let via_trait =
-        MemoryStore::find_paths(&store, &ctx, &ids[0], &ids[n - 1], Some(7), Some(50)).await;
+    let via_trait = ai_memory::store::MemoryStoreCognition::find_paths(
+        &store,
+        &ctx,
+        &ids[0],
+        &ids[n - 1],
+        Some(7),
+        Some(50),
+    )
+    .await;
     assert!(
         matches!(via_trait, Err(StoreError::TraversalBudgetExceeded { .. })),
         "trait find_paths must also trip the budget, got: {via_trait:?}"

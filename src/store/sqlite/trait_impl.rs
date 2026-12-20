@@ -16,7 +16,7 @@ use super::SqliteStore;
 use super::errors::{box_err, write_funnel_err};
 
 #[async_trait::async_trait]
-impl MemoryStore for SqliteStore {
+impl crate::store::MemoryStoreCore for SqliteStore {
     async fn write_durability(&self) -> StoreResult<crate::write_receipt::WriteDurability> {
         self.write_durability_impl().await
     }
@@ -33,35 +33,9 @@ impl MemoryStore for SqliteStore {
         self.schema_version_impl().await
     }
 
-    async fn record_stop(
-        &self,
-        _ctx: &CallerContext,
-        engage: bool,
-        issued_by: &str,
-        scope: &str,
-    ) -> StoreResult<bool> {
-        self.record_stop_impl(_ctx, engage, issued_by, scope).await
-    }
-
-    async fn record_stop_status(
-        &self,
-        _ctx: &CallerContext,
-    ) -> StoreResult<crate::store::record_stop::RecordStopStatus> {
-        self.record_stop_status_impl(_ctx).await
-    }
-
     async fn store(&self, ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
         self.gate_record_stop()?;
         self.store_impl(ctx, memory).await
-    }
-
-    async fn store_batch(
-        &self,
-        ctx: &CallerContext,
-        memories: &[Memory],
-    ) -> StoreResult<Vec<String>> {
-        self.gate_record_stop()?;
-        self.store_batch_impl(ctx, memories).await
     }
 
     async fn store_with_embedding_no_overwrite(
@@ -83,6 +57,110 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<String> {
         self.gate_record_stop()?;
         self.restore_or_conflict_impl(ctx, memory).await
+    }
+
+    async fn get(&self, ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+        self.get_impl(ctx, id).await
+    }
+
+    async fn update(&self, ctx: &CallerContext, id: &str, patch: UpdatePatch) -> StoreResult<()> {
+        self.gate_record_stop()?;
+        self.update_impl(ctx, id, patch).await
+    }
+
+    async fn delete(&self, ctx: &CallerContext, id: &str) -> StoreResult<()> {
+        self.gate_record_stop()?;
+        self.delete_impl(ctx, id).await
+    }
+
+    async fn list(&self, ctx: &CallerContext, filter: &Filter) -> StoreResult<Vec<Memory>> {
+        self.list_impl(ctx, filter).await
+    }
+
+    async fn list_by_namespace_prefix(
+        &self,
+        ctx: &CallerContext,
+        prefix: &str,
+        limit: usize,
+    ) -> StoreResult<Vec<Memory>> {
+        self.list_by_namespace_prefix_impl(ctx, prefix, limit).await
+    }
+
+    async fn search(
+        &self,
+        ctx: &CallerContext,
+        query: &str,
+        filter: &Filter,
+    ) -> StoreResult<Vec<Memory>> {
+        self.search_impl(ctx, query, filter).await
+    }
+
+    async fn verify(&self, ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+        self.verify_impl(ctx, id).await
+    }
+
+    async fn link(&self, _ctx: &CallerContext, link: &MemoryLink) -> StoreResult<()> {
+        self.gate_record_stop()?;
+        self.link_impl(_ctx, link).await
+    }
+
+    async fn restore_link(
+        &self,
+        ctx: &CallerContext,
+        link: &MemoryLink,
+        gates: crate::store::LinkRestoreGates,
+        tally: &mut crate::store::LinkAdmission,
+        warnings: &mut Vec<String>,
+    ) -> StoreResult<crate::store::LinkRestoreOutcome> {
+        self.restore_link_impl(ctx, link, gates, tally, warnings)
+            .await
+    }
+
+    async fn link_signed(
+        &self,
+        _ctx: &CallerContext,
+        link: &MemoryLink,
+        keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    ) -> StoreResult<&'static str> {
+        self.gate_record_stop()?;
+        self.link_signed_impl(_ctx, link, keypair).await
+    }
+
+    async fn get_links_for_anchor(&self, anchor_id: &str) -> StoreResult<Vec<MemoryLink>> {
+        self.get_links_for_anchor_impl(anchor_id).await
+    }
+
+    async fn delete_link(
+        &self,
+        ctx: &CallerContext,
+        source_id: &str,
+        target_id: &str,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        self.delete_link_impl(ctx, source_id, target_id).await
+    }
+
+    async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+        self.list_links_impl(namespace).await
+    }
+
+    async fn latest_link_attest_levels(
+        &self,
+        ids: &[&str],
+    ) -> StoreResult<std::collections::HashMap<String, String>> {
+        self.latest_link_attest_levels_impl(ids).await
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreBatchEmbed for SqliteStore {
+    async fn store_batch(
+        &self,
+        ctx: &CallerContext,
+        memories: &[Memory],
+    ) -> StoreResult<Vec<String>> {
+        self.gate_record_stop()?;
+        self.store_batch_impl(ctx, memories).await
     }
 
     async fn capture_turn_idempotent(
@@ -107,15 +185,99 @@ impl MemoryStore for SqliteStore {
         self.agent_max_created_at_impl(agent_id).await
     }
 
-    async fn get(&self, ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
-        self.get_impl(ctx, id).await
+    async fn reown(
+        &self,
+        ctx: &CallerContext,
+        namespace: Option<&str>,
+        to_id: &str,
+        select: crate::storage::ReownSelect,
+        dry_run: bool,
+    ) -> StoreResult<crate::storage::ReownReport> {
+        self.reown_impl(ctx, namespace, to_id, select, dry_run)
+            .await
     }
 
-    async fn update(&self, ctx: &CallerContext, id: &str, patch: UpdatePatch) -> StoreResult<()> {
+    async fn corroborate_memory(
+        &self,
+        _ctx: &CallerContext,
+        input: &crate::corroboration::CorroborateInput,
+        policy: crate::corroboration::ResolvedCorroborationConfig,
+    ) -> Result<crate::corroboration::CorroborationOutcome, crate::corroboration::CorroborationError>
+    {
         self.gate_record_stop()?;
-        self.update_impl(ctx, id, patch).await
+        self.corroborate_memory_impl(_ctx, input, policy).await
     }
 
+    async fn reclassify_memory_kind(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        new_kind: crate::models::MemoryKind,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        self.reclassify_memory_kind_impl(ctx, id, new_kind).await
+    }
+
+    async fn undo_in_place_edit(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        dry_run: bool,
+    ) -> StoreResult<crate::store::UndoOutcome> {
+        self.gate_record_stop()?;
+        self.undo_in_place_edit_impl(ctx, id, dry_run).await
+    }
+
+    async fn update_embedding(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+        embedding: Option<&[f32]>,
+        space: &str,
+    ) -> StoreResult<()> {
+        self.update_embedding_impl(_ctx, id, embedding, space).await
+    }
+
+    async fn list_unembedded(
+        &self,
+        ctx: &CallerContext,
+        limit: usize,
+    ) -> StoreResult<Vec<(String, String, String)>> {
+        self.list_unembedded_impl(ctx, limit).await
+    }
+
+    async fn prune_curator_reports(
+        &self,
+        ctx: &CallerContext,
+        apply: bool,
+    ) -> StoreResult<crate::store::PruneReport> {
+        self.prune_curator_reports_impl(ctx, apply).await
+    }
+
+    async fn set_embeddings_batch(
+        &self,
+        _ctx: &CallerContext,
+        entries: &[(String, Vec<f32>)],
+        space: &str,
+    ) -> StoreResult<usize> {
+        self.set_embeddings_batch_impl(_ctx, entries, space).await
+    }
+
+    async fn get_embedding(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Option<Vec<f32>>> {
+        self.get_embedding_impl(_ctx, id).await
+    }
+
+    async fn get_embedding_with_space(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+    ) -> StoreResult<Option<(Vec<f32>, Option<String>)>> {
+        self.get_embedding_with_space_impl(_ctx, id).await
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreSafety for SqliteStore {
     async fn dequarantine(&self, id: &str) -> StoreResult<bool> {
         self.gate_record_stop()?;
         self.dequarantine_impl(id).await
@@ -184,156 +346,126 @@ impl MemoryStore for SqliteStore {
         self.get_content_for_quarantine_release_impl(_ctx, id).await
     }
 
-    async fn delete(&self, ctx: &CallerContext, id: &str) -> StoreResult<()> {
+    async fn swarm_rewind(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        dry_run: bool,
+    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        self.swarm_rewind_impl(
+            ctx,
+            root_id,
+            max_depth,
+            target_kind,
+            freeze_routine_ids,
+            dry_run,
+        )
+        .await
+    }
+
+    async fn swarm_rewind_with_auto_freeze(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        auto_freeze_routines: bool,
+        dry_run: bool,
+    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        self.swarm_rewind_with_auto_freeze_impl(
+            ctx,
+            root_id,
+            max_depth,
+            target_kind,
+            freeze_routine_ids,
+            auto_freeze_routines,
+            dry_run,
+        )
+        .await
+    }
+
+    async fn inbound_taint_op(
+        &self,
+        op: crate::store::InboundTaintOp<'_>,
+    ) -> StoreResult<Option<String>> {
+        self.inbound_taint_op_impl(op).await
+    }
+
+    async fn stamp_contaminated_descendants(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+    ) -> StoreResult<crate::storage::ContaminationStampReport> {
         self.gate_record_stop()?;
-        self.delete_impl(ctx, id).await
-    }
-
-    async fn list(&self, ctx: &CallerContext, filter: &Filter) -> StoreResult<Vec<Memory>> {
-        self.list_impl(ctx, filter).await
-    }
-
-    async fn list_by_namespace_prefix(
-        &self,
-        ctx: &CallerContext,
-        prefix: &str,
-        limit: usize,
-    ) -> StoreResult<Vec<Memory>> {
-        self.list_by_namespace_prefix_impl(ctx, prefix, limit).await
-    }
-
-    async fn search(
-        &self,
-        ctx: &CallerContext,
-        query: &str,
-        filter: &Filter,
-    ) -> StoreResult<Vec<Memory>> {
-        self.search_impl(ctx, query, filter).await
-    }
-
-    async fn verify(&self, ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
-        self.verify_impl(ctx, id).await
-    }
-
-    async fn link(&self, _ctx: &CallerContext, link: &MemoryLink) -> StoreResult<()> {
-        self.gate_record_stop()?;
-        self.link_impl(_ctx, link).await
-    }
-
-    async fn restore_link(
-        &self,
-        ctx: &CallerContext,
-        link: &MemoryLink,
-        gates: crate::store::LinkRestoreGates,
-        tally: &mut crate::store::LinkAdmission,
-        warnings: &mut Vec<String>,
-    ) -> StoreResult<crate::store::LinkRestoreOutcome> {
-        self.restore_link_impl(ctx, link, gates, tally, warnings)
+        self.stamp_contaminated_descendants_impl(ctx, root_id, max_depth)
             .await
     }
 
-    async fn lineage_ancestors(
-        &self,
-        id: &str,
-        max_depth: usize,
-    ) -> StoreResult<Vec<crate::models::LineageNode>> {
-        self.lineage_ancestors_impl(id, max_depth).await
-    }
-
-    async fn lineage_descendants(
-        &self,
-        id: &str,
-        max_depth: usize,
-    ) -> StoreResult<Vec<crate::models::LineageNode>> {
-        self.lineage_descendants_impl(id, max_depth).await
-    }
-
-    async fn list_dependents_of_invalidated(
-        &self,
-        memory_id: &str,
-    ) -> StoreResult<Vec<crate::store::InvalidationDependent>> {
-        self.list_dependents_of_invalidated_impl(memory_id).await
-    }
-
-    async fn list_outbound_reflects_on(
-        &self,
-        memory_id: &str,
-    ) -> StoreResult<Vec<crate::store::OutboundReflectsOn>> {
-        self.list_outbound_reflects_on_impl(memory_id).await
-    }
-
-    async fn load_reflection_for_export(
+    async fn swarm_rewind_with_options(
         &self,
         ctx: &CallerContext,
-        memory_id: &str,
-    ) -> StoreResult<crate::store::ReflectionExportBundle> {
-        self.load_reflection_for_export_impl(ctx, memory_id).await
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        dry_run: bool,
+        options: &crate::storage::SwarmRewindOptions,
+    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        self.swarm_rewind_with_options_impl(
+            ctx,
+            root_id,
+            max_depth,
+            target_kind,
+            freeze_routine_ids,
+            dry_run,
+            options,
+        )
+        .await
     }
 
-    async fn replay_transcript_union(
+    async fn execute_pending_action(
         &self,
-        memory_id: &str,
-        depth: Option<u32>,
-    ) -> StoreResult<Vec<ReplayTranscriptEntry>> {
-        self.replay_transcript_union_impl(memory_id, depth).await
+        ctx: &CallerContext,
+        pending_id: &str,
+    ) -> StoreResult<Option<String>> {
+        self.gate_record_stop()?;
+        self.execute_pending_action_impl(ctx, pending_id).await
     }
 
-    async fn fetch_transcript_content(&self, transcript_id: &str) -> StoreResult<Option<String>> {
-        self.fetch_transcript_content_impl(transcript_id).await
-    }
-
-    async fn store_transcript(
-        &self,
-        namespace: &str,
-        content: &str,
-    ) -> StoreResult<crate::store::Transcript> {
-        self.store_transcript_impl(namespace, content).await
-    }
-
-    async fn link_memory_transcript(
-        &self,
-        memory_id: &str,
-        transcript_id: &str,
-        span_start: Option<i64>,
-        span_end: Option<i64>,
-    ) -> StoreResult<()> {
-        self.link_memory_transcript_impl(memory_id, transcript_id, span_start, span_end)
-            .await
-    }
-
-    async fn link_signed(
+    async fn approve_execute_pending_action(
         &self,
         _ctx: &CallerContext,
-        link: &MemoryLink,
-        keypair: Option<&crate::identity::keypair::AgentKeypair>,
-    ) -> StoreResult<&'static str> {
+        pending_id: &str,
+        approver_agent_id: &str,
+    ) -> StoreResult<crate::storage::FederatedApproveOutcome> {
         self.gate_record_stop()?;
-        self.link_signed_impl(_ctx, link, keypair).await
+        self.approve_execute_pending_action_impl(_ctx, pending_id, approver_agent_id)
+            .await
     }
+}
 
-    async fn get_links_for_anchor(&self, anchor_id: &str) -> StoreResult<Vec<MemoryLink>> {
-        self.get_links_for_anchor_impl(anchor_id).await
-    }
-
-    async fn delete_link(
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreIdentity for SqliteStore {
+    async fn record_stop(
         &self,
-        ctx: &CallerContext,
-        source_id: &str,
-        target_id: &str,
+        _ctx: &CallerContext,
+        engage: bool,
+        issued_by: &str,
+        scope: &str,
     ) -> StoreResult<bool> {
-        self.gate_record_stop()?;
-        self.delete_link_impl(ctx, source_id, target_id).await
+        self.record_stop_impl(_ctx, engage, issued_by, scope).await
     }
 
-    async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
-        self.list_links_impl(namespace).await
-    }
-
-    async fn latest_link_attest_levels(
+    async fn record_stop_status(
         &self,
-        ids: &[&str],
-    ) -> StoreResult<std::collections::HashMap<String, String>> {
-        self.latest_link_attest_levels_impl(ids).await
+        _ctx: &CallerContext,
+    ) -> StoreResult<crate::store::record_stop::RecordStopStatus> {
+        self.record_stop_status_impl(_ctx).await
     }
 
     async fn register_agent(
@@ -494,526 +626,10 @@ impl MemoryStore for SqliteStore {
         self.gate_record_stop()?;
         self.recover_rebind_impl(_ctx, anchor_dir, req, arm).await
     }
+}
 
-    async fn list_memories_updated_since(
-        &self,
-        since: Option<&str>,
-        limit: usize,
-    ) -> StoreResult<Vec<Memory>> {
-        let since = since.map(str::to_string);
-        self.with_read(move |conn| {
-            let since = since.as_deref();
-            let capped = limit.clamp(1, 10_000);
-            db::memories_updated_since(conn, since, capped).map_err(box_err)
-        })
-        .await
-    }
-
-    async fn list_memories_updated_since_counted(
-        &self,
-        since: Option<&str>,
-        limit: usize,
-    ) -> StoreResult<(Vec<Memory>, usize)> {
-        let since = since.map(str::to_string);
-        self.with_read(move |conn| {
-            let since = since.as_deref();
-            let capped = limit.clamp(1, 10_000);
-            db::memories_updated_since_counted(conn, since, capped).map_err(box_err)
-        })
-        .await
-    }
-
-    async fn list_memories_after_seq(
-        &self,
-        after_seq: i64,
-        limit: usize,
-    ) -> StoreResult<crate::storage::sync_seq::SeqPage> {
-        self.list_memories_after_seq_impl(after_seq, limit).await
-    }
-
-    async fn apply_remote_memory(
-        &self,
-        ctx: &CallerContext,
-        memory: &Memory,
-    ) -> StoreResult<String> {
-        self.apply_remote_memory_impl(ctx, memory).await
-    }
-
-    async fn apply_remote_memory_outcome(
-        &self,
-        _ctx: &CallerContext,
-        memory: &Memory,
-    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
-        self.gate_record_stop()?;
-        self.apply_remote_memory_outcome_impl(_ctx, memory).await
-    }
-
-    async fn merge_inbound(
-        &self,
-        _ctx: &CallerContext,
-        inbound: &Memory,
-        receiver_verified: bool,
-    ) -> StoreResult<String> {
-        self.gate_record_stop()?;
-        let inbound = inbound.clone();
-        self.with_write(move |conn| {
-            let inbound = &inbound;
-            db::merge_inbound(conn, inbound, receiver_verified).map_err(write_funnel_err)
-        })
-        .await
-    }
-
-    async fn merge_inbound_authorized(
-        &self,
-        _ctx: &CallerContext,
-        inbound: &Memory,
-        receiver_verified: bool,
-        authorize_stored: crate::storage::StoredNamespaceAuthorizer<'_>,
-    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
-        self.gate_record_stop()?;
-        self.merge_inbound_authorized_impl(_ctx, inbound, receiver_verified, authorize_stored)
-            .await
-    }
-
-    async fn apply_remote_link(
-        &self,
-        _ctx: &CallerContext,
-        link: &MemoryLink,
-        attest_level: &str,
-    ) -> StoreResult<()> {
-        self.gate_record_stop()?;
-        self.apply_remote_link_impl(_ctx, link, attest_level).await
-    }
-
-    async fn namespace_by_id(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Option<String>> {
-        self.namespace_by_id_impl(_ctx, id).await
-    }
-
-    async fn apply_remote_deletion(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
-        self.gate_record_stop()?;
-        self.apply_remote_deletion_impl(_ctx, id).await
-    }
-
-    async fn apply_remote_deletion_authorized(
-        &self,
-        _ctx: &CallerContext,
-        id: &str,
-        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
-    ) -> StoreResult<bool> {
-        self.gate_record_stop()?;
-        self.apply_remote_deletion_authorized_impl(_ctx, id, authorize_stored)
-            .await
-    }
-
-    async fn apply_remote_archive_authorized(
-        &self,
-        _ctx: &CallerContext,
-        id: &str,
-        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
-    ) -> StoreResult<bool> {
-        self.gate_record_stop()?;
-        self.apply_remote_archive_authorized_impl(_ctx, id, authorize_stored)
-            .await
-    }
-
-    async fn apply_remote_restore_authorized(
-        &self,
-        _ctx: &CallerContext,
-        id: &str,
-        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
-    ) -> StoreResult<bool> {
-        self.gate_record_stop()?;
-        self.apply_remote_restore_authorized_impl(_ctx, id, authorize_stored)
-            .await
-    }
-
-    async fn apply_remote_link_authorized(
-        &self,
-        _ctx: &CallerContext,
-        link: &MemoryLink,
-        attest_level: &str,
-        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
-    ) -> StoreResult<()> {
-        self.gate_record_stop()?;
-        self.apply_remote_link_authorized_impl(_ctx, link, attest_level, authorize_stored)
-            .await
-    }
-
-    async fn apply_remote_pending_action(
-        &self,
-        _ctx: &CallerContext,
-        pa: &crate::models::PendingAction,
-    ) -> StoreResult<()> {
-        self.gate_record_stop()?;
-        self.apply_remote_pending_action_impl(_ctx, pa).await
-    }
-
-    async fn apply_remote_checkpoint_resolution(
-        &self,
-        _ctx: &CallerContext,
-        incoming: &crate::models::Checkpoint,
-    ) -> StoreResult<crate::checkpoints::InboundResolutionOutcome> {
-        self.gate_record_stop()?;
-        self.apply_remote_checkpoint_resolution_impl(_ctx, incoming)
-            .await
-    }
-
-    async fn archived_namespace_by_id(
-        &self,
-        _ctx: &CallerContext,
-        id: &str,
-    ) -> StoreResult<Option<String>> {
-        self.archived_namespace_by_id_impl(_ctx, id).await
-    }
-
-    async fn apply_remote_archive(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
-        self.gate_record_stop()?;
-        self.apply_remote_archive_impl(_ctx, id).await
-    }
-
-    async fn apply_remote_restore(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
-        self.gate_record_stop()?;
-        self.apply_remote_restore_impl(_ctx, id).await
-    }
-
-    async fn recall_hybrid(
-        &self,
-        ctx: &CallerContext,
-        query: &str,
-        query_embedding: Option<&[f32]>,
-        filter: &Filter,
-    ) -> StoreResult<Vec<(Memory, f64)>> {
-        self.recall_hybrid_impl(ctx, query, query_embedding, filter)
-            .await
-    }
-
-    async fn touch_after_recall(&self, ids: &[String]) -> StoreResult<()> {
-        self.touch_after_recall_impl(ids).await
-    }
-
-    async fn fold_recall_accesses(&self) -> StoreResult<usize> {
-        self.gate_record_stop()?;
-        self.fold_recall_accesses_impl().await
-    }
-
-    async fn pending_decide(
-        &self,
-        _ctx: &CallerContext,
-        id: &str,
-        approve: bool,
-        decided_by: &str,
-    ) -> StoreResult<bool> {
-        self.pending_decide_impl(_ctx, id, approve, decided_by)
-            .await
-    }
-
-    async fn get_pending(
-        &self,
-        _ctx: &CallerContext,
-        id: &str,
-    ) -> StoreResult<Option<crate::models::PendingAction>> {
-        self.get_pending_impl(_ctx, id).await
-    }
-
-    async fn queue_pending_action(
-        &self,
-        _ctx: &CallerContext,
-        action: crate::store::GovernedAction,
-        namespace: &str,
-        memory_id: Option<&str>,
-        requested_by: &str,
-        payload: &serde_json::Value,
-    ) -> StoreResult<String> {
-        self.gate_record_stop()?;
-        self.queue_pending_action_impl(_ctx, action, namespace, memory_id, requested_by, payload)
-            .await
-    }
-
-    async fn set_namespace_standard(
-        &self,
-        ctx: &CallerContext,
-        namespace: &str,
-        standard_id: &str,
-        parent: Option<&str>,
-    ) -> StoreResult<()> {
-        self.set_namespace_standard_impl(ctx, namespace, standard_id, parent)
-            .await
-    }
-
-    async fn namespace_governing_ancestor(
-        &self,
-        namespace: &str,
-    ) -> StoreResult<crate::ns_standard_ancestor::GoverningAncestor> {
-        self.namespace_governing_ancestor_impl(namespace).await
-    }
-
-    async fn clear_namespace_standard(
-        &self,
-        ctx: &CallerContext,
-        namespace: &str,
-    ) -> StoreResult<bool> {
-        self.clear_namespace_standard_impl(ctx, namespace).await
-    }
-
-    async fn get_namespace_standard(
-        &self,
-        _ctx: &CallerContext,
-        namespace: &str,
-    ) -> StoreResult<Option<(String, Option<String>)>> {
-        self.get_namespace_standard_impl(_ctx, namespace).await
-    }
-
-    async fn forget(
-        &self,
-        _ctx: &CallerContext,
-        namespace: Option<&str>,
-        pattern: Option<&str>,
-        tier: Option<&Tier>,
-        archive: bool,
-    ) -> StoreResult<usize> {
-        self.gate_record_stop()?;
-        self.forget_impl(_ctx, namespace, pattern, tier, archive)
-            .await
-    }
-
-    async fn forget_distinct_namespaces(
-        &self,
-        pattern: Option<&str>,
-        tier: Option<&Tier>,
-    ) -> StoreResult<Vec<String>> {
-        self.forget_distinct_namespaces_impl(pattern, tier).await
-    }
-
-    async fn consolidate(
-        &self,
-        ctx: &CallerContext,
-        ids: &[String],
-        title: &str,
-        summary: &str,
-        namespace: &str,
-        tier: &Tier,
-        source: &str,
-        consolidator_agent_id: &str,
-    ) -> StoreResult<String> {
-        self.consolidate_impl(
-            ctx,
-            ids,
-            title,
-            summary,
-            namespace,
-            tier,
-            source,
-            consolidator_agent_id,
-        )
-        .await
-    }
-
-    async fn consolidate_with_expected_versions(
-        &self,
-        ctx: &CallerContext,
-        ids: &[String],
-        title: &str,
-        summary: &str,
-        namespace: &str,
-        tier: &Tier,
-        source: &str,
-        consolidator_agent_id: &str,
-        expected_versions: Option<&[i64]>,
-    ) -> StoreResult<String> {
-        self.consolidate_with_expected_versions_impl(
-            ctx,
-            ids,
-            title,
-            summary,
-            namespace,
-            tier,
-            source,
-            consolidator_agent_id,
-            expected_versions,
-        )
-        .await
-    }
-
-    async fn set_row_metadata(
-        &self,
-        _ctx: &CallerContext,
-        id: &str,
-        metadata_json: &str,
-    ) -> StoreResult<()> {
-        self.gate_record_stop()?;
-        self.set_row_metadata_impl(_ctx, id, metadata_json).await
-    }
-
-    async fn raise_link_attestation(
-        &self,
-        _ctx: &CallerContext,
-        req: &crate::storage::RaiseLinkAttestRequest,
-    ) -> StoreResult<crate::storage::RaiseLinkAttestOutcome> {
-        self.gate_record_stop()?;
-        self.raise_link_attestation_impl(_ctx, req).await
-    }
-
-    async fn reflect(
-        &self,
-        ctx: &CallerContext,
-        input: &crate::storage::reflect::ReflectInput,
-        signing_key: Option<&crate::identity::keypair::AgentKeypair>,
-    ) -> Result<crate::storage::reflect::ReflectOutcome, crate::storage::reflect::ReflectError>
-    {
-        self.reflect_impl(ctx, input, signing_key).await
-    }
-
-    async fn get_reflection_origin(
-        &self,
-        id: &str,
-    ) -> StoreResult<Option<crate::store::ReflectionOrigin>> {
-        self.get_reflection_origin_impl(id).await
-    }
-
-    async fn list_recall_observations(
-        &self,
-        scope: crate::observations::ObservationScope<'_>,
-        recall_id: Option<&str>,
-        consumed: Option<bool>,
-        since: Option<&str>,
-        until: Option<&str>,
-        limit: usize,
-    ) -> StoreResult<Vec<crate::observations::Observation>> {
-        self.list_recall_observations_impl(scope, recall_id, consumed, since, until, limit)
-            .await
-    }
-
-    async fn record_recall_observation(
-        &self,
-        recall_id: &str,
-        candidates: &[(String, String, i64, f64)],
-        agent_id: Option<&str>,
-        namespace: Option<&str>,
-    ) -> StoreResult<usize> {
-        self.record_recall_observation_impl(recall_id, candidates, agent_id, namespace)
-            .await
-    }
-
-    async fn mark_recall_consumed(
-        &self,
-        recall_id: &str,
-        cited_memory_ids: &[String],
-        consumed_by: &str,
-        consuming_agent: Option<&str>,
-    ) -> StoreResult<usize> {
-        self.mark_recall_consumed_impl(recall_id, cited_memory_ids, consumed_by, consuming_agent)
-            .await
-    }
-
-    async fn recall_observation_gc(&self, ttl_days: i64) -> StoreResult<usize> {
-        self.recall_observation_gc_impl(ttl_days).await
-    }
-
-    async fn reown(
-        &self,
-        ctx: &CallerContext,
-        namespace: Option<&str>,
-        to_id: &str,
-        select: crate::storage::ReownSelect,
-        dry_run: bool,
-    ) -> StoreResult<crate::storage::ReownReport> {
-        self.reown_impl(ctx, namespace, to_id, select, dry_run)
-            .await
-    }
-
-    async fn swarm_rewind(
-        &self,
-        ctx: &CallerContext,
-        root_id: &str,
-        max_depth: usize,
-        target_kind: &str,
-        freeze_routine_ids: &[String],
-        dry_run: bool,
-    ) -> StoreResult<crate::storage::SwarmRewindReport> {
-        self.swarm_rewind_impl(
-            ctx,
-            root_id,
-            max_depth,
-            target_kind,
-            freeze_routine_ids,
-            dry_run,
-        )
-        .await
-    }
-
-    async fn swarm_rewind_with_auto_freeze(
-        &self,
-        ctx: &CallerContext,
-        root_id: &str,
-        max_depth: usize,
-        target_kind: &str,
-        freeze_routine_ids: &[String],
-        auto_freeze_routines: bool,
-        dry_run: bool,
-    ) -> StoreResult<crate::storage::SwarmRewindReport> {
-        self.swarm_rewind_with_auto_freeze_impl(
-            ctx,
-            root_id,
-            max_depth,
-            target_kind,
-            freeze_routine_ids,
-            auto_freeze_routines,
-            dry_run,
-        )
-        .await
-    }
-
-    async fn corroborate_memory(
-        &self,
-        _ctx: &CallerContext,
-        input: &crate::corroboration::CorroborateInput,
-        policy: crate::corroboration::ResolvedCorroborationConfig,
-    ) -> Result<crate::corroboration::CorroborationOutcome, crate::corroboration::CorroborationError>
-    {
-        self.gate_record_stop()?;
-        self.corroborate_memory_impl(_ctx, input, policy).await
-    }
-
-    async fn inbound_taint_op(
-        &self,
-        op: crate::store::InboundTaintOp<'_>,
-    ) -> StoreResult<Option<String>> {
-        self.inbound_taint_op_impl(op).await
-    }
-
-    async fn stamp_contaminated_descendants(
-        &self,
-        ctx: &CallerContext,
-        root_id: &str,
-        max_depth: usize,
-    ) -> StoreResult<crate::storage::ContaminationStampReport> {
-        self.gate_record_stop()?;
-        self.stamp_contaminated_descendants_impl(ctx, root_id, max_depth)
-            .await
-    }
-
-    async fn swarm_rewind_with_options(
-        &self,
-        ctx: &CallerContext,
-        root_id: &str,
-        max_depth: usize,
-        target_kind: &str,
-        freeze_routine_ids: &[String],
-        dry_run: bool,
-        options: &crate::storage::SwarmRewindOptions,
-    ) -> StoreResult<crate::storage::SwarmRewindReport> {
-        self.swarm_rewind_with_options_impl(
-            ctx,
-            root_id,
-            max_depth,
-            target_kind,
-            freeze_routine_ids,
-            dry_run,
-            options,
-        )
-        .await
-    }
-
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreCoordination for SqliteStore {
     async fn action_create(
         &self,
         _ctx: &CallerContext,
@@ -1368,7 +984,205 @@ impl MemoryStore for SqliteStore {
         self.routine_run_set_state_impl(_ctx, run_id, state, finished_at, created_action_ids, error)
             .await
     }
+}
 
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreGovernance for SqliteStore {
+    async fn pending_decide(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+        approve: bool,
+        decided_by: &str,
+    ) -> StoreResult<bool> {
+        self.pending_decide_impl(_ctx, id, approve, decided_by)
+            .await
+    }
+
+    async fn get_pending(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+    ) -> StoreResult<Option<crate::models::PendingAction>> {
+        self.get_pending_impl(_ctx, id).await
+    }
+
+    async fn queue_pending_action(
+        &self,
+        _ctx: &CallerContext,
+        action: crate::store::GovernedAction,
+        namespace: &str,
+        memory_id: Option<&str>,
+        requested_by: &str,
+        payload: &serde_json::Value,
+    ) -> StoreResult<String> {
+        self.gate_record_stop()?;
+        self.queue_pending_action_impl(_ctx, action, namespace, memory_id, requested_by, payload)
+            .await
+    }
+
+    async fn set_namespace_standard(
+        &self,
+        ctx: &CallerContext,
+        namespace: &str,
+        standard_id: &str,
+        parent: Option<&str>,
+    ) -> StoreResult<()> {
+        self.set_namespace_standard_impl(ctx, namespace, standard_id, parent)
+            .await
+    }
+
+    async fn namespace_governing_ancestor(
+        &self,
+        namespace: &str,
+    ) -> StoreResult<crate::ns_standard_ancestor::GoverningAncestor> {
+        self.namespace_governing_ancestor_impl(namespace).await
+    }
+
+    async fn clear_namespace_standard(
+        &self,
+        ctx: &CallerContext,
+        namespace: &str,
+    ) -> StoreResult<bool> {
+        self.clear_namespace_standard_impl(ctx, namespace).await
+    }
+
+    async fn get_namespace_standard(
+        &self,
+        _ctx: &CallerContext,
+        namespace: &str,
+    ) -> StoreResult<Option<(String, Option<String>)>> {
+        self.get_namespace_standard_impl(_ctx, namespace).await
+    }
+
+    async fn build_namespace_chain(&self, namespace: &str) -> StoreResult<Vec<String>> {
+        self.build_namespace_chain_impl(namespace).await
+    }
+
+    async fn resolve_governance_policy(
+        &self,
+        namespace: &str,
+    ) -> StoreResult<Option<crate::models::GovernancePolicy>> {
+        self.resolve_governance_policy_impl(namespace).await
+    }
+
+    async fn resolve_require_approval_above_depth(
+        &self,
+        namespace: &str,
+    ) -> StoreResult<Option<u32>> {
+        self.resolve_require_approval_above_depth_impl(namespace)
+            .await
+    }
+
+    async fn governance_approve_with_consensus(
+        &self,
+        ctx: &CallerContext,
+        pending_id: &str,
+        approver_agent_id: &str,
+    ) -> StoreResult<crate::store::ApproveOutcome> {
+        self.governance_approve_with_consensus_impl(ctx, pending_id, approver_agent_id)
+            .await
+    }
+
+    async fn is_registered_agent(&self, agent_id: &str) -> StoreResult<bool> {
+        self.is_registered_agent_impl(agent_id).await
+    }
+
+    async fn enforce_governance_action(
+        &self,
+        action: crate::store::GovernedAction,
+        namespace: &str,
+        agent_id: &str,
+        memory_id: Option<&str>,
+        memory_owner: Option<&str>,
+        payload: &serde_json::Value,
+        capability: Option<&crate::governance::capability::CapabilityToken>,
+    ) -> StoreResult<crate::models::GovernanceDecision> {
+        self.enforce_governance_action_impl(
+            action,
+            namespace,
+            agent_id,
+            memory_id,
+            memory_owner,
+            payload,
+            capability,
+        )
+        .await
+    }
+
+    async fn check_memory_quota(
+        &self,
+        ctx: &CallerContext,
+        namespace: &str,
+        additional_count: i64,
+        additional_bytes: i64,
+    ) -> StoreResult<()> {
+        self.check_memory_quota_impl(ctx, namespace, additional_count, additional_bytes)
+            .await
+    }
+
+    async fn quota_status(&self, agent_id: &str) -> StoreResult<QuotaStatus> {
+        self.quota_status_impl(agent_id).await
+    }
+
+    async fn quota_status_ns(&self, agent_id: &str, namespace: &str) -> StoreResult<QuotaStatus> {
+        self.quota_status_ns_impl(agent_id, namespace).await
+    }
+
+    async fn charge_update_growth(
+        &self,
+        _ctx: &CallerContext,
+        owner: &str,
+        ns: &str,
+        old_bytes: i64,
+        new_bytes: i64,
+    ) -> StoreResult<i64> {
+        self.charge_update_growth_impl(_ctx, owner, ns, old_bytes, new_bytes)
+            .await
+    }
+
+    async fn quota_status_list(&self) -> StoreResult<Vec<QuotaStatus>> {
+        self.quota_status_list_impl().await
+    }
+
+    async fn quota_status_list_ns(&self, namespace: &str) -> StoreResult<Vec<QuotaStatus>> {
+        self.quota_status_list_ns_impl(namespace).await
+    }
+
+    async fn approve_with_approver_type(
+        &self,
+        ctx: &CallerContext,
+        pending_id: &str,
+        approver_agent_id: &str,
+    ) -> StoreResult<crate::store::ApproveOutcome> {
+        self.approve_with_approver_type_impl(ctx, pending_id, approver_agent_id)
+            .await
+    }
+
+    async fn reject_with_approver_type(
+        &self,
+        _ctx: &CallerContext,
+        pending_id: &str,
+        approver_agent_id: &str,
+    ) -> StoreResult<crate::store::RejectOutcome> {
+        self.reject_with_approver_type_impl(_ctx, pending_id, approver_agent_id)
+            .await
+    }
+
+    async fn decide_pending_action(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+        approve: bool,
+        decided_by: &str,
+    ) -> StoreResult<bool> {
+        self.decide_pending_action_impl(_ctx, id, approve, decided_by)
+            .await
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreArchivePortability for SqliteStore {
     async fn run_gc(&self, archive: bool) -> StoreResult<usize> {
         self.gate_record_stop()?;
         self.run_gc_impl(archive).await
@@ -1473,275 +1287,6 @@ impl MemoryStore for SqliteStore {
         self.export_links_page_impl(scope, survivors).await
     }
 
-    async fn build_namespace_chain(&self, namespace: &str) -> StoreResult<Vec<String>> {
-        self.build_namespace_chain_impl(namespace).await
-    }
-
-    async fn resolve_governance_policy(
-        &self,
-        namespace: &str,
-    ) -> StoreResult<Option<crate::models::GovernancePolicy>> {
-        self.resolve_governance_policy_impl(namespace).await
-    }
-
-    async fn resolve_require_approval_above_depth(
-        &self,
-        namespace: &str,
-    ) -> StoreResult<Option<u32>> {
-        self.resolve_require_approval_above_depth_impl(namespace)
-            .await
-    }
-
-    async fn governance_approve_with_consensus(
-        &self,
-        ctx: &CallerContext,
-        pending_id: &str,
-        approver_agent_id: &str,
-    ) -> StoreResult<crate::store::ApproveOutcome> {
-        self.governance_approve_with_consensus_impl(ctx, pending_id, approver_agent_id)
-            .await
-    }
-
-    async fn is_registered_agent(&self, agent_id: &str) -> StoreResult<bool> {
-        self.is_registered_agent_impl(agent_id).await
-    }
-
-    async fn enforce_governance_action(
-        &self,
-        action: crate::store::GovernedAction,
-        namespace: &str,
-        agent_id: &str,
-        memory_id: Option<&str>,
-        memory_owner: Option<&str>,
-        payload: &serde_json::Value,
-        capability: Option<&crate::governance::capability::CapabilityToken>,
-    ) -> StoreResult<crate::models::GovernanceDecision> {
-        self.enforce_governance_action_impl(
-            action,
-            namespace,
-            agent_id,
-            memory_id,
-            memory_owner,
-            payload,
-            capability,
-        )
-        .await
-    }
-
-    async fn check_memory_quota(
-        &self,
-        ctx: &CallerContext,
-        namespace: &str,
-        additional_count: i64,
-        additional_bytes: i64,
-    ) -> StoreResult<()> {
-        self.check_memory_quota_impl(ctx, namespace, additional_count, additional_bytes)
-            .await
-    }
-
-    async fn quota_status(&self, agent_id: &str) -> StoreResult<QuotaStatus> {
-        self.quota_status_impl(agent_id).await
-    }
-
-    async fn quota_status_ns(&self, agent_id: &str, namespace: &str) -> StoreResult<QuotaStatus> {
-        self.quota_status_ns_impl(agent_id, namespace).await
-    }
-
-    async fn charge_update_growth(
-        &self,
-        _ctx: &CallerContext,
-        owner: &str,
-        ns: &str,
-        old_bytes: i64,
-        new_bytes: i64,
-    ) -> StoreResult<i64> {
-        self.charge_update_growth_impl(_ctx, owner, ns, old_bytes, new_bytes)
-            .await
-    }
-
-    async fn quota_status_list(&self) -> StoreResult<Vec<QuotaStatus>> {
-        self.quota_status_list_impl().await
-    }
-
-    async fn quota_status_list_ns(&self, namespace: &str) -> StoreResult<Vec<QuotaStatus>> {
-        self.quota_status_list_ns_impl(namespace).await
-    }
-
-    async fn calibrate_confidence_report(
-        &self,
-        ctx: &CallerContext,
-        days: i64,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> StoreResult<crate::confidence::calibrate::CalibrationReport> {
-        self.calibrate_confidence_report_impl(ctx, days, now).await
-    }
-
-    async fn verify_link(&self, filter: VerifyFilter) -> StoreResult<VerifyLinkReport> {
-        self.verify_link_impl(filter).await
-    }
-
-    async fn find_paths(
-        &self,
-        ctx: &CallerContext,
-        source_id: &str,
-        target_id: &str,
-        max_depth: Option<usize>,
-        max_results: Option<usize>,
-    ) -> StoreResult<Vec<Vec<String>>> {
-        self.find_paths_impl(ctx, source_id, target_id, max_depth, max_results)
-            .await
-    }
-
-    async fn list_namespaces(&self) -> StoreResult<Vec<crate::models::NamespaceCount>> {
-        self.list_namespaces_impl().await
-    }
-
-    async fn get_taxonomy(
-        &self,
-        namespace_prefix: Option<&str>,
-        max_depth: usize,
-        limit: usize,
-    ) -> StoreResult<crate::models::Taxonomy> {
-        self.get_taxonomy_impl(namespace_prefix, max_depth, limit)
-            .await
-    }
-
-    async fn list_agents(&self) -> StoreResult<Vec<AgentRegistration>> {
-        self.list_agents_impl().await
-    }
-
-    async fn list_pending_actions(
-        &self,
-        status: Option<&str>,
-        limit: usize,
-    ) -> StoreResult<Vec<crate::models::PendingAction>> {
-        self.list_pending_actions_impl(status, limit).await
-    }
-
-    async fn entity_get_by_alias(
-        &self,
-        alias: &str,
-        namespace: Option<&str>,
-    ) -> StoreResult<Option<crate::models::EntityRecord>> {
-        self.entity_get_by_alias_impl(alias, namespace).await
-    }
-
-    async fn health_check(&self) -> StoreResult<bool> {
-        self.health_check_impl().await
-    }
-
-    async fn reclassify_memory_kind(
-        &self,
-        ctx: &CallerContext,
-        id: &str,
-        new_kind: crate::models::MemoryKind,
-    ) -> StoreResult<bool> {
-        self.gate_record_stop()?;
-        self.reclassify_memory_kind_impl(ctx, id, new_kind).await
-    }
-
-    async fn undo_in_place_edit(
-        &self,
-        ctx: &CallerContext,
-        id: &str,
-        dry_run: bool,
-    ) -> StoreResult<crate::store::UndoOutcome> {
-        self.gate_record_stop()?;
-        self.undo_in_place_edit_impl(ctx, id, dry_run).await
-    }
-
-    async fn stats(&self) -> StoreResult<crate::models::Stats> {
-        self.stats_impl().await
-    }
-
-    async fn update_embedding(
-        &self,
-        _ctx: &CallerContext,
-        id: &str,
-        embedding: Option<&[f32]>,
-        space: &str,
-    ) -> StoreResult<()> {
-        self.update_embedding_impl(_ctx, id, embedding, space).await
-    }
-
-    async fn list_unembedded(
-        &self,
-        ctx: &CallerContext,
-        limit: usize,
-    ) -> StoreResult<Vec<(String, String, String)>> {
-        self.list_unembedded_impl(ctx, limit).await
-    }
-
-    async fn prune_curator_reports(
-        &self,
-        ctx: &CallerContext,
-        apply: bool,
-    ) -> StoreResult<crate::store::PruneReport> {
-        self.prune_curator_reports_impl(ctx, apply).await
-    }
-
-    async fn set_embeddings_batch(
-        &self,
-        _ctx: &CallerContext,
-        entries: &[(String, Vec<f32>)],
-        space: &str,
-    ) -> StoreResult<usize> {
-        self.set_embeddings_batch_impl(_ctx, entries, space).await
-    }
-
-    async fn find_by_title_namespace(
-        &self,
-        title: &str,
-        namespace: &str,
-        viewer: Option<&str>,
-    ) -> StoreResult<Option<String>> {
-        self.find_by_title_namespace_impl(title, namespace, viewer)
-            .await
-    }
-
-    async fn get_embedding(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Option<Vec<f32>>> {
-        self.get_embedding_impl(_ctx, id).await
-    }
-
-    async fn get_embedding_with_space(
-        &self,
-        _ctx: &CallerContext,
-        id: &str,
-    ) -> StoreResult<Option<(Vec<f32>, Option<String>)>> {
-        self.get_embedding_with_space_impl(_ctx, id).await
-    }
-
-    async fn next_versioned_title(&self, base_title: &str, namespace: &str) -> StoreResult<String> {
-        self.next_versioned_title_impl(base_title, namespace).await
-    }
-
-    async fn find_contradictions(&self, title: &str, namespace: &str) -> StoreResult<Vec<Memory>> {
-        self.find_contradictions_impl(title, namespace).await
-    }
-
-    async fn invalidate_link(
-        &self,
-        source_id: &str,
-        target_id: &str,
-        relation: &str,
-        valid_until: Option<&str>,
-        actor: Option<&str>,
-    ) -> StoreResult<crate::store::KgInvalidateRow> {
-        self.invalidate_link_impl(source_id, target_id, relation, valid_until, actor)
-            .await
-    }
-
-    async fn check_duplicate_with_text(
-        &self,
-        query_embedding: &[f32],
-        query_text: &str,
-        namespace: Option<&str>,
-        threshold: f32,
-    ) -> StoreResult<crate::models::DuplicateCheck> {
-        self.check_duplicate_with_text_impl(query_embedding, query_text, namespace, threshold)
-            .await
-    }
-
     async fn notify(
         &self,
         ctx: &CallerContext,
@@ -1843,54 +1388,136 @@ impl MemoryStore for SqliteStore {
         .await
     }
 
-    async fn execute_pending_action(
+    async fn list_archived(
         &self,
-        ctx: &CallerContext,
-        pending_id: &str,
-    ) -> StoreResult<Option<String>> {
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<serde_json::Value>> {
+        self.list_archived_impl(namespace, limit, offset).await
+    }
+
+    async fn export_archived_page(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<crate::store::ArchivedMemoryRow>> {
+        self.export_archived_page_impl(namespace, limit, offset)
+            .await
+    }
+
+    async fn import_archived(
+        &self,
+        rows: &[crate::store::ArchivedMemoryRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
         self.gate_record_stop()?;
-        self.execute_pending_action_impl(ctx, pending_id).await
+        self.import_archived_impl(rows).await
     }
 
-    async fn approve_execute_pending_action(
-        &self,
-        _ctx: &CallerContext,
-        pending_id: &str,
-        approver_agent_id: &str,
-    ) -> StoreResult<crate::storage::FederatedApproveOutcome> {
-        self.gate_record_stop()?;
-        self.approve_execute_pending_action_impl(_ctx, pending_id, approver_agent_id)
-            .await
+    async fn archive_stats(&self) -> StoreResult<serde_json::Value> {
+        self.archive_stats_impl().await
     }
+}
 
-    async fn approve_with_approver_type(
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreIntrospectionKg for SqliteStore {
+    async fn lineage_ancestors(
         &self,
-        ctx: &CallerContext,
-        pending_id: &str,
-        approver_agent_id: &str,
-    ) -> StoreResult<crate::store::ApproveOutcome> {
-        self.approve_with_approver_type_impl(ctx, pending_id, approver_agent_id)
-            .await
-    }
-
-    async fn reject_with_approver_type(
-        &self,
-        _ctx: &CallerContext,
-        pending_id: &str,
-        approver_agent_id: &str,
-    ) -> StoreResult<crate::store::RejectOutcome> {
-        self.reject_with_approver_type_impl(_ctx, pending_id, approver_agent_id)
-            .await
-    }
-
-    async fn decide_pending_action(
-        &self,
-        _ctx: &CallerContext,
         id: &str,
-        approve: bool,
-        decided_by: &str,
-    ) -> StoreResult<bool> {
-        self.decide_pending_action_impl(_ctx, id, approve, decided_by)
+        max_depth: usize,
+    ) -> StoreResult<Vec<crate::models::LineageNode>> {
+        self.lineage_ancestors_impl(id, max_depth).await
+    }
+
+    async fn lineage_descendants(
+        &self,
+        id: &str,
+        max_depth: usize,
+    ) -> StoreResult<Vec<crate::models::LineageNode>> {
+        self.lineage_descendants_impl(id, max_depth).await
+    }
+
+    async fn list_namespaces(&self) -> StoreResult<Vec<crate::models::NamespaceCount>> {
+        self.list_namespaces_impl().await
+    }
+
+    async fn get_taxonomy(
+        &self,
+        namespace_prefix: Option<&str>,
+        max_depth: usize,
+        limit: usize,
+    ) -> StoreResult<crate::models::Taxonomy> {
+        self.get_taxonomy_impl(namespace_prefix, max_depth, limit)
+            .await
+    }
+
+    async fn list_agents(&self) -> StoreResult<Vec<AgentRegistration>> {
+        self.list_agents_impl().await
+    }
+
+    async fn list_pending_actions(
+        &self,
+        status: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<crate::models::PendingAction>> {
+        self.list_pending_actions_impl(status, limit).await
+    }
+
+    async fn entity_get_by_alias(
+        &self,
+        alias: &str,
+        namespace: Option<&str>,
+    ) -> StoreResult<Option<crate::models::EntityRecord>> {
+        self.entity_get_by_alias_impl(alias, namespace).await
+    }
+
+    async fn health_check(&self) -> StoreResult<bool> {
+        self.health_check_impl().await
+    }
+
+    async fn stats(&self) -> StoreResult<crate::models::Stats> {
+        self.stats_impl().await
+    }
+
+    async fn find_by_title_namespace(
+        &self,
+        title: &str,
+        namespace: &str,
+        viewer: Option<&str>,
+    ) -> StoreResult<Option<String>> {
+        self.find_by_title_namespace_impl(title, namespace, viewer)
+            .await
+    }
+
+    async fn next_versioned_title(&self, base_title: &str, namespace: &str) -> StoreResult<String> {
+        self.next_versioned_title_impl(base_title, namespace).await
+    }
+
+    async fn find_contradictions(&self, title: &str, namespace: &str) -> StoreResult<Vec<Memory>> {
+        self.find_contradictions_impl(title, namespace).await
+    }
+
+    async fn invalidate_link(
+        &self,
+        source_id: &str,
+        target_id: &str,
+        relation: &str,
+        valid_until: Option<&str>,
+        actor: Option<&str>,
+    ) -> StoreResult<crate::store::KgInvalidateRow> {
+        self.invalidate_link_impl(source_id, target_id, relation, valid_until, actor)
+            .await
+    }
+
+    async fn check_duplicate_with_text(
+        &self,
+        query_embedding: &[f32],
+        query_text: &str,
+        namespace: Option<&str>,
+        threshold: f32,
+    ) -> StoreResult<crate::models::DuplicateCheck> {
+        self.check_duplicate_with_text_impl(query_embedding, query_text, namespace, threshold)
             .await
     }
 
@@ -1933,43 +1560,446 @@ impl MemoryStore for SqliteStore {
         )
         .await
     }
+}
 
-    async fn list_archived(
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreCognition for SqliteStore {
+    async fn list_dependents_of_invalidated(
         &self,
-        namespace: Option<&str>,
-        limit: usize,
-        offset: usize,
-    ) -> StoreResult<Vec<serde_json::Value>> {
-        self.list_archived_impl(namespace, limit, offset).await
+        memory_id: &str,
+    ) -> StoreResult<Vec<crate::store::InvalidationDependent>> {
+        self.list_dependents_of_invalidated_impl(memory_id).await
     }
 
-    async fn export_archived_page(
+    async fn list_outbound_reflects_on(
         &self,
-        namespace: Option<&str>,
-        limit: usize,
-        offset: usize,
-    ) -> StoreResult<Vec<crate::store::ArchivedMemoryRow>> {
-        self.export_archived_page_impl(namespace, limit, offset)
+        memory_id: &str,
+    ) -> StoreResult<Vec<crate::store::OutboundReflectsOn>> {
+        self.list_outbound_reflects_on_impl(memory_id).await
+    }
+
+    async fn load_reflection_for_export(
+        &self,
+        ctx: &CallerContext,
+        memory_id: &str,
+    ) -> StoreResult<crate::store::ReflectionExportBundle> {
+        self.load_reflection_for_export_impl(ctx, memory_id).await
+    }
+
+    async fn replay_transcript_union(
+        &self,
+        memory_id: &str,
+        depth: Option<u32>,
+    ) -> StoreResult<Vec<ReplayTranscriptEntry>> {
+        self.replay_transcript_union_impl(memory_id, depth).await
+    }
+
+    async fn fetch_transcript_content(&self, transcript_id: &str) -> StoreResult<Option<String>> {
+        self.fetch_transcript_content_impl(transcript_id).await
+    }
+
+    async fn store_transcript(
+        &self,
+        namespace: &str,
+        content: &str,
+    ) -> StoreResult<crate::store::Transcript> {
+        self.store_transcript_impl(namespace, content).await
+    }
+
+    async fn link_memory_transcript(
+        &self,
+        memory_id: &str,
+        transcript_id: &str,
+        span_start: Option<i64>,
+        span_end: Option<i64>,
+    ) -> StoreResult<()> {
+        self.link_memory_transcript_impl(memory_id, transcript_id, span_start, span_end)
             .await
     }
 
-    async fn import_archived(
+    async fn recall_hybrid(
         &self,
-        rows: &[crate::store::ArchivedMemoryRow],
-    ) -> StoreResult<ArchiveImportOutcome> {
-        self.gate_record_stop()?;
-        self.import_archived_impl(rows).await
+        ctx: &CallerContext,
+        query: &str,
+        query_embedding: Option<&[f32]>,
+        filter: &Filter,
+    ) -> StoreResult<Vec<(Memory, f64)>> {
+        self.recall_hybrid_impl(ctx, query, query_embedding, filter)
+            .await
     }
 
-    async fn archive_stats(&self) -> StoreResult<serde_json::Value> {
-        self.archive_stats_impl().await
+    async fn touch_after_recall(&self, ids: &[String]) -> StoreResult<()> {
+        self.touch_after_recall_impl(ids).await
+    }
+
+    async fn fold_recall_accesses(&self) -> StoreResult<usize> {
+        self.gate_record_stop()?;
+        self.fold_recall_accesses_impl().await
+    }
+
+    async fn forget(
+        &self,
+        _ctx: &CallerContext,
+        namespace: Option<&str>,
+        pattern: Option<&str>,
+        tier: Option<&Tier>,
+        archive: bool,
+    ) -> StoreResult<usize> {
+        self.gate_record_stop()?;
+        self.forget_impl(_ctx, namespace, pattern, tier, archive)
+            .await
+    }
+
+    async fn forget_distinct_namespaces(
+        &self,
+        pattern: Option<&str>,
+        tier: Option<&Tier>,
+    ) -> StoreResult<Vec<String>> {
+        self.forget_distinct_namespaces_impl(pattern, tier).await
+    }
+
+    async fn consolidate(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+        title: &str,
+        summary: &str,
+        namespace: &str,
+        tier: &Tier,
+        source: &str,
+        consolidator_agent_id: &str,
+    ) -> StoreResult<String> {
+        self.consolidate_impl(
+            ctx,
+            ids,
+            title,
+            summary,
+            namespace,
+            tier,
+            source,
+            consolidator_agent_id,
+        )
+        .await
+    }
+
+    async fn consolidate_with_expected_versions(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+        title: &str,
+        summary: &str,
+        namespace: &str,
+        tier: &Tier,
+        source: &str,
+        consolidator_agent_id: &str,
+        expected_versions: Option<&[i64]>,
+    ) -> StoreResult<String> {
+        self.consolidate_with_expected_versions_impl(
+            ctx,
+            ids,
+            title,
+            summary,
+            namespace,
+            tier,
+            source,
+            consolidator_agent_id,
+            expected_versions,
+        )
+        .await
+    }
+
+    async fn set_row_metadata(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+        metadata_json: &str,
+    ) -> StoreResult<()> {
+        self.gate_record_stop()?;
+        self.set_row_metadata_impl(_ctx, id, metadata_json).await
+    }
+
+    async fn raise_link_attestation(
+        &self,
+        _ctx: &CallerContext,
+        req: &crate::storage::RaiseLinkAttestRequest,
+    ) -> StoreResult<crate::storage::RaiseLinkAttestOutcome> {
+        self.gate_record_stop()?;
+        self.raise_link_attestation_impl(_ctx, req).await
+    }
+
+    async fn reflect(
+        &self,
+        ctx: &CallerContext,
+        input: &crate::storage::reflect::ReflectInput,
+        signing_key: Option<&crate::identity::keypair::AgentKeypair>,
+    ) -> Result<crate::storage::reflect::ReflectOutcome, crate::storage::reflect::ReflectError>
+    {
+        self.reflect_impl(ctx, input, signing_key).await
+    }
+
+    async fn get_reflection_origin(
+        &self,
+        id: &str,
+    ) -> StoreResult<Option<crate::store::ReflectionOrigin>> {
+        self.get_reflection_origin_impl(id).await
+    }
+
+    async fn list_recall_observations(
+        &self,
+        scope: crate::observations::ObservationScope<'_>,
+        recall_id: Option<&str>,
+        consumed: Option<bool>,
+        since: Option<&str>,
+        until: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<crate::observations::Observation>> {
+        self.list_recall_observations_impl(scope, recall_id, consumed, since, until, limit)
+            .await
+    }
+
+    async fn record_recall_observation(
+        &self,
+        recall_id: &str,
+        candidates: &[(String, String, i64, f64)],
+        agent_id: Option<&str>,
+        namespace: Option<&str>,
+    ) -> StoreResult<usize> {
+        self.record_recall_observation_impl(recall_id, candidates, agent_id, namespace)
+            .await
+    }
+
+    async fn mark_recall_consumed(
+        &self,
+        recall_id: &str,
+        cited_memory_ids: &[String],
+        consumed_by: &str,
+        consuming_agent: Option<&str>,
+    ) -> StoreResult<usize> {
+        self.mark_recall_consumed_impl(recall_id, cited_memory_ids, consumed_by, consuming_agent)
+            .await
+    }
+
+    async fn recall_observation_gc(&self, ttl_days: i64) -> StoreResult<usize> {
+        self.recall_observation_gc_impl(ttl_days).await
+    }
+
+    async fn calibrate_confidence_report(
+        &self,
+        ctx: &CallerContext,
+        days: i64,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> StoreResult<crate::confidence::calibrate::CalibrationReport> {
+        self.calibrate_confidence_report_impl(ctx, days, now).await
+    }
+
+    async fn verify_link(&self, filter: VerifyFilter) -> StoreResult<VerifyLinkReport> {
+        self.verify_link_impl(filter).await
+    }
+
+    async fn find_paths(
+        &self,
+        ctx: &CallerContext,
+        source_id: &str,
+        target_id: &str,
+        max_depth: Option<usize>,
+        max_results: Option<usize>,
+    ) -> StoreResult<Vec<Vec<String>>> {
+        self.find_paths_impl(ctx, source_id, target_id, max_depth, max_results)
+            .await
     }
 }
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreFederation for SqliteStore {
+    async fn list_memories_updated_since(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<Memory>> {
+        let since = since.map(str::to_string);
+        self.with_read(move |conn| {
+            let since = since.as_deref();
+            let capped = limit.clamp(1, 10_000);
+            db::memories_updated_since(conn, since, capped).map_err(box_err)
+        })
+        .await
+    }
+
+    async fn list_memories_updated_since_counted(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<(Vec<Memory>, usize)> {
+        let since = since.map(str::to_string);
+        self.with_read(move |conn| {
+            let since = since.as_deref();
+            let capped = limit.clamp(1, 10_000);
+            db::memories_updated_since_counted(conn, since, capped).map_err(box_err)
+        })
+        .await
+    }
+
+    async fn list_memories_after_seq(
+        &self,
+        after_seq: i64,
+        limit: usize,
+    ) -> StoreResult<crate::storage::sync_seq::SeqPage> {
+        self.list_memories_after_seq_impl(after_seq, limit).await
+    }
+
+    async fn apply_remote_memory(
+        &self,
+        ctx: &CallerContext,
+        memory: &Memory,
+    ) -> StoreResult<String> {
+        self.apply_remote_memory_impl(ctx, memory).await
+    }
+
+    async fn apply_remote_memory_outcome(
+        &self,
+        _ctx: &CallerContext,
+        memory: &Memory,
+    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
+        self.gate_record_stop()?;
+        self.apply_remote_memory_outcome_impl(_ctx, memory).await
+    }
+
+    async fn merge_inbound(
+        &self,
+        _ctx: &CallerContext,
+        inbound: &Memory,
+        receiver_verified: bool,
+    ) -> StoreResult<String> {
+        self.gate_record_stop()?;
+        let inbound = inbound.clone();
+        self.with_write(move |conn| {
+            let inbound = &inbound;
+            db::merge_inbound(conn, inbound, receiver_verified).map_err(write_funnel_err)
+        })
+        .await
+    }
+
+    async fn merge_inbound_authorized(
+        &self,
+        _ctx: &CallerContext,
+        inbound: &Memory,
+        receiver_verified: bool,
+        authorize_stored: crate::storage::StoredNamespaceAuthorizer<'_>,
+    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
+        self.gate_record_stop()?;
+        self.merge_inbound_authorized_impl(_ctx, inbound, receiver_verified, authorize_stored)
+            .await
+    }
+
+    async fn apply_remote_link(
+        &self,
+        _ctx: &CallerContext,
+        link: &MemoryLink,
+        attest_level: &str,
+    ) -> StoreResult<()> {
+        self.gate_record_stop()?;
+        self.apply_remote_link_impl(_ctx, link, attest_level).await
+    }
+
+    async fn namespace_by_id(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Option<String>> {
+        self.namespace_by_id_impl(_ctx, id).await
+    }
+
+    async fn apply_remote_deletion(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        self.apply_remote_deletion_impl(_ctx, id).await
+    }
+
+    async fn apply_remote_deletion_authorized(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        self.apply_remote_deletion_authorized_impl(_ctx, id, authorize_stored)
+            .await
+    }
+
+    async fn apply_remote_archive_authorized(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        self.apply_remote_archive_authorized_impl(_ctx, id, authorize_stored)
+            .await
+    }
+
+    async fn apply_remote_restore_authorized(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        self.apply_remote_restore_authorized_impl(_ctx, id, authorize_stored)
+            .await
+    }
+
+    async fn apply_remote_link_authorized(
+        &self,
+        _ctx: &CallerContext,
+        link: &MemoryLink,
+        attest_level: &str,
+        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+    ) -> StoreResult<()> {
+        self.gate_record_stop()?;
+        self.apply_remote_link_authorized_impl(_ctx, link, attest_level, authorize_stored)
+            .await
+    }
+
+    async fn apply_remote_pending_action(
+        &self,
+        _ctx: &CallerContext,
+        pa: &crate::models::PendingAction,
+    ) -> StoreResult<()> {
+        self.gate_record_stop()?;
+        self.apply_remote_pending_action_impl(_ctx, pa).await
+    }
+
+    async fn apply_remote_checkpoint_resolution(
+        &self,
+        _ctx: &CallerContext,
+        incoming: &crate::models::Checkpoint,
+    ) -> StoreResult<crate::checkpoints::InboundResolutionOutcome> {
+        self.gate_record_stop()?;
+        self.apply_remote_checkpoint_resolution_impl(_ctx, incoming)
+            .await
+    }
+
+    async fn archived_namespace_by_id(
+        &self,
+        _ctx: &CallerContext,
+        id: &str,
+    ) -> StoreResult<Option<String>> {
+        self.archived_namespace_by_id_impl(_ctx, id).await
+    }
+
+    async fn apply_remote_archive(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        self.apply_remote_archive_impl(_ctx, id).await
+    }
+
+    async fn apply_remote_restore(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        self.apply_remote_restore_impl(_ctx, id).await
+    }
+}
+
+impl MemoryStore for SqliteStore {}
 
 #[cfg(test)]
 mod pull_read_tests {
     use super::super::sqlite_tests::{fresh_store, test_memory};
-    use crate::store::{CallerContext, MemoryStore};
+    use crate::store::CallerContext;
+    use crate::store::{MemoryStoreCore, MemoryStoreFederation};
 
     #[tokio::test]
     async fn list_memories_updated_since_no_filter() {

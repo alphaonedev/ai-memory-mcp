@@ -36,7 +36,9 @@
 
 use ai_memory::models::{Memory, RecoverTurnWrite};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreIdentity};
 
 #[tokio::test]
 async fn pg_record_stop_covers_undo_and_recover_and_reads_the_chain_3175() {

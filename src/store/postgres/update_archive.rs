@@ -101,7 +101,7 @@ impl PostgresStore {
     /// This `mint-new-id` + `DELETE`-old supersede is a parity-API
     /// surface with NO production caller — `grep '.update_with_archive_on_supersede'`
     /// over `src/` is empty; only `tests/` exercise it. The reachable
-    /// production postgres supersede is [`MemoryStore::update`] →
+    /// production postgres supersede is [`MemoryStoreCore::update`] →
     /// `update_with_expected_version_once`, the convergence-proven path-a
     /// SAME-id in-place `UPDATE` that already appends a sanctioned
     /// `SUPERSEDE` leaf. The MCP append-and-archive branch

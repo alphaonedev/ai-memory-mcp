@@ -75,6 +75,8 @@
 //
 #[allow(unused_imports)]
 use crate::common::tmp_retain;
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreCore, MemoryStoreIdentity};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -87,6 +89,7 @@ use tower::ServiceExt as _;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
+#[cfg(feature = "sal")]
 use ai_memory::store::MemoryStore;
 use ai_memory::store::postgres::PostgresStore;
 

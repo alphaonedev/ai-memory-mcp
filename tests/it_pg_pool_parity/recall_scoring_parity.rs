@@ -21,9 +21,10 @@
 use crate::common::tmp_retain;
 use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{Memory, Tier};
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, Filter, MemoryStore};
+use ai_memory::store::{CallerContext, Filter};
 
 fn ctx() -> CallerContext {
     CallerContext::for_agent("ai:recall-parity")

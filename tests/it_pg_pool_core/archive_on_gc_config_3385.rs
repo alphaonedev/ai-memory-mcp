@@ -272,8 +272,8 @@ fn cli_gc_honours_v2_archive_policy_3385() {
 #[tokio::test]
 async fn pg_gc_honours_v2_archive_policy_3385() {
     use ai_memory::models::{Memory, Tier};
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
 
     let Some(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
         .ok()
@@ -315,14 +315,17 @@ async fn pg_gc_honours_v2_archive_policy_3385() {
             expires_at: Some(past),
             ..Memory::default()
         };
-        MemoryStore::store(&store, &ctx, &mem)
+        ai_memory::store::MemoryStoreCore::store(&store, &ctx, &mem)
             .await
             .expect("seed expired memory");
 
         // The composition under test — exactly the daemon's pg GC tick.
-        let reaped = MemoryStore::run_gc(&store, config.effective_archive_on_gc())
-            .await
-            .expect("run_gc");
+        let reaped = ai_memory::store::MemoryStoreArchivePortability::run_gc(
+            &store,
+            config.effective_archive_on_gc(),
+        )
+        .await
+        .expect("run_gc");
         assert!(reaped >= 1, "run_gc must reap the fixture for:\n{body}");
 
         let live: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memories WHERE id = $1)")

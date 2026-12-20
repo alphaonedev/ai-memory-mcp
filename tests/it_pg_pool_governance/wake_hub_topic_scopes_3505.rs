@@ -33,6 +33,8 @@
 
 #[allow(unused_imports)]
 use crate::wake_hub_harness;
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::{MemoryStoreCore, MemoryStoreIdentity};
 
 use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
@@ -375,7 +377,7 @@ fn sqlite_derivation_carries_the_proven_set_into_the_snapshot_3505() {
 #[tokio::test]
 async fn postgres_derivation_carries_the_same_proven_set_3505() {
     use ai_memory::identity::pubkey_bind::{PossessionProof, sign_bind_challenge};
-    use ai_memory::store::{CallerContext, MemoryStore as _};
+    use ai_memory::store::CallerContext;
 
     let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
         .expect("live isolated PostgreSQL URL required; never skip");

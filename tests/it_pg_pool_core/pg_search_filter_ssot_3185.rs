@@ -17,6 +17,7 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreCore;
 use std::sync::Arc;
 
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
@@ -209,7 +210,7 @@ async fn pg_search_since_until_excludes_rows_outside_window_3185() {
         __f
     };
 
-    let via_trait = MemoryStore::search(&store, &ctx, &token, &filter)
+    let via_trait = ai_memory::store::MemoryStoreCore::search(&store, &ctx, &token, &filter)
         .await
         .expect("trait search");
     let via_ssot = store
@@ -297,10 +298,10 @@ async fn pg_search_source_uri_and_visibility_3127() {
         __f
     };
 
-    let alice_hits = MemoryStore::search(&store, &alice, &token, &filter)
+    let alice_hits = ai_memory::store::MemoryStoreCore::search(&store, &alice, &token, &filter)
         .await
         .expect("alice search");
-    let bob_hits = MemoryStore::search(&store, &bob, &token, &filter)
+    let bob_hits = ai_memory::store::MemoryStoreCore::search(&store, &bob, &token, &filter)
         .await
         .expect("bob search");
 

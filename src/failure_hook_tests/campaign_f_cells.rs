@@ -23,8 +23,9 @@ use crate::governance::rules_store::{
     self, Rule, canonical_bytes_for_signing, verify_rule_signature,
 };
 use crate::models::{Memory, Tier, default_metadata};
+use crate::store::CallerContext;
+use crate::store::MemoryStoreCore;
 use crate::store::sqlite::SqliteStore;
-use crate::store::{CallerContext, MemoryStore};
 use chrono::{Duration, Utc};
 use ed25519_dalek::{Signer as _, SigningKey};
 

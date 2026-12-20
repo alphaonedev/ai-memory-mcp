@@ -57,6 +57,7 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreArchivePortability;
 use std::sync::Arc;
 
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};

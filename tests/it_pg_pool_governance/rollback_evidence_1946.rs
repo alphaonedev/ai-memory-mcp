@@ -741,8 +741,9 @@ mod postgres_emission {
         RollbackCheck, append_rows, clear_env, enrol_witness, fresh_dir, open_db, payload_hash,
     };
     use ai_memory::signed_events::force_emit_audit_head_witness;
+    use ai_memory::store::CallerContext;
+    use ai_memory::store::MemoryStoreIdentity;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
 
     /// v1.0.0 batch-2 — #2373 CLOSED: the postgres CHECK side must scope the
     /// #1946 D rollback-evidence verdict by THIS database's genesis-derived

@@ -19,6 +19,8 @@
 
 #[allow(unused_imports)]
 use crate::common;
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreCore;
 //
 #[allow(unused_imports)]
 use crate::parity_fault;

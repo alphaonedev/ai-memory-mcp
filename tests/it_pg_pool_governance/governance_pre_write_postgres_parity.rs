@@ -46,12 +46,13 @@
 //
 //
 
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreCore, MemoryStoreFederation};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use ai_memory::storage::GOVERNANCE_PRE_WRITE;
-use ai_memory::store::MemoryStore;
 use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{CallerContext, StoreError};
 use serde_json::json;
@@ -196,7 +197,7 @@ async fn postgres_store_fires_governance_pre_write_hook_on_allow() {
          (ARCH-1 substrate parity); observed {fires} dispatches"
     );
 
-    let _ = MemoryStore::delete(&pg, &ctx, &mem.id).await;
+    let _ = ai_memory::store::MemoryStoreCore::delete(&pg, &ctx, &mem.id).await;
 }
 
 /// ARCH-1 pin: `PostgresStore::store` consults the hook and a Refuse
@@ -242,7 +243,7 @@ async fn postgres_store_refusal_blocks_insert() {
     );
 
     // Verify no row landed.
-    match MemoryStore::get(&pg, &ctx, &mem.id).await {
+    match ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &mem.id).await {
         Err(StoreError::NotFound { .. }) => { /* expected — refused write left no row */ }
         Ok(_) => panic!(
             "ARCH-1 BYPASS DETECTED: PostgresStore::store wrote a row \
@@ -296,7 +297,7 @@ async fn postgres_store_with_embedding_fires_hook_and_refuses() {
     );
 
     // No row landed.
-    match MemoryStore::get(&pg, &ctx, &mem.id).await {
+    match ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &mem.id).await {
         Err(StoreError::NotFound { .. }) => { /* expected */ }
         Ok(_) => panic!("ARCH-1 BYPASS: store_with_embedding wrote a row despite refusal"),
         Err(other) => panic!("unexpected error: {other:?}"),
@@ -357,14 +358,14 @@ async fn postgres_supersede_fires_hook_and_refuses() {
     // FX-C5 atomicity: the OLD row MUST still be live (the hook fires
     // BEFORE the archive step, so the supersede tx never commits on
     // refusal — sqlx implicitly rolls back on early-return).
-    let still_live = MemoryStore::get(&pg, &ctx, &seed.id)
+    let still_live = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &seed.id)
         .await
         .expect("OLD row must still be live");
     assert_eq!(still_live.title, seed.title);
 
     // Cleanup.
     set_verdict(HookVerdict::Allow);
-    let _ = MemoryStore::delete(&pg, &ctx, &seed.id).await;
+    let _ = ai_memory::store::MemoryStoreCore::delete(&pg, &ctx, &seed.id).await;
 }
 
 /// FX-C5 pin: `PostgresStore::consolidate` consults the hook before
@@ -389,7 +390,7 @@ async fn postgres_consolidate_fires_hook_and_refuses() {
     set_verdict(HookVerdict::Refuse("FX-C5 pg consolidate deny".to_string()));
     let _ = reset_fire_count();
 
-    let err = MemoryStore::consolidate(
+    let err = ai_memory::store::MemoryStoreCognition::consolidate(
         &pg,
         &ctx,
         &[a.id.clone(), b.id.clone()],
@@ -420,18 +421,18 @@ async fn postgres_consolidate_fires_hook_and_refuses() {
     );
 
     // Source rows preserved on refusal.
-    let still_a = MemoryStore::get(&pg, &ctx, &a.id)
+    let still_a = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &a.id)
         .await
         .expect("a preserved");
-    let still_b = MemoryStore::get(&pg, &ctx, &b.id)
+    let still_b = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &b.id)
         .await
         .expect("b preserved");
     assert_eq!(still_a.title, a.title);
     assert_eq!(still_b.title, b.title);
 
     set_verdict(HookVerdict::Allow);
-    let _ = MemoryStore::delete(&pg, &ctx, &a.id).await;
-    let _ = MemoryStore::delete(&pg, &ctx, &b.id).await;
+    let _ = ai_memory::store::MemoryStoreCore::delete(&pg, &ctx, &a.id).await;
+    let _ = ai_memory::store::MemoryStoreCore::delete(&pg, &ctx, &b.id).await;
 }
 
 /// FX-C5 pin: `PostgresStore::archive_restore` consults the hook on
@@ -453,16 +454,20 @@ async fn postgres_archive_restore_fires_hook_and_refuses() {
     pg.store(&ctx, &seed).await.expect("seed");
 
     // Archive it explicitly.
-    let archived =
-        MemoryStore::archive_by_ids(&pg, &ctx, std::slice::from_ref(&seed.id), Some("test"))
-            .await
-            .expect("archive");
+    let archived = ai_memory::store::MemoryStoreArchivePortability::archive_by_ids(
+        &pg,
+        &ctx,
+        std::slice::from_ref(&seed.id),
+        Some("test"),
+    )
+    .await
+    .expect("archive");
     assert_eq!(archived, 1);
 
     set_verdict(HookVerdict::Refuse("FX-C5 pg restore deny".to_string()));
     let _ = reset_fire_count();
 
-    let err = MemoryStore::archive_restore(&pg, &ctx, &seed.id)
+    let err = ai_memory::store::MemoryStoreArchivePortability::archive_restore(&pg, &ctx, &seed.id)
         .await
         .expect_err("Refuse verdict MUST short-circuit restore");
 
@@ -483,7 +488,7 @@ async fn postgres_archive_restore_fires_hook_and_refuses() {
     );
 
     // FX-C5 atomicity: archived row remains, no live row.
-    match MemoryStore::get(&pg, &ctx, &seed.id).await {
+    match ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &seed.id).await {
         Err(StoreError::NotFound { .. }) => {}
         Ok(_) => panic!("FX-C5 BYPASS: archive_restore wrote a row despite refusal"),
         Err(other) => panic!("unexpected error: {other:?}"),
@@ -491,8 +496,9 @@ async fn postgres_archive_restore_fires_hook_and_refuses() {
 
     // Reset + drain the archive so the test process leaves PG clean.
     set_verdict(HookVerdict::Allow);
-    let _ = MemoryStore::archive_restore(&pg, &ctx, &seed.id).await;
-    let _ = MemoryStore::delete(&pg, &ctx, &seed.id).await;
+    let _ =
+        ai_memory::store::MemoryStoreArchivePortability::archive_restore(&pg, &ctx, &seed.id).await;
+    let _ = ai_memory::store::MemoryStoreCore::delete(&pg, &ctx, &seed.id).await;
 }
 
 /// FX-C5 pin: `PostgresStore::reflect_with_hooks` consults the hook
@@ -556,7 +562,7 @@ async fn postgres_reflect_fires_hook_and_refuses() {
     assert!(fires >= 1, "hook MUST fire on reflect; observed {fires}");
 
     set_verdict(HookVerdict::Allow);
-    let _ = MemoryStore::delete(&pg, &ctx, &src.id).await;
+    let _ = ai_memory::store::MemoryStoreCore::delete(&pg, &ctx, &src.id).await;
 }
 
 /// ARCH-1 pin: `PostgresStore::apply_remote_memory` (federation
@@ -599,7 +605,7 @@ async fn postgres_apply_remote_memory_fires_hook_and_refuses() {
         "hook MUST fire on apply_remote_memory; observed {fires}"
     );
 
-    match MemoryStore::get(&pg, &ctx, &mem.id).await {
+    match ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &mem.id).await {
         Err(StoreError::NotFound { .. }) => { /* expected */ }
         Ok(_) => panic!("ARCH-1 BYPASS: apply_remote_memory wrote a row despite refusal"),
         Err(other) => panic!("unexpected error: {other:?}"),

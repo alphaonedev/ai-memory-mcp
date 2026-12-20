@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::store::{
+    MemoryStoreArchivePortability, MemoryStoreCognition, MemoryStoreCore, MemoryStoreFederation,
+    MemoryStoreGovernance, MemoryStoreIdentity,
+};
 
 #[tokio::test]
 async fn get_links_for_anchor_returns_inbound_and_outbound() {

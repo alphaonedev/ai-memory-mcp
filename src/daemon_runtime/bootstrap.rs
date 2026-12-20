@@ -814,7 +814,7 @@ pub(super) async fn wire_store_and_spawn_workers(
             if matches!(storage_backend, crate::handlers::StorageBackend::Sqlite) {
                 sqlite_registered_agents
             } else {
-                crate::store::MemoryStore::list_agents(&*store_handle)
+                crate::store::MemoryStoreIntrospectionKg::list_agents(&*store_handle)
                     .await
                     .context("#3700: agent registry could not be read from the store")?
                     .len()

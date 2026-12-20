@@ -21,6 +21,7 @@
 
 #[allow(unused_imports)]
 use crate::common;
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore};
 
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::sqlite::SqliteStore;

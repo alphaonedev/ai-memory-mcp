@@ -78,8 +78,9 @@ fn a_pg_health_check_issues_no_corpus_count_2617() {
 #[cfg(feature = "sal-postgres")]
 mod pg {
     use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier};
+    use ai_memory::store::CallerContext;
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
     use sqlx::Row;
     use sqlx::postgres::PgPoolOptions;
 

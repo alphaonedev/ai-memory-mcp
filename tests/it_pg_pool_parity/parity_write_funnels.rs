@@ -34,12 +34,13 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore};
 use std::path::PathBuf;
 
 use ai_memory::db;
 use ai_memory::models::{Memory, MemoryKind, Tier};
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+use ai_memory::store::{CallerContext, StoreError, UpdatePatch};
 use serde_json::json;
 
 /// Hermetic DB path under `.local-runs/` (never `/tmp`, per project rule).
@@ -527,7 +528,8 @@ async fn sqlite_sal_recipient_cannot_delete_a_non_inbox_row_addressed_to_it() {
 mod pg {
     use super::{Memory, MemoryKind, Tier, addressed_to_bob, json};
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+    use ai_memory::store::{CallerContext, StoreError};
+    use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore};
 
     /// #3730 — the postgres twin of `sqlite_sal_recipient_cannot_delete_a_
     /// non_inbox_row_addressed_to_it` above: the gate moved on BOTH SAL

@@ -301,7 +301,7 @@ fn rows(backend: &Backend) -> usize {
                 let store = crate::store::postgres::PostgresStore::connect(url)
                     .await
                     .expect("connect postgres adapter");
-                crate::store::MemoryStore::stats(&store)
+                crate::store::MemoryStoreIntrospectionKg::stats(&store)
                     .await
                     .expect("stats")
                     .total

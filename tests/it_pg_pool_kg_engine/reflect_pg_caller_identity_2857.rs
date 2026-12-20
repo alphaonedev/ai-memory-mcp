@@ -49,6 +49,7 @@
 
 #[allow(unused_imports)]
 use crate::common;
+use ai_memory::store::MemoryStoreCore;
 #[allow(unused_imports)]
 use common::tmp_retain;
 

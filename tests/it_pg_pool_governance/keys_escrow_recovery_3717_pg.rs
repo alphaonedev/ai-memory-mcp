@@ -16,8 +16,8 @@ use ai_memory::encryption::escrow::{
 };
 use ai_memory::encryption::{KeyAbsent, evict_cached_keypair, load_keypair};
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -120,9 +120,13 @@ async fn pg_escrowed_key_recovers_after_the_priv_is_destroyed_and_the_row_reads_
 
     // The first seal MINTS the agent's key — and, with a recovery key
     // enrolled, its escrow in the same mint.
-    let id = MemoryStore::store(&pg, &ctx, &make_mem("pg-escrow", plaintext, &agent))
-        .await
-        .expect("store seals");
+    let id = ai_memory::store::MemoryStoreCore::store(
+        &pg,
+        &ctx,
+        &make_mem("pg-escrow", plaintext, &agent),
+    )
+    .await
+    .expect("store seals");
     let priv_path = key_dir.join(format!("{agent}{PRIV_SUFFIX}"));
     assert!(priv_path.is_file(), "the seal minted the live key");
     assert!(escrow_present(&agent, key_dir), "the mint wrote the escrow");
@@ -130,13 +134,15 @@ async fn pg_escrowed_key_recovers_after_the_priv_is_destroyed_and_the_row_reads_
     let complete = snapshot(key_dir);
     let (env_before, content_before) = raw_row(&pg, &id).await;
     assert!(env_before.is_some(), "the row is sealed");
-    let opened = MemoryStore::get(&pg, &ctx, &id).await.expect("open");
+    let opened = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &id)
+        .await
+        .expect("open");
     assert_eq!(opened.content, plaintext);
 
     // Destroy the private half: the read fails typed and mints nothing.
     std::fs::remove_file(&priv_path).expect("delete .priv");
     evict_cached_keypair(&agent);
-    let err = MemoryStore::get(&pg, &ctx, &id)
+    let err = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &id)
         .await
         .expect_err("a lost key must fail the read");
     assert!(format!("{err}").contains(KeyAbsent::CLASS), "{err}");
@@ -165,7 +171,7 @@ async fn pg_escrowed_key_recovers_after_the_priv_is_destroyed_and_the_row_reads_
         complete,
         "the key directory is exactly as before the loss"
     );
-    let back = MemoryStore::get(&pg, &ctx, &id)
+    let back = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &id)
         .await
         .expect("the restored key opens the row");
     assert_eq!(back.id, id);

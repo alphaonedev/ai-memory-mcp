@@ -28,8 +28,9 @@
 
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreCore;
+use ai_memory::store::StoreError;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{MemoryStore, StoreError};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 

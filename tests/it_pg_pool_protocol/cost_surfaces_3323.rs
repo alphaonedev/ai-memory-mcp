@@ -25,6 +25,8 @@
 
 // consolidated: promoted inner attribute to parent module
 
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreCore;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -705,8 +707,8 @@ async fn cli_cost_handles_sqlite_store_url_and_global_json() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn live_postgres_19_cost_surfaces_full_parity() {
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore as _};
 
     let Some(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok() else {
         eprintln!("skipping: AI_MEMORY_TEST_POSTGRES_URL unset");

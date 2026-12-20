@@ -39,8 +39,9 @@
 #[allow(unused_imports)]
 use crate::common::tmp_retain;
 use ai_memory::models::{Memory, Tier};
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, Filter, MemoryStore};
+use ai_memory::store::{CallerContext, Filter};
 
 /// FTS-matchable token shared by every fixture row so `search`'s keyword
 /// pool selects exactly this file's corpus.

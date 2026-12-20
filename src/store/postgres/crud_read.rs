@@ -342,7 +342,7 @@ impl PostgresStore {
     ///
     /// # SSOT (#3185 / #3127)
     /// This is the ONE postgres keyword-search implementation. Trait
-    /// [`MemoryStore::search`] is a thin wrapper (HTTP / MCP production
+    /// [`MemoryStoreCore::search`] is a thin wrapper (HTTP / MCP production
     /// callers land here). `source_uri` is taken from the explicit
     /// argument, falling back to [`Filter::source_uri`], so a Filter
     /// built by the HTTP compose path cannot silently drop the URI

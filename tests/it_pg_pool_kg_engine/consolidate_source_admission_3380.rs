@@ -8,6 +8,8 @@ use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 use ai_memory::models::{Memory, Tier};
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreCore;
 use axum::{
     body::Body,
     http::{Request, StatusCode},
@@ -147,7 +149,6 @@ async fn seed(f: &Fixture, namespace: &str, metadata: Value) -> String {
     };
     #[cfg(feature = "sal-postgres")]
     if let Some(pg) = &f.pg {
-        use ai_memory::store::MemoryStore as _;
         pg.store(
             &ai_memory::store::CallerContext::for_admin("fixture-3380"),
             &mem,

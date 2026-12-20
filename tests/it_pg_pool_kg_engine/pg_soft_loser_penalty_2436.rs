@@ -160,7 +160,7 @@ mod postgres_side {
     use ai_memory::models::field_names;
     use ai_memory::models::{Memory, Tier};
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, Filter, MemoryStore};
+    use ai_memory::store::{CallerContext, Filter};
     use serde_json::json;
 
     /// The principal that both stores AND reads these fixtures. #3110 put the
@@ -243,8 +243,8 @@ mod postgres_side {
         // wrongly win pre-fix, when the penalty never matched).
         let loser = sample("pg-cb16-loser", "cb16-pg-loser", tok, 8, true);
         let winner = sample("pg-cb16-winner", "cb16-pg-winner", tok, 3, false);
-        let _ = MemoryStore::store(&pg, &ctx, &loser).await;
-        let _ = MemoryStore::store(&pg, &ctx, &winner).await;
+        let _ = ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &loser).await;
+        let _ = ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &winner).await;
 
         let filter = {
             let mut __f = Filter::new();
@@ -285,8 +285,8 @@ mod postgres_side {
         let tok2 = "cb16normaldeploytoken";
         let hi = sample("pg-cb16-normal-hi", "cb16-pg-hi", tok2, 9, false);
         let lo = sample("pg-cb16-normal-lo", "cb16-pg-lo", tok2, 2, false);
-        let _ = MemoryStore::store(&pg, &ctx, &hi).await;
-        let _ = MemoryStore::store(&pg, &ctx, &lo).await;
+        let _ = ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &hi).await;
+        let _ = ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &lo).await;
         let ranked2 = pg
             .search_with_source_uri(&ctx, tok2, &filter, None)
             .await

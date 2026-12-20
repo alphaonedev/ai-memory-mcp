@@ -309,7 +309,7 @@ struct UndoSnapshot {
 
 /// #1727 (v0.8.0) — NON-DESTRUCTIVE undo of an in-place edit (the sqlite
 /// reference implementation behind
-/// [`crate::store::MemoryStore::undo_in_place_edit`]).
+/// [`crate::store::MemoryStoreBatchEmbed::undo_in_place_edit`]).
 ///
 /// When a memory was edited in place, #1725 snapshotted the PRIOR row
 /// into `archived_memories` under `archive_reason='in_place_edit'` with

@@ -24,8 +24,9 @@
 //! `(title, namespace)` unique index.
 
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
+use ai_memory::store::CallerContext;
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use chrono::Utc;
 use serde_json::json;
 use sqlx::Row;

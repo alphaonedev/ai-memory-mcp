@@ -44,8 +44,9 @@
 use ai_memory::models::{
     ConfidenceSource, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier,
 };
+use ai_memory::store::CallerContext;
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 
 fn uid(prefix: &str) -> String {
     format!("{prefix}-{}", uuid::Uuid::new_v4())
@@ -169,7 +170,7 @@ async fn paths_through_mid(
     // the trait impl is the one that applies the #910 SAL-level gate this
     // test is about, and it is what every handler reaches through
     // `Arc<dyn MemoryStore>`.
-    MemoryStore::find_paths(
+    ai_memory::store::MemoryStoreCognition::find_paths(
         store,
         &CallerContext::for_agent(caller),
         &a,
@@ -262,7 +263,7 @@ async fn find_paths_keeps_visible_nodes_pg() {
     edge(&store, &ctx, &a, &m).await;
     edge(&store, &ctx, &m, &b).await;
 
-    let owner_paths = MemoryStore::find_paths(
+    let owner_paths = ai_memory::store::MemoryStoreCognition::find_paths(
         &store,
         &CallerContext::for_agent(&owner),
         &a,
@@ -277,7 +278,7 @@ async fn find_paths_keeps_visible_nodes_pg() {
         "the owner must still traverse their own private node"
     );
 
-    let stranger_paths = MemoryStore::find_paths(
+    let stranger_paths = ai_memory::store::MemoryStoreCognition::find_paths(
         &store,
         &CallerContext::for_agent("ai:stranger2633"),
         &a,

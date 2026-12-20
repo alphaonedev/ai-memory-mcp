@@ -187,7 +187,7 @@ mod postgres_side {
     use super::{HEALTHY, NEEDLE, SECRET};
     use ai_memory::models::{Memory, Tier};
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, Filter, MemoryStore};
+    use ai_memory::store::{CallerContext, Filter};
 
     async fn live_pg() -> Option<PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;
@@ -218,12 +218,24 @@ mod postgres_side {
         let ctx = CallerContext::for_admin("pg-4133");
         // The BYTEA column refuses an INTEGER outright (schema-level).
         let ns = format!("pg4133-{}", uuid::Uuid::new_v4().simple());
-        let healthy = MemoryStore::store_with_embedding(&pg, &ctx, &mem(&ns, HEALTHY), None, None)
-            .await
-            .expect("store healthy");
-        let poisoned = MemoryStore::store_with_embedding(&pg, &ctx, &mem(&ns, SECRET), None, None)
-            .await
-            .expect("store poisoned");
+        let healthy = ai_memory::store::MemoryStoreCore::store_with_embedding(
+            &pg,
+            &ctx,
+            &mem(&ns, HEALTHY),
+            None,
+            None,
+        )
+        .await
+        .expect("store healthy");
+        let poisoned = ai_memory::store::MemoryStoreCore::store_with_embedding(
+            &pg,
+            &ctx,
+            &mem(&ns, SECRET),
+            None,
+            None,
+        )
+        .await
+        .expect("store poisoned");
         let int_write = sqlx::query("UPDATE memories SET encrypted_envelope = 17 WHERE id = $1")
             .bind(&poisoned)
             .execute(pg.pool())
@@ -245,7 +257,7 @@ mod postgres_side {
                 .execute(pg.pool())
                 .await
                 .expect("poison envelope");
-            let got = MemoryStore::get(&pg, &ctx, &poisoned).await;
+            let got = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &poisoned).await;
             assert!(
                 got.as_ref().map_or(true, |m| !m.content.contains(SECRET)) && got.is_err(),
                 "{label}: pg get must fail closed, got {got:?}"
@@ -254,7 +266,9 @@ mod postgres_side {
             let mut filter = Filter::default();
             filter.namespace = Some(ns.clone());
             filter.limit = 50;
-            let listed = MemoryStore::list(&pg, &ctx, &filter).await.expect("list");
+            let listed = ai_memory::store::MemoryStoreCore::list(&pg, &ctx, &filter)
+                .await
+                .expect("list");
             assert!(
                 listed.iter().any(|m| m.id == healthy),
                 "{label}: healthy listed"
@@ -265,7 +279,7 @@ mod postgres_side {
                     .all(|m| m.id != poisoned && !m.content.contains(SECRET)),
                 "{label}: pg list omits the corrupt row"
             );
-            let found = MemoryStore::search(&pg, &ctx, NEEDLE, &filter)
+            let found = ai_memory::store::MemoryStoreCore::search(&pg, &ctx, NEEDLE, &filter)
                 .await
                 .expect("search");
             assert!(

@@ -29,6 +29,11 @@ use ai_memory::store::{
     CallerContext, Capabilities, Filter, MemoryStore, StoreError, StoreResult, UpdatePatch,
     VerifyReport,
 };
+use ai_memory::store::{
+    MemoryStoreArchivePortability, MemoryStoreBatchEmbed, MemoryStoreCognition,
+    MemoryStoreCoordination, MemoryStoreCore, MemoryStoreFederation, MemoryStoreGovernance,
+    MemoryStoreIdentity, MemoryStoreSafety,
+};
 
 /// Minimal adapter: the eleven REQUIRED trait methods and nothing else.
 struct DefaultsOnlyStore;
@@ -69,7 +74,81 @@ fn probe_memory() -> Memory {
 }
 
 #[async_trait::async_trait]
-impl MemoryStore for DefaultsOnlyStore {
+impl ai_memory::store::MemoryStoreCore for DefaultsOnlyStore {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::empty()
+    }
+
+    async fn store(&self, _ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
+        Ok(memory.id.clone())
+    }
+
+    async fn get(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+        Err(StoreError::NotFound { id: id.to_string() })
+    }
+
+    async fn update(&self, _ctx: &CallerContext, id: &str, _patch: UpdatePatch) -> StoreResult<()> {
+        Err(StoreError::NotFound { id: id.to_string() })
+    }
+
+    async fn delete(&self, _ctx: &CallerContext, id: &str) -> StoreResult<()> {
+        Err(StoreError::NotFound { id: id.to_string() })
+    }
+
+    async fn list(&self, _ctx: &CallerContext, _filter: &Filter) -> StoreResult<Vec<Memory>> {
+        Ok(Vec::new())
+    }
+
+    async fn search(
+        &self,
+        _ctx: &CallerContext,
+        _query: &str,
+        _filter: &Filter,
+    ) -> StoreResult<Vec<Memory>> {
+        Ok(Vec::new())
+    }
+
+    async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+        Ok(VerifyReport {
+            memory_id: id.to_string(),
+            integrity_ok: true,
+            findings: Vec::new(),
+            signature_verified: false,
+            cid_ok: None,
+            cid_mismatch: None,
+        })
+    }
+
+    async fn link(&self, _ctx: &CallerContext, _link: &MemoryLink) -> StoreResult<()> {
+        Ok(())
+    }
+
+    async fn list_links(&self, _namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+        Ok(Vec::new())
+    }
+}
+
+impl ai_memory::store::MemoryStoreBatchEmbed for DefaultsOnlyStore {}
+
+impl ai_memory::store::MemoryStoreSafety for DefaultsOnlyStore {}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreIdentity for DefaultsOnlyStore {
+    async fn register_agent(
+        &self,
+        _ctx: &CallerContext,
+        _agent: &AgentRegistration,
+    ) -> StoreResult<()> {
+        Ok(())
+    }
+}
+
+impl ai_memory::store::MemoryStoreCoordination for DefaultsOnlyStore {}
+
+impl ai_memory::store::MemoryStoreGovernance for DefaultsOnlyStore {}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreArchivePortability for DefaultsOnlyStore {
     async fn read_atom_columns(
         &self,
         _ctx: &ai_memory::store::CallerContext,
@@ -100,57 +179,15 @@ impl MemoryStore for DefaultsOnlyStore {
             capability: "IMPORT_ROWS".to_string(),
         })
     }
-
-    fn capabilities(&self) -> Capabilities {
-        Capabilities::empty()
-    }
-    async fn store(&self, _ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
-        Ok(memory.id.clone())
-    }
-    async fn get(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
-        Err(StoreError::NotFound { id: id.to_string() })
-    }
-    async fn update(&self, _ctx: &CallerContext, id: &str, _patch: UpdatePatch) -> StoreResult<()> {
-        Err(StoreError::NotFound { id: id.to_string() })
-    }
-    async fn delete(&self, _ctx: &CallerContext, id: &str) -> StoreResult<()> {
-        Err(StoreError::NotFound { id: id.to_string() })
-    }
-    async fn list(&self, _ctx: &CallerContext, _filter: &Filter) -> StoreResult<Vec<Memory>> {
-        Ok(Vec::new())
-    }
-    async fn search(
-        &self,
-        _ctx: &CallerContext,
-        _query: &str,
-        _filter: &Filter,
-    ) -> StoreResult<Vec<Memory>> {
-        Ok(Vec::new())
-    }
-    async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
-        Ok(VerifyReport {
-            memory_id: id.to_string(),
-            integrity_ok: true,
-            findings: Vec::new(),
-            signature_verified: false,
-            cid_ok: None,
-            cid_mismatch: None,
-        })
-    }
-    async fn link(&self, _ctx: &CallerContext, _link: &MemoryLink) -> StoreResult<()> {
-        Ok(())
-    }
-    async fn list_links(&self, _namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
-        Ok(Vec::new())
-    }
-    async fn register_agent(
-        &self,
-        _ctx: &CallerContext,
-        _agent: &AgentRegistration,
-    ) -> StoreResult<()> {
-        Ok(())
-    }
 }
+
+impl ai_memory::store::MemoryStoreIntrospectionKg for DefaultsOnlyStore {}
+
+impl ai_memory::store::MemoryStoreCognition for DefaultsOnlyStore {}
+
+impl ai_memory::store::MemoryStoreFederation for DefaultsOnlyStore {}
+
+impl MemoryStore for DefaultsOnlyStore {}
 
 /// Assert a default arm refused with `UnsupportedCapability` naming
 /// `capability`, and return nothing useful — the refusal IS the contract.

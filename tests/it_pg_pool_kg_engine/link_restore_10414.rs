@@ -805,6 +805,7 @@ fn conflict_kept_is_not_landed_and_relabeled_is_accounted_sqlite_10425() {
 #[cfg(feature = "sal")]
 mod migrate_cells {
     use super::*;
+    use ai_memory::store::MemoryStoreCore;
     use std::path::Path;
 
     /// `link_restore::LINK_WARNINGS_CAP`.
@@ -1223,8 +1224,8 @@ mod migrate_cells {
     ///     `unsigned` with no signature or `observed_by` adopted.
     #[tokio::test]
     async fn sqlite_store_ordinary_link_stays_off_restore_mode_10425() {
+        use ai_memory::store::CallerContext;
         use ai_memory::store::sqlite::SqliteStore;
-        use ai_memory::store::{CallerContext, MemoryStore as _};
 
         let path = fresh_path("m15-ordinary-link");
         let ids: Vec<String> = (0..4).map(|i| uuid(0x1042_5003, i)).collect();
@@ -1301,8 +1302,8 @@ mod migrate_cells {
         use ai_memory::portability::link_restore::{
             LINK_CONFLICT_PHRASE, LINK_RELABELED_PHRASE, restore_links_via_store,
         };
+        use ai_memory::store::CallerContext;
         use ai_memory::store::postgres::PostgresStore;
-        use ai_memory::store::{CallerContext, MemoryStore as _};
 
         let Some(env) = PostgresTestEnv::new("link_restore_10425_pg").await else {
             panic!("AI_MEMORY_TEST_POSTGRES_URL is required for the sal-postgres #10425 cell");

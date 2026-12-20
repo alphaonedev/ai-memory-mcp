@@ -309,7 +309,7 @@ pub(crate) fn log_refund_op_failed(agent_id: &str, e: &dyn std::fmt::Display) {
 
 /// #7090 — in-transaction, multi-row sibling of [`check_and_record`]: the
 /// sqlite twin of `PostgresStore::record_memory_quota_batch_in_tx`, backing
-/// [`crate::store::MemoryStore::store_batch`] on the sqlite adapter.
+/// [`crate::store::MemoryStoreBatchEmbed::store_batch`] on the sqlite adapter.
 ///
 /// `store_batch` writes N rows under ONE `WriteTxn`, so this function must
 /// NOT open its own transaction (no nesting): it runs inside the caller's

@@ -25,12 +25,13 @@
 //!     whose memory was hard-deleted between enqueue and drain, so a
 //!     pending ADD can never RESURRECT a node the delete removed.
 
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
 use std::sync::OnceLock;
 
 use ai_memory::config::{AgeProjectionMode, set_age_projection_mode};
 use ai_memory::models::{Memory, MemoryLink, MemoryLinkRelation, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, KgBackend, MemoryStore};
+use ai_memory::store::{CallerContext, KgBackend};
 use sqlx::Row;
 
 fn pg_url() -> Option<String> {

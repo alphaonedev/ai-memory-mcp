@@ -28,8 +28,9 @@ use ai_memory::models::{
     ConfidenceSource, CorePolicy, GovernanceLevel, GovernancePolicy, Memory, Tier,
 };
 use ai_memory::signed_events::event_types::SUBSTRATE_NAMESPACE_STANDARD_SEVERED;
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore, MemoryStoreGovernance};
 
 /// Serialize the setup / before-count / reap / after-count / newest-event /
 /// cleanup window. `severed_event_count` and `newest_severed_event` filter

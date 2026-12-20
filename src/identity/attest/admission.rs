@@ -128,7 +128,7 @@ pub fn admit_attested_write_sync(
 /// #3419 — SAL admit-once gate for an attested write, the async twin of
 /// [`admit_attested_write_sync`].
 ///
-/// Routes through [`crate::store::MemoryStore::admit_attested_write`] so the
+/// Routes through [`crate::store::MemoryStoreIdentity::admit_attested_write`] so the
 /// ledger lives in the SAME backend as the memories it protects: a postgres
 /// deployment gets a postgres ledger, not a sqlite sidecar that would leave the
 /// SAL write surfaces unguarded.

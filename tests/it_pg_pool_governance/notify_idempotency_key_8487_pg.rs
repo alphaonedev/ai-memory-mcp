@@ -14,7 +14,8 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, Filter, MemoryStore, NotifyOutcome, StoreError};
+use ai_memory::store::{CallerContext, Filter, NotifyOutcome, StoreError};
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore};
 use std::sync::Arc;
 
 #[allow(unused_imports)]

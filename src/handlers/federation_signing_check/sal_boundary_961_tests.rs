@@ -24,7 +24,7 @@
 // adapter's coverage in `src/store/postgres.rs::5288+`. Composed
 // together this anchors the post-#961 contract.
 use crate::models::GovernancePolicy;
-use crate::store::MemoryStore;
+use crate::store::MemoryStoreGovernance;
 
 #[tokio::test]
 async fn fresh_sqlite_store_resolve_governance_policy_returns_none_so_fallback_uses_default() {

@@ -79,7 +79,7 @@ impl OpDigest {
 
 /// #4024 — one inbound federated transition, applied under its operation
 /// identity by [`transition_cas_once`] (sqlite) or
-/// [`crate::store::MemoryStore::action_transition_cas_once`] (either backend).
+/// [`crate::store::MemoryStoreCoordination::action_transition_cas_once`] (either backend).
 #[derive(Debug, Clone, Copy)]
 pub struct RemoteTransition<'a> {
     /// Target action id.

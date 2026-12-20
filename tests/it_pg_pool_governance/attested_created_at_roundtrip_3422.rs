@@ -180,7 +180,8 @@ mod postgres {
     use ai_memory::identity::attest;
     use ai_memory::identity::keypair;
     use ai_memory::identity::verify::AttestLevel;
-    use ai_memory::store::{CallerContext, MemoryStore, postgres::PostgresStore};
+    use ai_memory::store::MemoryStoreCore;
+    use ai_memory::store::{CallerContext, postgres::PostgresStore};
 
     async fn live_pg() -> Option<PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;

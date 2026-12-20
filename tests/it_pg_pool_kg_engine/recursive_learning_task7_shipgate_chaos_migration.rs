@@ -71,6 +71,8 @@ use ai_memory::db::{
 };
 use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{GovernancePolicy, Memory, MemoryLink, Tier};
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreCore, MemoryStoreFederation};
 use chrono::Utc;
 #[allow(unused_imports)]
 use common::tmp_retain;
@@ -292,7 +294,6 @@ fn legacy_governance_json_without_max_reflection_depth_deserializes_to_default()
 #[tokio::test]
 async fn postgres_schema_carries_reflection_depth_and_signed_events() {
     use ai_memory::store::CallerContext;
-    use ai_memory::store::MemoryStore;
     use ai_memory::store::postgres::PostgresStore;
     let Some(url) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
@@ -790,7 +791,6 @@ fn audit_write_failure_does_not_block_cap_refusal_propagation() {
 #[tokio::test]
 async fn federation_apply_remote_memory_round_trips_reflection_depth() {
     use ai_memory::store::CallerContext;
-    use ai_memory::store::MemoryStore;
     use ai_memory::store::sqlite::SqliteStore;
 
     let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
@@ -851,7 +851,6 @@ async fn federation_apply_remote_memory_round_trips_reflection_depth() {
 #[tokio::test]
 async fn federation_apply_remote_link_round_trips_reflects_on_edge() {
     use ai_memory::store::CallerContext;
-    use ai_memory::store::MemoryStore;
     use ai_memory::store::sqlite::SqliteStore;
 
     let tmp = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");

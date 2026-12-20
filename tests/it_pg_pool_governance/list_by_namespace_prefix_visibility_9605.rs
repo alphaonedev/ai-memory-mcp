@@ -347,6 +347,7 @@ mod pg_9605 {
         LinkRestoreOutcome,
     };
     use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreBatchEmbed, MemoryStoreCore};
     use postgres_env::PostgresTestEnv;
 
     async fn create_pg_env(tag: &str) -> Option<PostgresTestEnv> {

@@ -277,7 +277,76 @@ async fn default_apply_remote_deletion_true_on_ok_false_on_notfound() {
     // adapter that surfaces NotFound from delete().
     struct NotFoundDeleter;
     #[async_trait]
-    impl MemoryStore for NotFoundDeleter {
+    impl crate::store::MemoryStoreCore for NotFoundDeleter {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::DURABLE
+        }
+
+        async fn store(&self, _: &CallerContext, m: &Memory) -> StoreResult<String> {
+            Ok(m.id.clone())
+        }
+
+        async fn get(&self, _: &CallerContext, id: &str) -> StoreResult<Memory> {
+            Err(StoreError::NotFound { id: id.to_string() })
+        }
+
+        async fn update(&self, _: &CallerContext, _: &str, _: UpdatePatch) -> StoreResult<()> {
+            Ok(())
+        }
+
+        async fn delete(&self, _: &CallerContext, id: &str) -> StoreResult<()> {
+            Err(StoreError::NotFound { id: id.to_string() })
+        }
+
+        async fn list(&self, _: &CallerContext, _: &Filter) -> StoreResult<Vec<Memory>> {
+            Ok(vec![])
+        }
+
+        async fn search(&self, _: &CallerContext, _: &str, _: &Filter) -> StoreResult<Vec<Memory>> {
+            Ok(vec![])
+        }
+
+        async fn verify(&self, _: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+            Ok(VerifyReport {
+                memory_id: id.to_string(),
+                integrity_ok: true,
+                findings: vec![],
+                signature_verified: false,
+                cid_ok: None,
+                cid_mismatch: None,
+            })
+        }
+
+        async fn link(&self, _: &CallerContext, _: &MemoryLink) -> StoreResult<()> {
+            Ok(())
+        }
+
+        async fn list_links(&self, _: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+            Ok(vec![])
+        }
+    }
+
+    impl crate::store::MemoryStoreBatchEmbed for NotFoundDeleter {}
+
+    impl crate::store::MemoryStoreSafety for NotFoundDeleter {}
+
+    #[async_trait]
+    impl crate::store::MemoryStoreIdentity for NotFoundDeleter {
+        async fn register_agent(
+            &self,
+            _: &CallerContext,
+            _: &AgentRegistration,
+        ) -> StoreResult<()> {
+            Ok(())
+        }
+    }
+
+    impl crate::store::MemoryStoreCoordination for NotFoundDeleter {}
+
+    impl crate::store::MemoryStoreGovernance for NotFoundDeleter {}
+
+    #[async_trait]
+    impl crate::store::MemoryStoreArchivePortability for NotFoundDeleter {
         async fn read_atom_columns(
             &self,
             _ctx: &crate::store::CallerContext,
@@ -308,52 +377,15 @@ async fn default_apply_remote_deletion_true_on_ok_false_on_notfound() {
                 capability: "IMPORT_ROWS".to_string(),
             })
         }
-
-        fn capabilities(&self) -> Capabilities {
-            Capabilities::DURABLE
-        }
-        async fn store(&self, _: &CallerContext, m: &Memory) -> StoreResult<String> {
-            Ok(m.id.clone())
-        }
-        async fn get(&self, _: &CallerContext, id: &str) -> StoreResult<Memory> {
-            Err(StoreError::NotFound { id: id.to_string() })
-        }
-        async fn update(&self, _: &CallerContext, _: &str, _: UpdatePatch) -> StoreResult<()> {
-            Ok(())
-        }
-        async fn delete(&self, _: &CallerContext, id: &str) -> StoreResult<()> {
-            Err(StoreError::NotFound { id: id.to_string() })
-        }
-        async fn list(&self, _: &CallerContext, _: &Filter) -> StoreResult<Vec<Memory>> {
-            Ok(vec![])
-        }
-        async fn search(&self, _: &CallerContext, _: &str, _: &Filter) -> StoreResult<Vec<Memory>> {
-            Ok(vec![])
-        }
-        async fn verify(&self, _: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
-            Ok(VerifyReport {
-                memory_id: id.to_string(),
-                integrity_ok: true,
-                findings: vec![],
-                signature_verified: false,
-                cid_ok: None,
-                cid_mismatch: None,
-            })
-        }
-        async fn link(&self, _: &CallerContext, _: &MemoryLink) -> StoreResult<()> {
-            Ok(())
-        }
-        async fn list_links(&self, _: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
-            Ok(vec![])
-        }
-        async fn register_agent(
-            &self,
-            _: &CallerContext,
-            _: &AgentRegistration,
-        ) -> StoreResult<()> {
-            Ok(())
-        }
     }
+
+    impl crate::store::MemoryStoreIntrospectionKg for NotFoundDeleter {}
+
+    impl crate::store::MemoryStoreCognition for NotFoundDeleter {}
+
+    impl crate::store::MemoryStoreFederation for NotFoundDeleter {}
+
+    impl MemoryStore for NotFoundDeleter {}
     let n = NotFoundDeleter;
     let still = n
         .apply_remote_deletion(&ctx, "missing")

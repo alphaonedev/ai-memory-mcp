@@ -13,6 +13,7 @@
 //
 #[allow(unused_imports)]
 use crate::common;
+use ai_memory::store::MemoryStoreCore;
 //
 #[allow(unused_imports)]
 use crate::key_dir_sandbox;
@@ -25,7 +26,7 @@ use ai_memory::secret_screen::{
 };
 use ai_memory::signed_events::SignedEvent;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
 #[allow(unused_imports)]
 use common::pg_barrier;
 use sha2::{Digest, Sha256};
@@ -205,23 +206,29 @@ async fn pg_store_and_receive_funnels_refuse_residual_round2_8855() {
             (
                 "apply_remote_memory",
                 received.id.as_str(),
-                MemoryStore::apply_remote_memory(&pg, &admin, &received)
-                    .await
-                    .map(|_| ()),
+                ai_memory::store::MemoryStoreFederation::apply_remote_memory(
+                    &pg, &admin, &received,
+                )
+                .await
+                .map(|_| ()),
             ),
             (
                 "capture_turn_idempotent",
                 captured_id.as_str(),
-                MemoryStore::capture_turn_idempotent(&pg, &admin, &captured)
-                    .await
-                    .map(|_| ()),
+                ai_memory::store::MemoryStoreBatchEmbed::capture_turn_idempotent(
+                    &pg, &admin, &captured,
+                )
+                .await
+                .map(|_| ()),
             ),
             (
                 "recover_turn_idempotent",
                 recovered_id.as_str(),
-                MemoryStore::recover_turn_idempotent(&pg, &admin, &recovered)
-                    .await
-                    .map(|_| ()),
+                ai_memory::store::MemoryStoreBatchEmbed::recover_turn_idempotent(
+                    &pg, &admin, &recovered,
+                )
+                .await
+                .map(|_| ()),
             ),
         ] {
             match result {
@@ -261,9 +268,10 @@ async fn pg_capture_and_recover_mask_credentials_9401() {
     let expected = format!("password={REDACTION_PLACEHOLDER}");
 
     let cap = capture_write(mem(&ns, &plain), 1);
-    let cap_res = MemoryStore::capture_turn_idempotent(&pg, &admin, &cap)
-        .await
-        .expect("capture_turn_idempotent masks credential hit");
+    let cap_res =
+        ai_memory::store::MemoryStoreBatchEmbed::capture_turn_idempotent(&pg, &admin, &cap)
+            .await
+            .expect("capture_turn_idempotent masks credential hit");
     let cap_row = pg
         .get(&admin, &cap_res.memory_id)
         .await
@@ -274,9 +282,10 @@ async fn pg_capture_and_recover_mask_credentials_9401() {
     );
 
     let rec = recover_write(mem(&ns, &plain), 2);
-    let rec_res = MemoryStore::recover_turn_idempotent(&pg, &admin, &rec)
-        .await
-        .expect("recover_turn_idempotent masks credential hit");
+    let rec_res =
+        ai_memory::store::MemoryStoreBatchEmbed::recover_turn_idempotent(&pg, &admin, &rec)
+            .await
+            .expect("recover_turn_idempotent masks credential hit");
     let rec_row = pg
         .get(&admin, &rec_res.memory_id)
         .await

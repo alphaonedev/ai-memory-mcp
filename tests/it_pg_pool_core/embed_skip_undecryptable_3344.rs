@@ -14,8 +14,9 @@
 //
 #[allow(unused_imports)]
 use crate::common::tmp_retain;
+use ai_memory::store::CallerContext;
+use ai_memory::store::MemoryStoreBatchEmbed;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 
 #[tokio::test]
 async fn list_unembedded_denied_non_admin_sqlite_3344() {
@@ -35,6 +36,7 @@ async fn list_unembedded_denied_non_admin_sqlite_3344() {
 #[cfg(feature = "sal-postgres")]
 mod pg {
     use super::*;
+    use ai_memory::store::MemoryStoreBatchEmbed;
     use ai_memory::store::postgres::PostgresStore;
 
     fn postgres_url() -> Option<String> {

@@ -24,6 +24,7 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore, MemoryStoreGovernance};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 

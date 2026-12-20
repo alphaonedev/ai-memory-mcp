@@ -33,6 +33,7 @@
 
 #[allow(unused_imports)]
 use crate::wake_hub_harness;
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -41,8 +42,8 @@ use std::time::Duration;
 use ai_memory::identity::hub_delegation::{A2A_HUB_SCOPE, DelegationWire, sign_hub_delegation};
 use ai_memory::identity::keypair;
 use ai_memory::inbox_wake::{InboxEvent, InboxWakeSink as _, subscribe};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore as _};
 use ai_memory::wake_client::{
     HubJoinBundle, SessionConfig, WakeClientConfig, WakeReason, WakeSignal, WakeStream,
 };

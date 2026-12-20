@@ -16,8 +16,9 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore, MemoryStoreFederation};
 use sqlx::postgres::PgPoolOptions;
 
 fn mem(namespace: &str, title: &str, content: &str) -> Memory {

@@ -34,7 +34,7 @@
 //!
 //! The listing returns identifying metadata ONLY, never `content` — see
 //! [`crate::models::QuarantinedMemory`]. A release routes through
-//! [`crate::store::MemoryStore::operator_dequarantine`] (postgres) or
+//! [`crate::store::MemoryStoreSafety::operator_dequarantine`] (postgres) or
 //! [`crate::db::operator_dequarantine`] (sqlite), each of which lands the
 //! state change and the `memory.dequarantined` signed-chain row in ONE
 //! transaction, so this surface cannot release a row without leaving a trace.

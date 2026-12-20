@@ -41,8 +41,9 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::GovernanceDecision;
+use ai_memory::store::GovernedAction;
+use ai_memory::store::MemoryStoreGovernance;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{GovernedAction, MemoryStore};
 use sqlx::PgPool;
 
 #[allow(unused_imports)]

@@ -39,7 +39,8 @@
 use ai_memory::models::field_names;
 use ai_memory::models::{ConfidenceSource, Memory, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
+use ai_memory::store::{MemoryStoreCore, MemoryStoreSafety};
 
 /// The source memory's durable text — asserted verbatim on the clone.
 const SOURCE_CONTENT: &str = "durable vertical-store content 3755";

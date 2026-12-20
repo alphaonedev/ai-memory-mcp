@@ -21,11 +21,12 @@
 //
 #[allow(unused_imports)]
 use crate::common::tmp_retain;
+use ai_memory::store::MemoryStoreCore;
 use std::sync::{Arc, Mutex};
 
 use crate::tmp_retain::SidecarTempFile;
 use ai_memory::models::{Memory, MemoryScope, Tier};
-use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+use ai_memory::store::{CallerContext, StoreError, UpdatePatch};
 
 const OWNER: &str = "ai:alice-3426-trace";
 const INTRUDER: &str = "ai:bob-3426-trace";

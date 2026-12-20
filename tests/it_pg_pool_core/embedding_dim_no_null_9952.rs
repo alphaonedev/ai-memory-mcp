@@ -18,11 +18,12 @@
 //! - #9963: the dim check and the conversion address the same table under a
 //!   non-default `search_path`.
 
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore};
 use std::path::Path;
 
 use ai_memory::models::Memory;
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::{EmbeddingDimIntent, PoolConfig, PostgresStore};
-use ai_memory::store::{CallerContext, MemoryStore};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 

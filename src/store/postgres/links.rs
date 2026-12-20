@@ -274,10 +274,11 @@ impl PostgresStore {
         // Pass 1: cycle gate — only `reflects_on` participates in the
         // DAG invariant; the other relations may legally form cycles.
         if link.relation == crate::models::MemoryLinkRelation::ReflectsOn {
-            let max_depth = crate::store::MemoryStore::resolve_governance_policy(self, &link_ns)
-                .await?
-                .unwrap_or_default()
-                .effective_max_reflection_depth();
+            let max_depth =
+                crate::store::MemoryStoreGovernance::resolve_governance_policy(self, &link_ns)
+                    .await?
+                    .unwrap_or_default()
+                    .effective_max_reflection_depth();
             let bound = crate::kg::cycle_check::walk_bound(max_depth);
 
             let rows: Vec<(String, String)> = sqlx::query_as(

@@ -4,6 +4,8 @@
 //! Durable v97 authority, public snapshot, audit and mint integration.
 
 use ai_memory::identity::{hub_cache, keypair};
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreIdentity;
 use ai_memory::wake_hub::delegation_verifier::{AllowlistCache, RootKeyResolver};
 use base64::Engine as _;
 
@@ -160,7 +162,7 @@ use crate::common::lane_db;
 #[tokio::test]
 async fn postgres_proven_root_and_revocation_match_sqlite_and_audit_the_decisions() {
     use ai_memory::identity::pubkey_bind::{PossessionProof, sign_bind_challenge};
-    use ai_memory::store::{CallerContext, MemoryStore as _};
+    use ai_memory::store::CallerContext;
     let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
         .expect("live isolated PostgreSQL URL required; never skip");
     // v1.0.0 #3508 — the original assertion pinned the #3468 lane's OWN

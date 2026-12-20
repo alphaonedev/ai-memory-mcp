@@ -10,7 +10,7 @@ use crate::config::{PermissionsMode, active_permissions_mode};
 use crate::governance::GovernanceRefusal;
 use crate::models::{GovernanceDecision, GovernanceLevel, GovernedAction, PendingAction};
 use crate::storage::PENDING_ACTION_REFUSED_STALE_ADMISSION_EVENT;
-use crate::store::{MemoryStore as _, StoreError, StoreResult};
+use crate::store::{MemoryStoreGovernance as _, StoreError, StoreResult};
 
 use super::{PostgresStore, to_store_err};
 

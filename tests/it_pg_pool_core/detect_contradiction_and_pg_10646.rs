@@ -10,6 +10,8 @@
 //! is unset) and the zero-network `HeuristicDecisionProvider` so every test is
 //! deterministic and runs fully offline.
 
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreCore;
 use std::sync::Arc;
 
 use ai_memory::config::{

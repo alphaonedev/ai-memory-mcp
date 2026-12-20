@@ -22,6 +22,7 @@
 
 #[allow(unused_imports)]
 use crate::common;
+use ai_memory::store::MemoryStoreCore;
 //
 #[allow(unused_imports)]
 use crate::key_dir_sandbox;
@@ -34,10 +35,10 @@ use ai_memory::storage::link_raise_attest_10410::{
     RaiseLinkAttestError, RaiseLinkAttestRequest, RaiseLinkTestFault,
     link_attest_raised_signable_bytes, raise_link_attestation, raise_link_attestation_with_fault,
 };
+use ai_memory::store::CallerContext;
 #[cfg(feature = "sal-postgres")]
 use ai_memory::store::StoreError;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 #[cfg(feature = "sal-postgres")]
 use chrono::Utc;
 use sha2::{Digest, Sha256};
@@ -507,6 +508,7 @@ mod pg {
     use super::*;
     use crate::common::{pg_barrier, pg_isolate};
     use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
     use sqlx::Row as _;
 
     const SCRATCH_PREFIX: &str = "lra10410";

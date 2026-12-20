@@ -330,8 +330,9 @@ mod pg {
     use ai_memory::models::{
         LifecycleState, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier,
     };
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore as _};
+    use ai_memory::store::{MemoryStoreCore, MemoryStoreIntrospectionKg, MemoryStoreSafety};
     use serde_json::json;
 
     const SCRATCH_PREFIX: &str = "boidw1d";

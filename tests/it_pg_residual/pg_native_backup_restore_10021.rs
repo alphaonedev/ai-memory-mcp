@@ -25,6 +25,9 @@
 //
 #[allow(unused_imports)]
 use crate::pg_barrier;
+use ai_memory::store::{
+    MemoryStoreCognition, MemoryStoreCore, MemoryStoreIdentity, MemoryStoreIntrospectionKg,
+};
 
 //
 #[allow(unused_imports)]
@@ -46,7 +49,7 @@ use ai_memory::store::native_backup::{
     SignedPgManifest, VerifiedPgBackup,
 };
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError, VerifyFilter};
+use ai_memory::store::{CallerContext, StoreError, VerifyFilter};
 use base64::Engine as _;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use sha2::{Digest as _, Sha256};

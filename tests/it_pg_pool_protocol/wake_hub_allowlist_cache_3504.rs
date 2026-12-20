@@ -26,6 +26,8 @@
 
 #[allow(unused_imports)]
 use crate::wake_hub_harness;
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreIdentity;
 
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
@@ -518,7 +520,7 @@ fn sqlite_refresh_derives_publishes_and_narrows_3504() {
 #[tokio::test]
 async fn postgres_refresh_derives_publishes_and_narrows_3504() {
     use ai_memory::identity::pubkey_bind::{PossessionProof, sign_bind_challenge};
-    use ai_memory::store::{CallerContext, MemoryStore as _};
+    use ai_memory::store::CallerContext;
 
     let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
         .expect("live isolated PostgreSQL URL required; never skip");

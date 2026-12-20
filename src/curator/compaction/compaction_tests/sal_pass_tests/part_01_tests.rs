@@ -5,6 +5,7 @@
 #![cfg(feature = "sal")]
 
 use super::*;
+use crate::store::MemoryStoreBatchEmbed;
 
 #[test]
 fn pass_name_is_consolidation() {

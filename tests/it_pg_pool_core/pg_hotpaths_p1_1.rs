@@ -24,6 +24,7 @@
 
 #[allow(unused_imports)]
 use crate::common;
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCognition, MemoryStoreCore};
 
 use ai_memory::models::{
     ConfidenceSource, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier,
@@ -32,7 +33,7 @@ use ai_memory::store::postgres::{
     DEFAULT_EMBEDDING_DIM, PG_STATEMENT_CACHE_CAPACITY, PostgresStore,
     apply_default_statement_cache_capacity, dsn,
 };
-use ai_memory::store::{CallerContext, Filter, MemoryStore, PoolConfig, StoreError};
+use ai_memory::store::{CallerContext, Filter, PoolConfig, StoreError};
 use serde_json::json;
 use sqlx::ConnectOptions as _;
 
@@ -601,10 +602,16 @@ async fn pg_find_paths_batched_visibility_filters_hidden_intermediate_and_termin
     add_edge(&store, &admin, &node_mid_vis.id, &node_priv_target.id).await;
 
     // Alice sees ONLY the path through MID_VIS, never MID_PRIV.
-    let alice_paths =
-        MemoryStore::find_paths(&store, &alice, &node_a.id, &node_b.id, Some(4), Some(10))
-            .await
-            .expect("alice find_paths A->B");
+    let alice_paths = ai_memory::store::MemoryStoreCognition::find_paths(
+        &store,
+        &alice,
+        &node_a.id,
+        &node_b.id,
+        Some(4),
+        Some(10),
+    )
+    .await
+    .expect("alice find_paths A->B");
     assert_eq!(
         alice_paths,
         vec![vec![
@@ -616,7 +623,7 @@ async fn pg_find_paths_batched_visibility_filters_hidden_intermediate_and_termin
     );
 
     // Alice sees ZERO paths to Bob's private terminal node.
-    let alice_priv_target = MemoryStore::find_paths(
+    let alice_priv_target = ai_memory::store::MemoryStoreCognition::find_paths(
         &store,
         &alice,
         &node_a.id,
@@ -632,10 +639,16 @@ async fn pg_find_paths_batched_visibility_filters_hidden_intermediate_and_termin
     );
 
     // Bob (owner) sees BOTH diamond paths AND the path to his private target.
-    let bob_paths =
-        MemoryStore::find_paths(&store, &bob, &node_a.id, &node_b.id, Some(4), Some(10))
-            .await
-            .expect("bob find_paths A->B");
+    let bob_paths = ai_memory::store::MemoryStoreCognition::find_paths(
+        &store,
+        &bob,
+        &node_a.id,
+        &node_b.id,
+        Some(4),
+        Some(10),
+    )
+    .await
+    .expect("bob find_paths A->B");
     assert_eq!(
         bob_paths.len(),
         2,
@@ -652,7 +665,7 @@ async fn pg_find_paths_batched_visibility_filters_hidden_intermediate_and_termin
         node_b.id.clone(),
     ]));
 
-    let bob_priv_target = MemoryStore::find_paths(
+    let bob_priv_target = ai_memory::store::MemoryStoreCognition::find_paths(
         &store,
         &bob,
         &node_a.id,
@@ -672,7 +685,7 @@ async fn pg_find_paths_batched_visibility_filters_hidden_intermediate_and_termin
     );
 
     // Nonexistent nodes return empty paths cleanly without error.
-    let no_paths = MemoryStore::find_paths(
+    let no_paths = ai_memory::store::MemoryStoreCognition::find_paths(
         &store,
         &alice,
         "missing-src",
@@ -707,19 +720,31 @@ async fn pg_find_paths_batched_visibility_filters_hidden_intermediate_and_termin
     add_edge(&store, &admin, &node_a.id, &sub_node.id).await;
     add_edge(&store, &admin, &sub_node.id, &node_c.id).await;
 
-    let through_sub =
-        MemoryStore::find_paths(&store, &admin, &node_a.id, &node_c.id, Some(3), Some(10))
-            .await
-            .expect("admin find_paths through substrate intermediate");
+    let through_sub = ai_memory::store::MemoryStoreCognition::find_paths(
+        &store,
+        &admin,
+        &node_a.id,
+        &node_c.id,
+        Some(3),
+        Some(10),
+    )
+    .await
+    .expect("admin find_paths through substrate intermediate");
     assert_eq!(
         through_sub,
         Vec::<Vec<String>>::new(),
         "#3498/#2633: intermediate substrate row must be withheld even for bypass_visibility"
     );
-    let to_sub_anchor =
-        MemoryStore::find_paths(&store, &admin, &node_a.id, &sub_node.id, Some(2), Some(10))
-            .await
-            .expect("admin find_paths to substrate endpoint anchor");
+    let to_sub_anchor = ai_memory::store::MemoryStoreCognition::find_paths(
+        &store,
+        &admin,
+        &node_a.id,
+        &sub_node.id,
+        Some(2),
+        Some(10),
+    )
+    .await
+    .expect("admin find_paths to substrate endpoint anchor");
     assert_eq!(
         to_sub_anchor,
         vec![vec![node_a.id.clone(), sub_node.id.clone()]],
@@ -774,10 +799,16 @@ async fn pg_find_paths_batched_visibility_filters_hidden_intermediate_and_termin
         ]),
         "fixture must produce the dangling path before visibility filtering: {raw_dangling:?}"
     );
-    let filtered_dangling =
-        MemoryStore::find_paths(&store, &admin, &node_a.id, &node_d.id, Some(3), Some(10))
-            .await
-            .expect("SAL find_paths filters dangling path");
+    let filtered_dangling = ai_memory::store::MemoryStoreCognition::find_paths(
+        &store,
+        &admin,
+        &node_a.id,
+        &node_d.id,
+        Some(3),
+        Some(10),
+    )
+    .await
+    .expect("SAL find_paths filters dangling path");
     assert_eq!(
         filtered_dangling,
         Vec::<Vec<String>>::new(),

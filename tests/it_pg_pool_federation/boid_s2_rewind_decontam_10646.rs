@@ -948,6 +948,7 @@ mod http_and_pg_tests {
         use super::*;
         use ai_memory::cli::commands::swarm_rewind::cmd_swarm_rewind_store;
         use ai_memory::cli::quarantine::run_store as quarantine_run_store;
+        use ai_memory::store::{MemoryStoreCore, MemoryStoreIdentity, MemoryStoreSafety};
 
         type PgEventRow = (
             String,

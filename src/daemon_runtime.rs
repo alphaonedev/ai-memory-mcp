@@ -840,7 +840,7 @@ pub enum Command {
     /// CLI-ONLY by deliberate security design — no MCP tool / HTTP route
     /// (5-agent UNANIMOUS vote, memory `ff23ddcd`); the smallest remote
     /// attack surface for a lossy mutating op. Routes through the
-    /// backend-blind [`crate::store::MemoryStore::undo_in_place_edit`] so
+    /// backend-blind [`crate::store::MemoryStoreBatchEmbed::undo_in_place_edit`] so
     /// SQLite + Postgres behave identically.
     UndoEdit(crate::cli::commands::undo_edit::UndoEditArgs),
     /// v0.8.0 #1709/#1720 WS-B B2 — `ai-memory reown` subcommand.
@@ -866,7 +866,7 @@ pub enum Command {
     /// restart). Vocabulary: record-stop, NOT kill-switch (§2.3) — it
     /// stops the substrate's record plane, NOT any external cognition.
     /// Routes through the backend-blind
-    /// [`crate::store::MemoryStore::record_stop`] so SQLite + Postgres
+    /// [`crate::store::MemoryStoreIdentity::record_stop`] so SQLite + Postgres
     /// behave identically.
     Stop(crate::cli::stop::StopArgs),
     /// v0.7.0 ARCH-3 / FX-12 — `ai-memory replay` subcommand.

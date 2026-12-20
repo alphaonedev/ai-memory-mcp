@@ -290,8 +290,9 @@ fn reregister_preserves_bound_pubkey_and_signed_store_stays_agent_attested() {
 #[cfg(feature = "sal-postgres")]
 mod pg {
     use ai_memory::models::AgentRegistration;
+    use ai_memory::store::CallerContext;
+    use ai_memory::store::MemoryStoreIdentity;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
 
     async fn connect() -> Option<PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;

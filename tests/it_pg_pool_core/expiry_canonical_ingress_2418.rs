@@ -47,6 +47,8 @@
 
 use ai_memory::db;
 use ai_memory::models::{Memory, Tier};
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::validate::canonicalize_valid_time;
 use rusqlite::{Connection, params};
 
@@ -369,8 +371,6 @@ fn sqlite_expiry_rendering_matches_the_timestamptz_contract() {
 #[tokio::test]
 #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
 async fn postgres_expiry_parity_2418() {
-    use ai_memory::store::MemoryStore as _;
-
     let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
         eprintln!("AI_MEMORY_TEST_POSTGRES_URL unset — postgres half skipped");
         return;

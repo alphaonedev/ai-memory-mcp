@@ -142,7 +142,7 @@ async fn postgres_archive_restore_roundtrips_valid_time_2035() {
         updated_at: "2026-05-21T12:00:00Z".to_string(),
         ..ai_memory::models::Memory::default()
     };
-    ai_memory::store::MemoryStore::store(&pg, &ctx, &mem)
+    ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &mem)
         .await
         .expect("seed");
 
@@ -156,7 +156,7 @@ async fn postgres_archive_restore_roundtrips_valid_time_2035() {
         .expect("set valid-time");
 
     // Archive → restore through the SAL surface.
-    ai_memory::store::MemoryStore::archive_by_ids(
+    ai_memory::store::MemoryStoreArchivePortability::archive_by_ids(
         &pg,
         &ctx,
         std::slice::from_ref(&mem.id),
@@ -183,7 +183,7 @@ async fn postgres_archive_restore_roundtrips_valid_time_2035() {
         "#2035 pg: archive must carry valid_until"
     );
 
-    ai_memory::store::MemoryStore::archive_restore(&pg, &ctx, &mem.id)
+    ai_memory::store::MemoryStoreArchivePortability::archive_restore(&pg, &ctx, &mem.id)
         .await
         .expect("restore");
 

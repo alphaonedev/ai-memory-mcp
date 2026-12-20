@@ -24,6 +24,7 @@
 //
 #[allow(unused_imports)]
 use crate::pg_barrier;
+use ai_memory::store::{MemoryStoreCore, MemoryStoreSafety};
 
 use std::sync::Arc;
 

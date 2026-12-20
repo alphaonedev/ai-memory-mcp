@@ -12,7 +12,8 @@
 
 use super::SqliteStore;
 use crate::models::{Memory, MemoryKind, Tier};
-use crate::store::{CallerContext, MemoryStore};
+use crate::store::CallerContext;
+use crate::store::MemoryStoreBatchEmbed;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

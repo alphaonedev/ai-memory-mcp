@@ -440,7 +440,7 @@ async fn postgres_claimed_admin_header_cannot_bind_a_pubkey_8494() {
     let (cstatus, _) = bind_as(&router, SHARED_KEY, &attacker).await;
     assert_eq!(cstatus, StatusCode::FORBIDDEN);
     assert_eq!(
-        ai_memory::store::MemoryStore::agent_pubkey(store.as_ref(), TARGET)
+        ai_memory::store::MemoryStoreIdentity::agent_pubkey(store.as_ref(), TARGET)
             .await
             .expect("agent_pubkey"),
         None,

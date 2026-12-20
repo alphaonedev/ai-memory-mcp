@@ -14,6 +14,8 @@
 
 #[allow(unused_imports)]
 use crate::common::tmp_retain;
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore, MemoryStoreIntrospectionKg};
 
 use std::path::PathBuf;
 use std::sync::Arc;

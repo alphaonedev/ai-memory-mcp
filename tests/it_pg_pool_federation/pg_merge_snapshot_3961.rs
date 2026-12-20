@@ -22,8 +22,9 @@
 
 use ai_memory::models::Memory;
 use ai_memory::models::field_names::ARCHIVE_REASON_FEDERATION_MERGE;
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore, MemoryStoreFederation};
 
 const LOCAL_CONTENT: &str = "locally authored content the peer overwrites";
 const REMOTE_CONTENT: &str = "newer content pushed by a federation peer";

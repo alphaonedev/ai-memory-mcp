@@ -49,6 +49,8 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreCore;
 #[allow(unused_imports)]
 use common::tmp_retain;
 use std::path::PathBuf;
@@ -447,7 +449,7 @@ async fn postgres_reflect_edges_are_self_signed_when_a_keypair_is_active() {
     };
     // The TRAIT method is the keypair-carrying one (the inherent
     // `PostgresStore::reflect` takes no signing key), so disambiguate.
-    let outcome = <ai_memory::store::postgres::PostgresStore as MemoryStore>::reflect(
+    let outcome = <ai_memory::store::postgres::PostgresStore as ai_memory::store::MemoryStoreCognition>::reflect(
         &store,
         &ctx,
         &input,

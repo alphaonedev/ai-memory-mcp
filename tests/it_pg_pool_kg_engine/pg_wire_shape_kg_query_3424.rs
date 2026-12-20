@@ -394,8 +394,9 @@ async fn duplicate_allowed_and_denied_wire_parity_3424() {
 #[cfg(feature = "sal-postgres")]
 mod live_pg {
     use super::*;
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, KgBackend, MemoryStore};
+    use ai_memory::store::{CallerContext, KgBackend};
 
     async fn seeded() -> Option<(Arc<PostgresStore>, sqlx::PgPool)> {
         let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {

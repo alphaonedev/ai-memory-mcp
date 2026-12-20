@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::store::{
+    MemoryStoreArchivePortability, MemoryStoreBatchEmbed, MemoryStoreCognition,
+    MemoryStoreCoordination, MemoryStoreCore, MemoryStoreFederation, MemoryStoreGovernance,
+    MemoryStoreIdentity, MemoryStoreIntrospectionKg, MemoryStoreSafety,
+};
 
 #[tokio::test]
 async fn fx_c2_batch5_approve_with_approver_type_matches_governance_path() {

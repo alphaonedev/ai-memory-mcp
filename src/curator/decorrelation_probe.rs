@@ -579,6 +579,8 @@ pub async fn run_decorrelation_probe(
 mod tests {
     use super::*;
     use crate::models::{Memory, MemoryKind, Tier};
+    #[cfg(feature = "sal")]
+    use crate::store::MemoryStoreCore;
 
     fn fams(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_string()).collect()
@@ -881,7 +883,6 @@ mod tests {
     #[cfg(feature = "sal")]
     #[tokio::test]
     async fn decorrelation_probe_excludes_owner_private_reflections_9220() {
-        use crate::store::MemoryStore;
         use crate::store::sqlite::SqliteStore;
 
         let dir = tempfile::tempdir().expect("tempdir");

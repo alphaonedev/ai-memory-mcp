@@ -244,14 +244,14 @@ async fn postgres_archive_restore_preserves_all_v07_columns_1025() {
     // the v0.7.0 column-preservation contract.
     let ctx = ai_memory::store::CallerContext::for_admin("rt-1025-pg");
     let mem = memory_with_all_26_v07_fields_populated("rt-1025-pg");
-    ai_memory::store::MemoryStore::store(&pg, &ctx, &mem)
+    ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &mem)
         .await
         .expect("seed");
 
     // archive_by_ids → restore via the SAL surface. The exact method
     // names vary by adapter but the contract is the same: a row
     // archived + restored must round-trip every v0.7.0 column.
-    ai_memory::store::MemoryStore::archive_by_ids(
+    ai_memory::store::MemoryStoreArchivePortability::archive_by_ids(
         &pg,
         &ctx,
         std::slice::from_ref(&mem.id),
@@ -259,11 +259,11 @@ async fn postgres_archive_restore_preserves_all_v07_columns_1025() {
     )
     .await
     .expect("archive_by_ids");
-    ai_memory::store::MemoryStore::archive_restore(&pg, &ctx, &mem.id)
+    ai_memory::store::MemoryStoreArchivePortability::archive_restore(&pg, &ctx, &mem.id)
         .await
         .expect("restore");
 
-    let restored = ai_memory::store::MemoryStore::get(&pg, &ctx, &mem.id)
+    let restored = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &mem.id)
         .await
         .expect("get after restore");
     assert_eq!(restored.reflection_depth, mem.reflection_depth);

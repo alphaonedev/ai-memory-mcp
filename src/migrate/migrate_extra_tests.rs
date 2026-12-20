@@ -7,6 +7,7 @@ use super::migrate_tests::{sample_link, sample_memory};
 use super::*;
 use crate::models::{MemoryLink, MemoryLinkRelation};
 use crate::store::{CallerContext, Filter, MemoryStore, sqlite::SqliteStore};
+use crate::store::{MemoryStoreCore, MemoryStoreFederation};
 
 /// Mock store that fails `list` or `list_links` on demand. Lets us
 /// drive the source-list error branches (lines 172-174, 238-240,
@@ -52,7 +53,119 @@ impl FailingListStore {
 }
 
 #[async_trait::async_trait]
-impl MemoryStore for FailingListStore {
+impl crate::store::MemoryStoreCore for FailingListStore {
+    fn capabilities(&self) -> crate::store::Capabilities {
+        self.inner.capabilities()
+    }
+
+    async fn store(
+        &self,
+        ctx: &CallerContext,
+        memory: &crate::models::Memory,
+    ) -> crate::store::StoreResult<String> {
+        self.inner.store(ctx, memory).await
+    }
+
+    async fn get(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+    ) -> crate::store::StoreResult<crate::models::Memory> {
+        self.inner.get(ctx, id).await
+    }
+
+    async fn update(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        patch: crate::store::UpdatePatch,
+    ) -> crate::store::StoreResult<()> {
+        self.inner.update(ctx, id, patch).await
+    }
+
+    async fn delete(&self, ctx: &CallerContext, id: &str) -> crate::store::StoreResult<()> {
+        self.inner.delete(ctx, id).await
+    }
+
+    async fn list(
+        &self,
+        ctx: &CallerContext,
+        filter: &Filter,
+    ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
+        self.inner.list(ctx, filter).await
+    }
+
+    async fn search(
+        &self,
+        ctx: &CallerContext,
+        query: &str,
+        filter: &Filter,
+    ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
+        self.inner.search(ctx, query, filter).await
+    }
+
+    async fn verify(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+    ) -> crate::store::StoreResult<crate::store::VerifyReport> {
+        self.inner.verify(ctx, id).await
+    }
+
+    async fn link(&self, ctx: &CallerContext, link: &MemoryLink) -> crate::store::StoreResult<()> {
+        self.inner.link(ctx, link).await
+    }
+
+    async fn restore_link(
+        &self,
+        ctx: &CallerContext,
+        link: &MemoryLink,
+        gates: crate::portability::link_restore::LinkRestoreGates,
+        tally: &mut crate::portability::link_restore::LinkAdmission,
+        warnings: &mut Vec<String>,
+    ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
+        self.inner
+            .restore_link(ctx, link, gates, tally, warnings)
+            .await
+    }
+
+    async fn list_links(
+        &self,
+        namespace: Option<&str>,
+    ) -> crate::store::StoreResult<Vec<MemoryLink>> {
+        if self
+            .fail_list_links
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(crate::store::StoreError::Backend(
+                crate::store::BoxBackendError::new("injected list_links failure"),
+            ));
+        }
+        self.inner.list_links(namespace).await
+    }
+}
+
+impl crate::store::MemoryStoreBatchEmbed for FailingListStore {}
+
+impl crate::store::MemoryStoreSafety for FailingListStore {}
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreIdentity for FailingListStore {
+    async fn register_agent(
+        &self,
+        ctx: &CallerContext,
+        agent: &crate::models::AgentRegistration,
+    ) -> crate::store::StoreResult<()> {
+        self.inner.register_agent(ctx, agent).await
+    }
+}
+
+impl crate::store::MemoryStoreCoordination for FailingListStore {}
+
+impl crate::store::MemoryStoreGovernance for FailingListStore {}
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreArchivePortability for FailingListStore {
     async fn read_atom_columns(
         &self,
         ctx: &crate::store::CallerContext,
@@ -79,41 +192,6 @@ impl MemoryStore for FailingListStore {
         })
     }
 
-    fn capabilities(&self) -> crate::store::Capabilities {
-        self.inner.capabilities()
-    }
-    async fn store(
-        &self,
-        ctx: &CallerContext,
-        memory: &crate::models::Memory,
-    ) -> crate::store::StoreResult<String> {
-        self.inner.store(ctx, memory).await
-    }
-    async fn get(
-        &self,
-        ctx: &CallerContext,
-        id: &str,
-    ) -> crate::store::StoreResult<crate::models::Memory> {
-        self.inner.get(ctx, id).await
-    }
-    async fn update(
-        &self,
-        ctx: &CallerContext,
-        id: &str,
-        patch: crate::store::UpdatePatch,
-    ) -> crate::store::StoreResult<()> {
-        self.inner.update(ctx, id, patch).await
-    }
-    async fn delete(&self, ctx: &CallerContext, id: &str) -> crate::store::StoreResult<()> {
-        self.inner.delete(ctx, id).await
-    }
-    async fn list(
-        &self,
-        ctx: &CallerContext,
-        filter: &Filter,
-    ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
-        self.inner.list(ctx, filter).await
-    }
     async fn export_memories_page(
         &self,
         cursor: Option<&crate::export_paging::ExportCursor>,
@@ -148,58 +226,15 @@ impl MemoryStore for FailingListStore {
         }
         Ok(page)
     }
-    async fn search(
-        &self,
-        ctx: &CallerContext,
-        query: &str,
-        filter: &Filter,
-    ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
-        self.inner.search(ctx, query, filter).await
-    }
-    async fn verify(
-        &self,
-        ctx: &CallerContext,
-        id: &str,
-    ) -> crate::store::StoreResult<crate::store::VerifyReport> {
-        self.inner.verify(ctx, id).await
-    }
-    async fn link(&self, ctx: &CallerContext, link: &MemoryLink) -> crate::store::StoreResult<()> {
-        self.inner.link(ctx, link).await
-    }
-    async fn restore_link(
-        &self,
-        ctx: &CallerContext,
-        link: &MemoryLink,
-        gates: crate::portability::link_restore::LinkRestoreGates,
-        tally: &mut crate::portability::link_restore::LinkAdmission,
-        warnings: &mut Vec<String>,
-    ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
-        self.inner
-            .restore_link(ctx, link, gates, tally, warnings)
-            .await
-    }
-    async fn list_links(
-        &self,
-        namespace: Option<&str>,
-    ) -> crate::store::StoreResult<Vec<MemoryLink>> {
-        if self
-            .fail_list_links
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(crate::store::StoreError::Backend(
-                crate::store::BoxBackendError::new("injected list_links failure"),
-            ));
-        }
-        self.inner.list_links(namespace).await
-    }
-    async fn register_agent(
-        &self,
-        ctx: &CallerContext,
-        agent: &crate::models::AgentRegistration,
-    ) -> crate::store::StoreResult<()> {
-        self.inner.register_agent(ctx, agent).await
-    }
 }
+
+impl crate::store::MemoryStoreIntrospectionKg for FailingListStore {}
+
+impl crate::store::MemoryStoreCognition for FailingListStore {}
+
+impl crate::store::MemoryStoreFederation for FailingListStore {}
+
+impl MemoryStore for FailingListStore {}
 
 #[tokio::test]
 async fn migrate_reports_source_list_failure() {
@@ -629,10 +664,11 @@ async fn migrate_archive_noop_writer_fails_completeness_guard_9946() {
     }
 
     #[async_trait::async_trait]
-    impl MemoryStore for NoopArchiveWriterStore {
+    impl crate::store::MemoryStoreCore for NoopArchiveWriterStore {
         fn capabilities(&self) -> crate::store::Capabilities {
             self.inner.capabilities()
         }
+
         async fn store(
             &self,
             ctx: &CallerContext,
@@ -640,6 +676,7 @@ async fn migrate_archive_noop_writer_fails_completeness_guard_9946() {
         ) -> crate::store::StoreResult<String> {
             self.inner.store(ctx, memory).await
         }
+
         async fn get(
             &self,
             ctx: &CallerContext,
@@ -647,6 +684,82 @@ async fn migrate_archive_noop_writer_fails_completeness_guard_9946() {
         ) -> crate::store::StoreResult<crate::models::Memory> {
             self.inner.get(ctx, id).await
         }
+
+        async fn update(
+            &self,
+            ctx: &CallerContext,
+            id: &str,
+            patch: crate::store::UpdatePatch,
+        ) -> crate::store::StoreResult<()> {
+            self.inner.update(ctx, id, patch).await
+        }
+
+        async fn delete(&self, ctx: &CallerContext, id: &str) -> crate::store::StoreResult<()> {
+            self.inner.delete(ctx, id).await
+        }
+
+        async fn list(
+            &self,
+            ctx: &CallerContext,
+            filter: &Filter,
+        ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
+            self.inner.list(ctx, filter).await
+        }
+
+        async fn search(
+            &self,
+            ctx: &CallerContext,
+            query: &str,
+            filter: &Filter,
+        ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
+            self.inner.search(ctx, query, filter).await
+        }
+
+        async fn verify(
+            &self,
+            ctx: &CallerContext,
+            id: &str,
+        ) -> crate::store::StoreResult<crate::store::VerifyReport> {
+            self.inner.verify(ctx, id).await
+        }
+
+        async fn link(
+            &self,
+            ctx: &CallerContext,
+            link: &MemoryLink,
+        ) -> crate::store::StoreResult<()> {
+            self.inner.link(ctx, link).await
+        }
+
+        async fn list_links(
+            &self,
+            namespace: Option<&str>,
+        ) -> crate::store::StoreResult<Vec<MemoryLink>> {
+            self.inner.list_links(namespace).await
+        }
+    }
+
+    impl crate::store::MemoryStoreBatchEmbed for NoopArchiveWriterStore {}
+
+    impl crate::store::MemoryStoreSafety for NoopArchiveWriterStore {}
+
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreIdentity for NoopArchiveWriterStore {
+        async fn register_agent(
+            &self,
+            ctx: &CallerContext,
+            agent: &crate::models::AgentRegistration,
+        ) -> crate::store::StoreResult<()> {
+            self.inner.register_agent(ctx, agent).await
+        }
+    }
+
+    impl crate::store::MemoryStoreCoordination for NoopArchiveWriterStore {}
+
+    impl crate::store::MemoryStoreGovernance for NoopArchiveWriterStore {}
+
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreArchivePortability for NoopArchiveWriterStore {
         async fn read_atom_columns(
             &self,
             ctx: &CallerContext,
@@ -654,6 +767,7 @@ async fn migrate_archive_noop_writer_fails_completeness_guard_9946() {
         ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
             self.inner.read_atom_columns(ctx, ids).await
         }
+
         async fn apply_atom_columns(
             &self,
             ctx: &CallerContext,
@@ -672,59 +786,7 @@ async fn migrate_archive_noop_writer_fails_completeness_guard_9946() {
                 capability: "IMPORT_ROWS".to_string(),
             })
         }
-        async fn update(
-            &self,
-            ctx: &CallerContext,
-            id: &str,
-            patch: crate::store::UpdatePatch,
-        ) -> crate::store::StoreResult<()> {
-            self.inner.update(ctx, id, patch).await
-        }
-        async fn delete(&self, ctx: &CallerContext, id: &str) -> crate::store::StoreResult<()> {
-            self.inner.delete(ctx, id).await
-        }
-        async fn list(
-            &self,
-            ctx: &CallerContext,
-            filter: &Filter,
-        ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
-            self.inner.list(ctx, filter).await
-        }
-        async fn search(
-            &self,
-            ctx: &CallerContext,
-            query: &str,
-            filter: &Filter,
-        ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
-            self.inner.search(ctx, query, filter).await
-        }
-        async fn verify(
-            &self,
-            ctx: &CallerContext,
-            id: &str,
-        ) -> crate::store::StoreResult<crate::store::VerifyReport> {
-            self.inner.verify(ctx, id).await
-        }
-        async fn link(
-            &self,
-            ctx: &CallerContext,
-            link: &MemoryLink,
-        ) -> crate::store::StoreResult<()> {
-            self.inner.link(ctx, link).await
-        }
-        async fn list_links(
-            &self,
-            namespace: Option<&str>,
-        ) -> crate::store::StoreResult<Vec<MemoryLink>> {
-            self.inner.list_links(namespace).await
-        }
-        async fn register_agent(
-            &self,
-            ctx: &CallerContext,
-            agent: &crate::models::AgentRegistration,
-        ) -> crate::store::StoreResult<()> {
-            self.inner.register_agent(ctx, agent).await
-        }
+
         async fn import_archived(
             &self,
             _rows: &[crate::portability::read::ArchivedMemoryRow],
@@ -733,6 +795,14 @@ async fn migrate_archive_noop_writer_fails_completeness_guard_9946() {
             Ok(crate::store::ArchiveImportOutcome::default())
         }
     }
+
+    impl crate::store::MemoryStoreIntrospectionKg for NoopArchiveWriterStore {}
+
+    impl crate::store::MemoryStoreCognition for NoopArchiveWriterStore {}
+
+    impl crate::store::MemoryStoreFederation for NoopArchiveWriterStore {}
+
+    impl MemoryStore for NoopArchiveWriterStore {}
 
     let src_tmp = tempfile::NamedTempFile::new().unwrap();
     let dst_tmp = tempfile::NamedTempFile::new().unwrap();

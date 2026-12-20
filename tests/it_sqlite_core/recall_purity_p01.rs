@@ -34,6 +34,8 @@
 
 #[allow(unused_imports)]
 use crate::common;
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreCognition;
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -377,7 +379,6 @@ fn purity_pure_default_all_sqlite_entry_paths() {
     // ---- SAL SqliteStore entry path (feature sal) — 25 recalls. ----
     #[cfg(feature = "sal")]
     {
-        use ai_memory::store::MemoryStore;
         let store =
             ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("open SqliteStore");
         let ctx = ai_memory::store::CallerContext::for_agent("ai:purity-test");

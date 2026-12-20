@@ -72,6 +72,8 @@ use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{
     ApproverType, CorePolicy, GovernanceLevel, GovernancePolicy, Memory, Tier, default_metadata,
 };
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreCore;
 use chrono::Utc;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -619,7 +621,6 @@ fn caller_supplied_reflection_metadata_wins_on_collision() {
 #[tokio::test]
 async fn postgres_reflect_roundtrips_memory_and_reflects_on_edge() {
     use ai_memory::store::CallerContext;
-    use ai_memory::store::MemoryStore;
     use ai_memory::store::postgres::PostgresStore;
 
     let Some(url) = postgres_url() else {

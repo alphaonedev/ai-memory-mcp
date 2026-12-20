@@ -8,7 +8,9 @@ use std::sync::Arc;
 use crate::db;
 use crate::models::{ConfidenceSource, Memory, Tier, field_names};
 use crate::quotas;
-use crate::store::{BoxBackendError, CallerContext, Filter, MemoryStore, StoreError, StoreResult};
+use crate::store::{
+    BoxBackendError, CallerContext, Filter, MemoryStoreArchivePortability, StoreError, StoreResult,
+};
 
 use super::SqliteStore;
 use super::errors::box_err;

@@ -247,6 +247,7 @@ async fn sqlite_non_owner_refused_2793() {
 mod pg {
     use super::*;
     use ai_memory::models::{MemoryLink, MemoryLinkRelation};
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::postgres::PostgresStore;
 
     fn pg_url() -> Option<String> {

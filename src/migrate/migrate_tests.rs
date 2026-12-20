@@ -8,6 +8,7 @@ use super::*;
 use crate::models::{Memory, Tier};
 use crate::store::Filter;
 use crate::store::sqlite::SqliteStore;
+use crate::store::{MemoryStoreBatchEmbed, MemoryStoreCore};
 
 /// #10064 F2 — the exact namespaces each migrate scope reads, written out.
 #[test]

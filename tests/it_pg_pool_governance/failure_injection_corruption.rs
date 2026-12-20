@@ -13,13 +13,14 @@
 //
 #[allow(unused_imports)]
 use crate::postgres_env;
+use ai_memory::store::MemoryStoreCore;
 
 use ai_memory::governance::rules_store::{
     self, Rule, canonical_bytes_for_signing, verify_rule_signature,
 };
 use ai_memory::models::{Memory, Tier, default_metadata};
+use ai_memory::store::CallerContext;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use chrono::Utc;
 use ed25519_dalek::{Signer as _, SigningKey};
 use std::fs::OpenOptions;

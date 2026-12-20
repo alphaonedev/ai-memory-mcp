@@ -15,6 +15,8 @@
 //! The lineage flag is a process-wide atomic, so the link cells serialize on
 //! `FLAG_LOCK`. Every database lives under the clone's `.local-runs/`.
 
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreCore;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -615,8 +617,8 @@ fn import_unreadable_target_cid_is_err_naming_the_link() {
 #[cfg(feature = "sal")]
 #[tokio::test]
 async fn store_verify_unreadable_genesis_is_err_not_unverified() {
+    use ai_memory::store::CallerContext;
     use ai_memory::store::sqlite::SqliteStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
     let path = seeded_verify_db("store_verify_unreadable", Some(UNREADABLE_TEXT_SQL));
     let store = SqliteStore::open(&path).expect("open store");
     let err = store
@@ -659,8 +661,9 @@ use crate::pg_barrier;
 #[cfg(feature = "sal-postgres")]
 mod pg_twin {
     use ai_memory::models::{Memory, Tier};
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
 
     use super::pg_barrier;
 

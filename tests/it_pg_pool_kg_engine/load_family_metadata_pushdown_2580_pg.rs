@@ -47,7 +47,8 @@
 
 use ai_memory::models::Memory;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, Filter, MemoryStore, MetadataEq};
+use ai_memory::store::{CallerContext, Filter, MetadataEq};
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCognition, MemoryStoreCore};
 use serde_json::json;
 
 async fn live_pg() -> Option<PostgresStore> {

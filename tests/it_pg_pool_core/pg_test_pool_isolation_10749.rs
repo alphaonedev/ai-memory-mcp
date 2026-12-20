@@ -18,10 +18,11 @@
 //
 #[allow(unused_imports)]
 use crate::pg_test_pool;
+use ai_memory::store::MemoryStoreCore;
 
 use ai_memory::models::{Memory, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use pg_test_pool::{PgSlotMode, live_pg, live_pg_ddl_isolated, with_database};
 
 fn make_memory(id: &str, ns: &str, agent: &str) -> Memory {

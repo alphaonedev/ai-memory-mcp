@@ -41,6 +41,7 @@
 
 #[allow(unused_imports)]
 use crate::common;
+use ai_memory::store::{MemoryStoreCore, MemoryStoreIntrospectionKg};
 
 use ai_memory::config::ReflectDecorrelationMode;
 use ai_memory::curator::decorrelation_probe::{
