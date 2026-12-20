@@ -629,7 +629,7 @@ pub(super) fn confidence_decay_half_life_for_inner(
         .and_then(|m| m.get(namespace))
         .copied()
         .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(crate::confidence::DEFAULT_HALF_LIFE_DAYS)
+        .unwrap_or(crate::models::vocab::DEFAULT_HALF_LIFE_DAYS)
 }
 
 /// n15 — snapshot the per-namespace confidence-decay half-life

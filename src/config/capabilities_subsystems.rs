@@ -247,7 +247,7 @@ impl CapabilityReflection {
         Self {
             implemented: true,
             depth_bounded: true,
-            max_default: crate::reranker::DEFAULT_REFLECTION_MAX_DEPTH_CAP,
+            max_default: crate::DEFAULT_REFLECTION_MAX_DEPTH_CAP,
             attestation: "Ed25519".to_string(),
             // #1672 — the curator reflection pass (`curator --reflect`) is
             // `#[cfg(feature = "sal")]`-gated; on the default sqlite-bundled

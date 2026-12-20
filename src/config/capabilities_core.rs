@@ -493,7 +493,7 @@ impl Default for ReflectionBoostReport {
         Self {
             boost: crate::reranker::DEFAULT_REFLECTION_BOOST,
             per_depth_increment: crate::reranker::DEFAULT_REFLECTION_PER_DEPTH_INCREMENT,
-            max_depth_cap: crate::reranker::DEFAULT_REFLECTION_MAX_DEPTH_CAP,
+            max_depth_cap: crate::DEFAULT_REFLECTION_MAX_DEPTH_CAP,
         }
     }
 }
