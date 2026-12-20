@@ -900,3 +900,109 @@ async fn cov_i_transcript_classify_pass_all_branches_and_errors() {
         .expect("list err collected");
     assert!(list_err.errors.iter().any(|e| e.contains("list failed")));
 }
+
+#[test]
+fn cov_m_run_daemon_cycle_gc_and_error_paths() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    if crate::test_support::run_env_isolated_child_or_spawn(
+        "curator::tests_sweeps::cov_m_run_daemon_cycle_gc_and_error_paths",
+    ) {
+        return;
+    }
+    let (subscriber, _sink) = crate::test_support::error_debug_capture();
+    tracing::subscriber::with_default(subscriber, || {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("curator-daemon.db");
+        let conn = crate::storage::open(&db_path).expect("open db");
+        // Seed 1 already-expired memory so gc_if_needed reaps > 0 (covers line 498).
+        let mut exp = make_eligible_memory("app", "expired body");
+        exp.id = "expired-1".to_string();
+        crate::storage::insert(&conn, &exp).expect("insert expired");
+        conn.execute(
+            "UPDATE memories SET expires_at = '2020-01-01T00:00:00Z' WHERE id = 'expired-1'",
+            [],
+        )
+        .expect("backdate expires_at");
+        drop(conn);
+
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&shutdown);
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            flag.store(true, Ordering::Relaxed);
+        });
+        super::run_daemon(
+            db_path,
+            None,
+            CuratorConfig::default(),
+            shutdown,
+            None,
+            false,
+        );
+        stopper.join().expect("stopper join");
+    });
+}
+
+#[test]
+fn cov_m_run_once_empty_tags_and_daemon_error_arms() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let server = FakeOllama::start(FakeOllamaCfg {
+        tag_response: String::new(),
+        ..FakeOllamaCfg::default()
+    });
+    let llm = ollama_for(&server);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    // 1. auto_tag Ok(empty) (195) + self-report/daily-rollup trigger errors (354, 369).
+    let db_path = dir.path().join("curator-err.db");
+    let conn = crate::storage::open(&db_path).expect("open db");
+    let m = make_eligible_memory("app", "eligible body content for empty tag llm");
+    crate::storage::insert(&conn, &m).expect("insert");
+    conn.execute_batch(
+        "CREATE TRIGGER block_curator_reports BEFORE INSERT ON memories
+         WHEN NEW.namespace = '_curator'
+         BEGIN
+             SELECT RAISE(ABORT, 'synthetic curator report failure');
+         END;",
+    )
+    .expect("trigger");
+    let cfg = CuratorConfig {
+        max_ops_per_cycle: 4,
+        include_namespaces: vec!["app".to_string()],
+        dry_run: false,
+        ..CuratorConfig::default()
+    };
+    let report = run_once(&conn, Some(&llm), &cfg, None).expect("run_once ok");
+    assert_eq!(report.auto_tagged, 0);
+
+    // 2. Schema-ahead DB hits run_daemon refusal branch (454-456).
+    let ahead_path = dir.path().join("schema-ahead.db");
+    let ahead_conn = crate::storage::open(&ahead_path).expect("open ahead");
+    ahead_conn
+        .execute_batch("UPDATE schema_version SET version = 99999;")
+        .expect("set schema_version ahead");
+    drop(ahead_conn);
+    let sd1 = Arc::new(AtomicBool::new(false));
+    let f1 = Arc::clone(&sd1);
+    let t1 = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        f1.store(true, Ordering::Relaxed);
+    });
+    super::run_daemon(ahead_path, None, CuratorConfig::default(), sd1, None, false);
+    t1.join().expect("t1 join");
+
+    // 3. Dropped memories table hits run_once Err (485).
+    conn.execute_batch("DROP TABLE memories;").expect("drop");
+    drop(conn);
+    let sd2 = Arc::new(AtomicBool::new(false));
+    let f2 = Arc::clone(&sd2);
+    let t2 = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        f2.store(true, Ordering::Relaxed);
+    });
+    super::run_daemon(db_path, None, CuratorConfig::default(), sd2, None, false);
+    t2.join().expect("t2 join");
+}

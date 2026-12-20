@@ -642,3 +642,77 @@ fn fs_ops_helpers_cover_paths_annotations_archive_and_chain_checks() {
         assert!(format!("{err:#}").contains("group- or world-writable"));
     }
 }
+
+#[test]
+fn cov_m_repair_pub_degraded_and_load_ok() {
+    if crate::test_support::run_env_isolated_child_or_spawn(
+        "identity::keypair::a_tests::cov_m_repair_pub_degraded_and_load_ok",
+    ) {
+        return;
+    }
+    let (subscriber, _sink) = crate::test_support::error_debug_capture();
+    tracing::subscriber::with_default(subscriber, || {
+        let dir = tmp_dir();
+        let _ = ensure_keypair_reported("rep", dir.path(), false).unwrap();
+        fs::remove_file(dir.path().join(format!("rep{PUB_SUFFIX}"))).unwrap();
+        let (rep, _) = ensure_keypair_reported("rep", dir.path(), false).unwrap();
+        assert!(matches!(
+            rep,
+            EnsureOutcome::RepairedPublicFromPrivate { .. }
+        ));
+        fs::remove_file(dir.path().join(format!("rep{PRIV_SUFFIX}"))).unwrap();
+        let (deg, _) = ensure_keypair_reported("rep", dir.path(), false).unwrap();
+        assert!(matches!(deg, EnsureOutcome::PublicOnlyDegraded { .. }));
+        assert!(ensure_keypair_reported("dis", dir.path(), true).is_ok());
+        assert!(
+            ensure_and_load_label_keypair_in(Err(anyhow::anyhow!("no dir")), "x", false)
+                .unwrap()
+                .0
+                .is_none()
+        );
+        assert!(
+            ensure_and_load_label_keypair_in(Ok(dir.path().to_path_buf()), "rep", false)
+                .unwrap()
+                .0
+                .is_none()
+        );
+        assert!(
+            ensure_and_load_label_keypair_in(Ok(dir.path().to_path_buf()), "lbl", false)
+                .unwrap()
+                .0
+                .is_some()
+        );
+        assert!(
+            ensure_and_load_daemon_keypair_at(dir.path(), false)
+                .unwrap()
+                .0
+                .is_some()
+        );
+        let pub_only = tmp_dir();
+        let _ = ensure_keypair_reported(DAEMON_KEYPAIR_LABEL, pub_only.path(), false).unwrap();
+        fs::remove_file(
+            pub_only
+                .path()
+                .join(format!("{DAEMON_KEYPAIR_LABEL}{PRIV_SUFFIX}")),
+        )
+        .unwrap();
+        assert!(
+            ensure_and_load_daemon_keypair_at(pub_only.path(), false)
+                .unwrap()
+                .0
+                .is_none()
+        );
+        assert!(ensure_and_load_daemon_keypair_at(pub_only.path(), true).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let ro = tmp_dir();
+            let _ = ensure_keypair_reported("ro", ro.path(), false).unwrap();
+            fs::remove_file(ro.path().join(format!("ro{PUB_SUFFIX}"))).unwrap();
+            fs::set_permissions(ro.path(), fs::Permissions::from_mode(0o500)).unwrap();
+            let res = ensure_keypair_reported("ro", ro.path(), false);
+            fs::set_permissions(ro.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(res.is_err());
+        }
+    });
+}

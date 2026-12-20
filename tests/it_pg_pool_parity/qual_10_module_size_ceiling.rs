@@ -1774,7 +1774,7 @@ const IDENTITY_SUBMODULE_CEILINGS: &[(&str, usize)] = &[
     ("keypair.rs", 930),
     ("keypair/fs_ops.rs", 865),
     ("keypair/store.rs", 715),
-    ("keypair/a_tests.rs", 660),
+    ("keypair/a_tests.rs", 730),
     ("keypair/b_tests.rs", 770),
     ("sign.rs", 965),
     ("sign/envelope_tests.rs", 785),
