@@ -99,6 +99,7 @@ const SCANNED_FILES: &[&str] = &[
     "src/handlers/skills.rs",
     "src/handlers/agent_api_key",
     "src/cli/capability.rs",
+    concat!("src", "/cli/capability/capability_tests.rs"),
     "src/cli/rules.rs",
     concat!("src", "/cli/agents/types.rs"),
     concat!("src", "/cli/agents/manage.rs"),
@@ -1826,6 +1827,10 @@ sibling_cell!(
 sibling_cell!(
     cleartext_msgs_sibling_cli_capability,
     "src/cli/capability.rs"
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_capability_tests,
+    concat!("src", "/cli/capability/capability_tests.rs")
 );
 sibling_cell!(cleartext_msgs_sibling_cli_rules, "src/cli/rules.rs");
 sibling_cell!(
