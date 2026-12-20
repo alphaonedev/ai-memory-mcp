@@ -55,13 +55,17 @@
 //!    tracked follow-up (deferred — the federation nonce cache's #1255
 //!    persistence path is the precedent to mirror).
 
-use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod nonce_cache_state;
 mod nonce_key;
+#[cfg(test)]
+mod settle_race_tests;
 mod verify_cache;
+
+use nonce_cache_state::{ClaimOrigin, NonceCacheState};
 
 pub(crate) use nonce_key::claim_nonce_sqlite;
 pub use nonce_key::{
@@ -112,18 +116,16 @@ pub const FEDERATION_NONCE_CAPACITY_PER_PEER: usize = 10_000;
 /// never claim rows.
 pub const FEDERATION_NONCE_MAX_PEERS: usize = 1024;
 
-/// One signing key's cached nonces (FIFO order for the per-key bound).
-#[derive(Debug, Default)]
-struct KeyNonceSlot {
-    seen: HashSet<[u8; 32]>,
-    order: VecDeque<[u8; 32]>,
-    last_touch: u64,
+/// RAII guard draining `in_flight` on return, cancellation, or panic.
+struct InFlightGuard<'a> {
+    cache: &'a FederationNonceCache,
+    pair: ([u8; 32], [u8; 32]),
 }
 
-#[derive(Debug, Default)]
-struct NonceCacheState {
-    slots: HashMap<[u8; 32], KeyNonceSlot>,
-    touch: u64,
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.cache.leave_in_flight(&self.pair);
+    }
 }
 
 /// #9192 — the bounded per-process cache in front of the nonce claims store.
@@ -177,10 +179,11 @@ impl FederationNonceCache {
         conn: &rusqlite::Connection,
         key: &NonceClaimKey,
     ) -> ReplayDecision {
+        let guard = self.enter_in_flight(key);
         let answer = claim_nonce_sqlite(conn, key)
             .inspect_err(|e| log_store_unavailable(key, e))
             .ok();
-        self.settle(key, answer)
+        self.settle_with_flight(key, answer, guard.is_some())
     }
 
     /// Decide `key` through the SAL store (the PostgreSQL federation paths).
@@ -191,17 +194,43 @@ impl FederationNonceCache {
         store: &dyn crate::store::MemoryStore,
         key: &NonceClaimKey,
     ) -> ReplayDecision {
+        let guard = self.enter_in_flight(key);
         let answer = store
             .federation_nonce_claim(key)
             .await
             .inspect_err(|e| log_store_unavailable(key, e))
             .ok();
-        self.settle(key, answer)
+        self.settle_with_flight(key, answer, guard.is_some())
+    }
+
+    /// Track an active caller for `key` (`None` when caching is disabled).
+    fn enter_in_flight(&self, key: &NonceClaimKey) -> Option<InFlightGuard<'_>> {
+        self.per_key_cap?;
+        let pair = (*key.key_fp(), *key.nonce_fp());
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .enter(pair);
+        Some(InFlightGuard { cache: self, pair })
+    }
+
+    /// Release one active caller; when the last caller drains, promote any
+    /// still-cached `AlreadyClaimed` entry to `Claimed` for restore defense.
+    fn leave_in_flight(&self, pair: &([u8; 32], [u8; 32])) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .leave(pair);
     }
 
     /// Fold the store's answer (`None` = it could not answer) into a decision
     /// and, only on an answer, the cache.
-    fn settle(&self, key: &NonceClaimKey, answer: Option<NonceClaim>) -> ReplayDecision {
+    fn settle_with_flight(
+        &self,
+        key: &NonceClaimKey,
+        answer: Option<NonceClaim>,
+        caller_counted: bool,
+    ) -> ReplayDecision {
         let Some(answer) = answer else {
             crate::metrics::inc_federation_nonce_store_unavailable();
             return ReplayDecision::Unavailable;
@@ -216,47 +245,42 @@ impl FederationNonceCache {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let hit = state
+        let prior = state
             .slots
             .get(key.key_fp())
-            .is_some_and(|slot| slot.seen.contains(key.nonce_fp()));
-        let decision = match (answer, hit) {
-            (NonceClaim::Claimed, false) => ReplayDecision::Fresh,
-            (NonceClaim::Claimed, true) | (NonceClaim::AlreadyClaimed, _) => ReplayDecision::Replay,
+            .and_then(|slot| slot.seen.get(key.nonce_fp()).copied());
+        let decision = match (answer, prior) {
+            (NonceClaim::Claimed, None | Some(ClaimOrigin::AlreadyClaimed)) => {
+                ReplayDecision::Fresh
+            }
+            (NonceClaim::Claimed, Some(ClaimOrigin::Claimed)) | (NonceClaim::AlreadyClaimed, _) => {
+                ReplayDecision::Replay
+            }
         };
-        if !hit {
-            self.fill(&mut state, key, cap);
+        let base_origin = match (answer, prior) {
+            (NonceClaim::Claimed, _) | (_, Some(ClaimOrigin::Claimed)) => ClaimOrigin::Claimed,
+            (NonceClaim::AlreadyClaimed, _) => ClaimOrigin::AlreadyClaimed,
+        };
+        let pair = (*key.key_fp(), *key.nonce_fp());
+        let origin = if base_origin == ClaimOrigin::AlreadyClaimed
+            && !state.has_other_in_flight(&pair, caller_counted)
+        {
+            ClaimOrigin::Claimed
+        } else {
+            base_origin
+        };
+        if prior != Some(origin)
+            && state.fill(
+                key.key_fp(),
+                key.nonce_fp(),
+                cap,
+                FEDERATION_NONCE_MAX_PEERS,
+                origin,
+            )
+        {
+            self.peer_evictions.fetch_add(1, Ordering::Relaxed);
         }
         decision
-    }
-
-    /// Insert `key` into its slot, evicting CACHE entries only.
-    fn fill(&self, state: &mut NonceCacheState, key: &NonceClaimKey, cap: NonZeroUsize) {
-        state.touch = state.touch.saturating_add(1);
-        let touch = state.touch;
-        if !state.slots.contains_key(key.key_fp())
-            && state.slots.len() >= FEDERATION_NONCE_MAX_PEERS
-        {
-            let coldest = state
-                .slots
-                .iter()
-                .min_by_key(|(_, slot)| slot.last_touch)
-                .map(|(fp, _)| *fp);
-            if let Some(coldest) = coldest {
-                state.slots.remove(&coldest);
-                self.peer_evictions.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        let slot = state.slots.entry(*key.key_fp()).or_default();
-        slot.last_touch = touch;
-        if slot.seen.insert(*key.nonce_fp()) {
-            slot.order.push_back(*key.nonce_fp());
-        }
-        while slot.order.len() > cap.get() {
-            if let Some(oldest) = slot.order.pop_front() {
-                slot.seen.remove(&oldest);
-            }
-        }
     }
 
     /// Whether `key` is in the CACHE (diagnostics and tests; never a decision).
@@ -267,7 +291,7 @@ impl FederationNonceCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .slots
             .get(key.key_fp())
-            .is_some_and(|slot| slot.seen.contains(key.nonce_fp()))
+            .is_some_and(|slot| slot.seen.contains_key(key.nonce_fp()))
     }
 
     /// Number of key slots in the cache.
