@@ -6,6 +6,18 @@
 use crate::models::{Action, ActionState, EdgeType, Routine};
 use serde_json::{Value, json};
 
+/// Parse an optional integer `priority` field from a routine template action
+/// spec without depending upward on `mcp::param_guard` (#3374 parity).
+fn optional_i64_field(params: &Value, key: &str) -> Result<Option<i64>, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| format!("{key} must be an integer")),
+    }
+}
+
 /// An ownerless legacy routine cannot be admitted for an enforced caller.
 pub const ROUTINE_OWNER_UNKNOWN: &str = "ROUTINE_OWNER_UNKNOWN";
 
@@ -235,7 +247,7 @@ pub(crate) fn plan(
                 .transpose()
                 .map_err(|e| e.to_string())?
                 .unwrap_or_else(|| json!({}));
-            let priority = crate::mcp::param_guard::optional_i64(spec, "priority")?.unwrap_or(0);
+            let priority = optional_i64_field(spec, "priority")?.unwrap_or(0);
 
             let action = Action {
                 id: uuid::Uuid::new_v4().to_string(),
