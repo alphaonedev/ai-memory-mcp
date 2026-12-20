@@ -725,7 +725,7 @@ static DISPATCH_ROOT_CA: std::sync::OnceLock<reqwest::Certificate> = std::sync::
 /// # Errors
 /// The bytes are not a parseable PEM certificate.
 pub fn install_dispatch_root_certificate(pem: &[u8]) -> Result<()> {
-    let cert = reqwest::Certificate::from_pem(pem)
+    let cert = crate::tls::parse_validated_ca_certificate(pem)
         .map_err(|e| anyhow!("[subscriptions] ca_cert is not a PEM certificate: {e} (#3705)"))?;
     let _ = DISPATCH_ROOT_CA.set(cert);
     Ok(())
