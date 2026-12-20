@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! PostgreSQL (`--features sal`) create-path stage helpers: TTL resolution,
-//! governance walk, daily quota gate, post-commit audit / webhook / quorum
-//! finalisation, and 201 response assembly.
-//! (The PostgreSQL `on_conflict` probe stays in [`super`].)
+//! governance walk, daily quota gate, pipelined store + quorum broadcast,
+//! post-commit audit / webhook / quorum finalisation, and 201 response
+//! assembly. (The PostgreSQL `on_conflict` probe stays in [`super`].)
 
 use axum::{Json, http::StatusCode, response::IntoResponse};
 use serde_json::json;
@@ -16,8 +16,74 @@ use crate::handlers::{
 };
 use crate::models::{Memory, Tier, field_names};
 
+use super::embed::shipped_embedding;
 use super::pre_event::http_pre_governance_decision_gate;
 use super::projection::{OverflowLog, memory_payload_bytes};
+
+/// #1480 / ADR-0001 — pipeline peer broadcast with the local PostgreSQL write;
+/// a local store failure returns `Err` and discards the quorum future.
+pub(super) async fn store_and_broadcast_pg(
+    app: &AppState,
+    ctx: &crate::store::CallerContext,
+    mem: &Memory,
+    embedding: Option<&[f32]>,
+    embedding_space: Option<&str>,
+    store_error_mode: bool,
+) -> Result<
+    (
+        String,
+        Option<Result<crate::replication::AckTracker, crate::replication::QuorumError>>,
+    ),
+    crate::store::StoreError,
+> {
+    // #2771 — under `on_conflict=error`, use fail-closed no-overwrite insert.
+    let store_fut: std::pin::Pin<
+        Box<dyn std::future::Future<Output = crate::store::StoreResult<String>> + Send>,
+    > = if store_error_mode {
+        Box::pin(
+            app.store
+                .store_with_embedding_no_overwrite(ctx, mem, embedding, embedding_space),
+        )
+    } else {
+        Box::pin(
+            app.store
+                .store_with_embedding(ctx, mem, embedding, embedding_space),
+        )
+    };
+    match app.federation.as_ref() {
+        Some(fed) => {
+            tracing::debug!(
+                target: crate::federation::SYNC_TRACE_TARGET,
+                memory_id = %mem.id,
+                namespace = %mem.namespace,
+                peer_count = fed.peer_count(),
+                backend = "postgres",
+                "create_memory_postgres: pipelining broadcast_store_quorum with local write",
+            );
+            let mem_echo = mem.clone();
+            let shipped = shipped_embedding(app, &mem.id, embedding);
+            let (store_res, quorum_res) = tokio::join!(
+                store_fut,
+                crate::federation::broadcast_store_quorum_with_embedding(
+                    fed,
+                    &mem_echo,
+                    shipped.as_ref(),
+                )
+            );
+            store_res.map(|id| (id, Some(quorum_res)))
+        }
+        None => {
+            tracing::debug!(
+                target: crate::federation::SYNC_TRACE_TARGET,
+                memory_id = %mem.id,
+                namespace = %mem.namespace,
+                backend = "postgres",
+                "create_memory_postgres: federation disabled — skipping broadcast",
+            );
+            store_fut.await.map(|id| (id, None))
+        }
+    }
+}
 
 /// #1886 — fetch `(tier_default, mid_ttl_secs)` from the shared `ResolvedTtl`
 /// tuple without holding the writer lock across network work.

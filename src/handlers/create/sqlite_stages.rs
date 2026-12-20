@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! SQLite create-path stage helpers: ANN candidate search, governance
-//! pre-write hook, quota charge/refund, proactive conflict check, and
+//! pre-write hook, quota charge/refund, contradiction & proactive conflict
+//! checks, upsert embed-status check, swarm-guard trip audit dispatch, and
 //! stage-6 HNSW warm-up / audit / webhook / quorum response assembly.
 //! (`resolve_create_conflict_title` stays in [`super`].)
 
@@ -412,4 +413,64 @@ pub(super) async fn fanout_and_assemble_create_response(
         }
     }
     (StatusCode::CREATED, Json(response)).into_response()
+}
+
+/// Best-effort viewer-scoped contradiction probe (#3712), excluding `mem_id`.
+pub(super) fn find_non_self_contradictions(
+    conn: &rusqlite::Connection,
+    title: &str,
+    namespace: &str,
+    agent_id: &str,
+    mem_id: &str,
+) -> Vec<String> {
+    db::find_contradictions(conn, title, namespace, Some(agent_id))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| c.id != mem_id)
+        .map(|c| c.id)
+        .collect()
+}
+
+/// #8907 X-3 — upsert over a live row with no embedder reports status.
+pub(super) fn upsert_embed_status(
+    app: &AppState,
+    conn: &rusqlite::Connection,
+    actual_id: &str,
+    mem_id: &str,
+    embed_status: EmbedStatus,
+) -> EmbedStatus {
+    if app.embedder.as_ref().as_ref().is_none()
+        && actual_id != mem_id
+        && !matches!(db::get_embedding(conn, actual_id), Ok(Some(_)))
+    {
+        crate::embeddings::no_embedder_status()
+    } else {
+        embed_status
+    }
+}
+
+/// #10646 G-01 — emit the swarm-guard trip audit event for the active backend.
+pub(super) async fn emit_swarm_guard_trip_audit(
+    app: &AppState,
+    snap: crate::swarm_guard::TripSnapshot,
+) {
+    #[cfg(feature = "sal")]
+    if matches!(
+        app.storage_backend,
+        crate::handlers::StorageBackend::Postgres
+    ) {
+        crate::swarm_guard::emit_trip_audit_pg(&snap);
+        return;
+    }
+    if let Err(e) = crate::handlers::transport::db_op(app.db.clone(), move |lock| {
+        crate::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+    })
+    .await
+    {
+        tracing::warn!(
+            target: crate::handlers::transport::DB_OP_TRACE_TARGET,
+            error = %e,
+            "create_memory: swarm_guard trip audit could not be dispatched"
+        );
+    }
 }
