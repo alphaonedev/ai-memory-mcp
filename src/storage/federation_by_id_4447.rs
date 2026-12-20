@@ -109,7 +109,7 @@ pub fn delete_authorized(
     in_write_txn(conn, || {
         recheck_live(
             conn,
-            crate::federation::receive_auth::LANE_DELETIONS,
+            crate::models::layer_consts::LANE_DELETIONS,
             id,
             authorize,
         )?;
@@ -199,7 +199,7 @@ pub fn archive_memory_authorized(
     in_write_txn(conn, || {
         recheck_live(
             conn,
-            crate::federation::receive_auth::LANE_ARCHIVES,
+            crate::models::layer_consts::LANE_ARCHIVES,
             id,
             authorize,
         )?;
@@ -249,7 +249,7 @@ pub fn create_link_inbound_authorized(
         for endpoint in [&link.source_id, &link.target_id] {
             recheck_live(
                 conn,
-                crate::federation::receive_auth::LANE_LINKS,
+                crate::models::layer_consts::LANE_LINKS,
                 endpoint,
                 authorize,
             )?;

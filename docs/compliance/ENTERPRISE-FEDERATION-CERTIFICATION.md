@@ -2453,6 +2453,7 @@ ruling, ratified under adversarial review.
 - id: AI_MEMORY_FED_REQUIRE_
 - id: AI_MEMORY_FED_REQUIRE_POLICY_CURRENT
 - id: AI_MEMORY_FED_REQUIRE_WRITE_SIG
+- path: src/federation/constants.rs
 - path: src/federation/db_handle.rs
 - path: src/federation/identity/renewal.rs
 - path: src/federation/inbound_attest.rs
@@ -2467,6 +2468,7 @@ ruling, ratified under adversarial review.
 - path: src/federation/receive/legacy.rs
 - path: src/federation/receive/mod.rs
 - path: src/federation/receive/sal.rs
+- path: src/federation/receive_auth/lanes.rs
 - path: src/federation/receive_auth/namespace.rs
 - path: src/federation/receive_auth/transition.rs
 - path: src/federation/sync/ack.rs

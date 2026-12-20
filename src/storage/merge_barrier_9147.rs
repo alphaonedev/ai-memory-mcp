@@ -235,7 +235,7 @@ pub(super) fn federated_delete_authorized_in_tx(
         && !authorize(id, &stored)
     {
         return Err(anyhow::Error::new(InboundByIdNamespaceRefused {
-            lane: crate::federation::receive_auth::LANE_DELETIONS,
+            lane: crate::models::layer_consts::LANE_DELETIONS,
             id: id.to_string(),
             stored_namespace: stored,
         }));

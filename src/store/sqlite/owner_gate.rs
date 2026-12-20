@@ -140,7 +140,7 @@ pub(super) fn assert_caller_owns_for_mutation(
         // with the bare const.
         let owner = stamp.owner_for_display();
         tracing::warn!(
-            target: crate::handlers::AUTHZ_TRACE_TARGET,
+            target: crate::models::layer_consts::AUTHZ_TRACE_TARGET,
             "sal owner-gate refusal on {action}: caller {caller} != owner {owner} (id={id})"
         );
         crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.to_string()
@@ -190,7 +190,7 @@ pub(super) fn owner_refusal_error(
 ) -> StoreError {
     if let execute_owner::ExecuteOwnerRefusal::NotOwner { owner } = refusal {
         tracing::warn!(
-            target: crate::handlers::AUTHZ_TRACE_TARGET,
+            target: crate::models::layer_consts::AUTHZ_TRACE_TARGET,
             "sal owner-gate refusal on {action}: requester != owner {owner} (id={mid})"
         );
     }

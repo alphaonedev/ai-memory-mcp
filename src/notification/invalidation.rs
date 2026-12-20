@@ -57,7 +57,7 @@
 /// The `tracing` target for reflection-invalidation fan-out and the #3324
 /// contaminated auto-stamp (sqlite MCP link tool and the Postgres
 /// `link_signed` twin) — ONE spelling for every emitter.
-pub(crate) const TRACE_TARGET: &str = "notification.invalidation";
+pub(crate) use crate::models::layer_consts::INVALIDATION_TRACE_TARGET as TRACE_TARGET;
 
 use crate::models::ConfidenceSource;
 use crate::models::{Memory, MemoryKind, Tier};

@@ -111,7 +111,7 @@ pub const CURATOR_NAMESPACE: &str = "_curator";
 /// v1.0.0 #3345 — the namespace the per-sweep self-report lands in. One
 /// named const so the writer, the daily rollup, the `--prune-reports`
 /// backlog collapse and the tests all address the same rows.
-pub const CURATOR_REPORTS_NAMESPACE: &str = "_curator/reports";
+pub use crate::models::layer_consts::CURATOR_REPORTS_NAMESPACE;
 
 /// v1.0.0 #3345 — the namespace the DAILY rollup lands in (one row per UTC
 /// date). A child of [`CURATOR_REPORTS_NAMESPACE`], so it inherits the same
