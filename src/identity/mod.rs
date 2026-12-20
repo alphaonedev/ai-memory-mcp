@@ -809,30 +809,6 @@ pub fn require_owned_rows_enabled() -> bool {
     )
 }
 
-/// #1720 B3 — boot-time operator self-lockout guard.
-///
-/// The lockout trap: an operator sets `AI_MEMORY_AGENT_ID` (so read-path
-/// ownership filtering scopes private rows to that caller) on a database
-/// whose pre-existing `scope=private` rows were stamped with a DIFFERENT id
-/// — e.g. a legacy pid-suffixed owner from before #1720 B1, or another
-/// agent's id, or no owner at all. Under enforcement those rows are
-/// invisible to the new caller: the operator is locked out of their own
-/// memories without any signal.
-///
-/// This guard runs once at MCP boot (the primary interactive NHI surface,
-/// and the only one that honors `AI_MEMORY_AGENT_ID` for reads — the HTTP
-/// daemon is multi-tenant and ignores the env id). When the env caller is
-/// unset it is a no-op (trust-all; no lockout is possible). Otherwise it
-/// runs a single indexed COUNT
-/// ([`crate::storage::count_private_rows_hidden_from`]); a non-zero result
-/// emits a loud stderr WARN naming `ai-memory reown` as the fix. If
-/// [`require_owned_rows_enabled`] is set, the same condition is a hard
-/// refusal (returns `Err`) so a strict operator cannot silently boot into a
-/// locked-out state.
-///
-/// Filtering itself is NOT changed here — this is purely an advisory probe
-/// over the rows the existing predicate would hide.
-///
 /// Resolve `agent_id` for a single HTTP request.
 ///
 /// `body` is the (optional) `agent_id` field from `CreateMemory`;
