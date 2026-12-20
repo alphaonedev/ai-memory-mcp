@@ -422,7 +422,7 @@ pub fn reset_for_reowned_row(
     }
     if let Some(owner) = new_owner {
         obj.insert(
-            crate::mcp::param_names::AGENT_ID.to_string(),
+            crate::models::mcp_names::AGENT_ID.to_string(),
             serde_json::Value::String(owner.to_string()),
         );
     }

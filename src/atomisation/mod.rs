@@ -387,10 +387,10 @@ fn admit_atomise_source(source: &Memory, read_caller: Option<&str>) -> Result<()
         crate::governance::audit::record_decision(
             c,
             "refuse",
-            crate::mcp::registry::tool_names::MEMORY_ATOMISE,
+            crate::models::tool_names::MEMORY_ATOMISE,
             "",
             crate::governance::audit::ForensicPayload::new()
-                .ident(crate::mcp::param_names::MEMORY_ID, &source.id)
+                .ident(crate::models::mcp_names::MEMORY_ID, &source.id)
                 .label("reason", reason),
         );
     }

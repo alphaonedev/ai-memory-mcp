@@ -176,9 +176,9 @@ pub fn shutdown_drain_timeout() -> std::time::Duration {
 // [`webhook_events`] below. Pre-sweep these were the last raw-literal
 // holdouts in this array; centralising them closes the drift class.
 pub const WEBHOOK_EVENT_TYPES: &[&str] = &[
-    crate::mcp::registry::tool_names::MEMORY_STORE,
-    crate::mcp::registry::tool_names::MEMORY_PROMOTE,
-    crate::mcp::registry::tool_names::MEMORY_DELETE,
+    crate::models::tool_names::MEMORY_STORE,
+    crate::models::tool_names::MEMORY_PROMOTE,
+    crate::models::tool_names::MEMORY_DELETE,
     webhook_events::MEMORY_LINK_CREATED,
     webhook_events::MEMORY_LINK_INVALIDATED,
     webhook_events::MEMORY_CONSOLIDATED,

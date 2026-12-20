@@ -269,7 +269,7 @@ pub fn authorize_claimed_by(
     // lease bind, so naming the live holder no longer lets a non-holder drive
     // the holder's action (and be audited as the holder).
     crate::coordination_guard::bind_claimed_identity(
-        crate::mcp::param_names::CLAIMED_BY,
+        crate::models::mcp_names::CLAIMED_BY,
         claimed_by,
         principal,
         crate::coordination_guard::TRANSITION_ACTION_OP,

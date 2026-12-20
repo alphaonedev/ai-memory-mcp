@@ -301,11 +301,11 @@ fn module_unit(root: &Path, file: &Path) -> String {
 fn handler_param_reads_are_declared_in_the_tool_schema_3171() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let param_names = const_map(
-        &std::fs::read_to_string(pathpin::pin_file(manifest.join("src/mcp/param_names.rs")))
+        &std::fs::read_to_string(pathpin::pin_file(manifest.join("src/models/mcp_names.rs")))
             .expect("param_names.rs must be readable"),
     );
     let tool_names = const_map(
-        &std::fs::read_to_string(pathpin::pin_file(manifest.join("src/mcp/tool_schema.rs")))
+        &std::fs::read_to_string(pathpin::pin_file(manifest.join("src/models/tool_names.rs")))
             .expect("tool_schema.rs must be readable"),
     );
     assert!(

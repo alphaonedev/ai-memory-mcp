@@ -175,7 +175,7 @@ use super::field_names;
 use super::link::VectorClock;
 use super::memory::{LifecycleState, Memory};
 use crate::identity::verify::AttestLevel;
-use crate::mcp::param_names;
+use crate::models::mcp_names as param_names;
 
 mod attest_and_clock;
 mod node_local_overlay;

@@ -63,7 +63,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use crate::mcp::registry::tool_names;
+use crate::models::tool_names;
 use crate::subscriptions::{
     self, AgentNotifiedEventDetails, ConsolidatedEventDetails, DeleteEventDetails,
     LinkCreatedEventDetails, PromoteEventDetails, webhook_events,

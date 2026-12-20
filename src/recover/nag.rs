@@ -266,7 +266,7 @@ impl Default for CaptureNagWatcher {
 /// happened").
 #[must_use]
 pub fn classify_tool(tool_name: &str) -> ToolKind {
-    use crate::mcp::registry::tool_names as tn;
+    use crate::models::tool_names as tn;
     match tool_name {
         tn::MEMORY_STORE
         | tn::MEMORY_UPDATE

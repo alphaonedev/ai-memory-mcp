@@ -57,7 +57,7 @@ pub fn signed_version_conflict_response() -> axum::response::Response {
         axum::Json(serde_json::json!({
             "code": crate::errors::error_codes::SIGNED_CONFLICT_RENAME_REFUSED,
             "error": SIGNED_VERSION_CONFLICT_REFUSAL,
-            (crate::mcp::param_names::ON_CONFLICT): "version",
+            (crate::models::mcp_names::ON_CONFLICT): "version",
         })),
     )
         .into_response()

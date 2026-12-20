@@ -132,7 +132,7 @@ fn memory_10379() -> Memory {
         content: BODY_ATTESTED_10379.to_string(),
         created_at: now.clone(),
         updated_at: now,
-        metadata: json!({ crate::mcp::param_names::AGENT_ID: AGENT_ATTESTED_10379 }),
+        metadata: json!({ crate::models::mcp_names::AGENT_ID: AGENT_ATTESTED_10379 }),
         ..Memory::default()
     }
 }
