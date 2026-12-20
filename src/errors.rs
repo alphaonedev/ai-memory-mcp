@@ -235,6 +235,8 @@ pub(crate) mod auth_messages;
 pub(crate) mod governance_refusal;
 pub(crate) mod import_messages;
 mod messages;
+pub mod quota_error;
+pub mod version_conflict;
 pub use messages::msg;
 
 #[allow(dead_code)]
@@ -353,7 +355,7 @@ pub enum MemoryError {
     /// closed vocabulary: the caller needs the limit name and the numbers, so
     /// the MCP funnel passes it through unchanged (wire slug
     /// `QUOTA_EXCEEDED`, the same code the HTTP 429 envelope carries).
-    QuotaExceeded(crate::quotas::QuotaError),
+    QuotaExceeded(crate::errors::quota_error::QuotaError),
     /// #4400 — a mutating operation refused while this process's flat audit
     /// trail is not recording (`AI_MEMORY_REQUIRE_AUDIT_TRAIL`). Our own text,
     /// passed through unchanged; HTTP 503 because it clears itself.
@@ -636,15 +638,15 @@ impl From<anyhow::Error> for MemoryError {
         }
         // #3713 — the optimistic-concurrency conflict (`memory_update`'s
         // `expected_version`) is our own typed root; keep its text.
-        if let Some(vc) = e.downcast_ref::<crate::storage::VersionConflict>() {
+        if let Some(vc) = e.downcast_ref::<crate::errors::version_conflict::VersionConflict>() {
             return Self::Conflict(vc.to_string());
         }
         // #3713 — the offload store's typed verdicts (`anyhow!(OffloadError)`
         // keeps the concrete type downcastable): not-found stays a
         // not-found, the policy cap is the caller's input, and a failed
         // integrity / signature check is a refusal — all our own text.
-        if let Some(oe) = e.downcast_ref::<crate::offload::OffloadError>() {
-            use crate::offload::OffloadError as OE;
+        if let Some(oe) = e.downcast_ref::<crate::errors::governance_refusal::OffloadError>() {
+            use crate::errors::governance_refusal::OffloadError as OE;
             return match oe {
                 OE::NotFound { .. } => Self::NotFound(oe.to_string()),
                 OE::SizeLimitExceeded { .. } => Self::ValidationFailed(oe.to_string()),
@@ -661,7 +663,9 @@ impl From<anyhow::Error> for MemoryError {
         // every callsite having to downcast manually. Kept as a
         // generic fall-through to `DatabaseError` for all other
         // anyhow chains so this conversion stays additive.
-        if let Some(refusal) = e.downcast_ref::<crate::storage::GovernanceRefusal>() {
+        if let Some(refusal) =
+            e.downcast_ref::<crate::errors::governance_refusal::GovernanceRefusal>()
+        {
             return Self::RefusedByGovernance(refusal.reason.clone());
         }
         // #963 Phase 2 — the gate-evaluator refusal envelope (typed
@@ -752,11 +756,11 @@ impl From<serde_json::Error> for MemoryError {
 /// #3713 — a quota check splits into OUR refusal (pass-through) and the
 /// substrate read that failed underneath it (foreign, classified like any
 /// other `anyhow` chain).
-impl From<crate::quotas::QuotaCheckError> for MemoryError {
-    fn from(e: crate::quotas::QuotaCheckError) -> Self {
+impl From<crate::errors::quota_error::QuotaCheckError> for MemoryError {
+    fn from(e: crate::errors::quota_error::QuotaCheckError) -> Self {
         match e {
-            crate::quotas::QuotaCheckError::Quota(q) => Self::QuotaExceeded(q),
-            crate::quotas::QuotaCheckError::Sql(inner) => Self::from(inner),
+            crate::errors::quota_error::QuotaCheckError::Quota(q) => Self::QuotaExceeded(q),
+            crate::errors::quota_error::QuotaCheckError::Sql(inner) => Self::from(inner),
         }
     }
 }

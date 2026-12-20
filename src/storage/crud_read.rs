@@ -306,24 +306,7 @@ pub use crate::models::vocab::FOLD_CHUNK_MEMORIES;
 /// has drifted. Carries both expected + current so the caller can
 /// surface a useful diagnostic and choose between re-read+re-apply
 /// or bubbling CONFLICT upstream.
-#[derive(Debug, Clone)]
-pub struct VersionConflict {
-    pub id: String,
-    pub expected: i64,
-    pub current: i64,
-}
-
-impl std::fmt::Display for VersionConflict {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "CONFLICT: memory {} expected_version={} but stored version={}",
-            self.id, self.expected, self.current
-        )
-    }
-}
-
-impl std::error::Error for VersionConflict {}
+pub use crate::errors::version_conflict::VersionConflict;
 
 pub use crate::store::sal_types::{InvalidTransition, consolidate_source_hidden};
 

@@ -103,7 +103,7 @@ COMMIT/ROLLBACK — this is the SQLite analogue of
 write could otherwise pass the check and then both increment the
 counter past the cap).
 
-The three refusal shapes ([`QuotaLimit`](../src/quotas.rs)):
+The three refusal shapes ([`QuotaLimit`](../src/errors/quota_error.rs)):
 
 - `QuotaLimit::MemoriesPerDay` — the pending memory_store would push
   `current_memories_today + 1 > max_memories_per_day`.
@@ -113,7 +113,7 @@ The three refusal shapes ([`QuotaLimit`](../src/quotas.rs)):
 - `QuotaLimit::LinksPerDay` — the pending link_create would push
   `current_links_today + 1 > max_links_per_day`.
 
-Refusals raise [`QuotaError`](../src/quotas.rs)
+Refusals raise [`QuotaError`](../src/errors/quota_error.rs)
 (carried as `QuotaCheckError::Quota`) which the MCP / HTTP layers
 map to the `QUOTA_EXCEEDED` diagnostic. The error envelope carries
 `agent_id`, `limit` (lower-snake-case name), `current`, `max` — the
