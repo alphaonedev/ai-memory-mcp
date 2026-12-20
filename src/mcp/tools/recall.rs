@@ -279,7 +279,9 @@ pub async fn handle_recall_with_pre_recall_hook(
 #[cfg(feature = "sal-postgres")]
 pub(crate) use super::recall_decorate::attest_rank;
 pub use super::recall_decorate::decorate_memory_many;
+// Kept for rustdoc intra-doc links in `store/traits.rs` and `store/postgres/links_ops.rs` until 3A-1a / 3A-4b rewire them.
 #[cfg(feature = "sal")]
+#[allow(unused_imports)]
 pub(crate) use super::recall_decorate::latest_link_attest_level_many;
 #[cfg(test)]
 use super::recall_decorate::{VALIDITY_AS_OF_BUCKET_SECS, provenance_tier, scheduled_validity};

@@ -9,7 +9,7 @@
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::io::{Read, Write};
+use std::io::Read;
 
 use crate::config::{ResolvedTranscriptLifecycle, TranscriptsConfig};
 
@@ -19,7 +19,8 @@ const LIFECYCLE_TRACE_TARGET: &str = "transcripts.lifecycle";
 
 /// Default zstd compression level. Matches `cli::logs::zstd_compress`
 /// for cross-codebase consistency.
-pub(crate) const ZSTD_LEVEL: i32 = 3;
+#[cfg(feature = "sal-postgres")]
+pub(crate) use crate::storage::sqlite_transcripts::ZSTD_LEVEL;
 
 /// v0.7.0 I1 hardening — hard cap on the size of a single decompressed
 /// transcript. A pathological zstd blob (e.g. 1 KB compressed → 1 GB
@@ -32,79 +33,7 @@ pub(crate) const ZSTD_LEVEL: i32 = 3;
 /// chasing magic numbers across modules.
 pub const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
 
-/// Lightweight handle for a stored transcript. Does NOT carry the blob
-/// itself — callers fetch the decompressed content on demand via
-/// [`fetch`]. The [`Transcript`] handle is what insert/list operations
-/// return so the (potentially multi-MB) payload doesn't need to flow
-/// through every API surface.
-#[derive(Debug, Clone)]
-pub struct Transcript {
-    pub id: String,
-    pub namespace: String,
-    pub created_at: String,
-    pub expires_at: Option<String>,
-    pub compressed_size: i64,
-    pub original_size: i64,
-}
-
-/// Compress `content` with zstd-3 and write a row to `memory_transcripts`.
-///
-/// `ttl` is interpreted as a duration from "now"; `None` means no
-/// expiry (the row is retained until explicitly deleted by I3's
-/// archive-prune sweeper).
-///
-/// The returned [`Transcript`] handle lets callers persist the id +
-/// metadata (e.g. into the I2 join table) without re-reading the row.
-///
-/// # Errors
-///
-/// Returns an error if zstd encoding fails (out-of-memory) or the
-/// SQLite INSERT fails (disk full, schema mismatch, etc.).
-pub fn store(
-    conn: &Connection,
-    namespace: &str,
-    content: &str,
-    ttl: Option<Duration>,
-) -> Result<Transcript> {
-    let id = uuid::Uuid::new_v4().to_string();
-    let now = Utc::now();
-    let created_at = now.to_rfc3339();
-    let expires_at = ttl.map(|d| (now + d).to_rfc3339());
-
-    let original_size =
-        i64::try_from(content.len()).context("transcript content length overflows i64")?;
-    let blob = zstd_compress(content.as_bytes())
-        .context("zstd compression failed for transcript content")?;
-    let compressed_size =
-        i64::try_from(blob.len()).context("compressed transcript length overflows i64")?;
-
-    conn.execute(
-        "INSERT INTO memory_transcripts (
-            id, namespace, created_at, expires_at,
-            compressed_size, original_size, zstd_level, content_blob
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            id,
-            namespace,
-            created_at,
-            expires_at,
-            compressed_size,
-            original_size,
-            ZSTD_LEVEL,
-            blob,
-        ],
-    )
-    .context("INSERT into memory_transcripts failed")?;
-
-    Ok(Transcript {
-        id,
-        namespace: namespace.to_string(),
-        created_at,
-        expires_at,
-        compressed_size,
-        original_size,
-    })
-}
+pub use crate::storage::sqlite_transcripts::{Transcript, store};
 
 /// Fetch + decompress the transcript identified by `id`. Returns
 /// `Ok(None)` when no row matches; callers treat that as "transcript
@@ -134,38 +63,7 @@ pub fn fetch(conn: &Connection, id: &str) -> Result<Option<String>> {
     Ok(Some(text))
 }
 
-/// v0.7.0 I4 — fetch the lightweight metadata for a transcript without
-/// pulling the (potentially multi-MB) decompressed content blob.
-/// Returns `Ok(None)` when no row matches, mirroring [`fetch`]. The
-/// `Transcript` handle carries `created_at`, `compressed_size`, and
-/// `original_size`, which I4's `memory_replay` joins with the I2
-/// link spans to assemble a per-transcript metadata block.
-///
-/// # Errors
-///
-/// Returns an error when the SELECT fails (disk I/O, schema drift).
-pub fn fetch_metadata(conn: &Connection, id: &str) -> Result<Option<Transcript>> {
-    let row = conn
-        .query_row(
-            "SELECT id, namespace, created_at, expires_at,
-                    compressed_size, original_size
-               FROM memory_transcripts WHERE id = ?1",
-            params![id],
-            |r| {
-                Ok(Transcript {
-                    id: r.get(0)?,
-                    namespace: r.get(1)?,
-                    created_at: r.get(2)?,
-                    expires_at: r.get(3)?,
-                    compressed_size: r.get(4)?,
-                    original_size: r.get(5)?,
-                })
-            },
-        )
-        .optional()
-        .context("SELECT memory_transcripts metadata failed")?;
-    Ok(row)
-}
+pub use crate::storage::sqlite_transcripts::fetch_metadata;
 
 /// Delete every row whose `expires_at` is in the past (relative to
 /// "now"). Returns the number of rows removed.
@@ -189,124 +87,9 @@ pub fn purge_expired(conn: &Connection) -> Result<usize> {
     Ok(n)
 }
 
-/// v0.7.0 I2 — provenance edge between a memory and a transcript span.
-///
-/// Establishes that `memory_id` was extracted (or otherwise derived)
-/// from the transcript identified by `transcript_id`. The optional
-/// (`span_start`, `span_end`) byte offsets address a sub-region of the
-/// decompressed transcript; both `None` means "the whole transcript".
-/// Offsets are 0-based byte positions into the UTF-8 decompressed
-/// bytes, half-open `[start, end)` per the usual Rust slicing
-/// convention.
-///
-/// The PRIMARY KEY on the join table is `(memory_id, transcript_id)`,
-/// so a memory can only be linked to a given transcript once. Callers
-/// that need to record multiple disjoint spans from the same transcript
-/// should merge them into a single bounding pair upstream.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TranscriptLink {
-    pub memory_id: String,
-    pub transcript_id: String,
-    pub span_start: Option<i64>,
-    pub span_end: Option<i64>,
-}
-
-/// Insert (or replace) a provenance edge between a memory and a
-/// transcript. Both ids must already exist in their respective tables —
-/// the foreign keys are enforced (`PRAGMA foreign_keys = ON` is set on
-/// every connection opened by [`crate::db::open`]).
-///
-/// Uses `INSERT OR REPLACE` so re-linking the same `(memory_id,
-/// transcript_id)` pair with a different span is a no-fuss update; the
-/// I-track currently has no caller that needs to detect the duplicate.
-///
-/// # Errors
-///
-/// Returns an error when the INSERT fails — most commonly a foreign-key
-/// violation (one of the ids is unknown or has been deleted), or a
-/// disk-write failure.
-pub fn link_transcript(
-    conn: &Connection,
-    memory_id: &str,
-    transcript_id: &str,
-    span_start: Option<i64>,
-    span_end: Option<i64>,
-) -> Result<()> {
-    conn.execute(
-        "INSERT OR REPLACE INTO memory_transcript_links (
-            memory_id, transcript_id, span_start, span_end
-         ) VALUES (?1, ?2, ?3, ?4)",
-        params![memory_id, transcript_id, span_start, span_end],
-    )
-    .context("INSERT into memory_transcript_links failed")?;
-    Ok(())
-}
-
-/// Return every transcript provenance edge for a given memory.
-///
-/// Order is stable on `transcript_id` so callers (notably I4's
-/// `memory_replay`) get a deterministic replay sequence.
-///
-/// # Errors
-///
-/// Returns an error when the SELECT or row decoding fails.
-pub fn transcripts_for_memory(conn: &Connection, memory_id: &str) -> Result<Vec<TranscriptLink>> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT memory_id, transcript_id, span_start, span_end
-             FROM memory_transcript_links
-             WHERE memory_id = ?1
-             ORDER BY transcript_id",
-        )
-        .context("PREPARE transcripts_for_memory failed")?;
-    let rows = stmt
-        .query_map(params![memory_id], row_to_link)
-        .context("QUERY transcripts_for_memory failed")?;
-    let mut out = Vec::new();
-    for r in rows {
-        out.push(r.context("decode transcripts_for_memory row")?);
-    }
-    Ok(out)
-}
-
-/// Return every memory derived from a given transcript.
-///
-/// Order is stable on `memory_id` so the fan-in is deterministic for
-/// downstream tooling (e.g. archive sweepers in I3).
-///
-/// # Errors
-///
-/// Returns an error when the SELECT or row decoding fails.
-pub fn memories_for_transcript(
-    conn: &Connection,
-    transcript_id: &str,
-) -> Result<Vec<TranscriptLink>> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT memory_id, transcript_id, span_start, span_end
-             FROM memory_transcript_links
-             WHERE transcript_id = ?1
-             ORDER BY memory_id",
-        )
-        .context("PREPARE memories_for_transcript failed")?;
-    let rows = stmt
-        .query_map(params![transcript_id], row_to_link)
-        .context("QUERY memories_for_transcript failed")?;
-    let mut out = Vec::new();
-    for r in rows {
-        out.push(r.context("decode memories_for_transcript row")?);
-    }
-    Ok(out)
-}
-
-fn row_to_link(row: &rusqlite::Row<'_>) -> rusqlite::Result<TranscriptLink> {
-    Ok(TranscriptLink {
-        memory_id: row.get(0)?,
-        transcript_id: row.get(1)?,
-        span_start: row.get(2)?,
-        span_end: row.get(3)?,
-    })
-}
+pub use crate::storage::sqlite_transcripts::{
+    TranscriptLink, link_transcript, memories_for_transcript, transcripts_for_memory,
+};
 
 /// v0.7.0 I3 — outcome of one [`sweep_transcript_lifecycle`] pass.
 ///
@@ -549,15 +332,8 @@ fn should_archive(
     Ok(alive == 0)
 }
 
-pub(crate) fn zstd_compress(input: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(input.len() / 4 + 64);
-    {
-        let mut encoder = zstd::stream::write::Encoder::new(&mut out, ZSTD_LEVEL)?;
-        encoder.write_all(input)?;
-        encoder.finish()?;
-    }
-    Ok(out)
-}
+#[cfg(any(test, feature = "sal-postgres"))]
+pub(crate) use crate::storage::sqlite_transcripts::zstd_compress;
 
 /// v0.7.0 I1 hardening — bounded zstd decoder.
 ///
