@@ -211,6 +211,25 @@ pub fn apply_session_recency_boost(
     apply_session_recency_boost_with_min_score(results, session_id, tracker, None)
 }
 
+/// Filter scored recall candidates by an optional finite non-negative floor
+/// without depending upward on `cli::recall::filters::apply_min_score_filter`.
+/// Token-for-token parity with `src/cli/recall/filters.rs::apply_min_score_filter`.
+fn apply_min_score_filter(
+    results: Vec<(Memory, f64)>,
+    min_score: Option<f64>,
+) -> Vec<(Memory, f64)> {
+    let Some(threshold) = min_score else {
+        return results;
+    };
+    if !threshold.is_finite() || threshold.is_sign_negative() {
+        return Vec::new();
+    }
+    results
+        .into_iter()
+        .filter(|(_, score)| score.is_finite() && *score >= threshold)
+        .collect()
+}
+
 /// v1.0.1 #10741 — apply the #518 session-recency boost, filter by the
 /// optional `min_score` relevance floor, and record **only** the surviving
 /// candidates into the session ring so dropped low-score filler rows cannot
@@ -223,7 +242,7 @@ pub fn apply_session_recency_boost_with_min_score(
     min_score: Option<f64>,
 ) -> Vec<(Memory, f64)> {
     let Some(sid) = session_id.filter(|s| !s.is_empty() && s.len() <= MAX_SESSION_ID_BYTES) else {
-        return crate::cli::recall::apply_min_score_filter(results, min_score);
+        return apply_min_score_filter(results, min_score);
     };
     let mut boosted: Vec<(Memory, f64)> = tracker.with_recent_ids(sid, |is_recent| {
         results
@@ -239,7 +258,7 @@ pub fn apply_session_recency_boost_with_min_score(
             .collect()
     });
     boosted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let surviving = crate::cli::recall::apply_min_score_filter(boosted, min_score);
+    let surviving = apply_min_score_filter(boosted, min_score);
     tracker.record(sid, surviving.iter().map(|(m, _)| m.id.clone()));
     surviving
 }

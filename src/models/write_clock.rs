@@ -178,7 +178,7 @@ impl WriteClock {
         } else {
             t
         };
-        let floored = crate::storage::truncate_to_microseconds(folded);
+        let floored = crate::models::sal_pure::truncate_to_microseconds(folded);
         if !RFC3339_YEARS.contains(&chrono::Datelike::year(&floored)) {
             return Err(WriteClockError::YearOutOfRange {
                 what: what.to_owned(),
