@@ -56,6 +56,12 @@ macro_rules! cli_config_path {
     };
 }
 
+/// Lifted federation-gate modules (#10749) kept under the same cleartext-msg
+/// and secret-binding scan coverage as `src/federation`.
+const LIFTED_FED_MODEL_DTO: &str = "src/models/federation_store_dto.rs";
+const LIFTED_FED_SQLITE_HELPERS: &str = "src/storage/sqlite_federation_helpers.rs";
+const LIFTED_FED_STORE_HELPERS: &str = "src/store/sal_reflect/fed_helpers.rs";
+
 /// Files whose assertion messages get the full secret-binding check.
 const SCANNED_FILES: &[&str] = &[
     "src/cli/agents.rs",
@@ -117,6 +123,9 @@ const SCANNED_FILES: &[&str] = &[
     concat!("src", "/cli/rules/commands_tests.rs"),
     concat!("src", "/cli/rules/signing_tests.rs"),
     concat!("src", "/cli/rules/keygen_tests.rs"),
+    LIFTED_FED_MODEL_DTO,
+    LIFTED_FED_SQLITE_HELPERS,
+    LIFTED_FED_STORE_HELPERS,
 ];
 
 /// Roots (directories or files) over which the class rule holds. Widening
@@ -125,6 +134,9 @@ const SCANNED_FILES: &[&str] = &[
 const CLASS_ROOTS: &[&str] = &[
     "src/cli",
     "src/federation",
+    LIFTED_FED_MODEL_DTO,
+    LIFTED_FED_SQLITE_HELPERS,
+    LIFTED_FED_STORE_HELPERS,
     "src/handlers",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
@@ -140,6 +152,9 @@ const CLASS_ROOTS: &[&str] = &[
 const STRICT_LEAK_ECHO_ROOTS: &[&str] = &[
     "src/cli/",
     "src/federation/",
+    LIFTED_FED_MODEL_DTO,
+    LIFTED_FED_SQLITE_HELPERS,
+    LIFTED_FED_STORE_HELPERS,
     "src/handlers/",
     "src/daemon_runtime/",
     "src/daemon_runtime.rs",

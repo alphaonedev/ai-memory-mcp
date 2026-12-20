@@ -335,6 +335,7 @@ pub mod schema_guard;
 /// ladder-only relation is absent; this module reports that skip instead
 /// of letting the tail stamp assert integrity controls that never ran.
 pub mod schema_integrity;
+pub(crate) mod sqlite_federation_helpers;
 /// v1.0.0 (#3510, extracted from #3508) — the ONE whole-database integrity
 /// verdict for a SQLite corpus. `PRAGMA integrity_check` silently degrades to
 /// a PARTIAL check whenever a root-less schema object (a VIEW, a virtual

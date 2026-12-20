@@ -56,7 +56,7 @@ async fn federated_gate_in_tx(
             .await
             .map_err(|e| to_store_err("federated set_namespace_standard owner", e))?;
     let actor = actor_for(owner.flatten().as_deref());
-    crate::federation::ns_meta_ancestor_gate::federated_bind_admission(
+    crate::store::sal_reflect::fed_helpers::federated_bind_admission(
         actor.as_deref(),
         namespace,
         &binding,
@@ -147,7 +147,7 @@ pub(crate) async fn set_namespace_standard_gated(
     // same tx; a refusal drops the tx, rolling the write back).
     if let Some((actor, before)) = federated {
         let after = ns_standard_ancestor_4356::governing_ancestor_in_tx(&mut tx, namespace).await?;
-        crate::federation::ns_meta_ancestor_gate::federated_reparent_admission(
+        crate::store::sal_reflect::fed_helpers::federated_reparent_admission(
             actor.as_deref(),
             &before,
             &after,

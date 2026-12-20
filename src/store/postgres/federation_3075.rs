@@ -204,7 +204,7 @@ impl PostgresStore {
         let stored_ref = stored_kind_ns
             .as_ref()
             .map(|(kind, ns)| (*kind, ns.as_str()));
-        if !crate::federation::receive_auth::inbound_checkpoint_kind_authorized(
+        if !crate::store::sal_reflect::fed_helpers::inbound_checkpoint_kind_authorized(
             incoming.condition_type,
             &incoming.namespace,
             stored_ref,

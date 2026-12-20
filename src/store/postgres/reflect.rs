@@ -194,7 +194,7 @@ impl PostgresStore {
             // record so a downstream auditor sees WHERE the depth
             // came from. Mirrors the SQLite parity path.
             let cross_peer_refusal =
-                crate::federation::reflection_bookkeeping::enforce_local_cap_on_derived(
+                crate::models::federation_store_dto::enforce_local_cap_on_derived(
                     new_depth_u32,
                     cap,
                     &sources,

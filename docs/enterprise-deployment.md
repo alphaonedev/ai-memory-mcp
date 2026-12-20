@@ -581,7 +581,7 @@ Operator overrides:
 
 The vector-clock merge handles concurrent writes via standard
 CRDT-lite semantics (`src/federation/vector_clock.rs`). The
-[`enforce_local_cap_on_derived`](../src/federation/reflection_bookkeeping.rs)
+[`enforce_local_cap_on_derived`](../src/models/federation_store_dto.rs)
 function is the additional
 v0.7.0 guard against depth-cap laundering across peers — even if a
 sending peer's `max_reflection_depth` is higher, the receiving peer

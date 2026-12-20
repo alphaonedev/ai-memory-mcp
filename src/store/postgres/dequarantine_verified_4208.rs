@@ -27,7 +27,7 @@ impl PostgresStore {
         verified_inbound: &Memory,
     ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
-        if crate::federation::peer_reputation::disable_auto_dequarantine_enabled() {
+        if crate::models::dequarantine::disable_auto_dequarantine_enabled() {
             return Ok(false);
         }
         let mut tx = self
@@ -46,7 +46,7 @@ impl PostgresStore {
         };
         let persisted = Self::row_to_memory(&row)?;
         if persisted.lifecycle_state != LifecycleState::Quarantined
-            || crate::federation::peer_reputation::is_peer_reputation_quarantined(&persisted)
+            || crate::models::dequarantine::is_peer_reputation_quarantined(&persisted)
             || !crate::models::persisted_is_verified_unit(&persisted, verified_inbound)
         {
             let _ = tx.rollback().await;

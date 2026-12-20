@@ -27,7 +27,7 @@ pub(super) fn local_derived_stamped_metadata(
     crate::models::stamp_local_version_vector(
         &mut stamped,
         prior_stored_metadata,
-        crate::federation::identity::resolver::local_node_identity(),
+        crate::identity::node_id::local_node_identity(),
         &updated_at.instant().to_rfc3339(),
         write_now.instant(),
     );

@@ -31,63 +31,22 @@
 
 use std::collections::HashSet;
 
-use anyhow::Result;
-use rusqlite::{Connection, params};
-
-use crate::models::{LifecycleState, Memory, MemoryLinkRelation};
-use crate::storage::{
-    CONTAMINATION_METADATA_KEY, LINEAGE_MAX_DEPTH, StampAuthority, contamination_marker,
+pub use crate::models::federation_store_dto::InboundTaintOp;
+pub(crate) use crate::models::federation_store_dto::{
+    REASON_INBOUND_ANCESTOR, REASON_KEY, TRACE_TARGET, is_lineage_relation,
 };
-
-/// Tracing target for inbound ancestor taint events (identifying fields only;
-/// never logs memory content or secrets).
-pub(crate) const TRACE_TARGET: &str = "federation.inbound_taint";
-
-/// Metadata key / value recorded inside `metadata.contamination` when a row is
-/// tainted by this inbound guard.
-pub(crate) const REASON_KEY: &str = "reason";
-pub(crate) const REASON_INBOUND_ANCESTOR: &str = "inbound_ancestor_contaminated";
+use crate::models::{LifecycleState, Memory};
+#[cfg(feature = "sal")]
+#[allow(unused_imports)]
+pub(crate) use crate::storage::sqlite_federation_helpers::inbound_taint_op_sqlite;
+pub(crate) use crate::storage::sqlite_federation_helpers::{
+    find_contaminated_ancestor_sqlite, propagate_inbound_link_taint_sqlite,
+    stamp_inbound_contaminated_sqlite,
+};
+use crate::storage::{CONTAMINATION_METADATA_KEY, contamination_marker};
 
 /// Metadata key holding inline consolidation/derivation parent IDs (`#1784`).
 const META_KEY_DERIVED_FROM: &str = "derived_from";
-
-/// Operations routed through `MemoryStore::inbound_taint_op` so both SQLite
-/// and PostgreSQL share one narrow trait surface.
-#[derive(Debug, Clone, Copy)]
-pub enum InboundTaintOp<'a> {
-    /// Return `Some(contaminated_ancestor_id)` if `memory_id` has any locally
-    /// `contaminated` provenance ancestor (checking `extra_parents` plus local
-    /// `memory_links` up to [`LINEAGE_MAX_DEPTH`]).
-    FindContaminatedAncestor {
-        memory_id: &'a str,
-        extra_parents: &'a [String],
-    },
-    /// Stamp `memory_id` (and any of its local provenance descendants)
-    /// `Contaminated` with `contaminated_from`. Returns `Some(memory_id)` if
-    /// `memory_id` was stamped, `None` otherwise.
-    StampContaminated {
-        memory_id: &'a str,
-        contaminated_from: &'a str,
-    },
-    /// After applying an inbound link `(source_id -> target_id, relation)`,
-    /// if `relation` is a provenance edge and `target_id` is locally
-    /// `contaminated`, stamp `source_id` and its local provenance descendants.
-    /// Returns `Some(source_id)` if `source_id` was stamped, `None` otherwise.
-    PropagateLink {
-        source_id: &'a str,
-        target_id: &'a str,
-        relation: &'a str,
-    },
-}
-
-/// Returns `true` iff `relation` is in the provenance subset
-/// `P = {derived_from, reflects_on, derives_from}`.
-#[must_use]
-pub(crate) fn is_lineage_relation(relation: &str) -> bool {
-    MemoryLinkRelation::LINEAGE
-        .iter()
-        .any(|r| r.as_str() == relation)
-}
 
 /// Collect deduplicated parent IDs referenced inline by `mem`
 /// (`metadata.derived_from`, `citations`) or by same-batch inbound links
@@ -164,170 +123,6 @@ pub(crate) fn mark_memory_contaminated(mem: &mut Memory, contaminated_from: &str
         "federation receive: auto-stamped inbound descendant contaminated because \
          a local provenance ancestor is contaminated (#10646 G-05)"
     );
-}
-
-/// Check whether `id` exists locally on SQLite with `lifecycle_state = 'contaminated'`.
-fn is_contaminated_sqlite(conn: &Connection, id: &str) -> Result<bool> {
-    Ok(crate::db::get_any(conn, id)?
-        .is_some_and(|m| m.lifecycle_state == LifecycleState::Contaminated))
-}
-
-/// Find any locally `contaminated` provenance ancestor of `memory_id` on
-/// SQLite, checking:
-/// 1. Direct candidate parents in `extra_parents` (and their bounded local
-///    provenance ancestors via `lineage_ancestors`), and
-/// 2. Existing local provenance ancestors of `memory_id` in `memory_links`.
-pub(crate) fn find_contaminated_ancestor_sqlite(
-    conn: &Connection,
-    memory_id: &str,
-    extra_parents: &[String],
-) -> Result<Option<String>> {
-    let mut visited = HashSet::<String>::new();
-
-    for parent_id in extra_parents {
-        if visited.insert(parent_id.clone()) && is_contaminated_sqlite(conn, parent_id)? {
-            return Ok(Some(parent_id.clone()));
-        }
-        if let Ok(ancestors) = crate::storage::lineage_ancestors(conn, parent_id, LINEAGE_MAX_DEPTH)
-        {
-            for node in ancestors {
-                if visited.insert(node.id.clone()) && is_contaminated_sqlite(conn, &node.id)? {
-                    return Ok(Some(node.id));
-                }
-            }
-        }
-    }
-
-    if let Ok(ancestors) = crate::storage::lineage_ancestors(conn, memory_id, LINEAGE_MAX_DEPTH) {
-        for node in ancestors {
-            if visited.insert(node.id.clone()) && is_contaminated_sqlite(conn, &node.id)? {
-                return Ok(Some(node.id));
-            }
-        }
-    }
-
-    Ok(None)
-}
-
-/// Stamp `memory_id` (and any of its local provenance descendants) `Contaminated`
-/// on SQLite when an inbound row or link connects it to a locally-contaminated
-/// ancestor.
-///
-/// Idempotent and non-destructive: skips rows already `Contaminated`,
-/// `Quarantined`, or `Tombstoned`, and bumps `version = version + 1`.
-pub(crate) fn stamp_inbound_contaminated_sqlite(
-    conn: &Connection,
-    memory_id: &str,
-    contaminated_from: &str,
-) -> Result<bool> {
-    crate::storage::record_stop::gate_storage_conn(conn)?;
-    let Some(existing) = crate::db::get_any(conn, memory_id)? else {
-        return Ok(false);
-    };
-    let cur = existing.lifecycle_state;
-    let cur_str = cur.as_str();
-    let mut stamped_self = false;
-    if cur != LifecycleState::Contaminated && !cur.is_system_only() {
-        let now = chrono::Utc::now().to_rfc3339();
-        let extra = [(
-            REASON_KEY,
-            serde_json::Value::String(REASON_INBOUND_ANCESTOR.to_string()),
-        )];
-        let mut meta = if existing.metadata.is_object() {
-            existing.metadata
-        } else {
-            serde_json::json!({})
-        };
-        if let Some(map) = meta.as_object_mut() {
-            map.insert(
-                CONTAMINATION_METADATA_KEY.to_string(),
-                contamination_marker::build(cur, contaminated_from, &now, &extra),
-            );
-        }
-        let meta_ser = serde_json::to_string(&meta)?;
-        let n = conn.execute(
-            "UPDATE memories SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, \
-             version = version + 1 WHERE id = ?4 AND lifecycle_state = ?5",
-            params![
-                LifecycleState::Contaminated.as_str(),
-                meta_ser,
-                now,
-                memory_id,
-                cur_str
-            ],
-        )?;
-        stamped_self = n == 1;
-        if stamped_self {
-            tracing::warn!(
-                target: TRACE_TARGET,
-                memory_id = %memory_id,
-                contaminated_from = %contaminated_from,
-                "federation receive: stamped local row contaminated from inbound \
-                 contaminated ancestor (#10646 G-05)"
-            );
-        }
-    }
-    // Cascade to any local provenance descendants of `memory_id` as well.
-    let _ = crate::storage::stamp_contaminated_descendants_as(
-        conn,
-        memory_id,
-        LINEAGE_MAX_DEPTH,
-        StampAuthority::Admin,
-    )?;
-    Ok(stamped_self)
-}
-
-/// After applying an inbound link `(source_id -> target_id, relation)` on
-/// SQLite, if `relation` is a provenance edge and `target_id` is locally
-/// `contaminated`, stamp `source_id` and its local descendants `Contaminated`.
-pub(crate) fn propagate_inbound_link_taint_sqlite(
-    conn: &Connection,
-    source_id: &str,
-    target_id: &str,
-    relation: &str,
-) -> Result<bool> {
-    if !is_lineage_relation(relation) {
-        return Ok(false);
-    }
-    if !is_contaminated_sqlite(conn, target_id)? {
-        return Ok(false);
-    }
-    stamp_inbound_contaminated_sqlite(conn, source_id, target_id)
-}
-
-/// Dispatch [`InboundTaintOp`] against a SQLite connection.
-#[cfg(feature = "sal")]
-pub(crate) fn inbound_taint_op_sqlite(
-    conn: &Connection,
-    op: InboundTaintOp<'_>,
-) -> Result<Option<String>> {
-    match op {
-        InboundTaintOp::FindContaminatedAncestor {
-            memory_id,
-            extra_parents,
-        } => find_contaminated_ancestor_sqlite(conn, memory_id, extra_parents),
-        InboundTaintOp::StampContaminated {
-            memory_id,
-            contaminated_from,
-        } => {
-            if stamp_inbound_contaminated_sqlite(conn, memory_id, contaminated_from)? {
-                Ok(Some(memory_id.to_string()))
-            } else {
-                Ok(None)
-            }
-        }
-        InboundTaintOp::PropagateLink {
-            source_id,
-            target_id,
-            relation,
-        } => {
-            if propagate_inbound_link_taint_sqlite(conn, source_id, target_id, relation)? {
-                Ok(Some(source_id.to_string()))
-            } else {
-                Ok(None)
-            }
-        }
-    }
 }
 
 #[cfg(test)]
