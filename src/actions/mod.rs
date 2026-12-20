@@ -181,17 +181,7 @@ pub fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<Action>> {
 /// Canonical wire-message for an illegal coordination transition,
 /// shared byte-for-byte by the SAL sqlite + postgres adapters and the
 /// MCP handler (pm-v3.1: one spelling of the magic string, not three).
-#[must_use]
-pub fn illegal_transition_detail(
-    from: crate::models::ActionState,
-    to: crate::models::ActionState,
-) -> String {
-    format!(
-        "illegal action transition: {} -> {}",
-        from.as_str(),
-        to.as_str()
-    )
-}
+pub use crate::models::sal_pure::illegal_transition_detail;
 
 /// State-guarded transition of one action. Fetches the current state,
 /// validates `from → to` via [`crate::models::ActionState::can_transition_to`],
@@ -258,28 +248,7 @@ pub fn transition(
 /// of a transition that local state has already moved past (#1718 hazard H1:
 /// the action state machine is non-monotonic, so the target state alone is not
 /// a safe idempotency key — the *expected source* state is the guard).
-#[derive(Debug, Clone)]
-pub enum CasOutcome {
-    /// No `actions` row matched the id.
-    NotFound,
-    /// The row exists but its current state is not the expected `from` state —
-    /// the compare-and-swap guard rejected the transition. Carries the actual
-    /// current state for the caller's causal-ordering decision.
-    StateMismatch {
-        /// The action's actual current state (≠ the expected `from`).
-        current: crate::models::ActionState,
-    },
-    /// `from → to` is not a legal coordination transition.
-    Illegal {
-        /// Source state of the rejected edge.
-        from: crate::models::ActionState,
-        /// Target state of the rejected edge.
-        to: crate::models::ActionState,
-    },
-    /// The compare-and-swap held and the transition applied; carries the
-    /// re-fetched action.
-    Applied(Action),
-}
+pub use crate::store::sal_workflows::CasOutcome;
 
 /// Compare-and-swap transition: apply `from → to` **only** when the action is
 /// still in `from`. The state guard lives in the `UPDATE ... WHERE id = ?
@@ -413,33 +382,7 @@ const SQLITE_NS_PLACEHOLDER: &str = "?1";
 /// clause lands on both backends or neither.
 ///
 /// The caller appends the ordering + limit binds.
-pub(crate) fn frontier_where_tail_with(ns_placeholder: &str) -> String {
-    use crate::models::{ActionState, EdgeType};
-    format!(
-        "a.namespace = {ns_placeholder} AND a.state = '{pending}' \
-           AND NOT EXISTS ( \
-             SELECT 1 FROM action_edges e JOIN actions b ON b.id = e.to_action \
-             WHERE e.from_action = a.id \
-               AND e.edge_type IN ('{requires}', '{gated_by}') \
-               AND b.state <> '{done}') \
-           AND NOT EXISTS ( \
-             SELECT 1 FROM action_edges e JOIN actions b ON b.id = e.from_action \
-             WHERE e.to_action = a.id AND e.edge_type = '{blocks}' \
-               AND b.state NOT IN ('{done}', '{failed}', '{abandoned}')) \
-           AND NOT EXISTS ( \
-             SELECT 1 FROM action_edges e JOIN actions b ON b.id = e.from_action \
-             WHERE e.to_action = a.id AND e.edge_type = '{unlocks}' \
-               AND b.state <> '{done}')",
-        pending = ActionState::Pending.as_str(),
-        requires = EdgeType::Requires.as_str(),
-        gated_by = EdgeType::GatedBy.as_str(),
-        done = ActionState::Done.as_str(),
-        blocks = EdgeType::Blocks.as_str(),
-        unlocks = EdgeType::Unlocks.as_str(),
-        failed = ActionState::Failed.as_str(),
-        abandoned = ActionState::Abandoned.as_str(),
-    )
-}
+pub(crate) use crate::store::sal_workflows::frontier_where_tail_with;
 
 /// #1709 §11.4 — the ranked UNBLOCKED frontier: every pending action in
 /// `namespace` whose prerequisites/gates are all `done` and that no active
@@ -607,7 +550,7 @@ pub fn edges_for(
 /// [`crate::background::lease_sweep`] and this module share ONE spelling of
 /// the target rather than scattering the literal (pm-v3.1 hardcoded-literal
 /// gate).
-pub const LEASE_SWEEP_TRACE_TARGET: &str = "lease.sweep";
+pub use crate::models::vocab::LEASE_SWEEP_TRACE_TARGET;
 
 /// Requeue an action stranded in `claimed` whose lease has just been reclaimed
 /// by the expiry sweep (#2419).

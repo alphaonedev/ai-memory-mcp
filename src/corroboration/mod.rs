@@ -36,10 +36,7 @@
 pub mod config;
 
 use crate::models::{ConfidenceSource, LifecycleState, Memory, Tier};
-use chrono::SubsecRound as _;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::fmt;
 
 pub use config::{
     CorroborationConfig, DEFAULT_CAP_NON_OPERATOR_WRITES, DEFAULT_NON_OPERATOR_MAX_CONFIDENCE,
@@ -51,272 +48,18 @@ pub use config::{
     resolve_corroboration_config, set_boot_corroboration_config,
 };
 
-/// Metadata key storing the serialized [`CorroborationRecord`].
-pub const CORROBORATION_METADATA_KEY: &str = "corroboration";
-
-/// Optional metadata key storing the writer's model family at create time.
-pub const MODEL_FAMILY_METADATA_KEY: &str = "model_family";
-
-/// Tracing target for corroboration storage and handler diagnostics.
-pub const CORROBORATION_TRACE_TARGET: &str = "ai_memory::corroboration";
-
-/// Canonical JSON envelope key for the pre-corroboration status.
-pub const FIELD_PREVIOUS_STATUS: &str = "previous_status";
-
-/// Minimum number of distinct model families required for automatic promotion
-/// to [`CorroborationStatus::Established`] without operator endorsement.
-pub const MIN_DISTINCT_MODEL_FAMILIES_FOR_ESTABLISHED: usize = 2;
-
-/// Full weight contributed by an author or a distinct-model-family
-/// corroborator.
-pub const FULL_CORROBORATION_WEIGHT: f64 = 1.0;
+pub use crate::store::sal_signals::corroboration_error_codes as error_codes;
+pub use crate::store::sal_signals::{
+    CORROBORATION_METADATA_KEY, CORROBORATION_TRACE_TARGET, CorroborateInput, CorroborationEntry,
+    CorroborationError, CorroborationOutcome, CorroborationRecord, CorroborationStatus,
+    FIELD_PREVIOUS_STATUS, FULL_CORROBORATION_WEIGHT, MAX_CORROBORATION_ENTRIES,
+    MAX_EVIDENCE_BYTES, MAX_MODEL_FAMILY_BYTES, MIN_DISTINCT_MODEL_FAMILIES_FOR_ESTABLISHED,
+    MODEL_FAMILY_METADATA_KEY, corroboration_now,
+};
 
 /// Tolerance used when comparing floating-point corroboration weights against
 /// integer thresholds (never `==`-compare floats, per PERF-25).
 const WEIGHT_EPSILON: f64 = 1e-9;
-
-/// Hard cap on stored corroboration audit entries per memory so an attacker
-/// cannot grow `metadata.corroboration` without bound.
-pub const MAX_CORROBORATION_ENTRIES: usize = 256;
-
-/// Hard cap (in UTF-8 bytes) on caller-supplied corroboration `evidence`.
-pub const MAX_EVIDENCE_BYTES: usize = 4_096;
-
-/// Hard cap (in UTF-8 bytes) on caller-supplied `model_family`.
-pub const MAX_MODEL_FAMILY_BYTES: usize = 64;
-
-/// Closed-vocabulary error codes shared across HTTP and MCP surfaces.
-pub mod error_codes {
-    pub const SELF_CORROBORATION: &str = "self_corroboration_rejected";
-    pub const DUPLICATE_CORROBORATION: &str = "duplicate_corroboration_rejected";
-    pub const INVALID_INPUT: &str = "invalid_corroboration_input";
-    pub const MEMORY_NOT_FOUND: &str = "memory_not_found";
-    pub const SOURCE_MEMORY_NOT_FOUND: &str = "source_memory_not_found";
-    pub const MEMORY_NOT_CORROBORATABLE: &str = "memory_not_corroboratable";
-    pub const CORROBORATION_LIMIT_REACHED: &str = "corroboration_limit_reached";
-    pub const RECORD_STOPPED: &str = crate::errors::error_codes::RECORD_STOPPED;
-}
-
-/// Lifecycle status of a memory's multi-writer corroboration state machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CorroborationStatus {
-    /// Initial single-writer claim/memory before threshold corroboration.
-    Asserted,
-    /// Reached `required_corroboration` distinct writers (e.g. same-model or
-    /// unattested-model corroborators), but not yet cross-family established.
-    Corroborated,
-    /// Reached `required_corroboration` effective weight with `>= 2` distinct
-    /// model families, or explicitly endorsed by an authenticated operator.
-    Established,
-}
-
-impl CorroborationStatus {
-    /// Exhaustive declaration-order slice for table tests (`rust-first-pass`).
-    pub const ALL_STATUSES: [Self; 3] = [Self::Asserted, Self::Corroborated, Self::Established];
-
-    /// Canonical wire slug.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Asserted => "asserted",
-            Self::Corroborated => "corroborated",
-            Self::Established => "established",
-        }
-    }
-
-    /// Parse a wire slug; returns `None` for any unrecognised value.
-    #[must_use]
-    pub fn from_str_opt(raw: &str) -> Option<Self> {
-        match raw {
-            "asserted" => Some(Self::Asserted),
-            "corroborated" => Some(Self::Corroborated),
-            "established" => Some(Self::Established),
-            _ => None,
-        }
-    }
-
-    /// Returns `true` when the memory has cleared at least `Corroborated`.
-    #[must_use]
-    pub const fn is_corroborated_or_higher(self) -> bool {
-        match self {
-            Self::Asserted => false,
-            Self::Corroborated | Self::Established => true,
-        }
-    }
-}
-
-impl fmt::Display for CorroborationStatus {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// One append-only corroboration attestation stored inside
-/// [`CorroborationRecord::corroborations`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CorroborationEntry {
-    /// Authenticated/resolved corroborating writer identity.
-    pub writer_id: String,
-    /// Normalized model family supplied or inferred for this corroborator.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_family: Option<String>,
-    /// Effective weight added by this corroboration (`1.0` for distinct model
-    /// family or operator endorsement; `same_model_family_discount` for a
-    /// repeated model family).
-    pub weight: f64,
-    /// `true` when performed by an authenticated operator/admin caller.
-    #[serde(default)]
-    pub operator_endorsed: bool,
-    /// Optional concise caller-supplied rationale / verification note.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub evidence: Option<String>,
-    /// Optional corroborating memory id linked via `related_to`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_memory_id: Option<String>,
-    /// Microsecond-truncated RFC 3339 UTC timestamp of the corroboration.
-    pub corroborated_at: String,
-}
-
-/// Backward-compatible corroboration record persisted under
-/// `metadata.corroboration`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CorroborationRecord {
-    /// Current corroboration state (`asserted` / `corroborated` / `established`).
-    pub status: CorroborationStatus,
-    /// Deduplicated list of distinct writer IDs (author + corroborators).
-    #[serde(default)]
-    pub distinct_writers: Vec<String>,
-    /// Deduplicated list of distinct normalized model families observed.
-    #[serde(default)]
-    pub distinct_model_families: Vec<String>,
-    /// Minimum distinct writers / effective weight target.
-    pub required_corroboration: usize,
-    /// Cumulative weighted corroboration score.
-    pub effective_weight: f64,
-    /// Configured discount applied to same-model-family corroboration.
-    pub same_model_family_discount: f64,
-    /// `true` once an authenticated operator/admin has endorsed this memory.
-    #[serde(default)]
-    pub operator_endorsed: bool,
-    /// Ordered audit entries of every accepted corroboration.
-    #[serde(default)]
-    pub corroborations: Vec<CorroborationEntry>,
-}
-
-/// Typed input to the corroboration state machine and storage funnels.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CorroborateInput {
-    /// Target memory id being corroborated.
-    pub memory_id: String,
-    /// Authenticated corroborating writer identity (never self-asserted empty).
-    pub writer_id: String,
-    /// Optional model family label (normalized via [`normalize_model_family`]).
-    pub model_family: Option<String>,
-    /// Optional verification note / evidence (bounded by [`MAX_EVIDENCE_BYTES`]).
-    pub evidence: Option<String>,
-    /// Optional corroborating source memory id.
-    pub source_memory_id: Option<String>,
-    /// Whether the caller is a verified operator/admin principal.
-    pub operator_endorsed: bool,
-}
-
-/// Result returned after a successful corroboration commit.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CorroborationOutcome {
-    /// Target memory id.
-    pub memory_id: String,
-    /// Corroboration status prior to this call.
-    pub previous_status: CorroborationStatus,
-    /// Updated corroboration status after this call.
-    pub status: CorroborationStatus,
-    /// `true` iff `status > previous_status`.
-    pub promoted: bool,
-    /// Full persisted corroboration record.
-    pub record: CorroborationRecord,
-}
-
-/// Typed, closed-vocabulary refusal for corroboration operations (`ERRORS-09`,
-/// `ERRORS-10`, `ERRORS-12`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CorroborationError {
-    /// Writer attempted to corroborate their own memory.
-    SelfCorroboration,
-    /// Writer attempted to corroborate the same memory more than once.
-    DuplicateCorroboration,
-    /// Caller-supplied input failed validation.
-    InvalidInput(String),
-    /// Target memory does not exist or is not visible.
-    MemoryNotFound,
-    /// Referenced `source_memory_id` does not exist or is not visible.
-    SourceMemoryNotFound,
-    /// Memory is in a contained/terminal lifecycle state (`quarantined`,
-    /// `contaminated`, `tombstoned`).
-    MemoryNotCorroboratable { state: LifecycleState },
-    /// Memory already reached [`MAX_CORROBORATION_ENTRIES`].
-    LimitReached,
-    /// Record-stop freeze is active.
-    RecordStopped { reason: String },
-    /// Underlying storage failure (never rendered verbatim to callers).
-    Storage(String),
-}
-
-impl CorroborationError {
-    /// Stable machine-readable error code for wire responses.
-    #[must_use]
-    pub const fn code(&self) -> &'static str {
-        match self {
-            Self::SelfCorroboration => error_codes::SELF_CORROBORATION,
-            Self::DuplicateCorroboration => error_codes::DUPLICATE_CORROBORATION,
-            Self::InvalidInput(_) => error_codes::INVALID_INPUT,
-            Self::MemoryNotFound => error_codes::MEMORY_NOT_FOUND,
-            Self::SourceMemoryNotFound => error_codes::SOURCE_MEMORY_NOT_FOUND,
-            Self::MemoryNotCorroboratable { .. } => error_codes::MEMORY_NOT_CORROBORATABLE,
-            Self::LimitReached => error_codes::CORROBORATION_LIMIT_REACHED,
-            Self::RecordStopped { .. } => error_codes::RECORD_STOPPED,
-            Self::Storage(_) => "corroboration_storage_error",
-        }
-    }
-}
-
-impl fmt::Display for CorroborationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::SelfCorroboration => f.write_str("a writer cannot corroborate its own memory"),
-            Self::DuplicateCorroboration => {
-                f.write_str("writer has already corroborated this memory")
-            }
-            Self::InvalidInput(reason) => write!(f, "invalid corroboration input: {reason}"),
-            Self::MemoryNotFound => f.write_str("memory not found"),
-            Self::SourceMemoryNotFound => f.write_str("source memory not found"),
-            Self::MemoryNotCorroboratable { state } => {
-                write!(
-                    f,
-                    "memory in lifecycle state '{}' cannot be corroborated",
-                    state.as_str()
-                )
-            }
-            Self::LimitReached => {
-                write!(
-                    f,
-                    "memory has reached the maximum corroboration limit ({MAX_CORROBORATION_ENTRIES})"
-                )
-            }
-            Self::RecordStopped { reason } => write!(f, "record plane stopped: {reason}"),
-            Self::Storage(_) => f.write_str("corroboration storage operation failed"),
-        }
-    }
-}
-
-impl std::error::Error for CorroborationError {}
-
-/// Canonical timestamp for corroboration audit entries and signed events:
-/// microsecond-truncated UTC so SQLite and PostgreSQL `timestamptz` round-trip
-/// byte-identically.
-#[must_use]
-pub fn corroboration_now() -> chrono::DateTime<chrono::Utc> {
-    chrono::Utc::now().trunc_subsecs(6)
-}
 
 /// Normalize a caller- or metadata-supplied model identifier into a canonical
 /// lowercase model family label (`claude`, `gpt`, `gemini`, `grok`, `llama`,
@@ -658,10 +401,7 @@ pub fn corroboration_status_from_metadata(metadata: &Value) -> Option<Corroborat
 /// Returns `true` when `lifecycle_state` is eligible for corroboration.
 /// Contained or deleted states (`quarantined`, `contaminated`, `tombstoned`)
 /// cannot be corroborated.
-#[must_use]
-pub fn lifecycle_allows_corroboration(state: LifecycleState) -> bool {
-    state.is_recall_visible()
-}
+pub use crate::store::sal_signals::lifecycle_allows_corroboration;
 
 /// Scrub any caller-supplied `metadata.corroboration` before server stamping so
 /// a non-operator cannot forge `status: "established"` at create time.

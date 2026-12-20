@@ -802,3 +802,148 @@ async fn run_reflection_pass_summarize_error_recorded() {
     assert!(report.errors.iter().any(|e| e.contains("summarize failed")));
     assert_eq!(report.reflections_persisted, 0);
 }
+
+#[tokio::test]
+async fn persist_refuses_source_in_different_namespace_9185() {
+    let (store, _dir) = open_db();
+    let conn = conn_of(&store);
+    let llm = StubLlm::new("S");
+    let pass = ReflectionPass::new(&store, &llm, None, None, false);
+    let src_id = insert_observation(&conn, "other-ns", "T1", "content moved", 2);
+    let summary = make_obs("s", "app", "[reflection] moved", "body", 0);
+    let err = pass
+        .persist(&summary, &[src_id])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("is in namespace 'other-ns', not 'app'"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn persist_refuses_unreadable_or_missing_source_8850() {
+    let (store, _dir) = open_db();
+    let conn = conn_of(&store);
+    let llm = StubLlm::new("S");
+    let pass = ReflectionPass::new(&store, &llm, None, None, false);
+
+    // Missing source id fails closed.
+    let summary = make_obs("s", "app", "[reflection] missing", "body", 0);
+    let err = pass
+        .persist(&summary, &["no-such-source".to_string()])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not readable by curator"), "{err}");
+
+    // Private source owned by another agent also fails closed.
+    let mut private = make_obs("priv-1", "app", "T", "secret content", 2);
+    private.metadata = serde_json::json!({
+        "agent_id": "ai:alice",
+        (crate::META_KEY_SCOPE): "private",
+    });
+    let priv_id = crate::db::insert(&conn, &private).unwrap();
+    let err = pass
+        .persist(&summary, &[priv_id])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not readable by curator"), "{err}");
+}
+
+#[tokio::test]
+async fn persist_handles_non_object_summary_metadata() {
+    let (store, _dir) = open_db();
+    let conn = conn_of(&store);
+    let llm = StubLlm::new("S");
+    let pass = ReflectionPass::new(&store, &llm, None, None, false);
+    let s1 = insert_observation(&conn, "meta-app", "T1", "alpha beta gamma delta", 2);
+    let s2 = insert_observation(&conn, "meta-app", "T2", "alpha beta gamma epsilon", 2);
+    let s3 = insert_observation(&conn, "meta-app", "T3", "alpha beta gamma zeta", 2);
+    let mut summary = pass
+        .summarize(&[
+            crate::db::get(&conn, &s1).unwrap().unwrap(),
+            crate::db::get(&conn, &s2).unwrap().unwrap(),
+            crate::db::get(&conn, &s3).unwrap().unwrap(),
+        ])
+        .unwrap();
+    summary.metadata = serde_json::Value::Null;
+    pass.persist(&summary, &[s1, s2, s3]).await.unwrap();
+}
+
+#[tokio::test]
+async fn persist_reports_substrate_depth_exceeded() {
+    let (store, _dir) = open_db();
+    let conn = conn_of(&store);
+    let llm = StubLlm::new("S");
+    // Curator cap is None, so the substrate's default max_reflection_depth (3)
+    // enforces the refusal and returns ReflectError::DepthExceeded.
+    let pass = ReflectionPass::new(&store, &llm, None, None, false);
+    let mut source = make_obs("deep-src", "app", "T", "deep content", 2);
+    source.reflection_depth = 3;
+    source.metadata = serde_json::json!({
+        "agent_id": "test-agent",
+        (crate::META_KEY_SCOPE): "collective",
+    });
+    let src_id = crate::db::insert(&conn, &source).unwrap();
+    let mut summary = make_obs("s", "app", "[reflection] deep", "body", 0);
+    summary.source = "system".to_string();
+    let err = pass
+        .persist(&summary, &[src_id])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("substrate refused") && err.contains("exceeds namespace cap"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn run_reflection_pass_logs_visibility_skipped_private_rows() {
+    let (store, _dir) = open_db();
+    let conn = conn_of(&store);
+    let llm = StubLlm::new("S");
+    insert_observation(&conn, "vis-ns", "T1", "shared keyword pattern notes", 2);
+    let mut hidden = make_obs("vis-priv", "vis-ns", "Hidden", "private observation", 2);
+    hidden.metadata = serde_json::json!({
+        "agent_id": "ai:other-owner",
+        (crate::META_KEY_SCOPE): "private",
+    });
+    crate::db::insert(&conn, &hidden).unwrap();
+    let report = run_reflection_pass(&store, &llm, None, Some("vis-ns"), None, true, |_| true)
+        .await
+        .unwrap();
+    assert_eq!(report.observations_scanned, 1);
+}
+
+#[tokio::test]
+async fn run_reflection_pass_records_persist_non_depth_error() {
+    let (store, _dir) = open_db();
+    let conn = conn_of(&store);
+    // Reject reflection INSERTs at the substrate layer to exercise the non-depth
+    // persist error branch in run_reflection_pass.
+    conn.execute_batch(
+        "CREATE TRIGGER block_refl_insert BEFORE INSERT ON memories
+         WHEN NEW.memory_kind = 'reflection'
+         BEGIN
+             SELECT RAISE(ABORT, 'synthetic reflect failure');
+         END;",
+    )
+    .unwrap();
+    let llm = StubLlm::new("synth pattern");
+    insert_observation(&conn, "err-ns", "T1", "shared keyword pattern strategy", 2);
+    insert_observation(&conn, "err-ns", "T2", "shared keyword pattern strategy", 2);
+    insert_observation(&conn, "err-ns", "T3", "shared keyword pattern strategy", 2);
+    let report = run_reflection_pass(&store, &llm, None, Some("err-ns"), None, false, |_| true)
+        .await
+        .unwrap();
+    assert!(
+        report.errors.iter().any(|e| e.contains("persist failed")),
+        "expected persist failed in {:?}",
+        report.errors
+    );
+    assert_eq!(report.reflections_persisted, 0);
+}

@@ -2000,7 +2000,7 @@ const GOVERNANCE_SPLIT_CEILINGS: &[(&str, usize)] = &[
     ("audit/tail.rs", 548),
     ("audit/tail_tests.rs", 632),
     ("audit/verify.rs", 214),
-    ("audit/verify_tests.rs", 519),
+    ("audit/verify_tests.rs", 620),
     ("audit/witness_key_dir_isolation_10421_tests.rs", 120),
     ("audit/writer.rs", 585),
     ("audit/writer_tests.rs", 604),

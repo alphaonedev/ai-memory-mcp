@@ -297,7 +297,7 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: Ed25519 verifying key",
     ),
     (
-        "src/storage/link_raise_attest_10410.rs",
+        "src/store/sal_attest.rs",
         "let verifying_key_id = hex::encode(verifying_key.key.as_bytes());",
         "unrelated: Ed25519 verifying key",
     ),

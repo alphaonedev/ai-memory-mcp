@@ -272,7 +272,7 @@ MAP=(
   # otherwise perfect, WITH the pin enrolled) — proving the CLOSED GAP CLASS,
   # not merely that the code is reached. Neutralization => is_clean stays true
   # under the pin => the guard test's dirty assertion goes RED.
-  "compute_signature_verdict|body|SignatureCheck::Unenforced { checked: 0, unverified: 0 }|src/signed_events.rs|audit_signature_pin_l4|downgraded_lineage_row_under_pin_dirties_l4"
+  "compute_signature_verdict|body|SignatureCheck::Unenforced { checked: 0, unverified: 0 }|src/signed_events/audit_trail.rs|audit_signature_pin_l4|downgraded_lineage_row_under_pin_dirties_l4"
   # #2948 (forensic-audit-trail wave, honest-path lane) — the fn that routes the
   # primary CREATE funnel's (`db::insert`) `ON CONFLICT DO UPDATE SET content =
   # excluded.content` in-place overwrite through the signed `memory_revisions`

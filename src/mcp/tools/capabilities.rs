@@ -172,33 +172,7 @@ mod d1_1_982_tests {
 /// `agent_id`) for the new pre-computed fields, so callers that opt
 /// in must reach for [`handle_capabilities_with_conn_v3`] instead of
 /// the v1/v2 entry point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CapabilitiesAccept {
-    V1,
-    V2,
-    /// v0.7.0 A1–A4 — additive on top of v2: `summary`,
-    /// `to_describe_to_user`, per-tool `tools[].callable_now`,
-    /// optional `agent_permitted_families`. **Default since A5.**
-    V3,
-}
-
-impl CapabilitiesAccept {
-    /// Parse the wire value sent by the client. Unknown / missing
-    /// values fall back to v3 (the default since v0.7.0 A5).
-    /// Whitespace and case insensitive. Explicit `"v2"`/`"2"` still
-    /// returns `V2`; explicit `"v1"`/`"1"` still returns `V1`.
-    #[must_use]
-    pub fn parse(s: &str) -> Self {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "v1" | "1" => Self::V1,
-            "v2" | "2" => Self::V2,
-            // v0.7.0 A5 — unknown / missing default flips from V2 → V3.
-            // Explicit `"v2"` above keeps the v2 wire shape for clients
-            // that pin it; everyone else gets v3 (additive over v2).
-            _ => Self::V3,
-        }
-    }
-}
+pub use crate::models::protocol_names::CapabilitiesAccept;
 
 /// v0.6.3 (capabilities schema v2 / P1 honesty patch): the canonical
 /// capabilities entry point.

@@ -142,15 +142,7 @@ pub const CHECKPOINT_SELECT_SQL: &str = "SELECT id, namespace, title, condition_
      state, created_by, resolved_by, resolution, resolution_note, signature, resolver_pubkey, \
      created_at, deadline_at, resolved_at, metadata FROM checkpoints";
 
-/// Shared SQL fragment for the `state` equality narrowing — one definition
-/// referenced by both the sqlite free-fns here and the postgres adapter so
-/// the filter clause never drifts (and the literal lives at one site).
-pub const SQL_AND_STATE_EQ: &str = " AND state = ";
-
-/// Shared SQL fragment for the newest-first ordering + LIMIT placeholder
-/// position — referenced by both the sqlite free-fns here and the postgres
-/// adapter. Callers append the placeholder (`?`) / bind the limit.
-pub const SQL_ORDER_BY_CREATED_DESC_LIMIT: &str = " ORDER BY created_at DESC LIMIT ";
+pub use crate::store::sal_sql_consts::{SQL_AND_STATE_EQ, SQL_ORDER_BY_CREATED_DESC_LIMIT};
 
 /// Map a `rusqlite` row (the [`CHECKPOINT_SELECT_SQL`] column order) to a
 /// [`Checkpoint`].
@@ -339,18 +331,7 @@ pub fn query(
 /// resolved it MUST NOT be silently overwritten (that would destroy the prior
 /// signed attestation and let a peer be made to converge on the rewrite —
 /// unintentional loss of an attested authority record).
-#[derive(Debug, Clone)]
-pub enum ResolveOutcome {
-    /// The checkpoint was PENDING and is now resolved to the requested state.
-    Resolved(Box<Checkpoint>),
-    /// No checkpoint row with that id exists.
-    NotFound,
-    /// The checkpoint is ALREADY resolved (or otherwise non-pending) locally.
-    /// First-resolution-wins: the prior resolution + attestation is KEPT and
-    /// this resolve is refused. Carries the existing (unchanged) row so the
-    /// caller can report who won.
-    Conflict(Box<Checkpoint>),
-}
+pub use crate::store::sal_workflows::ResolveOutcome;
 
 /// The CAS `AND state = ?7` guard binding [`CheckpointState::Pending`] — what
 /// makes the LOCAL resolve first-resolution-wins (#2995). Without it the
@@ -469,28 +450,7 @@ pub fn resolve(
 
 /// Outcome of applying an inbound federated checkpoint RESOLUTION via
 /// [`apply_inbound_resolution`] — the FED-RQ-01 (#1936) receive-side CRDT apply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InboundResolutionOutcome {
-    /// The resolution was newly applied — either the resolved checkpoint was
-    /// inserted verbatim (no local row existed) or a locally-PENDING checkpoint
-    /// transitioned to carry the inbound resolution + attestation.
-    Applied,
-    /// Idempotent replay — the checkpoint is already resolved locally with the
-    /// byte-identical resolution tuple. No write performed.
-    Noop,
-    /// The checkpoint is already resolved locally with a DIFFERENT resolution.
-    /// Under the substrate's first-resolution-wins rule the LOCAL resolution is
-    /// kept and the inbound one refused. No write performed.
-    Conflict,
-    /// PR-1 / L5 (#2708-sibling, CWE-284) — the CLAIMED (wire) or STORED (by-id)
-    /// checkpoint names a substrate-RESERVED anchor kind/namespace (audit-head
-    /// witness, governance verdict/enforcement, peer-head
-    /// entanglement, re-anchor). A wire-reachable `/sync/push` MUST NOT steer
-    /// the substrate's own audit-signal spine — the resolution is refused
-    /// (fail CLOSED) and NO write is performed. The receive loop counts it as
-    /// `skipped`; the rest of the batch survives.
-    RefusedReservedKind,
-}
+pub use crate::store::sal_workflows::InboundResolutionOutcome;
 
 /// Whether two checkpoints carry the identical resolution tuple — the
 /// idempotency key for [`apply_inbound_resolution`]: same terminal `state`,
@@ -498,33 +458,7 @@ pub enum InboundResolutionOutcome {
 /// no-op; any divergence is a first-resolution-wins conflict. (`resolution_note`
 /// is advisory prose and deliberately excluded from the conflict key, matching
 /// the fields the [`resolution_signable`] attestation binds.)
-fn resolutions_match(local: &Checkpoint, incoming: &Checkpoint) -> bool {
-    local.state == incoming.state
-        && local.resolved_by == incoming.resolved_by
-        && local.resolution == incoming.resolution
-}
-
-/// First-resolution-wins disposition for an inbound resolution that lost the
-/// race (or arrived after) a resolution already committed locally: a
-/// byte-identical tuple is an idempotent replay, anything else is a conflict
-/// with the LOCAL resolution kept. Never a write.
-///
-/// `pub(crate)` since #3075 so the POSTGRES twin of [`apply_inbound_resolution`]
-/// (`store::postgres::federation_3075`) renders the identical disposition rather
-/// than re-deriving it. A second copy of "what counts as an idempotent replay"
-/// is exactly the cross-backend drift #2488 documents: one receiver would count
-/// a replay `Noop` while the other counted it `Conflict`, and the two would
-/// disagree about whether the freeze anchor had converged.
-pub(crate) fn classify_against_local(
-    local: &Checkpoint,
-    incoming: &Checkpoint,
-) -> InboundResolutionOutcome {
-    if resolutions_match(local, incoming) {
-        InboundResolutionOutcome::Noop
-    } else {
-        InboundResolutionOutcome::Conflict
-    }
-}
+pub(crate) use crate::store::sal_workflows::classify_against_local;
 
 /// Whether a `rusqlite` error is a constraint violation — the shape a losing
 /// concurrent INSERT of the same checkpoint id takes (`checkpoints.id` is the
@@ -584,7 +518,7 @@ fn inbound_checkpoint_stored_kind_ns(
 ///   verbatim (subject + resolution arrive together). → [`InboundResolutionOutcome::Applied`].
 /// - **Local row is `Pending`** → first resolution: UPDATE the resolution +
 ///   attestation fields verbatim. → `Applied`.
-/// - **Local row already resolved, identical tuple** ([`resolutions_match`]) →
+/// - **Local row already resolved, identical tuple** (`resolutions_match`) →
 ///   idempotent replay. → [`InboundResolutionOutcome::Noop`].
 /// - **Local row already resolved, DIFFERENT tuple** → first-resolution-wins:
 ///   keep the local resolution, refuse the inbound. → [`InboundResolutionOutcome::Conflict`].

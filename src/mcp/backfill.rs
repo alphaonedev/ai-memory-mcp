@@ -23,7 +23,7 @@ use crate::embeddings::Embed;
 /// 500-1000 unembedded-row boot scenario, small enough that an
 /// embedder fault aborts at most one chunk of work. Override with
 /// `AI_MEMORY_EMBED_BACKFILL_BATCH` for ops experimentation.
-pub const DEFAULT_EMBED_BACKFILL_BATCH_SIZE: usize = 64;
+pub use crate::models::vocab::DEFAULT_EMBED_BACKFILL_BATCH_SIZE;
 
 /// #3329 — startup budget for `backfill_on_boot = "blocking"`.
 ///

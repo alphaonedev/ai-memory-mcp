@@ -681,3 +681,109 @@ fn pr9i_pull_skips_invalid_link() {
     let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
     assert_eq!(v["direction"].as_str().unwrap(), "pull");
 }
+
+#[tokio::test]
+async fn tls_helpers_cover_pem_identity_pins_and_client_builder_branches() {
+    let env = TestEnv::fresh();
+    let dir = env.db_path.parent().expect("db parent");
+
+    let no_marker = parse_ca_certificate(b"plain text not pem", Path::new("bad.pem"))
+        .expect_err("missing BEGIN marker must fail");
+    assert!(no_marker.to_string().contains("-----BEGIN "));
+
+    let cert_with_marker = b"-----BEGIN CERTIFICATE-----\nINVALID\n-----END CERTIFICATE-----\n";
+    let parsed_cert = parse_ca_certificate(cert_with_marker, Path::new("bad.pem"))
+        .expect("parse_ca_certificate accepts BEGIN marker and defers DER validation");
+    // Real reqwest/rustls behavior: invalid DER fails when constructing the client.
+    let bad_client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .add_root_certificate(parsed_cert)
+        .build();
+    assert!(
+        bad_client.is_err(),
+        "corrupt PEM certificate must fail during TLS client construction"
+    );
+
+    assert!(sync_client_identity(None, None).expect("none").is_none());
+    let cert_path = dir.join("client.crt");
+    let key_path = dir.join("client.key");
+    let missing = dir.join("does-not-exist.pem");
+    assert!(
+        sync_client_identity(Some(&cert_path), None)
+            .expect("single path is none")
+            .is_none()
+    );
+    assert!(
+        sync_client_identity(Some(&missing), Some(&key_path))
+            .expect_err("missing cert")
+            .to_string()
+            .contains("read --client-cert")
+    );
+    std::fs::write(&cert_path, b"not-a-cert").unwrap();
+    assert!(
+        sync_client_identity(Some(&cert_path), Some(&missing))
+            .expect_err("missing key")
+            .to_string()
+            .contains("read --client-key")
+    );
+    std::fs::write(&key_path, b"not-a-key").unwrap();
+    assert!(
+        sync_client_identity(Some(&cert_path), Some(&key_path))
+            .expect_err("bad pem pair")
+            .to_string()
+            .contains("build mTLS identity")
+    );
+
+    assert!(
+        require_sync_tls_pins(None)
+            .expect_err("missing pin set")
+            .to_string()
+            .contains("without a loaded pin set")
+    );
+
+    let plain_peer = SyncDaemonArgs {
+        peers: vec!["http://example.com:9077".to_string()],
+        interval: 2,
+        api_key: None,
+        batch_size: 100,
+        client_cert: None,
+        client_key: None,
+        insecure_skip_server_verify: false,
+        ca_cert: None,
+    };
+    assert!(build_sync_client(&plain_peer).await.is_err());
+
+    let make_https = |ca_cert: Option<PathBuf>| SyncDaemonArgs {
+        peers: vec!["https://example.com:9077".to_string()],
+        interval: 2,
+        api_key: None,
+        batch_size: 100,
+        client_cert: None,
+        client_key: None,
+        insecure_skip_server_verify: false,
+        ca_cert,
+    };
+
+    let missing_ca = make_https(Some(missing.clone()));
+    assert!(
+        build_sync_client(&missing_ca)
+            .await
+            .expect_err("missing ca cert")
+            .to_string()
+            .contains("read --ca-cert")
+    );
+
+    let bad_ca_path = dir.join("bad-ca.pem");
+    std::fs::write(&bad_ca_path, b"not pem").unwrap();
+    let bad_ca = make_https(Some(bad_ca_path));
+    assert!(
+        build_sync_client(&bad_ca)
+            .await
+            .expect_err("bad ca cert")
+            .to_string()
+            .contains("parse --ca-cert")
+    );
+
+    let valid_default = make_https(None);
+    assert!(build_sync_client(&valid_default).await.is_ok());
+}

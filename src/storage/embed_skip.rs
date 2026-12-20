@@ -22,9 +22,7 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::encryption::agent_encryption_key_fingerprint;
 
@@ -34,7 +32,7 @@ pub const TABLE: &str = "embed_skip";
 
 /// Predicate excluding remembered-unembeddable rows from an unembedded
 /// scan (#3344). Leading ` AND` so it composes onto an existing WHERE.
-pub const SQL_AND_NOT_SKIPPED: &str = " AND id NOT IN (SELECT memory_id FROM embed_skip)";
+pub use crate::store::sal_sql_consts::SQL_AND_NOT_SKIPPED;
 
 /// Embedded SQLite DDL doc twin, applied by the additive v96 migration arm.
 pub const MIGRATION_V96_SQLITE: &str =
@@ -171,35 +169,9 @@ pub(super) fn repair_sqlite_after_trigger_gap(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Why a row was remembered as unembeddable. A descriptive enum, not a
-/// bare bool (API-09).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EmbedSkipReason {
-    /// Envelope present but [`crate::encryption::open_content`] failed
-    /// (key absent, wrong key, corrupt ciphertext).
-    Undecryptable,
-    /// Resolved plaintext exceeds [`crate::embeddings::EMBED_MAX_BYTES`].
-    Oversize,
-}
-
-impl EmbedSkipReason {
-    /// Wire / SQL value. Keep in lockstep with the table CHECK.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Undecryptable => "undecryptable",
-            Self::Oversize => "oversize",
-        }
-    }
-
-    fn from_stored(raw: &str) -> Option<Self> {
-        match raw {
-            "undecryptable" => Some(Self::Undecryptable),
-            "oversize" => Some(Self::Oversize),
-            _ => None,
-        }
-    }
-}
+pub use crate::store::sal_embed::{
+    EmbedSkipAmortisation, EmbedSkipReason, INVALIDATE_MIN_INTERVAL,
+};
 
 const SQL_INSERT_IGNORE: &str = "INSERT OR IGNORE INTO embed_skip \
     (memory_id, agent_id, key_fingerprint, reason, created_at) \
@@ -210,80 +182,6 @@ const SQL_SELECT_ALL: &str = "SELECT memory_id, agent_id, key_fingerprint, reaso
 const SQL_DELETE_BY_ID: &str = "DELETE FROM embed_skip WHERE memory_id = ?1";
 
 const SQL_COUNT: &str = "SELECT COUNT(*) FROM embed_skip";
-
-/// Minimum interval between full-table stale-marker walks (#3344
-/// amendment 2). Consecutive backfill ticks with unchanged key material
-/// must be O(1) — not O(n) over `embed_skip`. A key rotation on this
-/// store is honoured within at most this interval (the next successful
-/// walk after the interval elapses drops markers whose stored
-/// fingerprint no longer matches live key material).
-pub const INVALIDATE_MIN_INTERVAL: Duration = Duration::from_secs(60);
-
-/// Per-store amortisation of the `embed_skip` stale-marker walk.
-///
-/// Owned by [`crate::store::sqlite::SqliteStore`] / `PostgresStore`,
-/// never process-global: two stores in one process must not share a
-/// timer (store B's first scan must not skip because store A walked).
-/// `PostgresStore` is `Clone`; hold this behind `Arc` so clones of
-/// ONE store share the timer. CONCURRENCY-18: poison recovers via
-/// `into_inner`. CONCURRENCY-20: the mutex is never held across
-/// `.await` — callers copy the decision out, drop the guard, then
-/// await the walk.
-pub struct EmbedSkipAmortisation {
-    last_walk: Mutex<Option<Instant>>,
-    walk_count: AtomicUsize,
-}
-
-impl Default for EmbedSkipAmortisation {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl EmbedSkipAmortisation {
-    /// Fresh amortisation: the next [`prepare_scan_sqlite`] / postgres
-    /// `prepare_scan` walks. A new store instance is the reset (no
-    /// process-global `reset_amortisation_for_tests`).
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            last_walk: Mutex::new(None),
-            walk_count: AtomicUsize::new(0),
-        }
-    }
-
-    /// True when a full-table stale walk should run. False within
-    /// [`INVALIDATE_MIN_INTERVAL`] of the last successful walk on
-    /// **this store**.
-    fn should_walk(&self) -> bool {
-        let guard = match self.last_walk.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        match *guard {
-            Some(t) => Instant::now().saturating_duration_since(t) >= INVALIDATE_MIN_INTERVAL,
-            None => true,
-        }
-    }
-
-    fn mark_walked(&self) {
-        let mut guard = match self.last_walk.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        *guard = Some(Instant::now());
-    }
-
-    fn bump_walk(&self) {
-        self.walk_count.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Test pin: number of full-table stale-marker walks on this store.
-    #[must_use]
-    pub fn table_walk_count(&self) -> usize {
-        self.walk_count.load(Ordering::Relaxed)
-    }
-}
 
 fn fingerprint_for(agent_id: &str) -> String {
     agent_encryption_key_fingerprint(agent_id)

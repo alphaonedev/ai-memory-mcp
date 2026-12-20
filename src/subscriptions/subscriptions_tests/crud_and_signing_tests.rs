@@ -575,4 +575,28 @@ fn dispatch_event_namespace_filter_mismatch_skips() {
     assert_eq!(fc, 0);
 }
 
+#[tokio::test]
+async fn dispatch_idle_guard_and_drain_helpers_track_in_flight() {
+    assert!(shutdown_drain_timeout() > std::time::Duration::ZERO);
+    let before = dispatch_in_flight();
+    {
+        let _guard = DispatchInFlightGuard::new();
+        assert_eq!(dispatch_in_flight(), before + 1);
+    }
+    assert_eq!(dispatch_in_flight(), before);
+    if before == 0 {
+        wait_dispatch_idle().await;
+        assert!(drain_dispatches(std::time::Duration::from_millis(50)).await);
+    }
+}
+
+#[test]
+fn validate_url_with_enforces_transit_and_ssrf_rules() {
+    assert!(validate_url_with("http://127.0.0.1:8080/hook", true).is_err());
+    let private_url = format!("https://{}/hook", std::net::Ipv4Addr::new(10, 0, 0, 1));
+    assert!(validate_url_with(&private_url, true).is_err());
+    assert!(validate_url_with("https://127.0.0.1/hook", false).is_err());
+    assert!(validate_url_with("https://127.0.0.1/hook", true).is_ok());
+}
+
 // ---------------- send() — TLS-receiver-driven HTTP tests (#3705) ----------------

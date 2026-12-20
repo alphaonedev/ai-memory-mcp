@@ -37,15 +37,7 @@ const SQL_UPDATE_EMBEDDING_IF_DOCUMENT: &str = "UPDATE memories SET embedding = 
 /// The stored document bytes of one row, exactly as the columns hold them
 /// (an encrypted row's `content` column and its sealed envelope, never the
 /// decrypted text), so a compare against them is a byte compare.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DocumentSnapshot {
-    /// The `title` column.
-    pub title: String,
-    /// The `content` column (the stored bytes, not the decrypted text).
-    pub content: String,
-    /// The `encrypted_envelope` column; `None` is SQL NULL.
-    pub envelope: Option<Vec<u8>>,
-}
+pub use crate::store::sal_embed::DocumentSnapshot;
 
 /// Map an envelope cell to `Option<bytes>`, failing closed on a non-BLOB.
 fn envelope_bytes(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Vec<u8>>> {

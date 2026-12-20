@@ -20,6 +20,7 @@ test-threads = 10
 [test-groups]
 pg-pool = { max-threads = 6 }
 pg-serial = { max-threads = 1 }
+g11-detector = { max-threads = 1 }
 
 [scripts.wrapper.pg-pool-slot]
 command = ["python3", "-I", "scripts/ci/pg_pool_slot_exec.py", "--reset"]
@@ -55,6 +56,12 @@ test-group = 'pg-serial'
 [[profile.default.scripts]]
 filter = 'binary(it_pg_residual)'
 run-wrapper = 'pg-serial-base'
+
+# #10749 — g11_auto_link_detector tests share a single cargo --target-dir;
+# serialize them so one test's `cargo build` never unlinks the binary mid-spawn.
+[[profile.default.overrides]]
+filter = 'binary(it_sqlite_kg_engine) & test(~g11_auto_link_detector::)'
+test-group = 'g11-detector'
 
 # Poolable PG binaries execute concurrently across 6 PgTestPool slots per shard.
 [[profile.default.overrides]]

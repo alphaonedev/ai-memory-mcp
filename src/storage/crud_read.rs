@@ -295,7 +295,7 @@ pub fn touch_many(
 /// memories' worth of unfolded ledger rows are applied per
 /// `BEGIN IMMEDIATE` transaction, so the fold never concentrates an
 /// unbounded write burst on the sqlite writer mutex (vote condition 4).
-pub const FOLD_CHUNK_MEMORIES: usize = 1000;
+pub use crate::models::vocab::FOLD_CHUNK_MEMORIES;
 
 #[allow(clippy::too_many_arguments)]
 /// Update a memory by ID. Returns (found, `content_changed`) so callers can

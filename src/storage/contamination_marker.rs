@@ -12,11 +12,11 @@ use crate::models::LifecycleState;
 /// Marker key: the lifecycle state the row held before the taint (restore anchor).
 pub(crate) const PRIOR_LIFECYCLE_STATE_KEY: &str = "prior_lifecycle_state";
 /// Marker key: the root the taint propagated from.
-pub(crate) const CONTAMINATED_FROM_KEY: &str = "contaminated_from";
+pub(crate) use crate::models::vocab::CONTAMINATED_FROM_KEY;
 /// Marker key: when the taint was stamped (RFC 3339).
 pub(crate) const STAMPED_AT_KEY: &str = "stamped_at";
 /// Marker key: when a deliberate rewind upgraded an existing taint.
-pub(crate) const REWOUND_AT_KEY: &str = "rewound_at";
+pub(crate) use crate::models::vocab::REWOUND_AT_KEY;
 
 /// Build the marker object: base keys in the historical (#3324) order, then
 /// `extra` (provenance such as `via` / `rewind`) appended without disturbing them.
@@ -48,13 +48,7 @@ pub(crate) fn build(
 /// single-operator trust-all posture counts as one) taints the whole closure;
 /// a non-admin taints ONLY rows it may mutate. Cross-owner containment is the
 /// admin `swarm_rewind` route's job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StampAuthority<'a> {
-    /// Operator / admin: every row in the closure.
-    Admin,
-    /// A non-admin principal: only rows it owns for mutation.
-    Caller(&'a str),
-}
+pub(crate) use crate::store::sal_types::StampAuthority;
 
 impl StampAuthority<'_> {
     /// `true` when this authority may stamp the row whose `metadata` is
@@ -95,9 +89,7 @@ pub(crate) fn warn_skipped_unauthorized(root_id: &str, skipped: usize) {
 
 /// The ONE refusal text for a rewind root that does not exist — both
 /// backends, both the preview read and the locked re-read.
-pub(crate) fn rewind_root_not_found(root_id: &str) -> String {
-    format!("swarm_rewind: root memory {root_id} not found")
-}
+pub(crate) use crate::models::sal_pure::rewind_root_not_found;
 
 /// Boids item 3 / #10646 (G-09a + G-09b) — shared SQLite twin of
 /// `PostgresStore::stamp_on_reflection_supersedes_pg` (`#3324`, f1-review F1).
@@ -191,33 +183,9 @@ pub(crate) const CONTAMINATED_STAMPED_FIELD: &str = "contaminated_stamped";
 pub const ENV_AUTO_CONTAMINATE_LINKS: &str = "AI_MEMORY_AUTO_CONTAMINATE_LINKS";
 
 /// Configurable `#3324` (`G-09b`) auto-contamination policy on link creation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AutoContaminatePolicy {
-    /// Disabled on link creation.
-    Off,
-    /// Historical default: `reflection --supersedes--> reflection` only.
-    Reflections,
-    /// Any `supersedes` edge regardless of `MemoryKind`.
-    Supersedes,
-    /// Any `supersedes` edge or `contradicts` edge regardless of `MemoryKind`.
-    All,
-}
+pub type AutoContaminatePolicy = crate::store::sal_quarantine::AutoContaminatePolicy;
 
 impl AutoContaminatePolicy {
-    /// Parse a policy string (case-insensitive). Returns `None` for unknown values.
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "" | "reflections" => Some(Self::Reflections),
-            s if s == crate::models::MemoryLinkRelation::Supersedes.as_str() => {
-                Some(Self::Supersedes)
-            }
-            "all" | "supersedes,contradicts" | "contradicts,supersedes" => Some(Self::All),
-            "off" | "none" => Some(Self::Off),
-            _ => None,
-        }
-    }
-
     /// Resolve the active policy from [`ENV_AUTO_CONTAMINATE_LINKS`].
     ///
     /// Unknown values fall back safely to [`Self::Reflections`] with a warning
@@ -234,28 +202,6 @@ impl AutoContaminatePolicy {
                 Self::Reflections
             }),
             Err(_) => Self::Reflections,
-        }
-    }
-
-    /// Return `true` when creating a link with `relation` between `source` and
-    /// `target` should trigger `#3324` downstream `Contaminated` stamping of
-    /// `target`'s lineage.
-    #[must_use]
-    pub fn should_stamp(
-        self,
-        relation: &str,
-        source_is_reflection: bool,
-        target_is_reflection: bool,
-    ) -> bool {
-        let supersedes = crate::models::MemoryLinkRelation::Supersedes.as_str();
-        let contradicts = crate::models::MemoryLinkRelation::Contradicts.as_str();
-        match self {
-            Self::Off => false,
-            Self::Reflections => {
-                relation == supersedes && source_is_reflection && target_is_reflection
-            }
-            Self::Supersedes => relation == supersedes,
-            Self::All => relation == supersedes || relation == contradicts,
         }
     }
 }

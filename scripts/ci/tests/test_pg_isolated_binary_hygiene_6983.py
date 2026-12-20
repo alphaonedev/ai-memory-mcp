@@ -126,7 +126,7 @@ FOREIGN_TPL = ("refusing to use template %s, it was not created by this run: psq
 REGRESSED_ANY = ('refusing base database %r: the append-only relation `%s.%s` REGRESSED from a previously-recorded '
                  'high-water mark of %d row(s) to %d; a template built beside it would run the suite on a poisoned '
                  'base (#6983)')
-RUST_SSOT = REPO / 'src' / 'storage' / 'schema_integrity.rs'
+RUST_SSOT = REPO / 'src' / 'store' / 'sal_schema.rs'
 DOC = REPO / 'docs' / 'ci' / 'PG-ISOLATION.md'
 LIVE_REQUIRED_VAR = 'AI_MEMORY_TEST_PG_LIVE_REQUIRED'
 

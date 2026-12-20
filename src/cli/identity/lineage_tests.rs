@@ -674,3 +674,58 @@ pub(super) fn seal_state_for(
         .expect("#10147: anchored sandbox db must resolve a seal path");
     crate::storage::row_attest::seal::read(&seal_path)
 }
+
+#[test]
+fn run_dispatches_delegate_and_hub_cache_arms() {
+    let (mut env, dir) = fresh_env();
+    let dir_path = dir.path().to_path_buf();
+    let db_path = env.db_path.clone();
+    let cache_out = dir_path.join("hub-allowlist.json");
+
+    // HubCache arm dispatches cleanly and writes the allowlist file.
+    {
+        let mut out = env.output();
+        run(
+            &db_path,
+            IdentityArgs {
+                key_dir: Some(dir_path.clone()),
+                action: IdentityAction::HubCache(crate::cli::identity_hub_cache::HubCacheArgs {
+                    agents: Vec::new(),
+                    out: cache_out.clone(),
+                    store_url: None,
+                    daemon_producer: false,
+                }),
+            },
+            false,
+            &mut out,
+        )
+        .expect("hub-cache empty allowlist");
+    }
+    assert!(cache_out.exists(), "hub-cache must write --out file");
+
+    // Delegate arm dispatches and refuses an unrecognized scope fail-closed.
+    {
+        let mut out = env.output();
+        let err = run(
+            &db_path,
+            IdentityArgs {
+                key_dir: Some(dir_path),
+                action: IdentityAction::Delegate {
+                    store_url: None,
+                    agent_id: Some("del-agent".to_string()),
+                    scope: "invalid-scope".to_string(),
+                    hub_id: "hub-1".to_string(),
+                    ttl_secs: 60,
+                    out: None,
+                },
+            },
+            false,
+            &mut out,
+        )
+        .expect_err("invalid delegation scope must be refused");
+        assert!(
+            format!("{err:#}").contains("invalid-scope") || format!("{err:#}").contains("a2a-hub"),
+            "got: {err:#}"
+        );
+    }
+}

@@ -22,24 +22,20 @@ use anyhow::{Context as _, Result, anyhow};
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use crate::models::Memory;
 use crate::models::field_names as field;
 
 /// Error text when the one-row `sync_seq_counter` is absent (both backends).
-pub const SYNC_SEQ_COUNTER_MISSING: &str = "sync_seq_counter row 1 is missing (v102)";
+pub use crate::models::vocab::SYNC_SEQ_COUNTER_MISSING;
 
 /// Error text for a negative `after_seq` reaching a store (both backends).
-#[must_use]
-pub fn negative_after_seq_detail(after_seq: i64) -> String {
-    format!("after_seq must be >= 0, got {after_seq}")
-}
+pub use crate::models::sal_pure::negative_after_seq_detail;
 
 const MIGRATION_V107_SQLITE: &str = include_str!("../../migrations/sqlite/0090_v107_sync_seq.sql");
 
 /// Splits the v102 file into its run-once head and its idempotent tail (both
 /// backends: `migrations/sqlite/0086_v102_sync_seq.sql` and
 /// `migrations/postgres/0059_v102_sync_seq.sql`).
-pub const MIGRATION_V102_ONCE_MARKER: &str = "-- @@v102-once@@";
+pub use crate::store::sal_sql_consts::MIGRATION_V102_ONCE_MARKER;
 
 /// The replicated `memories` columns whose real change bumps `sync_seq`, in
 /// trigger order. SSOT for the column lists of `memories_sync_seq_au` in both
@@ -95,16 +91,7 @@ pub const SQL_DROP_SYNC_SEQ_TRIGGERS: &str = "DROP TRIGGER IF EXISTS memories_sy
 pub const SQL_DROP_SYNC_SEQ_TRIGGERS_PG: &str = "DROP TRIGGER IF EXISTS memories_sync_seq_ai ON memories; \
      DROP TRIGGER IF EXISTS memories_sync_seq_au ON memories;";
 
-/// Most rows one sequence page returns (both backends; the postgres store
-/// clamps to the same value, `STORE_LIST_MAX_LIMIT_SAL`).
-pub const SEQ_PAGE_LIMIT_MAX: usize = 10_000;
-
-/// Clamp a requested page size to `1..=SEQ_PAGE_LIMIT_MAX`, so `limit=0`
-/// still makes progress on both backends (#9176 S4).
-#[must_use]
-pub fn clamp_seq_limit(limit: usize) -> usize {
-    limit.clamp(1, SEQ_PAGE_LIMIT_MAX)
-}
+pub use crate::models::sal_pure::{SEQ_PAGE_LIMIT_MAX, clamp_seq_limit};
 
 /// Why a row the walk examined was not served although it is visible.
 pub const SEQ_ROW_UNDECRYPTABLE: &str = "undecryptable";
@@ -153,37 +140,7 @@ pub(super) fn migrate_v107(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The serving node's counter head and the opaque epoch it was taken under.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeqHead {
-    /// Highest sequence value this node has handed out.
-    pub head: i64,
-    /// Opaque per-database id, regenerated on restore.
-    pub epoch: String,
-}
-
-/// One page of the sequence walk.
-#[derive(Debug, Clone)]
-pub struct SeqPage {
-    /// The visible, decryptable rows of the page, in `sync_seq` order.
-    pub memories: Vec<Memory>,
-    /// Visible rows this node could not decrypt, as `(sync_seq, id)`. They are
-    /// passed (the walk must not stall on them) and the handler logs each one
-    /// with [`SEQ_ROW_UNDECRYPTABLE`]; a later replicated change (a key
-    /// rotation rewrites `encrypted_envelope`, a bump column) re-offers the
-    /// row under a new seq (#9176 S5).
-    pub undecryptable: Vec<(i64, String)>,
-    /// Rows the `LIMIT` returned before the visibility and decrypt filters.
-    pub raw_count: usize,
-    /// The highest `sync_seq` EXAMINED (visible or not); `effective_after`
-    /// when the page is empty. Never the counter head.
-    pub next_seq: i64,
-    /// The `after_seq` the walk actually used: the requested value, or 0 when
-    /// the request was above the head (a restored or re-initialised node).
-    pub effective_after: i64,
-    /// Counter head and epoch read with the page.
-    pub head: SeqHead,
-}
+pub use crate::store::sal_sync_seq::{SeqHead, SeqPage};
 
 /// Read the counter head and epoch.
 ///

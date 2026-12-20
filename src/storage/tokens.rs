@@ -351,17 +351,10 @@ pub fn recall_with_telemetry(
 /// LLM-confirmed-contradicted long-tier row kept outranking its fresh
 /// winner at full score. Reversible + node-local exactly like the marker
 /// itself: clearing the marker (the G7 rollback) restores full rank.
-pub const SOFT_LOSER_SCORE_FACTOR: f64 = 0.5;
+pub use crate::models::vocab::SOFT_LOSER_SCORE_FACTOR;
 
 /// #3927 (Boids item 3 part 4) — the ONE hybrid-lane predicate: the fused
 /// recall score multiplier for a row carrying the G7 soft-loser marker
 /// (`SOFT_LOSER_SCORE_FACTOR`), else `1.0`. Applied to the FUSED score on BOTH
 /// backends so the keyword AND the semantic halves are down-weighted (#2338).
-#[must_use]
-pub fn soft_loser_penalty(metadata: &serde_json::Value) -> f64 {
-    let loser = metadata
-        .get(crate::models::field_names::CONTRADICTION_SOFT_LOSER)
-        .and_then(serde_json::Value::as_bool)
-        == Some(true);
-    if loser { SOFT_LOSER_SCORE_FACTOR } else { 1.0 }
-}
+pub use crate::models::sal_pure::soft_loser_penalty;
