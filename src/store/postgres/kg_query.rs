@@ -227,7 +227,7 @@ impl PostgresStore {
                 (src, tgt, relation),
                 (
                     vf.map(|t| t.to_rfc3339()),
-                    vu.map(crate::storage::render_valid_until_stamp),
+                    vu.map(crate::models::sal_pure::render_valid_until_stamp),
                     ob,
                 ),
             );

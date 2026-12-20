@@ -258,9 +258,9 @@ impl PostgresStore {
                     schema_stamp_zero_is_impossible(&pool).await?
                 };
                 if impossible {
-                    crate::storage::schema_guard::SchemaStamp::Zeroed(observed)
+                    crate::store::sal_schema::SchemaStamp::Zeroed(observed)
                         .operable_version(
-                            crate::storage::schema_guard::BACKEND_POSTGRES,
+                            crate::store::sal_schema::BACKEND_POSTGRES,
                             &store_label,
                         )?;
                 }
@@ -273,15 +273,15 @@ impl PostgresStore {
                 // co-tenant with DML would otherwise take every daemon down via
                 // the schema-ahead DENY with no in-product recovery; this routes
                 // it to the operator repair procedure instead.
-                crate::storage::schema_guard::assert_schema_not_poisoned(
+                crate::store::sal_schema::assert_schema_not_poisoned(
                     observed,
-                    crate::storage::schema_guard::BACKEND_POSTGRES,
+                    crate::store::sal_schema::BACKEND_POSTGRES,
                     &store_label,
                 )?;
-                crate::storage::schema_guard::evaluate(
+                crate::store::sal_schema::evaluate_schema_guard(
                     observed,
                     i64::from(CURRENT_SCHEMA_VERSION),
-                    crate::storage::schema_guard::BACKEND_POSTGRES,
+                    crate::store::sal_schema::BACKEND_POSTGRES,
                     &store_label,
                 )?;
                 // Reaching here with `observed` still ahead means the operator
@@ -659,7 +659,7 @@ impl PostgresStore {
                 ),
                 schema_observed: schema_live_5035::seed(observed),
                 embed_skip_amort: std::sync::Arc::new(
-                    crate::storage::embed_skip::EmbedSkipAmortisation::new(),
+                    crate::store::sal_embed::EmbedSkipAmortisation::new(),
                 ),
                 age_session_ready: true,
                 age_graph_ensured: std::sync::Arc::new(

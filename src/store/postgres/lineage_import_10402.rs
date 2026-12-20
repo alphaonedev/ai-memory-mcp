@@ -388,7 +388,7 @@ impl PostgresStore {
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         agent_id: &str,
-        steps: &[crate::storage::LineageRebindStep],
+        steps: &[crate::store::sal_types::LineageRebindStep],
     ) -> StoreResult<()> {
         self.gate_record_stop_in_transaction()?;
         let title = agent_registration_title(agent_id);
@@ -515,7 +515,7 @@ impl PostgresStore {
         let claimed_memories = req.memories.clone();
         for mut mem in req.memories {
             let _ = restamp_imported_agent_id(&mut mem, &req.caller);
-            let _ = crate::storage::strip_unproven_agent_pubkey_binding(&mut mem);
+            let _ = crate::store::sal_types::strip_unproven_agent_pubkey_binding(&mut mem);
             let exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM memories WHERE namespace = $1 AND title = $2)",
             )

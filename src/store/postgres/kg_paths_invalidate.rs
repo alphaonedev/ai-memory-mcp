@@ -285,7 +285,7 @@ impl PostgresStore {
         // (`crate::storage::canonicalize_valid_until_stamp`) so the stored
         // stamp AND the `memory_link.invalidated` audit-leaf pre-image are
         // byte-identical across backends for the same logical invalidation.
-        let stamp = crate::storage::canonicalize_valid_until_stamp(valid_until);
+        let stamp = crate::models::sal_pure::canonicalize_valid_until_stamp(valid_until);
 
         // AGE requires `ag_catalog` on the search path and the
         // extension loaded into the session. Both are session-local
@@ -382,7 +382,7 @@ impl PostgresStore {
         let previous_valid_until = prior_raw
             .as_deref()
             .and_then(agtype_optional_string)
-            .map(|p| crate::storage::canonicalize_valid_until_stamp(Some(&p)));
+            .map(|p| crate::models::sal_pure::canonicalize_valid_until_stamp(Some(&p)));
 
         // Step 2: SET r.valid_until = $now and count the affected
         // edge. We rely on AGE's identity to atomically rewrite the
@@ -504,7 +504,7 @@ impl PostgresStore {
         self.gate_record_stop().await?;
         // #3281 — canonicalize `valid_until` IDENTICALLY to the sqlite twin so
         // the audit-leaf hash matches cross-backend (see the AGE branch above).
-        let stamp = crate::storage::canonicalize_valid_until_stamp(valid_until);
+        let stamp = crate::models::sal_pure::canonicalize_valid_until_stamp(valid_until);
         let mut tx = self
             .pool
             .begin()
@@ -530,7 +530,7 @@ impl PostgresStore {
             valid_until: stamp,
             // #3809 F10 - canonical `Z` wire stamp, the twin of the AGE
             // branch's stored graph string.
-            previous_valid_until: prior.map(crate::storage::render_valid_until_stamp),
+            previous_valid_until: prior.map(crate::models::sal_pure::render_valid_until_stamp),
         })
     }
 
@@ -668,10 +668,10 @@ impl PostgresStore {
         // Snapshot "now" ONCE so every hop shares one current view, exactly as
         // the single-statement CTE's `NOW()` did within one statement.
         let now = chrono::Utc::now();
-        let mut traversal = crate::storage::FindPathsTraversal::seed(
+        let mut traversal = crate::store::sal_types::FindPathsTraversal::seed(
             source_id,
             target_id,
-            crate::storage::FIND_PATHS_MAX_PREFIXES,
+            crate::models::vocab::FIND_PATHS_MAX_PREFIXES,
         );
         for _hop in 0..depth {
             let nodes = traversal.frontier_nodes();
@@ -681,12 +681,12 @@ impl PostgresStore {
             let edges = self.find_paths_frontier_edges(&nodes, now).await?;
             let node_refs: std::collections::HashSet<&str> =
                 nodes.iter().map(String::as_str).collect();
-            let adjacency = crate::storage::build_undirected_adjacency(&edges, &node_refs);
+            let adjacency = crate::models::sal_pure::build_undirected_adjacency(&edges, &node_refs);
             // Fail-closed: a budget trip is a typed refusal, never a silently
             // truncated (partial-as-complete) result.
             if traversal.expand(&adjacency).is_err() {
                 return Err(StoreError::TraversalBudgetExceeded {
-                    detail: crate::storage::find_paths_budget_exceeded_message(),
+                    detail: crate::models::sal_pure::find_paths_budget_exceeded_message(),
                 });
             }
             if traversal.frontier_is_empty() {

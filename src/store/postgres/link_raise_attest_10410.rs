@@ -23,7 +23,7 @@ use super::{
     PgSignedEventInsert, PostgresStore, pg_append_signed_event_with_chain_in_tx, to_store_err,
 };
 use crate::signed_events::{SignedEvent, event_types, payload_hash};
-use crate::storage::link_raise_attest_10410::{
+use crate::store::sal_attest::{
     RaiseLinkAttestError, RaiseLinkAttestOutcome, RaiseLinkAttestRequest, RaiseLinkTestFault,
     StoredLinkSnapshot, evaluate_link_raise_candidate,
 };

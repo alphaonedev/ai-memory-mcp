@@ -46,7 +46,7 @@
 //! over-serialize two unrelated operators, never admit two concurrent
 //! revokes.
 
-use crate::storage::RevokeUnlessLastOutcome;
+use crate::store::sal_types::RevokeUnlessLastOutcome;
 
 use super::{PostgresStore, StoreResult, to_store_err};
 

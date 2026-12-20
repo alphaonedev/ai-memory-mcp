@@ -42,7 +42,7 @@ impl PostgresStore {
         // DELETE that is wider than the caller's pattern is unrecoverable data
         // loss. Backend-agnostic tokeniser, so the refusal set cannot diverge.
         if let Some(pat) = pattern
-            && let Err(reason) = crate::storage::strict_forget_tokens(pat)
+            && let Err(reason) = crate::models::sal_pure::strict_forget_tokens(pat)
         {
             return Err(StoreError::InvalidInput { detail: reason });
         }
@@ -307,7 +307,7 @@ impl PostgresStore {
                     let signatures: Vec<Option<Vec<u8>>> = deleted
                         .iter()
                         .map(|(id, ns, _)| {
-                            let signable = crate::storage::forget_tombstone_signing_body(id, ns, &now);
+                            let signable = crate::models::sal_pure::forget_tombstone_signing_body(id, ns, &now);
                             crate::governance::daemon_signer::sign(crate::governance::daemon_signer::DaemonDomain::Tombstone, &signable).map(|(s, _)| s)
                         })
                         .collect();
@@ -337,16 +337,16 @@ impl PostgresStore {
                     let erase_ts_str = erase_ts.to_rfc3339();
                     for (id, _ns, agent) in &deleted {
                         let kind = if erased_set.contains(id) {
-                            crate::storage::ErasureKind::KeyDestroyed
+                            crate::store::sal_types::ErasureKind::KeyDestroyed
                         } else {
-                            crate::storage::ErasureKind::RowDeletedTombstoned
+                            crate::store::sal_types::ErasureKind::RowDeletedTombstoned
                         };
                         let actor = agent
                             .as_deref()
                             .filter(|s| !s.is_empty())
-                            .unwrap_or(crate::storage::CRYPTO_ERASE_ACTOR_FORGET);
+                            .unwrap_or(crate::models::vocab::CRYPTO_ERASE_ACTOR_FORGET);
                         let signable =
-                            crate::storage::crypto_erase_signable_bytes(id, kind, actor, &erase_ts_str);
+                            crate::store::sal_types::crypto_erase_signable_bytes(id, kind, actor, &erase_ts_str);
                         let ph = crate::signed_events::payload_hash(&signable);
                         let event = crate::signed_events::SignedEvent::with_daemon_signature(
                             ph,

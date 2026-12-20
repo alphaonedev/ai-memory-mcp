@@ -218,7 +218,7 @@ impl PostgresStore {
                 serde_json::Value::String(now.clone()),
             );
         }
-        crate::storage::downgrade_registration_attestation(&mut meta);
+        crate::store::sal_types::downgrade_registration_attestation(&mut meta);
 
         let content = serde_json::to_string(&meta).map_err(|e| StoreError::IntegrityFailed {
             detail: format!("serialize agent metadata for pubkey bind: {e}"),
@@ -350,7 +350,7 @@ impl PostgresStore {
     pub(super) async fn agent_pubkey_versions_inner(
         &self,
         agent_id: &str,
-    ) -> StoreResult<Vec<crate::storage::AgentPubkeyVersion>> {
+    ) -> StoreResult<Vec<crate::store::sal_types::AgentPubkeyVersion>> {
         let rows: Vec<(
             String,
             i64,
@@ -379,7 +379,7 @@ impl PostgresStore {
                     bound_at,
                     superseded_at,
                 )| {
-                    crate::storage::AgentPubkeyVersion {
+                    crate::store::sal_types::AgentPubkeyVersion {
                         agent_id,
                         version,
                         pubkey_b64,
@@ -397,7 +397,7 @@ impl PostgresStore {
         &self,
         agent_id: &str,
         at_rfc3339: &str,
-    ) -> StoreResult<crate::storage::AttestationPubkeyAt> {
+    ) -> StoreResult<crate::store::sal_types::AttestationPubkeyAt> {
         use crate::models::AGENTS_NAMESPACE;
 
         // History plus the legacy flat binding are captured by ONE statement
@@ -453,7 +453,7 @@ impl PostgresStore {
                     ),
                 });
             };
-            versions.push(crate::storage::AgentPubkeyVersion {
+            versions.push(crate::store::sal_types::AgentPubkeyVersion {
                 agent_id: history_agent_id,
                 version,
                 pubkey_b64,
@@ -464,17 +464,18 @@ impl PostgresStore {
             });
         }
         if versions.is_empty() {
-            return Ok(crate::storage::AttestationPubkeyAt {
+            return Ok(crate::store::sal_types::AttestationPubkeyAt {
                 candidate_pubkeys_b64: legacy_flat.into_iter().collect(),
                 history_exists: false,
             });
         }
-        let selected =
-            crate::storage::select_agent_pubkey_versions_for_attestation(&versions, at_rfc3339)
-                .map_err(|error| StoreError::IntegrityFailed {
-                    detail: error.to_string(),
-                })?;
-        Ok(crate::storage::AttestationPubkeyAt {
+        let selected = crate::store::sal_types::select_agent_pubkey_versions_for_attestation(
+            &versions, at_rfc3339,
+        )
+        .map_err(|error| StoreError::IntegrityFailed {
+            detail: error.to_string(),
+        })?;
+        Ok(crate::store::sal_types::AttestationPubkeyAt {
             candidate_pubkeys_b64: selected
                 .into_iter()
                 .map(|version| version.pubkey_b64.clone())
@@ -531,7 +532,7 @@ impl PostgresStore {
         }
         let now = Utc::now().timestamp();
         sqlx::query("DELETE FROM attested_write_ledger WHERE seen_at < $1")
-            .bind(now - crate::storage::ATTESTED_WRITE_LEDGER_RETAIN_SECS)
+            .bind(now - crate::store::sal_types::ATTESTED_WRITE_LEDGER_RETAIN_SECS)
             .execute(&self.pool)
             .await
             .map_err(|e| to_store_err("prune attested_write_ledger", e))?;
@@ -603,11 +604,10 @@ impl PostgresStore {
         .await
         .map_err(|e| to_store_err("read open pubkey history for revoke", e))?;
         if let Some((bound_at,)) = open_bound {
-            crate::storage::validate_agent_pubkey_transition_time(&bound_at, None, &now).map_err(
-                |error| StoreError::InvalidInput {
-                    detail: format!("refusing non-monotonic pubkey revocation: {error}"),
-                },
-            )?;
+            crate::store::sal_types::validate_agent_pubkey_transition_time(&bound_at, None, &now)
+                .map_err(|error| StoreError::InvalidInput {
+                detail: format!("refusing non-monotonic pubkey revocation: {error}"),
+            })?;
         }
 
         if let Some(obj) = meta.as_object_mut() {
@@ -618,7 +618,7 @@ impl PostgresStore {
                 serde_json::Value::String(now.clone()),
             );
         }
-        crate::storage::downgrade_registration_attestation(&mut meta);
+        crate::store::sal_types::downgrade_registration_attestation(&mut meta);
 
         let content = serde_json::to_string(&meta).map_err(|e| StoreError::IntegrityFailed {
             detail: format!("serialize agent metadata for pubkey revoke: {e}"),
@@ -686,7 +686,7 @@ impl PostgresStore {
         _ctx: &CallerContext,
         agent_id: &str,
         token_sha256: &str,
-    ) -> StoreResult<crate::storage::BindApiKeyOutcome> {
+    ) -> StoreResult<crate::store::sal_types::BindApiKeyOutcome> {
         // Wave-2 B7' — sqlite twin `db::bind_agent_api_key` gates (ERRORS-09).
         // The gate is taken here AND in the submodule that owns the INSERT:
         // the B7' parity scan reads THIS file for the pg twin of the gated
@@ -719,7 +719,7 @@ impl PostgresStore {
         &self,
         _ctx: &CallerContext,
         agent_id: &str,
-    ) -> StoreResult<crate::storage::RevokeUnlessLastOutcome> {
+    ) -> StoreResult<crate::store::sal_types::RevokeUnlessLastOutcome> {
         // Gate taken HERE **and** in the submodule: the #3175 B8 parity scan
         // reads this file (it cannot see a gate that lives in a submodule),
         // and the Wave-2 B7 structural scan reads the write site — the

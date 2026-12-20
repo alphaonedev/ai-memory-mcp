@@ -42,12 +42,12 @@ pub const MIGRATION_V96_SQLITE: &str =
 pub use crate::store::sal_sql_consts::MIGRATION_V96_POSTGRES;
 
 /// Transactional teardown for the Postgres v96 embedding-dependent trigger.
-#[cfg(any(test, feature = "sal-postgres"))]
+#[cfg(test)]
 pub(crate) use crate::store::sal_sql_consts::POSTGRES_DROP_CLEAR_TRIGGER;
 
 /// Canonical recreation of the v96 clear trigger after an embedding column
 /// type conversion.
-#[cfg(any(test, feature = "sal-postgres"))]
+#[cfg(test)]
 pub(crate) use crate::store::sal_sql_consts::POSTGRES_CREATE_CLEAR_TRIGGER;
 
 /// SQLite trigger: content / envelope rewrite drops the skip so the next

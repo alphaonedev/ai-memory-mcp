@@ -24,7 +24,7 @@ impl PostgresStore {
     pub async fn read_document_snapshot(
         &self,
         id: &str,
-    ) -> StoreResult<Option<crate::storage::embed_cas::DocumentSnapshot>> {
+    ) -> StoreResult<Option<crate::store::sal_embed::DocumentSnapshot>> {
         let sql = format!(
             "SELECT title, content, encrypted_envelope FROM memories \
              WHERE id = $1 {}",
@@ -36,7 +36,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err(Self::OP_READ_DOCUMENT_SNAPSHOT, e))?;
         row.map(|r| {
-            Ok(crate::storage::embed_cas::DocumentSnapshot {
+            Ok(crate::store::sal_embed::DocumentSnapshot {
                 title: r.try_get("title")?,
                 content: r.try_get("content")?,
                 envelope: r.try_get(Self::COL_ENCRYPTED_ENVELOPE)?,
@@ -58,7 +58,7 @@ impl PostgresStore {
         id: &str,
         embedding: &[f32],
         space: &str,
-        expected: &crate::storage::embed_cas::DocumentSnapshot,
+        expected: &crate::store::sal_embed::DocumentSnapshot,
     ) -> StoreResult<u64> {
         self.gate_record_stop().await?;
         if embedding.is_empty() {

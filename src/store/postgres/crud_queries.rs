@@ -62,8 +62,8 @@ impl PostgresStore {
         root_id: &str,
         max_depth: usize,
         dry_run: bool,
-        operator_key: Option<&crate::storage::decontaminate::OperatorDecontaminateKey>,
-    ) -> StoreResult<crate::storage::decontaminate::SubtreeDecontaminateReport> {
+        operator_key: Option<&crate::store::sal_quarantine::OperatorDecontaminateKey>,
+    ) -> StoreResult<crate::store::sal_quarantine::SubtreeDecontaminateReport> {
         if !dry_run {
             self.gate_record_stop().await?;
         }
@@ -150,13 +150,12 @@ impl PostgresStore {
         &self,
         _ctx: &CallerContext,
         _anchor_dir: &std::path::Path,
-        _req: &crate::storage::recovery_rebind::RecoveryRequest<'_>,
-        _arm: crate::storage::recovery_rebind::RecoveryArm<'_>,
-    ) -> StoreResult<crate::storage::recovery_rebind::RecoveryOutcome> {
+        _req: &crate::store::sal_attest::RecoveryRequest<'_>,
+        _arm: crate::store::sal_attest::RecoveryArm<'_>,
+    ) -> StoreResult<crate::store::sal_attest::RecoveryOutcome> {
         self.gate_record_stop().await?;
         Err(StoreError::UnsupportedCapability {
-            capability: crate::storage::row_attest::sqlite::REFUSE_PG_RECOVERY_ARMED_UNSUPPORTED
-                .to_string(),
+            capability: crate::store::sal_attest::REFUSE_PG_RECOVERY_ARMED_UNSUPPORTED.to_string(),
         })
     }
 
@@ -225,16 +224,16 @@ impl PostgresStore {
     pub(super) async fn reflect_inner(
         &self,
         ctx: &CallerContext,
-        input: &crate::storage::reflect::ReflectInput,
+        input: &crate::store::sal_reflect::ReflectInput,
         signing_key: Option<&crate::identity::keypair::AgentKeypair>,
-    ) -> Result<crate::storage::reflect::ReflectOutcome, crate::storage::reflect::ReflectError>
+    ) -> Result<crate::store::sal_reflect::ReflectOutcome, crate::store::sal_reflect::ReflectError>
     {
         // Delegate to the fully-implemented inherent native-sqlx port
         // (validation → source load → depth → governance cap →
         // depth-exceeded signed_events audit → atomic memory + signed
         // reflects_on links). `signing_key` threads through to
         // `create_link_signed` so the edges land `self_signed`.
-        let mut hooks = crate::db::ReflectHooks::empty();
+        let mut hooks = crate::store::sal_reflect::ReflectHooks::empty();
         hooks.active_keypair = signing_key;
         // #3014 — a TENANT reflect crosses the attestation posture like `store`
         // (postgres twin of the MCP `handle_reflect` gate). No caller signature
@@ -244,7 +243,7 @@ impl PostgresStore {
         if !ctx.bypass_visibility {
             let mut stamped = input.clone();
             crate::identity::attest::gate_unsigned_surface_attestation(&mut stamped.metadata)
-                .map_err(|e| crate::storage::reflect::ReflectError::Validation(e.to_string()))?;
+                .map_err(|e| crate::store::sal_reflect::ReflectError::Validation(e.to_string()))?;
             return self.reflect_with_hooks(ctx, &stamped, &hooks).await;
         }
         self.reflect_with_hooks(ctx, input, &hooks).await
@@ -278,9 +277,9 @@ impl PostgresStore {
         ctx: &CallerContext,
         namespace: Option<&str>,
         to_id: &str,
-        select: crate::storage::ReownSelect,
+        select: crate::store::sal_types::ReownSelect,
         dry_run: bool,
-    ) -> StoreResult<crate::storage::ReownReport> {
+    ) -> StoreResult<crate::store::sal_types::ReownReport> {
         // #3124 R4 — gate taken HERE and in the submodule (the #3175 B8 parity
         // scan reads this file; the B7 scan reads the write site). The body
         // lives in `postgres/reown_3124.rs` (qual_10 budget).
@@ -298,7 +297,7 @@ impl PostgresStore {
         target_kind: &str,
         freeze_routine_ids: &[String],
         dry_run: bool,
-    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+    ) -> StoreResult<crate::store::sal_types::SwarmRewindReport> {
         // Boids item 3 (#3266) — gate taken HERE and in the submodule (B7/B8).
         if !dry_run {
             self.gate_record_stop().await?;
@@ -323,7 +322,7 @@ impl PostgresStore {
         freeze_routine_ids: &[String],
         auto_freeze_routines: bool,
         dry_run: bool,
-    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+    ) -> StoreResult<crate::store::sal_types::SwarmRewindReport> {
         if !dry_run {
             self.gate_record_stop().await?;
         }
@@ -344,7 +343,7 @@ impl PostgresStore {
         ctx: &CallerContext,
         root_id: &str,
         max_depth: usize,
-    ) -> StoreResult<crate::storage::ContaminationStampReport> {
+    ) -> StoreResult<crate::store::sal_types::ContaminationStampReport> {
         self.gate_record_stop().await?;
         self.stamp_contaminated_descendants_for_ctx_pg(ctx, root_id, max_depth)
             .await
@@ -358,8 +357,8 @@ impl PostgresStore {
         target_kind: &str,
         freeze_routine_ids: &[String],
         dry_run: bool,
-        options: &crate::storage::SwarmRewindOptions,
-    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        options: &crate::store::sal_types::SwarmRewindOptions,
+    ) -> StoreResult<crate::store::sal_types::SwarmRewindReport> {
         if !dry_run {
             self.gate_record_stop().await?;
         }
@@ -433,7 +432,7 @@ impl PostgresStore {
         id: &str,
         from_states: &[&str],
         to_state: &str,
-        update: &crate::storage::a2a_tasks::A2aTaskUpdate,
+        update: &crate::store::sal_a2a::A2aTaskUpdate,
     ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
         self.a2a_task_transition_pg(agent_id, id, from_states, to_state, update)
@@ -465,7 +464,7 @@ impl PostgresStore {
         ctx: &CallerContext,
         days: i64,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> StoreResult<crate::confidence::calibrate::CalibrationReport> {
+    ) -> StoreResult<crate::store::sal_signals::CalibrationReport> {
         self.calibrate_confidence_report_pg(ctx, days, now).await
     }
 
@@ -516,7 +515,7 @@ impl PostgresStore {
         // Mirror the SQLite adapter's clamp semantics so callers see the
         // same `truncated` behavior across backends — one shared knob,
         // not a local re-declaration that can drift.
-        let effective_limit = limit.min(crate::storage::TAXONOMY_MAX_LIMIT);
+        let effective_limit = limit.min(crate::models::vocab::TAXONOMY_MAX_LIMIT);
         let effective_depth = max_depth.min(crate::models::MAX_NAMESPACE_DEPTH);
         let prefix = namespace_prefix.unwrap_or("");
         // #1531 L5 — escape LIKE metacharacters in the descendant
@@ -605,7 +604,7 @@ impl PostgresStore {
         // it. Bind to `_` to keep clippy from flagging the unused
         // local while preserving the doc-binding for future debugging.
         let _ = effective_limit;
-        Ok(crate::storage::fold_taxonomy_groups(
+        Ok(crate::models::sal_pure::fold_taxonomy_groups(
             prefix,
             effective_depth,
             total_usize,

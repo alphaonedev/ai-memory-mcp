@@ -18,7 +18,7 @@ impl PostgresStore {
     /// poisoned cluster never reaches here (the bootstrap guard refuses it
     /// before the ladder runs), so in practice every existing row is `<= tip`.
     pub(super) async fn migrate_v92(&self) -> StoreResult<()> {
-        let max = crate::storage::migrations::MAX_SCHEMA_VERSION;
+        let max = crate::models::vocab::MAX_SCHEMA_VERSION;
         debug_assert!(
             MIGRATION_V92_SCHEMA_BOUND.contains("schema_version_bounded"),
             "#2555: the v92 DDL doc twin must ship with the binary"
@@ -189,7 +189,8 @@ impl PostgresStore {
     /// them instead of NULL. Tip arm — stamps [`CURRENT_SCHEMA_VERSION`].
     pub(super) async fn migrate_v91(&self) -> StoreResult<()> {
         debug_assert!(
-            MIGRATION_V91_ARCHIVED_LINKS_CID.contains(crate::storage::TABLE_ARCHIVED_MEMORY_LINKS),
+            MIGRATION_V91_ARCHIVED_LINKS_CID
+                .contains(crate::store::sal_sql_consts::TABLE_ARCHIVED_MEMORY_LINKS),
             "#3250: the v91 DDL doc twin must ship with the binary"
         );
         let mut tx = self
@@ -329,7 +330,7 @@ impl PostgresStore {
     /// literal 96. Slots after #3419's settled v95.
     pub(super) async fn migrate_v96(&self) -> StoreResult<()> {
         debug_assert!(
-            crate::storage::embed_skip::MIGRATION_V96_POSTGRES.contains("embed_skip"),
+            crate::store::sal_sql_consts::MIGRATION_V96_POSTGRES.contains("embed_skip"),
             "#3344: the v96 DDL doc twin must ship with the binary"
         );
         let mut tx = self
@@ -338,7 +339,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("begin v96 embed-skip ddl tx", e))?;
 
-        sqlx::raw_sql(crate::storage::embed_skip::MIGRATION_V96_POSTGRES)
+        sqlx::raw_sql(crate::store::sal_sql_consts::MIGRATION_V96_POSTGRES)
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("apply v96 embed-skip ddl", e))?;

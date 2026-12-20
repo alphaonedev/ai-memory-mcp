@@ -224,7 +224,7 @@ impl PostgresStore {
                     signature: None,
                     observed_by,
                     valid_from: valid_from.map(|t| t.to_rfc3339()),
-                    valid_until: valid_until.map(crate::storage::render_valid_until_stamp),
+                    valid_until: valid_until.map(crate::models::sal_pure::render_valid_until_stamp),
                     attest_level: Some(attest_level),
                     source_cid: None,
                     target_cid: None,
@@ -333,7 +333,7 @@ impl PostgresStore {
         ctx: &CallerContext,
         link: &MemoryLink,
         attest_level: &str,
-        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+        authorize_stored: crate::store::sal_types::ByIdNamespaceAuthorizer<'_>,
     ) -> StoreResult<()> {
         self.gate_record_stop().await?;
         self.apply_remote_link_inner(ctx, link, attest_level, Some(authorize_stored))

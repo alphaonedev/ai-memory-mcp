@@ -410,7 +410,7 @@ fn both_backends_gate_before_their_bootstrap_ddl_2445() {
     // ---- postgres: connect bootstrap ----
     let pg_all = crate::pg_sources::pg_adapter_concat();
     let pg_guard = pg_all
-        .find("crate::storage::schema_guard::evaluate(")
+        .find("crate::store::sal_schema::evaluate_schema_guard(")
         .expect("postgres connect bootstrap must call the downgrade guard");
     let pg_bootstrap = pg_all
         .find("sqlx::raw_sql(&init_sql)")

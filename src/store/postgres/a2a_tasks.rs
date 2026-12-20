@@ -14,12 +14,15 @@
 
 use std::collections::HashSet;
 
-use crate::storage::a2a_tasks::{
-    A2A_TERMINAL_STATES_SQL, A2A_TERMINAL_TASK_RETENTION, A2aHistoryEntry, A2aTaskFilter,
-    A2aTaskPage, A2aTaskRow, A2aTaskUpdate, COLUMN_ARTIFACTS_JSON, COLUMN_HISTORY_JSON,
-    COLUMN_METADATA_JSON, abandoned_cutoff, filter_linked_history, parse_json_column,
+use crate::models::sal_pure::{abandoned_cutoff, filter_linked_history};
+use crate::models::vocab::{
+    A2A_TERMINAL_TASK_RETENTION, COLUMN_ARTIFACTS_JSON, COLUMN_HISTORY_JSON, COLUMN_METADATA_JSON,
 };
 use crate::store::StoreError;
+use crate::store::sal_a2a::{
+    A2aHistoryEntry, A2aTaskFilter, A2aTaskPage, A2aTaskRow, A2aTaskUpdate, parse_json_column,
+};
+use crate::store::sal_sql_consts::A2A_TERMINAL_STATES_SQL;
 
 use super::{PostgresStore, StoreResult, to_store_err};
 
