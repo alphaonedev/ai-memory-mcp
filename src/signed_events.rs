@@ -142,7 +142,10 @@ pub mod legacy_cutoff;
 mod audit_trail;
 mod canonical;
 mod chain_verify;
+pub(crate) mod checkpoint_sql;
 mod cutoff_mint;
+pub(crate) mod lineage_sql;
+pub(crate) mod record_stop_gate;
 mod row_signature;
 mod verdicts;
 mod witness_emit;
@@ -561,7 +564,7 @@ pub fn emit_reanchor_ceremony(conn: &Connection) -> Result<ReAnchorOutcome> {
         now_dt.timestamp(),
         &keypair,
     )?;
-    crate::checkpoints::insert(conn, &cp).context("re-anchor: insert checkpoint")?;
+    checkpoint_sql::insert_l1_gated(conn, &cp).context("re-anchor: insert checkpoint")?;
     Ok(ReAnchorOutcome::Anchored(Box::new(cp)))
 }
 

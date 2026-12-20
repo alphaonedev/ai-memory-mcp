@@ -6,7 +6,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicI64;
 
-use crate::storage::snapshot_file::NotDurableReport;
 use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use ed25519_dalek::{SigningKey, VerifyingKey};
@@ -104,7 +103,7 @@ pub fn unsigned_ledger_warning(agent_id: &str, key_dir: &Path) -> String {
 /// # Errors
 /// The key directory cannot be resolved, or generation / persistence fails,
 /// or (#10291, `asi-hard` only) the key is not confirmed durable: the typed
-/// [`NotDurableReport`] that [`boot_key_refusal`] turns into its refusal.
+/// not-durable report that [`boot_key_refusal`] turns into its refusal.
 pub fn ensure_daemon_signing_key(
     agent_id: &str,
 ) -> Result<(
@@ -156,11 +155,10 @@ pub(crate) fn ensure_daemon_signing_key_in(
 /// other cause keeps [`unsigned_ledger_refusal`].
 #[must_use]
 pub fn boot_key_refusal(agent_id: &str, e: &anyhow::Error) -> String {
-    match e.downcast_ref::<NotDurableReport>() {
-        Some(report) => format!(
+    match crate::identity::keypair::not_durable_key_refusal_from_error(e) {
+        Some(refusal) => format!(
             "{UNSIGNED_LEDGER_ISSUE}: refusing to start a ledger-writing command as \
-             `{agent_id}`: {}",
-            crate::identity::keypair::not_durable_key_refusal(report)
+             `{agent_id}`: {refusal}"
         ),
         None => unsigned_ledger_refusal(agent_id, &format!("{e:#}")),
     }

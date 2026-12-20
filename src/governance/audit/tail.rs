@@ -105,7 +105,7 @@ pub fn degraded_boot_message(err: &anyhow::Error) -> String {
     )
 }
 
-/// #4199 — what [`record_forensic_sink_unavailable`] did.
+/// #4199 — what `crate::storage::record_forensic_sink_unavailable` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutageRecord {
     /// A new signed `audit.forensic_sink_unavailable` row was appended.
@@ -223,48 +223,6 @@ pub(super) fn emit_forensic_sink_unavailable_on(
     );
     append_signed_event(conn, &event)?;
     Ok(true)
-}
-
-/// #4199 — record the forensic-sink outage in the database at `db_path`.
-///
-/// The store is opened with the NON-migrating funnel
-/// ([`crate::storage::open_unmigrated`]) and written only when it already
-/// carries this binary's schema version: the recorder runs before the verb,
-/// so it must never be the thing that creates, bootstraps or upgrades a
-/// store. Callers restrict it to the ledger-writing verbs; `doctor` and the
-/// egress / remediation verbs never reach it.
-///
-/// # Errors
-/// An open, probe, read or append failure; best-effort for the caller.
-pub fn record_forensic_sink_unavailable(
-    db_path: &Path,
-    err: &ForensicTailUnreadable,
-) -> Result<OutageRecord> {
-    use crate::storage::schema_guard::SchemaStamp;
-    if !db_path.exists() {
-        return Ok(OutageRecord::Skipped(format!(
-            "no database exists at {} yet",
-            db_path.display()
-        )));
-    }
-    let conn = crate::storage::open_unmigrated(db_path)?;
-    let current = crate::storage::migrations::current_schema_version();
-    match crate::storage::probe_schema_stamp(&conn)? {
-        SchemaStamp::Known(v) if v == current => {}
-        other => {
-            return Ok(OutageRecord::Skipped(format!(
-                "the database at {} is not at this binary's schema version {current} \
-                 ({other:?}); the recorder never migrates a store, so this boot's outage \
-                 is reported only on stderr, by the metric and by `ai-memory doctor`",
-                db_path.display()
-            )));
-        }
-    }
-    Ok(if emit_forensic_sink_unavailable(&conn, err)? {
-        OutageRecord::Recorded
-    } else {
-        OutageRecord::Duplicate
-    })
 }
 
 /// #4199 — what `ai-memory doctor` reports about the forensic log.

@@ -278,7 +278,7 @@ pub fn run_mcp_server(
     // NHI-primary interface. Recovery runs synchronously here, before the
     // governance hooks install below (replay-all-then-go-live).
     let (mcp_governance_queue, _mcp_governance_supervisor) =
-        crate::governance::deferred_audit::install_deferred_audit_drainer_with_journal(db_path);
+        crate::storage::deferred_audit::install_deferred_audit_drainer_with_journal(db_path);
     let mcp_rule_cache = std::sync::Arc::new(crate::governance::rule_cache::RuleCache::new());
     let mcp_hook_conn: Option<std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>> =
         match db::open(db_path) {

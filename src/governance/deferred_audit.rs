@@ -91,7 +91,9 @@ pub use self::queue::{
     DeferredAuditQueue, close_and_flush, spawn_drainer_task, spawn_supervised_drainer,
 };
 use self::sink::occurrence_residence;
-pub use self::sink::{AppendOutcome, DeferredAuditSink, SqliteSignedEventsSink, dlq_size};
+pub use self::sink::{
+    AppendOutcome, DbOpener, DeferredAuditSink, SqliteSignedEventsSink, dlq_size,
+};
 use self::spool_fs::journal_spool_dir;
 pub use self::types::{
     AUDIT_ADMISSION_FAILED, DeferredAuditEvent, DeferredAuditMetrics, DrainError, DrainFlushError,
@@ -102,7 +104,11 @@ use crate::signed_events::payload_hash;
 use std::collections::HashMap;
 use tokio::sync::oneshot;
 
-pub fn recover_deferred_audit(journal_path: &Path, db_path: &Path) -> Result<usize> {
+pub fn recover_deferred_audit_with_opener(
+    journal_path: &Path,
+    db_path: &Path,
+    opener: DbOpener,
+) -> Result<usize> {
     if !journal_path.exists() && !journal_spool_dir(journal_path).exists() {
         return Ok(0);
     }
@@ -118,7 +124,7 @@ pub fn recover_deferred_audit(journal_path: &Path, db_path: &Path) -> Result<usi
         journal.truncate()?;
         return Ok(0);
     }
-    let conn = crate::db::open(db_path).context("recover_deferred_audit: open db for dedup")?;
+    let conn = opener(db_path).context("recover_deferred_audit: open db for dedup")?;
     let mut sink = SqliteSignedEventsSink {
         db_path: db_path.to_path_buf(),
         conn: None,
@@ -126,6 +132,7 @@ pub fn recover_deferred_audit(journal_path: &Path, db_path: &Path) -> Result<usi
         // The outer recovery claim owns acknowledgement. Letting the sink
         // acknowledge would recursively acquire the non-reentrant spool lock.
         journal: None,
+        opener,
     };
     let mut recovered = 0usize;
     let mut unresolved = false;
@@ -300,8 +307,9 @@ fn drain_accounted(metrics: &DeferredAuditMetrics) -> u64 {
 /// the sink is rebuilt verbatim. No connection is shared with the
 /// substrate writer.
 #[must_use]
-pub fn install_deferred_audit_drainer(
+pub fn install_deferred_audit_drainer_with_opener(
     db_path: &Path,
+    opener: DbOpener,
 ) -> (
     DeferredAuditQueue,
     JoinHandle<std::result::Result<(), DrainError>>,
@@ -313,7 +321,11 @@ pub fn install_deferred_audit_drainer(
     let supervisor = spawn_supervised_drainer(
         receiver,
         move || {
-            SqliteSignedEventsSink::with_metrics(db_path_buf.clone(), metrics_for_factory.clone())
+            SqliteSignedEventsSink::with_metrics_and_opener(
+                db_path_buf.clone(),
+                metrics_for_factory.clone(),
+                opener,
+            )
         },
         metrics,
         SUPERVISOR_MAX_RETRIES,
@@ -346,36 +358,39 @@ pub fn deferred_audit_journal_path(db_path: &Path) -> PathBuf {
 /// If the journal cannot be opened, returns a closed queue so every attempted
 /// submission fails visibly; production never downgrades to volatile audit
 /// delivery under corruption or resource exhaustion.
-#[must_use]
-pub fn install_deferred_audit_drainer_with_journal(
-    db_path: &Path,
-) -> (
-    DeferredAuditQueue,
-    JoinHandle<std::result::Result<(), DrainError>>,
-) {
+fn open_recovered_journal(db_path: &Path, opener: DbOpener) -> Option<Arc<DeferredAuditJournal>> {
     let journal_path = deferred_audit_journal_path(db_path);
-    // Boot recovery FIRST (replay-all-then-go-live): chain any pre-crash
-    // refusals into signed_events before the live queue/hooks exist.
-    if let Err(e) = recover_deferred_audit(&journal_path, db_path) {
+    if let Err(e) = recover_deferred_audit_with_opener(&journal_path, db_path, opener) {
         tracing::error!(
             "deferred-audit boot recovery failed for {}; audit delivery is FAIL-CLOSED: {e:#}",
             shown(&journal_path)
         );
-        let (queue, receiver) = DeferredAuditQueue::new();
-        drop(receiver);
-        return (queue, tokio::spawn(async { Ok(()) }));
+        return None;
     }
-    let journal = match DeferredAuditJournal::open(&journal_path) {
-        Ok(j) => Arc::new(j),
+    match DeferredAuditJournal::open(&journal_path) {
+        Ok(journal) => Some(Arc::new(journal)),
         Err(e) => {
             tracing::error!(
                 "deferred-audit journal open failed for {}; audit delivery is FAIL-CLOSED: {e:#}",
                 shown(&journal_path)
             );
-            let (queue, receiver) = DeferredAuditQueue::new();
-            drop(receiver);
-            return (queue, tokio::spawn(async { Ok(()) }));
+            None
         }
+    }
+}
+
+#[must_use]
+pub fn install_deferred_audit_drainer_with_journal_and_opener(
+    db_path: &Path,
+    opener: DbOpener,
+) -> (
+    DeferredAuditQueue,
+    JoinHandle<std::result::Result<(), DrainError>>,
+) {
+    let Some(journal) = open_recovered_journal(db_path, opener) else {
+        let (queue, receiver) = DeferredAuditQueue::new();
+        drop(receiver);
+        return (queue, tokio::spawn(async { Ok(()) }));
     };
     let (queue, receiver) = DeferredAuditQueue::new_with_journal(Some(journal));
     let metrics = queue.metrics();
@@ -385,10 +400,11 @@ pub fn install_deferred_audit_drainer_with_journal(
     let supervisor = spawn_supervised_drainer(
         receiver,
         move || {
-            SqliteSignedEventsSink::with_metrics_and_journal(
+            SqliteSignedEventsSink::with_metrics_journal_and_opener(
                 db_path_buf.clone(),
                 metrics_for_factory.clone(),
                 journal_for_factory.clone(),
+                opener,
             )
         },
         metrics,
@@ -401,15 +417,11 @@ pub fn install_deferred_audit_drainer_with_journal(
 /// shutdown barrier. Intended for the HTTP daemon, whose process-global hook
 /// sender clones cannot be dropped during graceful shutdown.
 #[must_use]
-pub(crate) fn install_deferred_audit_drainer_with_shutdown(
+pub(crate) fn install_deferred_audit_drainer_with_shutdown_and_opener(
     db_path: &Path,
+    opener: DbOpener,
 ) -> (DeferredAuditQueue, DeferredAuditShutdown) {
-    let journal_path = deferred_audit_journal_path(db_path);
-    if let Err(e) = recover_deferred_audit(&journal_path, db_path) {
-        tracing::error!(
-            "deferred-audit boot recovery failed for {}; audit delivery is FAIL-CLOSED: {e:#}",
-            shown(&journal_path)
-        );
+    let Some(journal) = open_recovered_journal(db_path, opener) else {
         let (queue, receiver) = DeferredAuditQueue::new();
         drop(receiver);
         return (
@@ -419,24 +431,6 @@ pub(crate) fn install_deferred_audit_drainer_with_shutdown(
                 supervisor: tokio::spawn(async { Ok(()) }),
             },
         );
-    }
-    let journal = match DeferredAuditJournal::open(&journal_path) {
-        Ok(journal) => Arc::new(journal),
-        Err(e) => {
-            tracing::error!(
-                "deferred-audit journal open failed for {}; audit delivery is FAIL-CLOSED: {e:#}",
-                shown(&journal_path)
-            );
-            let (queue, receiver) = DeferredAuditQueue::new();
-            drop(receiver);
-            return (
-                queue,
-                DeferredAuditShutdown {
-                    close: None,
-                    supervisor: tokio::spawn(async { Ok(()) }),
-                },
-            );
-        }
     };
     let (queue, receiver) = DeferredAuditQueue::new_with_journal(Some(journal));
     let metrics = queue.metrics();
@@ -447,10 +441,11 @@ pub(crate) fn install_deferred_audit_drainer_with_shutdown(
     let supervisor = spawn_supervised_drainer_inner(
         receiver,
         move || {
-            SqliteSignedEventsSink::with_metrics_and_journal(
+            SqliteSignedEventsSink::with_metrics_journal_and_opener(
                 db_path_buf.clone(),
                 metrics_for_factory.clone(),
                 journal_for_factory.clone(),
+                opener,
             )
         },
         metrics,
@@ -511,6 +506,10 @@ use {
     self::types::{JOURNAL_MAX_FRAME_BYTES, JOURNAL_OVERFLOW_PREFIX, JOURNAL_SPOOL_MAX_BYTES},
     crate::governance::agent_action::{AgentAction, Decision},
     crate::signed_events::{SignedEvent, append_signed_event_no_tx},
+    crate::storage::deferred_audit::{
+        install_deferred_audit_drainer, install_deferred_audit_drainer_with_journal,
+        install_deferred_audit_drainer_with_shutdown, recover_deferred_audit,
+    },
     std::io::Write,
     std::sync::atomic::{AtomicU64, Ordering},
 };

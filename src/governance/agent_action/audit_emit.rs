@@ -4,9 +4,8 @@
 //! Forensic JSONL and `signed_events` emission helpers for agent-action checks.
 
 use super::types::{AgentAction, Decision, GOVERNANCE_CHECK_EVENT_TYPE, decision_wire_parts};
-use crate::signed_events::{append_signed_event, payload_hash};
-use anyhow::Context;
-use anyhow::Result;
+use crate::signed_events::{self as se, append_signed_event, payload_hash};
+use anyhow::{Context, Result};
 use rusqlite::Connection;
 use serde::Serialize;
 
@@ -83,9 +82,9 @@ pub(super) fn emit_check_event(
     // LIVE, so an operator keeps visibility during the window. The gap is
     // counted + WARNed so it is visible, never silent. An INDETERMINATE gate
     // (#3877: chain unreadable) fails CLOSED on the write the same way.
-    match crate::storage::record_stop::gate_storage_conn(conn) {
+    match se::record_stop_gate::gate_l1_write_conn(conn) {
         Ok(()) => {}
-        Err(crate::storage::StorageError::RecordStopped { issued_by, scope }) => {
+        Err(se::record_stop_gate::WriteGateError::RecordStopped { issued_by, scope }) => {
             crate::metrics::inc_governance_check_audit_suppressed();
             tracing::warn!(
                 target: crate::governance::GOVERNANCE_RULES_TRACE_TARGET,
@@ -98,7 +97,7 @@ pub(super) fn emit_check_event(
             );
             return Ok(());
         }
-        Err(crate::storage::StorageError::AuditTrailUnavailable { .. }) => {
+        Err(se::record_stop_gate::WriteGateError::AuditTrailUnavailable { .. }) => {
             // #4465 — the flat audit trail failed under
             // AI_MEMORY_REQUIRE_AUDIT_TRAIL (#4400): the gate refuses every
             // record-plane write in this process, this signed row included.
@@ -227,6 +226,7 @@ fn try_emit_governance_verdict(
         now,
         &keypair,
     )?;
-    crate::checkpoints::insert(conn, &cp).context("insert governance verdict checkpoint")?;
+    se::checkpoint_sql::insert_l1_gated(conn, &cp)
+        .context("insert governance verdict checkpoint")?;
     Ok(())
 }

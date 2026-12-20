@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! #4199 A1 (GOD ruling on the 5-agent vote `4d3ea1c5`) — the postgres twin of
-//! [`crate::governance::audit::record_forensic_sink_unavailable`]: attest a
+//! [`crate::storage::record_forensic_sink_unavailable`]: attest a
 //! forensic-sink outage in the `signed_events` chain of a postgres-backed
 //! daemon, so the signed outage row the vote made "none optional" is not
 //! missing on postgres.

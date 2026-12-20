@@ -29,8 +29,8 @@
 use ai_memory::governance::agent_action::{AgentAction, Decision};
 use ai_memory::governance::deferred_audit::{
     DeferredAuditEvent, GOVERNANCE_REFUSAL_EVENT_TYPE, close_and_flush,
-    install_deferred_audit_drainer,
 };
+use ai_memory::storage::deferred_audit::install_deferred_audit_drainer;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -34,7 +34,6 @@ use serde::{Deserialize, Serialize};
 use std::sync::RwLock;
 
 use crate::config::{PermissionsMode, active_permissions_mode};
-use crate::hooks::decision::HookDecision;
 
 mod types;
 use types::MemoryDelta;
@@ -431,15 +430,16 @@ pub fn pattern_specificity(pattern: &str) -> usize {
 pub struct Permissions;
 
 impl Permissions {
-    /// Evaluate the full pipeline.
+    /// Evaluate the full pipeline over pre-mapped L1 hook outcomes.
     ///
-    /// `hook_decisions` is the (possibly empty) sequence of
-    /// decisions returned by hook chains for this op. Callers that
-    /// have not yet wired a hook chain into a particular op pass
-    /// `&[]`; the pipeline still works (rules + mode resolve the
-    /// decision).
+    /// Public callers invoke [`Permissions::evaluate`] (provided by the L4
+    /// `hooks` adapter) which maps `&[HookDecision]` into `&[Decision]` and
+    /// delegates here.
     #[must_use]
-    pub fn evaluate(ctx: &PermissionContext, hook_decisions: &[HookDecision]) -> Decision {
+    pub(crate) fn evaluate_outcomes(
+        ctx: &PermissionContext,
+        hook_outcomes: &[Decision],
+    ) -> Decision {
         // Review #628 H10: K10's `remember=forever` writes a
         // [`crate::approvals::SyntheticPermissionRule`] into a
         // separate registry that the v0.7.0-ship evaluator did not
@@ -454,13 +454,11 @@ impl Permissions {
         // config-level Ask (the whole point of "remember").
         let mut rules = synthetic_rules_as_permission_rules();
         rules.extend(active_permission_rules());
-        Self::evaluate_with(ctx, hook_decisions, &rules, active_permissions_mode())
+        Self::evaluate_outcomes_with(ctx, hook_outcomes, &rules, active_permissions_mode())
     }
 
-    /// Same as [`Permissions::evaluate`] but takes the rule list and
-    /// mode as explicit parameters. Used by the K9 test matrix so
-    /// scenarios can exercise specific rule-set / mode combinations
-    /// without poking the process-wide registry.
+    /// Same as [`Permissions::evaluate_outcomes`] but takes the rule list and
+    /// mode as explicit parameters.
     ///
     /// # H8 invariant — namespace cannot be elevated by `Modify`
     ///
@@ -474,9 +472,9 @@ impl Permissions {
     /// blocker H8 / #628 where a `Modify`-rewrite of `namespace`
     /// could bypass a rule that targeted the destination namespace.
     #[must_use]
-    pub fn evaluate_with(
+    pub(crate) fn evaluate_outcomes_with(
         ctx: &PermissionContext,
-        hook_decisions: &[HookDecision],
+        hook_outcomes: &[Decision],
         rules: &[PermissionRule],
         mode: PermissionsMode,
     ) -> Decision {
@@ -510,8 +508,8 @@ impl Permissions {
                 }));
             }
         }
-        for h in hook_decisions {
-            if let HookDecision::Deny { reason, .. } = h {
+        for h in hook_outcomes {
+            if let Decision::Deny(reason) = h {
                 return Decision::Deny(reason.clone());
             }
         }
@@ -520,10 +518,9 @@ impl Permissions {
         // Compose deltas from every Modify in chain order so
         // multi-hook pipelines accumulate.
         let mut composed: Option<MemoryDelta> = None;
-        for h in hook_decisions {
-            if let HookDecision::Modify(payload) = h {
-                let next = payload.delta.clone();
-                composed = Some(merge_delta(composed.take(), next));
+        for h in hook_outcomes {
+            if let Decision::Modify(delta) = h {
+                composed = Some(merge_delta(composed.take(), delta.clone()));
             }
         }
         if let Some(delta) = composed {
@@ -546,7 +543,7 @@ impl Permissions {
                 // loop indefinitely or re-Modify the same delta).
                 // The hooks pass is empty here so the recursion
                 // terminates after a single rule pass.
-                let rebound = Self::evaluate_with(&rebound_ctx, &[], rules, mode);
+                let rebound = Self::evaluate_outcomes_with(&rebound_ctx, &[], rules, mode);
                 match rebound {
                     Decision::Deny(reason) => {
                         return Decision::Deny(format!(
@@ -587,9 +584,7 @@ impl Permissions {
         let any_rule_allow = rule_outcomes
             .iter()
             .any(|r| matches!(r.decision, RuleDecision::Allow));
-        let any_hook_allow = hook_decisions
-            .iter()
-            .any(|h| matches!(h, HookDecision::Allow));
+        let any_hook_allow = hook_outcomes.iter().any(|h| matches!(h, Decision::Allow));
         if any_rule_allow || any_hook_allow {
             return Decision::Allow;
         }
@@ -598,9 +593,7 @@ impl Permissions {
         let any_rule_ask = rule_outcomes
             .iter()
             .find(|r| matches!(r.decision, RuleDecision::Ask));
-        let any_hook_ask = hook_decisions
-            .iter()
-            .find(|h| matches!(h, HookDecision::AskUser { .. }));
+        let any_hook_ask = hook_outcomes.iter().find(|h| matches!(h, Decision::Ask(_)));
         let prompt = if let Some(r) = any_rule_ask {
             r.reason.clone().unwrap_or_else(|| {
                 format!(
@@ -608,7 +601,7 @@ impl Permissions {
                     r.namespace_pattern, r.op
                 )
             })
-        } else if let Some(HookDecision::AskUser { prompt, .. }) = any_hook_ask {
+        } else if let Some(Decision::Ask(prompt)) = any_hook_ask {
             prompt.clone()
         } else {
             // No source spoke: fall back to the mode default
@@ -1009,6 +1002,7 @@ mod deny_message_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hooks::decision::HookDecision;
 
     fn ctx(op: Op, ns: &str, agent: &str) -> PermissionContext {
         PermissionContext {

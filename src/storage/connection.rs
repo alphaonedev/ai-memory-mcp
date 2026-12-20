@@ -478,6 +478,7 @@ fn apply_pre_guard_pragmas(conn: &Connection) -> Result<()> {
 /// Called AFTER the schema guard passes in [`open`] and [`open_armed`] so a
 /// refused open never mutates a non-WAL database header (`#9942`).
 fn apply_writer_pragmas(conn: &Connection) -> Result<()> {
+    crate::storage::record_stop::ensure_live_schema_gate_registered();
     conn.pragma_update(None, "journal_mode", "WAL")?;
     // v1.0.0 #1961 (R23/R7) — resolved `PRAGMA synchronous`. Default
     // `NORMAL` (perf posture); `AI_MEMORY_DB_SYNCHRONOUS=FULL` upgrades to
@@ -878,6 +879,7 @@ fn open_keyed(
     flags: rusqlite::OpenFlags,
     context: &'static str,
 ) -> Result<Connection> {
+    crate::storage::record_stop::ensure_live_schema_gate_registered();
     let conn = Connection::open_with_flags(path, flags)
         .map_err(|e| scrub_open_error(e, path))
         .context(context)?;

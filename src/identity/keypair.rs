@@ -365,6 +365,14 @@ pub(crate) fn not_durable_key_refusal(report: &NotDurableReport) -> String {
     )
 }
 
+/// Downcast `e` to [`NotDurableReport`] and format [`not_durable_key_refusal`],
+/// or `None` when `e` carries another cause.
+#[must_use]
+pub(crate) fn not_durable_key_refusal_from_error(e: &anyhow::Error) -> Option<String> {
+    e.downcast_ref::<NotDurableReport>()
+        .map(not_durable_key_refusal)
+}
+
 /// Round-2 F12 — auto-generate a signing keypair for `agent_id` under
 /// `dir` if one does not already exist.
 ///
