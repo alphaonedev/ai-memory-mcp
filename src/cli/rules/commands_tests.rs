@@ -659,3 +659,202 @@ fn run_rules_check_without_agent_id_uses_default() {
     };
     run(&db_path, args, false, &mut out).expect("check");
 }
+
+#[cfg(unix)]
+#[test]
+fn rules_add_refuses_invalid_json_and_regex_metachars() {
+    let _forensic = forensic_lock();
+    let (_dir, db_path, key_dir) = fresh_env_with_operator_key();
+
+    let run_add = |matcher: &str| {
+        let args = RulesArgs {
+            key_dir: Some(key_dir.clone()),
+            action: RulesAction::Add {
+                id: "bad-matcher".into(),
+                kind: "bash".into(),
+                matcher: matcher.into(),
+                severity: "refuse".into(),
+                reason: "test".into(),
+                namespace: "global".into(),
+                disabled: false,
+                sign: true,
+            },
+        };
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = CliOutput {
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        run(&db_path, args, false, &mut out)
+    };
+
+    let err_json = run_add("{not-json").unwrap_err().to_string();
+    assert!(err_json.contains("not valid JSON"), "{err_json}");
+
+    let err_regex = run_add(r#"{"command_substring":"rm\\s+-rf"}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(err_regex.contains("rules add:"), "{err_regex}");
+}
+
+#[cfg(unix)]
+#[test]
+fn rules_enable_and_disable_refuse_missing_corrupt_and_inert_rows() {
+    let _forensic = forensic_lock();
+    let (_dir, db_path, key_dir) = fresh_env_with_operator_key();
+
+    let run_action = |action: RulesAction| {
+        let args = RulesArgs {
+            key_dir: Some(key_dir.clone()),
+            action,
+        };
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = CliOutput {
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        run(&db_path, args, false, &mut out)
+    };
+
+    // Missing rows fail loudly on both enable and disable.
+    let err_en = run_action(RulesAction::Enable {
+        id: "no-such".into(),
+        sign: true,
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err_en.contains("no rule with id=no-such"), "{err_en}");
+
+    let err_dis = run_action(RulesAction::Disable {
+        id: "no-such".into(),
+        sign: true,
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err_dis.contains("no rule with id=no-such"), "{err_dis}");
+
+    // Seed corrupt-JSON and inert pre-#3031 disabled rules directly.
+    let conn = crate::db::open(&db_path).unwrap();
+    for (id, matcher) in [
+        ("corrupt-json", "{bad"),
+        ("inert-rule", r#"{"totally_bogus_key":123}"#),
+    ] {
+        let rule = Rule {
+            id: id.into(),
+            kind: "bash".into(),
+            matcher: matcher.into(),
+            severity: "refuse".into(),
+            reason: "legacy".into(),
+            namespace: "global".into(),
+            created_by: "tester".into(),
+            created_at: chrono::Utc::now().timestamp(),
+            enabled: false,
+            signature: None,
+            attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
+        };
+        rules_store::insert(&conn, &rule).unwrap();
+    }
+    drop(conn);
+
+    let err_corrupt = run_action(RulesAction::Enable {
+        id: "corrupt-json".into(),
+        sign: true,
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err_corrupt.contains("not valid JSON"), "{err_corrupt}");
+
+    let err_inert = run_action(RulesAction::Enable {
+        id: "inert-rule".into(),
+        sign: true,
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err_inert.contains("#3031"), "{err_inert}");
+}
+
+#[cfg(unix)]
+#[test]
+fn rules_keygen_refuses_overwrite_warns_on_force_and_dormant_rules() {
+    let _forensic = forensic_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("rules.db");
+    let key_path = dir.path().join("keys").join("operator.key");
+
+    // Seed an enabled unsigned rule so keygen emits the dormant-rule warning.
+    let conn = crate::db::open(&db_path).unwrap();
+    let rule = Rule {
+        id: "unsigned-seed".into(),
+        kind: "bash".into(),
+        matcher: r#"{"command_substring":"danger"}"#.into(),
+        severity: "refuse".into(),
+        reason: "seed".into(),
+        namespace: "global".into(),
+        created_by: "tester".into(),
+        created_at: chrono::Utc::now().timestamp(),
+        enabled: true,
+        signature: None,
+        attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
+    };
+    rules_store::insert(&conn, &rule).unwrap();
+    drop(conn);
+
+    let run_keygen = |force: bool| {
+        let args = RulesArgs {
+            key_dir: Some(dir.path().join("keys")),
+            action: RulesAction::Keygen {
+                out: Some(key_path.clone()),
+                force,
+            },
+        };
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = CliOutput {
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        let res = run(&db_path, args, false, &mut out);
+        (res, String::from_utf8(stderr).unwrap())
+    };
+
+    let (first, first_err) = run_keygen(false);
+    first.expect("initial keygen");
+    assert!(
+        first_err.contains("not operator-signed"),
+        "expected dormant rule warning: {first_err}"
+    );
+
+    let (second, _) = run_keygen(false);
+    let msg = second.unwrap_err().to_string();
+    assert!(msg.contains("refusing to overwrite"), "{msg}");
+
+    let (forced, forced_err) = run_keygen(true);
+    forced.expect("force keygen");
+    assert!(
+        forced_err.contains("rules.keygen --force replaces existing operator key"),
+        "expected force warning: {forced_err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn load_operator_signing_key_refuses_wrong_mode_and_wrong_length() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let open_mode = dir.path().join("open.key");
+    std::fs::write(&open_mode, [1u8; ED25519_SEED_LEN]).unwrap();
+    std::fs::set_permissions(&open_mode, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let err_mode = load_operator_signing_key(&open_mode)
+        .unwrap_err()
+        .to_string();
+    assert!(err_mode.contains("permissions too open"), "{err_mode}");
+
+    let short = dir.path().join("short.key");
+    std::fs::write(&short, [2u8; 16]).unwrap();
+    std::fs::set_permissions(&short, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let err_len = load_operator_signing_key(&short).unwrap_err().to_string();
+    assert!(err_len.contains("16 bytes"), "{err_len}");
+}

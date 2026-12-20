@@ -404,3 +404,159 @@ fn parse_decision_line_array_payload_wraps_to_decode() {
         other => panic!("expected Decode, got {other:?}"),
     }
 }
+
+#[cfg(unix)]
+fn write_exec_script(dir: &tempfile::TempDir, name: &str, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.path().join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn os_str_lossless_for_wire_check_preserves_invalid_utf8_as_replacement() {
+    use std::os::unix::ffi::OsStrExt;
+    let raw = std::ffi::OsStr::from_bytes(b"/bin/hook-\xff");
+    let s = os_str_lossless_for_wire_check(raw);
+    assert!(s.starts_with("/bin/hook-"));
+    assert!(s.contains('\u{FFFD}'));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exec_executor_covers_spawn_error_child_error_and_timeout_metrics() {
+    crate::governance::wire_check::ensure_installed_for_test();
+    let dir = tempfile::tempdir().unwrap();
+
+    // Missing binary surfaces ExecutorError::Spawn.
+    let mut missing_cfg = cfg(HookMode::Exec);
+    missing_cfg.command = dir.path().join("does-not-exist");
+    missing_cfg.timeout_ms = 10_000;
+    let missing_exec = ExecExecutor::new(missing_cfg);
+    let err = missing_exec
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ExecutorError::Spawn { .. }), "{err:?}");
+
+    // Non-zero exit records fire latency and returns ChildExit.
+    let fail_script = write_exec_script(&dir, "exec_fail.sh", "echo oops >&2\nexit 7");
+    let mut fail_cfg = cfg(HookMode::Exec);
+    fail_cfg.command = fail_script;
+    fail_cfg.timeout_ms = 10_000;
+    let fail_exec = ExecExecutor::new(fail_cfg);
+    let err = fail_exec
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ExecutorError::ChildExit { code: Some(7), .. }),
+        "{err:?}"
+    );
+    assert_eq!(fail_exec.metrics().events_fired, 1);
+
+    // Timeout records drop metric and returns Timeout.
+    let slow_script = write_exec_script(&dir, "exec_slow.sh", "sleep 10");
+    let mut slow_cfg = cfg(HookMode::Exec);
+    slow_cfg.command = slow_script;
+    slow_cfg.timeout_ms = 200;
+    let slow_exec = ExecExecutor::new(slow_cfg);
+    let err = slow_exec
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ExecutorError::Timeout { ms: 200 }), "{err:?}");
+    assert_eq!(slow_exec.metrics().events_dropped, 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_executor_covers_allow_eof_stderr_framing_error_timeout_and_drop() {
+    crate::governance::wire_check::ensure_installed_for_test();
+    let dir = tempfile::tempdir().unwrap();
+
+    // Valid daemon returning allow line; Drop cleans up live child.
+    let allow_script = write_exec_script(
+        &dir,
+        "daemon_allow.sh",
+        "while IFS= read -r _; do printf '{\"action\":\"allow\"}\\n'; done",
+    );
+    let mut allow_cfg = cfg(HookMode::Daemon);
+    allow_cfg.command = allow_script;
+    allow_cfg.timeout_ms = 10_000;
+    let daemon = DaemonExecutor::new(allow_cfg);
+    let dec = daemon
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await
+        .unwrap();
+    assert!(matches!(dec, HookDecision::Allow));
+    assert_eq!(daemon.metrics().events_fired, 1);
+    drop(daemon);
+
+    // EOF with buffered stderr tail includes stderr diagnostic.
+    let eof_script = write_exec_script(
+        &dir,
+        "daemon_eof.sh",
+        "IFS= read -r _; echo 'fatal boot detail' >&2; exit 0",
+    );
+    let mut eof_cfg = cfg(HookMode::Daemon);
+    eof_cfg.command = eof_script;
+    eof_cfg.timeout_ms = 10_000;
+    let eof_daemon = DaemonExecutor::new(eof_cfg);
+    let err = eof_daemon
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await
+        .unwrap_err();
+    match err {
+        ExecutorError::ChildExit { code: None, stderr } => {
+            assert!(stderr.contains("closed stdout"), "{stderr}");
+        }
+        other => panic!("expected ChildExit(None), got {other:?}"),
+    }
+
+    // Framing error resets connection and surfaces Decode.
+    let bad_script = write_exec_script(
+        &dir,
+        "daemon_bad.sh",
+        "IFS= read -r _; echo 'bad json stderr' >&2; printf 'not-json\\n'; sleep 5",
+    );
+    let mut bad_cfg = cfg(HookMode::Daemon);
+    bad_cfg.command = bad_script;
+    bad_cfg.timeout_ms = 10_000;
+    let bad_daemon = DaemonExecutor::new(bad_cfg);
+    let err = bad_daemon
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ExecutorError::Decode { .. }), "{err:?}");
+
+    // Timeout snapshots stderr tail, drops conn, and increments events_dropped.
+    let slow_script = write_exec_script(
+        &dir,
+        "daemon_slow.sh",
+        "IFS= read -r _; echo 'hanging handler' >&2; sleep 10",
+    );
+    let mut slow_cfg = cfg(HookMode::Daemon);
+    slow_cfg.command = slow_script;
+    slow_cfg.timeout_ms = 200;
+    let slow_daemon = DaemonExecutor::new(slow_cfg);
+    let err = slow_daemon
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ExecutorError::Timeout { ms: 200 }), "{err:?}");
+    assert_eq!(slow_daemon.metrics().events_dropped, 1);
+
+    // Missing binary exhausts connect_with_backoff cleanly.
+    let mut miss_cfg = cfg(HookMode::Daemon);
+    miss_cfg.command = dir.path().join("no-such-daemon");
+    miss_cfg.timeout_ms = 10_000;
+    let miss_daemon = DaemonExecutor::new(miss_cfg);
+    let err = miss_daemon
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ExecutorError::Spawn { .. }), "{err:?}");
+}
