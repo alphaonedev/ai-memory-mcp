@@ -512,3 +512,32 @@ fn save_public_only_writes_pub_only() {
     let loaded = load("alice", dir.path()).expect("load");
     assert!(!loaded.can_sign());
 }
+
+#[test]
+fn not_durable_key_messages_and_canonical_history_cover_branches() {
+    let mut report = NotDurableReport::new();
+    report.note(Durability::NotDurable(NotDurable::new(
+        "public key",
+        Path::new("k.pub"),
+        Path::new("."),
+        io::Error::other("sync err"),
+    )));
+    let warn = not_durable_key_warning(&report);
+    let refusal = not_durable_key_refusal(&report);
+    assert!(warn.contains("k.pub") && warn.contains("#10214"));
+    assert!(refusal.contains("k.pub") && refusal.contains("#10214"));
+    assert!(public_only_refusal(&EnsureOutcome::SkippedDisabled, true).is_none());
+    let po = EnsureOutcome::PublicOnlyDegraded {
+        pub_path: PathBuf::from("d.pub"),
+        priv_path: PathBuf::from("d.priv"),
+    };
+    assert!(public_only_refusal(&po, false).is_none());
+    assert!(public_only_refusal(&po, true).is_some_and(|s| s.contains("d.pub")));
+    let kp = generate("hist").unwrap();
+    let b64 = kp.public_base64();
+    assert!(canonical_history_contains(&b64, [&b64]).unwrap());
+    assert!(
+        !canonical_history_contains(&generate("other").unwrap().public_base64(), [&b64]).unwrap()
+    );
+    assert!(decode_public_base64("YWJj").is_err());
+}
