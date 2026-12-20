@@ -352,3 +352,231 @@ impl MemoryStore for DefaultImplProbeStore {
         Ok(())
     }
 }
+
+#[test]
+fn shared_sal_guards_and_error_mappers() {
+    let admin = CallerContext::for_admin("admin-cov");
+    let agent = CallerContext::for_agent("alice");
+
+    assert!(require_atom_columns_admin(&admin, OP_READ_ATOM_COLUMNS).is_ok());
+    let err = require_atom_columns_admin(&agent, OP_READ_ATOM_COLUMNS).unwrap_err();
+    assert!(matches!(err, StoreError::PermissionDenied { .. }), "{err}");
+
+    let refused = anyhow::Error::new(crate::portability::atom_columns::AtomColumnsRefused {
+        reason: "bad sidecar".to_string(),
+    });
+    match atom_columns_store_err(&refused) {
+        StoreError::InvalidInput { detail } => assert_eq!(detail, "bad sidecar"),
+        other => panic!("expected InvalidInput, got {other}"),
+    }
+    let generic = anyhow::anyhow!("io boom");
+    assert!(matches!(
+        atom_columns_store_err(&generic),
+        StoreError::Backend(_)
+    ));
+
+    assert!(reject_unattributed_space("embed", "minilm-384").is_ok());
+    assert!(matches!(
+        reject_unattributed_space("embed", "   ").unwrap_err(),
+        StoreError::InvalidInput { .. }
+    ));
+
+    let ids = vec!["a".to_string(), "b".to_string()];
+    assert!(validate_consolidation_input(&ids, "valid summary", Some(&[1, 2])).is_ok());
+    assert!(matches!(
+        validate_consolidation_input(&ids, "   ", None).unwrap_err(),
+        StoreError::InvalidInput { .. }
+    ));
+    assert!(matches!(
+        validate_consolidation_input(&ids, "ok", Some(&[1])).unwrap_err(),
+        StoreError::InvalidInput { .. }
+    ));
+
+    match consolidation_version_conflict("mem-42", 1, 3) {
+        StoreError::Conflict { id } => assert_eq!(id, "mem-42"),
+        other => panic!("expected Conflict, got {other}"),
+    }
+}
+
+#[test]
+fn integrity_cid_and_restamp_helpers() {
+    let mut mem = dummy_memory("int-1");
+    assert!(integrity_findings(&mem).is_empty());
+
+    mem.title = "  ".to_string();
+    mem.content = String::new();
+    mem.created_at = "not-rfc3339".to_string();
+    mem.metadata = serde_json::json!({});
+    let findings = integrity_findings(&mem);
+    assert_eq!(findings.len(), 4, "expected 4 findings, got {findings:?}");
+
+    assert_eq!(cid_verify_fields(None, None), (None, None));
+    assert_eq!(cid_verify_fields(Some("bafk"), None), (None, None));
+    let genesis = b"genesis-preimage";
+    let cid = crate::identity::cid::compute_cid(genesis);
+    assert_eq!(
+        cid_verify_fields(Some(&cid), Some(genesis)),
+        (Some(true), None)
+    );
+    let (ok, mismatch) = cid_verify_fields(Some(&cid), Some(b"tampered"));
+    assert_eq!(ok, Some(false));
+    assert!(mismatch.is_some());
+
+    // Non-object metadata resets to object; differing origin preserved.
+    let mut non_obj = dummy_memory("rs-1");
+    non_obj.metadata = serde_json::json!([1, 2]);
+    assert_eq!(restamp_imported_agent_id(&mut non_obj, "ai:importer"), None);
+    assert_eq!(non_obj.metadata["agent_id"], "ai:importer");
+
+    let mut diff_origin = dummy_memory("rs-2");
+    diff_origin.metadata = serde_json::json!({"agent_id": "ai:original"});
+    assert_eq!(
+        restamp_imported_agent_id(&mut diff_origin, "ai:importer").as_deref(),
+        Some("ai:original")
+    );
+    assert_eq!(diff_origin.metadata["agent_id"], "ai:importer");
+    assert_eq!(
+        diff_origin.metadata[crate::models::field_names::IMPORTED_FROM_AGENT_ID],
+        "ai:original"
+    );
+}
+
+#[tokio::test]
+async fn backfill_sweep_handles_zero_batch_embed_err_and_write_err() {
+    struct BackfillStore {
+        fail_write: bool,
+    }
+    #[async_trait]
+    impl MemoryStore for BackfillStore {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::DURABLE
+        }
+        async fn read_atom_columns(
+            &self,
+            _ctx: &CallerContext,
+            _ids: &[String],
+        ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            Err(StoreError::UnsupportedCapability {
+                capability: "READ_ATOM_COLUMNS".to_string(),
+            })
+        }
+        async fn apply_atom_columns(
+            &self,
+            _ctx: &CallerContext,
+            _entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+            Err(StoreError::UnsupportedCapability {
+                capability: "APPLY_ATOM_COLUMNS".to_string(),
+            })
+        }
+        async fn import_rows(
+            &self,
+            _ctx: &CallerContext,
+            _req: AdminImportRequest,
+        ) -> StoreResult<AdminImportOutcome> {
+            Err(StoreError::UnsupportedCapability {
+                capability: "IMPORT_ROWS".to_string(),
+            })
+        }
+        async fn store(&self, _ctx: &CallerContext, m: &Memory) -> StoreResult<String> {
+            Ok(m.id.clone())
+        }
+        async fn get(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+            Err(StoreError::NotFound { id: id.to_string() })
+        }
+        async fn update(
+            &self,
+            _ctx: &CallerContext,
+            _id: &str,
+            _patch: UpdatePatch,
+        ) -> StoreResult<()> {
+            Ok(())
+        }
+        async fn delete(&self, _ctx: &CallerContext, id: &str) -> StoreResult<()> {
+            Err(StoreError::NotFound { id: id.to_string() })
+        }
+        async fn list(&self, _ctx: &CallerContext, _filter: &Filter) -> StoreResult<Vec<Memory>> {
+            Ok(vec![])
+        }
+        async fn search(
+            &self,
+            _ctx: &CallerContext,
+            _query: &str,
+            _filter: &Filter,
+        ) -> StoreResult<Vec<Memory>> {
+            Ok(vec![])
+        }
+        async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+            Ok(VerifyReport {
+                memory_id: id.to_string(),
+                integrity_ok: true,
+                findings: vec![],
+                signature_verified: false,
+                cid_ok: None,
+                cid_mismatch: None,
+            })
+        }
+        async fn link(&self, _ctx: &CallerContext, _link: &MemoryLink) -> StoreResult<()> {
+            Ok(())
+        }
+        async fn list_links(&self, _ns: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+            Ok(vec![])
+        }
+        async fn register_agent(
+            &self,
+            _ctx: &CallerContext,
+            _agent: &AgentRegistration,
+        ) -> StoreResult<()> {
+            Ok(())
+        }
+        async fn list_unembedded(
+            &self,
+            _ctx: &CallerContext,
+            _limit: usize,
+        ) -> StoreResult<Vec<(String, String, String)>> {
+            Ok(vec![("m1".to_string(), "t".to_string(), "c".to_string())])
+        }
+        async fn set_embeddings_batch(
+            &self,
+            _ctx: &CallerContext,
+            _entries: &[(String, Vec<f32>)],
+            _space: &str,
+        ) -> StoreResult<usize> {
+            if self.fail_write {
+                Err(StoreError::Backend(BoxBackendError::new("write fault")))
+            } else {
+                Ok(0)
+            }
+        }
+    }
+
+    struct FailingEmbedder;
+    impl crate::embeddings::Embed for FailingEmbedder {
+        fn embed(&self, _text: &str) -> anyhow::Result<Vec<f32>> {
+            anyhow::bail!("synthetic embed failure")
+        }
+        fn space_fingerprint(&self) -> String {
+            "failing-test-3".to_string()
+        }
+    }
+
+    let ctx = CallerContext::for_admin("backfill-cov");
+    let ok_emb = crate::embeddings::test_support::MockEmbedder::new_ollama();
+    // batch_size == 0 coerces to default, then set_embeddings_batch fails and stops.
+    assert_eq!(
+        run_embedding_backfill_on_store(&BackfillStore { fail_write: true }, &ctx, &ok_emb, 0)
+            .await,
+        0
+    );
+    // embed_batch error stops sweep cleanly without panicking.
+    assert_eq!(
+        run_embedding_backfill_on_store(
+            &BackfillStore { fail_write: false },
+            &ctx,
+            &FailingEmbedder,
+            4
+        )
+        .await,
+        0
+    );
+}
