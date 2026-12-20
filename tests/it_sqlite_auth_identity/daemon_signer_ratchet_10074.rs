@@ -124,7 +124,7 @@ const LOADER_SITES: &[(&str, &str)] = &[
         "boot: loads / ensures the key and installs it into the typed signer",
     ),
     (
-        "src/enterprise_federation_posture.rs",
+        "src/daemon_runtime/enterprise_posture.rs",
         "posture row: checks only that a key is enrolled (`is_some`), signs nothing",
     ),
     (

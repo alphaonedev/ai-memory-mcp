@@ -189,14 +189,14 @@ pub fn run_posture(
     let live_pg = if backend_is_postgres {
         resolved_store_url
             .as_deref()
-            .map(crate::enterprise_federation_posture::pg_data_tier::probe_live_pg_data_tier)
+            .map(crate::daemon_runtime::enterprise_posture::probe_live_pg_data_tier)
     } else {
         None
     };
     #[cfg(not(feature = "sal-postgres"))]
     let live_pg: Option<crate::enterprise_federation_posture::LivePgDataTierObservation> = None;
     let app_config = crate::config::AppConfig::load();
-    let checks = crate::enterprise_federation_posture::evaluate_with_live_observations(
+    let checks = crate::daemon_runtime::enterprise_posture::evaluate_with_live_observations(
         &app_config,
         live_synchronous,
         live_pg.as_ref(),

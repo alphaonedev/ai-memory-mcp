@@ -31,7 +31,7 @@ const PIN_PROVABLE: bool = cfg!(feature = "sal-postgres");
 #[test]
 fn evaluate_fails_when_require_enterprise_federation_posture_unset() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_pg_and_gate::evaluate_fails_when_require_enterprise_federation_posture_unset",
+        "daemon_runtime::enterprise_posture::tests_pg_and_gate::evaluate_fails_when_require_enterprise_federation_posture_unset",
     ) {
         return;
     }
@@ -62,7 +62,7 @@ fn evaluate_fails_when_require_enterprise_federation_posture_unset() {
 #[test]
 fn evaluate_fails_when_require_enterprise_federation_posture_explicitly_off() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_pg_and_gate::evaluate_fails_when_require_enterprise_federation_posture_explicitly_off",
+        "daemon_runtime::enterprise_posture::tests_pg_and_gate::evaluate_fails_when_require_enterprise_federation_posture_explicitly_off",
     ) {
         return;
     }
@@ -80,7 +80,7 @@ fn evaluate_fails_when_require_enterprise_federation_posture_explicitly_off() {
 #[test]
 fn evaluate_fails_when_require_policy_current_explicitly_disabled() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_pg_and_gate::evaluate_fails_when_require_policy_current_explicitly_disabled",
+        "daemon_runtime::enterprise_posture::tests_pg_and_gate::evaluate_fails_when_require_policy_current_explicitly_disabled",
     ) {
         return;
     }
@@ -116,7 +116,7 @@ fn evaluate_fails_when_require_policy_current_explicitly_disabled() {
 #[test]
 fn boot_gate_is_a_noop_when_not_required() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_pg_and_gate::boot_gate_is_a_noop_when_not_required",
+        "daemon_runtime::enterprise_posture::tests_pg_and_gate::boot_gate_is_a_noop_when_not_required",
     ) {
         return;
     }
@@ -131,7 +131,7 @@ fn boot_gate_is_a_noop_when_not_required() {
 #[test]
 fn boot_gate_refuses_when_required_and_posture_unsatisfied() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_pg_and_gate::boot_gate_refuses_when_required_and_posture_unsatisfied",
+        "daemon_runtime::enterprise_posture::tests_pg_and_gate::boot_gate_refuses_when_required_and_posture_unsatisfied",
     ) {
         return;
     }
@@ -211,7 +211,7 @@ fn set_postgres_backend<'lock>(lock: &'lock EnvLockGuard<'static>, dsn: &str) ->
 #[test]
 fn postgres_backend_compensating_control_passes_and_lets_gate_arm_3061() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_pg_and_gate::postgres_backend_compensating_control_passes_and_lets_gate_arm_3061",
+        "daemon_runtime::enterprise_posture::tests_pg_and_gate::postgres_backend_compensating_control_passes_and_lets_gate_arm_3061",
     ) {
         return;
     }
@@ -256,7 +256,7 @@ fn postgres_backend_compensating_control_passes_and_lets_gate_arm_3061() {
 #[test]
 fn postgres_backend_fails_without_attestation_3061() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_pg_and_gate::postgres_backend_fails_without_attestation_3061",
+        "daemon_runtime::enterprise_posture::tests_pg_and_gate::postgres_backend_fails_without_attestation_3061",
     ) {
         return;
     }
@@ -278,7 +278,7 @@ fn postgres_backend_fails_without_attestation_3061() {
 #[test]
 fn postgres_backend_fails_without_verify_full_3061() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_pg_and_gate::postgres_backend_fails_without_verify_full_3061",
+        "daemon_runtime::enterprise_posture::tests_pg_and_gate::postgres_backend_fails_without_verify_full_3061",
     ) {
         return;
     }
@@ -304,7 +304,7 @@ fn postgres_backend_fails_without_verify_full_3061() {
 #[test]
 fn postgres_backend_over_unix_socket_is_not_a_pinned_floor_3866() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_pg_and_gate::postgres_backend_over_unix_socket_is_not_a_pinned_floor_3866",
+        "daemon_runtime::enterprise_posture::tests_pg_and_gate::postgres_backend_over_unix_socket_is_not_a_pinned_floor_3866",
     ) {
         return;
     }
@@ -340,7 +340,7 @@ fn postgres_backend_over_unix_socket_is_not_a_pinned_floor_3866() {
 #[test]
 fn boot_gate_passes_when_required_and_posture_satisfied_or_only_sqlcipher_missing() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_pg_and_gate::boot_gate_passes_when_required_and_posture_satisfied_or_only_sqlcipher_missing",
+        "daemon_runtime::enterprise_posture::tests_pg_and_gate::boot_gate_passes_when_required_and_posture_satisfied_or_only_sqlcipher_missing",
     ) {
         return;
     }

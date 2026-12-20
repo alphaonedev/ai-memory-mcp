@@ -919,7 +919,7 @@ async fn fresh_process_with_narrowed_env_fails_unverifiable_9996() {
         boot_scope_rows().is_none(),
         "test process has no recorded daemon boot rows"
     );
-    let checks = ai_memory::enterprise_federation_posture::evaluate(&AppConfig::default());
+    let checks = ai_memory::daemon_runtime::enterprise_posture::evaluate(&AppConfig::default());
     let row = checks
         .iter()
         .find(|c| c.control == "federation outbound scope")

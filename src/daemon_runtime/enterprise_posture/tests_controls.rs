@@ -19,7 +19,7 @@ use crate::federation::peer_attestation::PEER_ATTESTATION_ENV;
 #[test]
 fn fully_hardened_env_passes_every_check_except_possibly_sqlcipher_build() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::fully_hardened_env_passes_every_check_except_possibly_sqlcipher_build",
+        "daemon_runtime::enterprise_posture::tests_controls::fully_hardened_env_passes_every_check_except_possibly_sqlcipher_build",
     ) {
         return;
     }
@@ -62,7 +62,7 @@ fn fully_hardened_env_passes_every_check_except_possibly_sqlcipher_build() {
 #[test]
 fn asi_hard_not_engaged_fails_that_check() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::asi_hard_not_engaged_fails_that_check",
+        "daemon_runtime::enterprise_posture::tests_controls::asi_hard_not_engaged_fails_that_check",
     ) {
         return;
     }
@@ -84,7 +84,7 @@ fn asi_hard_not_engaged_fails_that_check() {
 #[test]
 fn pins_row_fails_and_states_floor_unevaluated_under_standard_profile_2923() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::pins_row_fails_and_states_floor_unevaluated_under_standard_profile_2923",
+        "daemon_runtime::enterprise_posture::tests_controls::pins_row_fails_and_states_floor_unevaluated_under_standard_profile_2923",
     ) {
         return;
     }
@@ -138,7 +138,7 @@ fn pins_row_fails_and_states_floor_unevaluated_under_standard_profile_2923() {
 #[test]
 fn pins_row_passes_with_all_at_floor_under_hardened_profile_2923() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::pins_row_passes_with_all_at_floor_under_hardened_profile_2923",
+        "daemon_runtime::enterprise_posture::tests_controls::pins_row_passes_with_all_at_floor_under_hardened_profile_2923",
     ) {
         return;
     }
@@ -170,7 +170,7 @@ fn pins_row_passes_with_all_at_floor_under_hardened_profile_2923() {
 #[test]
 fn pins_row_fails_and_labels_unrecognised_profile_2923() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::pins_row_fails_and_labels_unrecognised_profile_2923",
+        "daemon_runtime::enterprise_posture::tests_controls::pins_row_fails_and_labels_unrecognised_profile_2923",
     ) {
         return;
     }
@@ -192,7 +192,7 @@ fn pins_row_fails_and_labels_unrecognised_profile_2923() {
 #[test]
 fn asi_hard_knob_below_floor_fails_that_check() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::asi_hard_knob_below_floor_fails_that_check",
+        "daemon_runtime::enterprise_posture::tests_controls::asi_hard_knob_below_floor_fails_that_check",
     ) {
         return;
     }
@@ -211,7 +211,7 @@ fn asi_hard_knob_below_floor_fails_that_check() {
 #[test]
 fn peer_enrollment_explicitly_disabled_fails() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::peer_enrollment_explicitly_disabled_fails",
+        "daemon_runtime::enterprise_posture::tests_controls::peer_enrollment_explicitly_disabled_fails",
     ) {
         return;
     }
@@ -233,7 +233,7 @@ fn peer_enrollment_explicitly_disabled_fails() {
 #[test]
 fn allow_unenrolled_peers_hatch_open_fails_even_with_enrollment_required() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::allow_unenrolled_peers_hatch_open_fails_even_with_enrollment_required",
+        "daemon_runtime::enterprise_posture::tests_controls::allow_unenrolled_peers_hatch_open_fails_even_with_enrollment_required",
     ) {
         return;
     }
@@ -286,7 +286,7 @@ fn allow_unenrolled_peers_hatch_open_fails_even_with_enrollment_required() {
 #[test]
 fn require_sig_explicitly_disabled_fails() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::require_sig_explicitly_disabled_fails",
+        "daemon_runtime::enterprise_posture::tests_controls::require_sig_explicitly_disabled_fails",
     ) {
         return;
     }
@@ -301,7 +301,7 @@ fn require_sig_explicitly_disabled_fails() {
 #[test]
 fn require_nonce_explicitly_disabled_fails() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::require_nonce_explicitly_disabled_fails",
+        "daemon_runtime::enterprise_posture::tests_controls::require_nonce_explicitly_disabled_fails",
     ) {
         return;
     }
@@ -316,7 +316,7 @@ fn require_nonce_explicitly_disabled_fails() {
 #[test]
 fn push_namespace_scope_explicitly_disabled_fails() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::push_namespace_scope_explicitly_disabled_fails",
+        "daemon_runtime::enterprise_posture::tests_controls::push_namespace_scope_explicitly_disabled_fails",
     ) {
         return;
     }
@@ -337,7 +337,7 @@ fn push_namespace_scope_explicitly_disabled_fails() {
 #[test]
 fn permissions_mode_not_enforce_fails() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::permissions_mode_not_enforce_fails",
+        "daemon_runtime::enterprise_posture::tests_controls::permissions_mode_not_enforce_fails",
     ) {
         return;
     }
@@ -353,7 +353,7 @@ fn permissions_mode_not_enforce_fails() {
 #[test]
 fn governance_fail_open_enabled_fails() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::governance_fail_open_enabled_fails",
+        "daemon_runtime::enterprise_posture::tests_controls::governance_fail_open_enabled_fails",
     ) {
         return;
     }
@@ -368,7 +368,7 @@ fn governance_fail_open_enabled_fails() {
 #[test]
 fn peer_fingerprints_unset_fails() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::peer_fingerprints_unset_fails",
+        "daemon_runtime::enterprise_posture::tests_controls::peer_fingerprints_unset_fails",
     ) {
         return;
     }
@@ -383,7 +383,7 @@ fn peer_fingerprints_unset_fails() {
 #[test]
 fn peer_fingerprints_pointing_at_missing_file_fails() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::peer_fingerprints_pointing_at_missing_file_fails",
+        "daemon_runtime::enterprise_posture::tests_controls::peer_fingerprints_pointing_at_missing_file_fails",
     ) {
         return;
     }
@@ -401,7 +401,7 @@ fn peer_fingerprints_pointing_at_missing_file_fails() {
 #[test]
 fn peer_attestation_unset_fails() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::peer_attestation_unset_fails",
+        "daemon_runtime::enterprise_posture::tests_controls::peer_attestation_unset_fails",
     ) {
         return;
     }
@@ -417,7 +417,7 @@ fn peer_attestation_unset_fails() {
 #[test]
 fn peer_attestation_malformed_json_fails_and_refuses_not_falls_back() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::peer_attestation_malformed_json_fails_and_refuses_not_falls_back",
+        "daemon_runtime::enterprise_posture::tests_controls::peer_attestation_malformed_json_fails_and_refuses_not_falls_back",
     ) {
         return;
     }
@@ -437,7 +437,7 @@ fn peer_attestation_malformed_json_fails_and_refuses_not_falls_back() {
 #[test]
 fn peer_attestation_allow_all_glob_fails() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::peer_attestation_allow_all_glob_fails",
+        "daemon_runtime::enterprise_posture::tests_controls::peer_attestation_allow_all_glob_fails",
     ) {
         return;
     }
@@ -460,7 +460,7 @@ fn peer_attestation_allow_all_glob_fails() {
 #[test]
 fn sync_trust_peer_set_truthy_fails() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::sync_trust_peer_set_truthy_fails",
+        "daemon_runtime::enterprise_posture::tests_controls::sync_trust_peer_set_truthy_fails",
     ) {
         return;
     }
@@ -481,7 +481,7 @@ fn sync_trust_peer_set_truthy_fails() {
 #[test]
 fn trust_body_agent_id_set_truthy_fails() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::trust_body_agent_id_set_truthy_fails",
+        "daemon_runtime::enterprise_posture::tests_controls::trust_body_agent_id_set_truthy_fails",
     ) {
         return;
     }
@@ -502,7 +502,7 @@ fn trust_body_agent_id_set_truthy_fails() {
 #[test]
 fn encrypt_at_rest_env_falsy_fails_even_on_sqlcipher_build() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::encrypt_at_rest_env_falsy_fails_even_on_sqlcipher_build",
+        "daemon_runtime::enterprise_posture::tests_controls::encrypt_at_rest_env_falsy_fails_even_on_sqlcipher_build",
     ) {
         return;
     }
@@ -517,7 +517,7 @@ fn encrypt_at_rest_env_falsy_fails_even_on_sqlcipher_build() {
 #[test]
 fn plaintext_peers_hatch_open_fails() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::plaintext_peers_hatch_open_fails",
+        "daemon_runtime::enterprise_posture::tests_controls::plaintext_peers_hatch_open_fails",
     ) {
         return;
     }
@@ -558,7 +558,7 @@ fn plaintext_peers_hatch_open_fails() {
 #[test]
 fn keyless_fleet_fails_escalate_producer_check_20() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::keyless_fleet_fails_escalate_producer_check_20",
+        "daemon_runtime::enterprise_posture::tests_controls::keyless_fleet_fails_escalate_producer_check_20",
     ) {
         return;
     }
@@ -588,7 +588,7 @@ fn keyless_fleet_fails_escalate_producer_check_20() {
 #[test]
 fn append_only_disarmed_fails_check_19() {
     if crate::config::run_env_isolated_child_or_spawn(
-        "enterprise_federation_posture::tests_controls::append_only_disarmed_fails_check_19",
+        "daemon_runtime::enterprise_posture::tests_controls::append_only_disarmed_fails_check_19",
     ) {
         return;
     }

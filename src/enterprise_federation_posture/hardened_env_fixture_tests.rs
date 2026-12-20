@@ -32,10 +32,9 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use super::{
-    ENV_PG_AT_REST_ATTESTED, ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE, PEER_ATTESTATION_ENV,
-};
+use super::{ENV_PG_AT_REST_ATTESTED, ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE};
 use crate::config::AppConfig;
+use crate::federation::peer_attestation::PEER_ATTESTATION_ENV;
 use crate::identity::keypair::KEY_DIR_ENV;
 
 /// Every env var the posture module (beyond the `asi-hard` knobs) reads, so a
@@ -95,7 +94,7 @@ pub(super) fn posture_env_vars() -> Vec<&'static str> {
 }
 
 /// Remove every posture variable, under the proof `lock` of the env lock.
-pub(super) fn clear_posture_env(lock: &EnvLockGuard<'_>) {
+pub(crate) fn clear_posture_env(lock: &EnvLockGuard<'_>) {
     for env in posture_env_vars() {
         apply(lock, env, None);
     }
@@ -217,7 +216,9 @@ impl<'lock> PostureEnv<'lock> {
         let key_dir = crate::identity::test_key_dir::private_tempdir();
         let pubkey = approver_pubkey_b64();
         std::fs::write(key_dir.path().join(OPERATOR_PUBKEY_FILE), &pubkey).expect("operator key");
-        super::row_attest_anchor::seed_anchor_key(key_dir.path()); // #10086 check #23
+        crate::daemon_runtime::enterprise_posture::row_attest_anchor::seed_anchor_key(
+            key_dir.path(),
+        ); // #10086 check #23
         let fp_path = fp_file.path().to_str().expect("utf-8 temp path").to_owned();
         let settings: [(&str, &std::ffi::OsStr); 10] = [
             (
@@ -307,7 +308,7 @@ impl<'lock> PostureEnv<'lock> {
 
     /// The fixture's key directory, or `None` for a bare env.
     /// Path to the fixture's peer-fingerprints file, if hardened.
-    pub(super) fn fingerprints_path(&self) -> Option<&Path> {
+    pub(crate) fn fingerprints_path(&self) -> Option<&Path> {
         self.hardened.as_ref().map(|p| p._fp_file.path())
     }
 
@@ -365,7 +366,8 @@ fn snapshot(vars: Vec<&'static str>) -> Vec<(&'static str, Option<OsString>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::enterprise_federation_posture::{PostureCheck, evaluate};
+    use crate::daemon_runtime::enterprise_posture::evaluate;
+    use crate::enterprise_federation_posture::PostureCheck;
 
     /// What removing one pinned variable from the fully hardened fixture must do.
     enum Expect {

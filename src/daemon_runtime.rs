@@ -60,6 +60,7 @@ mod constants;
 mod dispatch;
 mod dispatch_core;
 mod dispatch_ops;
+pub mod enterprise_posture;
 mod governance_hooks;
 #[path = "daemon_runtime_maintenance_tick_10009.rs"]
 mod maintenance_tick_10009;

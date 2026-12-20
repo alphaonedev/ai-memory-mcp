@@ -92,7 +92,7 @@ mod tests {
     #[test]
     fn synchronous_full_passes_and_live_disagreement_fails_3553() {
         if crate::config::run_env_isolated_child_or_spawn(
-            "enterprise_federation_posture::synchronous::tests::synchronous_full_passes_and_live_disagreement_fails_3553",
+            "daemon_runtime::enterprise_posture::synchronous::tests::synchronous_full_passes_and_live_disagreement_fails_3553",
         ) {
             return;
         }

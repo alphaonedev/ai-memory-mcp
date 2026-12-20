@@ -559,8 +559,10 @@ mod tests {
     fn enterprise_federation_posture_evaluate_with_policy_returns_all_25_checks_pure() {
         let app_config = AppConfig::default();
         let std_policy = EffectivePolicy::resolve(&app_config, &EnvSnapshot::default()).unwrap();
-        let checks =
-            crate::enterprise_federation_posture::evaluate_with_policy(&app_config, &std_policy);
+        let checks = crate::daemon_runtime::enterprise_posture::evaluate_with_policy(
+            &app_config,
+            &std_policy,
+        );
         assert_eq!(
             checks.len(),
             crate::enterprise_federation_posture::ENTERPRISE_FEDERATION_CHECK_COUNT
@@ -572,8 +574,10 @@ mod tests {
             &EnvSnapshot::from_pairs([(ENV_SECURITY_PROFILE, "asi-hard")]),
         )
         .unwrap();
-        let hard_checks =
-            crate::enterprise_federation_posture::evaluate_with_policy(&app_config, &hard_policy);
+        let hard_checks = crate::daemon_runtime::enterprise_posture::evaluate_with_policy(
+            &app_config,
+            &hard_policy,
+        );
         assert_eq!(
             hard_checks.len(),
             crate::enterprise_federation_posture::ENTERPRISE_FEDERATION_CHECK_COUNT
