@@ -68,8 +68,8 @@
 //!    needs zero changes here — the helper already dispatches by
 //!    `kind()`.
 
+use crate::errors::governance_refusal::GovernanceRefusal;
 use crate::governance::agent_action::AgentAction;
-use crate::storage::GovernanceRefusal;
 
 /// The wire-point hook signature. Returns `Ok(())` on Allow (the
 /// action proceeds); `Err(reason)` on Refuse (the wire-point caller
