@@ -514,10 +514,15 @@ fn cov_m_seq_mark_io_errors_and_append_only_ioctl() {
     assert!(open_seq_mark(&dir.path().join("missing-existing.seq"), Some(1), 2).is_err());
 
     // Real file under unix exercises mark_append_only ioctl path (560-574).
+    // #5752: AppendOnlyScratch clears UF_APPEND / FS_APPEND_FL on every exit
+    // path (including panic) before `dir` drops so runners never keep an
+    // undeletable file.
     #[cfg(unix)]
     {
         let target = dir.path().join("append.log");
         std::fs::write(&target, b"line\n").expect("write target");
+        let _scratch =
+            super::append_only_scratch_5752_tests::AppendOnlyScratch::new(target.clone());
         let _ = mark_append_only(&target);
     }
 }
