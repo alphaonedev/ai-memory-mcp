@@ -666,7 +666,7 @@ pub fn enforce_at_boot_pre_runtime(cfg: &super::AppConfig) -> anyhow::Result<Sha
     let env = std::env::var(crate::security_profile::ENV_SECURITY_PROFILE).ok();
     let (report, _pin) = evaluate_boot(cfg, env.as_deref())?;
     let quarantine_raw =
-        std::env::var(crate::federation::receive_auth::FED_QUARANTINE_UNATTRIBUTED_ENV).ok();
+        std::env::var(crate::models::security_floor_flags::FED_QUARANTINE_UNATTRIBUTED_ENV).ok();
     let _quarantine = evaluate_quarantine_unattributed(report.shape, quarantine_raw.as_deref())?;
     if report.at_rest_pending_escrow {
         eprintln!("{}", at_rest_pending_escrow_warning(report.shape));
@@ -926,7 +926,7 @@ mod tests {
         unsafe {
             std::env::remove_var(crate::security_profile::ENV_SECURITY_PROFILE);
             std::env::set_var(
-                crate::federation::receive_auth::FED_QUARANTINE_UNATTRIBUTED_ENV,
+                crate::models::security_floor_flags::FED_QUARANTINE_UNATTRIBUTED_ENV,
                 "0",
             );
         }
@@ -937,7 +937,7 @@ mod tests {
             .to_string();
         assert!(err.contains("asi-hard"), "{err}");
         assert!(
-            err.contains(crate::federation::receive_auth::FED_QUARANTINE_UNATTRIBUTED_ENV),
+            err.contains(crate::models::security_floor_flags::FED_QUARANTINE_UNATTRIBUTED_ENV),
             "{err}"
         );
     }
