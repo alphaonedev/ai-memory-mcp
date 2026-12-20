@@ -293,17 +293,7 @@ pub fn run_auto_atomise(
         // there is deliberately no deterministic splitter fallback
         // (`atomise_sync` ARCHIVES the parent, so a heuristic substitute
         // is the unintentional-data-loss class — unanimously voted out).
-        tracing::warn!(
-            target: AUTO_ATOMISE_TRACE_TARGET,
-            "namespace '{}' requests auto_atomise ({}) but this daemon has NO curator \
-             (no LLM wired, or inference egress refused) — memory {} stored WITHOUT \
-             atomisation. Wire an [llm] backend (a loopback Ollama satisfies the \
-             certified loopback-only egress posture) or clear auto_atomise on the \
-             namespace standard. See `ai-memory doctor`.",
-            memory.namespace,
-            configured.as_str(),
-            actual_id,
-        );
+        tracing::warn!(target: AUTO_ATOMISE_TRACE_TARGET, "namespace '{}' requests auto_atomise ({}) but this daemon has NO curator (no LLM wired, or inference egress refused) — memory {} stored WITHOUT atomisation. Wire an [llm] backend (a loopback Ollama satisfies the certified loopback-only egress posture) or clear auto_atomise on the namespace standard. See `ai-memory doctor`.", memory.namespace, configured.as_str(), actual_id);
         crate::metrics::inc_atomise_no_curator();
         return AtomiseDisposition::diverged(
             AutoAtomiseMode::Off,
@@ -342,11 +332,7 @@ pub fn run_auto_atomise(
         }
         AutoAtomiseMode::Deferred => {
             let Some(queue) = wiring.queue else {
-                tracing::warn!(
-                    target: AUTO_ATOMISE_TRACE_TARGET,
-                    "deferred auto_atomise for memory {actual_id} has NO worker queue wired \
-                     — skipping (the durable write already succeeded)"
-                );
+                tracing::warn!(target: AUTO_ATOMISE_TRACE_TARGET, "deferred auto_atomise for memory {actual_id} has NO worker queue wired — skipping (the durable write already succeeded)");
                 crate::metrics::inc_atomise_dropped();
                 return AtomiseDisposition::diverged(
                     AutoAtomiseMode::Off,
@@ -404,34 +390,20 @@ pub fn run_synchronous_auto_atomise(
         max_retries,
     ) {
         Ok(result) => {
-            tracing::info!(
-                target: AUTO_ATOMISE_SYNC_TRACE_TARGET,
-                "synchronous-atomise succeeded: source={} atoms={}",
-                result.source_id,
-                result.atom_count,
-            );
+            tracing::info!(target: AUTO_ATOMISE_SYNC_TRACE_TARGET, "synchronous-atomise succeeded: source={} atoms={}", result.source_id, result.atom_count);
             crate::metrics::inc_atomise_applied();
             OUTCOME_ATOMISED
         }
         Err(AtomiseError::SourceTooSmall) => {
-            tracing::info!(
-                target: AUTO_ATOMISE_SYNC_TRACE_TARGET,
-                "synchronous-atomise skipped: source={actual_id} body too small",
-            );
+            tracing::info!(target: AUTO_ATOMISE_SYNC_TRACE_TARGET, "synchronous-atomise skipped: source={actual_id} body too small");
             OUTCOME_SKIPPED_SOURCE_TOO_SMALL
         }
         Err(AtomiseError::AlreadyAtomised { .. }) => {
-            tracing::info!(
-                target: AUTO_ATOMISE_SYNC_TRACE_TARGET,
-                "synchronous-atomise skipped: source={actual_id} already atomised",
-            );
+            tracing::info!(target: AUTO_ATOMISE_SYNC_TRACE_TARGET, "synchronous-atomise skipped: source={actual_id} already atomised");
             OUTCOME_SKIPPED_ALREADY_ATOMISED
         }
         Err(e) => {
-            tracing::error!(
-                target: AUTO_ATOMISE_SYNC_TRACE_TARGET,
-                "synchronous-atomise failed for source={actual_id}: {e:?}",
-            );
+            tracing::error!(target: AUTO_ATOMISE_SYNC_TRACE_TARGET, "synchronous-atomise failed for source={actual_id}: {e:?}");
             crate::metrics::inc_atomise_degraded();
             OUTCOME_FAILED
         }
@@ -461,13 +433,7 @@ pub fn run_deferred_atomise(
     let conn = match db::open(db_path) {
         Ok(c) => c,
         Err(e) => {
-            tracing::error!(
-                target: AUTO_ATOMISE_TRACE_TARGET,
-                "worker: failed to open db at {} for memory={}: {}",
-                db_path.display(),
-                memory_id,
-                e
-            );
+            tracing::error!(target: AUTO_ATOMISE_TRACE_TARGET, "worker: failed to open db at {} for memory={}: {}", db_path.display(), memory_id, e);
             crate::metrics::inc_atomise_degraded();
             return;
         }
@@ -475,58 +441,31 @@ pub fn run_deferred_atomise(
 
     match atomiser.atomise_sync(&conn, memory_id, max_atom_tokens, false, calling_agent_id) {
         Ok(result) => {
-            tracing::info!(
-                target: AUTO_ATOMISE_TRACE_TARGET,
-                "auto-atomisation succeeded: source={} atoms={}",
-                result.source_id,
-                result.atom_count
-            );
+            tracing::info!(target: AUTO_ATOMISE_TRACE_TARGET, "auto-atomisation succeeded: source={} atoms={}", result.source_id, result.atom_count);
             crate::metrics::inc_atomise_applied();
         }
         Err(AtomiseError::AlreadyAtomised {
             source_id,
             existing_atom_ids,
         }) => {
-            tracing::info!(
-                target: AUTO_ATOMISE_TRACE_TARGET,
-                "auto-atomisation skipped (race): source={} already split into {} atoms",
-                source_id,
-                existing_atom_ids.len()
-            );
+            tracing::info!(target: AUTO_ATOMISE_TRACE_TARGET, "auto-atomisation skipped (race): source={} already split into {} atoms", source_id, existing_atom_ids.len());
         }
         Err(AtomiseError::SourceTooSmall) => {
-            tracing::warn!(
-                target: AUTO_ATOMISE_TRACE_TARGET,
-                "auto-atomisation skipped: source={memory_id} body fits within max_atom_tokens \
-                 (curator returned no atoms)",
-            );
+            tracing::warn!(target: AUTO_ATOMISE_TRACE_TARGET, "auto-atomisation skipped: source={memory_id} body fits within max_atom_tokens (curator returned no atoms)");
         }
         Err(AtomiseError::CuratorFailed(reason)) => {
-            tracing::error!(
-                target: AUTO_ATOMISE_TRACE_TARGET,
-                "auto-atomisation curator failed for source={memory_id}: {reason} — \
-                 operator may retry with `memory_atomise`",
-            );
+            tracing::error!(target: AUTO_ATOMISE_TRACE_TARGET, "auto-atomisation curator failed for source={memory_id}: {reason} — operator may retry with `memory_atomise`");
             crate::metrics::inc_atomise_degraded();
         }
         Err(AtomiseError::TierLocked) => {
-            tracing::info!(
-                target: AUTO_ATOMISE_TRACE_TARGET,
-                "auto-atomisation skipped: source={memory_id} tier_locked (keyword feature tier)",
-            );
+            tracing::info!(target: AUTO_ATOMISE_TRACE_TARGET, "auto-atomisation skipped: source={memory_id} tier_locked (keyword feature tier)");
         }
         Err(AtomiseError::NotFound) => {
             // Race: memory was deleted between commit and drain.
-            tracing::info!(
-                target: AUTO_ATOMISE_TRACE_TARGET,
-                "auto-atomisation skipped: source={memory_id} not found (raced with delete?)",
-            );
+            tracing::info!(target: AUTO_ATOMISE_TRACE_TARGET, "auto-atomisation skipped: source={memory_id} not found (raced with delete?)");
         }
         Err(e) => {
-            tracing::error!(
-                target: AUTO_ATOMISE_TRACE_TARGET,
-                "auto-atomisation failed for source={memory_id}: {e:?} (full context: {e})",
-            );
+            tracing::error!(target: AUTO_ATOMISE_TRACE_TARGET, "auto-atomisation failed for source={memory_id}: {e:?} (full context: {e})");
             crate::metrics::inc_atomise_degraded();
         }
     }
