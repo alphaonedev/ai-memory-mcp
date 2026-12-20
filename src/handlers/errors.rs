@@ -64,7 +64,7 @@ pub fn sanitize_bulk_row_error(raw: &str) -> &'static str {
 /// #10400 — Shared per-row admin-import diagnostic formatters (one SSOT across
 /// `handlers::admin`, `store::sqlite`, and `store::postgres::import_10400`).
 /// Canonical definitions live in L0 `crate::errors::import_messages`.
-#[cfg(feature = "sal")]
+#[cfg(feature = "sal-postgres")]
 pub(crate) use crate::errors::import_messages::{
     import_attest_refused_msg, import_governance_error_msg, import_key_history_unavailable_msg,
     import_pre_governance_refusal_msg, import_pubkey_stripped_warning,
