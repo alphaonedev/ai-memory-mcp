@@ -9,7 +9,7 @@ use super::hex_encode;
 /// Canonical `consolidate` operation label — shared by the audit op
 /// vocabulary, the autonomy rollback tags, and the governance action
 /// adapter (#1558 batch 6).
-pub(crate) const OP_CONSOLIDATE: &str = "consolidate";
+pub(crate) use crate::models::sentinels::OP_CONSOLIDATE;
 
 /// Stable schema version stamped on every emitted line. Bump only when
 /// a field's semantics change in a way SIEM parsers care about

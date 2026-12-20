@@ -66,7 +66,7 @@ pub enum SynchronousLevel {
 /// (standard §0.2 vocabulary: `local-only` · `quorum W-of-N` ·
 /// `replicated+backup`). Quorum and replicated classes are federation
 /// properties (#3555), never something `PRAGMA synchronous` can raise.
-pub const DURABILITY_CLASS_LOCAL_ONLY: &str = "local-only";
+pub use crate::models::sentinels::DURABILITY_CLASS_LOCAL_ONLY;
 
 impl SynchronousLevel {
     /// The canonical upper-case token (`OFF` / `NORMAL` / `FULL` / `EXTRA`).

@@ -79,7 +79,7 @@ pub const TEST_HOLD_IN_FLIGHT_ENV: &str = "AI_MEMORY_TEST_HOLD_IN_FLIGHT";
 
 /// #4347 — test seam: name a signal (`SIGTERM`, `SIGINT`, `SIGHUP`) whose
 /// handler installation must fail, or `any`. Debug and test builds only.
-pub const TEST_FAIL_STOP_INSTALL_ENV: &str = "AI_MEMORY_TEST_FAIL_STOP_SIGNAL_INSTALL";
+pub use crate::models::sentinels::TEST_FAIL_STOP_INSTALL_ENV;
 
 /// Longest the test hold waits for its release file.
 #[cfg(any(test, debug_assertions))]

@@ -64,7 +64,7 @@ pub fn fill_role_grounding(template: &str, owner: Option<&str>) -> String {
 /// System metadata key: whose content a memory is (issue #8443). Server
 /// stamped only: stripped from caller metadata at every ingress, preserved
 /// existing-wins on update and merge (it is in the reserved upsert key set).
-pub const META_CONTENT_PRINCIPAL: &str = "content_principal";
+pub use crate::models::sentinels::META_CONTENT_PRINCIPAL;
 
 /// The owner's own direct statement. Never stored as a value and refused as an
 /// agent id; the owner is expressed by the key being absent.
