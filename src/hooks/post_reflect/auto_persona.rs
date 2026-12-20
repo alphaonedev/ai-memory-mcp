@@ -46,7 +46,7 @@ use crate::autonomy::AutonomyLlm;
 use crate::db;
 use crate::identity::keypair::AgentKeypair;
 use crate::persona::{PersonaConfig, PersonaGenerator, render_persona_md};
-use crate::storage::reflect::{ReflectHooks, ReflectOutcome};
+use crate::store::sal_reflect::{ReflectHooks, ReflectOutcome};
 
 /// Static configuration for the auto-persona hook bundle.
 ///
@@ -312,9 +312,7 @@ fn write_persona_export(
     persona: &crate::persona::Persona,
     out_dir: &std::path::Path,
 ) -> anyhow::Result<()> {
-    use crate::cli::commands::export_reflections::private_file::{
-        PrivateExportDir, validate_component,
-    };
+    use crate::hooks::post_reflect::private_file::{PrivateExportDir, validate_component};
 
     let row = db::get(conn, &persona.id)?
         .with_context(|| format!("persona row {} vanished before export", persona.id))?;
@@ -342,9 +340,7 @@ fn write_persona_export(
     let namespace = root
         .namespace(std::path::Path::new(&ns_safe))
         .with_context(|| {
-            crate::cli::commands::export_reflections::private_file::namespace_context(
-                &out_dir.join(&ns_safe),
-            )
+            crate::hooks::post_reflect::private_file::namespace_context(&out_dir.join(&ns_safe))
         })?;
     // Same stale-stage cleanup as the reflection writers (warn-only).
     namespace.sweep_stale_staging();

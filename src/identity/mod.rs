@@ -136,6 +136,8 @@ pub mod sentinels;
 // OUTER address hash only — the inner content digest + the audit spine stay
 // on SHA-256.
 pub mod cid;
+// Pure L1 delegation-bundle DTO/path lifted from `cli::identity_delegate` (#3468).
+pub mod delegation_bundle;
 // v0.9.0 G13 (#1828) — identity lineage: signed key-succession chains
 // (single-node ROTATION-survival core). Opt-in/additive: no lineage
 // enrolled ⇒ byte-identical legacy resolution through the flat

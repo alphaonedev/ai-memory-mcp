@@ -48,7 +48,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use ed25519_dalek::{Signer as _, SigningKey};
 
-use crate::cli::identity_delegate::{
+use crate::identity::delegation_bundle::{
     DELEGATION_BUNDLE_VERSION, DelegationBundle, default_bundle_path,
 };
 use crate::identity::hub_delegation::{

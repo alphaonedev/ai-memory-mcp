@@ -549,7 +549,7 @@ pub fn create_private_file(path: &std::path::Path) -> Result<std::fs::File, Nati
             context: "creating an artifact file".to_string(),
             detail: format!("{e:#}"),
         })?;
-    crate::storage::snapshot_file::require_durable(durability).map_err(|e| {
+    crate::store::sal_snapshot_file::require_durable(durability).map_err(|e| {
         NativeBackupError::Io {
             context: "creating an artifact file".to_string(),
             detail: format!("{e:#}"),
