@@ -150,7 +150,7 @@ impl SqliteStore {
                         crate::write_events::agent_notified(
                             conn,
                             &path,
-                            &crate::write_events::AgentNotified {
+                            &crate::models::agent_notified::AgentNotified {
                                 recipient_agent_id: &target_agent,
                                 sender_agent_id: &sender_agent_id,
                                 inbox_row_id: &new_id,
@@ -214,7 +214,7 @@ impl SqliteStore {
                     crate::write_events::agent_notified(
                         conn,
                         &path,
-                        &crate::write_events::AgentNotified {
+                        &crate::models::agent_notified::AgentNotified {
                             recipient_agent_id: &target_agent,
                             sender_agent_id: &sender_agent_id,
                             inbox_row_id: &new_id,

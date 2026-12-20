@@ -11,7 +11,9 @@
 //! (`run_contradiction_pass_pg`) backed by the calibrated `[decision]` slot.
 
 use super::{PostgresStore, StoreResult, to_store_err};
-use crate::decision::{CONTRADICTION_SCORE_KEY, DecisionProvider, pick_contradiction_winner_loser};
+use crate::models::decision_provider::{
+    CONTRADICTION_SCORE_KEY, DecisionProvider, pick_contradiction_winner_loser,
+};
 use crate::models::{Memory, MemoryLinkRelation, field_names};
 use crate::store::{CallerContext, Filter, MemoryStoreCore};
 
