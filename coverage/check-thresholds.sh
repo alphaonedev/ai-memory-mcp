@@ -308,7 +308,7 @@ lookup_pct() {
           }
         }
       } else if (is_rs || is_dir_mod) {
-        if (is_rs && mod_on_disk && !seen_root["src/"]++) {
+        if (mod_on_disk && !seen_root["src/"]++) {
           dir_roots[++dir_root_n] = "src/";
         }
         if (dir_root_n > 1) {

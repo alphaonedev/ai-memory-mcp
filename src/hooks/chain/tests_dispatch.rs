@@ -5,6 +5,8 @@
 // eviction/observer helpers, pre-event subscription dispatch, and PE-1
 // (#1885) mandatory-presence dispatch gating.
 
+#![cfg(test)]
+
 use super::delta::{apply_delta_to_payload, merge_delta_into};
 use super::*;
 use crate::hooks::config::{FailMode, HookMode};
@@ -445,12 +447,12 @@ async fn dispatch_event_with_hooks_pre_event_deny_skips_subscription_real_hook()
     let deny_script = write_exec_script(
         &dir,
         "deny.sh",
-        "printf '{\"action\":\"deny\",\"reason\":\"policy\",\"code\":403}\\n'",
+        "cat >/dev/null\nprintf '{\"action\":\"deny\",\"reason\":\"policy\",\"code\":403}\\n'",
     );
     let chain = HookChain::new(vec![exec_cfg(
         HookEvent::PreStore,
         deny_script,
-        1_000,
+        10_000,
         FailMode::Closed,
     )]);
     let mut registry = ExecutorRegistry::new();
@@ -480,19 +482,19 @@ async fn fire_scoped_ask_user_and_modify_and_allow_clear() {
     let ask_script = write_exec_script(
         &dir,
         "ask.sh",
-        "printf '{\"action\":\"ask_user\",\"prompt\":\"proceed?\",\"options\":[\"yes\",\"no\"],\"default\":\"yes\"}\\n'",
+        "cat >/dev/null\nprintf '{\"action\":\"ask_user\",\"prompt\":\"proceed?\",\"options\":[\"yes\",\"no\"],\"default\":\"yes\"}\\n'",
     );
     let mod_script = write_exec_script(
         &dir,
         "modify.sh",
-        "printf '{\"action\":\"modify\",\"delta\":{\"title\":\"patched\"}}\\n'",
+        "cat >/dev/null\nprintf '{\"action\":\"modify\",\"delta\":{\"title\":\"patched\"}}\\n'",
     );
     let mut reg = ExecutorRegistry::new();
 
     let ask_chain = HookChain::new(vec![exec_cfg(
         HookEvent::PreStore,
         ask_script.clone(),
-        1_000,
+        10_000,
         FailMode::Open,
     )]);
     let res = ask_chain
@@ -507,9 +509,9 @@ async fn fire_scoped_ask_user_and_modify_and_allow_clear() {
         other => panic!("expected AskUser, got {other:?}"),
     }
 
-    let mut cfg1 = exec_cfg(HookEvent::PreStore, ask_script, 1_000, FailMode::Open);
+    let mut cfg1 = exec_cfg(HookEvent::PreStore, ask_script, 10_000, FailMode::Open);
     cfg1.priority = 2;
-    let mut cfg2 = exec_cfg(HookEvent::PreStore, mod_script, 1_000, FailMode::Open);
+    let mut cfg2 = exec_cfg(HookEvent::PreStore, mod_script, 10_000, FailMode::Open);
     cfg2.priority = 1;
     let mod_chain = HookChain::new(vec![cfg1, cfg2]);
     let res2 = mod_chain

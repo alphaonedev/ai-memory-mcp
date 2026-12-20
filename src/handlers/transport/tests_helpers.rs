@@ -1,6 +1,8 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
+#![cfg(test)]
+
 use crate::embeddings::Embed;
 
 use super::app_state::{AppState, StorageBackend, family_descriptors};

@@ -1,6 +1,8 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
+#![cfg(test)]
+
 //! #3762 — the skills-export jail renders the jail RELATIONSHIP, not the
 //! jail.
 //!

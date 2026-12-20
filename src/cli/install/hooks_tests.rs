@@ -743,7 +743,7 @@ fn claude_code_hook_capture_apply_and_uninstall() {
     let after = fs::read_to_string(&path).unwrap();
     assert!(
         !after.contains("ai-memory:managed-block"),
-        "uninstall must remove capture hook block: {after}"
+        "uninstall must remove capture hook block"
     );
 }
 

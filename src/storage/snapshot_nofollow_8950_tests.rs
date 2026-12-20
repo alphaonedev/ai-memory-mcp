@@ -472,6 +472,7 @@ fn is_test_path(rel: &str) -> bool {
     let p = Path::new(rel);
     let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
     stem.ends_with("_tests")
+        || stem.starts_with("tests_")
         || stem == "tests"
         || p.parent()
             .is_some_and(|d| d.components().any(|c| c.as_os_str() == "tests"))

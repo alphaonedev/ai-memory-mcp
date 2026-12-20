@@ -581,7 +581,16 @@ fn http_route_registrations_live_only_in_the_router_builder_3549() {
             }
             continue;
         }
-        if rel(f).ends_with("/tests.rs") || rel(f).contains("/tests/") {
+        let r = rel(f);
+        let stem = Path::new(&r)
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or_default();
+        if r.ends_with("/tests.rs")
+            || r.contains("/tests/")
+            || stem.ends_with("_tests")
+            || stem.starts_with("tests_")
+        {
             continue;
         }
         if prod.contains(".route(") {
