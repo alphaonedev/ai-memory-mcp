@@ -258,7 +258,7 @@ where
                     e.raw_os_error(),
                     MSG_TRANSIENT_SPAWN_RETRY,
                 );
-                tracing::debug!(attempt = n, max, ?errno, message = msg);
+                tracing::debug!(attempt = n, max, ?errno, "{msg}");
                 last_err = Some(e);
                 continue;
             }
@@ -626,7 +626,7 @@ impl DaemonExecutor {
                 Ok(conn) => return Ok(conn),
                 Err(e) => {
                     let (n, max, msg) = (attempt + 1, MAX_ATTEMPTS, MSG_DAEMON_SPAWN_FAILED);
-                    tracing::warn!(attempt = n, max, error = %e, message = msg);
+                    tracing::warn!(attempt = n, max, error = %e, "{msg}");
                     last_err = Some(e);
                 }
             }

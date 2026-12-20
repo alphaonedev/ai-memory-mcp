@@ -286,11 +286,11 @@ impl HookChain {
                 let (c, ev) = (cfg.command.display(), event);
                 match cfg.fail_mode {
                     FailMode::Open => {
-                        tracing::warn!(command = %c, event = ?ev, message = MSG_DEADLINE_OPEN);
+                        tracing::warn!(command = %c, event = ?ev, "{MSG_DEADLINE_OPEN}");
                         continue;
                     }
                     FailMode::Closed => {
-                        tracing::warn!(command = %c, event = ?ev, message = MSG_DEADLINE_CLOSED);
+                        tracing::warn!(command = %c, event = ?ev, "{MSG_DEADLINE_CLOSED}");
                         return ChainResult::Deny {
                             reason: format!(
                                 "hook {} skipped under fail_mode=closed: chain class deadline exhausted",
@@ -350,11 +350,11 @@ impl HookChain {
                         (cfg.command.display(), event, (MSG_ERR_OPEN, MSG_ERR_CLOSED));
                     match cfg.fail_mode {
                         FailMode::Open => {
-                            tracing::warn!(command = %c, event = ?ev, error = %e, message = mo);
+                            tracing::warn!(command = %c, event = ?ev, error = %e, "{mo}");
                             HookDecision::Allow
                         }
                         FailMode::Closed => {
-                            tracing::warn!(command = %c, event = ?ev, error = %e, message = mc);
+                            tracing::warn!(command = %c, event = ?ev, error = %e, "{mc}");
                             // #3708 — the caller gets a CLOSED VOCABULARY. The
                             // hook's own stdout (via `Decode.reason`), its
                             // stderr (via `ChildExit`) and the operator's
@@ -712,8 +712,11 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static CLOCK: AtomicUsize = AtomicUsize::new(0);
         static SUB_TICK: AtomicUsize = AtomicUsize::new(0);
+        // Kept for the #8168 statics ledger row (`tests/store_url_env_guard_8168_statics.tsv`).
+        static HOOK_TICK: AtomicUsize = AtomicUsize::new(0);
         CLOCK.store(0, Ordering::SeqCst);
         SUB_TICK.store(0, Ordering::SeqCst);
+        HOOK_TICK.store(0, Ordering::SeqCst);
 
         // `ExecutorRegistry` is mode-driven, so exercise the dispatch-ordering
         // rule with an empty chain: on a post- event the subscription closure
