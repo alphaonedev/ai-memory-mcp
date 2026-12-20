@@ -232,7 +232,7 @@ pub fn gate_read(
     conn: &Connection,
     agent_id: &str,
     action: &AgentAction,
-) -> std::result::Result<(), crate::storage::GovernanceRefusal> {
+) -> std::result::Result<(), crate::errors::governance_refusal::GovernanceRefusal> {
     // Load the enabled `read_action` rules. A load error is a governance
     // outage: fail CLOSED unless the operator opted into the legacy
     // permissive posture (parity with the write pre-hook).
@@ -244,7 +244,7 @@ pub fn gate_read(
             );
             return Ok(());
         }
-        Err(crate::storage::GovernanceRefusal {
+        Err(crate::errors::governance_refusal::GovernanceRefusal {
             reason: "read governance unavailable (failing closed)".to_string(),
         })
     };
@@ -292,7 +292,7 @@ pub fn gate_read(
             // match total without an unwrap.
             _ => "read refused by governance".to_string(),
         };
-        return Err(crate::storage::GovernanceRefusal { reason });
+        return Err(crate::errors::governance_refusal::GovernanceRefusal { reason });
     }
     Ok(())
 }
@@ -304,14 +304,14 @@ pub fn gate_read(
 ///
 /// # Errors
 ///
-/// Propagates [`gate_read`]'s [`crate::storage::GovernanceRefusal`].
+/// Propagates [`gate_read`]'s [`crate::errors::governance_refusal::GovernanceRefusal`].
 pub fn gate_read_surface(
     conn: &Connection,
     agent_id: &str,
     surface: &str,
     namespace: Option<&str>,
     query: Option<&str>,
-) -> std::result::Result<(), crate::storage::GovernanceRefusal> {
+) -> std::result::Result<(), crate::errors::governance_refusal::GovernanceRefusal> {
     let action = AgentAction::Read {
         surface: surface.to_string(),
         namespace: namespace.map(str::to_string),
