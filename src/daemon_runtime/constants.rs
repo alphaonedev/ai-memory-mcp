@@ -7,7 +7,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(crate) const DEFAULT_DB: &str = "ai-memory.db";
+#[cfg(test)]
+pub(crate) use crate::models::config_defaults::DEFAULT_DB;
 pub(super) const DEFAULT_PORT: u16 = 9077;
 pub(super) const GC_INTERVAL_SECS: u64 = 30 * crate::SECS_PER_MINUTE as u64;
 /// WAL auto-checkpoint cadence in the HTTP daemon. Bounds `*-wal`

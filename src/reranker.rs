@@ -387,7 +387,7 @@ pub(crate) const DEFAULT_RERANKER_MODEL: &str = "ms-marco-MiniLM-L-6-v2";
 /// Model-architecture ceiling on the cross-encoder input sequence.
 /// Per-consumer truncation (e.g. the #1604 rerank cap below) may go
 /// tighter, never looser — the resolver clamps against this value.
-pub const CROSS_ENCODER_MAX_SEQ: usize = 512;
+pub use crate::models::config_defaults::CROSS_ENCODER_MAX_SEQ;
 const CROSS_ENCODER_HIDDEN_DIM: usize = 384;
 
 /// #1604 — compiled default for the tokenized length of **rerank**
@@ -411,7 +411,7 @@ const CROSS_ENCODER_HIDDEN_DIM: usize = 384;
 /// `[reranker].max_seq_tokens` config > this compiled default. Values
 /// that are zero, unparseable, or above [`CROSS_ENCODER_MAX_SEQ`]
 /// fall through to the next ladder layer.
-pub const RERANK_MAX_SEQ_DEFAULT: usize = 256;
+pub use crate::models::config_defaults::RERANK_MAX_SEQ_DEFAULT;
 
 /// Process-wide resolved rerank sequence cap, seeded once at boot from
 /// `AppConfig::resolve_reranker()` (the `crate::storage::set_db_mmap_size`

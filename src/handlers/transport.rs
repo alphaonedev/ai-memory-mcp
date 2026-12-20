@@ -87,7 +87,7 @@ impl FromRef<AppState> for Db {
 /// limit. Exposed `pub` so integration-test `AppState` scaffolds
 /// can seed `max_page_size` from the same named constant instead of
 /// a magic literal.
-pub const MAX_BULK_SIZE: usize = 1000;
+pub use crate::models::config_defaults::MAX_BULK_SIZE;
 
 /// v0.6.2 (S40): maximum number of per-row `broadcast_store_quorum` fanouts
 /// in flight at once during `bulk_create`. Replaces the prior sequential

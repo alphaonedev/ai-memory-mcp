@@ -127,14 +127,15 @@ pub(super) fn build_batch_tokenizer(source: &Tokenizer, max_seq: usize) -> Resul
 /// Default value `1.2` sits in the band where a reflection with a base
 /// score equal to its source observations consistently lifts into the
 /// top-5 without dragging mediocre reflections above well-matched
-/// observations.
-pub const DEFAULT_REFLECTION_BOOST: f32 = 1.2;
+/// observations. Re-exported from `crate::models::config_defaults`.
+pub use crate::models::config_defaults::DEFAULT_REFLECTION_BOOST;
 
 /// v0.7.0 L2-8 — default per-depth additional multiplier increment.
 /// `per_depth_factor = 1.0 + per_depth_increment * reflection_depth`.
 /// Deeper reflections (reflections-on-reflections) compress more
-/// observations, so a small per-depth bump is justified.
-pub const DEFAULT_REFLECTION_PER_DEPTH_INCREMENT: f32 = 0.05;
+/// observations, so a small per-depth bump is justified. Re-exported from
+/// `crate::models::config_defaults`.
+pub use crate::models::config_defaults::DEFAULT_REFLECTION_PER_DEPTH_INCREMENT;
 
 // v0.7.0 L2-8 — default depth cap. Past this depth the per-depth
 // multiplier stops growing; reflections deeper than the cap still receive

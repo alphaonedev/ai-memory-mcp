@@ -6,6 +6,7 @@ pub mod audit;
 pub mod audit_stage;
 pub mod capture_turn;
 pub mod checkpoint;
+pub mod config_defaults;
 pub(crate) mod config_section_types;
 pub mod crdt_field_clock;
 pub mod crdt_merge;
