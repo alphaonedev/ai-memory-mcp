@@ -125,6 +125,8 @@
     {"priority": 5, "glob": "scripts/ci/**", "jobs": ["ALL"]},
     {"priority": 6, "glob": "scripts/check_*.py", "jobs": ["ALL"]},
     {"priority": 7, "glob": "scripts/check-*.py", "jobs": ["ALL"]},
+    {"priority": 8, "glob": "crates/ai-memory-workspace-hack/**", "jobs": ["ALL"]},
+    {"priority": 9, "glob": "crates/*/Cargo.toml", "jobs": ["rust"]},
     {"priority": 10, "glob": ".github/**", "jobs": ["ALL"]},
     {"priority": 11, "glob": "scripts/ci/isolation*", "jobs": ["ALL"]},
     {"priority": 12, "glob": "**/Cargo.toml", "jobs": ["ALL"]},

@@ -52,8 +52,9 @@
 
 use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{Memory, MemoryKind, Tier};
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, KgBackend, KgQueryRow, KgTimelineRow, MemoryStore};
+use ai_memory::store::{CallerContext, KgBackend, KgQueryRow, KgTimelineRow};
 
 // ---------------------------------------------------------------------------
 // Skip helpers.

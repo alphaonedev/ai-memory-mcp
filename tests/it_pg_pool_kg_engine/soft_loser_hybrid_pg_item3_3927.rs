@@ -20,7 +20,8 @@
 
 use ai_memory::models::{LifecycleState, Memory, MemoryKind, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, Filter, MemoryStore};
+use ai_memory::store::{CallerContext, Filter};
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
 use serde_json::json;
 
 fn mem(ns: &str, title: &str, content: &str) -> Memory {

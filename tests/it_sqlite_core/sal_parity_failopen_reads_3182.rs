@@ -41,11 +41,12 @@
 //! | `sqlite_registration_and_watermark_propagate_faults_3182` | `Ok(false)` / `Ok(None)` / `Ok(None)` |
 //! | `sqlite_watermark_is_microsecond_normalised_3182` | a nanosecond string postgres can never produce |
 
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore, MemoryStoreGovernance};
 use std::path::PathBuf;
 
 use ai_memory::models::{Memory, MemoryKind, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 use serde_json::json;
 
 fn permissive_attestation_for_tests() {

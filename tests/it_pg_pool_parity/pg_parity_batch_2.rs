@@ -44,6 +44,8 @@
 //
 //
 
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::{MemoryStoreCoordination, MemoryStoreCore};
 use std::path::PathBuf;
 
 use ai_memory::models::{

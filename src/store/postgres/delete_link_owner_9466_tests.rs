@@ -7,12 +7,13 @@
 //! isolation wrapper so each run gets its own minted database.
 
 use super::PostgresStore;
+use crate::store::MemoryStoreCore;
 use crate::store::delete_link_owner_9466::{
     ALICE, BOB, CASES, Caller, ENDPOINT_METADATA_SET, Endpoint, MALLORY, READ_FAULT_TABLE,
     SEED_OWNER, SET_ENDPOINT_METADATA, arm_read_fault, edge, judge, seed_memory,
 };
 use crate::store::{
-    CallerContext, DELETE_LINK_SOURCE_LOOKUP, DELETE_LINK_TARGET_LOOKUP, MemoryStore, StoreError,
+    CallerContext, DELETE_LINK_SOURCE_LOOKUP, DELETE_LINK_TARGET_LOOKUP, StoreError,
 };
 
 /// `undefined_table` — the SQLSTATE a read of [`READ_FAULT_TABLE`] fails with.

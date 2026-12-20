@@ -23,7 +23,7 @@
 use std::path::PathBuf;
 
 /// Production serve wiring under test.
-const DAEMON_RUNTIME: &str = "src/daemon_runtime.rs";
+const DAEMON_RUNTIME: &str = "src/daemon_runtime/serve_entry.rs";
 /// The wired listener constructor, verbatim as it appears at both sites.
 const WIRED: &str = "into_make_service_with_connect_info::<std::net::SocketAddr>";
 /// The bare constructor a revert would restore. A production `.serve(` site

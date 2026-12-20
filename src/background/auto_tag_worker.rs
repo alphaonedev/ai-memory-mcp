@@ -460,8 +460,9 @@ mod tests {
 #[cfg(all(test, feature = "sal-postgres"))]
 mod pg_cas_tests {
     use crate::models::{ConfidenceSource, Memory, MemoryKind, Tier};
+    use crate::store::MemoryStoreCore;
     use crate::store::postgres::PostgresStore;
-    use crate::store::{CallerContext, MemoryStore, UpdatePatch};
+    use crate::store::{CallerContext, UpdatePatch};
 
     fn postgres_url() -> Option<String> {
         std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()

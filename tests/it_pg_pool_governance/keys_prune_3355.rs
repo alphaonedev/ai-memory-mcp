@@ -7,6 +7,8 @@
 //
 #[allow(unused_imports)]
 use crate::key_dir_sandbox;
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreIdentity;
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -277,7 +279,7 @@ fn expired_nested_and_ambiguous_registered_names_are_protected() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn postgres_registry_controls_doctor_preview_delete_and_refusal() {
-    use ai_memory::store::{CallerContext, MemoryStore as _, postgres::PostgresStore};
+    use ai_memory::store::{CallerContext, postgres::PostgresStore};
     let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
         .expect("#3355 PG suite requires its fresh live database");
     let store = PostgresStore::connect(&url).await.unwrap();

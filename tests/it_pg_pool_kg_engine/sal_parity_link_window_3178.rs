@@ -65,11 +65,14 @@
 //!
 //! The postgres twins soft-skip without `AI_MEMORY_TEST_POSTGRES_URL`.
 
+use ai_memory::store::{
+    MemoryStoreCognition, MemoryStoreCore, MemoryStoreIdentity, MemoryStoreIntrospectionKg,
+};
 use std::path::PathBuf;
 
 use ai_memory::models::{Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier};
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore, VerifyFilter};
+use ai_memory::store::{CallerContext, VerifyFilter};
 use serde_json::json;
 
 /// A window whose three instants are all DISTINCT from `now` and from each
@@ -638,7 +641,10 @@ mod pg {
     use ai_memory::models::MemoryLinkRelation;
     use ai_memory::store::postgres::PostgresStore;
     use ai_memory::store::sqlite::SqliteStore;
-    use ai_memory::store::{CallerContext, MemoryStore, VerifyFilter};
+    use ai_memory::store::{CallerContext, VerifyFilter};
+    use ai_memory::store::{
+        MemoryStoreCognition, MemoryStoreCore, MemoryStoreIdentity, MemoryStoreIntrospectionKg,
+    };
 
     async fn store_or_skip() -> Option<(PostgresStore, String)> {
         let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {

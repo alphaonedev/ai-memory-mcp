@@ -477,3 +477,151 @@ fn dry_run_does_not_write() {
     assert!(db::get(&conn, "a").unwrap().is_some());
     assert!(db::get(&conn, "b").unwrap().is_some());
 }
+
+#[test]
+fn autonomy_helpers_and_conn_rollback_arms_cover_branches() {
+    assert_eq!(tier_rank(&Tier::Short), 0);
+    assert_eq!(tier_rank(&Tier::Mid), 1);
+    assert_eq!(tier_rank(&Tier::Long), 2);
+
+    let (_tmp, conn) = setup_conn();
+    let mut non_obj = sample_mem("no-obj", "app", "t1", "body", Tier::Long);
+    non_obj.metadata = serde_json::Value::Null;
+    assert_contradiction_markers_cleared(&non_obj).expect("non-object ok");
+
+    let clean = sample_mem("clean", "app", "t2", "body", Tier::Long);
+    assert_contradiction_markers_cleared(&clean).expect("clean ok");
+
+    let mut dirty = sample_mem("dirty", "app", "t3", "body", Tier::Long);
+    dirty.metadata = serde_json::json!({
+        (field_names::CONTRADICTION_CONSERVED): true,
+    });
+    let err = assert_contradiction_markers_cleared(&dirty).expect_err("dirty marker must refuse");
+    assert!(format!("{err:#}").contains("rollback not applied"));
+
+    // PriorityAdjust on missing row returns Ok(false); existing row lowers priority.
+    let missing_prio = RollbackEntry::PriorityAdjust {
+        memory_id: "missing-id".to_string(),
+        before: 2,
+        after: 8,
+    };
+    assert!(!reverse_rollback_entry(&conn, &missing_prio).expect("missing noop"));
+
+    let mut hi = sample_mem("prio-1", "app", "prio title", "prio body", Tier::Long);
+    hi.priority = 8;
+    db::insert(&conn, &hi).unwrap();
+    let revert_prio = RollbackEntry::PriorityAdjust {
+        memory_id: "prio-1".to_string(),
+        before: 2,
+        after: 8,
+    };
+    assert!(reverse_rollback_entry(&conn, &revert_prio).expect("revert priority"));
+    assert_eq!(db::get(&conn, "prio-1").unwrap().unwrap().priority, 2);
+
+    // ConserveContradiction clears marker keys and verifies read-back.
+    db::insert(&conn, &dirty).unwrap();
+    let rev_cons = RollbackEntry::ConserveContradiction {
+        loser_id: "dirty".to_string(),
+        winner_id: "clean".to_string(),
+        canonical_src: "clean".to_string(),
+        canonical_tgt: "dirty".to_string(),
+    };
+    assert!(reverse_rollback_entry(&conn, &rev_cons).expect("reverse conserve"));
+    let cleared = db::get(&conn, "dirty").unwrap().unwrap();
+    assert!(
+        cleared
+            .metadata
+            .get(field_names::CONTRADICTION_CONSERVED)
+            .is_none()
+    );
+
+    // Forget restores missing snapshot; check_no_collision refuses different id.
+    let snap = sample_mem("restored-1", "app", "unique-t", "snap body", Tier::Long);
+    assert!(
+        reverse_rollback_entry(
+            &conn,
+            &RollbackEntry::Forget {
+                snapshot: snap.clone()
+            }
+        )
+        .unwrap()
+    );
+    assert!(db::get(&conn, "restored-1").unwrap().is_some());
+    assert!(check_no_collision(&conn, "unique-t", "app", "restored-1").is_ok());
+    assert!(check_no_collision(&conn, "unique-t", "app", "other-id").is_err());
+}
+
+#[cfg(feature = "sal")]
+#[tokio::test]
+async fn reverse_rollback_entry_store_covers_priority_and_conserve_arms() {
+    let (tmp, conn) = setup_conn();
+    let db_path = tmp.path().to_path_buf();
+    drop(conn);
+    let store = crate::store::sqlite::SqliteStore::open(&db_path).expect("open sqlite store");
+    let ctx = crate::store::CallerContext::for_agent("ai:owner".to_string());
+
+    use crate::store::MemoryStoreCore as _;
+    let mut mem = sample_mem("sp-1", "app", "store prio", "body", Tier::Long);
+    mem.priority = 9;
+    mem.metadata = serde_json::json!({
+        "agent_id": "ai:owner",
+        (field_names::CONTRADICTION_CONSERVED): true,
+        (field_names::CONTRADICTION_SOFT_LOSER): true,
+        (field_names::CONTRADICTION_WINNER_ID): "win-1",
+    });
+    store.store(&ctx, &mem).await.expect("store mem");
+
+    let missing_prio = RollbackEntry::PriorityAdjust {
+        memory_id: "no-such-sp".to_string(),
+        before: 1,
+        after: 5,
+    };
+    assert!(
+        !reverse_rollback_entry_store(&store, &ctx, &missing_prio)
+            .await
+            .unwrap()
+    );
+
+    let lower_prio = RollbackEntry::PriorityAdjust {
+        memory_id: "sp-1".to_string(),
+        before: 3,
+        after: 9,
+    };
+    assert!(
+        reverse_rollback_entry_store(&store, &ctx, &lower_prio)
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.get(&ctx, "sp-1").await.unwrap().priority, 3);
+
+    let missing_loser = RollbackEntry::ConserveContradiction {
+        loser_id: "absent-loser".to_string(),
+        winner_id: "win-1".to_string(),
+        canonical_src: "absent-loser".to_string(),
+        canonical_tgt: "win-1".to_string(),
+    };
+    assert!(
+        !reverse_rollback_entry_store(&store, &ctx, &missing_loser)
+            .await
+            .unwrap()
+    );
+
+    let clear_cons = RollbackEntry::ConserveContradiction {
+        loser_id: "sp-1".to_string(),
+        winner_id: "win-1".to_string(),
+        canonical_src: "sp-1".to_string(),
+        canonical_tgt: "win-1".to_string(),
+    };
+    assert!(
+        reverse_rollback_entry_store(&store, &ctx, &clear_cons)
+            .await
+            .unwrap()
+    );
+    let after = store.get(&ctx, "sp-1").await.unwrap();
+    assert!(
+        after
+            .metadata
+            .get(field_names::CONTRADICTION_CONSERVED)
+            .is_none()
+    );
+}

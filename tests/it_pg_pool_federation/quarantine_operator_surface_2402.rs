@@ -44,6 +44,8 @@
 
 use ai_memory::db;
 use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier};
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::{MemoryStoreCore, MemoryStoreSafety};
 use serde_json::json;
 
 #[allow(unused_imports)]
@@ -397,8 +399,8 @@ async fn postgres_operator_quarantine_surface_parity_2402() {
 #[cfg(feature = "sal-postgres")]
 #[allow(clippy::too_many_lines)]
 async fn postgres_operator_quarantine_case(scratch_url: &str) -> Result<(), String> {
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
     use sqlx::postgres::PgPoolOptions;
 
     let store = PostgresStore::connect(scratch_url)

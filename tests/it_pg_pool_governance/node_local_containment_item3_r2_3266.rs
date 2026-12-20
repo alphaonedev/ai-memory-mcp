@@ -1135,8 +1135,9 @@ mod pg {
 #[cfg(feature = "sal-postgres")]
 mod pg_race {
     use super::{MARKER, local_marker, uniq};
+    use ai_memory::store::CallerContext;
+    use ai_memory::store::MemoryStoreSafety;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
     use serde_json::{Value, json};
     use std::sync::Arc;
 
@@ -1466,8 +1467,9 @@ mod pg_merge_race {
 #[cfg(feature = "sal-postgres")]
 mod pg_fc_race {
     use super::{T_OLD, uniq};
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
+    use ai_memory::store::{CallerContext, UpdatePatch};
     use std::sync::Arc;
 
     async fn blocked_behind(pg: &PostgresStore, holder_pid: i32) -> i64 {

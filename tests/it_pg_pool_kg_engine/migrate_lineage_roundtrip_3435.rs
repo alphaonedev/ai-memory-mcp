@@ -31,6 +31,7 @@
 // so holding the std guard across awaits cannot deadlock.
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::{MemoryStoreCore, MemoryStoreFederation};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 

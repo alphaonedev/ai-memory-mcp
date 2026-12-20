@@ -6,6 +6,7 @@
 //! that holds on one backend only turns the other backend's cell red.
 
 use super::{OWNER_GATE_TEST_HOOK, SqliteStore};
+use crate::store::MemoryStoreCore;
 use crate::store::delete_link_owner_9466::{
     ALICE, BOB, CASES, Caller, ENDPOINT_METADATA_SET, Endpoint, MALLORY, READ_FAULT_TABLE,
     SEED_OWNER, SET_ENDPOINT_METADATA, arm_read_fault, edge, judge, seed_memory,
@@ -17,7 +18,7 @@ use std::time::Duration;
 /// names the refusal; short, so a held lock fails the attempt fast.
 const SECOND_WRITER_BUSY_TIMEOUT: Duration = Duration::from_millis(100);
 use crate::store::{
-    CallerContext, DELETE_LINK_SOURCE_LOOKUP, DELETE_LINK_TARGET_LOOKUP, MemoryStore, StoreResult,
+    CallerContext, DELETE_LINK_SOURCE_LOOKUP, DELETE_LINK_TARGET_LOOKUP, StoreResult,
 };
 
 fn open_store() -> SqliteStore {

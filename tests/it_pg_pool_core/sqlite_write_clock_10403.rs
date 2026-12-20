@@ -37,6 +37,7 @@
 
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+use ai_memory::store::{MemoryStoreCore, MemoryStoreFederation};
 use std::time::{Duration, Instant};
 
 #[allow(unused_imports)]
@@ -574,8 +575,8 @@ async fn sqlite_legacy_clock_rows_are_not_rewritten_and_order_by_instant_10403()
 mod pg {
     use super::{TEST_NAMESPACE, ctx, memory, shared_body};
     use crate::common::{pg_barrier, pg_isolate};
-    use ai_memory::store::MemoryStore as _;
     use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore};
 
     const SCRATCH_PREFIX: &str = "wc10403";
     const EXTENSIONS: &[&str] = &["age", "vector"];

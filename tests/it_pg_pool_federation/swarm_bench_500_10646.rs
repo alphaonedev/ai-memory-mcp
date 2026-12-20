@@ -88,7 +88,7 @@ use ai_memory::models::{MemoryLink, MemoryLinkRelation};
 #[cfg(feature = "sal-postgres")]
 use ai_memory::store::postgres::PostgresStore;
 #[cfg(feature = "sal-postgres")]
-use ai_memory::store::{CallerContext, Filter, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, Filter, StoreError};
 
 /// Default synthetic fleet size (fast CI mode; ratified 500-agent block).
 const DEFAULT_AGENT_COUNT: usize = 500;
@@ -1612,6 +1612,9 @@ async fn federation_2node_http_push_pull_sync_500() {
 #[cfg(feature = "sal-postgres")]
 mod pg_bench {
     use super::*;
+    use ai_memory::store::{
+        MemoryStoreCognition, MemoryStoreCore, MemoryStoreIdentity, MemoryStoreSafety,
+    };
     use tokio::sync::Semaphore;
 
     async fn connect_pg_or_skip() -> Option<Arc<PostgresStore>> {

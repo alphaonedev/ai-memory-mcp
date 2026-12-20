@@ -50,13 +50,17 @@
 //
 //
 
+use ai_memory::store::{
+    MemoryStoreArchivePortability, MemoryStoreBatchEmbed, MemoryStoreCognition, MemoryStoreCore,
+    MemoryStoreGovernance, MemoryStoreIntrospectionKg,
+};
 use std::time::Duration;
 
 use ai_memory::models::{
     ConfidenceSource, GovernanceDecision, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier,
 };
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, GovernedAction, MemoryStore};
+use ai_memory::store::{CallerContext, GovernedAction};
 
 // ───────────────────────────────────────────────────────────────────
 // Shared fixtures

@@ -42,7 +42,9 @@ impl PostgresStore {
             Step::Eligible => Ok(None),
             Step::Refused(reason) => Ok(Some(reason)),
             Step::RequiresRegisteredAgent { refusal } => {
-                if crate::store::MemoryStore::is_registered_agent(self, approver_agent_id).await? {
+                if crate::store::MemoryStoreGovernance::is_registered_agent(self, approver_agent_id)
+                    .await?
+                {
                     Ok(None)
                 } else {
                     Ok(Some(refusal))
@@ -641,7 +643,7 @@ impl PostgresStore {
                 )
                 .await?;
                 let requester = CallerContext::for_agent(&pa.requested_by);
-                let outcome = MemoryStore::reflect(self, &requester, &input, None)
+                let outcome = MemoryStoreCognition::reflect(self, &requester, &input, None)
                     .await
                     .map_err(|e| match e {
                         crate::storage::reflect::ReflectError::SourceNotFound(id) => {

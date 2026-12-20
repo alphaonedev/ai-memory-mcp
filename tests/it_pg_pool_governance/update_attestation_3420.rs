@@ -303,7 +303,8 @@ fn sqlite_supersede_drops_attestation_on_the_fresh_row_3420() {
 mod postgres {
     use super::{AGENT, attested_fixture, level_of, signature_of, uniq};
     use ai_memory::identity::verify::AttestLevel;
-    use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
+    use ai_memory::store::MemoryStoreCore;
+    use ai_memory::store::{CallerContext, UpdatePatch};
 
     async fn live() -> Option<ai_memory::store::postgres::PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")

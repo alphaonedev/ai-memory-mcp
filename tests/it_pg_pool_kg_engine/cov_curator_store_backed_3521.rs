@@ -23,6 +23,7 @@
 
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreCore;
 use std::path::Path;
 
 use ai_memory::cli::CliOutput;
@@ -31,7 +32,7 @@ use ai_memory::config::AppConfig;
 use ai_memory::models::{
     ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier, default_metadata,
 };
-use ai_memory::store::{CallerContext, MemoryStore, sqlite::SqliteStore};
+use ai_memory::store::{CallerContext, sqlite::SqliteStore};
 
 const ROLLBACK_NS: &str = "_curator/rollback";
 

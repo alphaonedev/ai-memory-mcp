@@ -7791,7 +7791,7 @@ fn live_lock_row_relabelled_is_red_10251() {
         vec![StaticFinding::LockNotLabelled {
             file: "src/approvals.rs".into(),
             name: "EXECUTION_EXEMPTIONS".into(),
-            line: 1131,
+            line: 363,
         }]
     );
 }

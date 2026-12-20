@@ -19,13 +19,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub(crate) fn parse_ca_certificate(ca_pem: &[u8], source: &Path) -> Result<reqwest::Certificate> {
-    if !ca_pem.windows(11).any(|w| w == b"-----BEGIN ") {
-        anyhow::bail!(
-            "parse --ca-cert: input at {} contains no PEM `-----BEGIN ` marker",
-            source.display()
-        );
-    }
-    reqwest::Certificate::from_pem(ca_pem).map_err(|e| anyhow::anyhow!("parse --ca-cert: {e}"))
+    crate::tls::parse_validated_ca_certificate(ca_pem)
+        .map_err(|e| anyhow::anyhow!("parse --ca-cert: input at {}: {e}", source.display()))
 }
 
 /// #1794 — build the optional reqwest mTLS client identity from the

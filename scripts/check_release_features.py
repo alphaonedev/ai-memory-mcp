@@ -164,6 +164,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
+try:
+    import tomllib  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - Python < 3.11
+    tomllib = None  # type: ignore[assignment]
+
 HERE = Path(__file__).resolve().parent
 
 ALLOWED_FEATURES = 'FEATURES="$(bash scripts/release-features.sh)"'
@@ -439,6 +444,10 @@ SHAPE_ADVISORY = True
 DOCKER_SYNTAX = "# syntax=docker/dockerfile:1"
 DOCKER_DECL_COPY = "COPY scripts/release-features.sh scripts/release-features.sh"
 DOCKER_LOCK_COPY = "COPY Cargo.toml Cargo.lock ./"
+DOCKER_WORKSPACE_COPY = "COPY crates/ crates/"
+ANDROID_PAGE_SIZE_FLAG = "max-page-size=16384"
+ANDROID_MIN_PAGE_SIZE = 16384
+WORKSPACE_HACK_CRATE = "ai-memory-workspace-hack"
 DOCKER_INSTRUCTIONS = frozenset((
     "FROM", "RUN", "CMD", "LABEL", "EXPOSE", "ENV", "ADD", "COPY", "ENTRYPOINT",
     "VOLUME", "USER", "WORKDIR", "ARG", "STOPSIGNAL", "HEALTHCHECK",
@@ -4348,6 +4357,11 @@ def run_guard(root: Path, advisory: Optional[bool] = None) -> Tuple[List[str], s
         check_release_yml(rel, rep)
     if docker is not None:
         check_dockerfile(docker, rep)
+        cargo_toml = root / "Cargo.toml"
+        if cargo_toml.is_file():
+            ws_manifest = read_cargo_toml(cargo_toml)
+            if _has_workspace_crates_members(root, ws_manifest):
+                rep.errors.extend(check_dockerfile_workspace_copy(docker, has_workspace=True))
     for wf_name, wf_text in (("c8-precheck.yml", c8), ("publish-ci-image.yml", publish)):
         if wf_text is not None:
             wf_doc = parse_yaml(wf_text, wf_name, rep)
@@ -6937,6 +6951,352 @@ CONDITION_MUTANTS: Tuple[Tuple[str, str, str], ...] = (
     ("docker missing key reported twice: the key-set skip never fires (#4984)", '        if key not in present:\n', '        if False:\n'),
     ("canonical RUN written differently: its lines not whitelisted (#4946)", "                canon_lines.update(set(range(first, last + 1)))\n", "                pass\n"),
 )
+
+
+# ------------------------------------------------- workspace readiness -----
+_PAGE_SIZE_RE = re.compile(r"max-page-size=([^\s,\"'\]]+)")
+_STRICT_UINT_RE = re.compile(r"(?:0[xX][0-9a-fA-F]+|0|[1-9][0-9]*)", re.ASCII)
+_SEMVER_PLAIN_RE = re.compile(
+    r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    r"(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+    r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?",
+    re.ASCII,
+)
+
+
+def read_cargo_toml(path: Path) -> Dict[str, object]:
+    """Parse a Cargo.toml file strictly via stdlib tomllib (fail-closed)."""
+    if tomllib is None:
+        raise InputError("tomllib (Python 3.11+) is required to parse Cargo.toml")
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise InputError(f"cannot read {path}: {exc}") from exc
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise InputError(f"{path} is not valid UTF-8: {exc}") from exc
+    try:
+        data = tomllib.loads(text)
+    except Exception as exc:  # tomllib.TOMLDecodeError
+        raise InputError(f"{path} is not valid TOML: {exc}") from exc
+    if not isinstance(data, dict):
+        raise InputError(f"{path} did not parse to a TOML table")
+    return data
+
+
+def _check_version_str(ver: object, label: str) -> str:
+    if not isinstance(ver, str) or not ver or ver != ver.strip() or not _SEMVER_PLAIN_RE.fullmatch(ver):
+        raise InputError(f"{label} is missing or not a valid version string: {ver!r}")
+    return ver
+
+
+def extract_crate_version(
+    manifest: Dict[str, object],
+    workspace_manifest: Optional[Dict[str, object]] = None,
+) -> str:
+    """Extract a crate's version from either single-crate ``[package].version``
+    or workspace-inherited ``[package] version.workspace = true`` backed by
+    ``[workspace.package].version``. Fails closed on missing or invalid data."""
+    pkg = manifest.get("package")
+    if not isinstance(pkg, dict):
+        raise InputError("Cargo.toml is missing a [package] table")
+    raw_ver = pkg.get("version")
+    if isinstance(raw_ver, str):
+        return _check_version_str(raw_ver, "[package].version")
+    if isinstance(raw_ver, dict):
+        if set(raw_ver.keys()) != {"workspace"} or raw_ver.get("workspace") is not True:
+            raise InputError(f"[package].version workspace table is invalid: {raw_ver!r}")
+        ws_root = workspace_manifest if workspace_manifest is not None else manifest
+        ws = ws_root.get("workspace")
+        ws_pkg = ws.get("package") if isinstance(ws, dict) else None
+        if not isinstance(ws_pkg, dict):
+            raise InputError("[package].version uses workspace = true but [workspace.package] is missing")
+        return _check_version_str(ws_pkg.get("version"), "[workspace.package].version")
+    raise InputError(f"[package].version is missing or unsupported: {raw_ver!r}")
+
+
+def extract_workspace_version(root: Path, package_rel: str = "Cargo.toml") -> str:
+    """Read the effective version for ``package_rel`` under ``root`` (single-crate or workspace)."""
+    root_manifest = read_cargo_toml(root / "Cargo.toml")
+    if package_rel == "Cargo.toml":
+        pkg_manifest = root_manifest
+    else:
+        pkg_path = (root / package_rel).resolve()
+        if not pkg_path.is_relative_to(root.resolve()):
+            raise InputError(f"package manifest path escapes repository root: {package_rel}")
+        pkg_manifest = read_cargo_toml(pkg_path)
+    return extract_crate_version(pkg_manifest, root_manifest)
+
+
+def check_tag_version_parity(root: Path, tag: str, package_rel: str = "Cargo.toml") -> List[str]:
+    """Fail closed unless ``tag`` equals ``v<version>`` for the root/workspace package."""
+    if not isinstance(tag, str) or not tag.startswith("v") or len(tag) < 2 or tag != tag.strip():
+        return [f"release tag {tag!r} must be a non-empty string starting with 'v'"]
+    try:
+        version = extract_workspace_version(root, package_rel)
+    except InputError as exc:
+        return [f"cannot determine crate/workspace version for tag parity: {exc}"]
+    expected = f"v{version}"
+    if tag != expected:
+        return [
+            f"release tag {tag!r} does not match Cargo.toml version {expected!r} "
+            f"(tag-to-workspace-version parity check failed)"
+        ]
+    return []
+
+
+def _expand_ws_pattern(root: Path, root_resolved: Path, pattern: str) -> List[Path]:
+    if not isinstance(pattern, str) or not pattern or pattern.startswith("/") or ".." in Path(pattern).parts:
+        raise InputError(f"invalid workspace member/exclude pattern: {pattern!r}")
+    if pattern == ".":
+        return [Path(".")]
+    matches = sorted(root.glob(pattern))
+    out: List[Path] = []
+    for candidate in matches:
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(root_resolved):
+            raise InputError(f"workspace path escapes repository root: {pattern!r}")
+        if resolved.is_dir() and (resolved / "Cargo.toml").is_file():
+            out.append(resolved.relative_to(root_resolved))
+    return out
+
+
+def discover_workspace_members(
+    root: Path,
+    ws_manifest: Optional[Dict[str, object]] = None,
+) -> List[Path]:
+    """Return sorted relative directories of declared ``[workspace].members``
+    (minus ``[workspace].exclude``). Returns ``[]`` for a single-crate repo."""
+    manifest = ws_manifest if ws_manifest is not None else read_cargo_toml(root / "Cargo.toml")
+    ws = manifest.get("workspace")
+    if ws is None:
+        return []
+    if not isinstance(ws, dict):
+        raise InputError("[workspace] must be a TOML table")
+    raw_members = ws.get("members", [])
+    raw_exclude = ws.get("exclude", [])
+    if not isinstance(raw_members, list) or not isinstance(raw_exclude, list):
+        raise InputError("[workspace].members and [workspace].exclude must be arrays")
+    root_resolved = root.resolve()
+    excluded = set()
+    for pat in raw_exclude:
+        for rel in _expand_ws_pattern(root, root_resolved, pat):
+            excluded.add(rel)
+    members = set()
+    for pat in raw_members:
+        for rel in _expand_ws_pattern(root, root_resolved, pat):
+            if rel not in excluded:
+                members.add(rel)
+    return sorted(members)
+
+
+def _has_workspace_crates_members(root: Path, ws_manifest: Dict[str, object]) -> bool:
+    ws = ws_manifest.get("workspace")
+    if not isinstance(ws, dict):
+        return False
+    raw_members = ws.get("members", [])
+    if isinstance(raw_members, list):
+        for pat in raw_members:
+            if isinstance(pat, str) and (pat == "crates" or pat.startswith("crates/")):
+                return True
+    return any(m.parts and m.parts[0] == "crates" for m in discover_workspace_members(root, ws_manifest))
+
+
+def check_workspace_publish_posture(root: Path, stage_a: bool = True) -> List[str]:
+    """Enforce workspace crate ``publish = false`` posture (blueprint §3.1).
+
+    - ``ai-memory-workspace-hack`` MUST always set ``publish = false`` (Stage A and B).
+    - When ``stage_a`` is True, every internal member under ``crates/`` MUST set
+      explicit ``publish = false`` so Stage A cannot accidentally publish partial
+      or internal crates.
+    - Returns ``[]`` on single-crate repositories with no ``[workspace]`` table.
+    """
+    ws_manifest = read_cargo_toml(root / "Cargo.toml")
+    if "workspace" not in ws_manifest:
+        return []
+    members = discover_workspace_members(root, ws_manifest)
+    errors: List[str] = []
+    for rel in members:
+        manifest_path = root / rel / "Cargo.toml"
+        try:
+            data = read_cargo_toml(manifest_path)
+        except InputError as exc:
+            errors.append(f"workspace member {rel}: {exc}")
+            continue
+        pkg = data.get("package")
+        if not isinstance(pkg, dict):
+            errors.append(f"workspace member {rel}: missing [package] table")
+            continue
+        name = pkg.get("name")
+        publish = pkg.get("publish", True)
+        is_hack = name == WORKSPACE_HACK_CRATE
+        is_internal_crate = bool(rel.parts) and rel.parts[0] == "crates"
+        if is_hack and publish is not False:
+            errors.append(
+                f"workspace member {rel} ({WORKSPACE_HACK_CRATE}): must set `publish = false` unconditionally (got {publish!r})"
+            )
+        elif stage_a and is_internal_crate and publish is not False:
+            errors.append(
+                f"workspace member {rel} ({name!r}): Stage A posture requires explicit `publish = false` (got {publish!r})"
+            )
+    return errors
+
+
+def _strip_hash_comments(text: str) -> str:
+    """Drop whole-line and unquoted trailing ``#`` comments (TOML/shell style)."""
+    cleaned: List[str] = []
+    for line in text.splitlines():
+        in_single = False
+        in_double = False
+        escaped = False
+        cut = len(line)
+        for idx, ch in enumerate(line):
+            if escaped:
+                escaped = False
+                continue
+            if in_double:
+                if ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_double = False
+                continue
+            if in_single:
+                if ch == "'":
+                    in_single = False
+                continue
+            if ch == '"':
+                in_double = True
+            elif ch == "'":
+                in_single = True
+            elif ch == "#":
+                cut = idx
+                break
+        cleaned.append(line[:cut])
+    return "\n".join(cleaned)
+
+
+def _parse_strict_uint(raw: str) -> Optional[int]:
+    """Parse strict ASCII hex (``0x...``) or decimal integer (no underscores,
+    signs, binary/octal prefixes, leading-zero decimals, or Unicode digits)."""
+    if not _STRICT_UINT_RE.fullmatch(raw):
+        return None
+    if raw.startswith(("0x", "0X")):
+        return int(raw, 16)
+    return int(raw, 10)
+
+
+def check_android_page_size_flags(text: str) -> List[str]:
+    """Validate that Android linker configuration sets ``max-page-size`` to a
+    power of two >= 16384 (16 KB ELF page-size alignment for Android 15+)."""
+    matches = _PAGE_SIZE_RE.findall(_strip_hash_comments(text))
+    if not matches:
+        return [
+            f"Android linker flags are missing `{ANDROID_PAGE_SIZE_FLAG}` "
+            f"(required for 16 KB ELF page-size alignment)"
+        ]
+    errors: List[str] = []
+    for raw in matches:
+        val = _parse_strict_uint(raw)
+        if val is None:
+            errors.append(f"Android linker flag `max-page-size={raw}` is not a valid integer")
+            continue
+        if val < ANDROID_MIN_PAGE_SIZE or (val & (val - 1)) != 0:
+            errors.append(
+                f"Android linker flag `max-page-size={raw}` ({val}) must be a power of two >= {ANDROID_MIN_PAGE_SIZE}"
+            )
+    return errors
+
+
+def _is_readelf_continuation(line: str, tokens: List[str]) -> bool:
+    """True iff ``line`` is the second line of a wrapped 64-bit ``readelf -l``
+    program header entry (``FileSiz MemSiz [Flg...] Align``)."""
+    if not line[:1].isspace() or len(tokens) < 3:
+        return False
+    return _parse_strict_uint(tokens[0]) is not None and _parse_strict_uint(tokens[1]) is not None
+
+
+def check_android_elf_load_align(readelf_output: str) -> List[str]:
+    """Fail closed unless ``readelf -lW`` / ``llvm-readelf -lW`` (or wrapped
+    2-line 64-bit ``readelf -l``) output contains at least one ``LOAD`` segment
+    and every ``LOAD`` segment has power-of-two Align >= 0x4000."""
+    errors: List[str] = []
+    load_count = 0
+    lines = readelf_output.splitlines()
+    idx = 0
+    while idx < len(lines):
+        raw_line = lines[idx]
+        idx += 1
+        stripped = raw_line.strip()
+        tokens = stripped.split()
+        if not tokens or tokens[0] != "LOAD":
+            continue
+        display = stripped
+        if len(tokens) == 4 and idx < len(lines):
+            next_raw = lines[idx]
+            next_stripped = next_raw.strip()
+            next_tokens = next_stripped.split()
+            if _is_readelf_continuation(next_raw, next_tokens):
+                tokens = tokens + next_tokens
+                display = f"{stripped} {next_stripped}"
+                idx += 1
+        if len(tokens) < 7:
+            errors.append(f"unparseable ELF LOAD segment line: {display!r}")
+            continue
+        load_count += 1
+        align_tok = tokens[-1]
+        align = _parse_strict_uint(align_tok)
+        if align is None:
+            errors.append(f"unparseable ELF LOAD segment alignment {align_tok!r} in: {display!r}")
+            continue
+        if align < ANDROID_MIN_PAGE_SIZE or (align & (align - 1)) != 0:
+            errors.append(
+                f"ELF LOAD segment alignment {align_tok} ({align}) must be a power of two >= "
+                f"16 KB minimum ({ANDROID_MIN_PAGE_SIZE} / 0x4000)"
+            )
+    if load_count == 0 and not errors:
+        return ["no ELF LOAD segments found in readelf output (fail-closed)"]
+    return errors
+
+
+def dockerfile_has_workspace_copy(text: str) -> bool:
+    """True iff the Dockerfile builder stage contains ``COPY crates/ crates/``."""
+    raw = text.split("\n")
+    stages: List[Tuple[Optional[str], List[str]]] = []
+    names: Dict[str, int] = {}
+    for _, _, ins in bk_instructions(raw):
+        word = ins.split(" ", 1)[0].upper()
+        if word == "FROM":
+            m = FROM_RE.fullmatch(ins)
+            name = m.group("name") if m else None
+            if name is not None:
+                names.setdefault(name.lower(), len(stages))
+            stages.append((name, []))
+        elif stages:
+            stages[-1][1].append(ins)
+    if not stages:
+        return False
+    final = stages[-1][1]
+    copies = [m.group("stage").lower() for m in (BINARY_COPY_RE.fullmatch(i) for i in final) if m]
+    if len(copies) != 1:
+        return False
+    bidx = names.get(copies[0])
+    if bidx is None or bidx == len(stages) - 1:
+        return False
+    return DOCKER_WORKSPACE_COPY in stages[bidx][1][:-2]
+
+
+def check_dockerfile_workspace_copy(text: str, has_workspace: bool) -> List[str]:
+    """Require ``COPY crates/ crates/`` in the builder stage when a workspace is active."""
+    if not has_workspace:
+        return []
+    if not dockerfile_has_workspace_copy(text):
+        return [
+            f"Dockerfile: workspace Cargo.toml declares members under crates/ "
+            f"but builder stage is missing `{DOCKER_WORKSPACE_COPY}` before the build"
+        ]
+    return []
 
 
 # -------------------------------------------------------------------- main --

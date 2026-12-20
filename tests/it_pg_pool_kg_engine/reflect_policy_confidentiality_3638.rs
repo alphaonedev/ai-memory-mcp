@@ -12,6 +12,7 @@ use ai_memory::config::{FeatureTier, HttpIdentityMode, ResolvedScoring, Resolved
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::{CallerContext, MemoryStore};
+use ai_memory::store::{MemoryStoreCore, MemoryStoreGovernance};
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};

@@ -34,8 +34,10 @@
 //
 //
 
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreIntrospectionKg};
 
 fn postgres_url() -> Option<String> {
     std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()

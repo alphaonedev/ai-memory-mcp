@@ -29,10 +29,11 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::Memory;
+use ai_memory::store::CallerContext;
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::{
     DEFAULT_EMBEDDING_DIM, EmbeddingDimIntent, PoolConfig, PostgresStore,
 };
-use ai_memory::store::{CallerContext, MemoryStore};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 

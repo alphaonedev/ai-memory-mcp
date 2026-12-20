@@ -34,6 +34,7 @@
 
 #[allow(unused_imports)]
 use crate::common;
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCognition, MemoryStoreCore};
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 

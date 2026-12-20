@@ -215,8 +215,9 @@ fn concurrent_two_connection_create_exactly_one_winner_sqlite_2771() {
 #[cfg(feature = "sal-postgres")]
 mod pg {
     use super::mem;
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+    use ai_memory::store::{CallerContext, StoreError};
     use std::sync::Arc;
 
     async fn connect() -> Option<Arc<PostgresStore>> {

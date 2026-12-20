@@ -61,9 +61,14 @@ async fn fx_c2_batch5_live_list_archived_trait_method_works() {
     // ambiguity error.
     let unique = uuid::Uuid::new_v4();
     let ns = format!("fxc2b5-arch-{unique}");
-    let listed = <PostgresStore as MemoryStore>::list_archived(&store, Some(&ns), 100, 0)
-        .await
-        .expect("list_archived trait");
+    let listed = <PostgresStore as crate::store::MemoryStoreArchivePortability>::list_archived(
+        &store,
+        Some(&ns),
+        100,
+        0,
+    )
+    .await
+    .expect("list_archived trait");
     assert!(
         listed.is_empty(),
         "fresh namespace must have zero archived rows"

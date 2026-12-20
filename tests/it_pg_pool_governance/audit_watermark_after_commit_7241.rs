@@ -29,6 +29,8 @@
 
 // consolidated: promoted inner attribute to parent module
 
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreCore;
 use std::path::{Path, PathBuf};
 
 use ai_memory::governance::audit as forensic;
@@ -408,8 +410,8 @@ fn sqlite_main_write_paths_still_anchor_7241() {
 #[cfg(feature = "sal")]
 #[test]
 fn sqlite_store_delete_frame_anchors_7241() {
+    use ai_memory::store::CallerContext;
     use ai_memory::store::sqlite::SqliteStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
 
     let _g = CELL_LOCK.blocking_lock();
     let fdir = fresh_dir("sqlite-frame-sink");
@@ -458,8 +460,9 @@ mod postgres_twin {
         CELL_LOCK, MAIN_PATH_CROSSINGS, anchored_seq, assert_no_false_verdict, forensic, fresh_dir,
     };
     use ai_memory::models::{Memory, MemoryKind, Tier};
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore};
     use ai_memory::wake_hub::delegation_verifier::{ALLOWLIST_FILE_VERSION, AllowlistFile};
 
     /// Scratch database name prefix for this file.

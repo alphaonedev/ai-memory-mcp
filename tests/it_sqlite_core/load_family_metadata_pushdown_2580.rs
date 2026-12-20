@@ -37,8 +37,9 @@
 #[allow(unused_imports)]
 use crate::common::tmp_retain;
 use ai_memory::models::Memory;
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, Filter, MemoryStore, MetadataEq};
+use ai_memory::store::{CallerContext, Filter, MetadataEq};
 use serde_json::json;
 
 const NS: &str = "pushdown_ns_2580";

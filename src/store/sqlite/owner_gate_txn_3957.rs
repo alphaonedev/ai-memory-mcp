@@ -18,7 +18,8 @@
 
 use super::{OWNER_GATE_TEST_HOOK, SqliteStore};
 use crate::models::{ConfidenceSource, Memory, Tier};
-use crate::store::{CallerContext, MemoryStore, UpdatePatch};
+use crate::store::MemoryStoreCore;
+use crate::store::{CallerContext, UpdatePatch};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 

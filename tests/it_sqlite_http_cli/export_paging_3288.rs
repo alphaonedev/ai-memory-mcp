@@ -26,6 +26,8 @@
 //!   `partial` ride every body;
 //! * malformed paging parameters are refused with typed 400s.
 
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreArchivePortability;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -703,7 +705,6 @@ fn assert_typed_refusal_10062<T: std::fmt::Debug>(
 #[cfg(feature = "sal")]
 #[tokio::test]
 async fn sqlite_sal_adapter_keeps_the_sealed_refusal_typed_10062() {
-    use ai_memory::store::MemoryStore as _;
     let (_dir, path) = fixture();
     let conn = ai_memory::db::open(&path).expect("open");
     let ids = seed(&conn, SAL_REFUSAL_ROWS_10062);

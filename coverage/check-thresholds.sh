@@ -80,17 +80,43 @@ pass_count=0
 fail_count=0
 warn_count=0
 
-# Read coverage JSON once and produce a tabbed (path \t pct \t covered \t count)
-# stream we can look up cheaply. We anchor on '/src/<path>' so the relative key
-# in the toml matches whether the workspace path is /Users/.../src/foo.rs or
-# /home/runner/.../src/foo.rs.
-cov_table=$(jq -r '
+# Read coverage JSON once and produce a tabbed stream:
+#   (repo_rel_path \t src_root \t src_suffix \t pct \t covered \t count \t raw_filename)
+# We normalize ${REPO_ROOT}/ prefixes first so workspace keys such as
+# `crates/ai-memory-core/src/lib.rs`, `src/lib.rs`, and in-repo
+# `vendor/<crate>/src/lib.rs` match without colliding or re-anchoring.
+# Only when a coverage JSON comes from a different checkout root (e.g. a CI
+# artifact or fixture) do we fall back to anchoring on `crates/<crate>/src/`
+# before `src/`.
+cov_table=$(jq -r --arg repo "${REPO_ROOT%/}" '
+  def norm_rel($r):
+    if ($r != "") and startswith($r + "/") then .[($r | length) + 1:]
+    elif startswith("./") then .[2:]
+    elif test("^crates/[^/]+/src/") or test("^src/") then .
+    elif test("/crates/[^/]+/src/") then (capture("(?:^|.*/)(?<p>crates/[^/]+/src/.*)").p)
+    elif test("/src/") then (capture("(?:^|.*/)(?<p>src/.*)").p)
+    else .
+    end;
+  def split_src:
+    if test("^crates/[^/]+/src/") then
+      (capture("^(?<root>crates/[^/]+/src/)(?<suf>.*)$") | [.root, .suf])
+    elif startswith("src/") then
+      ["src/", .[4:]]
+    else
+      ["", ""]
+    end;
   .data[0].files[]
+  | .filename as $raw
+  | ($raw | norm_rel($repo)) as $rel
+  | ($rel | split_src) as $parts
   | [
-      (.filename | sub(".*/src/"; "")),
+      $rel,
+      $parts[0],
+      $parts[1],
       (.summary.lines.percent),
       (.summary.lines.covered),
-      (.summary.lines.count)
+      (.summary.lines.count),
+      $raw
     ]
   | @tsv
 ' "$COV_JSON")
@@ -108,7 +134,9 @@ tracked_modules=$(awk '
 ' "$THRESHOLDS_TOML")
 
 lookup_pct() {
-  # $1: module path (relative to src/)
+  # $1: module path — either repo-root-relative (`crates/<crate>/src/...` or
+  #     `src/...`) or legacy single-crate short key relative to `src/`.
+  #
   # Exact file match ALWAYS wins when present so instrumented namespace facades
   # (e.g. `handlers/mod.rs`, `store/mod.rs`) and files with pre-existing
   # untracked sibling subdirs (e.g. `cli/backup.rs` + `cli/backup/pg_native.rs`)
@@ -116,16 +144,45 @@ lookup_pct() {
   # When the exact file is absent (e.g. replaced by `<dir>/mod.rs` + submodules
   # or a pure re-export `mod.rs` omitted by `cargo llvm-cov --json`), fall back
   # to the exact line-weighted aggregate across `<dir>/**/*.rs`, symmetrically
-  # excluding any descendant owned by another entry in `thresholds.toml`.
-  # Fails closed with ZERO_COUNT if the fallback directory has count == 0.
+  # excluding any descendant owned by another entry in `thresholds.toml`
+  # (failing closed with ZERO_COUNT if count == 0).
+  #
+  # For legacy short keys across a workspace, if MORE than one file in `src/` +
+  # `crates/*/src/` matches the key (exact or decomposed dir), return
+  # `COLLISION:<paths>` so the caller fails closed instead of silently picking
+  # an arbitrary file.
   local p="$1"
+  local is_rel=0
   local mod_on_disk=0
-  if [[ "$p" == *.rs && "$p" != "mod.rs" && "$p" != */mod.rs && -f "${REPO_ROOT}/src/${p%.rs}/mod.rs" ]]; then
-    mod_on_disk=1
-  elif [[ "$p" == */mod.rs && -f "${REPO_ROOT}/src/${p}" ]]; then
-    mod_on_disk=1
+  if [[ "$p" == crates/* || "$p" == src/* ]]; then
+    is_rel=1
+    if [[ "$p" == *.rs && "$p" != */mod.rs && -f "${REPO_ROOT}/${p%.rs}/mod.rs" ]]; then
+      mod_on_disk=1
+    elif [[ "$p" == */mod.rs && -f "${REPO_ROOT}/${p}" ]]; then
+      mod_on_disk=1
+    fi
+  else
+    if [[ "$p" == *.rs && "$p" != "mod.rs" && "$p" != */mod.rs && -f "${REPO_ROOT}/src/${p%.rs}/mod.rs" ]]; then
+      mod_on_disk=1
+    elif [[ "$p" == */mod.rs && -f "${REPO_ROOT}/src/${p}" ]]; then
+      mod_on_disk=1
+    fi
   fi
-  printf '%s\n' "$cov_table" | TRACKED_MODULES="$tracked_modules" awk -F'\t' -v p="$p" -v mod_on_disk="$mod_on_disk" '
+  printf '%s\n' "$cov_table" | TRACKED_MODULES="$tracked_modules" awk -F'\t' -v p="$p" -v is_rel="$is_rel" -v mod_on_disk="$mod_on_disk" '
+    function format_collision(items, n,   i, j, tmp, out) {
+      for (i = 1; i <= n; i++) {
+        for (j = i + 1; j <= n; j++) {
+          if (items[j] < items[i]) {
+            tmp = items[i]; items[i] = items[j]; items[j] = tmp;
+          }
+        }
+      }
+      out = items[1];
+      for (i = 2; i <= n; i++) {
+        out = out ", " items[i];
+      }
+      return "COLLISION:" out;
+    }
     function is_excluded_descendant(path,    i, ex) {
       for (i = 1; i <= n_excl_exact; i++) {
         if (path == excl_exact[i]) return 1;
@@ -137,13 +194,14 @@ lookup_pct() {
       return 0;
     }
     BEGIN {
-      exact = "";
-      found_exact = 0;
+      exact_n = 0;
+      exact_root = "";
+      dir_root_n = 0;
       is_rs = (p ~ /\.rs$/ && p !~ /(^|\/)mod\.rs$/);
       is_dir_mod = (p ~ /\/mod\.rs$/);
       dir_prefix = "";
+      stem = p;
       if (is_rs) {
-        stem = p;
         sub(/\.rs$/, "", stem);
         dir_prefix = stem "/";
       } else if (is_dir_mod) {
@@ -175,25 +233,93 @@ lookup_pct() {
       sum_cov = 0;
       sum_cnt = 0;
     }
-    $1 == p {
-      exact = $2;
-      found_exact = 1;
-      exit;
+    is_rel == 1 {
+      if ($1 == p) {
+        exact_n++;
+        exact_paths[exact_n] = $1;
+        exact_raw[exact_n] = $7;
+        exact_pct = $4;
+      } else if ((is_rs || is_dir_mod) && index($1, dir_prefix) == 1 && $1 ~ /\.rs$/) {
+        if (is_excluded_descendant($1)) next;
+        has_dir_files = 1;
+        sum_cov += $5;
+        sum_cnt += $6;
+      }
+      next;
     }
-    (is_rs || is_dir_mod) && index($1, dir_prefix) == 1 && $1 ~ /\.rs$/ {
-      if (is_excluded_descendant($1)) next;
-      has_dir_files = 1;
-      sum_cov += $3;
-      sum_cnt += $4;
+    is_rel == 0 && $2 != "" {
+      if ($3 == p) {
+        exact_n++;
+        exact_paths[exact_n] = $1;
+        exact_raw[exact_n] = $7;
+        exact_pct = $4;
+        exact_root = $2;
+      } else if ((is_rs || is_dir_mod) && index($3, dir_prefix) == 1 && $3 ~ /\.rs$/) {
+        if (is_excluded_descendant($3)) next;
+        has_dir_files = 1;
+        r = $2;
+        if (!seen_root[r]++) {
+          dir_roots[++dir_root_n] = r;
+        }
+        root_cov[r] += $5;
+        root_cnt[r] += $6;
+      }
     }
     END {
-      if (found_exact) {
-        print exact;
-      } else if ((is_rs || is_dir_mod) && (has_dir_files || mod_on_disk)) {
-        if (sum_cnt <= 0) {
-          print "ZERO_COUNT";
+      if (exact_n > 1) {
+        has_dup_rel = 0;
+        for (i = 1; i <= exact_n; i++) {
+          if (seen_rel_out[exact_paths[i]]++) {
+            has_dup_rel = 1;
+            break;
+          }
+        }
+        if (has_dup_rel) {
+          print format_collision(exact_raw, exact_n);
         } else {
-          printf "%.6f\n", (100.0 * sum_cov) / sum_cnt;
+          print format_collision(exact_paths, exact_n);
+        }
+      } else if (exact_n == 1) {
+        if (is_rel == 0 && is_rs) {
+          if (mod_on_disk && !seen_root["src/"]++) {
+            dir_roots[++dir_root_n] = "src/";
+          }
+          col_n = 0;
+          for (i = 1; i <= dir_root_n; i++) {
+            if (dir_roots[i] != exact_root) {
+              col_items[++col_n] = dir_roots[i] stem "/";
+            }
+          }
+          if (col_n > 0) {
+            col_items[++col_n] = exact_paths[1];
+            print format_collision(col_items, col_n);
+          } else {
+            print exact_pct;
+          }
+        } else {
+          print exact_pct;
+        }
+      } else if (is_rel == 1) {
+        if ((is_rs || is_dir_mod) && (has_dir_files || mod_on_disk)) {
+          if (sum_cnt <= 0) {
+            print "ZERO_COUNT";
+          } else {
+            printf "%.6f\n", (100.0 * sum_cov) / sum_cnt;
+          }
+        }
+      } else if (is_rs || is_dir_mod) {
+        if (mod_on_disk && !seen_root["src/"]++) {
+          dir_roots[++dir_root_n] = "src/";
+        }
+        if (dir_root_n > 1) {
+          print format_collision(dir_roots, dir_root_n);
+        } else if (dir_root_n == 1) {
+          r = dir_roots[1];
+          if (root_cnt[r] <= 0) {
+            print "ZERO_COUNT";
+          } else {
+            printf "%.6f\n", (100.0 * root_cov[r]) / root_cnt[r];
+          }
         }
       }
     }
@@ -212,9 +338,28 @@ while IFS= read -r line; do
 
     current=$(lookup_pct "$path")
 
+    if [[ "$current" == COLLISION:* ]]; then
+      if [[ "$path" == crates/* || "$path" == src/* ]]; then
+        printf 'FAIL: %-44s duplicate normalized coverage entries (%s) (fail-closed)\n' \
+          "$path" "${current#COLLISION:}"
+      else
+        printf 'FAIL: %-44s ambiguous legacy key matches multiple files (%s); use a repo-root-relative crates/... or src/... key (fail-closed)\n' \
+          "$path" "${current#COLLISION:}"
+      fi
+      fail_count=$((fail_count + 1))
+      exit_code=1
+      continue
+    fi
+
     if [ -z "$current" ]; then
-      printf 'WARN: %-44s not in coverage report (skipping)\n' "$path"
-      warn_count=$((warn_count + 1))
+      if [[ "$path" == crates/* || "$path" == src/* ]]; then
+        printf 'FAIL: %-44s not in coverage report (fail-closed)\n' "$path"
+        fail_count=$((fail_count + 1))
+        exit_code=1
+      else
+        printf 'WARN: %-44s not in coverage report (skipping)\n' "$path"
+        warn_count=$((warn_count + 1))
+      fi
       continue
     fi
 

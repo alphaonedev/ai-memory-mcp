@@ -38,7 +38,7 @@ use super::{PostgresStore, StoreResult, to_store_err};
 // `archive_by_ids` / `archive_restore` are TRAIT methods — the trait must be in
 // scope to compose them, which is the point: these federated applies reuse the
 // already-gated local funnels rather than duplicating archive/restore SQL.
-use crate::store::{CallerContext, MemoryStore};
+use crate::store::{CallerContext, MemoryStoreCoordination};
 
 /// The #1821 / G30 forget-tombstone existence probe.
 ///

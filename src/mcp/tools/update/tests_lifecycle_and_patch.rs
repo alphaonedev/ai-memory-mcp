@@ -440,3 +440,234 @@ fn patch_snapshots_prior_content_for_undo() {
         "prior TEXT preserved in in_place_edit snapshot for undo"
     );
 }
+
+struct FailingEmbedder;
+
+impl crate::embeddings::Embed for FailingEmbedder {
+    fn embed(&self, _text: &str) -> anyhow::Result<Vec<f32>> {
+        Err(anyhow::anyhow!("synthetic embedder outage"))
+    }
+}
+
+struct WrongDimEmbedder;
+
+impl crate::embeddings::Embed for WrongDimEmbedder {
+    fn embed(&self, _text: &str) -> anyhow::Result<Vec<f32>> {
+        Ok(vec![0.1_f32; 3])
+    }
+}
+
+fn install_write_approve_policy(conn: &rusqlite::Connection, ns: &str, owner: &str) {
+    use crate::models::{
+        ApproverType, CorePolicy, GovernanceLevel, GovernancePolicy, default_metadata,
+    };
+    let policy = GovernancePolicy {
+        core: CorePolicy {
+            write: GovernanceLevel::Approve,
+            approver: ApproverType::Human,
+            ..CorePolicy::default()
+        },
+        ..Default::default()
+    };
+    let mut metadata = default_metadata();
+    if let Some(obj) = metadata.as_object_mut() {
+        obj.insert(
+            "agent_id".to_string(),
+            serde_json::Value::String(owner.to_string()),
+        );
+        obj.insert(
+            "governance".to_string(),
+            serde_json::to_value(&policy).unwrap(),
+        );
+    }
+    let mut standard = make_mem("approve-std");
+    standard.namespace = format!("_standards-{ns}");
+    standard.title = format!("std-{ns}");
+    standard.metadata = metadata;
+    let sid = db::insert(conn, &standard).expect("insert standard");
+    db::set_namespace_standard(conn, ns, &sid, None).expect("set standard");
+}
+
+#[test]
+fn content_append_with_stale_expected_version_returns_conflict_json() {
+    let _agent_env = crate::identity::test_agent_id::AgentIdOverride::unset();
+    let (conn, id) = patch_conn_with("v1 body");
+    let err = handle_update(
+        &conn,
+        &json!({
+            "id": id,
+            "content_append": " +more",
+            "expected_version": 999,
+        }),
+        None,
+        None,
+        None,
+    )
+    .expect_err("stale expected_version on content_append must conflict");
+    let parsed: serde_json::Value = serde_json::from_str(&err).expect("conflict envelope JSON");
+    assert_eq!(parsed["status"], json!("conflict"));
+    assert_eq!(parsed["id"], json!(id));
+    assert_eq!(parsed["expected_version"], json!(999));
+    assert_eq!(parsed["current_version"], json!(1));
+}
+
+#[test]
+fn conflict_or_string_handles_version_conflict_and_generic_error() {
+    let conflict = conflict_or_string(anyhow::Error::new(VersionConflict {
+        id: "mem-42".to_string(),
+        expected: 2,
+        current: 5,
+    }));
+    let parsed: serde_json::Value = serde_json::from_str(&conflict).expect("valid JSON");
+    assert_eq!(parsed["status"], json!("conflict"));
+    assert_eq!(parsed["id"], json!("mem-42"));
+    assert_eq!(parsed["expected_version"], json!(2));
+    assert_eq!(parsed["current_version"], json!(5));
+
+    let generic = conflict_or_string(anyhow::anyhow!("boom"));
+    assert!(!generic.is_empty());
+    assert!(!generic.contains("\"status\":\"conflict\""));
+}
+
+#[test]
+fn governance_pending_returns_pending_envelope_on_approve_policy() {
+    let _agent_env = crate::identity::test_agent_id::AgentIdOverride::unset();
+    let _gate = crate::config::lock_permissions_mode_for_test();
+    crate::config::override_active_permissions_mode_for_test(
+        crate::config::PermissionsMode::Enforce,
+    );
+    let conn = fresh_conn();
+    let ns = "gov-pending-upd";
+    install_write_approve_policy(&conn, ns, "ai:alice");
+    let mut mem = make_mem("target-pending");
+    mem.namespace = ns.to_string();
+    mem.metadata = json!({"agent_id": "ai:alice"});
+    let id = db::insert(&conn, &mem).expect("insert");
+    let out = handle_update(
+        &conn,
+        &json!({"id": id, "title": "awaiting approval", "agent_id": "ai:bob"}),
+        None,
+        None,
+        None,
+    )
+    .expect("approve policy should return pending envelope");
+    crate::config::clear_permissions_mode_override_for_test();
+    assert_eq!(out["status"], json!("pending"));
+    assert_eq!(out["action"], json!("update"));
+    assert_eq!(out["memory_id"], json!(id));
+    assert!(out["pending_id"].as_str().is_some_and(|s| !s.is_empty()));
+}
+
+#[test]
+fn quota_refusal_and_sql_error_on_content_growth() {
+    let _agent_env = crate::identity::test_agent_id::AgentIdOverride::unset();
+    let conn = fresh_conn();
+    let mem = make_mem("quota-refuse");
+    let id = db::insert(&conn, &mem).expect("insert");
+    let status = crate::quotas::get_status(&conn, "ai:owner", "test").expect("quota status");
+    conn.execute(
+        "UPDATE agent_quotas SET max_storage_bytes = ?1 WHERE agent_id = 'ai:owner'",
+        rusqlite::params![status.current_storage_bytes + 16],
+    )
+    .expect("tighten storage cap");
+    let err = handle_update(
+        &conn,
+        &json!({ "id": id, "content": "x".repeat(4_096) }),
+        None,
+        None,
+        None,
+    )
+    .expect_err("growth exceeding max_storage_bytes must fail");
+    assert!(
+        err.to_lowercase().contains("quota") || err.to_lowercase().contains("storage"),
+        "expected quota refusal, got: {err}"
+    );
+
+    let conn2 = fresh_conn();
+    let mem2 = make_mem("quota-sql-err");
+    let id2 = db::insert(&conn2, &mem2).expect("insert2");
+    conn2
+        .execute_batch("DROP TABLE agent_quotas;")
+        .expect("drop agent_quotas");
+    let err2 = handle_update(
+        &conn2,
+        &json!({ "id": id2, "content": "y".repeat(4_096) }),
+        None,
+        None,
+        None,
+    )
+    .expect_err("missing agent_quotas table must fail quota check");
+    assert!(
+        err2.contains("quota check failed:"),
+        "expected sql quota failure, got: {err2}"
+    );
+}
+
+#[test]
+fn content_growth_with_illegal_lifecycle_refunds_quota_charge() {
+    let _agent_env = crate::identity::test_agent_id::AgentIdOverride::unset();
+    let conn = fresh_conn();
+    let mem = make_mem("quota-refund");
+    let id = db::insert(&conn, &mem).expect("insert");
+    let before = crate::quotas::get_status(&conn, "ai:owner", "test")
+        .expect("status before")
+        .current_storage_bytes;
+    let err = handle_update(
+        &conn,
+        &json!({
+            "id": id,
+            "content": "z".repeat(4_096),
+            "lifecycle_state": "done",
+        }),
+        None,
+        None,
+        None,
+    )
+    .expect_err("open->done must fail and refund growth charge");
+    assert!(err.contains("illegal lifecycle transition"), "got: {err}");
+    let after = crate::quotas::get_status(&conn, "ai:owner", "test")
+        .expect("status after")
+        .current_storage_bytes;
+    assert_eq!(after, before, "failed write must refund quota delta");
+}
+
+#[test]
+fn reembed_changed_row_covers_missing_failing_write_error_and_success() {
+    use crate::embeddings::EmbedStatus;
+    use crate::embeddings::test_support::MockEmbedder;
+    use crate::hnsw::VectorIndex;
+
+    let conn = fresh_conn();
+    let mock = MockEmbedder::new_local().expect("mock embedder");
+    let index = VectorIndex::empty();
+
+    let missing_err = reembed_changed_row(&conn, "does-not-exist", Some(&mock), Some(&index))
+        .expect_err("missing row must return MEMORY_NOT_FOUND");
+    assert_eq!(missing_err, crate::errors::msg::MEMORY_NOT_FOUND);
+
+    let mem = make_mem("reembed-cases");
+    let id = db::insert(&conn, &mem).expect("insert");
+
+    let failing = FailingEmbedder;
+    let failed_status = reembed_changed_row(&conn, &id, Some(&failing), Some(&index))
+        .expect("failing embedder degrades to Failed");
+    assert!(
+        matches!(failed_status, EmbedStatus::Failed(_)),
+        "expected Failed status, got: {failed_status:?}"
+    );
+
+    let ok_status =
+        reembed_changed_row(&conn, &id, Some(&mock), Some(&index)).expect("mock embedder succeeds");
+    assert!(
+        matches!(ok_status, EmbedStatus::Indexed),
+        "expected Indexed status, got: {ok_status:?}"
+    );
+
+    let wrong_dim = WrongDimEmbedder;
+    let write_err_status = reembed_changed_row(&conn, &id, Some(&wrong_dim), Some(&index))
+        .expect("vector dim mismatch write error degrades to Failed");
+    assert!(
+        matches!(write_err_status, EmbedStatus::Failed(_)),
+        "expected Failed on write error, got: {write_err_status:?}"
+    );
+}

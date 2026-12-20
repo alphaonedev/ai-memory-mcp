@@ -65,6 +65,39 @@ fn enforcement_is_pre_runtime_and_absent_from_the_async_body_2386() {
          live multi-threaded runtime where std::env::set_var is a data race \
          (the closed-#1889 class)"
     );
+    let daemon_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("daemon_runtime");
+    let daemon_rs_files = crate::pathpin::pin_files(&daemon_dir, crate::pathpin::RS_GLOB, 1);
+    let mut checked_submodules = 0usize;
+    for path in daemon_rs_files {
+        let is_test_only = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with("_tests.rs") || n == "unit_tests.rs")
+            || path
+                .components()
+                .any(|c| c.as_os_str().to_string_lossy().ends_with("_tests"));
+        if is_test_only {
+            continue;
+        }
+        let body = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        assert!(
+            !body.contains("enforce_at_boot()"),
+            "#2386: {} must NOT invoke the env-mutating \
+             security_profile::enforce_at_boot — it runs on the live \
+             multi-threaded runtime where std::env::set_var is a data race \
+             (the closed-#1889 class)",
+            path.display()
+        );
+        checked_submodules += 1;
+    }
+    crate::pathpin::pin_count(
+        "daemon_runtime production submodules",
+        checked_submodules,
+        1,
+    );
     assert!(
         DAEMON_SRC.contains("runtime_boot_report"),
         "#2386: daemon_runtime::run must consume the READ-ONLY \

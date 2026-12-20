@@ -49,8 +49,9 @@
 //! `ag_catalog` and the session `search_path`.
 
 use ai_memory::models::{Memory, Tier};
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, KgBackend, MemoryStore};
+use ai_memory::store::{CallerContext, KgBackend};
 use sqlx::Row;
 
 /// The hard-coded 37-table app allowlist the relocation + demotion fix cover.

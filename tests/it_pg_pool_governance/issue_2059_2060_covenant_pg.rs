@@ -36,7 +36,11 @@ use ai_memory::storage::{
     GOVERNANCE_PRE_WRITE, REQUIRE_IMMUTABLE_AUTHORSHIP_ENV, REQUIRE_WHY_TRACE_ENV,
 };
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+use ai_memory::store::{CallerContext, StoreError, UpdatePatch};
+use ai_memory::store::{
+    MemoryStoreArchivePortability, MemoryStoreBatchEmbed, MemoryStoreCognition, MemoryStoreCore,
+    MemoryStoreFederation,
+};
 
 fn pg_url() -> Option<String> {
     std::env::var("AI_MEMORY_TEST_POSTGRES_URL")

@@ -8,6 +8,8 @@ use ai_memory::models::{MemoryLink, MemoryLinkRelation};
 #[cfg(feature = "sal-postgres")]
 use ai_memory::store::CallerContext;
 use ai_memory::store::MemoryStore;
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreCore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use std::sync::Arc;

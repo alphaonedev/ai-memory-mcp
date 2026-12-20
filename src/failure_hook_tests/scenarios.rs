@@ -313,7 +313,10 @@ fn sqlite_gc_stamps(conn: &rusqlite::Connection, archived: usize) {
 
 #[cfg(feature = "sal-postgres")]
 pub mod pg {
-    use super::library::store::{CallerContext, Filter, MemoryStore, postgres::PostgresStore};
+    use super::library::store::{
+        CallerContext, Filter, MemoryStoreArchivePortability, MemoryStoreBatchEmbed,
+        MemoryStoreCognition, MemoryStoreCore, postgres::PostgresStore,
+    };
     use super::*;
 
     /// Single-connection pool on the production DSN funnel (#3674): the raw

@@ -782,6 +782,7 @@ mod postgres_cells {
         pg_barrier, seed_rows,
     };
     use ai_memory::store::CallerContext;
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::postgres::PostgresStore;
 
     const SCRATCH_PREFIX: &str = "ai_memory_8947ss";

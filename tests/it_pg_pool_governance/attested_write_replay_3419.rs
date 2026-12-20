@@ -356,7 +356,7 @@ async fn postgres_http_signed_write_replay_is_refused_3419() {
 #[cfg(feature = "sal-postgres")]
 mod postgres {
     use super::{AGENT, attested_write_fingerprint};
-    use ai_memory::store::MemoryStore;
+    use ai_memory::store::MemoryStoreIdentity;
 
     async fn live() -> Option<ai_memory::store::postgres::PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")

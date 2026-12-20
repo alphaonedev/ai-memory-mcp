@@ -7,7 +7,8 @@
 
 use ai_memory::models::{LifecycleState, Memory, MemoryKind, MemoryLink, MemoryLinkRelation, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, KgBackend, MemoryStore};
+use ai_memory::store::{CallerContext, KgBackend};
+use ai_memory::store::{MemoryStoreCore, MemoryStoreIntrospectionKg, MemoryStoreSafety};
 use serde_json::json;
 
 const OWNER: &str = "ai:tester";

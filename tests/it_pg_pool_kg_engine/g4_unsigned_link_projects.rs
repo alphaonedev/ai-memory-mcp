@@ -52,6 +52,7 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::ConfidenceSource;
+use ai_memory::store::MemoryStoreCore;
 use std::sync::Arc;
 
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};

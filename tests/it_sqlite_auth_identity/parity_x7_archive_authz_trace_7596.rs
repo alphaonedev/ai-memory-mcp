@@ -11,12 +11,13 @@
 
 #[allow(unused_imports)]
 use crate::common;
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore};
 
 use std::sync::{Arc, Mutex};
 
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
 
 const OWNER: &str = "ai:owner-7596";
 const INTRUDER: &str = "ai:intruder-7596";

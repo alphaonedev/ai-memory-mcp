@@ -34,6 +34,7 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreCore;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -487,6 +488,7 @@ async fn by_id_refusals_are_permission_denied_variants_sqlite_4447() {
 mod pg {
     use super::*;
     use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{MemoryStoreCore, MemoryStoreFederation};
     use std::sync::Arc;
 
     fn url() -> Option<String> {

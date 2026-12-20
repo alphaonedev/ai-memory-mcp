@@ -563,3 +563,38 @@ fn write_with_mode_replaces_in_place_at_the_requested_mode_3146() {
         "a successful replace must leave exactly one file"
     );
 }
+
+#[test]
+fn ensure_and_load_label_keypair_in_covers_err_gen_and_pub_only() {
+    let err_default = ensure_and_load_label_keypair_in(Err(anyhow!("bad dir")), "daemon", false)
+        .expect("default degrades on dir err");
+    assert!(err_default.0.is_none() && err_default.1.is_none());
+    assert!(
+        ensure_and_load_label_keypair_in(Err(anyhow!("bad dir")), "daemon", true)
+            .is_err_and(|e| format!("{e:#}").contains("bad dir"))
+    );
+
+    let dir = tmp_dir();
+    let (kp, outcome) = ensure_and_load_label_keypair_in(Ok(dir.path().to_path_buf()), "d1", false)
+        .expect("generate and load");
+    assert!(kp.expect("signing kp").can_sign());
+    assert!(matches!(outcome, Some(EnsureOutcome::Generated { .. })));
+
+    let pub_dir = tmp_dir();
+    let only_pub = AgentKeypair {
+        agent_id: "d2".to_string(),
+        public: generate("d2").unwrap().public,
+        private: None,
+    };
+    save_public_only(&only_pub, pub_dir.path()).expect("save pub only");
+    assert!(
+        ensure_and_load_label_keypair_in(Ok(pub_dir.path().to_path_buf()), "d2", true).is_err()
+    );
+    let (none_kp, degraded) =
+        ensure_and_load_label_keypair_in(Ok(pub_dir.path().to_path_buf()), "d2", false).unwrap();
+    assert!(none_kp.is_none());
+    assert!(matches!(
+        degraded,
+        Some(EnsureOutcome::PublicOnlyDegraded { .. })
+    ));
+}

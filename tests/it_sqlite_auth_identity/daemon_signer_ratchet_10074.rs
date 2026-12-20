@@ -128,7 +128,7 @@ const LOADER_SITES: &[(&str, &str)] = &[
         "posture row: checks only that a key is enrolled (`is_some`), signs nothing",
     ),
     (
-        "src/daemon_runtime.rs",
+        "src/daemon_runtime/sync_entry.rs",
         "federation pull/push request signing (`federation::signing`, wire format \
          `body || 0x00 || nonce` / `method\\npath\\nquery`); follow-up issue for a \
          federation domain tag",

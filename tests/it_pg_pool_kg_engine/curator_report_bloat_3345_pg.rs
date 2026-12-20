@@ -23,8 +23,9 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::autonomy::{CURATOR_REPORTS_DAILY_NAMESPACE, CURATOR_REPORTS_NAMESPACE};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreIntrospectionKg};
 
 async fn connect() -> Option<PostgresStore> {
     let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;

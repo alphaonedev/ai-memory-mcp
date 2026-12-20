@@ -20,6 +20,8 @@
 
 // consolidated: promoted inner attribute to parent module
 
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreCore;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -1111,7 +1113,7 @@ fn receipt_link_keys(receipt: &serde_json::Value) -> (u64, u64, u64, u64, Vec<St
 )]
 async fn sqlite_store_restore_link_ignores_the_claimed_level_10388() {
     use ai_memory::portability::link_restore::{LinkAdmission, LinkRestoreOutcome};
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::CallerContext;
     let _dag = dag(false);
     let (conn, db) = fresh_db("store-claim");
     let (s, d, e) = (uuid(21, 1), uuid(21, 2), uuid(21, 3));

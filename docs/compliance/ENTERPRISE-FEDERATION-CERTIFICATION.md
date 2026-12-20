@@ -2443,3 +2443,9 @@ ruling, ratified under adversarial review.
 ### Amendment 2026-12-19
 
 - path: src/federation/receive/tests.rs
+
+### Amendment 2026-12-20
+
+- path: src/federation/peer.rs
+- path: src/federation/tests/config_and_mtls.rs
+- path: src/handlers/federation_signing_check/sal_boundary_961_tests.rs

@@ -268,26 +268,84 @@ impl RacingSource {
 }
 
 #[async_trait::async_trait]
-impl MemoryStore for RacingSource {
+impl ai_memory::store::MemoryStoreCore for RacingSource {
     fn capabilities(&self) -> Capabilities {
         self.inner.capabilities()
     }
+
     async fn store(&self, ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
         self.inner.store(ctx, memory).await
     }
+
     async fn get(&self, ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
         self.inner.get(ctx, id).await
     }
+
     async fn update(&self, ctx: &CallerContext, id: &str, patch: UpdatePatch) -> StoreResult<()> {
         self.inner.update(ctx, id, patch).await
     }
+
     async fn delete(&self, ctx: &CallerContext, id: &str) -> StoreResult<()> {
         self.inner.delete(ctx, id).await
     }
+
     async fn list(&self, ctx: &CallerContext, filter: &Filter) -> StoreResult<Vec<Memory>> {
         self.before_read().await;
         self.inner.list(ctx, filter).await
     }
+
+    async fn search(
+        &self,
+        ctx: &CallerContext,
+        query: &str,
+        filter: &Filter,
+    ) -> StoreResult<Vec<Memory>> {
+        self.inner.search(ctx, query, filter).await
+    }
+
+    async fn verify(&self, ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
+        self.inner.verify(ctx, id).await
+    }
+
+    async fn link(&self, ctx: &CallerContext, link: &MemoryLink) -> StoreResult<()> {
+        self.inner.link(ctx, link).await
+    }
+
+    async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
+        self.inner.list_links(namespace).await
+    }
+}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreBatchEmbed for RacingSource {
+    async fn get_embedding_with_space(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+    ) -> StoreResult<Option<(Vec<f32>, Option<String>)>> {
+        self.inner.get_embedding_with_space(ctx, id).await
+    }
+}
+
+impl ai_memory::store::MemoryStoreSafety for RacingSource {}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreIdentity for RacingSource {
+    async fn register_agent(
+        &self,
+        ctx: &CallerContext,
+        agent: &AgentRegistration,
+    ) -> StoreResult<()> {
+        self.inner.register_agent(ctx, agent).await
+    }
+}
+
+impl ai_memory::store::MemoryStoreCoordination for RacingSource {}
+
+impl ai_memory::store::MemoryStoreGovernance for RacingSource {}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreArchivePortability for RacingSource {
     async fn export_memories_page(
         &self,
         cursor: Option<&ExportCursor>,
@@ -305,37 +363,7 @@ impl MemoryStore for RacingSource {
         }
         Ok(page)
     }
-    async fn get_embedding_with_space(
-        &self,
-        ctx: &CallerContext,
-        id: &str,
-    ) -> StoreResult<Option<(Vec<f32>, Option<String>)>> {
-        self.inner.get_embedding_with_space(ctx, id).await
-    }
-    async fn search(
-        &self,
-        ctx: &CallerContext,
-        query: &str,
-        filter: &Filter,
-    ) -> StoreResult<Vec<Memory>> {
-        self.inner.search(ctx, query, filter).await
-    }
-    async fn verify(&self, ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
-        self.inner.verify(ctx, id).await
-    }
-    async fn link(&self, ctx: &CallerContext, link: &MemoryLink) -> StoreResult<()> {
-        self.inner.link(ctx, link).await
-    }
-    async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
-        self.inner.list_links(namespace).await
-    }
-    async fn register_agent(
-        &self,
-        ctx: &CallerContext,
-        agent: &AgentRegistration,
-    ) -> StoreResult<()> {
-        self.inner.register_agent(ctx, agent).await
-    }
+
     async fn read_atom_columns(
         &self,
         ctx: &CallerContext,
@@ -343,6 +371,7 @@ impl MemoryStore for RacingSource {
     ) -> StoreResult<Vec<ai_memory::portability::dto::AtomColumnsDto>> {
         self.inner.read_atom_columns(ctx, ids).await
     }
+
     async fn apply_atom_columns(
         &self,
         ctx: &CallerContext,
@@ -350,6 +379,7 @@ impl MemoryStore for RacingSource {
     ) -> StoreResult<ai_memory::portability::atom_columns::AtomColumnsApplied> {
         self.inner.apply_atom_columns(ctx, entries).await
     }
+
     async fn export_archived_page(
         &self,
         namespace: Option<&str>,
@@ -371,6 +401,14 @@ impl MemoryStore for RacingSource {
         })
     }
 }
+
+impl ai_memory::store::MemoryStoreIntrospectionKg for RacingSource {}
+
+impl ai_memory::store::MemoryStoreCognition for RacingSource {}
+
+impl ai_memory::store::MemoryStoreFederation for RacingSource {}
+
+impl MemoryStore for RacingSource {}
 
 async fn admin_rows(store: &dyn MemoryStore) -> Vec<Memory> {
     let ctx = CallerContext::for_admin(ai_memory::identity::sentinels::AI_MIGRATE);

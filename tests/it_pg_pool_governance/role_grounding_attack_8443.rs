@@ -922,8 +922,9 @@ fn toon_principal_cell_is_in_the_header_column_8443() {
 mod pg {
     use super::{ATTACKER, KEY, OWNER, make_mem};
     use ai_memory::models::{Memory, Tier};
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
     use serde_json::json;
 
     fn foreign_mem(ns: &str, title: &str, content: &str) -> Memory {

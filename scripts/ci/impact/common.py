@@ -9,7 +9,16 @@ from typing import Dict, List, Optional, Pattern
 
 IMPACT_DIR = Path(__file__).resolve().parent
 RULES_PATH = IMPACT_DIR / "rules.json"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+SUPPORTED_SCHEMA_VERSIONS = (1, 2)
+DEP_KIND_NORMAL = "normal"
+DEP_KIND_BUILD = "build"
+DEP_KIND_DEV = "dev"
+DEP_KINDS = (DEP_KIND_NORMAL, DEP_KIND_BUILD, DEP_KIND_DEV)
+PROD_DEP_KINDS = (DEP_KIND_NORMAL, DEP_KIND_BUILD)
+WORKSPACE_HACK_CRATE = "ai-memory-workspace-hack"
+IGNORED_CLOSURE_CRATES = frozenset({WORKSPACE_HACK_CRATE})
+CRATE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
 LINE_BREAK_CHARS = "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 ALL_KEY = "ALL"
 EVENT_PULL_REQUEST = "pull_request"
@@ -29,6 +38,7 @@ SETTING_KEYS = ("known_jobs", "always_on", "force_all_base_prefixes",
                 "force_all_base_names", "cell_crates", "cell_globs")
 # Written by build_index from a scan of the tree, not read from rules.json.
 INCLUDE_FILES_KEY = "include_files"
+INCLUDE_OWNERS_KEY = "include_owners"
 INCLUDE_UNRESOLVED_KEY = "include_unresolved"
 REASON_INCLUDE = "include_str!"
 REASON_INCLUDE_UNRESOLVED = "include-unresolved"
@@ -42,7 +52,9 @@ create table if not exists settings (key text primary key, value text not null);
 create table if not exists crates (
     name text primary key, manifest_path text not null, src_root text not null);
 create table if not exists crate_deps (
-    crate text not null, dep text not null, primary key (crate, dep));
+    crate text not null, dep text not null,
+    kind text not null default 'normal',
+    primary key (crate, dep, kind));
 create table if not exists test_targets (
     name text not null, kind text not null, crate text not null,
     path text not null, primary key (name, kind, crate));
@@ -102,6 +114,13 @@ def match_glob(glob: str, path: str) -> bool:
     return glob_to_regex(glob).match(path) is not None
 
 
+def validate_crate_name(name: object, label: str = "crate name") -> str:
+    """Return `name` when it matches Cargo's crate-name grammar, else raise ValueError."""
+    if not isinstance(name, str) or not CRATE_NAME_RE.fullmatch(name):
+        raise ValueError("invalid %s: %r" % (label, name))
+    return name
+
+
 def load_rules(path: Optional[Path] = None) -> dict:
     """Load and sanity-check rules.json."""
     rules = json.loads(Path(path or RULES_PATH).read_text())
@@ -117,11 +136,30 @@ def load_rules(path: Optional[Path] = None) -> dict:
     return rules
 
 
+def has_dep_kind_column(con: sqlite3.Connection) -> bool:
+    """Return True when `crate_deps` carries the v2 `kind` column."""
+    cols = {row[1] for row in con.execute("pragma table_info(crate_deps)")}
+    return "kind" in cols
+
+
+def ensure_crate_deps_v2(con: sqlite3.Connection) -> None:
+    """Upgrade a cached v1 `crate_deps` table in place before refresh."""
+    if has_dep_kind_column(con):
+        return
+    con.execute("drop table crate_deps")
+    con.execute(
+        "create table crate_deps ("
+        "crate text not null, dep text not null, "
+        "kind text not null default 'normal', "
+        "primary key (crate, dep, kind))")
+
+
 def open_db(path: Path) -> sqlite3.Connection:
     """Open (creating when absent) the impact db in WAL mode with the schema."""
     con = sqlite3.connect(str(path))
     con.execute("pragma journal_mode=wal")
     con.executescript(SCHEMA_SQL)
+    ensure_crate_deps_v2(con)
     return con
 
 
@@ -131,7 +169,7 @@ def open_existing_db(path: Path) -> sqlite3.Connection:
         raise FileNotFoundError("impact db not found: %s" % path)
     con = sqlite3.connect(str(path))
     version = con.execute("select version from schema_version").fetchone()
-    if not version or version[0] != SCHEMA_VERSION:
+    if not version or version[0] not in SUPPORTED_SCHEMA_VERSIONS:
         con.close()
         raise ValueError("impact db schema version mismatch")
     return con

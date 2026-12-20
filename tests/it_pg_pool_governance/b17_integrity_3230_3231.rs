@@ -292,7 +292,8 @@ fn forget_for_caller_archive_links_source_id_respects_owner_scope() {
 mod pg {
     use super::*;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
+    use ai_memory::store::{CallerContext, UpdatePatch};
+    use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore};
 
     fn pg_url() -> Option<String> {
         std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()

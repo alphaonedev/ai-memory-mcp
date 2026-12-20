@@ -16,9 +16,10 @@
 
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use ai_memory::secret_screen::{SecretScreenMode, set_screen_mode};
+use ai_memory::store::CallerContext;
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore};
 
 const FAKE_KEY: &str = "sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56";
 const REDACTION_MARKER: &str = "[REDACTED:secret]";
@@ -348,7 +349,7 @@ async fn apply_remote_memory_authorless_redacts_credential_under_b64_b4() {
         "b4 fixture must be author-less"
     );
 
-    let id = MemoryStore::apply_remote_memory(&pg, &admin, &m)
+    let id = ai_memory::store::MemoryStoreFederation::apply_remote_memory(&pg, &admin, &m)
         .await
         .expect("b4: apply_remote_memory must accept (never refuse)");
     let back = pg.get(&admin, &id).await.expect("pg get");

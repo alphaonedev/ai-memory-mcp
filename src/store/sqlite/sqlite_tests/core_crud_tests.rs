@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::store::{
+    MemoryStoreBatchEmbed, MemoryStoreCognition, MemoryStoreCoordination, MemoryStoreCore,
+};
 
 // FBL-08 (v1.0.0 pre-ship 3x7) — SqliteStore::delete_link removes the
 // directional edge from the CONFIGURED store and reports removal

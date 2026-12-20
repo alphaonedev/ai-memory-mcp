@@ -76,7 +76,7 @@ pub async fn pg_maintenance_tick(
     // loop dispatches — both backends fire the identical event shape.
     match app
         .store
-        .sweep_pending_action_timeouts(super::PENDING_TIMEOUT_DEFAULT_SECS)
+        .sweep_pending_action_timeouts(super::constants::PENDING_TIMEOUT_DEFAULT_SECS)
         .await
     {
         Ok(expired) if !expired.is_empty() => {

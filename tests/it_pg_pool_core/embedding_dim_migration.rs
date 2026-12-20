@@ -38,6 +38,7 @@
 
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::{EmbeddingDimIntent, PoolConfig, PostgresStore};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -303,7 +304,7 @@ async fn auto_migrate_no_op_when_fresh_schema_already_matches() {
 #[tokio::test]
 async fn http_write_path_accepts_768_after_auto_migrate() {
     use ai_memory::models::Memory;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::CallerContext;
     use chrono::Utc;
 
     let Some(url) = postgres_url() else {
@@ -402,7 +403,7 @@ async fn http_write_path_accepts_768_after_auto_migrate() {
 #[tokio::test]
 async fn list_survives_embedding_dim_alter_without_cached_plan_503_1881() {
     use ai_memory::models::Memory;
-    use ai_memory::store::{CallerContext, Filter, MemoryStore};
+    use ai_memory::store::{CallerContext, Filter};
     use chrono::Utc;
 
     let Some(url) = postgres_url() else {
@@ -535,7 +536,7 @@ async fn list_survives_embedding_dim_alter_without_cached_plan_503_1881() {
 /// result type`. Post-#1882 all 40 reads succeed and no ALTER ever fires.
 #[tokio::test]
 async fn default_deploy_no_boot_alter_cross_process_1882() {
-    use ai_memory::store::{CallerContext, Filter, MemoryStore};
+    use ai_memory::store::{CallerContext, Filter};
 
     let Some(url) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
@@ -660,7 +661,7 @@ async fn default_deploy_no_boot_alter_cross_process_1882() {
 #[tokio::test]
 async fn migrate_embedding_dim_refuses_when_embeddings_exist_without_force() {
     use ai_memory::models::Memory;
-    use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+    use ai_memory::store::{CallerContext, StoreError};
     use chrono::Utc;
 
     let Some(url) = postgres_url() else {
@@ -775,7 +776,7 @@ async fn migrate_embedding_dim_refuses_when_embeddings_exist_without_force() {
 #[tokio::test]
 async fn auto_migrate_preserves_embeddings_without_embedder_2567() {
     use ai_memory::models::Memory;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::CallerContext;
     use chrono::Utc;
 
     let Some(url) = postgres_url() else {
@@ -866,7 +867,7 @@ async fn auto_migrate_preserves_embeddings_without_embedder_2567() {
 #[tokio::test]
 async fn auto_migrate_refuses_populated_with_embedder_2567_9933() {
     use ai_memory::models::Memory;
-    use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+    use ai_memory::store::{CallerContext, StoreError};
     use chrono::Utc;
 
     let Some(url) = postgres_url() else {

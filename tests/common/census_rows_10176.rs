@@ -97,7 +97,13 @@ pub(crate) const TOKEN_ROWS: &[(&str, usize, &str)] = &[
     ("src/cli/wrap.rs", 8, R_TOK_START),
     ("src/config/default_config_write_tests.rs", 1, R_TOK_LIBC),
     ("src/config/env_consts.rs", 1, R_TOK_NAME),
-    ("src/daemon_runtime.rs", 181, R_TOK_NAME),
+    ("src/daemon_runtime.rs", 3, R_TOK_NAME),
+    ("src/daemon_runtime/boot_env.rs", 36, R_TOK_NAME),
+    ("src/daemon_runtime/cli_command.rs", 7, R_TOK_NAME),
+    ("src/daemon_runtime/dispatch_core.rs", 101, R_TOK_NAME),
+    ("src/daemon_runtime/dispatch_ops.rs", 126, R_TOK_NAME),
+    ("src/daemon_runtime/security_posture_tests.rs", 8, R_TOK_NAME),
+    ("src/daemon_runtime/store_binding.rs", 2, R_TOK_NAME),
     ("src/daemon_runtime_10292_tests.rs", 1, R_TOK_LIBC),
     ("src/embeddings.rs", 1, R_TOK_NAME),
     ("src/encryption/escrow.rs", 5, R_TOK_LIBC),
@@ -398,7 +404,7 @@ pub(crate) const TOKEN_ROWS: &[(&str, usize, &str)] = &[
 /// Every file that holds a form the census does not model, with the count.
 #[rustfmt::skip]
 pub(crate) const SHAPE_ROWS: &[(&str, usize, &str)] = &[
-    ("src/daemon_runtime.rs", 1, R_SHAPE_IMPL),
+    ("src/daemon_runtime/cli_command.rs", 1, R_SHAPE_IMPL),
     ("src/governance/deferred_audit/spool_fs.rs", 2, R_SHAPE_EXTERN),
     ("src/test_support.rs", 2, R_SHAPE_IMPL),
     ("src/validate/validate_tests/proptest_and_temporal_tests.rs", 1, R_SHAPE_GLOB),
@@ -439,7 +445,8 @@ pub(crate) const ENV_NAME_ROWS: &[(&str, usize, &str)] = &[
     ("src/cli/wrap.rs", 1, R_ENV_NAME),
     ("src/config/env_consts.rs", 2, R_ENV_NAME),
     ("src/config/shape.rs", 3, R_ENV_NAME),
-    ("src/daemon_runtime.rs", 5, R_ENV_NAME),
+    ("src/daemon_runtime/escalate_producer_2991_tests.rs", 2, R_ENV_NAME),
+    ("src/daemon_runtime/providers_audit_tests.rs", 3, R_ENV_NAME),
     ("src/embeddings.rs", 4, R_ENV_NAME),
     ("src/enterprise_federation_posture.rs", 3, R_ENV_NAME),
     ("src/enterprise_federation_posture/hardened_env_fixture_tests.rs", 4, R_ENV_NAME),

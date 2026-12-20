@@ -685,3 +685,130 @@ fn pretool_install_does_not_emit_system_prompt_snippet() {
         "stderr should NOT mention the system-prompt snippet under --hook pretool"
     );
 }
+
+#[test]
+fn codex_install_hook_capture_refuses_with_watch_hint() {
+    let mut env = TestEnv::fresh();
+    let path = config_path(&env, "config.toml");
+    let args = InstallArgs {
+        target: TargetCmd::Codex(TargetArgs {
+            config: Some(path),
+            hook: Some(HookKind::Capture),
+            ..TargetArgs::default()
+        }),
+    };
+    let err = run(&args, &mut env.output()).unwrap_err();
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("codex") && msg.contains("ai-memory watch --host codex"),
+        "expected codex capture refusal with watch hint, got: {msg}"
+    );
+}
+
+#[test]
+fn claude_code_hook_capture_apply_and_uninstall() {
+    let mut env = TestEnv::fresh();
+    let path = config_path(&env, "settings.json");
+    seed(&path, "{}\n");
+    let apply_args = InstallArgs {
+        target: TargetCmd::ClaudeCode(TargetArgs {
+            config: Some(path.clone()),
+            apply: true,
+            hook: Some(HookKind::Capture),
+            binary: Some(PathBuf::from("/usr/local/bin/ai-memory")),
+            ..TargetArgs::default()
+        }),
+    };
+    crate::cli::install::run(&apply_args, Some("ai:cov-install"), &mut env.output()).unwrap();
+    assert!(
+        env.stdout_str().contains("installed Stop capture hook ->"),
+        "expected Stop capture confirmation, got: {}",
+        env.stdout_str()
+    );
+    assert!(
+        !env.stderr_str().contains("system-prompt snippet"),
+        "hook capture install must skip system-prompt snippet"
+    );
+
+    let uninstall_args = InstallArgs {
+        target: TargetCmd::ClaudeCode(TargetArgs {
+            config: Some(path.clone()),
+            apply: true,
+            uninstall: true,
+            hook: Some(HookKind::Capture),
+            ..TargetArgs::default()
+        }),
+    };
+    crate::cli::install::run(&uninstall_args, Some("ai:cov-install"), &mut env.output()).unwrap();
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        !after.contains("ai-memory:managed-block"),
+        "uninstall must remove capture hook block"
+    );
+}
+
+#[test]
+fn codex_toml_install_apply_and_uninstall_round_trip() {
+    let mut env = TestEnv::fresh();
+    let path = config_path(&env, "config.toml");
+    seed(&path, "model = \"o3\"\n");
+    let apply_args = InstallArgs {
+        target: TargetCmd::Codex(TargetArgs {
+            config: Some(path.clone()),
+            apply: true,
+            binary: Some(PathBuf::from("/usr/local/bin/ai-memory")),
+            ..TargetArgs::default()
+        }),
+    };
+    run(&apply_args, &mut env.output()).unwrap();
+    let installed = fs::read_to_string(&path).unwrap();
+    assert!(
+        installed.contains("model = \"o3\"") && installed.contains("mcp_servers"),
+        "TOML install must preserve existing keys and add mcp_servers: {installed}"
+    );
+    let _: toml::Value = toml::from_str(&installed).expect("valid TOML after install");
+
+    let uninstall_args = InstallArgs {
+        target: TargetCmd::Codex(TargetArgs {
+            config: Some(path.clone()),
+            apply: true,
+            uninstall: true,
+            ..TargetArgs::default()
+        }),
+    };
+    run(&uninstall_args, &mut env.output()).unwrap();
+    let removed = fs::read_to_string(&path).unwrap();
+    assert!(
+        removed.contains("model = \"o3\"") && !removed.contains("ai-memory"),
+        "TOML uninstall must preserve user key and remove managed block: {removed}"
+    );
+}
+
+#[test]
+fn install_apply_backup_handles_extensionless_config_path() {
+    let mut env = TestEnv::fresh();
+    let path = config_path(&env, "mcpconfig");
+    seed(&path, "{}\n");
+    let args = InstallArgs {
+        target: TargetCmd::Cursor(TargetArgs {
+            config: Some(path.clone()),
+            apply: true,
+            binary: Some(PathBuf::from("/usr/local/bin/ai-memory")),
+            ..TargetArgs::default()
+        }),
+    };
+    run(&args, &mut env.output()).unwrap();
+    assert!(
+        env.stdout_str().contains("backup at"),
+        "expected backup path in stdout: {}",
+        env.stdout_str()
+    );
+    let entries: Vec<String> = fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        entries.iter().any(|n| n.starts_with("mcpconfig.bak.")),
+        "extensionless backup must use mcpconfig.bak.<ts>, got: {entries:?}"
+    );
+}

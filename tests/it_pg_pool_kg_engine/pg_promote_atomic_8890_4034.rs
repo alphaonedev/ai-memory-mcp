@@ -37,12 +37,13 @@
 //
 #[allow(unused_imports)]
 use crate::pg_barrier;
+use ai_memory::store::{MemoryStoreCore, MemoryStoreIntrospectionKg, MemoryStoreSafety};
 
 use std::sync::Arc;
 
 use ai_memory::models::{ConfidenceSource, Memory, MemoryLink, MemoryLinkRelation, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+use ai_memory::store::{CallerContext, StoreError, UpdatePatch};
 
 /// Marker the injected link-insert failure raises; asserted verbatim.
 const LINK_FAILURE_MARKER: &str = "forced link failure 8890";

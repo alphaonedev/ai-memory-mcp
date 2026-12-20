@@ -193,7 +193,7 @@ pub(super) fn quota_update_failed(e: impl std::fmt::Display) -> QuotaCheckError 
 
 /// #3181 — READ-ONLY, MULTI-ROW quota pre-check: the sqlite twin of
 /// `PostgresStore::check_memory_quota`, backing
-/// [`crate::store::MemoryStore::check_memory_quota`] on the sqlite adapter.
+/// [`crate::store::MemoryStoreGovernance::check_memory_quota`] on the sqlite adapter.
 ///
 /// The SAL trait method's default body was a silent no-op `Ok(())`, so any
 /// TRAIT-routed sqlite caller got NO quota gate at all while the postgres twin

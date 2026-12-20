@@ -414,3 +414,22 @@ fn namespace_pattern_matches_glob_correctly() {
         None
     ));
 }
+
+#[test]
+fn validate_url_and_dns_refusal_paths() {
+    let plaintext = validate_url_with("http://example.com/hook", false)
+        .expect_err("plaintext http:// webhook target must be refused");
+    assert!(
+        plaintext.to_string().to_lowercase().contains("http"),
+        "{plaintext:#}"
+    );
+
+    let oversized_label = format!("https://{}.example/hook", "a".repeat(64));
+    let dns_shape = validate_url_dns_with(&oversized_label, false)
+        .expect_err("oversized RFC 1035 label must fail closed");
+    assert!(dns_shape.to_string().contains("RFC 1035"), "{dns_shape:#}");
+
+    let loopback = validate_url_dns_with("https://127.0.0.1/hook", false)
+        .expect_err("loopback IP must be refused when allow_loopback=false");
+    assert!(loopback.to_string().contains("loopback"), "{loopback:#}");
+}

@@ -588,8 +588,9 @@ fn federation_catchup_send_still_decrypts_2384() {
 #[cfg(feature = "sal-postgres")]
 mod postgres_side {
     use super::{FIXTURE_SINCE, maximal_memory};
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{MemoryStoreCore, MemoryStoreFederation};
 
     async fn live_pg() -> Option<PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;

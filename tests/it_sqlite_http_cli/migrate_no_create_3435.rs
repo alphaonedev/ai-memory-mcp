@@ -24,6 +24,7 @@
 //
 #[allow(unused_imports)]
 use crate::key_dir_sandbox;
+use ai_memory::store::{MemoryStoreCore, MemoryStoreFederation};
 
 use std::collections::BTreeSet;
 use std::path::Path;

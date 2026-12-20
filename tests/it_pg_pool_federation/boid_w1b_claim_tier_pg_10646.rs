@@ -8,12 +8,13 @@
 
 #[allow(unused_imports)]
 use crate::common;
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
 
 use ai_memory::models::{
     ConfidenceSignals, ConfidenceSource, ConfidenceTier, Memory, MemoryKind, Tier,
 };
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, Filter, MemoryStore};
+use ai_memory::store::{CallerContext, Filter};
 use common::postgres_env::PostgresTestEnv;
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;

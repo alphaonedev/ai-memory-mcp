@@ -31,6 +31,7 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreCore;
 use std::sync::Arc;
 
 use ai_memory::models::{Memory, MemoryLink, MemoryLinkRelation};
@@ -210,8 +211,14 @@ async fn sqlite_kg_backend_default_is_cte() {
         .expect("open SqliteStore");
     // The SqliteStore inherits the `MemoryStore::kg_backend` default: every
     // sqlite deployment traverses `memory_links` via recursive CTE.
-    assert_eq!(MemoryStore::kg_backend(&store), KgBackend::Cte);
-    assert_eq!(MemoryStore::kg_backend(&store).as_str(), "cte");
+    assert_eq!(
+        ai_memory::store::MemoryStoreCore::kg_backend(&store),
+        KgBackend::Cte
+    );
+    assert_eq!(
+        ai_memory::store::MemoryStoreCore::kg_backend(&store).as_str(),
+        "cte"
+    );
 }
 
 #[tokio::test]
@@ -291,7 +298,9 @@ async fn live_pg() -> Option<ai_memory::store::postgres::PostgresStore> {
 #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
 async fn pg_capabilities_http_reports_kg_backend() {
     let Some(pg) = live_pg().await else { return };
-    let expected = MemoryStore::kg_backend(&pg).as_str().to_string();
+    let expected = ai_memory::store::MemoryStoreCore::kg_backend(&pg)
+        .as_str()
+        .to_string();
     assert!(
         expected == "age" || expected == "cte",
         "pg kg_backend must be age|cte, got {expected}"

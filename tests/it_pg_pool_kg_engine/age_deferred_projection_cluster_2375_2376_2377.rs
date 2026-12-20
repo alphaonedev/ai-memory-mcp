@@ -29,8 +29,9 @@
 
 use ai_memory::config::{AgeProjectionMode, set_age_projection_mode};
 use ai_memory::models::{Memory, MemoryLink, MemoryLinkRelation, Tier};
+use ai_memory::store::MemoryStoreCore;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, KgBackend, MemoryStore};
+use ai_memory::store::{CallerContext, KgBackend};
 
 fn pg_url() -> Option<String> {
     std::env::var("AI_MEMORY_TEST_AGE_URL")

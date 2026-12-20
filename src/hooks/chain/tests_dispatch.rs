@@ -5,6 +5,8 @@
 // eviction/observer helpers, pre-event subscription dispatch, and PE-1
 // (#1885) mandatory-presence dispatch gating.
 
+#![cfg(test)]
+
 use super::delta::{apply_delta_to_payload, merge_delta_into};
 use super::*;
 use crate::hooks::config::{FailMode, HookMode};
@@ -383,4 +385,290 @@ async fn dispatch_gate_non_required_event_allows() {
     )
     .await;
     assert_eq!(result, ChainResult::Allow);
+}
+
+#[cfg(unix)]
+fn write_exec_script(dir: &tempfile::TempDir, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    crate::governance::wire_check::ensure_installed_for_test();
+    let path = dir.path().join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write hook script");
+    let mut perms = std::fs::metadata(&path).expect("metadata").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).expect("chmod +x");
+    path
+}
+
+#[cfg(unix)]
+fn exec_cfg(
+    event: HookEvent,
+    command: PathBuf,
+    timeout_ms: u32,
+    fail_mode: FailMode,
+) -> HookConfig {
+    HookConfig {
+        event,
+        command,
+        priority: 0,
+        timeout_ms,
+        mode: HookMode::Exec,
+        enabled: true,
+        namespace: "*".into(),
+        fail_mode,
+    }
+}
+
+#[tokio::test]
+async fn dispatch_event_with_hooks_post_event_runs_subscription_before_chain() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let ran = Arc::new(AtomicBool::new(false));
+    let ran2 = ran.clone();
+    let mut registry = ExecutorRegistry::new();
+    let chain = HookChain::new(vec![]);
+    let result = dispatch_event_with_hooks(
+        HookEvent::PostStore,
+        json!({"id": "m1"}),
+        &chain,
+        &mut registry,
+        move || {
+            ran2.store(true, Ordering::SeqCst);
+        },
+    )
+    .await;
+    assert_eq!(result, ChainResult::Allow);
+    assert!(ran.load(Ordering::SeqCst));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dispatch_event_with_hooks_pre_event_deny_skips_subscription_real_hook() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let deny_script = write_exec_script(
+        &dir,
+        "deny.sh",
+        "cat >/dev/null\nprintf '{\"action\":\"deny\",\"reason\":\"policy\",\"code\":403}\\n'",
+    );
+    let chain = HookChain::new(vec![exec_cfg(
+        HookEvent::PreStore,
+        deny_script,
+        10_000,
+        FailMode::Closed,
+    )]);
+    let mut registry = ExecutorRegistry::new();
+    let ran = Arc::new(AtomicBool::new(false));
+    let ran2 = ran.clone();
+    let result = dispatch_event_with_hooks(
+        HookEvent::PreStore,
+        json!({}),
+        &chain,
+        &mut registry,
+        move || {
+            ran2.store(true, Ordering::SeqCst);
+        },
+    )
+    .await;
+    assert!(matches!(result, ChainResult::Deny { code: 403, .. }));
+    assert!(
+        !ran.load(Ordering::SeqCst),
+        "pre-event deny must skip closure"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fire_scoped_ask_user_and_modify_and_allow_clear() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ask_script = write_exec_script(
+        &dir,
+        "ask.sh",
+        "cat >/dev/null\nprintf '{\"action\":\"ask_user\",\"prompt\":\"proceed?\",\"options\":[\"yes\",\"no\"],\"default\":\"yes\"}\\n'",
+    );
+    let mod_script = write_exec_script(
+        &dir,
+        "modify.sh",
+        "cat >/dev/null\nprintf '{\"action\":\"modify\",\"delta\":{\"title\":\"patched\"}}\\n'",
+    );
+    let mut reg = ExecutorRegistry::new();
+
+    let ask_chain = HookChain::new(vec![exec_cfg(
+        HookEvent::PreStore,
+        ask_script.clone(),
+        10_000,
+        FailMode::Open,
+    )]);
+    let res = ask_chain
+        .fire(HookEvent::PreStore, json!({}), &mut reg)
+        .await;
+    match res {
+        ChainResult::AskUser { queued } => {
+            assert_eq!(queued.len(), 1);
+            assert_eq!(queued[0].prompt, "proceed?");
+            assert_eq!(queued[0].default.as_deref(), Some("yes"));
+        }
+        other => panic!("expected AskUser, got {other:?}"),
+    }
+
+    let mut cfg1 = exec_cfg(HookEvent::PreStore, ask_script, 10_000, FailMode::Open);
+    cfg1.priority = 2;
+    let mut cfg2 = exec_cfg(HookEvent::PreStore, mod_script, 10_000, FailMode::Open);
+    cfg2.priority = 1;
+    let mod_chain = HookChain::new(vec![cfg1, cfg2]);
+    let res2 = mod_chain
+        .fire(HookEvent::PreStore, json!({"title": "old"}), &mut reg)
+        .await;
+    assert_eq!(
+        res2,
+        ChainResult::ModifiedAllow(MemoryDelta {
+            title: Some("patched".into()),
+            ..Default::default()
+        })
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fire_scoped_timeout_open_and_closed_503() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let slow_script = write_exec_script(&dir, "slow.sh", "sleep 2");
+    let slow_spelling = slow_script.display().to_string();
+    let mut reg = ExecutorRegistry::new();
+
+    let open_chain = HookChain::new(vec![exec_cfg(
+        HookEvent::PreStore,
+        slow_script.clone(),
+        80,
+        FailMode::Open,
+    )]);
+    let open_res = open_chain
+        .fire(HookEvent::PreStore, json!({}), &mut reg)
+        .await;
+    assert_eq!(open_res, ChainResult::Allow);
+
+    let closed_chain = HookChain::new(vec![exec_cfg(
+        HookEvent::PreStore,
+        slow_script,
+        80,
+        FailMode::Closed,
+    )]);
+    let closed_res = closed_chain
+        .fire(HookEvent::PreStore, json!({}), &mut reg)
+        .await;
+    match closed_res {
+        ChainResult::Deny { code, reason } => {
+            assert_eq!(code, 503);
+            assert!(
+                !reason.contains(&slow_spelling),
+                "#3708: command path must not leak in deny reason: {reason}"
+            );
+        }
+        other => panic!("expected Deny 503, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fire_scoped_class_deadline_exhausted_open_and_closed_504() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let deadline_ms = u32::try_from(
+        crate::hooks::timeouts::class_deadline_for_event(HookEvent::PreRecallExpand).as_millis(),
+    )
+    .unwrap_or(500);
+    let sleep_secs = (deadline_ms / 1_000) + 2;
+    let slow_script = write_exec_script(&dir, "slow_ev.sh", &format!("sleep {sleep_secs}"));
+    let allow_script = write_exec_script(&dir, "allow_ev.sh", "printf '{\"action\":\"allow\"}\\n'");
+    let mut reg = ExecutorRegistry::new();
+
+    let mut h1 = exec_cfg(
+        HookEvent::PreRecallExpand,
+        slow_script.clone(),
+        deadline_ms.saturating_add(1_000),
+        FailMode::Open,
+    );
+    h1.priority = 3;
+    let mut h2_pad = exec_cfg(HookEvent::PreRecallExpand, slow_script, 500, FailMode::Open);
+    h2_pad.priority = 2;
+    let mut h3_open = exec_cfg(
+        HookEvent::PreRecallExpand,
+        allow_script.clone(),
+        500,
+        FailMode::Open,
+    );
+    h3_open.priority = 1;
+    let open_chain = HookChain::new(vec![h1.clone(), h2_pad.clone(), h3_open]);
+    assert_eq!(
+        open_chain
+            .fire(HookEvent::PreRecallExpand, json!({}), &mut reg)
+            .await,
+        ChainResult::Allow
+    );
+
+    let mut h3_closed = exec_cfg(
+        HookEvent::PreRecallExpand,
+        allow_script,
+        500,
+        FailMode::Closed,
+    );
+    h3_closed.priority = 1;
+    let closed_chain = HookChain::new(vec![h1, h2_pad, h3_closed]);
+    let res = closed_chain
+        .fire(HookEvent::PreRecallExpand, json!({}), &mut reg)
+        .await;
+    assert!(
+        matches!(res, ChainResult::Deny { code: 504, .. }),
+        "expected Deny 504 after exhausting class deadline ({deadline_ms}ms), got {res:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn observers_drain_real_allow_hook_and_exit_on_drop() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let marker = dir.path().join("fired.txt");
+    let allow_script = write_exec_script(
+        &dir,
+        "allow_mark.sh",
+        &format!(
+            "printf 'x' >> '{}'\nprintf '{{\"action\":\"allow\"}}\\n'",
+            marker.display()
+        ),
+    );
+
+    let ev_chain = Arc::new(HookChain::new(vec![exec_cfg(
+        HookEvent::OnIndexEviction,
+        allow_script.clone(),
+        1_000,
+        FailMode::Open,
+    )]));
+    let ev_tx = spawn_eviction_observer(ev_chain, ExecutorRegistry::new());
+    ev_tx
+        .send(EvictionEvent::new("m1", "ns", "max_entries_reached"))
+        .expect("send eviction event");
+    drop(ev_tx);
+
+    let post_chain = Arc::new(HookChain::new(vec![exec_cfg(
+        HookEvent::PostStore,
+        allow_script,
+        1_000,
+        FailMode::Open,
+    )]));
+    let post_tx =
+        spawn_post_event_observer(post_chain, ExecutorRegistry::new(), HookEvent::PostStore);
+    post_tx
+        .send(json!({"memory_id": "m2"}))
+        .expect("send post event");
+    drop(post_tx);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        if std::fs::read_to_string(&marker)
+            .map(|s| s.len() >= 2)
+            .unwrap_or(false)
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let fired = std::fs::read_to_string(&marker).unwrap_or_default();
+    assert_eq!(fired.len(), 2, "both observers should fire their hook");
 }

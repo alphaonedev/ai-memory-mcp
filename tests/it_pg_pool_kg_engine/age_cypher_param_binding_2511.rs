@@ -72,7 +72,8 @@
 
 use ai_memory::models::{Memory, MemoryLink, MemoryLinkRelation, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, KgBackend, MemoryStore};
+use ai_memory::store::{CallerContext, KgBackend};
+use ai_memory::store::{MemoryStoreCore, MemoryStoreIntrospectionKg};
 
 // ---------------------------------------------------------------------------
 // Part A — DB-free mechanical pin on the statement shape.

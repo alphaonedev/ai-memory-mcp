@@ -5,6 +5,7 @@
 #![cfg(feature = "sal")]
 
 use super::*;
+use crate::store::MemoryStoreBatchEmbed;
 
 #[test]
 fn pass_name_is_consolidation() {
@@ -522,6 +523,347 @@ async fn issue_4046_empty_summary_preserves_sources() {
             .unwrap();
         assert_eq!(count, 2);
     }
+}
+
+#[tokio::test]
+async fn compaction_helpers_and_fault_paths() {
+    struct FaultyStore {
+        inner: SqliteStore,
+        fail_embed: bool,
+        fail_write_ahead: bool,
+        fail_commit: bool,
+        fail_verify_backend: bool,
+        corrupt_lifecycle_on_get: bool,
+    }
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreCore for FaultyStore {
+        fn capabilities(&self) -> crate::store::Capabilities {
+            self.inner.capabilities()
+        }
+        async fn store(
+            &self,
+            ctx: &CallerContext,
+            m: &Memory,
+        ) -> crate::store::StoreResult<String> {
+            if self.fail_write_ahead {
+                return Err(crate::store::StoreError::Backend(
+                    crate::store::BoxBackendError::new("wa fault"),
+                ));
+            }
+            self.inner.store(ctx, m).await
+        }
+        async fn get(&self, ctx: &CallerContext, id: &str) -> crate::store::StoreResult<Memory> {
+            if self.fail_verify_backend {
+                return Err(crate::store::StoreError::Backend(
+                    crate::store::BoxBackendError::new("verify backend fault"),
+                ));
+            }
+            let mut m = self.inner.get(ctx, id).await?;
+            if self.corrupt_lifecycle_on_get && m.title.starts_with("[consolidated]") {
+                return Err(crate::store::StoreError::NotFound { id: id.to_string() });
+            }
+            if self.corrupt_lifecycle_on_get {
+                m.lifecycle_state = crate::models::LifecycleState::Done;
+            }
+            Ok(m)
+        }
+        async fn update(
+            &self,
+            ctx: &CallerContext,
+            id: &str,
+            patch: crate::store::UpdatePatch,
+        ) -> crate::store::StoreResult<()> {
+            if self.fail_commit {
+                return Err(crate::store::StoreError::Backend(
+                    crate::store::BoxBackendError::new("commit fault"),
+                ));
+            }
+            self.inner.update(ctx, id, patch).await
+        }
+        async fn delete(&self, ctx: &CallerContext, id: &str) -> crate::store::StoreResult<()> {
+            self.inner.delete(ctx, id).await
+        }
+        async fn list(
+            &self,
+            ctx: &CallerContext,
+            filter: &crate::store::Filter,
+        ) -> crate::store::StoreResult<Vec<Memory>> {
+            self.inner.list(ctx, filter).await
+        }
+        async fn search(
+            &self,
+            ctx: &CallerContext,
+            query: &str,
+            filter: &crate::store::Filter,
+        ) -> crate::store::StoreResult<Vec<Memory>> {
+            self.inner.search(ctx, query, filter).await
+        }
+        async fn verify(
+            &self,
+            ctx: &CallerContext,
+            id: &str,
+        ) -> crate::store::StoreResult<crate::store::VerifyReport> {
+            self.inner.verify(ctx, id).await
+        }
+        async fn link(
+            &self,
+            ctx: &CallerContext,
+            link: &crate::models::MemoryLink,
+        ) -> crate::store::StoreResult<()> {
+            self.inner.link(ctx, link).await
+        }
+        async fn list_links(
+            &self,
+            namespace: Option<&str>,
+        ) -> crate::store::StoreResult<Vec<crate::models::MemoryLink>> {
+            self.inner.list_links(namespace).await
+        }
+        async fn restore_or_conflict(
+            &self,
+            ctx: &CallerContext,
+            m: &Memory,
+        ) -> crate::store::StoreResult<String> {
+            self.inner.restore_or_conflict(ctx, m).await
+        }
+    }
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreBatchEmbed for FaultyStore {
+        async fn get_embedding_with_space(
+            &self,
+            ctx: &CallerContext,
+            id: &str,
+        ) -> crate::store::StoreResult<Option<(Vec<f32>, Option<String>)>> {
+            if self.fail_embed {
+                return Err(crate::store::StoreError::Backend(
+                    crate::store::BoxBackendError::new("embed read fault"),
+                ));
+            }
+            self.inner.get_embedding_with_space(ctx, id).await
+        }
+    }
+    impl crate::store::MemoryStoreSafety for FaultyStore {}
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreIdentity for FaultyStore {
+        async fn register_agent(
+            &self,
+            ctx: &CallerContext,
+            agent: &crate::models::AgentRegistration,
+        ) -> crate::store::StoreResult<()> {
+            self.inner.register_agent(ctx, agent).await
+        }
+    }
+    impl crate::store::MemoryStoreCoordination for FaultyStore {}
+    impl crate::store::MemoryStoreGovernance for FaultyStore {}
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreArchivePortability for FaultyStore {
+        async fn read_atom_columns(
+            &self,
+            ctx: &CallerContext,
+            ids: &[String],
+        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            self.inner.read_atom_columns(ctx, ids).await
+        }
+        async fn apply_atom_columns(
+            &self,
+            ctx: &CallerContext,
+            entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
+            self.inner.apply_atom_columns(ctx, entries).await
+        }
+        async fn import_rows(
+            &self,
+            ctx: &CallerContext,
+            req: crate::store::AdminImportRequest,
+        ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
+            self.inner.import_rows(ctx, req).await
+        }
+    }
+    impl crate::store::MemoryStoreIntrospectionKg for FaultyStore {}
+    #[async_trait::async_trait]
+    impl crate::store::MemoryStoreCognition for FaultyStore {
+        async fn consolidate_with_expected_versions(
+            &self,
+            ctx: &CallerContext,
+            ids: &[String],
+            title: &str,
+            summary: &str,
+            namespace: &str,
+            tier: &Tier,
+            source: &str,
+            consolidator_agent_id: &str,
+            expected_versions: Option<&[i64]>,
+        ) -> crate::store::StoreResult<String> {
+            self.inner
+                .consolidate_with_expected_versions(
+                    ctx,
+                    ids,
+                    title,
+                    summary,
+                    namespace,
+                    tier,
+                    source,
+                    consolidator_agent_id,
+                    expected_versions,
+                )
+                .await
+        }
+    }
+    impl crate::store::MemoryStoreFederation for FaultyStore {}
+    impl MemoryStore for FaultyStore {}
+
+    struct FailingSummarizeLlm;
+    impl AutonomyLlm for FailingSummarizeLlm {
+        fn auto_tag(&self, _t: &str, _c: &str) -> anyhow::Result<Vec<String>> {
+            Ok(vec![])
+        }
+        fn detect_contradiction(&self, _a: &str, _b: &str) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn summarize_memories(&self, _m: &[(String, String)]) -> anyhow::Result<String> {
+            anyhow::bail!("forced summarize fault")
+        }
+    }
+
+    let seed_pair = |dir: &tempfile::TempDir, name: &str| {
+        let path = dir.path().join(name);
+        let store = SqliteStore::open(&path).unwrap();
+        let conn = crate::db::open(&path).unwrap();
+        let m1 = make_memory_full(
+            "m1",
+            "ns",
+            "T1",
+            "alpha beta gamma delta epsilon shared",
+            Tier::Mid,
+            5,
+        );
+        let m2 = make_memory_full(
+            "m2",
+            "ns",
+            "T2",
+            "alpha beta gamma delta epsilon shared",
+            Tier::Mid,
+            5,
+        );
+        let id1 = crate::db::insert(&conn, &m1).unwrap();
+        let id2 = crate::db::insert(&conn, &m2).unwrap();
+        let vec = vec![1.0_f32, 0.0, 0.0, 0.0];
+        crate::db::set_embedding(&conn, &id1, &vec, "test-space").unwrap();
+        crate::db::set_embedding(&conn, &id2, &vec, "test-space").unwrap();
+        let c1 = crate::db::get(&conn, &id1).unwrap().unwrap();
+        let c2 = crate::db::get(&conn, &id2).unwrap().unwrap();
+        (store, vec![c1, c2])
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let ok_llm = StubLlm::new("valid consolidated summary");
+
+    assert_eq!(tier_rank(&Tier::Short), 0);
+    assert_eq!(tier_rank(&Tier::Mid), 1);
+    assert_eq!(tier_rank(&Tier::Long), 2);
+    let gate = super::super::production_pre_compaction_gate();
+    assert!(gate(&["ns".to_string()], &serde_json::json!({})).is_ok());
+    let (s0, cands0) = seed_pair(&dir, "s0.db");
+    let p0 = ConsolidationPass::new(&s0, &ok_llm, false).with_cosine_threshold(0.8);
+    assert!((p0.cosine_threshold - 0.8).abs() < f32::EPSILON);
+    assert!(!p0.eligible(&cands0[..1]));
+    let mut reserved = cands0.clone();
+    reserved[0].namespace = "_curator".to_string();
+    reserved[1].namespace = "_curator".to_string();
+    assert!(!p0.eligible(&reserved));
+
+    let (s1, cands1) = seed_pair(&dir, "s1.db");
+    let fs1 = FaultyStore {
+        inner: s1,
+        fail_embed: true,
+        fail_write_ahead: false,
+        fail_commit: false,
+        fail_verify_backend: false,
+        corrupt_lifecycle_on_get: false,
+    };
+    let r1 = ConsolidationPass::new(&fs1, &ok_llm, false)
+        .run(&cands1)
+        .await
+        .unwrap();
+    assert_eq!(r1.clusters_formed, 0);
+
+    let (s2, cands2) = seed_pair(&dir, "s2.db");
+    let r2 = ConsolidationPass::new(&s2, &FailingSummarizeLlm, false)
+        .run(&cands2)
+        .await
+        .unwrap();
+    assert!(r2.errors.iter().any(|e| e.contains("summarize failed")));
+
+    let (s3, cands3) = seed_pair(&dir, "s3.db");
+    let fs3 = FaultyStore {
+        inner: s3,
+        fail_embed: false,
+        fail_write_ahead: true,
+        fail_commit: false,
+        fail_verify_backend: false,
+        corrupt_lifecycle_on_get: false,
+    };
+    let r3 = ConsolidationPass::new(&fs3, &ok_llm, false)
+        .run(&cands3)
+        .await
+        .unwrap();
+    assert!(
+        r3.errors
+            .iter()
+            .any(|e| e.contains(crate::autonomy::ROLLBACK_WRITE_AHEAD_FAILED))
+    );
+
+    let (s4, cands4) = seed_pair(&dir, "s4.db");
+    let fs4 = FaultyStore {
+        inner: s4,
+        fail_embed: false,
+        fail_write_ahead: false,
+        fail_commit: true,
+        fail_verify_backend: false,
+        corrupt_lifecycle_on_get: false,
+    };
+    let r4 = ConsolidationPass::new(&fs4, &ok_llm, false)
+        .run(&cands4)
+        .await
+        .unwrap();
+    assert_eq!(r4.memories_consolidated, 2);
+    assert!(
+        r4.errors
+            .iter()
+            .any(|e| e.contains("rollback-log commit failed"))
+    );
+
+    let (s5, _cands5) = seed_pair(&dir, "s5.db");
+    let fs5 = FaultyStore {
+        inner: s5,
+        fail_embed: false,
+        fail_write_ahead: false,
+        fail_commit: false,
+        fail_verify_backend: true,
+        corrupt_lifecycle_on_get: false,
+    };
+    let err_v = ConsolidationPass::new(&fs5, &ok_llm, false)
+        .verify("any-id".to_string())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err_v.contains("verify backend fault"), "{err_v}");
+
+    let (s6, cands6) = seed_pair(&dir, "s6.db");
+    let fs6 = FaultyStore {
+        inner: s6,
+        fail_embed: false,
+        fail_write_ahead: false,
+        fail_commit: false,
+        fail_verify_backend: false,
+        corrupt_lifecycle_on_get: true,
+    };
+    let err_lc = ConsolidationPass::new(&fs6, &ok_llm, false)
+        .run(&cands6)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err_lc.contains("unreachable"), "{err_lc}");
 }
 
 // ---- #4350 failed-discard branch, both arms, both backends ----

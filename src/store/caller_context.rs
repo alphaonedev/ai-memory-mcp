@@ -115,7 +115,7 @@ impl CallerContext {
     /// v1.0.0 #3507 — the calibration audience this context authorises.
     ///
     /// Sited on `CallerContext` (not duplicated per adapter) so the sqlite
-    /// and postgres arms of [`MemoryStore::calibrate_confidence_report`]
+    /// and postgres arms of [`crate::store::MemoryStoreCognition::calibrate_confidence_report`]
     /// cannot disagree about who sees what — the #951 one-predicate rule
     /// applied to the gate itself.
     ///

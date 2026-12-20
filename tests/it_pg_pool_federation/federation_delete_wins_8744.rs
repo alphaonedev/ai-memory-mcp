@@ -26,6 +26,7 @@
 //
 #[allow(unused_imports)]
 use crate::key_dir_sandbox;
+use ai_memory::store::{MemoryStoreCore, MemoryStoreFederation};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex as StdMutex};
@@ -47,7 +48,7 @@ use ai_memory::storage::{
     FORGET_TOMBSTONE_DROP_MSG, UNHELD_DELETE_TOMBSTONE_NAMESPACE, memory_is_tombstoned,
 };
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
 
 /// The agent every fixture memory and caller context is stamped with.
 const TEST_AGENT: &str = "ai:hc8744-test";
@@ -580,6 +581,7 @@ mod pg {
     use super::*;
     use ai_memory::federation::push_dlq::PostgresDlqSink;
     use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{MemoryStoreCore, MemoryStoreFederation};
 
     fn pg_admin_and_target_urls(base_url: &str, db_name: &str) -> (String, String) {
         let (without_query, query) = match base_url.split_once('?') {

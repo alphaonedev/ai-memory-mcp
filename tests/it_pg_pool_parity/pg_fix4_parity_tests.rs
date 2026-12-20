@@ -22,8 +22,9 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::{Citation, ConfidenceSource, Memory, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore};
+use ai_memory::store::{MemoryStoreCore, MemoryStoreFederation};
 
 async fn live_pg() -> Option<PostgresStore> {
     let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;

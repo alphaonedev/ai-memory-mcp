@@ -6,7 +6,7 @@
 //! Ties the C1-C4 primitives into a single surface the write paths call:
 //!
 //! - C1 [`crate::identity::sign::SignableWrite`] — the signed surface.
-//! - C3 [`crate::db::agent_pubkey`] / [`crate::store::MemoryStore::agent_pubkey`]
+//! - C3 [`crate::db::agent_pubkey`] / [`crate::store::MemoryStoreIdentity::agent_pubkey`]
 //!   — the bound key the signature is checked against.
 //! - C4 [`crate::identity::verify::attest_write`] — the decision gate.
 //!
@@ -465,7 +465,7 @@ pub fn stamp_attestation_sync(
 }
 
 /// MCP / HTTP wrapper: resolve the bound key via
-/// [`crate::store::MemoryStore::agent_pubkey`] and stamp the attestation
+/// [`crate::store::MemoryStoreIdentity::agent_pubkey`] and stamp the attestation
 /// on `mem`.
 ///
 /// Gated on the `sal` feature because the `MemoryStore` trait lives

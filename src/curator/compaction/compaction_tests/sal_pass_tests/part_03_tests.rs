@@ -527,7 +527,136 @@ struct RollbackFailStore {
 }
 
 #[async_trait::async_trait]
-impl MemoryStore for RollbackFailStore {
+impl crate::store::MemoryStoreCore for RollbackFailStore {
+    fn capabilities(&self) -> crate::store::Capabilities {
+        self.inner.capabilities()
+    }
+
+    async fn store(
+        &self,
+        ctx: &CallerContext,
+        memory: &Memory,
+    ) -> crate::store::StoreResult<String> {
+        self.inner.store(ctx, memory).await
+    }
+
+    async fn get(&self, ctx: &CallerContext, id: &str) -> crate::store::StoreResult<Memory> {
+        if self.fail_verify.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(StoreError::NotFound { id: id.to_string() });
+        }
+        self.inner.get(ctx, id).await
+    }
+
+    async fn update(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+        patch: crate::store::UpdatePatch,
+    ) -> crate::store::StoreResult<()> {
+        self.inner.update(ctx, id, patch).await
+    }
+
+    async fn delete(&self, ctx: &CallerContext, id: &str) -> crate::store::StoreResult<()> {
+        self.inner.delete(ctx, id).await
+    }
+
+    async fn list(
+        &self,
+        ctx: &CallerContext,
+        filter: &crate::store::Filter,
+    ) -> crate::store::StoreResult<Vec<Memory>> {
+        self.inner.list(ctx, filter).await
+    }
+
+    async fn search(
+        &self,
+        ctx: &CallerContext,
+        query: &str,
+        filter: &crate::store::Filter,
+    ) -> crate::store::StoreResult<Vec<Memory>> {
+        self.inner.search(ctx, query, filter).await
+    }
+
+    async fn verify(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+    ) -> crate::store::StoreResult<crate::store::VerifyReport> {
+        self.inner.verify(ctx, id).await
+    }
+
+    async fn link(
+        &self,
+        ctx: &CallerContext,
+        link: &crate::models::MemoryLink,
+    ) -> crate::store::StoreResult<()> {
+        self.inner.link(ctx, link).await
+    }
+
+    async fn restore_link(
+        &self,
+        ctx: &CallerContext,
+        link: &crate::models::MemoryLink,
+        gates: crate::portability::link_restore::LinkRestoreGates,
+        tally: &mut crate::portability::link_restore::LinkAdmission,
+        warnings: &mut Vec<String>,
+    ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
+        self.inner
+            .restore_link(ctx, link, gates, tally, warnings)
+            .await
+    }
+
+    async fn list_links(
+        &self,
+        namespace: Option<&str>,
+    ) -> crate::store::StoreResult<Vec<crate::models::MemoryLink>> {
+        self.inner.list_links(namespace).await
+    }
+
+    async fn restore_or_conflict(
+        &self,
+        ctx: &CallerContext,
+        memory: &Memory,
+    ) -> crate::store::StoreResult<String> {
+        if self.fail_restore.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(StoreError::Backend(crate::store::BoxBackendError::new(
+                "injected rollback restore failure (#3190 fail-closed test)",
+            )));
+        }
+        self.inner.restore_or_conflict(ctx, memory).await
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreBatchEmbed for RollbackFailStore {
+    async fn get_embedding_with_space(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+    ) -> crate::store::StoreResult<Option<(Vec<f32>, Option<String>)>> {
+        self.inner.get_embedding_with_space(ctx, id).await
+    }
+}
+
+impl crate::store::MemoryStoreSafety for RollbackFailStore {}
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreIdentity for RollbackFailStore {
+    async fn register_agent(
+        &self,
+        ctx: &CallerContext,
+        agent: &crate::models::AgentRegistration,
+    ) -> crate::store::StoreResult<()> {
+        self.inner.register_agent(ctx, agent).await
+    }
+}
+
+impl crate::store::MemoryStoreCoordination for RollbackFailStore {}
+
+impl crate::store::MemoryStoreGovernance for RollbackFailStore {}
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreArchivePortability for RollbackFailStore {
     async fn read_atom_columns(
         &self,
         _ctx: &crate::store::CallerContext,
@@ -557,95 +686,12 @@ impl MemoryStore for RollbackFailStore {
             capability: "IMPORT_ROWS".to_string(),
         })
     }
+}
 
-    fn capabilities(&self) -> crate::store::Capabilities {
-        self.inner.capabilities()
-    }
-    async fn store(
-        &self,
-        ctx: &CallerContext,
-        memory: &Memory,
-    ) -> crate::store::StoreResult<String> {
-        self.inner.store(ctx, memory).await
-    }
-    async fn get(&self, ctx: &CallerContext, id: &str) -> crate::store::StoreResult<Memory> {
-        if self.fail_verify.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(StoreError::NotFound { id: id.to_string() });
-        }
-        self.inner.get(ctx, id).await
-    }
-    async fn update(
-        &self,
-        ctx: &CallerContext,
-        id: &str,
-        patch: crate::store::UpdatePatch,
-    ) -> crate::store::StoreResult<()> {
-        self.inner.update(ctx, id, patch).await
-    }
-    async fn delete(&self, ctx: &CallerContext, id: &str) -> crate::store::StoreResult<()> {
-        self.inner.delete(ctx, id).await
-    }
-    async fn list(
-        &self,
-        ctx: &CallerContext,
-        filter: &crate::store::Filter,
-    ) -> crate::store::StoreResult<Vec<Memory>> {
-        self.inner.list(ctx, filter).await
-    }
-    async fn search(
-        &self,
-        ctx: &CallerContext,
-        query: &str,
-        filter: &crate::store::Filter,
-    ) -> crate::store::StoreResult<Vec<Memory>> {
-        self.inner.search(ctx, query, filter).await
-    }
-    async fn verify(
-        &self,
-        ctx: &CallerContext,
-        id: &str,
-    ) -> crate::store::StoreResult<crate::store::VerifyReport> {
-        self.inner.verify(ctx, id).await
-    }
-    async fn link(
-        &self,
-        ctx: &CallerContext,
-        link: &crate::models::MemoryLink,
-    ) -> crate::store::StoreResult<()> {
-        self.inner.link(ctx, link).await
-    }
-    async fn restore_link(
-        &self,
-        ctx: &CallerContext,
-        link: &crate::models::MemoryLink,
-        gates: crate::portability::link_restore::LinkRestoreGates,
-        tally: &mut crate::portability::link_restore::LinkAdmission,
-        warnings: &mut Vec<String>,
-    ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
-        self.inner
-            .restore_link(ctx, link, gates, tally, warnings)
-            .await
-    }
-    async fn list_links(
-        &self,
-        namespace: Option<&str>,
-    ) -> crate::store::StoreResult<Vec<crate::models::MemoryLink>> {
-        self.inner.list_links(namespace).await
-    }
-    async fn register_agent(
-        &self,
-        ctx: &CallerContext,
-        agent: &crate::models::AgentRegistration,
-    ) -> crate::store::StoreResult<()> {
-        self.inner.register_agent(ctx, agent).await
-    }
-    async fn get_embedding_with_space(
-        &self,
-        ctx: &CallerContext,
-        id: &str,
-    ) -> crate::store::StoreResult<Option<(Vec<f32>, Option<String>)>> {
-        self.inner.get_embedding_with_space(ctx, id).await
-    }
+impl crate::store::MemoryStoreIntrospectionKg for RollbackFailStore {}
+
+#[async_trait::async_trait]
+impl crate::store::MemoryStoreCognition for RollbackFailStore {
     async fn consolidate(
         &self,
         ctx: &CallerContext,
@@ -670,6 +716,7 @@ impl MemoryStore for RollbackFailStore {
             )
             .await
     }
+
     async fn consolidate_with_expected_versions(
         &self,
         ctx: &CallerContext,
@@ -696,19 +743,11 @@ impl MemoryStore for RollbackFailStore {
             )
             .await
     }
-    async fn restore_or_conflict(
-        &self,
-        ctx: &CallerContext,
-        memory: &Memory,
-    ) -> crate::store::StoreResult<String> {
-        if self.fail_restore.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(StoreError::Backend(crate::store::BoxBackendError::new(
-                "injected rollback restore failure (#3190 fail-closed test)",
-            )));
-        }
-        self.inner.restore_or_conflict(ctx, memory).await
-    }
 }
+
+impl crate::store::MemoryStoreFederation for RollbackFailStore {}
+
+impl MemoryStore for RollbackFailStore {}
 
 #[tokio::test]
 async fn rollback_failure_halts_sweep_fail_closed_and_retains_summary_3190() {

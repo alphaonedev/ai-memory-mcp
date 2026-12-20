@@ -119,7 +119,7 @@ fn sqlite_admission_unchanged_without_a_record_stop_3481() {
 #[cfg(feature = "sal-postgres")]
 mod postgres {
     use super::{AGENT, CREATED_AT, SCOPE_RECORD_PLANE, attested_write_fingerprint};
-    use ai_memory::store::MemoryStore;
+    use ai_memory::store::MemoryStoreIdentity;
 
     async fn live() -> Option<ai_memory::store::postgres::PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")

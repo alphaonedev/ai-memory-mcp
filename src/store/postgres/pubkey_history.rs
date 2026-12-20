@@ -198,7 +198,8 @@ impl PostgresStore {
 #[cfg(test)]
 mod tests {
     use super::super::PostgresStore;
-    use crate::store::{CallerContext, MemoryStore as _, PoolConfig};
+    use crate::store::MemoryStoreIdentity;
+    use crate::store::{CallerContext, PoolConfig};
 
     #[tokio::test]
     async fn history_write_gate_does_not_reacquire_exhausted_pool_3464() {

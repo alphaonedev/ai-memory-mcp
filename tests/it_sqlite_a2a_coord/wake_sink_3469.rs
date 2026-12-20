@@ -28,6 +28,8 @@
 use crate::common::tmp_retain;
 #[allow(unused_imports)]
 use crate::wake_hub_harness;
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreArchivePortability;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -523,8 +525,6 @@ async fn a_forwarder_the_hub_refuses_delivers_nothing_3469() {
 #[cfg(feature = "sal")]
 #[tokio::test]
 async fn the_sqlite_sal_notify_funnel_reaches_the_hub_3469() {
-    use ai_memory::store::MemoryStore as _;
-
     let recipient = uid("gwen");
     let mut probe = hub_probe(&recipient);
     let sink = InProcessWakeSink::for_router(Arc::clone(&probe.router));

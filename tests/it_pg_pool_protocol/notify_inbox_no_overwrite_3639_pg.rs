@@ -12,7 +12,8 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, Filter, MemoryStore};
+use ai_memory::store::{CallerContext, Filter};
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreCore};
 
 const PG_URL_ENV: &str = "AI_MEMORY_TEST_POSTGRES_URL";
 

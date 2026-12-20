@@ -36,6 +36,8 @@
 use ai_memory::governance::audit::{
     JUDGE_KEY_DIR_ENV, RECORDER_KEY_DIR_ENV, STOPPER_KEY_DIR_ENV, WITNESS_KEY_DIR_ENV,
 };
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreArchivePortability;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -839,7 +841,7 @@ fn not_admin(action: &str) -> ai_memory::store::StoreError {
 #[cfg(feature = "sal")]
 #[tokio::test]
 async fn sidecar_methods_refuse_a_caller_that_is_not_admin_10411() {
-    use ai_memory::store::{CallerContext, MemoryStore as _};
+    use ai_memory::store::CallerContext;
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("own.db");
     seed(&path);

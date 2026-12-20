@@ -15,6 +15,8 @@
 //! own copy of the daemon key; every post-fix row comes from the production
 //! append path and the production mint.
 
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore, MemoryStoreIntrospectionKg};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -2068,8 +2070,8 @@ fn memory_capture_turn_unsigned_host_passes_verify_chain_10681() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn pg_link_invalidate_and_capture_turn_pass_verify_audit_trail_10681() {
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
     let Some(env) = postgres_env::PostgresTestEnv::new("pg_10681").await else {
         eprintln!("skip pg_10681: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;

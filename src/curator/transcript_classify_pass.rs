@@ -9,7 +9,7 @@
 //! each ("is this recovered turn actually a `Decision` / `Claim` / `Event`
 //! …?"), and — when the LLM returns a refined kind — re-tags the memory's
 //! `memory_kind` through the dedicated, audited
-//! [`MemoryStore::reclassify_memory_kind`] path (emits a signed
+//! [`crate::store::MemoryStoreBatchEmbed::reclassify_memory_kind`] path (emits a signed
 //! `memory.reclassified` audit row; `reflection` / `persona` kinds are
 //! protected from being clobbered).
 //!
@@ -66,7 +66,7 @@ pub struct TranscriptClassifyReport {
 
 /// Curator transcript-classify pass. Reads recovered Observations through
 /// [`MemoryStore::list`] (tag-filtered) and writes through the audited
-/// [`MemoryStore::reclassify_memory_kind`]. Backend-agnostic.
+/// [`crate::store::MemoryStoreBatchEmbed::reclassify_memory_kind`]. Backend-agnostic.
 pub(crate) struct TranscriptClassifyPass<'a> {
     store: &'a dyn MemoryStore,
     /// #9220 — curator read/write context as an ordinary agent (no visibility

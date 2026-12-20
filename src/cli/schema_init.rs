@@ -664,7 +664,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires running postgres; see comment above for the recipe"]
     async fn schema_init_postgres_embedding_dim_conversion() {
-        use crate::store::{CallerContext, MemoryStore, StoreError};
+        use crate::store::{CallerContext, MemoryStoreIdentity, StoreError};
 
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
             .expect("AI_MEMORY_TEST_POSTGRES_URL must be set");

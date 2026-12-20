@@ -23,6 +23,8 @@ use crate::key_dir_sandbox;
 //
 #[allow(unused_imports)]
 use crate::pg_barrier;
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreIdentity;
 //
 #[allow(unused_imports)]
 use crate::common::tmp_retain;
@@ -1297,7 +1299,7 @@ async fn sqlite_genesis_after_bind_preserves_agent_row_10197() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn postgres_genesis_after_bind_succeeds_and_preserves_agent_row_10196() {
-    use ai_memory::store::{CallerContext, MemoryStore as _};
+    use ai_memory::store::CallerContext;
 
     let (mut state, _file) = build_app_fixture();
     let (_scratch, pg_store, pool) = open_scratch_pg_10109().await;
@@ -2135,7 +2137,7 @@ async fn postgres_armed_bind_matrix_admin_and_non_admin_10109() {
 #[cfg(feature = "sal")]
 #[tokio::test]
 async fn sqlite_sal_lineage_refusal_preserves_typed_cause_10227() {
-    use ai_memory::store::{CallerContext, MemoryStore as _, StoreError};
+    use ai_memory::store::{CallerContext, StoreError};
 
     let _dir = fresh_dir();
     let (router, file) = build_router_fixture();
@@ -3052,7 +3054,7 @@ async fn sqlite_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn postgres_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
-    use ai_memory::store::{CallerContext, MemoryStore as _};
+    use ai_memory::store::CallerContext;
 
     let (mut state, _file) = build_app_fixture();
     let (_scratch_pg, pg_store, pool) = open_scratch_pg_10109().await;
@@ -3756,7 +3758,7 @@ async fn sqlite_flat_only_same_key_guardian_recovery_preserves_agent_row_10368()
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn postgres_flat_only_same_key_guardian_recovery_preserves_agent_row_10368() {
-    use ai_memory::store::{CallerContext, MemoryStore as _};
+    use ai_memory::store::CallerContext;
 
     let _env_lock = GUARDIAN_ENV_LOCK_10368.lock().await;
     let (mut state, _file) = build_app_fixture();
@@ -4243,7 +4245,7 @@ async fn sqlite_flat_only_missing_bound_at_falls_back_to_created_at_10370() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn postgres_flat_only_backfill_rejects_invalid_bound_at_10369() {
-    use ai_memory::store::{CallerContext, MemoryStore as _, StoreError};
+    use ai_memory::store::{CallerContext, StoreError};
 
     let (mut state, _file) = build_app_fixture();
     let (_scratch_pg, pg_store, pool) = open_scratch_pg_10109().await;
@@ -4400,8 +4402,6 @@ async fn postgres_flat_only_backfill_rejects_invalid_bound_at_10369() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn postgres_flat_only_missing_bound_at_falls_back_to_created_at_10370() {
-    use ai_memory::store::MemoryStore as _;
-
     let (mut state, _file) = build_app_fixture();
     let (_scratch_pg, pg_store, pool) = open_scratch_pg_10109().await;
     let store_arc = Arc::new(pg_store);

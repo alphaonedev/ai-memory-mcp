@@ -14,6 +14,33 @@ use super::{
     rustls_pki_pem_iter_certs, rustls_pki_pem_parse_private_key,
 };
 
+/// Eagerly parse and validate a PEM-encoded X.509 certificate (or bundle)
+/// before calling `reqwest::Certificate::from_pem`, because under `reqwest`
+/// 0.12 + `rustls`, `Certificate::from_pem` defers decoding until
+/// `ClientBuilder::build()` (#10777).
+///
+/// # Errors
+/// Returns an error if the input lacks a `-----BEGIN ` marker, fails PEM
+/// decoding, contains no `CERTIFICATE` block, or any certificate fails full
+/// X.509 DER parsing.
+pub(crate) fn parse_validated_ca_certificate(pem: &[u8]) -> Result<reqwest::Certificate> {
+    if !pem.windows(11).any(|w| w == b"-----BEGIN ") {
+        anyhow::bail!("input contains no PEM `-----BEGIN ` marker");
+    }
+    let certs = rustls_pki_pem_iter_certs(pem)?;
+    for cert in &certs {
+        let (remaining, _) = x509_parser::parse_x509_certificate(cert.as_ref())
+            .map_err(|e| anyhow::anyhow!("invalid X.509 certificate DER: {e}"))?;
+        if !remaining.is_empty() {
+            anyhow::bail!(
+                "invalid X.509 certificate DER: {} trailing byte(s)",
+                remaining.len()
+            );
+        }
+    }
+    reqwest::Certificate::from_pem(pem).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
 /// Whether outbound peer server-cert verification is REQUIRED (#2448).
 ///
 /// Uses the house default-ON federation-knob grammar: disabled only by an

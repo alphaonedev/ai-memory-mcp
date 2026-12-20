@@ -134,8 +134,8 @@ fn sqlite_kg_query_traverses_all_nine_relations_2792() {
 mod pg {
     use super::*;
     use ai_memory::models::MemoryLink;
-    use ai_memory::store::MemoryStore;
     use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{MemoryStoreCore, MemoryStoreIntrospectionKg};
 
     fn pg_url() -> Option<String> {
         std::env::var("AI_MEMORY_TEST_AGE_URL")
@@ -243,7 +243,7 @@ mod pg {
             expected.insert(rel.as_str().to_string());
         }
 
-        let rows = MemoryStore::kg_query(&store, &src, 1, false)
+        let rows = ai_memory::store::MemoryStoreIntrospectionKg::kg_query(&store, &src, 1, false)
             .await
             .expect("kg_query");
         let got: std::collections::BTreeSet<String> =
@@ -300,7 +300,7 @@ mod pg {
             .expect("link");
 
         // Current-view BEFORE invalidation: the supersedes edge is traversed.
-        let before = MemoryStore::kg_query(&store, &src, 3, false)
+        let before = ai_memory::store::MemoryStoreIntrospectionKg::kg_query(&store, &src, 3, false)
             .await
             .expect("kg_query before");
         assert!(
@@ -316,7 +316,7 @@ mod pg {
         assert!(res.found, "invalidate_link must find the supersedes edge");
 
         // Current-view AFTER invalidation: the edge MUST be excluded (#1689).
-        let after = MemoryStore::kg_query(&store, &src, 3, false)
+        let after = ai_memory::store::MemoryStoreIntrospectionKg::kg_query(&store, &src, 3, false)
             .await
             .expect("kg_query after");
         assert!(
@@ -327,7 +327,7 @@ mod pg {
         );
 
         // include_invalidated=true lifts the filter — the edge is visible again.
-        let history = MemoryStore::kg_query(&store, &src, 3, true)
+        let history = ai_memory::store::MemoryStoreIntrospectionKg::kg_query(&store, &src, 3, true)
             .await
             .expect("kg_query history");
         assert!(

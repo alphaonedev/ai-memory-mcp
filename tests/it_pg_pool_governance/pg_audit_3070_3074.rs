@@ -29,7 +29,9 @@
 
 use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier};
 use ai_memory::store::postgres::{DEFAULT_STATEMENT_TIMEOUT_SECS, PostgresStore};
-use ai_memory::store::{CallerContext, Filter, MemoryStore};
+use ai_memory::store::{CallerContext, Filter};
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
 
 fn postgres_url() -> Option<String> {
     std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()

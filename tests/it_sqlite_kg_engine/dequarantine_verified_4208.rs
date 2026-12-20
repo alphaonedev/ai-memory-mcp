@@ -9,7 +9,8 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier};
-use ai_memory::store::{CallerContext, MemoryStore, sqlite::SqliteStore};
+use ai_memory::store::{CallerContext, sqlite::SqliteStore};
+use ai_memory::store::{MemoryStoreCore, MemoryStoreSafety};
 use serde_json::json;
 
 const TEST_ID_4208: &str = "m-4208-unit";

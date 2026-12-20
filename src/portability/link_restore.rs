@@ -16,7 +16,7 @@
 //!
 //! The lanes: the Portability-v2 live and archived loops
 //! (`portability::import`), the `cli::io` v2 path and its legacy loop, the
-//! SQLite admin import and, through [`crate::store::MemoryStore::restore_link`],
+//! SQLite admin import and, through [`crate::store::MemoryStoreCore::restore_link`],
 //! the Postgres admin import.
 
 use std::collections::HashMap;
@@ -660,7 +660,7 @@ impl LinkRestoreOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkRestoreGates {
     /// An import (the admin import, the CLI import): the gates
-    /// [`crate::store::MemoryStore::link`] runs, on the caller's principal.
+    /// [`crate::store::MemoryStoreCore::link`] runs, on the caller's principal.
     Import,
     /// The cross-backend migrate (`crate::migrate`): the gates the
     /// federation-inbound write runs (no lineage wall-clock guard, #3435).
@@ -717,7 +717,7 @@ pub fn restore_live_link(
 
 /// [`restore_live_link`] behind the same gates the historical `create_link`
 /// funnel ran, for the `cli::io` legacy loop, the SQLite admin import and
-/// [`crate::store::MemoryStore::restore_link`] on SQLite: the record-stop and
+/// [`crate::store::MemoryStoreCore::restore_link`] on SQLite: the record-stop and
 /// audit-trail fence, the link permission and lineage-acyclicity checks
 /// (`validate_link_pre_create`) and the endpoint-presence check with its
 /// typed `MemoryNotFound`.
@@ -1092,7 +1092,7 @@ pub fn restore_sync_links(
 }
 
 /// The Postgres (or any SAL store) admin import's link loop: each link
-/// through [`crate::store::MemoryStore::restore_link`], counted in a
+/// through [`crate::store::MemoryStoreCore::restore_link`], counted in a
 /// [`LinkReceipt`]. A store without `RESTORE_LINK` is ONE refusal naming how
 /// many links were not restored, never an error part-way through the batch
 /// (3-agent vote (71472661) T-6); the memories the request carried stay

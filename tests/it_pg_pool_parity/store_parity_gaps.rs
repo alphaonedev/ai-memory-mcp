@@ -72,6 +72,8 @@
 use ai_memory::db;
 use ai_memory::models::{Memory, Tier};
 use ai_memory::observations;
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreCore, MemoryStoreGovernance};
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -850,7 +852,6 @@ fn sqlite_update_inside_caller_transaction_does_not_nest_1725() {
 #[cfg(feature = "sal")]
 #[tokio::test]
 async fn sqlite_trait_update_bumps_version_1024() {
-    use ai_memory::store::MemoryStore;
     let tmp = tempfile::tempdir().expect("tempdir");
     let store = ai_memory::store::sqlite::SqliteStore::open(tmp.path().join("trait-update.db"))
         .expect("open SqliteStore");
@@ -941,7 +942,6 @@ async fn sqlite_trait_update_bumps_version_1024() {
 #[cfg(feature = "sal")]
 #[tokio::test]
 async fn sqlite_charge_update_growth_no_charge_arms_2378() {
-    use ai_memory::store::MemoryStore;
     let tmp = tempfile::tempdir().expect("tempdir");
     let store = ai_memory::store::sqlite::SqliteStore::open(tmp.path().join("grow-2378.db"))
         .expect("open SqliteStore");
@@ -1015,6 +1015,7 @@ mod postgres_side {
         verify_gap_2221_supersede_rearchive_lastwins_sqlite,
     };
     use ai_memory::models::Memory;
+    use ai_memory::store::MemoryStoreArchivePortability;
     use ai_memory::store::postgres::PostgresStore;
 
     /// RAII snapshot/restore guard for a single process-wide environment
@@ -1105,7 +1106,7 @@ mod postgres_side {
         // Postgres-side: seed a row, drive the version gate.
         let ctx = ai_memory::store::CallerContext::for_agent("parity-test");
         let mem = sample_memory(&format!("pg-g1-{run}"));
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &mem)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &mem)
             .await
             .expect("seed store");
 
@@ -1147,7 +1148,7 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_charge_update_growth_over_cap_returns_quota_exceeded_2378() {
-        use ai_memory::store::{MemoryStore, StoreError};
+        use ai_memory::store::StoreError;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -1156,16 +1157,20 @@ mod postgres_side {
 
         // A shrink / no-op charges nothing.
         let owner_noop = "pg-grow-noop-2378";
-        let z = MemoryStore::charge_update_growth(&pg, &ctx, owner_noop, ns, 500, 100)
-            .await
-            .expect("shrink is a no-op");
+        let z = ai_memory::store::MemoryStoreGovernance::charge_update_growth(
+            &pg, &ctx, owner_noop, ns, 500, 100,
+        )
+        .await
+        .expect("shrink is a no-op");
         assert_eq!(z, 0, "shrink/no-op must charge zero");
 
         // A within-cap growth charges the delta and returns it.
         let owner_ok = "pg-grow-ok-2378";
-        let d = MemoryStore::charge_update_growth(&pg, &ctx, owner_ok, ns, 0, 128)
-            .await
-            .expect("within-cap growth charges");
+        let d = ai_memory::store::MemoryStoreGovernance::charge_update_growth(
+            &pg, &ctx, owner_ok, ns, 0, 128,
+        )
+        .await
+        .expect("within-cap growth charges");
         assert_eq!(d, 128, "within-cap growth returns the charged delta");
         // Compensating refund keeps the shared pg row from accumulating
         // across repeated --ignored runs.
@@ -1176,9 +1181,11 @@ mod postgres_side {
         // always exceeds a 100 MiB ceiling).
         let owner_cap = "pg-grow-cap-2378";
         let over = 200 * 1024 * 1024;
-        let err = MemoryStore::charge_update_growth(&pg, &ctx, owner_cap, ns, 0, over)
-            .await
-            .expect_err("growth past cap must be refused");
+        let err = ai_memory::store::MemoryStoreGovernance::charge_update_growth(
+            &pg, &ctx, owner_cap, ns, 0, over,
+        )
+        .await
+        .expect_err("growth past cap must be refused");
         match err {
             StoreError::QuotaExceeded { limit, .. } => {
                 assert_eq!(
@@ -1216,7 +1223,7 @@ mod postgres_side {
         let admin_ctx = ai_memory::store::CallerContext::for_admin("parity-test");
         let mut mem = sample_memory(&format!("pg-g1725-{run}"));
         mem.content = "content-v1".to_string();
-        ai_memory::store::MemoryStore::store(&pg, &admin_ctx, &mem)
+        ai_memory::store::MemoryStoreCore::store(&pg, &admin_ctx, &mem)
             .await
             .expect("seed store");
 
@@ -1272,7 +1279,7 @@ mod postgres_side {
         // Non-content edit (priority only) archives NOTHING.
         let mut mem2 = sample_memory(&format!("pg-g1725-b-{run}"));
         mem2.content = "stable content".to_string();
-        ai_memory::store::MemoryStore::store(&pg, &admin_ctx, &mem2)
+        ai_memory::store::MemoryStoreCore::store(&pg, &admin_ctx, &mem2)
             .await
             .expect("seed store");
         let p3 = ai_memory::store::UpdatePatch {
@@ -1315,7 +1322,7 @@ mod postgres_side {
         let mut mem = sample_memory(&format!("pg-g2221-{run}"));
         mem.content = "content-v1".to_string();
         mem.metadata = serde_json::json!({ "agent_id": "parity-test" });
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &mem)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &mem)
             .await
             .expect("seed store");
 
@@ -1404,7 +1411,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_archive_restore_carries_encrypted_envelope_1728() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -1416,7 +1422,7 @@ mod postgres_side {
         let admin_ctx = ai_memory::store::CallerContext::for_admin("parity-test-1728");
         let run = uuid::Uuid::new_v4().simple().to_string();
         let mem = sample_memory(&format!("pg-1728-env-{run}"));
-        MemoryStore::store(&pg, &admin_ctx, &mem)
+        ai_memory::store::MemoryStoreCore::store(&pg, &admin_ctx, &mem)
             .await
             .expect("seed store");
 
@@ -1475,7 +1481,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_commit_b_on_path_seals_and_get_decrypts_228() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -1494,7 +1499,7 @@ mod postgres_side {
         mem.content = plaintext.to_string();
         mem.metadata = serde_json::json!({ "agent_id": agent });
         let admin_ctx = ai_memory::store::CallerContext::for_admin("parity-test-228");
-        let id = MemoryStore::store(&pg, &admin_ctx, &mem)
+        let id = ai_memory::store::MemoryStoreCore::store(&pg, &admin_ctx, &mem)
             .await
             .expect("store under encryption");
 
@@ -1512,7 +1517,9 @@ mod postgres_side {
         assert!(envelope.is_some(), "encrypted_envelope must be non-NULL");
 
         // get transparently decrypts.
-        let fetched = MemoryStore::get(&pg, &admin_ctx, &id).await.expect("get");
+        let fetched = ai_memory::store::MemoryStoreCore::get(&pg, &admin_ctx, &id)
+            .await
+            .expect("get");
         assert_eq!(
             fetched.content, plaintext,
             "#228 Commit B (pg): get must recover the plaintext"
@@ -1534,7 +1541,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_store_batch_seals_content_2288() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -1554,9 +1560,13 @@ mod postgres_side {
         mem.metadata = serde_json::json!({ "agent_id": agent });
         let admin_ctx = ai_memory::store::CallerContext::for_admin("parity-test-2288");
 
-        let ids = MemoryStore::store_batch(&pg, &admin_ctx, std::slice::from_ref(&mem))
-            .await
-            .expect("store_batch under encryption");
+        let ids = ai_memory::store::MemoryStoreBatchEmbed::store_batch(
+            &pg,
+            &admin_ctx,
+            std::slice::from_ref(&mem),
+        )
+        .await
+        .expect("store_batch under encryption");
         assert_eq!(ids.len(), 1, "one id returned");
         let id = ids[0].clone();
 
@@ -1568,7 +1578,9 @@ mod postgres_side {
                 .await
                 .expect("raw read");
         // get transparently decrypts.
-        let fetched = MemoryStore::get(&pg, &admin_ctx, &id).await.expect("get");
+        let fetched = ai_memory::store::MemoryStoreCore::get(&pg, &admin_ctx, &id)
+            .await
+            .expect("get");
 
         // Teardown FIRST so an assertion failure below never leaks the row.
         let _ = sqlx::query("DELETE FROM memories WHERE id = $1")
@@ -1622,14 +1634,13 @@ mod postgres_side {
         id: &str,
         ctx: &ai_memory::store::CallerContext,
     ) -> (String, Option<Vec<u8>>, String) {
-        use ai_memory::store::MemoryStore;
         let (raw_content, envelope): (String, Option<Vec<u8>>) =
             sqlx::query_as("SELECT content, encrypted_envelope FROM memories WHERE id = $1")
                 .bind(id)
                 .fetch_one(pg.pool())
                 .await
                 .expect("raw read");
-        let decrypted = MemoryStore::get(pg, ctx, id)
+        let decrypted = ai_memory::store::MemoryStoreCore::get(pg, ctx, id)
             .await
             .map_or_default(|m| m.content);
         let _ = sqlx::query("DELETE FROM memories WHERE id = $1")
@@ -1662,7 +1673,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_store_with_embedding_seals_content_2292() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -1682,9 +1692,11 @@ mod postgres_side {
         let mut mem = sample_memory(&format!("pg-2292-swe-on-{run}"));
         mem.content = plaintext.to_string();
         mem.metadata = serde_json::json!({ "agent_id": agent });
-        let id = MemoryStore::store_with_embedding(&pg, &admin_ctx, &mem, None, None)
-            .await
-            .expect("store_with_embedding under encryption");
+        let id = ai_memory::store::MemoryStoreCore::store_with_embedding(
+            &pg, &admin_ctx, &mem, None, None,
+        )
+        .await
+        .expect("store_with_embedding under encryption");
         let (raw, env, dec) = seal_probe_2292(&pg, &id, &admin_ctx).await;
         assert_sealed_2292(&raw, env.as_ref(), &dec, plaintext);
 
@@ -1696,9 +1708,11 @@ mod postgres_side {
         let mut mem_off = sample_memory(&format!("pg-2292-swe-off-{run}"));
         mem_off.content = off_plain.to_string();
         mem_off.metadata = serde_json::json!({ "agent_id": agent });
-        let off_id = MemoryStore::store_with_embedding(&pg, &admin_ctx, &mem_off, None, None)
-            .await
-            .expect("store_with_embedding, gate off");
+        let off_id = ai_memory::store::MemoryStoreCore::store_with_embedding(
+            &pg, &admin_ctx, &mem_off, None, None,
+        )
+        .await
+        .expect("store_with_embedding, gate off");
         let (raw_off, env_off, dec_off) = seal_probe_2292(&pg, &off_id, &admin_ctx).await;
         assert_eq!(
             raw_off, off_plain,
@@ -1718,7 +1732,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_apply_remote_memory_seals_content_2292() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -1738,9 +1751,10 @@ mod postgres_side {
         let mut mem = sample_memory(&format!("pg-2292-remote-on-{run}"));
         mem.content = plaintext.to_string();
         mem.metadata = serde_json::json!({ "agent_id": agent });
-        let id = MemoryStore::apply_remote_memory(&pg, &admin_ctx, &mem)
-            .await
-            .expect("apply_remote_memory under encryption");
+        let id =
+            ai_memory::store::MemoryStoreFederation::apply_remote_memory(&pg, &admin_ctx, &mem)
+                .await
+                .expect("apply_remote_memory under encryption");
         let (raw, env, dec) = seal_probe_2292(&pg, &id, &admin_ctx).await;
         assert_sealed_2292(&raw, env.as_ref(), &dec, plaintext);
 
@@ -1752,9 +1766,10 @@ mod postgres_side {
         let mut mem_off = sample_memory(&format!("pg-2292-remote-off-{run}"));
         mem_off.content = off_plain.to_string();
         mem_off.metadata = serde_json::json!({ "agent_id": agent });
-        let off_id = MemoryStore::apply_remote_memory(&pg, &admin_ctx, &mem_off)
-            .await
-            .expect("apply_remote_memory, gate off");
+        let off_id =
+            ai_memory::store::MemoryStoreFederation::apply_remote_memory(&pg, &admin_ctx, &mem_off)
+                .await
+                .expect("apply_remote_memory, gate off");
         let (raw_off, env_off, _dec) = seal_probe_2292(&pg, &off_id, &admin_ctx).await;
         assert_eq!(
             raw_off, off_plain,
@@ -1781,7 +1796,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_list_memories_updated_since_decrypts_for_send_2303() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -1804,9 +1818,11 @@ mod postgres_side {
         let mut mem = sample_memory(&format!("pg-2303-fed-send-{run}"));
         mem.content = plaintext.to_string();
         mem.metadata = serde_json::json!({ "agent_id": agent });
-        let id = MemoryStore::store_with_embedding(&pg, &admin_ctx, &mem, None, None)
-            .await
-            .expect("store under encryption");
+        let id = ai_memory::store::MemoryStoreCore::store_with_embedding(
+            &pg, &admin_ctx, &mem, None, None,
+        )
+        .await
+        .expect("store under encryption");
 
         // Sanity: the on-disk row IS sealed before the send-path read.
         let (raw, env): (String, Option<Vec<u8>>) =
@@ -1825,9 +1841,13 @@ mod postgres_side {
         );
 
         // The federation SEND path itself.
-        let sent = MemoryStore::list_memories_updated_since(&pg, Some(&since_ts), 5000)
-            .await
-            .expect("list_memories_updated_since");
+        let sent = ai_memory::store::MemoryStoreFederation::list_memories_updated_since(
+            &pg,
+            Some(&since_ts),
+            5000,
+        )
+        .await
+        .expect("list_memories_updated_since");
         let wire = sent.iter().find(|m| m.id == id).map(|m| m.content.clone());
 
         // Teardown before asserting (shared DB, #2287 convention).
@@ -1851,7 +1871,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_capture_turn_seals_content_2292() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -1889,9 +1908,11 @@ mod postgres_side {
             recovered_at_ms: 0,
             signed_event: ev,
         };
-        let res = MemoryStore::capture_turn_idempotent(&pg, &admin_ctx, &write)
-            .await
-            .expect("capture_turn under encryption");
+        let res = ai_memory::store::MemoryStoreBatchEmbed::capture_turn_idempotent(
+            &pg, &admin_ctx, &write,
+        )
+        .await
+        .expect("capture_turn under encryption");
         let (raw, env, dec) = seal_probe_2292(&pg, &res.memory_id, &admin_ctx).await;
         // Best-effort dedup-row cleanup so re-runs stay isolated.
         let _ = sqlx::query("DELETE FROM transcript_line_dedup WHERE host_session_id = $1")
@@ -1905,7 +1926,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_recover_turn_seals_content_2292() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -1935,9 +1955,11 @@ mod postgres_side {
             host_turn_index: None,
             recovered_at_ms: 0,
         };
-        let res = MemoryStore::recover_turn_idempotent(&pg, &admin_ctx, &write)
-            .await
-            .expect("recover_turn under encryption");
+        let res = ai_memory::store::MemoryStoreBatchEmbed::recover_turn_idempotent(
+            &pg, &admin_ctx, &write,
+        )
+        .await
+        .expect("recover_turn under encryption");
         let (raw, env, dec) = seal_probe_2292(&pg, &res.memory_id, &admin_ctx).await;
         let _ = sqlx::query("DELETE FROM transcript_line_dedup WHERE sha256 = $1")
             .bind(norm)
@@ -1951,7 +1973,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_reflect_seals_content_2292() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -1972,7 +1993,7 @@ mod postgres_side {
         src.namespace.clone_from(&ns);
         src.content = "source body".to_string();
         src.metadata = serde_json::json!({ "agent_id": agent });
-        let src_id = MemoryStore::store(&pg, &admin_ctx, &src)
+        let src_id = ai_memory::store::MemoryStoreCore::store(&pg, &admin_ctx, &src)
             .await
             .expect("store reflect source");
 
@@ -2007,7 +2028,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_consolidate_seals_content_2292() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -2027,12 +2047,12 @@ mod postgres_side {
         src.namespace.clone_from(&ns);
         src.content = "source body".to_string();
         src.metadata = serde_json::json!({ "agent_id": agent });
-        let src_id = MemoryStore::store(&pg, &admin_ctx, &src)
+        let src_id = ai_memory::store::MemoryStoreCore::store(&pg, &admin_ctx, &src)
             .await
             .expect("store consolidate source");
 
         let plaintext = "pg SENSITIVE 2292 consolidated summary";
-        let id = MemoryStore::consolidate(
+        let id = ai_memory::store::MemoryStoreCognition::consolidate(
             &pg,
             &admin_ctx,
             std::slice::from_ref(&src_id),
@@ -2059,7 +2079,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_supersede_seals_content_2292() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -2077,7 +2096,7 @@ mod postgres_side {
         let mut orig = sample_memory(&format!("pg-2292-supersede-{run}"));
         orig.content = "original body".to_string();
         orig.metadata = serde_json::json!({ "agent_id": agent });
-        let old_id = MemoryStore::store(&pg, &admin_ctx, &orig)
+        let old_id = ai_memory::store::MemoryStoreCore::store(&pg, &admin_ctx, &orig)
             .await
             .expect("store supersede original");
 
@@ -2110,7 +2129,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_merge_inbound_seals_content_2292() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -2129,7 +2147,7 @@ mod postgres_side {
         let mut orig = sample_memory(&format!("pg-2292-merge-{run}"));
         orig.content = "original body".to_string();
         orig.metadata = serde_json::json!({ "agent_id": agent });
-        let id = MemoryStore::store(&pg, &admin_ctx, &orig)
+        let id = ai_memory::store::MemoryStoreCore::store(&pg, &admin_ctx, &orig)
             .await
             .expect("store merge original");
 
@@ -2140,9 +2158,11 @@ mod postgres_side {
         inbound.id = id.clone();
         inbound.content = plaintext.to_string();
         inbound.updated_at = (chrono::Utc::now() + chrono::Duration::seconds(30)).to_rfc3339();
-        let merged_id = MemoryStore::merge_inbound(&pg, &admin_ctx, &inbound, false)
-            .await
-            .expect("merge_inbound under encryption");
+        let merged_id = ai_memory::store::MemoryStoreFederation::merge_inbound(
+            &pg, &admin_ctx, &inbound, false,
+        )
+        .await
+        .expect("merge_inbound under encryption");
         assert_eq!(merged_id, id, "merge resolves the same-id UPDATE path");
         let (raw, env, dec) = seal_probe_2292(&pg, &id, &admin_ctx).await;
         assert_sealed_2292(&raw, env.as_ref(), &dec, plaintext);
@@ -2161,7 +2181,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_update_seals_content_2292() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -2180,7 +2199,7 @@ mod postgres_side {
         let mut orig = sample_memory(&format!("pg-2292-update-{run}"));
         orig.content = "original V1 body".to_string();
         orig.metadata = serde_json::json!({ "agent_id": agent });
-        let id = MemoryStore::store(&pg, &admin_ctx, &orig)
+        let id = ai_memory::store::MemoryStoreCore::store(&pg, &admin_ctx, &orig)
             .await
             .expect("store V1");
 
@@ -2190,7 +2209,7 @@ mod postgres_side {
             content: Some(v2.to_string()),
             ..Default::default()
         };
-        MemoryStore::update(&pg, &admin_ctx, &id, patch)
+        ai_memory::store::MemoryStoreCore::update(&pg, &admin_ctx, &id, patch)
             .await
             .expect("update V2 under encryption");
         let (raw_c, env_c): (String, Option<Vec<u8>>) =
@@ -2199,7 +2218,7 @@ mod postgres_side {
                 .fetch_one(pg.pool())
                 .await
                 .expect("raw after content patch");
-        let got_v2 = MemoryStore::get(&pg, &admin_ctx, &id)
+        let got_v2 = ai_memory::store::MemoryStoreCore::get(&pg, &admin_ctx, &id)
             .await
             .map_or_default(|m| m.content);
 
@@ -2208,7 +2227,7 @@ mod postgres_side {
             priority: Some(7),
             ..Default::default()
         };
-        MemoryStore::update(&pg, &admin_ctx, &id, meta_patch)
+        ai_memory::store::MemoryStoreCore::update(&pg, &admin_ctx, &id, meta_patch)
             .await
             .expect("metadata-only update");
         let (raw_m, env_m): (String, Option<Vec<u8>>) =
@@ -2217,7 +2236,7 @@ mod postgres_side {
                 .fetch_one(pg.pool())
                 .await
                 .expect("raw after metadata patch");
-        let got_after_meta = MemoryStore::get(&pg, &admin_ctx, &id)
+        let got_after_meta = ai_memory::store::MemoryStoreCore::get(&pg, &admin_ctx, &id)
             .await
             .map_or_default(|m| m.content);
 
@@ -2271,7 +2290,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_store_batch_persists_kind_provenance_2289() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -2281,9 +2299,13 @@ mod postgres_side {
         mem.metadata = serde_json::json!({ "kind_provenance": "regex" });
         let admin_ctx = ai_memory::store::CallerContext::for_admin("parity-test-2289");
 
-        let ids = MemoryStore::store_batch(&pg, &admin_ctx, std::slice::from_ref(&mem))
-            .await
-            .expect("store_batch");
+        let ids = ai_memory::store::MemoryStoreBatchEmbed::store_batch(
+            &pg,
+            &admin_ctx,
+            std::slice::from_ref(&mem),
+        )
+        .await
+        .expect("store_batch");
         let id = ids[0].clone();
 
         let kp: Option<String> =
@@ -2318,7 +2340,6 @@ mod postgres_side {
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_commit_b_wrong_key_fails_closed_on_read_228() {
         use ai_memory::encryption::{encrypt, get_or_create_keypair};
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else {
             return;
         };
@@ -2340,7 +2361,7 @@ mod postgres_side {
         mem.content = String::new();
         mem.metadata = serde_json::json!({ "agent_id": wrong_agent });
         let admin_ctx = ai_memory::store::CallerContext::for_admin("parity-test-228");
-        let id = MemoryStore::store(&pg, &admin_ctx, &mem)
+        let id = ai_memory::store::MemoryStoreCore::store(&pg, &admin_ctx, &mem)
             .await
             .expect("store");
 
@@ -2352,7 +2373,7 @@ mod postgres_side {
             .await
             .expect("stamp mismatched envelope");
 
-        let result = MemoryStore::get(&pg, &admin_ctx, &id).await;
+        let result = ai_memory::store::MemoryStoreCore::get(&pg, &admin_ctx, &id).await;
         assert!(
             result.is_err(),
             "fail-closed (pg): an undecryptable envelope must error the read"
@@ -2377,12 +2398,12 @@ mod postgres_side {
         let ctx = ai_memory::store::CallerContext::for_agent("parity-test");
         let mut m1 = sample_memory(&format!("pg-g2-a-{run}"));
         m1.source_uri = Some(uri.clone());
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &m1)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &m1)
             .await
             .expect("seed store");
         let mut m2 = sample_memory(&format!("pg-g2-b-{run}"));
         m2.source_uri = Some(uri.clone());
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &m2)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &m2)
             .await
             .expect("seed store");
 
@@ -2417,10 +2438,10 @@ mod postgres_side {
         let rid = format!("pg-g3-r1-{run}");
         let m1 = sample_memory(&format!("pg-g3-1-{run}"));
         let m2 = sample_memory(&format!("pg-g3-2-{run}"));
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &m1)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &m1)
             .await
             .expect("seed store");
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &m2)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &m2)
             .await
             .expect("seed store");
 
@@ -2491,7 +2512,7 @@ mod postgres_side {
         }];
         mem.confidence_source = ai_memory::models::ConfidenceSource::AutoDerived;
         mem.entity_id = Some("ent-g5".to_string());
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &mem)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &mem)
             .await
             .expect("seed store");
 
@@ -2512,7 +2533,7 @@ mod postgres_side {
         assert_ne!(new_id, mem.id);
 
         // #1627 — the NEW row must carry the full provenance shape.
-        let new_row = ai_memory::store::MemoryStore::get(&pg, &ctx, &new_id)
+        let new_row = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &new_id)
             .await
             .expect("get superseding row");
         assert_eq!(new_row.content, "new content");
@@ -2572,10 +2593,10 @@ mod postgres_side {
         m2.content = "matching keyword payload".to_string();
         m2.metadata = serde_json::json!({ "agent_id": "parity-test" });
         m2.source_uri = Some(uri_b.clone());
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &m1)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &m1)
             .await
             .expect("seed store");
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &m2)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &m2)
             .await
             .expect("seed store");
 
@@ -2680,10 +2701,10 @@ mod postgres_side {
         // bypass_visibility = true).
         let ctx = ai_memory::store::CallerContext::for_admin("parity-test-1024");
         let mem = sample_memory(&format!("pg-1024-version-{run}"));
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &mem)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &mem)
             .await
             .expect("store seed");
-        let after_seed = ai_memory::store::MemoryStore::get(&pg, &ctx, &mem.id)
+        let after_seed = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &mem.id)
             .await
             .expect("get after seed");
         assert_eq!(
@@ -2695,10 +2716,10 @@ mod postgres_side {
             content: Some("first update".to_string()),
             ..ai_memory::store::UpdatePatch::default()
         };
-        ai_memory::store::MemoryStore::update(&pg, &ctx, &mem.id, patch1)
+        ai_memory::store::MemoryStoreCore::update(&pg, &ctx, &mem.id, patch1)
             .await
             .expect("trait update #1");
-        let after_1 = ai_memory::store::MemoryStore::get(&pg, &ctx, &mem.id)
+        let after_1 = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &mem.id)
             .await
             .expect("get");
         assert_eq!(
@@ -2711,10 +2732,10 @@ mod postgres_side {
             content: Some("second update".to_string()),
             ..ai_memory::store::UpdatePatch::default()
         };
-        ai_memory::store::MemoryStore::update(&pg, &ctx, &mem.id, patch2)
+        ai_memory::store::MemoryStoreCore::update(&pg, &ctx, &mem.id, patch2)
             .await
             .expect("trait update #2");
-        let after_2 = ai_memory::store::MemoryStore::get(&pg, &ctx, &mem.id)
+        let after_2 = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &mem.id)
             .await
             .expect("get");
         assert_eq!(
@@ -2756,10 +2777,10 @@ mod postgres_side {
         let mut m2 = sample_memory(&format!("pg-1030-bob-{run}"));
         m2.namespace.clone_from(&ns);
         m2.metadata = serde_json::json!({"agent_id": "ai:bob"});
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &m1)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &m1)
             .await
             .expect("seed store");
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &m2)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &m2)
             .await
             .expect("seed store");
 
@@ -2770,7 +2791,7 @@ mod postgres_side {
             __f.limit = 100;
             __f
         };
-        let hits = ai_memory::store::MemoryStore::list(&pg, &ctx, &filter)
+        let hits = ai_memory::store::MemoryStoreCore::list(&pg, &ctx, &filter)
             .await
             .expect("list with agent_id filter");
         assert!(
@@ -2819,11 +2840,11 @@ mod postgres_side {
         let mut mem = sample_memory(&format!("pg-1026-expired-{run}"));
         mem.tier = ai_memory::models::Tier::Short;
         mem.expires_at = Some(past.clone());
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &mem)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &mem)
             .await
             .expect("seed store");
 
-        let archived = ai_memory::store::MemoryStore::run_gc(&pg, true)
+        let archived = ai_memory::store::MemoryStoreArchivePortability::run_gc(&pg, true)
             .await
             .expect("run_gc");
         assert!(
@@ -2835,7 +2856,7 @@ mod postgres_side {
         // After GC commits, the expired memory MUST NOT exist in
         // the live `memories` table. `MemoryStore::get` returns
         // `Err(StoreError::NotFound { .. })` for missing rows.
-        let live = ai_memory::store::MemoryStore::get(&pg, &ctx, &mem.id).await;
+        let live = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &mem.id).await;
         assert!(
             live.is_err(),
             "#1026: expired memory MUST be deleted from live `memories` \
@@ -2864,21 +2885,27 @@ mod postgres_side {
         let mut mem = sample_memory(&format!("pg-1776-forget-{run}"));
         let ns = format!("parity-forget-1776-{run}");
         mem.namespace.clone_from(&ns);
-        ai_memory::store::MemoryStore::store(&pg, &ctx, &mem)
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &mem)
             .await
             .expect("seed store");
 
-        let deleted =
-            ai_memory::store::MemoryStore::forget(&pg, &ctx, Some(ns.as_str()), None, None, true)
-                .await
-                .expect("forget");
+        let deleted = ai_memory::store::MemoryStoreCognition::forget(
+            &pg,
+            &ctx,
+            Some(ns.as_str()),
+            None,
+            None,
+            true,
+        )
+        .await
+        .expect("forget");
         assert!(
             deleted >= 1,
             "#1776: forget(archive=true) MUST delete the fixture; got {deleted}"
         );
 
         // Deleted from live `memories`.
-        let live = ai_memory::store::MemoryStore::get(&pg, &ctx, &mem.id).await;
+        let live = ai_memory::store::MemoryStoreCore::get(&pg, &ctx, &mem.id).await;
         assert!(
             live.is_err(),
             "#1776: forgotten memory MUST be deleted from live `memories`; got {live:?}"
@@ -2886,7 +2913,9 @@ mod postgres_side {
 
         // Archived (recoverable), not lost: restore-by-id succeeds iff the
         // archive INSERT committed in the same tx as the delete.
-        let restored = ai_memory::store::MemoryStore::archive_restore(&pg, &ctx, &mem.id).await;
+        let restored =
+            ai_memory::store::MemoryStoreArchivePortability::archive_restore(&pg, &ctx, &mem.id)
+                .await;
         assert!(
             matches!(restored, Ok(true)),
             "#1776: forgotten memory MUST be archived (restorable), proving the \
@@ -2953,10 +2982,10 @@ mod postgres_side {
         inbox_mem.content = format!("{needle} alice inbox for bob");
         inbox_mem.metadata =
             serde_json::json!({"agent_id": ALICE, "scope": "private", "target_agent_id": BOB});
-        ai_memory::store::MemoryStore::store(&pg, &seed_ctx, &priv_mem)
+        ai_memory::store::MemoryStoreCore::store(&pg, &seed_ctx, &priv_mem)
             .await
             .expect("seed store");
-        ai_memory::store::MemoryStore::store(&pg, &seed_ctx, &inbox_mem)
+        ai_memory::store::MemoryStoreCore::store(&pg, &seed_ctx, &inbox_mem)
             .await
             .expect("seed store");
 
@@ -2997,7 +3026,7 @@ mod postgres_side {
              target_agent_id carve-out keys on the seeded inbox recipient"
         );
 
-        let bob_search = ai_memory::store::MemoryStore::search(&pg, &bob_ctx, &needle, &filter)
+        let bob_search = ai_memory::store::MemoryStoreCore::search(&pg, &bob_ctx, &needle, &filter)
             .await
             .expect("bob search");
         assert!(
@@ -3011,10 +3040,11 @@ mod postgres_side {
             "#1720 pg: target_agent_id carve-out MUST let bob read alice's inbox row via search"
         );
 
-        let bob_recall =
-            ai_memory::store::MemoryStore::recall_hybrid(&pg, &bob_ctx, &needle, None, &filter)
-                .await
-                .expect("bob recall_hybrid");
+        let bob_recall = ai_memory::store::MemoryStoreCognition::recall_hybrid(
+            &pg, &bob_ctx, &needle, None, &filter,
+        )
+        .await
+        .expect("bob recall_hybrid");
         assert!(
             !has_scored(&bob_recall, &priv_id),
             "#1720 pg LEAK: bob MUST NOT see alice's private row via recall_hybrid; got={:?}",
@@ -3032,9 +3062,10 @@ mod postgres_side {
         // value stamped on her seeded private row, not the namespace.
         let mut alice_ctx = ai_memory::store::CallerContext::for_agent(ALICE);
         alice_ctx.as_agent = Some(ALICE.to_string());
-        let alice_search = ai_memory::store::MemoryStore::search(&pg, &alice_ctx, &needle, &filter)
-            .await
-            .expect("alice search");
+        let alice_search =
+            ai_memory::store::MemoryStoreCore::search(&pg, &alice_ctx, &needle, &filter)
+                .await
+                .expect("alice search");
         assert!(
             has(&alice_search, &priv_id),
             "#1720 pg: owner alice MUST see her own private row via search"
@@ -3050,7 +3081,7 @@ mod postgres_side {
                 admin_ctx.as_agent = Some(NS.to_string());
             }
             let admin_search =
-                ai_memory::store::MemoryStore::search(&pg, &admin_ctx, &needle, &filter)
+                ai_memory::store::MemoryStoreCore::search(&pg, &admin_ctx, &needle, &filter)
                     .await
                     .expect("admin search");
             assert!(
@@ -3058,7 +3089,7 @@ mod postgres_side {
                 "#1720 A7 pg: admin bypass (as_agent={with_as_agent}) MUST trust-all and see \
                  alice's private row via search — parity with sqlite + the pg NULL-caller bypass"
             );
-            let admin_recall = ai_memory::store::MemoryStore::recall_hybrid(
+            let admin_recall = ai_memory::store::MemoryStoreCognition::recall_hybrid(
                 &pg, &admin_ctx, &needle, None, &filter,
             )
             .await
@@ -3128,15 +3159,15 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_store_with_embedding_persists_kind_provenance_2393() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else { return };
         let run = uuid::Uuid::new_v4().simple().to_string();
         let mem = with_kind_provenance(&format!("pg-2393-emb-{run}"));
         let ctx = ai_memory::store::CallerContext::for_admin("parity-test-2393");
 
-        let id = MemoryStore::store_with_embedding(&pg, &ctx, &mem, None, None)
-            .await
-            .expect("store_with_embedding");
+        let id =
+            ai_memory::store::MemoryStoreCore::store_with_embedding(&pg, &ctx, &mem, None, None)
+                .await
+                .expect("store_with_embedding");
 
         let kp = read_kind_provenance(&pg, &id).await;
         purge_memory(&pg, &id).await;
@@ -3153,7 +3184,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_capture_turn_persists_kind_provenance_2393() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else { return };
         let run = uuid::Uuid::new_v4().simple().to_string();
         let write = ai_memory::models::CaptureTurnWrite {
@@ -3176,9 +3206,10 @@ mod postgres_side {
         };
         let ctx = ai_memory::store::CallerContext::for_admin("parity-test-2393");
 
-        let res = MemoryStore::capture_turn_idempotent(&pg, &ctx, &write)
-            .await
-            .expect("capture_turn_idempotent");
+        let res =
+            ai_memory::store::MemoryStoreBatchEmbed::capture_turn_idempotent(&pg, &ctx, &write)
+                .await
+                .expect("capture_turn_idempotent");
         assert!(!res.dedup_hit, "sanity: a fresh key must be a real write");
 
         let kp = read_kind_provenance(&pg, &res.memory_id).await;
@@ -3200,7 +3231,6 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_recover_turn_persists_kind_provenance_2393() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else { return };
         let run = uuid::Uuid::new_v4().simple().to_string();
         let write = ai_memory::models::RecoverTurnWrite {
@@ -3215,9 +3245,10 @@ mod postgres_side {
         };
         let ctx = ai_memory::store::CallerContext::for_admin("parity-test-2393");
 
-        let res = MemoryStore::recover_turn_idempotent(&pg, &ctx, &write)
-            .await
-            .expect("recover_turn_idempotent");
+        let res =
+            ai_memory::store::MemoryStoreBatchEmbed::recover_turn_idempotent(&pg, &ctx, &write)
+                .await
+                .expect("recover_turn_idempotent");
         assert!(!res.dedup_hit, "sanity: a fresh sha must be a real write");
 
         let kp = read_kind_provenance(&pg, &res.memory_id).await;
@@ -3240,12 +3271,13 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_supersede_persists_kind_provenance_2393() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else { return };
         let run = uuid::Uuid::new_v4().simple().to_string();
         let mem = with_kind_provenance(&format!("pg-2393-sup-{run}"));
         let ctx = ai_memory::store::CallerContext::for_admin("parity-test-2393");
-        let old_id = MemoryStore::store(&pg, &ctx, &mem).await.expect("store");
+        let old_id = ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &mem)
+            .await
+            .expect("store");
 
         let patch = ai_memory::store::UpdatePatch {
             content: Some("superseded content".to_string()),
@@ -3285,13 +3317,12 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL — Track C blocker per issue #79"]
     async fn pg_apply_remote_memory_persists_kind_provenance_2393() {
-        use ai_memory::store::MemoryStore;
         let Some(pg) = live_pg().await else { return };
         let run = uuid::Uuid::new_v4().simple().to_string();
         let mem = with_kind_provenance(&format!("pg-2393-fed-{run}"));
         let ctx = ai_memory::store::CallerContext::for_admin("parity-test-2393");
 
-        let id = MemoryStore::apply_remote_memory(&pg, &ctx, &mem)
+        let id = ai_memory::store::MemoryStoreFederation::apply_remote_memory(&pg, &ctx, &mem)
             .await
             .expect("apply_remote_memory");
 
@@ -3321,7 +3352,7 @@ mod postgres_side {
     #[tokio::test]
     #[ignore = "requires AI_MEMORY_TEST_AGE_URL — Track C blocker per issue #79"]
     async fn pg_supersede_unprojects_from_age_2397() {
-        use ai_memory::store::{KgBackend, MemoryStore, postgres::PostgresStore};
+        use ai_memory::store::{KgBackend, postgres::PostgresStore};
         let Ok(url) = std::env::var("AI_MEMORY_TEST_AGE_URL") else {
             eprintln!("skip: AI_MEMORY_TEST_AGE_URL not set");
             return;
@@ -3337,8 +3368,12 @@ mod postgres_side {
         let b_id = format!("pg-2397-b-{run}");
         let a = sample_memory(&a_id);
         let b = sample_memory(&b_id);
-        MemoryStore::store(&pg, &ctx, &a).await.expect("store a");
-        MemoryStore::store(&pg, &ctx, &b).await.expect("store b");
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &a)
+            .await
+            .expect("store a");
+        ai_memory::store::MemoryStoreCore::store(&pg, &ctx, &b)
+            .await
+            .expect("store b");
         let link = ai_memory::models::MemoryLink {
             source_id: a_id.clone(),
             target_id: b_id.clone(),
@@ -3352,7 +3387,7 @@ mod postgres_side {
             source_cid: None,
             target_cid: None,
         };
-        MemoryStore::link(&pg, &ctx, &link)
+        ai_memory::store::MemoryStoreCore::link(&pg, &ctx, &link)
             .await
             .expect("link a->b");
         // Probe the AGE graph DIRECTLY, never through `kg_query`: the

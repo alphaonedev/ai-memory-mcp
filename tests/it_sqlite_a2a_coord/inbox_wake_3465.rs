@@ -36,6 +36,7 @@
 //
 #[allow(unused_imports)]
 use crate::common::tmp_retain;
+use ai_memory::store::MemoryStoreArchivePortability;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -260,7 +261,6 @@ async fn sqlite_sal_notify_publishes_a_wake_3465() {
     let mut rx = subscribe();
 
     let new_id = {
-        use ai_memory::store::MemoryStore as _;
         store
             .notify(&ctx, &recipient, "ping", "body", Some(5), None, None)
             .await

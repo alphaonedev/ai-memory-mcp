@@ -11,6 +11,8 @@
 //!   must contain zero `.expect(...)` panics in production paths and return a
 //!   typed error instead.
 
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreFederation;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -417,7 +419,7 @@ fn build_sync_client_pinning_without_pins_returns_typed_error_9630() {
 #[cfg(feature = "sal")]
 #[tokio::test]
 async fn sqlite_apply_remote_memory_matches_outcome_9253() {
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::CallerContext;
 
     let (_tmp, db_path) = fresh_db("9253-parity");
     let store = ai_memory::store::sqlite::SqliteStore::open(db_path).expect("open SqliteStore");

@@ -331,8 +331,9 @@ mod pg {
         BOUND_AT, ConfidenceSource, Memory, PUBKEY_B64, SIGNATURE_B64, SOURCE_OWNER, Tier,
         assert_attestation_reset, fully_attested_metadata, json,
     };
+    use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore};
+    use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore, MemoryStoreSafety};
 
     #[tokio::test]
     async fn pg_promote_clone_never_carries_source_attestation() {

@@ -369,7 +369,8 @@ mod pg {
     use super::{AGENT, CEILING, key_dir_sandbox, row, soon};
     use crate::common::pg_barrier::ScratchDb;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
+    use ai_memory::store::{CallerContext, UpdatePatch};
+    use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore, MemoryStoreFederation};
 
     async fn connect_scratch(prefix: &str) -> (ScratchDb, PostgresStore) {
         let _ = key_dir_sandbox::pin();

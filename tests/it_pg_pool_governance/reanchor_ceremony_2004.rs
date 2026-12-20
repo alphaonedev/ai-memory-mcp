@@ -477,7 +477,7 @@ fn reanchor_refuses_on_inplace_edit() {
 #[cfg(feature = "sal-postgres")]
 mod postgres_parity {
     use super::*;
-    use ai_memory::store::MemoryStore;
+    use ai_memory::store::MemoryStoreCoordination;
     use ai_memory::store::postgres::PostgresStore;
 
     async fn live_pg() -> Option<PostgresStore> {

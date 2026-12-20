@@ -566,7 +566,12 @@ async fn live_list_pending_actions_returns_seeded_row() {
     .expect("seed pending_actions row");
 
     let list_result =
-        <PostgresStore as MemoryStore>::list_pending_actions(&store, Some("pending"), 100).await;
+        <PostgresStore as crate::store::MemoryStoreIntrospectionKg>::list_pending_actions(
+            &store,
+            Some("pending"),
+            100,
+        )
+        .await;
     // #2287 — shared-DB isolation: the sal-postgres suite shares ONE
     // `ai_memory_test` database with no per-test schema isolation, and
     // the global `pending_actions` table backs the un-scoped

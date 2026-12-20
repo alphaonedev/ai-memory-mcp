@@ -8,7 +8,7 @@
 
 use crate::models::AttestLevel;
 
-/// Outcome of [`super::MemoryStore::apply_remote_signal`]: whether the call
+/// Outcome of [`super::MemoryStoreFederation::apply_remote_signal`]: whether the call
 /// persisted the signal or found it already stored.
 ///
 /// The federation receive funnel charges the author's cumulative storage-bytes

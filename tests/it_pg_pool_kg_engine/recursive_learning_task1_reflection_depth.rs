@@ -28,6 +28,8 @@
 use ai_memory::db;
 use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{Memory, Tier};
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreCore;
 use chrono::Utc;
 #[allow(unused_imports)]
 use common::tmp_retain;
@@ -219,7 +221,6 @@ fn sqlite_migration_is_idempotent() {
 #[tokio::test]
 async fn postgres_store_get_roundtrips_reflection_depth() {
     use ai_memory::store::CallerContext;
-    use ai_memory::store::MemoryStore;
     use ai_memory::store::postgres::PostgresStore;
 
     let Some(url) = postgres_url() else {

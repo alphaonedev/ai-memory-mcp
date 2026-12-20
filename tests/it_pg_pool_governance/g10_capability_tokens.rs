@@ -811,9 +811,10 @@ mod pg_parity {
         set_active_capability_config,
     };
     use ai_memory::models::GovernanceDecision;
+    use ai_memory::store::GovernedAction;
+    use ai_memory::store::MemoryStoreGovernance;
     use ai_memory::store::postgres::PostgresStore;
     use ai_memory::store::sqlite::SqliteStore;
-    use ai_memory::store::{GovernedAction, MemoryStore};
 
     fn postgres_url() -> Option<String> {
         std::env::var("AI_MEMORY_TEST_POSTGRES_URL")

@@ -5,7 +5,7 @@
 
 use crate::db;
 use crate::models::Tier;
-use crate::store::{CallerContext, MemoryStore, StoreError, StoreResult};
+use crate::store::{CallerContext, MemoryStoreCognition, StoreError, StoreResult};
 
 use super::SqliteStore;
 use super::errors::{box_err, slot_conflict_or_backend};

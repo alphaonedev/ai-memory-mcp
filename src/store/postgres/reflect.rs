@@ -15,7 +15,7 @@ impl PostgresStore {
     /// `BEGIN IMMEDIATE` … `COMMIT` block on the SQLite path.
     ///
     /// Governance: walks the namespace ancestor chain via
-    /// [`MemoryStore::resolve_governance_policy`], falls back to
+    /// [`MemoryStoreGovernance::resolve_governance_policy`], falls back to
     /// [`crate::models::GovernancePolicy::default`] when no policy is
     /// configured anywhere in the chain, then evaluates
     /// [`crate::models::GovernancePolicy::effective_max_reflection_depth`].
@@ -118,7 +118,7 @@ impl PostgresStore {
         // ─── 2. Load each source memory ─────────────────────────────
         let mut sources = Vec::with_capacity(input.source_ids.len());
         for id in &input.source_ids {
-            match crate::store::MemoryStore::get(self, ctx, id).await {
+            match crate::store::MemoryStoreCore::get(self, ctx, id).await {
                 Ok(m) => sources.push(m),
                 Err(StoreError::NotFound { .. }) => {
                     return Err(ReflectError::SourceNotFound(id.clone()));
@@ -142,10 +142,11 @@ impl PostgresStore {
             Some(ref ns) => ns.clone(),
             None => sources[0].namespace.clone(),
         };
-        let policy = crate::store::MemoryStore::resolve_governance_policy(self, &target_namespace)
-            .await
-            .map_err(|e| ReflectError::Database(e.to_string()))?
-            .unwrap_or_else(crate::models::GovernancePolicy::default);
+        let policy =
+            crate::store::MemoryStoreGovernance::resolve_governance_policy(self, &target_namespace)
+                .await
+                .map_err(|e| ReflectError::Database(e.to_string()))?
+                .unwrap_or_else(crate::models::GovernancePolicy::default);
         let cap = policy.effective_max_reflection_depth();
 
         // ─── 4.5 `pre_reflect` hook (v0.7.0 Task 6/8) ──────────────

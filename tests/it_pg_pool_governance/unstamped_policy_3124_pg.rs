@@ -24,13 +24,14 @@
 
 #[allow(unused_imports)]
 use crate::common;
+use ai_memory::store::{MemoryStoreArchivePortability, MemoryStoreBatchEmbed, MemoryStoreCore};
 
 use ai_memory::identity::owner_stamp::{
     ENV_UNSTAMPED_MUTATION, MODE_REFUSE, MODE_WARN, PG_CENSUS_SQL,
 };
 use ai_memory::models::{Memory, MemoryLink, MemoryLinkRelation, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+use ai_memory::store::{CallerContext, StoreError, UpdatePatch};
 use common::EnvVarGuard;
 use serde_json::{Value, json};
 

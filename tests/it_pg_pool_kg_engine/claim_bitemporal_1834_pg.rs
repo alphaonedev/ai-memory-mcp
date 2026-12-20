@@ -30,7 +30,8 @@
 
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, Filter, MemoryStore, UpdatePatch};
+use ai_memory::store::{CallerContext, Filter, UpdatePatch};
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
 
 async fn live_pg() -> Option<PostgresStore> {
     let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;

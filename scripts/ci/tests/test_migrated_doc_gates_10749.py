@@ -300,6 +300,7 @@ class MutatedDocNegativeTests(unittest.TestCase):
         for rel in (
             (SRC_DIR, "cli", "tls.rs"),
             (SRC_DIR, "daemon_runtime.rs"),
+            (SRC_DIR, "daemon_runtime", "cli_subargs.rs"),
             gate.CLI_REFERENCE_REL,
             gate.DOCS_SECURITY_REL,
             gate.AUDIT_TRAIL_DOC_REL,

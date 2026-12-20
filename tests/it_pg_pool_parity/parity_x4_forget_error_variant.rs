@@ -31,6 +31,7 @@
 
 #[allow(unused_imports)]
 use crate::common;
+use ai_memory::store::{MemoryStoreCognition, MemoryStoreCore};
 
 #[cfg(feature = "sal-postgres")]
 //
@@ -39,7 +40,7 @@ use crate::key_dir_sandbox;
 
 use ai_memory::models::{Memory, Tier};
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
 
 const VICTIM_COUNT: usize = 3;
 const X4_NAMESPACE: &str = "x4/forget";

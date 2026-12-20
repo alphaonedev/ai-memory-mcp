@@ -6,6 +6,8 @@
 use super::*;
 use crate::autonomy::consolidate::apply_priority_feedback;
 use crate::autonomy::rollback_log::{commit_write_ahead, persist_write_ahead};
+#[cfg(feature = "sal")]
+use crate::store::MemoryStoreCore;
 
 #[test]
 fn reverse_consolidation_restores_originals() {
@@ -67,7 +69,6 @@ fn reverse_consolidation_restores_originals() {
 #[cfg(feature = "sal")]
 #[tokio::test]
 async fn reverse_rollback_entry_store_restores_originals_sqlite() {
-    use crate::store::MemoryStore;
     let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
     let store = crate::store::sqlite::SqliteStore::open(tmp.path()).expect("open store");
     let ctx = crate::store::CallerContext::for_admin("ai:test");
@@ -130,7 +131,6 @@ async fn reverse_rollback_entry_store_restores_originals_sqlite() {
 #[cfg(feature = "sal")]
 #[tokio::test]
 async fn reverse_rollback_entry_store_collision_aborts_sqlite() {
-    use crate::store::MemoryStore;
     let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
     let store = crate::store::sqlite::SqliteStore::open(tmp.path()).expect("open store");
     let ctx = crate::store::CallerContext::for_admin("ai:test");

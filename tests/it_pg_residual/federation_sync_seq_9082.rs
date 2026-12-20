@@ -22,6 +22,8 @@
 
 #[allow(unused_imports)]
 use crate::common;
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::MemoryStoreFederation;
 //
 #[allow(unused_imports)]
 use crate::key_dir_sandbox;
@@ -2003,7 +2005,6 @@ async fn page_after_seq(
 ) -> ai_memory::storage::sync_seq::SeqPage {
     #[cfg(feature = "sal-postgres")]
     if let Some((_, scratch)) = node.pg.as_ref() {
-        use ai_memory::store::MemoryStore as _;
         let store = ai_memory::store::postgres::PostgresStore::connect(&scratch.url())
             .await
             .expect("connect");

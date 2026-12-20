@@ -9,6 +9,8 @@
 //!   403 claimed identity mismatch, 404 missing, 200 valid resolve on both backends,
 //!   double-resolve refusal)
 
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreCoordination;
 use std::path::Path;
 use std::sync::Arc;
 

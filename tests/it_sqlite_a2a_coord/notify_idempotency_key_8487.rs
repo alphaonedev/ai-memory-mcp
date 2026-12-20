@@ -17,8 +17,9 @@
 
 use ai_memory::models::Tier;
 use ai_memory::notify_dedup::{content_digest, validate_idempotency_key};
+use ai_memory::store::MemoryStoreArchivePortability;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, StoreError};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;

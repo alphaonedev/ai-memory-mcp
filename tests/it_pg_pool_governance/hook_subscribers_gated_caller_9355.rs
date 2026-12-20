@@ -294,6 +294,7 @@ mod postgres_cells {
     };
     use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{MemoryStoreCore, MemoryStoreGovernance};
 
     const SCRATCH_PREFIX: &str = "ai_memory_9355sg";
 

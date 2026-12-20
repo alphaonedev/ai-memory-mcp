@@ -29,7 +29,9 @@
 
 use ai_memory::models::{Memory, MemoryLink, MemoryLinkRelation, Tier};
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+use ai_memory::store::{CallerContext, StoreError, UpdatePatch};
+#[cfg(feature = "sal")]
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore};
 use serde_json::json;
 
 const OWNER: &str = "owner-1727";
@@ -381,7 +383,8 @@ mod postgres_side {
     use super::{OWNER, mem};
     use ai_memory::models::Tier;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+    use ai_memory::store::{CallerContext, StoreError, UpdatePatch};
+    use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore};
 
     async fn live_pg() -> Option<PostgresStore> {
         let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;

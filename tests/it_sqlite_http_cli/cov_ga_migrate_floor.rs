@@ -8,6 +8,7 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -161,7 +162,7 @@ impl FaultStore {
 }
 
 #[async_trait::async_trait]
-impl MemoryStore for FaultStore {
+impl ai_memory::store::MemoryStoreCore for FaultStore {
     fn capabilities(&self) -> Capabilities {
         self.inner.capabilities()
     }
@@ -198,38 +199,6 @@ impl MemoryStore for FaultStore {
 
     async fn list(&self, ctx: &CallerContext, filter: &Filter) -> StoreResult<Vec<Memory>> {
         self.inner.list(ctx, filter).await
-    }
-
-    async fn export_memories_page(
-        &self,
-        cursor: Option<&ExportCursor>,
-        limit: usize,
-        as_of: chrono::DateTime<chrono::Utc>,
-        namespace: Option<&str>,
-    ) -> StoreResult<ExportMemoriesPage> {
-        let mut page = self
-            .inner
-            .export_memories_page(cursor, limit, as_of, namespace)
-            .await?;
-        let copying = self.census_done.load(Ordering::SeqCst);
-        if !copying {
-            if page.next_cursor.is_none() {
-                self.census_done.store(true, Ordering::SeqCst);
-            }
-            return Ok(page);
-        }
-        if self.cfg.copy_dup_and_extra
-            && let Some(first) = page.memories.first().cloned()
-        {
-            // Repeat the first row (exercises copy_walk dedup) and inject an
-            // extra row absent from the census (exercises census_mismatch).
-            page.scope.raw_ids.push(first.id.clone());
-            page.memories.push(first);
-            let extra = sample_memory("extra-after-census", "extra", "extra body");
-            page.scope.raw_ids.push(extra.id.clone());
-            page.memories.push(extra);
-        }
-        Ok(page)
     }
 
     async fn search(
@@ -278,13 +247,93 @@ impl MemoryStore for FaultStore {
     async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
         self.inner.list_links(namespace).await
     }
+}
 
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreBatchEmbed for FaultStore {
+    async fn get_embedding_with_space(
+        &self,
+        ctx: &CallerContext,
+        id: &str,
+    ) -> StoreResult<Option<(Vec<f32>, Option<String>)>> {
+        match self.cfg.embed_read {
+            EmbedReadBehavior::PassThrough => self.inner.get_embedding_with_space(ctx, id).await,
+            EmbedReadBehavior::Unsupported => Err(StoreError::UnsupportedCapability {
+                capability: "embeddings".to_string(),
+            }),
+            EmbedReadBehavior::BackendErr => {
+                Err(backend_err("injected get_embedding_with_space failure"))
+            }
+        }
+    }
+
+    async fn set_embeddings_batch(
+        &self,
+        ctx: &CallerContext,
+        entries: &[(String, Vec<f32>)],
+        space: &str,
+    ) -> StoreResult<usize> {
+        match self.cfg.embed_write {
+            EmbedWriteBehavior::PassThrough => {
+                self.inner.set_embeddings_batch(ctx, entries, space).await
+            }
+            EmbedWriteBehavior::BackendErr => {
+                Err(backend_err("injected set_embeddings_batch failure"))
+            }
+            EmbedWriteBehavior::ShortCopyZero => Ok(0),
+        }
+    }
+}
+
+impl ai_memory::store::MemoryStoreSafety for FaultStore {}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreIdentity for FaultStore {
     async fn register_agent(
         &self,
         ctx: &CallerContext,
         agent: &AgentRegistration,
     ) -> StoreResult<()> {
         self.inner.register_agent(ctx, agent).await
+    }
+}
+
+impl ai_memory::store::MemoryStoreCoordination for FaultStore {}
+
+impl ai_memory::store::MemoryStoreGovernance for FaultStore {}
+
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreArchivePortability for FaultStore {
+    async fn export_memories_page(
+        &self,
+        cursor: Option<&ExportCursor>,
+        limit: usize,
+        as_of: chrono::DateTime<chrono::Utc>,
+        namespace: Option<&str>,
+    ) -> StoreResult<ExportMemoriesPage> {
+        let mut page = self
+            .inner
+            .export_memories_page(cursor, limit, as_of, namespace)
+            .await?;
+        let copying = self.census_done.load(Ordering::SeqCst);
+        if !copying {
+            if page.next_cursor.is_none() {
+                self.census_done.store(true, Ordering::SeqCst);
+            }
+            return Ok(page);
+        }
+        if self.cfg.copy_dup_and_extra
+            && let Some(first) = page.memories.first().cloned()
+        {
+            // Repeat the first row (exercises copy_walk dedup) and inject an
+            // extra row absent from the census (exercises census_mismatch).
+            page.scope.raw_ids.push(first.id.clone());
+            page.memories.push(first);
+            let extra = sample_memory("extra-after-census", "extra", "extra body");
+            page.scope.raw_ids.push(extra.id.clone());
+            page.memories.push(extra);
+        }
+        Ok(page)
     }
 
     async fn read_atom_columns(
@@ -328,39 +377,6 @@ impl MemoryStore for FaultStore {
         self.inner.import_rows(ctx, req).await
     }
 
-    async fn get_embedding_with_space(
-        &self,
-        ctx: &CallerContext,
-        id: &str,
-    ) -> StoreResult<Option<(Vec<f32>, Option<String>)>> {
-        match self.cfg.embed_read {
-            EmbedReadBehavior::PassThrough => self.inner.get_embedding_with_space(ctx, id).await,
-            EmbedReadBehavior::Unsupported => Err(StoreError::UnsupportedCapability {
-                capability: "embeddings".to_string(),
-            }),
-            EmbedReadBehavior::BackendErr => {
-                Err(backend_err("injected get_embedding_with_space failure"))
-            }
-        }
-    }
-
-    async fn set_embeddings_batch(
-        &self,
-        ctx: &CallerContext,
-        entries: &[(String, Vec<f32>)],
-        space: &str,
-    ) -> StoreResult<usize> {
-        match self.cfg.embed_write {
-            EmbedWriteBehavior::PassThrough => {
-                self.inner.set_embeddings_batch(ctx, entries, space).await
-            }
-            EmbedWriteBehavior::BackendErr => {
-                Err(backend_err("injected set_embeddings_batch failure"))
-            }
-            EmbedWriteBehavior::ShortCopyZero => Ok(0),
-        }
-    }
-
     async fn export_archived_page(
         &self,
         namespace: Option<&str>,
@@ -399,6 +415,14 @@ impl MemoryStore for FaultStore {
         self.inner.import_archived(rows).await
     }
 }
+
+impl ai_memory::store::MemoryStoreIntrospectionKg for FaultStore {}
+
+impl ai_memory::store::MemoryStoreCognition for FaultStore {}
+
+impl ai_memory::store::MemoryStoreFederation for FaultStore {}
+
+impl MemoryStore for FaultStore {}
 
 #[test]
 fn resolve_endpoint_rejects_both_and_neither() {

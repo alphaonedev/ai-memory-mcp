@@ -160,10 +160,10 @@ async fn pg_dsn_with_verify_full_connects_3705() {
         version: 1,
         ..ai_memory::models::Memory::default()
     };
-    let id = ai_memory::store::MemoryStore::store(&store, &ctx, &mem)
+    let id = ai_memory::store::MemoryStoreCore::store(&store, &ctx, &mem)
         .await
         .expect("store over TLS");
-    let back = ai_memory::store::MemoryStore::get(&store, &ctx, &id)
+    let back = ai_memory::store::MemoryStoreCore::get(&store, &ctx, &id)
         .await
         .expect("get over TLS");
     assert_eq!(back.content, mem.content);

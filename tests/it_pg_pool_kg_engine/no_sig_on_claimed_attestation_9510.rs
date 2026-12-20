@@ -439,6 +439,7 @@ mod postgres_parity {
     use ai_memory::models::AgentRegistration;
     use ai_memory::store::CallerContext;
     use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{MemoryStoreCore, MemoryStoreIdentity};
 
     const PG_SCRATCH_PREFIX: &str = "no_sig_claimed_9510";
 

@@ -387,7 +387,8 @@ mod pg {
     use super::{AGENT, JUMP, STALE, key_dir_sandbox, row, row_with, soon};
     use crate::common::pg_barrier::ScratchDb;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
+    use ai_memory::store::{CallerContext, UpdatePatch};
+    use ai_memory::store::{MemoryStoreCore, MemoryStoreFederation};
     use serde_json::json;
 
     async fn connect(prefix: &str) -> (ScratchDb, PostgresStore) {

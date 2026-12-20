@@ -29,6 +29,8 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier};
+#[cfg(feature = "sal")]
+use ai_memory::store::MemoryStoreCore;
 
 fn mem(id: &str, ns: &str, title: &str, content: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();
@@ -307,7 +309,7 @@ fn concurrent_restore_vs_foreign_write_never_clobbers_2887() {
 #[test]
 fn sal_restore_or_conflict_sqlite_2887() {
     use ai_memory::store::sqlite::SqliteStore;
-    use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+    use ai_memory::store::{CallerContext, StoreError};
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = SqliteStore::open(dir.path().join("m.db")).expect("open store");
@@ -395,8 +397,10 @@ fn callers_route_restore_through_atomic_cas_2887() {
 #[cfg(feature = "sal-postgres")]
 mod pg {
     use super::mem;
+    #[cfg(feature = "sal")]
+    use ai_memory::store::MemoryStoreCore;
     use ai_memory::store::postgres::PostgresStore;
-    use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+    use ai_memory::store::{CallerContext, StoreError};
     use std::sync::Arc;
 
     async fn connect() -> Option<Arc<PostgresStore>> {

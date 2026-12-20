@@ -39,7 +39,7 @@ use super::{
 };
 use crate::models::{Approval, ApproverType};
 use crate::storage::{FederatedApproveOutcome, payload_has_effect_marker};
-use crate::store::MemoryStore as _;
+use crate::store::MemoryStoreGovernance as _;
 
 /// Status string of an undecided pending action.
 const STATUS_PENDING: &str = "pending";

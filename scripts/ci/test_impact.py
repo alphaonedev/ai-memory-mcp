@@ -63,6 +63,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 
 def _load_workflow_annotation():
@@ -102,7 +103,6 @@ except (Exception, SystemExit) as exc:  # any failed load: one fixed line built 
           " next to the script cannot be loaded",
           file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
     sys.exit(WA_EXIT_LOAD_REFUSED)
-import tempfile
 
 KEY_IMPACT = "test_impact"
 KEY_COUNT = "test_impact_count"
@@ -182,6 +182,7 @@ FOUNDATIONAL_PATTERNS = (
     "src/store/*",
     # MCP dispatch & core infrastructure surface (touches every MCP tool)
     *(f"{MCP_DIR}/{name}" for name in MCP_CORE_FILES),
+    f"{MCP_DIR}/dispatch_wrappers/*",
     # Core data model (every test depends on Memory shape)
     "src/models/memory.rs", "src/models/memory/*", "src/models/link.rs", "src/models/mod.rs",
     # HTTP topology (every handler depends on transport)
@@ -201,6 +202,15 @@ FOUNDATIONAL_PATTERNS = (
     "src/handlers/federation_signing_check/*",
     # #3503 broadens the receive-auth pin to the entire federation tree.
     "src/federation/*",
+    # Workspace-level foundational crates & build scripts (Phase 3C prep)
+    "crates/ai-memory-core/*",
+    "crates/ai-memory-security/*",
+    "crates/ai-memory-sal/*",
+    "crates/ai-memory-store-sqlite/*",
+    "crates/ai-memory-store-postgres/*",
+    "crates/ai-memory-federation/*",
+    "crates/ai-memory-workspace-hack/*",
+    "crates/*/build.rs",
     # CI + gate scripts (changes to CI itself need full validation)
     ".github/workflows/ci.yml", ".github/workflows/c8-precheck.yml",
     "scripts/check-vendor-literals.sh", "scripts/qc-codegraph-precheck.py",
@@ -249,7 +259,7 @@ ALWAYS_RUN_PARITY_TESTS = (
 )
 
 STOPLIST = frozenset((
-    "rs", "src", "lib", "mod", "tests", "test", "the", "and", "for", "use",
+    "rs", "src", "crates", "lib", "mod", "tests", "test", "the", "and", "for", "use",
     "with", "core", "util", "utils", "main",
 ))
 
@@ -323,10 +333,10 @@ def _load_consolidation_map(repo_root):
     return old_to_bin, bin_to_olds
 
 
-def list_test_names(repo_root):
-    tests = Path(repo_root) / TESTS_DIR
+def _list_tests_in_dir(tests_dir):
+    """Return test target file names (`foo.rs`) directly under one tests/ dir."""
     try:
-        entries = list(tests.iterdir())
+        entries = list(tests_dir.iterdir())
     except OSError:
         return []
     names = []
@@ -335,13 +345,38 @@ def list_test_names(repo_root):
             names.append(p.name)
         elif p.is_dir() and (p / "main.rs").is_file():
             names.append(p.name + ".rs")
+    return names
+
+
+def _all_test_dirs(repo_root):
+    """Return root `tests/` plus any `crates/*/tests/` directories that exist."""
+    root = Path(repo_root)
+    dirs = [root / TESTS_DIR]
+    crates_dir = root / "crates"
+    if crates_dir.is_dir():
+        try:
+            children = sorted(crates_dir.iterdir())
+        except OSError:
+            children = []
+        for child in children:
+            candidate = child / TESTS_DIR
+            if child.is_dir() and candidate.is_dir():
+                dirs.append(candidate)
+    return dirs
+
+
+def list_test_names(repo_root):
+    names = set()
+    for tests_dir in _all_test_dirs(repo_root):
+        names.update(_list_tests_in_dir(tests_dir))
     return sorted(names)
 
 
 def compute_impact(repo_root, changed):
     tokens = set()
     direct = set()
-    tests_dir = Path(repo_root) / TESTS_DIR
+    test_dirs = _all_test_dirs(repo_root)
+    tests_dir = test_dirs[0]
     old_to_bin, bin_to_olds = _load_consolidation_map(repo_root)
     for path in changed:
         if fnmatch.fnmatchcase(path, "tests/*.rs"):
@@ -352,7 +387,19 @@ def compute_impact(repo_root, changed):
                 direct.add(parts[1])
             else:
                 tokens.update(tokenise(path))
-        elif path.startswith("src/") or path.startswith("tests/"):
+        elif path.startswith("crates/") and path.endswith(".rs"):
+            parts = path.split("/")
+            if len(parts) >= 4 and parts[2] == TESTS_DIR:
+                crate_tests = Path(repo_root) / parts[0] / parts[1] / TESTS_DIR
+                if len(parts) == 4:
+                    direct.add(_strip_ext(parts[3]))
+                elif len(parts) == 5 and (crate_tests / parts[3] / "main.rs").is_file():
+                    direct.add(parts[3])
+                else:
+                    tokens.update(tokenise(path))
+            else:
+                tokens.update(tokenise(path))
+        elif path.startswith("src/") or path.startswith("tests/") or path.startswith("crates/"):
             tokens.update(tokenise(path))
     impacted = set()
     for name in [_strip_ext(n) for n in list_test_names(repo_root)]:
@@ -364,12 +411,14 @@ def compute_impact(repo_root, changed):
                 impacted.add(name)
                 break
     for name in ALWAYS_RUN_PARITY_TESTS:
-        if (tests_dir / (name + ".rs")).is_file():
-            impacted.add(name)
-        else:
+        for candidate_dir in test_dirs:
+            if (candidate_dir / (name + ".rs")).is_file():
+                impacted.add(name)
+                break
             mapped_bin = old_to_bin.get(name)
-            if mapped_bin and (tests_dir / mapped_bin / "main.rs").is_file():
+            if mapped_bin and (candidate_dir / mapped_bin / "main.rs").is_file():
                 impacted.add(mapped_bin)
+                break
     return sorted(impacted)
 
 
@@ -512,6 +561,14 @@ def run_self_test():
         yes_no(is_foundational("src/handlers/federation_signing_check/verify.rs")),
     )
     check("tests/foo.rs is NOT foundational", "no", yes_no(is_foundational("tests/foo.rs")))
+    check("crates/ai-memory-core/lib.rs IS foundational", "yes",
+          yes_no(is_foundational("crates/ai-memory-core/src/lib.rs")))
+    check("crates/ai-memory-workspace-hack/Cargo.toml IS foundational", "yes",
+          yes_no(is_foundational("crates/ai-memory-workspace-hack/Cargo.toml")))
+    check("crates/ai-memory-ffi/build.rs IS foundational", "yes",
+          yes_no(is_foundational("crates/ai-memory-ffi/build.rs")))
+    check("crates/ai-memory-http/handlers/memories.rs is NOT foundational", "no",
+          yes_no(is_foundational("crates/ai-memory-http/src/handlers/memories.rs")))
     check(".github/workflows/ci.yml IS foundational", "yes", yes_no(is_foundational(".github/workflows/ci.yml")))
     for rel, expected in (
         ("errors/messages.rs", "yes"),

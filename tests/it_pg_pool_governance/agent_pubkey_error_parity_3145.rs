@@ -28,7 +28,7 @@
 //! relation out from under its live connection; postgres has its pool closed.
 //! Both are real, deterministic backend faults with no sleeps and no races.
 
-use ai_memory::store::MemoryStore;
+use ai_memory::store::MemoryStoreIdentity;
 
 const AGENT: &str = "ai:parity-3145";
 const UNBOUND: &str = "ai:never-registered-parity-3145";

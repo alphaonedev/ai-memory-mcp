@@ -37,13 +37,14 @@
 //
 #[allow(unused_imports)]
 use crate::pg_barrier;
+use ai_memory::store::MemoryStoreCore;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use ai_memory::models::{LifecycleState, Memory, MemoryKind, Tier};
 use ai_memory::store::postgres::PostgresStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+use ai_memory::store::{CallerContext, StoreError, UpdatePatch};
 use serde_json::json;
 
 const ALICE: &str = "ai:toctou3953-alice";

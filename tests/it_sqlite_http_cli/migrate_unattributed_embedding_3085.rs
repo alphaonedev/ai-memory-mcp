@@ -19,8 +19,9 @@
 // consolidated: promoted inner attribute to parent module
 
 use ai_memory::models::{Memory, Tier};
+use ai_memory::store::CallerContext;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore};
+use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore};
 
 fn mem(id: &str, ns: &str, title: &str) -> Memory {
     Memory {

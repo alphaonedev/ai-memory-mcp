@@ -148,7 +148,8 @@ def owning_crate(path: str, crates: Dict[str, str]) -> Optional[str]:
     best, best_len = None, -1
     for name, root in crates.items():
         if root == ".":
-            hit, length = True, 0
+            # A root package never owns an unindexed path under `crates/`.
+            hit, length = not path.startswith("crates/"), 0
         else:
             hit, length = path == root or path.startswith(root + "/"), len(root)
         if hit and length > best_len:
@@ -156,10 +157,38 @@ def owning_crate(path: str, crates: Dict[str, str]) -> Optional[str]:
     return best
 
 
-def reverse_closure(seed: Set[str], edges: List[tuple]) -> Set[str]:
-    """Return `seed` plus every crate that depends on it, transitively."""
+def _normalise_edge(edge: tuple) -> tuple:
+    """Return `(crate, dep, kind)` for either a v1 2-tuple or v2 3-tuple edge."""
+    if len(edge) == 2:
+        return edge[0], edge[1], common.DEP_KIND_NORMAL
+    return edge[0], edge[1], edge[2] or common.DEP_KIND_NORMAL
+
+
+def load_crate_edges(con: sqlite3.Connection) -> List[tuple]:
+    """Read `(crate, dep, kind)` edges from either a v1 or v2 impact index."""
+    if common.has_dep_kind_column(con):
+        return list(con.execute("select crate, dep, kind from crate_deps"))
+    return [(c, d, common.DEP_KIND_NORMAL) for c, d in con.execute("select crate, dep from crate_deps")]
+
+
+def reverse_closure(seed: Set[str], edges: List[tuple],
+                    kinds: Optional[Set[str]] = None,
+                    ignored: Optional[Set[str]] = None) -> Set[str]:
+    """Return `seed` plus every crate that depends on it, transitively.
+
+    Edges whose dependency is in `ignored` (by default `ai-memory-workspace-hack`)
+    are skipped so a hakari workspace-hack crate cannot spuriously poison
+    unrelated crate closures. Both v1 `(crate, dep)` and v2 `(crate, dep, kind)`
+    tuples are accepted.
+    """
+    skip = common.IGNORED_CLOSURE_CRATES if ignored is None else ignored
     dependants: Dict[str, Set[str]] = {}
-    for crate, dep in edges:
+    for raw in edges:
+        crate, dep, kind = _normalise_edge(raw)
+        if kinds is not None and kind not in kinds:
+            continue
+        if dep in skip or crate in skip:
+            continue
         dependants.setdefault(dep, set()).add(crate)
     closure = set(seed)
     frontier = list(seed)
@@ -169,6 +198,44 @@ def reverse_closure(seed: Set[str], edges: List[tuple]) -> Set[str]:
                 closure.add(parent)
                 frontier.append(parent)
     return closure
+
+
+def prod_and_test_closures(seed: Set[str], edges: List[tuple],
+                           ignored: Optional[Set[str]] = None) -> tuple:
+    """Return `(prod_closure, test_closure)` for `seed`.
+
+    `prod_closure` walks `normal` and `build` edges transitively.
+    `test_closure` adds direct `dev` dependents of `prod_closure` without
+    cascading recursively through unrelated dev-dependencies.
+    """
+    skip = common.IGNORED_CLOSURE_CRATES if ignored is None else ignored
+    prod = reverse_closure(seed, edges, kinds=set(common.PROD_DEP_KINDS), ignored=skip)
+    test = set(prod)
+    for raw in edges:
+        crate, dep, kind = _normalise_edge(raw)
+        if kind != common.DEP_KIND_DEV:
+            continue
+        if dep in skip or crate in skip:
+            continue
+        if dep in prod:
+            test.add(crate)
+    return prod, test
+
+
+def format_cargo_pkg_args(crates: List[str], full_workspace: bool) -> str:
+    """Render additive `cargo_pkg_args` (`--workspace` or `-p <a> -p <b>`)."""
+    if full_workspace or not crates:
+        return "--workspace"
+    validated = [common.validate_crate_name(name, "crate name") for name in sorted(crates)]
+    return " ".join("-p %s" % name for name in validated)
+
+
+def format_nextest_filter(crates: List[str], full_workspace: bool) -> str:
+    """Render additive `nextest_filter` (`''` for full workspace, else `package(...)`)."""
+    if full_workspace or not crates:
+        return ""
+    validated = [common.validate_crate_name(name, "crate name") for name in sorted(crates)]
+    return " | ".join("package(%s)" % name for name in validated)
 
 
 def validate_advice(advice: Optional[list], known: Set[str]) -> List[dict]:
@@ -223,10 +290,14 @@ def _select(con: sqlite3.Connection, changed: List[str], force_all: Optional[str
     entries = validate_advice(advice, known)
     rules = load_path_rules(con)
     include_files = set(settings.get(common.INCLUDE_FILES_KEY) or [])
+    raw_owners = settings.get(common.INCLUDE_OWNERS_KEY)
+    include_owners = raw_owners if isinstance(raw_owners, dict) else None
     # A missing key means an index from before the scan existed: fail closed.
     include_unresolved = bool(settings.get(common.INCLUDE_UNRESOLVED_KEY, True))
     crates = dict(con.execute("select name, src_root from crates"))
-    edges = list(con.execute("select crate, dep from crate_deps"))
+    for crate_name in crates:
+        common.validate_crate_name(crate_name, "index crate name")
+    edges = load_crate_edges(con)
     jobs: Set[str] = set(settings["always_on"])
     reasons: Dict[str, str] = {}
     seeds: Set[str] = set()
@@ -234,32 +305,51 @@ def _select(con: sqlite3.Connection, changed: List[str], force_all: Optional[str
     full = False
     cell_hit = False
     for path in changed:
-        if path in include_files:
-            # Compiled in by include_str!/include_bytes!: a Rust change (S3).
-            rule = {"glob": common.REASON_INCLUDE, "jobs": [common.RUST_KEY]}
-        else:
-            rule = next((r for r in rules if common.match_glob(r["glob"], path)), None)
+        rule = next((r for r in rules if common.match_glob(r["glob"], path)), None)
+        is_included = path in include_files
         if (rule is not None and include_unresolved and rule["jobs"] == [common.DOCS_KEY]
                 and path.endswith(".md")):
             # An include the scan could not resolve might read this file.
             reasons[path] = common.REASON_INCLUDE_UNRESOLVED
             full = True
             continue
-        if rule is None:
+        if rule is None and not is_included:
             reasons[path] = common.REASON_UNCLASSIFIED
             full = True
             continue
-        reasons[path] = rule["glob"]
-        if common.ALL_KEY in rule["jobs"]:
+        if rule is not None and common.ALL_KEY in rule["jobs"]:
+            reasons[path] = rule["glob"]
             full = True
             continue
-        jobs.update(rule["jobs"])
-        if common.RUST_KEY in rule["jobs"]:
-            owner = owning_crate(path, crates)
-            if owner is None:
+        if is_included:
+            # Compiled in by include_str!/include_bytes!: union Rust and owner seeds
+            # without ever overriding a higher-priority ALL rule (S3).
+            reasons[path] = (common.REASON_INCLUDE if rule is None
+                             else "%s+%s" % (rule["glob"], common.REASON_INCLUDE))
+            jobs.add(common.RUST_KEY)
+            if include_owners is None:
                 rust_unowned = True
             else:
-                seeds.add(owner)
+                owners = include_owners.get(path)
+                if not isinstance(owners, list) or not owners:
+                    rust_unowned = True
+                else:
+                    for inc_owner in owners:
+                        if not isinstance(inc_owner, str) or inc_owner not in crates:
+                            rust_unowned = True
+                        else:
+                            common.validate_crate_name(inc_owner, "include owner crate")
+                            seeds.add(inc_owner)
+        else:
+            reasons[path] = rule["glob"]
+        if rule is not None:
+            jobs.update(rule["jobs"])
+            if common.RUST_KEY in rule["jobs"]:
+                owner = owning_crate(path, crates)
+                if owner is None:
+                    rust_unowned = True
+                else:
+                    seeds.add(owner)
         if any(common.match_glob(g, path) for g in settings["cell_globs"]):
             cell_hit = True
     if not changed:
@@ -268,16 +358,29 @@ def _select(con: sqlite3.Connection, changed: List[str], force_all: Optional[str
     if force_all:
         reasons[common.REASON_KEY] = force_all
         full = True
-    closure = set(crates) if rust_unowned else reverse_closure(seeds, edges)
-    if closure & set(settings["cell_crates"]) or cell_hit:
+    if seeds & common.IGNORED_CLOSURE_CRATES:
+        # Edges touching workspace-hack are excluded from reverse closures; force ALL.
+        full = True
+    if rust_unowned:
+        prod_closure = set(crates)
+        test_closure = set(crates)
+    else:
+        prod_closure, test_closure = prod_and_test_closures(seeds, edges)
+    if test_closure & set(settings["cell_crates"]) or cell_hit:
         jobs.add(common.CELLS_KEY)
     for entry in entries:
         jobs.add(entry["job_key"])
     if full:
         jobs = set(known)
-        closure = set(crates)
-    return {"all": full, "jobs": sorted(jobs), "crates": sorted(closure),
-            "tests": order_tests(con, closure), "reasons": reasons,
+        prod_closure = set(crates)
+        test_closure = set(crates)
+    full_workspace = full or rust_unowned
+    selected_crates = sorted(test_closure)
+    return {"all": full, "jobs": sorted(jobs), "crates": selected_crates,
+            "prod_crates": sorted(prod_closure),
+            "cargo_pkg_args": format_cargo_pkg_args(selected_crates, full_workspace),
+            "nextest_filter": format_nextest_filter(selected_crates, full_workspace),
+            "tests": order_tests(con, test_closure), "reasons": reasons,
             "advice": entries}
 
 
@@ -308,6 +411,8 @@ def force_reason(event: str, base_ref: str, rules: dict) -> Optional[str]:
 def fail_closed(rules: dict, reason: str) -> dict:
     """The full-matrix result used when the diff or the index is unusable."""
     return {"all": True, "jobs": sorted(rules["known_jobs"]), "crates": [],
+            "prod_crates": [], "cargo_pkg_args": "--workspace",
+            "nextest_filter": "",
             "tests": [], "reasons": {common.REASON_KEY: reason}, "advice": []}
 
 
@@ -334,7 +439,12 @@ def write_outputs(result: dict, out: Optional[Path], github_output: Optional[Pat
                  "all=%s" % ("true" if result["all"] else "false"),
                  "crates=%s" % ",".join(result["crates"])]
         domains = domain_outputs(result, known_jobs or result["jobs"], enforce)
-        lines += ["%s=%s" % (job, value) for job, value in domains.items()]
+        extras = dict(domains)
+        if "cargo_pkg_args" in result:
+            extras["cargo_pkg_args"] = result["cargo_pkg_args"]
+        if "nextest_filter" in result:
+            extras["nextest_filter"] = result["nextest_filter"]
+        lines += ["%s=%s" % (key, extras[key]) for key in sorted(extras)]
         with open(str(github_output), "a") as handle:
             handle.write("\n".join(common.single_line(line) for line in lines) + "\n")
 

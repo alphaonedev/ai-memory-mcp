@@ -23,6 +23,7 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::store::MemoryStoreCognition;
 use std::path::PathBuf;
 use std::sync::Arc;
 

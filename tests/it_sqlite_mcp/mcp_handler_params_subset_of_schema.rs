@@ -389,6 +389,13 @@ fn handler_param_reads_are_declared_in_the_tool_schema_3171() {
         dispatcher_src.push_str(&text);
         dispatcher_src.push('\n');
     }
+    let dispatch_wrappers_dir = pathpin::pin_rs_root(mcp_dir.join("dispatch_wrappers"), 1);
+    for file in rust_files(&dispatch_wrappers_dir) {
+        let text = std::fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("{} readable: {e}", file.display()));
+        dispatcher_src.push_str(&text);
+        dispatcher_src.push('\n');
+    }
     let dispatcher_cleaned = strip_comments(&dispatcher_src);
     unit_reads
         .entry("dispatcher".into())
