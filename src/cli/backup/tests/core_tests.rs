@@ -646,8 +646,8 @@ fn restore_refuses_a_cross_backend_manifest_2444() {
 #[test]
 fn types_and_restore_checks_cover_orphan_symlink_report_and_store_url_arms() {
     use super::restore_checks::{
-        emit_backup_report, emit_restore_report, poison_or_warn_replaced,
-        preflight_restore_confirmation, read_and_verify_manifest,
+        emit_backup_report, emit_restore_report, preflight_restore_confirmation,
+        read_and_verify_manifest,
     };
 
     assert_eq!(publish_dir(Path::new("relative.db")), Path::new("."));
@@ -968,6 +968,7 @@ fn types_and_restore_checks_cover_orphan_symlink_report_and_store_url_arms() {
     // poison_or_warn_replaced: linked file warning + !pre_sync_ok warning.
     #[cfg(unix)]
     {
+        use super::restore_checks::poison_or_warn_replaced;
         let linked = base.join("linked.db");
         std::fs::write(&linked, b"data").unwrap();
         let f = std::fs::OpenOptions::new()

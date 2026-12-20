@@ -545,9 +545,9 @@ fn not_durable_key_messages_and_canonical_history_cover_branches() {
 #[test]
 fn fs_ops_helpers_cover_paths_annotations_archive_and_chain_checks() {
     use super::fs_ops::{
-        annotate_staging_error, archive_public_key_at, archive_public_key_idempotent_at,
-        enforce_key_path_chain_secure, find_existing_archived_public_key_at, key_file_dir,
-        key_material_present, writing_public_key_context,
+        archive_public_key_at, archive_public_key_idempotent_at, enforce_key_path_chain_secure,
+        find_existing_archived_public_key_at, key_file_dir, key_material_present,
+        writing_public_key_context,
     };
 
     assert_eq!(
@@ -560,11 +560,12 @@ fn fs_ops_helpers_cover_paths_annotations_archive_and_chain_checks() {
     );
     assert!(key_file_dir(Path::new("/")).is_err());
 
-    let ctx = writing_public_key_context(Path::new("/tmp_never/a.pub"));
+    let ctx = writing_public_key_context(Path::new("/nonexistent/a.pub"));
     assert!(ctx.contains("a.pub"));
 
     #[cfg(unix)]
     {
+        use super::fs_ops::annotate_staging_error;
         let other = annotate_staging_error(
             &io::Error::new(io::ErrorKind::NotFound, "missing"),
             Path::new("d"),

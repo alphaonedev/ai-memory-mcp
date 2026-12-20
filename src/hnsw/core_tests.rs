@@ -565,6 +565,12 @@ fn overflow_reaching_rebuild_threshold_captures_rebuild_snapshot() {
 
 #[test]
 fn hnsw_tracing_paths_cover_hard_fail_eviction_and_rate_ceiling() {
+    if crate::test_support::run_env_isolated_child_or_spawn(
+        "hnsw::core_tests::hnsw_tracing_paths_cover_hard_fail_eviction_and_rate_ceiling",
+    ) {
+        return;
+    }
+
     #[derive(Clone, Default)]
     struct CapSink(Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for CapSink {
