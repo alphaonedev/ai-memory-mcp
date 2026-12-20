@@ -34,13 +34,13 @@ use crate::db;
 use crate::models::{Memory, MemoryKind};
 
 pub use crate::hooks::post_reflect::export_helpers::ExportFormat;
-#[cfg(test)]
-use crate::hooks::post_reflect::export_helpers::agent_id_of;
 use crate::hooks::post_reflect::export_helpers::export_diagnostic;
 pub(crate) use crate::hooks::post_reflect::export_helpers::{
     ReflectsOnEdge, render_payload, resolve_out_dir, sanitise_namespace_for_path,
     summarise_attest_level, validate_export_id,
 };
+#[cfg(test)]
+use crate::hooks::post_reflect::export_helpers::{agent_id_of, render_json, render_markdown};
 pub(crate) use crate::hooks::post_reflect::private_file;
 use private_file::PrivateExportDir;
 

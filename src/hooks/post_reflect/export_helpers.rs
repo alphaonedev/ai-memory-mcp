@@ -199,7 +199,11 @@ pub(crate) fn render_payload(
 /// `reflection_depth` remains an integer, matching its schema.
 /// The body of the reflection follows after a
 /// blank line, exactly as it was stored.
-fn render_markdown(mem: &Memory, edges: &[ReflectsOnEdge], attest_level: &str) -> String {
+pub(crate) fn render_markdown(
+    mem: &Memory,
+    edges: &[ReflectsOnEdge],
+    attest_level: &str,
+) -> String {
     use YamlScalarKind::{StoredString, Timestamp};
     let agent_id = agent_id_of(mem);
     let mut out = String::with_capacity(256 + mem.content.len());
@@ -251,7 +255,7 @@ fn render_markdown(mem: &Memory, edges: &[ReflectsOnEdge], attest_level: &str) -
 }
 
 /// Render the JSON envelope.
-fn render_json(mem: &Memory, edges: &[ReflectsOnEdge], attest_level: &str) -> String {
+pub(crate) fn render_json(mem: &Memory, edges: &[ReflectsOnEdge], attest_level: &str) -> String {
     let agent_id = agent_id_of(mem);
     let env = JsonEnvelope {
         memory_id: &mem.id,
