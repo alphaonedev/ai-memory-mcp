@@ -39,637 +39,52 @@
 //! `MemoryStore` (load, append, refresh) for both backends arrive in E2 with
 //! the Codex SAL slice.
 
+mod error;
+mod layout;
 pub mod ledger;
+mod record;
 
+pub(crate) use error::unknown_scope_key;
+pub use error::{ScopeKeyStoreError, scope_key_store_error};
+pub use layout::{SCOPE_KEY_LOCK_FILE, SCOPE_KEY_SUBDIR};
 pub use ledger::{AuditAction, AuditEntry, LedgerHead};
+pub use record::{
+    EscrowStanza, MintOutcome, ReaderKek, RecipientChange, RecipientStanza,
+    SCOPE_KEY_RECORD_FORMAT, ScopeKeyRecord,
+};
 
-use super::{
-    ISSUE_TAG, SCOPE_ENVELOPE_VERSION, SCOPE_KEY_ID_LEN, SCOPE_KEY_LEN, ScopeKey, ScopeKeyId,
-    ScopeKeyRef,
-};
-use crate::encryption::{
-    Envelope, Keypair, decrypt_bytes, encrypt_bytes, escrow, fingerprint_public_bytes,
-};
-use anyhow::{Context as _, Result, anyhow};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use hkdf::Hkdf;
-use ledger::{Change, NamespaceLedger};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, RwLock};
-use subtle::ConstantTimeEq as _;
-use x25519_dalek::{PublicKey, StaticSecret};
-use zeroize::{Zeroize as _, Zeroizing};
 
-/// Sub-directory of the key directory holding scope-key records.
-pub const SCOPE_KEY_SUBDIR: &str = "scope-keys";
-/// Lock file serialising record mutations.
-pub const SCOPE_KEY_LOCK_FILE: &str = ".scope-keys.lock";
-/// Infix between the namespace slug and the epoch in a record file name.
-const RECORD_INFIX: &str = ".scope.";
-/// Suffix of a record file name.
-const RECORD_SUFFIX: &str = ".json";
-/// Suffix of a namespace's audit log (after the slug).
-const AUDIT_SUFFIX: &str = ".audit.jsonl";
-/// On-disk record format version.
-pub const SCOPE_KEY_RECORD_FORMAT: u32 = 1;
+use anyhow::{Context as _, Result};
+use x25519_dalek::PublicKey;
+#[cfg(test)]
+use x25519_dalek::StaticSecret;
+
+#[cfg(test)]
+use super::ScopeKeyId;
+use super::{ScopeKey, ScopeKeyRef};
+use crate::encryption::escrow;
+#[cfg(test)]
+use crate::encryption::{Keypair, fingerprint_public_bytes};
+use error::{corrupt, poisoned, refuse, unreadable_detail};
+#[cfg(test)]
+use layout::{MARKER_WARNED_CAP, MarkerFailureLog, note_marker_failure};
+use layout::{SlugFiles, load_slug_files, require_readers, scan_scope_dir};
+use ledger::{Change, NamespaceLedger};
+use record::{
+    add_recipient_stanza, build_mint_record, build_supersede_records, namespace_slug, now_rfc3339,
+    remove_recipient_stanza,
+};
+#[cfg(test)]
+use record::{build_record, parse_stanza_plaintext, stanza_plaintext};
+
 /// Mode of record and lock files.
 const MODE_PRIVATE: u32 = 0o600;
-/// Bytes of SHA-256(namespace) rendered into the file slug.
-const SLUG_BYTES: usize = 16;
-/// Length of the key-check commitment.
-const KEY_CHECK_LEN: usize = 16;
-/// HKDF `info` label of the key-check commitment.
-const KEY_CHECK_INFO: &[u8] = b"ai-memory/v1.0.0/e2e-scope/key-check/v5";
-
-/// A reader node's KEK public key (its X25519 agent key) and agent id.
-#[derive(Clone, Debug)]
-pub struct ReaderKek {
-    /// Agent id of the reader node (readability; the fingerprint is the key).
-    pub agent_id: String,
-    /// The reader's X25519 public key.
-    pub public: PublicKey,
-}
-
-impl ReaderKek {
-    /// The reader view of a local keypair.
-    #[must_use]
-    pub fn from_keypair(kp: &Keypair) -> Self {
-        Self {
-            agent_id: kp.agent_id.clone(),
-            public: kp.public,
-        }
-    }
-
-    /// Fingerprint of the KEK public key (SHA-256, first 16 bytes, hex).
-    #[must_use]
-    pub fn fingerprint(&self) -> String {
-        fingerprint_public_bytes(self.public.as_bytes())
-    }
-}
-
-/// One reader's copy of the scope key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RecipientStanza {
-    /// Agent id of the reader node.
-    pub agent_id: String,
-    /// Fingerprint of the reader's KEK public key.
-    pub kek_fingerprint: String,
-    /// The id-bound scope key sealed to the reader KEK (`0x02` envelope,
-    /// base64url without padding).
-    pub wrapped: String,
-}
-
-/// The recovery copy of the scope key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EscrowStanza {
-    /// Fingerprint of the deployment recovery public key.
-    pub recovery_fingerprint: String,
-    /// The id-bound scope key sealed to the recovery key.
-    pub wrapped: String,
-}
-
-/// One scope-key generation of one namespace.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ScopeKeyRecord {
-    /// Record format ([`SCOPE_KEY_RECORD_FORMAT`]).
-    pub format: u32,
-    /// The namespace this key seals.
-    pub namespace: String,
-    /// 1-based generation; dense per namespace.
-    pub epoch: u32,
-    /// Hex of the random key id.
-    pub key_id: String,
-    /// Hex of the key-check commitment.
-    pub key_check: String,
-    /// RFC 3339 start of validity (inclusive).
-    pub created_at: String,
-    /// RFC 3339 end of validity (exclusive); `None` while current.
-    pub superseded_at: Option<String>,
-    /// One stanza per reader node.
-    pub recipients: Vec<RecipientStanza>,
-    /// The recovery stanza (always present: a key is never minted without it).
-    pub escrow: EscrowStanza,
-}
-
-/// Typed refusals of the scope-key store. Every one fails closed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ScopeKeyStoreError {
-    /// No deployment recovery key is enrolled, so a scope key cannot be
-    /// escrowed and is not minted.
-    EscrowUnavailable {
-        /// Namespace whose mint was refused.
-        namespace: String,
-    },
-    /// Mint or supersede was asked for with no reader.
-    NoRecipients {
-        /// Namespace concerned.
-        namespace: String,
-    },
-    /// Removing this stanza would leave the key with no reader.
-    LastRecipient {
-        /// Namespace concerned.
-        namespace: String,
-        /// Epoch concerned.
-        epoch: u32,
-    },
-    /// The caller's KEK holds no stanza for this key.
-    NotAReader {
-        /// Namespace concerned.
-        namespace: String,
-        /// Epoch concerned.
-        epoch: u32,
-        /// Fingerprint of the caller's KEK.
-        kek_fingerprint: String,
-    },
-    /// The store has no record for this key.
-    UnknownKey {
-        /// Namespace concerned.
-        namespace: String,
-        /// Key named by the caller.
-        key: String,
-    },
-    /// A record exists for this epoch with a different key id: two keys were
-    /// minted for one generation (divergence), so neither is trusted here.
-    KeyIdMismatch {
-        /// Namespace concerned.
-        namespace: String,
-        /// Epoch concerned.
-        epoch: u32,
-    },
-    /// An unwrapped stanza names another key or namespace, or does not match
-    /// the record's key-check commitment.
-    StanzaBindingMismatch {
-        /// Namespace concerned.
-        namespace: String,
-        /// Epoch concerned.
-        epoch: u32,
-    },
-    /// The recovery secret is not the key the escrow stanza was sealed to.
-    RecoveryKeyMismatch {
-        /// Namespace concerned.
-        namespace: String,
-        /// Epoch concerned.
-        epoch: u32,
-    },
-    /// A record file is unreadable, malformed, inconsistent or insecure.
-    RecordCorrupt {
-        /// The file concerned.
-        path: String,
-        /// What is wrong.
-        detail: String,
-    },
-    /// The namespace is too long for the stanza length prefix.
-    NamespaceTooLong,
-    /// The epoch counter would overflow.
-    EpochExhausted {
-        /// Namespace concerned.
-        namespace: String,
-    },
-    /// The D4 partial-result signal: this node's ledger for the namespace is
-    /// older than the head the caller requires (a head a peer advertised), so
-    /// rows sealed under keys it may not hold yet stay sealed until a refresh
-    /// (`/keys/scope` pull, E2) catches up. Never flattened to "not a reader".
-    SealedForeign {
-        /// Namespace concerned.
-        namespace: String,
-        /// Ledger head of the local cache.
-        cached_head: u64,
-        /// Ledger head the caller required.
-        required_head: u64,
-    },
-    /// The audit log does not chain: a missing, reordered or edited entry, a
-    /// previous-epoch pointer that is not the head, or records that disagree
-    /// with the log.
-    AuditChainMismatch {
-        /// Namespace concerned.
-        namespace: String,
-        /// What is wrong.
-        detail: String,
-    },
-    /// Supersede found a recovery key other than the one the current epoch is
-    /// escrowed to; the escrow chain is not forked silently.
-    RecoveryKeyChanged {
-        /// Namespace concerned.
-        namespace: String,
-        /// Escrow fingerprint of the current epoch.
-        previous: String,
-        /// Fingerprint of the enrolled recovery key.
-        current: String,
-    },
-}
-
-impl ScopeKeyStoreError {
-    /// Stable class name for logs and metrics.
-    pub const CLASS: &'static str = "scope_key_store_refused";
-}
-
-impl std::fmt::Display for ScopeKeyStoreError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::EscrowUnavailable { namespace } => write!(
-                f,
-                "{ISSUE_TAG}: no recovery key is enrolled, so a scope key for namespace \
-                 {namespace:?} cannot be escrowed and is not minted (run `{}`)",
-                escrow::REMEDY_ENROLL_RECOVERY_KEY
-            ),
-            Self::NoRecipients { namespace } => write!(
-                f,
-                "{ISSUE_TAG}: a scope key for namespace {namespace:?} needs at least one reader"
-            ),
-            Self::LastRecipient { namespace, epoch } => write!(
-                f,
-                "{ISSUE_TAG}: refusing to remove the last reader of namespace {namespace:?} \
-                 epoch {epoch}"
-            ),
-            Self::NotAReader {
-                namespace,
-                epoch,
-                kek_fingerprint,
-            } => write!(
-                f,
-                "{ISSUE_TAG}: KEK {kek_fingerprint} is not a reader of namespace {namespace:?} \
-                 epoch {epoch}; the row stays sealed"
-            ),
-            Self::UnknownKey { namespace, key } => write!(
-                f,
-                "{ISSUE_TAG}: no scope key {key} is known for namespace {namespace:?}; the row \
-                 stays sealed"
-            ),
-            Self::KeyIdMismatch { namespace, epoch } => write!(
-                f,
-                "{ISSUE_TAG}: namespace {namespace:?} epoch {epoch} is held under a different \
-                 key id (two keys minted for one generation); refusing both"
-            ),
-            Self::StanzaBindingMismatch { namespace, epoch } => write!(
-                f,
-                "{ISSUE_TAG}: a stanza of namespace {namespace:?} epoch {epoch} does not match \
-                 its record; refusing it"
-            ),
-            Self::RecoveryKeyMismatch { namespace, epoch } => write!(
-                f,
-                "{ISSUE_TAG}: the recovery key is not the one namespace {namespace:?} epoch \
-                 {epoch} was escrowed to"
-            ),
-            Self::RecordCorrupt { path, detail } => {
-                write!(f, "{ISSUE_TAG}: scope-key record {path} refused: {detail}")
-            }
-            Self::NamespaceTooLong => {
-                write!(f, "{ISSUE_TAG}: namespace too long for a scope-key stanza")
-            }
-            Self::EpochExhausted { namespace } => write!(
-                f,
-                "{ISSUE_TAG}: namespace {namespace:?} has exhausted its epoch counter"
-            ),
-            Self::SealedForeign {
-                namespace,
-                cached_head,
-                required_head,
-            } => write!(
-                f,
-                "{ISSUE_TAG}: namespace {namespace:?} scope-key ledger is at head {cached_head}, \
-                 {required_head} is required; rows under newer keys stay sealed until the \
-                 ledger is refreshed"
-            ),
-            Self::AuditChainMismatch { namespace, detail } => write!(
-                f,
-                "{ISSUE_TAG}: scope-key audit log of namespace {namespace:?} refused: {detail}"
-            ),
-            Self::RecoveryKeyChanged {
-                namespace,
-                previous,
-                current,
-            } => write!(
-                f,
-                "{ISSUE_TAG}: namespace {namespace:?} is escrowed to recovery key {previous}, the \
-                 enrolled recovery key is {current}; refusing to fork the escrow chain"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ScopeKeyStoreError {}
-
-/// Downcast an error chain to [`ScopeKeyStoreError`].
-#[must_use]
-pub fn scope_key_store_error(err: &anyhow::Error) -> Option<&ScopeKeyStoreError> {
-    err.downcast_ref::<ScopeKeyStoreError>()
-}
-
-fn refuse(err: ScopeKeyStoreError) -> anyhow::Error {
-    anyhow::Error::new(err)
-}
-
-/// The typed refusal for a key the store does not hold.
-pub(crate) fn unknown_scope_key(namespace: &str, key: ScopeKeyRef) -> anyhow::Error {
-    refuse(ScopeKeyStoreError::UnknownKey {
-        namespace: namespace.to_string(),
-        key: key.to_string(),
-    })
-}
-
-fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
-}
-
-/// The key-check commitment of `secret` at `key_ref` in `namespace`.
-fn key_check(
-    secret: &[u8; SCOPE_KEY_LEN],
-    key_ref: ScopeKeyRef,
-    namespace: &str,
-) -> Result<[u8; KEY_CHECK_LEN]> {
-    let hk = Hkdf::<Sha256>::new(None, secret);
-    let mut info =
-        Vec::with_capacity(KEY_CHECK_INFO.len() + SCOPE_KEY_ID_LEN + 4 + namespace.len());
-    info.extend_from_slice(KEY_CHECK_INFO);
-    info.extend_from_slice(&key_ref.key_id.0);
-    info.extend_from_slice(&key_ref.epoch.to_be_bytes());
-    info.extend_from_slice(namespace.as_bytes());
-    let mut out = [0u8; KEY_CHECK_LEN];
-    hk.expand(&info, &mut out)
-        .map_err(|e| anyhow!("HKDF expand of the scope key check failed: {e}"))?;
-    Ok(out)
-}
-
-/// The id-bound stanza plaintext. The caller zeroizes the result.
-fn stanza_plaintext(key: &ScopeKey) -> Result<Vec<u8>> {
-    let ns = key.namespace().as_bytes();
-    let ns_len =
-        u16::try_from(ns.len()).map_err(|_| refuse(ScopeKeyStoreError::NamespaceTooLong))?;
-    let key_ref = key.key_ref();
-    let mut out = Vec::with_capacity(1 + SCOPE_KEY_ID_LEN + 4 + 2 + ns.len() + SCOPE_KEY_LEN);
-    out.push(SCOPE_ENVELOPE_VERSION);
-    out.extend_from_slice(&key_ref.key_id.0);
-    out.extend_from_slice(&key_ref.epoch.to_be_bytes());
-    out.extend_from_slice(&ns_len.to_be_bytes());
-    out.extend_from_slice(ns);
-    out.extend_from_slice(key.secret_bytes());
-    Ok(out)
-}
-
-/// Seal `key` to `recipient` and render the stanza bytes.
-fn wrap_scope_key(key: &ScopeKey, recipient: &PublicKey) -> Result<String> {
-    let mut plaintext = stanza_plaintext(key)?;
-    let sealed = encrypt_bytes(&plaintext, recipient);
-    plaintext.zeroize();
-    let envelope = sealed.context("sealing a scope key to a recipient")?;
-    Ok(URL_SAFE_NO_PAD.encode(envelope.to_bytes()))
-}
-
-impl ScopeKeyRecord {
-    /// The key this record holds.
-    ///
-    /// # Errors
-    /// The stored key id is not 32 hex characters.
-    pub fn key_ref(&self) -> Result<ScopeKeyRef> {
-        Ok(ScopeKeyRef {
-            key_id: ScopeKeyId::from_hex(&self.key_id)?,
-            epoch: self.epoch,
-        })
-    }
-
-    /// Whether the KEK with this fingerprint holds a stanza.
-    #[must_use]
-    pub fn is_reader(&self, kek_fingerprint: &str) -> bool {
-        self.recipients
-            .iter()
-            .any(|s| s.kek_fingerprint == kek_fingerprint)
-    }
-
-    fn mismatch(&self) -> anyhow::Error {
-        refuse(ScopeKeyStoreError::StanzaBindingMismatch {
-            namespace: self.namespace.clone(),
-            epoch: self.epoch,
-        })
-    }
-
-    /// Unwrap one stanza with `secret`, then verify its binding and the
-    /// key-check commitment.
-    fn unwrap_stanza(&self, wrapped: &str, secret: &StaticSecret) -> Result<ScopeKey> {
-        let key_ref = self.key_ref()?;
-        let bytes = URL_SAFE_NO_PAD
-            .decode(wrapped)
-            .map_err(|_| self.mismatch())?;
-        let envelope = Envelope::from_bytes(&bytes).map_err(|_| self.mismatch())?;
-        let mut plaintext = decrypt_bytes(&envelope, secret)?;
-        let parsed = parse_stanza_plaintext(&plaintext, key_ref, &self.namespace);
-        plaintext.zeroize();
-        let Some(secret_bytes) = parsed else {
-            return Err(self.mismatch());
-        };
-        let key = ScopeKey::from_parts(&self.namespace, key_ref, *secret_bytes);
-        self.verify_key_check(&key)?;
-        Ok(key)
-    }
-
-    /// Verify a candidate key against this record's key-check commitment.
-    ///
-    /// # Errors
-    /// [`ScopeKeyStoreError::StanzaBindingMismatch`] on any difference.
-    pub fn verify_key_check(&self, key: &ScopeKey) -> Result<()> {
-        let key_ref = self.key_ref()?;
-        if key.key_ref() != key_ref || key.namespace() != self.namespace {
-            return Err(self.mismatch());
-        }
-        let expected = hex::decode(&self.key_check).map_err(|_| self.mismatch())?;
-        let actual = key_check(key.secret_bytes(), key_ref, &self.namespace)?;
-        if bool::from(actual.as_slice().ct_eq(expected.as_slice())) {
-            Ok(())
-        } else {
-            Err(self.mismatch())
-        }
-    }
-
-    /// Unwrap this record's scope key with a reader's KEK.
-    ///
-    /// # Errors
-    /// [`ScopeKeyStoreError::NotAReader`] when the KEK holds no stanza; an
-    /// AEAD failure or [`ScopeKeyStoreError::StanzaBindingMismatch`] when the
-    /// stanza does not unwrap to this record's key.
-    pub fn unwrap_for(&self, reader: &Keypair) -> Result<ScopeKey> {
-        let fingerprint = fingerprint_public_bytes(reader.public.as_bytes());
-        let Some(stanza) = self
-            .recipients
-            .iter()
-            .find(|s| s.kek_fingerprint == fingerprint)
-        else {
-            return Err(refuse(ScopeKeyStoreError::NotAReader {
-                namespace: self.namespace.clone(),
-                epoch: self.epoch,
-                kek_fingerprint: fingerprint,
-            }));
-        };
-        self.unwrap_stanza(&stanza.wrapped, &reader.secret)
-    }
-
-    /// Recover this record's scope key from its escrow stanza with the
-    /// deployment recovery private key (the `keys recover` path).
-    ///
-    /// # Errors
-    /// [`ScopeKeyStoreError::RecoveryKeyMismatch`] when `recovery_secret` is
-    /// not the escrow recipient; otherwise as [`Self::unwrap_for`].
-    pub fn recover_with(&self, recovery_secret: &StaticSecret) -> Result<ScopeKey> {
-        let public = PublicKey::from(recovery_secret);
-        if fingerprint_public_bytes(public.as_bytes()) != self.escrow.recovery_fingerprint {
-            return Err(refuse(ScopeKeyStoreError::RecoveryKeyMismatch {
-                namespace: self.namespace.clone(),
-                epoch: self.epoch,
-            }));
-        }
-        self.unwrap_stanza(&self.escrow.wrapped, recovery_secret)
-    }
-
-    /// Structural checks every load of the record at `path` applies: the
-    /// file name's slug and epoch must be the record's own.
-    ///
-    /// # Errors
-    /// [`ScopeKeyStoreError::RecordCorrupt`] naming `path` and the defect.
-    fn validate(
-        &self,
-        path: &Path,
-        slug: &str,
-        epoch: u32,
-    ) -> std::result::Result<(), ScopeKeyStoreError> {
-        let corrupt = |detail: String| ScopeKeyStoreError::RecordCorrupt {
-            path: path.display().to_string(),
-            detail,
-        };
-        if self.format != SCOPE_KEY_RECORD_FORMAT {
-            return Err(corrupt(format!(
-                "unsupported record format {}",
-                self.format
-            )));
-        }
-        if FileScopeKeyStore::slug(&self.namespace) != slug {
-            return Err(corrupt(
-                "record namespace does not match its file name".to_string(),
-            ));
-        }
-        if self.epoch != epoch || epoch == 0 {
-            return Err(corrupt(format!(
-                "record epoch {} does not match its file name",
-                self.epoch
-            )));
-        }
-        ScopeKeyId::from_hex(&self.key_id).map_err(|e| corrupt(e.to_string()))?;
-        if hex::decode(&self.key_check).map(|v| v.len()) != Ok(KEY_CHECK_LEN) {
-            return Err(corrupt("key_check is not a 16-byte hex value".to_string()));
-        }
-        chrono::DateTime::parse_from_rfc3339(&self.created_at)
-            .map_err(|e| corrupt(format!("created_at: {e}")))?;
-        if let Some(end) = &self.superseded_at {
-            chrono::DateTime::parse_from_rfc3339(end)
-                .map_err(|e| corrupt(format!("superseded_at: {e}")))?;
-        }
-        if self.recipients.is_empty() {
-            return Err(corrupt("record has no recipient stanza".to_string()));
-        }
-        Ok(())
-    }
-}
-
-/// Parse an id-bound stanza plaintext; `None` on any mismatch. The secret
-/// copy is zeroized when the caller drops it.
-fn parse_stanza_plaintext(
-    plaintext: &[u8],
-    key_ref: ScopeKeyRef,
-    namespace: &str,
-) -> Option<Zeroizing<[u8; SCOPE_KEY_LEN]>> {
-    let ns = namespace.as_bytes();
-    let ns_len = u16::try_from(ns.len()).ok()?;
-    let mut expected_head = Vec::with_capacity(1 + SCOPE_KEY_ID_LEN + 4 + 2 + ns.len());
-    expected_head.push(SCOPE_ENVELOPE_VERSION);
-    expected_head.extend_from_slice(&key_ref.key_id.0);
-    expected_head.extend_from_slice(&key_ref.epoch.to_be_bytes());
-    expected_head.extend_from_slice(&ns_len.to_be_bytes());
-    expected_head.extend_from_slice(ns);
-    if plaintext.len() != expected_head.len() + SCOPE_KEY_LEN
-        || !plaintext.starts_with(&expected_head)
-    {
-        return None;
-    }
-    let secret: [u8; SCOPE_KEY_LEN] = plaintext[expected_head.len()..].try_into().ok()?;
-    Some(Zeroizing::new(secret))
-}
-
-/// Build the record for a freshly generated key.
-fn build_record(
-    key: &ScopeKey,
-    readers: &[ReaderKek],
-    recovery: &PublicKey,
-    created_at: String,
-) -> Result<ScopeKeyRecord> {
-    let key_ref = key.key_ref();
-    let mut recipients = Vec::with_capacity(readers.len());
-    for reader in readers {
-        let fingerprint = reader.fingerprint();
-        if recipients
-            .iter()
-            .any(|s: &RecipientStanza| s.kek_fingerprint == fingerprint)
-        {
-            continue;
-        }
-        recipients.push(RecipientStanza {
-            agent_id: reader.agent_id.clone(),
-            kek_fingerprint: fingerprint,
-            wrapped: wrap_scope_key(key, &reader.public)?,
-        });
-    }
-    Ok(ScopeKeyRecord {
-        format: SCOPE_KEY_RECORD_FORMAT,
-        namespace: key.namespace().to_string(),
-        epoch: key_ref.epoch,
-        key_id: key_ref.key_id.to_hex(),
-        key_check: hex::encode(key_check(key.secret_bytes(), key_ref, key.namespace())?),
-        created_at,
-        superseded_at: None,
-        recipients,
-        escrow: EscrowStanza {
-            recovery_fingerprint: fingerprint_public_bytes(recovery.as_bytes()),
-            wrapped: wrap_scope_key(key, recovery)?,
-        },
-    })
-}
-
-/// What [`ScopeKeyStore::mint`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MintOutcome {
-    /// A new epoch-1 key was minted and escrowed.
-    Minted(ScopeKeyRecord),
-    /// The namespace already has a key; this is its current record.
-    Existing(ScopeKeyRecord),
-}
-
-impl MintOutcome {
-    /// The current record either way.
-    #[must_use]
-    pub fn record(&self) -> &ScopeKeyRecord {
-        match self {
-            Self::Minted(r) | Self::Existing(r) => r,
-        }
-    }
-}
-
-/// What a recipient change did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecipientChange {
-    /// A stanza was added.
-    Added,
-    /// The reader already held a stanza; nothing written.
-    AlreadyPresent,
-    /// The stanza was removed.
-    Removed,
-    /// The reader held no stanza; nothing written.
-    Absent,
-}
 
 /// The scope-key ledger contract: a synchronous `Send + Sync` cache (ruling
 /// R11). Lookups answer from memory; every mutator writes through to the
@@ -818,74 +233,16 @@ pub struct FileScopeKeyStore {
     cache: RwLock<HashMap<String, Slot>>,
     /// Slugs whose marker reload has already failed once (#8315): the first
     /// failure warns, later ones for the same slug log at debug. Bounded by
-    /// [`MARKER_WARNED_CAP`].
+    /// `layout::MARKER_WARNED_CAP`.
     marker_warned: Mutex<HashSet<String>>,
     /// Set once the saturation of `marker_warned` has been logged, so the
     /// notice is emitted once per store.
     marker_warned_full_logged: AtomicBool,
 }
 
-/// Most distinct slugs `marker_warned` remembers (#8315, code F3): a store
-/// that keeps missing broken key dirs for ever-new namespaces must not grow
-/// the set without bound. Past the cap a new slug is logged at debug only,
-/// after one `warn` that the set is full (REVIEW-8323-security-r2 INFO-2).
-///
-/// decision: 1024 over a larger or unbounded set because a slug is
-/// `SLUG_BYTES * 2` = 32 hex characters, so a full set is about 1024 * 100
-/// bytes (roughly 100 KiB, computed from `SLUG_BYTES` and the `String` and
-/// hash-slot overhead, not measured on a deployment) per store: bounded
-/// memory per process, while every namespace past it already costs a record
-/// file and a cached ledger far larger than its set entry, so no real
-/// deployment is expected to reach the cap before that cost is the problem
-/// (REVIEW-8323-security-r2 INFO-3).
-const MARKER_WARNED_CAP: usize = 1024;
-
-/// How `note_marker_failure` classifies one marker reload failure.
-#[derive(Debug, PartialEq, Eq)]
-enum MarkerFailureLog {
-    /// First failure of this slug: warn.
-    First,
-    /// Already seen: debug.
-    Repeat,
-    /// Set full and the slug is new: debug, and the saturation is reportable.
-    Saturated,
-}
-
-/// Record `slug` in `warned`, never growing it past `cap` entries.
-fn note_marker_failure(warned: &mut HashSet<String>, slug: &str, cap: usize) -> MarkerFailureLog {
-    if warned.contains(slug) {
-        MarkerFailureLog::Repeat
-    } else if warned.len() >= cap {
-        MarkerFailureLog::Saturated
-    } else {
-        warned.insert(slug.to_string());
-        MarkerFailureLog::First
-    }
-}
-
 /// Holds a `flock` until dropped (closing the descriptor releases it).
 struct StoreLock {
     _file: std::fs::File,
-}
-
-/// The record epochs and the audit-log presence of one slug on disk.
-#[derive(Default)]
-struct SlugFiles {
-    epochs: Vec<u32>,
-    audit: bool,
-}
-
-/// Detail prefix of a scope-key file that cannot be opened or read
-/// (R15: one constant, not a repeated literal).
-const UNREADABLE_DETAIL: &str = "unreadable";
-
-/// The [`ScopeKeyStoreError::RecordCorrupt`] detail of an I/O read failure.
-fn unreadable_detail(error: &std::io::Error) -> String {
-    format!("{UNREADABLE_DETAIL}: {error}")
-}
-
-fn poisoned() -> anyhow::Error {
-    anyhow!("{ISSUE_TAG}: the scope-key cache lock is poisoned; refusing to answer from it")
 }
 
 impl FileScopeKeyStore {
@@ -911,14 +268,13 @@ impl FileScopeKeyStore {
     /// `<key_dir>/scope-keys`.
     #[must_use]
     pub fn scope_dir(&self) -> PathBuf {
-        self.key_dir.join(SCOPE_KEY_SUBDIR)
+        layout::scope_dir(&self.key_dir)
     }
 
     /// The path-safe slug of `namespace`.
     #[must_use]
     pub fn slug(namespace: &str) -> String {
-        let digest = Sha256::digest(namespace.as_bytes());
-        hex::encode(&digest[..SLUG_BYTES])
+        namespace_slug(namespace)
     }
 
     /// The record file of `(namespace, epoch)`.
@@ -928,8 +284,7 @@ impl FileScopeKeyStore {
     }
 
     fn slug_record_path(&self, slug: &str, epoch: u32) -> PathBuf {
-        self.scope_dir()
-            .join(format!("{slug}{RECORD_INFIX}{epoch}{RECORD_SUFFIX}"))
+        layout::slug_record_path(&self.key_dir, slug, epoch)
     }
 
     /// The audit log of `namespace`.
@@ -939,7 +294,7 @@ impl FileScopeKeyStore {
     }
 
     fn slug_audit_path(&self, slug: &str) -> PathBuf {
-        self.scope_dir().join(format!("{slug}{AUDIT_SUFFIX}"))
+        layout::slug_audit_path(&self.key_dir, slug)
     }
 
     fn open_lock_file(&self) -> Result<std::fs::File> {
@@ -975,13 +330,6 @@ impl FileScopeKeyStore {
         Ok(StoreLock { _file: file })
     }
 
-    fn corrupt(path: &Path, detail: impl Into<String>) -> ScopeKeyStoreError {
-        ScopeKeyStoreError::RecordCorrupt {
-            path: path.display().to_string(),
-            detail: detail.into(),
-        }
-    }
-
     /// Read a private file: chain check first, then open without following a
     /// link, then `fstat` the open descriptor (regular file, owner-only mode)
     /// and read from that same descriptor, so the bytes read are the bytes
@@ -992,7 +340,7 @@ impl FileScopeKeyStore {
     ) -> std::result::Result<Option<Vec<u8>>, ScopeKeyStoreError> {
         use std::io::Read as _;
         crate::identity::keypair::enforce_key_path_chain_secure(&self.key_dir, path)
-            .map_err(|e| Self::corrupt(path, format!("insecure key directory chain: {e:#}")))?;
+            .map_err(|e| corrupt(path, format!("insecure key directory chain: {e:#}")))?;
         let mut options = std::fs::OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -1003,20 +351,20 @@ impl FileScopeKeyStore {
         let mut file = match options.open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(Self::corrupt(path, unreadable_detail(&e))),
+            Err(e) => return Err(corrupt(path, unreadable_detail(&e))),
         };
         let meta = file
             .metadata()
-            .map_err(|e| Self::corrupt(path, format!("unreadable metadata: {e}")))?;
+            .map_err(|e| corrupt(path, format!("unreadable metadata: {e}")))?;
         if !meta.is_file() {
-            return Err(Self::corrupt(path, "not a regular file"));
+            return Err(corrupt(path, "not a regular file"));
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
             let mode = meta.permissions().mode();
             if mode & 0o077 != 0 {
-                return Err(Self::corrupt(
+                return Err(corrupt(
                     path,
                     format!(
                         "mode {:o} grants group/other access (expected 600)",
@@ -1027,23 +375,8 @@ impl FileScopeKeyStore {
         }
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)
-            .map_err(|e| Self::corrupt(path, unreadable_detail(&e)))?;
+            .map_err(|e| corrupt(path, unreadable_detail(&e)))?;
         Ok(Some(bytes))
-    }
-
-    fn read_record(
-        &self,
-        slug: &str,
-        epoch: u32,
-    ) -> std::result::Result<Option<ScopeKeyRecord>, ScopeKeyStoreError> {
-        let path = self.slug_record_path(slug, epoch);
-        let Some(bytes) = self.read_private(&path)? else {
-            return Ok(None);
-        };
-        let record: ScopeKeyRecord = serde_json::from_slice(&bytes)
-            .map_err(|e| Self::corrupt(&path, format!("malformed: {e}")))?;
-        record.validate(&path, slug, epoch)?;
-        Ok(Some(record))
     }
 
     /// Write one record. An `Err` means NOT written; #10214: a record written
@@ -1094,104 +427,14 @@ impl FileScopeKeyStore {
             .with_context(|| format!("appending to scope-key audit log {}", path.display()))
     }
 
-    /// Every slug with files on disk (`only` narrows it to one), with its
-    /// record epochs ascending.
     fn scan(&self, only: Option<&str>) -> Result<BTreeMap<String, SlugFiles>> {
-        let dir = self.scope_dir();
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-            Err(e) => {
-                return Err(refuse(Self::corrupt(
-                    &dir,
-                    format!("unreadable directory: {e}"),
-                )));
-            }
-        };
-        let mut slugs: BTreeMap<String, SlugFiles> = BTreeMap::new();
-        for entry in entries {
-            let entry =
-                entry.map_err(|e| refuse(Self::corrupt(&dir, format!("directory entry: {e}"))))?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            if let Some(slug) = name.strip_suffix(AUDIT_SUFFIX) {
-                if only.is_none_or(|o| o == slug) {
-                    slugs.entry(slug.to_string()).or_default().audit = true;
-                }
-                continue;
-            }
-            let Some((slug, rest)) = name
-                .strip_suffix(RECORD_SUFFIX)
-                .and_then(|r| r.split_once(RECORD_INFIX))
-            else {
-                continue;
-            };
-            if only.is_some_and(|o| o != slug) {
-                continue;
-            }
-            let epoch: u32 = rest.parse().map_err(|_| {
-                refuse(Self::corrupt(
-                    &entry.path(),
-                    "epoch in file name is not a number",
-                ))
-            })?;
-            slugs
-                .entry(slug.to_string())
-                .or_default()
-                .epochs
-                .push(epoch);
-        }
-        for files in slugs.values_mut() {
-            files.epochs.sort_unstable();
-        }
-        Ok(slugs)
+        scan_scope_dir(&self.scope_dir(), only)
     }
 
     /// Load and verify one slug's ledger from its files.
     fn load_slug(&self, slug: &str, files: &SlugFiles) -> Slot {
-        let mut records = Vec::with_capacity(files.epochs.len());
-        for (index, epoch) in files.epochs.iter().enumerate() {
-            let expected = u32::try_from(index + 1).ok();
-            if expected != Some(*epoch) {
-                return Err(Self::corrupt(
-                    &self.slug_record_path(slug, *epoch),
-                    format!(
-                        "epochs are not dense from 1 (found {epoch} at position {})",
-                        index + 1
-                    ),
-                ));
-            }
-            let Some(record) = self.read_record(slug, *epoch)? else {
-                return Err(Self::corrupt(
-                    &self.slug_record_path(slug, *epoch),
-                    "record vanished while loading",
-                ));
-            };
-            if records
-                .first()
-                .is_some_and(|first: &ScopeKeyRecord| first.namespace != record.namespace)
-            {
-                return Err(Self::corrupt(
-                    &self.slug_record_path(slug, *epoch),
-                    "records of one slug name different namespaces",
-                ));
-            }
-            records.push(record);
-        }
-        let audit_path = self.slug_audit_path(slug);
-        let log = match self.read_private(&audit_path)? {
-            Some(bytes) => String::from_utf8(bytes)
-                .map_err(|_| Self::corrupt(&audit_path, "audit log is not UTF-8"))?,
-            None => String::new(),
-        };
-        if records.is_empty() != log.is_empty() {
-            return Err(Self::corrupt(
-                &audit_path,
-                "records and audit log must exist together",
-            ));
-        }
+        let (records, log) =
+            load_slug_files(&self.key_dir, slug, files, |path| self.read_private(path))?;
         NamespaceLedger::replay(records, &log)
     }
 
@@ -1243,57 +486,14 @@ impl FileScopeKeyStore {
         Ok(e2e)
     }
 
-    /// #8315: log a marker reload failure without the paths its error chain
-    /// carries. Warns on the first failure of `slug`, logs at debug on every
-    /// later one, so a store that keeps missing a broken key dir does not
-    /// warn on every query. The warned set is per store (the `config.rs`
-    /// one-shot idiom is a process-global `Once`) because the cache the miss
-    /// falls through is per store too, and a second store's first miss is
-    /// new information. The namespace label is a `config`-class value (the
-    /// `SealedForeign` refusal and the subscription spans already carry it);
-    /// a poisoned warned-set lock answers "first", so a poisoned lock warns
-    /// rather than going quiet. The set holds at most [`MARKER_WARNED_CAP`]
-    /// slugs; past it one `warn` notes the saturation and new slugs log at
-    /// debug (code F3).
     fn log_marker_reload_failure(&self, namespace: &str, slug: &str, error: &anyhow::Error) {
-        let kind = error
-            .root_cause()
-            .downcast_ref::<std::io::Error>()
-            .map_or_else(|| "other".to_string(), |io| format!("{:?}", io.kind()));
-        let outcome = self
-            .marker_warned
-            .lock()
-            .map(|mut warned| note_marker_failure(&mut warned, slug, MARKER_WARNED_CAP))
-            .unwrap_or(MarkerFailureLog::First);
-        match outcome {
-            MarkerFailureLog::First => tracing::warn!(
-                namespace,
-                kind,
-                "scope-key namespace marker reload failed; answering end-to-end"
-            ),
-            MarkerFailureLog::Repeat => tracing::debug!(
-                namespace,
-                kind,
-                "scope-key namespace marker reload failed again; answering end-to-end"
-            ),
-            MarkerFailureLog::Saturated => {
-                // decision: the one saturation notice is a `warn` over
-                // `debug` because from here on new namespaces log at debug,
-                // so an operator needs one visible line that the first-failure
-                // warnings have stopped (REVIEW-8323-security-r2 INFO-2).
-                if !self.marker_warned_full_logged.swap(true, Ordering::Relaxed) {
-                    tracing::warn!(
-                        cap = MARKER_WARNED_CAP,
-                        "scope-key marker warned-set is full; later new namespaces log at debug only"
-                    );
-                }
-                tracing::debug!(
-                    namespace,
-                    kind,
-                    "scope-key namespace marker reload failed; answering end-to-end"
-                );
-            }
-        }
+        layout::log_marker_reload_failure(
+            &self.marker_warned,
+            &self.marker_warned_full_logged,
+            namespace,
+            slug,
+            error,
+        );
     }
 
     /// The verified ledger of `namespace` straight from disk (the caller
@@ -1306,7 +506,7 @@ impl FileScopeKeyStore {
             None => NamespaceLedger::default(),
         };
         if ledger.namespace().is_some_and(|ns| ns != namespace) {
-            return Err(refuse(Self::corrupt(
+            return Err(refuse(corrupt(
                 &self.record_path(namespace, 1),
                 "slug collision: the record names another namespace",
             )));
@@ -1325,7 +525,7 @@ impl FileScopeKeyStore {
             None => read(None),
             Some(Err(refusal)) => Err(refuse(refusal.clone())),
             Some(Ok(ledger)) if ledger.namespace().is_some_and(|ns| ns != namespace) => {
-                Err(refuse(Self::corrupt(
+                Err(refuse(corrupt(
                     &self.record_path(namespace, 1),
                     "slug collision: the record names another namespace",
                 )))
@@ -1380,16 +580,6 @@ impl FileScopeKeyStore {
         })
     }
 
-    fn require_readers(namespace: &str, readers: &[ReaderKek]) -> Result<()> {
-        if readers.is_empty() {
-            Err(refuse(ScopeKeyStoreError::NoRecipients {
-                namespace: namespace.to_string(),
-            }))
-        } else {
-            Ok(())
-        }
-    }
-
     fn require_record(
         ledger: &NamespaceLedger,
         namespace: &str,
@@ -1428,19 +618,14 @@ impl FileScopeKeyStore {
 
 impl ScopeKeyStore for FileScopeKeyStore {
     fn mint(&self, namespace: &str, readers: &[ReaderKek]) -> Result<MintOutcome> {
-        Self::require_readers(namespace, readers)?;
+        require_readers(namespace, readers)?;
         let _lock = self.lock()?;
         let ledger = self.load_namespace_locked(namespace)?;
         if let Some(current) = ledger.records.last() {
             return Ok(MintOutcome::Existing(current.clone()));
         }
         let recovery = self.recovery_pubkey(namespace)?;
-        let key_ref = ScopeKeyRef {
-            key_id: ScopeKeyId::random(),
-            epoch: 1,
-        };
-        let key = ScopeKey::generate(namespace, key_ref);
-        let record = build_record(&key, readers, &recovery, now_rfc3339())?;
+        let record = build_mint_record(namespace, readers, &recovery)?;
         let change = Change {
             action: AuditAction::Mint,
             actor: &self.actor,
@@ -1530,16 +715,9 @@ impl ScopeKeyStore for FileScopeKeyStore {
         let namespace = key.namespace();
         let ledger = self.load_namespace_locked(namespace)?;
         let mut record = Self::require_record(&ledger, namespace, key.key_ref().epoch)?;
-        record.verify_key_check(key)?;
-        let fingerprint = reader.fingerprint();
-        if record.is_reader(&fingerprint) {
+        let Some(fingerprint) = add_recipient_stanza(&mut record, key, reader)? else {
             return Ok(RecipientChange::AlreadyPresent);
-        }
-        record.recipients.push(RecipientStanza {
-            agent_id: reader.agent_id.clone(),
-            kek_fingerprint: fingerprint.clone(),
-            wrapped: wrap_scope_key(key, &reader.public)?,
-        });
+        };
         let change = Change {
             action: AuditAction::AddRecipient,
             actor: &self.actor,
@@ -1560,18 +738,9 @@ impl ScopeKeyStore for FileScopeKeyStore {
         let _lock = self.lock()?;
         let ledger = self.load_namespace_locked(namespace)?;
         let mut record = Self::require_record(&ledger, namespace, epoch)?;
-        if !record.is_reader(kek_fingerprint) {
+        if !remove_recipient_stanza(&mut record, namespace, epoch, kek_fingerprint)? {
             return Ok(RecipientChange::Absent);
         }
-        if record.recipients.len() == 1 {
-            return Err(refuse(ScopeKeyStoreError::LastRecipient {
-                namespace: namespace.to_string(),
-                epoch,
-            }));
-        }
-        record
-            .recipients
-            .retain(|s| s.kek_fingerprint != kek_fingerprint);
         let change = Change {
             action: AuditAction::RemoveRecipient,
             actor: &self.actor,
@@ -1584,39 +753,23 @@ impl ScopeKeyStore for FileScopeKeyStore {
     }
 
     fn supersede(&self, namespace: &str, readers: &[ReaderKek]) -> Result<ScopeKeyRecord> {
-        Self::require_readers(namespace, readers)?;
+        require_readers(namespace, readers)?;
         let _lock = self.lock()?;
         let ledger = self.load_namespace_locked(namespace)?;
-        let Some(mut current) = ledger.records.last().cloned() else {
+        let Some(current) = ledger.records.last().cloned() else {
             return Err(refuse(ScopeKeyStoreError::UnknownKey {
                 namespace: namespace.to_string(),
                 key: "current".to_string(),
             }));
         };
         let recovery = self.recovery_pubkey(namespace)?;
-        let recovery_fingerprint = fingerprint_public_bytes(recovery.as_bytes());
-        if recovery_fingerprint != current.escrow.recovery_fingerprint {
-            return Err(refuse(ScopeKeyStoreError::RecoveryKeyChanged {
-                namespace: namespace.to_string(),
-                previous: current.escrow.recovery_fingerprint.clone(),
-                current: recovery_fingerprint,
-            }));
-        }
-        let epoch = ledger.current_epoch().checked_add(1).ok_or_else(|| {
-            refuse(ScopeKeyStoreError::EpochExhausted {
-                namespace: namespace.to_string(),
-            })
-        })?;
-        let boundary = now_rfc3339();
-        let key = ScopeKey::generate(
+        let (next, closed_current, boundary) = build_supersede_records(
+            current,
+            ledger.current_epoch(),
             namespace,
-            ScopeKeyRef {
-                key_id: ScopeKeyId::random(),
-                epoch,
-            },
-        );
-        let next = build_record(&key, readers, &recovery, boundary.clone())?;
-        current.superseded_at = Some(boundary.clone());
+            readers,
+            &recovery,
+        )?;
         let change = Change {
             action: AuditAction::Supersede,
             actor: &self.actor,
@@ -1627,7 +780,7 @@ impl ScopeKeyStore for FileScopeKeyStore {
         // New generation first: a crash before the audit line lands leaves a
         // record the log does not account for, which the next load refuses
         // (fail closed), never a namespace with no current key.
-        self.commit(namespace, ledger, &change, &[&next, &current])?;
+        self.commit(namespace, ledger, &change, &[&next, &closed_current])?;
         Ok(next)
     }
 }
