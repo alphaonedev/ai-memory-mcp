@@ -77,9 +77,11 @@ class TestCiTestImpact(unittest.TestCase):
         self.assertEqual(result["test_impact_count"], "ALL")
 
     def test_every_security_surface_runs_full_suite(self):
+        identity_binding = "src/handlers/identity_binding"
         paths = (
             "src/identity/nested/proof.rs", "src/handlers/admin.rs",
-            "src/handlers/identity_binding.rs", "src/storage/pubkey_history.rs",
+            f"{identity_binding}.rs", f"{identity_binding}/registry.rs",
+            f"{identity_binding}/types.rs", "src/storage/pubkey_history.rs",
             "src/federation/sync.rs", "src/federation/identity/proof.rs",
             "src/store/mod.rs", "src/store/sqlite.rs", "src/store/postgres.rs",
             "src/store/nested/adapter.rs", "src/storage/migrations.rs",
