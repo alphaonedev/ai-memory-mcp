@@ -200,7 +200,8 @@ fn postgres_readback_breaks_a_z_attested_row_but_not_a_canonical_one_3422() {
     /// and `store/postgres.rs` renders `DateTime<Utc>::to_rfc3339()`.
     fn postgres_round_trip(created_at: &str) -> String {
         let dt = chrono::DateTime::parse_from_rfc3339(created_at).expect("pg parses");
-        crate::storage::truncate_to_microseconds(dt.with_timezone(&chrono::Utc)).to_rfc3339()
+        crate::models::sal_pure::truncate_to_microseconds(dt.with_timezone(&chrono::Utc))
+            .to_rfc3339()
     }
 
     let kp = keypair::generate("ai:carol").expect("generate");
