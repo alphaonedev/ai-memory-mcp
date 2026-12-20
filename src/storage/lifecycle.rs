@@ -49,12 +49,12 @@ use crate::models::Tier;
 /// Canonical Jaccard pre-filter threshold for the DISTILL near-duplicate
 /// gate — re-exported from the live clusterer so this spec layer cannot
 /// drift from the behaviour it documents.
-pub const DISTILL_JACCARD_THRESHOLD: f64 = crate::curator::cluster::JACCARD_THRESHOLD;
+pub const DISTILL_JACCARD_THRESHOLD: f64 = crate::models::subsystem_consts::JACCARD_THRESHOLD;
 
 /// Canonical cosine gate threshold for the DISTILL near-duplicate gate,
 /// re-exported from the live clusterer (`0.75` at v1.0.0, operator-tunable
 /// via `[curator.compaction].cosine_threshold`).
-pub const DISTILL_COSINE_THRESHOLD: f32 = crate::curator::cluster::DEFAULT_COSINE_THRESHOLD;
+pub const DISTILL_COSINE_THRESHOLD: f32 = crate::models::subsystem_consts::DEFAULT_COSINE_THRESHOLD;
 
 /// The three terminal corpus-lifecycle transitions a resident memory can
 /// undergo. See the [module docs](self) for the full contract.

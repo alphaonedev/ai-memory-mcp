@@ -185,6 +185,10 @@ FOUNDATIONAL_PATTERNS = (
     f"{MCP_DIR}/dispatch_wrappers/*",
     # Core data model (every test depends on Memory shape)
     "src/models/memory.rs", "src/models/memory/*", "src/models/link.rs", "src/models/mod.rs",
+    *(
+        f"{SRC_DIR}/models/{name}"
+        for name in ("mcp_names.rs", "tool_names.rs", "subsystem_consts.rs")
+    ),
     # HTTP topology (every handler depends on transport)
     "src/handlers/transport.rs", f"{SRC_DIR}/handlers/transport/*", "src/handlers/mod.rs",
     "src/handlers/http.rs",

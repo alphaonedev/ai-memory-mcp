@@ -562,7 +562,7 @@ pub(super) fn resolve_compaction_cosine_threshold_inner(curator: Option<&Curator
         .and_then(|c| c.compaction.as_ref())
         .and_then(|c| c.cosine_threshold)
         .filter(|t| valid(*t))
-        .unwrap_or(crate::curator::cluster::DEFAULT_COSINE_THRESHOLD)
+        .unwrap_or(crate::models::subsystem_consts::DEFAULT_COSINE_THRESHOLD)
 }
 
 /// #1691/n14 — resolve the recall-reranker score floor. Uniform
