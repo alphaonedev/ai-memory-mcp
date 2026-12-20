@@ -36,8 +36,10 @@ use std::sync::Arc;
 
 use crate::runtime_context::RuntimeContext;
 
+pub(crate) mod env_knobs;
 mod env_snapshot;
 mod policy;
+pub(crate) mod synchronous_level;
 
 pub use self::env_snapshot::EnvSnapshot;
 pub use self::policy::EffectivePolicy;
@@ -96,17 +98,24 @@ impl EffectivePolicy {
 /// panic unwind. Enables parallel, zero-`set_var` policy tests.
 #[cfg(any(test, feature = "test-support"))]
 pub fn with_effective_policy<R>(policy: Arc<EffectivePolicy>, f: impl FnOnce() -> R) -> R {
-    struct ResetGuard(Option<Arc<EffectivePolicy>>);
+    struct ResetGuard(
+        Option<Arc<EffectivePolicy>>,
+        Option<crate::secret_screen::SecretScreenMode>,
+    );
     impl Drop for ResetGuard {
         fn drop(&mut self) {
             let prev = self.0.take();
+            let prev_screen = self.1.take();
+            let _ = crate::validate::screen::swap_thread_screen_mode_override(prev_screen);
             THREAD_POLICY_OVERRIDE.with(|slot| {
                 *slot.borrow_mut() = prev;
             });
         }
     }
+    let screen_mode = policy.secret_screen_mode;
     let prev = THREAD_POLICY_OVERRIDE.with(|slot| slot.borrow_mut().replace(policy));
-    let _guard = ResetGuard(prev);
+    let prev_screen = crate::validate::screen::swap_thread_screen_mode_override(Some(screen_mode));
+    let _guard = ResetGuard(prev, prev_screen);
     f()
 }
 
@@ -533,26 +542,43 @@ mod tests {
             );
         });
 
-        // Nested override + panic unwind restores cleanly.
-        let inner =
-            EffectivePolicy::resolve(&AppConfig::default(), &EnvSnapshot::default()).unwrap();
+        // Nested override + panic unwind restores cleanly (including `validate::screen::screen_mode`).
+        let inner = EffectivePolicy::resolve(
+            &AppConfig::default(),
+            &EnvSnapshot::from_pairs([(ENV_SECRET_SCREEN_MODE, "redact")]),
+        )
+        .unwrap();
+        let before_screen = crate::validate::screen::screen_mode();
         let panic_res = std::panic::catch_unwind(|| {
             with_effective_policy(policy, || {
                 assert!(crate::config::cid_enforce_enabled());
+                assert_eq!(
+                    crate::validate::screen::screen_mode(),
+                    SecretScreenMode::Refuse
+                );
                 let _ = std::panic::catch_unwind(|| {
                     with_effective_policy(inner, || {
                         assert!(!crate::config::cid_enforce_enabled());
+                        assert_eq!(
+                            crate::validate::screen::screen_mode(),
+                            SecretScreenMode::Redact
+                        );
                         panic!("intentional unwind test");
                     });
                 });
                 // Outer override restored after inner panic!
                 assert!(crate::config::cid_enforce_enabled());
+                assert_eq!(
+                    crate::validate::screen::screen_mode(),
+                    SecretScreenMode::Refuse
+                );
                 panic!("outer unwind test");
             });
         });
         assert!(panic_res.is_err());
-        // Thread-local slot is completely clean after outer panic!
+        // Thread-local slots are completely clean after outer panic!
         assert!(THREAD_POLICY_OVERRIDE.with(|slot| slot.borrow().is_none()));
+        assert_eq!(crate::validate::screen::screen_mode(), before_screen);
     }
 
     #[test]
@@ -720,17 +746,32 @@ mod tests {
             return;
         }
         assert!(EffectivePolicy::installed().is_none());
+        assert_eq!(
+            crate::validate::screen::screen_mode(),
+            SecretScreenMode::Off
+        );
         let first = EffectivePolicy::resolve(
             &AppConfig::default(),
             &EnvSnapshot::from_pairs([(ENV_SECURITY_PROFILE, "asi-hard")]),
         )
         .unwrap();
-        let second =
-            EffectivePolicy::resolve(&AppConfig::default(), &EnvSnapshot::default()).unwrap();
+        let second = EffectivePolicy::resolve(
+            &AppConfig::default(),
+            &EnvSnapshot::from_pairs([(ENV_SECRET_SCREEN_MODE, "redact")]),
+        )
+        .unwrap();
         assert!(EffectivePolicy::install_global(Arc::clone(&first)).is_ok());
         assert!(EffectivePolicy::install_global(second).is_err());
         let installed = EffectivePolicy::installed().expect("installed policy");
         assert_eq!(installed.posture, SecurityPosture::AsiHard);
         assert!(crate::security_profile::is_asi_hard());
+        assert_eq!(
+            crate::secret_screen::screen_mode(),
+            SecretScreenMode::Refuse
+        );
+        assert_eq!(
+            crate::validate::screen::screen_mode(),
+            SecretScreenMode::Refuse
+        );
     }
 }

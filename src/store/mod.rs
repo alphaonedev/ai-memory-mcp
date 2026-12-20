@@ -79,6 +79,12 @@ pub mod embed_cas;
 #[cfg(feature = "sal")]
 pub mod native_backup;
 
+/// L3 SAL wiring for [`crate::role_grounding`] (#8443 / #10749).
+#[cfg(feature = "sal")]
+pub mod role_grounding;
+#[cfg(feature = "sal")]
+pub use role_grounding::namespace_owner_via_store;
+
 #[cfg(all(feature = "sal", feature = "sal-postgres"))]
 pub mod postgres;
 

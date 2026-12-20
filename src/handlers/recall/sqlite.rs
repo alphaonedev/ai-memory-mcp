@@ -375,7 +375,9 @@ pub(super) async fn execute_sqlite_recall(
                             if let Some(snap) =
                                 sg.record_recall(ns_fallback, id, agent_for_ledger.as_deref(), 1)
                             {
-                                crate::swarm_guard::emit_trip_audit_sqlite(&guard.0, &snap);
+                                crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(
+                                    &guard.0, &snap,
+                                );
                             }
                         }
                     }

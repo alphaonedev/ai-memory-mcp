@@ -260,12 +260,12 @@ async fn bulk_create_write(
                     crate::swarm_guard::emit_trip_audit_pg(&snap);
                 } else {
                     let lock = app.db.lock().await;
-                    crate::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+                    crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(&lock.0, &snap);
                 }
                 #[cfg(not(feature = "sal"))]
                 {
                     let lock = app.db.lock().await;
-                    crate::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+                    crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(&lock.0, &snap);
                 }
                 break;
             }

@@ -1,7 +1,13 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+//! L1 per-session bounded LRU + TTL recall tracker lifted from `crate::reranker`
+//! (#518 / #1091 / #10749) so `runtime_context` (L1) carries zero upward
+//! dependency on `reranker` (L2). Re-exported verbatim by `crate::reranker`.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------------------
 // v0.7.0 (issue #518) — session-aware recall recency boost
@@ -45,7 +51,7 @@ pub const DEFAULT_SESSION_TTL: Duration = Duration::from_secs(crate::SECS_PER_HO
 pub const MAX_SESSION_ID_BYTES: usize = 256;
 
 #[inline]
-pub(super) fn session_key(session_id: &str) -> Option<[u8; 32]> {
+fn session_key(session_id: &str) -> Option<[u8; 32]> {
     if session_id.is_empty() || session_id.len() > MAX_SESSION_ID_BYTES {
         return None;
     }
@@ -56,7 +62,7 @@ pub(super) fn session_key(session_id: &str) -> Option<[u8; 32]> {
 }
 
 #[inline]
-pub(super) fn is_session_expired(last_touched: Instant, now: Instant, ttl: Duration) -> bool {
+fn is_session_expired(last_touched: Instant, now: Instant, ttl: Duration) -> bool {
     now.saturating_duration_since(last_touched) >= ttl
 }
 
@@ -73,10 +79,10 @@ fn append_ids_to_ring(ring: &mut VecDeque<String>, ids: impl IntoIterator<Item =
 }
 
 #[derive(Debug)]
-pub(super) struct SessionSlot {
+struct SessionSlot {
     session_key: [u8; 32],
-    pub(super) ring: VecDeque<String>,
-    pub(super) last_touched: Instant,
+    ring: VecDeque<String>,
+    last_touched: Instant,
     /// More-recently-used neighbor (towards `head`).
     prev: Option<usize>,
     /// Less-recently-used neighbor (towards `tail`).
@@ -92,9 +98,9 @@ pub(super) struct SessionSlot {
 /// monotonicity always holds and expired sessions accumulate contiguously at
 /// `tail` for O(1) amortized eviction.
 #[derive(Debug, Default)]
-pub(super) struct TrackerState {
-    pub(super) index: HashMap<[u8; 32], usize>,
-    pub(super) slots: Vec<Option<SessionSlot>>,
+struct TrackerState {
+    index: HashMap<[u8; 32], usize>,
+    slots: Vec<Option<SessionSlot>>,
     free: Vec<usize>,
     head: Option<usize>,
     tail: Option<usize>,
@@ -162,7 +168,7 @@ impl TrackerState {
         self.head = Some(idx);
     }
 
-    pub(super) fn touch(&mut self, idx: usize, now: Instant) {
+    fn touch(&mut self, idx: usize, now: Instant) {
         let effective_now = self.monotonic_now(now);
         let Some(slot) = self.slots.get_mut(idx).and_then(Option::as_mut) else {
             return;
@@ -174,7 +180,7 @@ impl TrackerState {
         }
     }
 
-    pub(super) fn remove_slot(&mut self, idx: usize) {
+    fn remove_slot(&mut self, idx: usize) {
         self.unlink(idx);
         if let Some(slot) = self.slots.get_mut(idx).and_then(Option::take) {
             self.index.remove(&slot.session_key);
@@ -225,6 +231,27 @@ impl TrackerState {
     }
 }
 
+/// v0.7.0 (issue #518) / v1.0.2 (#10749) — process-global bounded LRU + TTL
+/// tracker mapping `session_id` to its FIFO ring buffer of recently-accessed
+/// memory ids.
+///
+/// The tracker is consulted by `reranker::apply_session_recency_boost` after
+/// the rerank stage of `handle_recall` (MCP) and `recall_response` (HTTP).
+///
+/// Both the number of tracked sessions (`max_sessions`, defaulting to
+/// [`DEFAULT_MAX_TRACKED_SESSIONS`]) and idle session lifetime (`ttl`,
+/// defaulting to [`DEFAULT_SESSION_TTL`]) are hard-bounded with O(1)
+/// LRU + TTL eviction so ephemeral agent sessions cannot leak daemon RSS.
+/// Session identifiers longer than [`MAX_SESSION_ID_BYTES`] (or empty) are
+/// rejected as untracked no-ops in O(1) before locking, and accepted keys are
+/// stored as fixed 32-byte SHA-256 digests computed outside the lock.
+#[derive(Debug)]
+pub struct SessionRecallTracker {
+    inner: Mutex<TrackerState>,
+    max_sessions: usize,
+    ttl: Duration,
+}
+
 impl Default for SessionRecallTracker {
     fn default() -> Self {
         Self::with_limits(DEFAULT_MAX_TRACKED_SESSIONS, DEFAULT_SESSION_TTL)
@@ -233,9 +260,7 @@ impl Default for SessionRecallTracker {
 
 impl SessionRecallTracker {
     /// Construct an empty tracker using [`DEFAULT_MAX_TRACKED_SESSIONS`]
-    /// and [`DEFAULT_SESSION_TTL`]. Test code uses this directly; the
-    /// production code path goes through the process-global
-    /// [`global_session_recall_tracker`] accessor below.
+    /// and [`DEFAULT_SESSION_TTL`].
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -266,23 +291,77 @@ impl SessionRecallTracker {
         self.ttl
     }
 
+    /// v0.7.0 #1091 — allocation-free per-id membership lookup against
+    /// the per-session ring.
+    pub fn with_recent_ids<R>(
+        &self,
+        session_id: &str,
+        f: impl FnOnce(&dyn Fn(&str) -> bool) -> R,
+    ) -> R {
+        self.with_recent_ids_with_clock(session_id, Instant::now, f)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_recent_ids_at<R>(
+        &self,
+        session_id: &str,
+        now: Instant,
+        f: impl FnOnce(&dyn Fn(&str) -> bool) -> R,
+    ) -> R {
+        self.with_recent_ids_with_clock(session_id, || now, f)
+    }
+
+    fn with_recent_ids_with_clock<R>(
+        &self,
+        session_id: &str,
+        now_fn: impl FnOnce() -> Instant,
+        f: impl FnOnce(&dyn Fn(&str) -> bool) -> R,
+    ) -> R {
+        if self.max_sessions == 0 || self.ttl.is_zero() {
+            return f(&|_id: &str| false);
+        }
+        let Some(key) = session_key(session_id) else {
+            return f(&|_id: &str| false);
+        };
+        let Ok(mut guard) = self.inner.lock() else {
+            return f(&|_id: &str| false);
+        };
+        let now = now_fn();
+        let Some(&idx) = guard.index.get(&key) else {
+            drop(guard);
+            return f(&|_id: &str| false);
+        };
+        let expired = guard
+            .slots
+            .get(idx)
+            .and_then(Option::as_ref)
+            .is_some_and(|slot| is_session_expired(slot.last_touched, now, self.ttl));
+        if expired {
+            guard.remove_slot(idx);
+            drop(guard);
+            return f(&|_id: &str| false);
+        }
+        guard.touch(idx, now);
+        match guard.slots.get(idx).and_then(Option::as_ref) {
+            None => {
+                drop(guard);
+                f(&|_id: &str| false)
+            }
+            Some(slot) => f(&|id: &str| slot.ring.iter().any(|existing| existing == id)),
+        }
+    }
+
     /// Return the set of recently-accessed memory ids for `session_id`,
     /// or an empty set if the session is unknown, expired, empty, or exceeds
     /// [`MAX_SESSION_ID_BYTES`]. A live hit refreshes the session's LRU
     /// recency and TTL timestamp.
-    ///
-    /// v0.7.0 #1091 — kept for the public API contract (test code +
-    /// callers outside the hot path use it). The boost site
-    /// [`apply_session_recency_boost`] now uses
-    /// [`SessionRecallTracker::with_recent_ids`] to avoid the
-    /// per-recall `HashSet` allocation.
     #[must_use]
     pub fn recent_ids(&self, session_id: &str) -> HashSet<String> {
         self.recent_ids_with_clock(session_id, Instant::now)
     }
 
     #[cfg(test)]
-    pub(super) fn recent_ids_at(&self, session_id: &str, now: Instant) -> HashSet<String> {
+    pub(crate) fn recent_ids_at(&self, session_id: &str, now: Instant) -> HashSet<String> {
         self.recent_ids_with_clock(session_id, || now)
     }
 
@@ -298,10 +377,6 @@ impl SessionRecallTracker {
             return HashSet::new();
         };
         let Ok(mut guard) = self.inner.lock() else {
-            // Poisoned mutex (a panic happened while the lock was
-            // held by another thread). Surface an empty set so the
-            // recall path stays infallible — the boost just doesn't
-            // fire this call.
             return HashSet::new();
         };
         let now = now_fn();
@@ -326,22 +401,14 @@ impl SessionRecallTracker {
             .unwrap_or_default()
     }
 
-    /// Record the ids of memories returned by the just-completed
-    /// recall into the per-session ring. FIFO eviction past
-    /// [`SESSION_RECENT_CAP`] keeps each per-session ring bounded, while
-    /// TTL expiration and LRU tail eviction keep the outer session map
-    /// bounded at `max_sessions`. Empty or oversize (`> MAX_SESSION_ID_BYTES`)
-    /// `session_id` values are ignored as O(1) no-ops before locking.
-    ///
-    /// Duplicate ids (a memory recalled twice in the same session)
-    /// move to the front of the ring so the eviction rule keeps the
-    /// most-recently-touched ids in the set.
+    /// Record the ids of memories returned by the just-completed recall into
+    /// the per-session ring.
     pub fn record(&self, session_id: &str, ids: impl IntoIterator<Item = String>) {
         self.record_with_clock(session_id, ids, Instant::now);
     }
 
     #[cfg(test)]
-    pub(super) fn record_at(
+    pub(crate) fn record_at(
         &self,
         session_id: &str,
         ids: impl IntoIterator<Item = String>,
@@ -398,15 +465,14 @@ impl SessionRecallTracker {
         guard.insert_new_slot(key, ring, now);
     }
 
-    /// Diagnostic: number of live (non-expired) tracked sessions. Used by
-    /// tests and the `/metrics` surface (future).
+    /// Diagnostic: number of live (non-expired) tracked sessions.
     #[must_use]
     pub fn session_count(&self) -> usize {
         self.session_count_with_clock(Instant::now)
     }
 
     #[cfg(test)]
-    pub(super) fn session_count_at(&self, now: Instant) -> usize {
+    pub(crate) fn session_count_at(&self, now: Instant) -> usize {
         self.session_count_with_clock(|| now)
     }
 
@@ -423,12 +489,12 @@ impl SessionRecallTracker {
     }
 
     #[cfg(test)]
-    pub(super) fn slot_vec_len(&self) -> usize {
+    pub(crate) fn slot_vec_len(&self) -> usize {
         self.inner.lock().map_or(0, |g| g.slots.len())
     }
 
     #[cfg(test)]
-    pub(super) fn is_head_to_tail_monotonic(&self) -> bool {
+    pub(crate) fn is_head_to_tail_monotonic(&self) -> bool {
         let Ok(guard) = self.inner.lock() else {
             return false;
         };

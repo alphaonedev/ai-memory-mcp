@@ -183,7 +183,7 @@
     "path": "src/spawn_audit.rs",
     "role": "Explicit exception: audited operator spawn may open the seeded database and append a content-free signed spawn-audit row.",
     "mode": "rust-production-tokens",
-    "sha256": "d07729830a90cab8b9322c41fc90b110f63f383b1b4291aed4ce95c25adda6cb"
+    "sha256": "4ae739a07127b43c483fc6a1ee0f25707b847ea9ac516fd6ede1f44f904a01a0"
   },
   {
     "path": "sdk/python/ai_memory/wake.py",

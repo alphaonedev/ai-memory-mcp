@@ -1,6 +1,8 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::HashMap;
+
 use super::*;
 
 /// #2608 — the single-query rerank blend, parameterised over a

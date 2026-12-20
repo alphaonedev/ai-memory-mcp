@@ -674,7 +674,7 @@ pub async fn create_link(
                 if let Some(snap) =
                     crate::swarm_guard::global_guard().record_contradiction(&ns, Some(&source_id))
                 {
-                    crate::swarm_guard::emit_trip_audit_sqlite(&guard.0, &snap);
+                    crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(&guard.0, &snap);
                 }
             }
             // v0.7 H2 — surface attest_level on the wire so callers

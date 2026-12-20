@@ -564,7 +564,7 @@ async fn create_memory_write(
             if matches!(app.storage_backend, StorageBackend::Postgres) {
                 crate::swarm_guard::emit_trip_audit_pg(&snap);
             } else if let Err(e) = super::transport::db_op(app.db.clone(), move |lock| {
-                crate::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+                crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(&lock.0, &snap);
             })
             .await
             {
@@ -576,7 +576,7 @@ async fn create_memory_write(
             }
             #[cfg(not(feature = "sal"))]
             if let Err(e) = super::transport::db_op(app.db.clone(), move |lock| {
-                crate::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+                crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(&lock.0, &snap);
             })
             .await
             {

@@ -20,11 +20,11 @@ pub use self::pragmas_and_triggers::SQL_FN_RFC3339_EPOCH_MICROS;
 use self::pragmas_and_triggers::{
     apply_check_constraint_triggers, register_valid_time_functions, scrub_open_error,
 };
+pub(crate) use self::synchronous::PRAGMA_SYNCHRONOUS;
 pub use self::synchronous::{
     DEFAULT_DB_SYNCHRONOUS, DURABILITY_CLASS_LOCAL_ONLY, ENV_DB_SYNCHRONOUS, ResolvedSynchronous,
     SynchronousLevel, SynchronousSource, db_synchronous, live_synchronous, resolved_synchronous,
 };
-pub(crate) use self::synchronous::{PRAGMA_SYNCHRONOUS, resolve_synchronous_value};
 use self::write_txn::PRAGMA_BUSY_TIMEOUT;
 pub use self::write_txn::{
     NoWaitWriteTxn, SQL_ROLLBACK, StoreBusyRefusal, WriteTxn, ensure_autocommit, in_write_txn,

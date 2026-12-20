@@ -6,7 +6,7 @@
 use super::plan::{Action, Plan, PlanOptions, Step};
 use super::types::{Posture, RoleId};
 use crate::encryption::escrow;
-use crate::storage::snapshot_file::NotDurableReport;
+use crate::tls_bootstrap::NotDurableReport;
 use anyhow::{Context as _, Result, bail};
 use std::path::Path;
 
@@ -227,7 +227,7 @@ fn run_step(
             })
         }
         RoleId::CapabilityOwner => {
-            let mut outcome = crate::cli::capability::init_owner(dir)
+            let mut outcome = crate::keys::owner_custody::init_owner(dir)
                 .context("minting the capability owner custody")?;
             report.absorb(std::mem::take(&mut outcome.not_durable));
             Ok(if outcome.already_initialized() {

@@ -420,7 +420,7 @@ pub fn bind_request(req: &mut Request) -> Result<(), Response> {
         return Ok(());
     };
     let path = req.uri().path().to_string();
-    let sync_route = path.starts_with(crate::handlers::authority::SYNC_PREFIX);
+    let sync_route = path.starts_with(crate::models::layer_consts::SYNC_PREFIX);
     let claimed = req
         .headers()
         .get(crate::HEADER_AGENT_ID)

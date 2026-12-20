@@ -76,7 +76,7 @@ pub const AUTHORITY_EXEMPT_EXACT: &[&str] = &[
 
 /// The federation receive path prefix (`/api/v1/sync/push`, `/sync/since`).
 /// ONE definition, shared with the `api_key_auth` mTLS bypass.
-pub const SYNC_PREFIX: &str = "/api/v1/sync/";
+pub use crate::models::layer_consts::SYNC_PREFIX;
 
 /// Path prefixes the resolver does not gate: the federation receive
 /// boundary, which authenticates the PEER (`X-Peer-Id` + Ed25519 signature +

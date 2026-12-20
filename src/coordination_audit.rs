@@ -105,6 +105,25 @@ pub fn coordination_payload_hash(identity_parts: &[&str]) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
+/// Build a daemon-signed coordination [`crate::signed_events::SignedEvent`] for
+/// `event_type`, `actor`, and `identity_parts`. Shared between best-effort
+/// [`emit`] and transactional [`crate::storage::coordination_audit::emit_in_tx`].
+#[must_use]
+pub(crate) fn build_coordination_event(
+    event_type: &str,
+    actor: &str,
+    identity_parts: &[&str],
+) -> crate::signed_events::SignedEvent {
+    crate::signed_events::SignedEvent::with_daemon_signature(
+        coordination_payload_hash(identity_parts),
+        actor.to_string(),
+        event_type.to_string(),
+        chrono::Utc::now().to_rfc3339(),
+        // v73 (#1822, G5a): no triggering cause bound on this path yet.
+        None,
+    )
+}
+
 /// Emit one `signed_events` audit row for a coordination state-mutation.
 ///
 /// Builds a SHA-256 `payload_hash` over `identity_parts` joined by the
@@ -119,14 +138,7 @@ pub fn coordination_payload_hash(identity_parts: &[&str]) -> Vec<u8> {
 /// already succeeded, so an audit-append failure must not surface to the
 /// caller. See the module docs for the rationale.
 pub fn emit(conn: &rusqlite::Connection, event_type: &str, actor: &str, identity_parts: &[&str]) {
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
-        coordination_payload_hash(identity_parts),
-        actor.to_string(),
-        event_type.to_string(),
-        chrono::Utc::now().to_rfc3339(),
-        // v73 (#1822, G5a): no triggering cause bound on this path yet.
-        None,
-    );
+    let event = build_coordination_event(event_type, actor, identity_parts);
     if let Err(e) = crate::signed_events::append_signed_event(conn, &event) {
         tracing::warn!(
             target: TRACE_TARGET,
@@ -136,37 +148,6 @@ pub fn emit(conn: &rusqlite::Connection, event_type: &str, actor: &str, identity
             "coordination audit append failed (op already committed)"
         );
     }
-}
-
-/// Append one coordination audit row INSIDE the caller's open write
-/// transaction, failing closed (#7098).
-///
-/// Unlike [`emit`], which runs after the op committed and swallows an append
-/// error, this variant is for a mutation whose audit row must commit or roll
-/// back with it: the caller owns a `WriteTxn` (or an outer transaction) and
-/// the row is appended with `append_signed_event_no_tx`, so a failed append
-/// surfaces as `Err` and the caller's mutation rolls back. The off-table
-/// audit anchor is handed to the transaction owner, which records it only
-/// after a successful COMMIT (#7241).
-///
-/// # Errors
-/// Propagates the chain-head read or the `signed_events` INSERT error.
-pub fn emit_in_tx(
-    conn: &rusqlite::Connection,
-    event_type: &str,
-    actor: &str,
-    identity_parts: &[&str],
-) -> anyhow::Result<()> {
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
-        coordination_payload_hash(identity_parts),
-        actor.to_string(),
-        event_type.to_string(),
-        chrono::Utc::now().to_rfc3339(),
-        None,
-    );
-    let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)?;
-    crate::storage::escalation_deferral::defer_audit_anchor(conn, anchor);
-    Ok(())
 }
 
 #[cfg(test)]

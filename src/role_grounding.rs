@@ -172,15 +172,6 @@ impl ContentPrincipal {
         Ok(Self(agent_id.to_string()))
     }
 
-    /// Principal for the authenticated caller of a SAL call.
-    ///
-    /// # Errors
-    /// See [`ContentPrincipal::from_caller`].
-    #[cfg(feature = "sal")]
-    pub fn from_caller_context(ctx: &crate::store::CallerContext) -> Result<Self, PrincipalError> {
-        Self::from_caller(&ctx.agent_id)
-    }
-
     /// Principal for an agent id read out of stored data (a row author, a
     /// share or import marker). An id that cannot be a principal degrades to
     /// [`ContentPrincipal::unknown`], never to the owner (fail closed).
@@ -632,7 +623,7 @@ fn explicit_marker(metadata: &Value) -> Option<ContentPrincipal> {
         .map(ContentPrincipal::from_agent_id_or_unknown)
 }
 
-fn author_of(metadata: &Value) -> Option<&str> {
+pub(crate) fn author_of(metadata: &Value) -> Option<&str> {
     metadata
         .get("agent_id")
         .and_then(Value::as_str)
@@ -876,57 +867,6 @@ pub fn render_summarize_prompt_with(
     Ok(fill_role_grounding(SUMMARIZE_PROMPT, owner)
         .replace(FRAME_SLOT, b)
         .replace("{memories}", &formatted))
-}
-
-/// The namespace owner of `namespace` through the SAL: the `metadata.agent_id`
-/// of the first namespace-standard memory found walking the inheritance chain
-/// leaf-first (the twin of `storage::namespace_owner` and of the postgres
-/// `pg_resolve_namespace_owner`). A substrate pass uses it as the owner hint so
-/// the id it writes under is never mistaken for the owner (issue #8443, code
-/// M1). Any read fault or unsupported capability is `None`: the pass then
-/// fails closed and treats every non-writer author as foreign.
-#[cfg(feature = "sal")]
-pub async fn namespace_owner_via_store(
-    store: &dyn crate::store::MemoryStore,
-    ctx: &crate::store::CallerContext,
-    namespace: &str,
-) -> Option<String> {
-    let chain = match store.build_namespace_chain(namespace).await {
-        Ok(chain) => chain,
-        Err(e) => {
-            tracing::warn!(
-                namespace,
-                error = %e,
-                "role grounding: namespace chain lookup failed; no owner (#8443)"
-            );
-            return None;
-        }
-    };
-    for level in chain.iter().rev() {
-        let standard_id = match store.get_namespace_standard(ctx, level).await {
-            Ok(Some((standard_id, _parent))) => standard_id,
-            Ok(None) => continue,
-            Err(e) => {
-                tracing::warn!(
-                    namespace = %level,
-                    error = %e,
-                    "role grounding: namespace standard lookup failed; level skipped (#8443)"
-                );
-                continue;
-            }
-        };
-        let Ok(standard) = store.get(ctx, &standard_id).await else {
-            tracing::warn!(
-                namespace = %level,
-                "role grounding: namespace standard row unreadable; level skipped (#8443)"
-            );
-            continue;
-        };
-        if let Some(owner) = author_of(&standard.metadata) {
-            return Some(owner.to_string());
-        }
-    }
-    None
 }
 
 /// The patch to write on an optimistic update: a caller `content_principal` the

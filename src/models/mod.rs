@@ -65,6 +65,9 @@ pub use signal::*;
 #[allow(unused_imports)]
 pub use tag::*;
 
+/// L0 bound governance-standard metadata classifier (#4285 / #4356 / #10749).
+pub mod standard_metadata;
+
 pub const MAX_CONTENT_SIZE: usize = 65_536;
 
 pub const PROMOTION_THRESHOLD: i64 = 5;

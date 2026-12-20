@@ -269,12 +269,14 @@ pub use approval_depth::{
 pub mod a2a_tasks;
 /// #8341 - the `_agents` public-key projection every write funnel carries (v102).
 pub(crate) mod agent_projection;
+/// L3 SQLite transactional coordination-audit emitter (#7098 / #10749).
+pub mod coordination_audit;
 pub mod embed_cas;
 pub mod embed_skip;
 /// v1.0.0 #3288 — sqlite half of the bounded, keyset-paged admin export.
 pub mod export_page;
 pub mod index_coverage;
-/// #1965 [P1] — corpus-lifecycle EXPIRE / EVICT / DISTILL contract: the
+/// v1.0.0 #1965 [P1] — corpus-lifecycle EXPIRE / EVICT / DISTILL contract: the
 /// spec + scoring layer that names the three bounded-growth transitions and
 /// classifies which one a candidate is under (mirrors the live gc / size_gc
 /// / consolidation triggers; changes no eviction behaviour).
@@ -284,12 +286,18 @@ pub mod lifecycle;
 /// in place of the per-write wall-clock guard those imports bypass.
 pub mod lineage_import;
 pub mod lockout;
+/// L3 no-follow opener wiring for first-boot loopback API key (#7251 / #10749).
+pub mod loopback_key_bootstrap;
 pub mod migration_meta;
 pub mod migrations;
 #[cfg(test)]
 mod migrations_attested_fixture_tests;
 pub mod model_attest;
 pub mod notify_dedup;
+/// L3 SQLite opener wiring for spawn-audit chokepoint (#1937 / #10749).
+pub mod spawn_audit;
+/// L3 SQLite record-stop actuation for swarm circuit-breaker trips (#10646 / #10749).
+pub mod swarm_guard_stop;
 // #4025 — federated approval committed only after its effect landed.
 mod pending_approve_execute_4025;
 pub mod pending_decision_sig_8542;

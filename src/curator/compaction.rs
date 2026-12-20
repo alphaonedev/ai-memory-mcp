@@ -674,7 +674,7 @@ impl<'a> ConsolidationPass<'a> {
             }
 
             let ns_owner = crate::role_grounding::substrate_owner_hint(
-                crate::role_grounding::namespace_owner_via_store(
+                crate::store::namespace_owner_via_store(
                     self.store,
                     &self.ctx,
                     &members[0].namespace,

@@ -33,24 +33,9 @@ pub fn governance_fail_open_on_error() -> bool {
         .unwrap_or(false)
 }
 
-/// Value-level half of [`governance_fail_open_on_error`]. The live grammar
-/// is exact `"1"` OR case-insensitive `"true"` — NOT the house `is_truthy`
-/// set (`yes`/`on` do NOT arm fail-OPEN) and NOT trimmed. Shared with the
-/// `asi-hard` KNOBS `meets_floor` (#3168) so a value the live reader would
-/// not arm cannot refuse boot (NB1).
-#[must_use]
-pub(crate) fn governance_fail_open_value_enabled(v: &str) -> bool {
-    v == "1" || v.eq_ignore_ascii_case("true")
-}
-
-/// #1455 legacy fail-open opt-out env var — one spelling shared by the
-/// reader above and the operator-facing log hints below (#1558).
-///
-/// `pub(crate)` (v1.0.0 §5.3 cutline ruling) — reused by
-/// `crate::enterprise_federation_posture::evaluate` so the
-/// `doctor --posture enterprise-federation` report names the exact env
-/// var rather than re-declaring the literal.
-pub(crate) const ENV_GOVERNANCE_FAIL_OPEN: &str = "AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR";
+pub(crate) use crate::effective_policy::env_knobs::{
+    ENV_GOVERNANCE_FAIL_OPEN, governance_fail_open_value_enabled,
+};
 
 /// #1583 (SEC, MED) — install the substrate `GOVERNANCE_PRE_WRITE`
 /// storage hook (the L1-6 agent-action `memory_write` gate). Extracted
