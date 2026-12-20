@@ -2462,10 +2462,12 @@ ruling, ratified under adversarial review.
 - path: src/federation/constants.rs
 - path: src/federation/db_handle.rs
 - path: src/federation/identity/renewal.rs
+- path: src/federation/identity/resolver.rs
 - path: src/federation/inbound_attest.rs
 - path: src/federation/mod.rs
 - path: src/federation/peer_enrollment_policy.rs
 - path: src/federation/peer_posture.rs
+- path: src/federation/peer_reputation.rs
 - path: src/federation/pull_cursor.rs
 - path: src/federation/push_dlq/classify.rs
 - path: src/federation/push_dlq/sqlite.rs

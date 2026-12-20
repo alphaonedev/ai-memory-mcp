@@ -27,6 +27,7 @@ use super::{
 };
 
 mod audit_and_decorrelation;
+pub(crate) mod decorrelation_quorum;
 mod types;
 
 pub(crate) use self::audit_and_decorrelation::emit_reflection_depth_exceeded_audit;

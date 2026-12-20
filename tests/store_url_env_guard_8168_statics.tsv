@@ -112,7 +112,7 @@ src/federation/freshness.rs	TABLE	lock: shared state behind a lock; guards data,
 src/federation/identity/outbound.rs	GLOBAL	lock: value computed once that holds a lock; guards data, not the process environment (The process-wide outbound credential holder, seeded once from `AI_MEMORY_FED_CRED_PATH` (leaf) + ...)
 src/federation/identity/renewal.rs	LAST_RENEW_UNIX	atomic: atomic value; single atomic operations, not a lock over the environment (Wall-clock UNIX seconds of the last tick that observed a held credential (seeded on first observation, ...)
 src/federation/identity/resolver.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialises the process-global env mutation across the env-var tests in this module (mirrors the lock ...)
-src/federation/identity/resolver.rs	NODE_ID	once: value computed once; no lock is held after init (#1757 / #1719 item 2b — process-cached LOCAL node identity for the per-memory vector clock.)
+src/identity/node_id.rs	NODE_ID	once: value computed once; no lock is held after init (#1757 / #1719 item 2b — process-cached LOCAL node identity for the per-memory vector clock.)
 src/federation/outbound_scope/policy.rs	BOOT_SCOPE_ROWS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/federation/outbound_scope/policy.rs	FILTERED_SERIES	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/federation/outbound_scope_serve.rs	PULL_INDEX_CACHE	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
