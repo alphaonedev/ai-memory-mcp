@@ -3,7 +3,6 @@
 
 pub mod action;
 pub mod agent_notified;
-pub mod allowlist_file;
 pub mod attest_rank;
 pub mod audit;
 pub mod audit_stage;
