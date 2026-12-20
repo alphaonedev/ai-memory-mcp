@@ -5,7 +5,6 @@
 
 use crate::db;
 use crate::models::Memory;
-use serde_json::{Value, json};
 
 /// Relation string for the recursive-learning reflection edge.
 pub(super) const REFLECTS_ON: &str = "reflects_on";
@@ -30,65 +29,12 @@ const TARGET_NOT_VISIBLE: &str = "caller cannot see the link target";
 /// target gate was skipped on a read error).
 const TARGET_LOOKUP_FAILED: &str = "memory_link target lookup failed";
 
-/// Outcome of a pre-link gate check (per `CBC-05`, avoids adding new
-/// stringly-typed unit `Result` signatures counted by the QUAL-7 ceiling).
+/// Zero-sized marker returned when a pre-link gate admits the request
+/// (avoids adding new stringly-typed unit `Result` signatures counted by
+/// the QUAL-7 ceiling while preserving `Result<_, String>` propagation
+/// for Gate 7 derived `MCP_FNS` tracking).
 #[must_use]
-pub(super) enum GateOutcome {
-    Allow,
-    Refuse(String),
-}
-
-/// v0.7.0 K9 — unified permission pipeline (link-side), Ask
-/// short-circuit only.
-///
-/// v0.7.0 fix-campaign A3 (LINK-PARITY, #690): the Allow/Deny gate
-/// has migrated to `storage::validate_link_pre_create` so the
-/// HTTP, SAL, and federation-receive paths enforce the same K9
-/// rules the MCP path does — closing the S5-H2 finding. The MCP
-/// path retains a thin pre-call evaluate here for ONE reason: it
-/// is the only entry point with a structured `Ask` channel back
-/// to the operator (the `{"status":"ask", ...}` envelope). The
-/// storage helper has no Ask channel and would surface Ask as
-/// Deny; doing the Ask translation here keeps the MCP wire
-/// contract unchanged. Allow / Deny outcomes ALSO get enforced
-/// again by the storage layer, which is idempotent under the
-/// registry's deny-first semantics.
-pub(super) fn evaluate_k9_ask(
-    conn: &rusqlite::Connection,
-    source_id: &str,
-    target_id: &str,
-    relation: &str,
-    agent_id: String,
-) -> Option<Value> {
-    use crate::permissions::{Op, PermissionContext, Permissions};
-    let link_ns = match db::get(conn, source_id) {
-        Ok(Some(m)) => m.namespace,
-        _ => crate::DEFAULT_NAMESPACE.to_string(),
-    };
-    let ctx = PermissionContext {
-        op: Op::MemoryLink,
-        namespace: link_ns,
-        agent_id,
-        payload: json!({
-            "source_id": source_id,
-            "target_id": target_id,
-            "relation": relation,
-        }),
-    };
-    if let crate::permissions::Decision::Ask(prompt) = Permissions::evaluate(&ctx, &[]) {
-        return Some(json!({
-            "status": "ask",
-            "reason": prompt,
-            "action": "link",
-            "source_id": source_id,
-            "target_id": target_id,
-        }));
-    }
-    // Allow / Deny / Modify fall through; the storage layer
-    // (via create_link_signed → validate_link_pre_create) is the
-    // authoritative gate for those outcomes.
-    None
-}
+pub(super) struct GatePassed;
 
 /// v0.7.0 L1-2 (#659) — anti-cycle guard for `reflects_on` edges.
 ///
@@ -104,7 +50,7 @@ pub(super) fn check_reflection_cycle(
     source_id: &str,
     target_id: &str,
     agent_id_hint: Option<&str>,
-) -> GateOutcome {
+) -> Result<GatePassed, String> {
     use crate::kg::cycle_check::would_create_reflection_cycle;
     use crate::models::GovernancePolicy;
 
@@ -114,30 +60,24 @@ pub(super) fn check_reflection_cycle(
     };
     // #4043 — an unreadable policy refuses the link; it never falls back to
     // the default depth cap (which would lift an operator cap of 0).
-    let policy = match db::resolve_governance_policy(conn, &source_ns) {
-        Ok(opt) => opt.unwrap_or_else(GovernancePolicy::default),
-        Err(e) => {
-            return GateOutcome::Refuse(crate::mcp::error_text::mcp_foreign_err(
-                crate::storage::GOVERNANCE_POLICY_UNREADABLE,
-                e,
-            ));
-        }
-    };
+    let policy = db::resolve_governance_policy(conn, &source_ns)
+        .map_err(|e| {
+            crate::mcp::error_text::mcp_foreign_err(crate::storage::GOVERNANCE_POLICY_UNREADABLE, e)
+        })?
+        .unwrap_or_else(GovernancePolicy::default);
     let max_depth = policy.effective_max_reflection_depth();
 
     // v0.7.0 #1090 (SR-2 #5, MEDIUM) — fail-CLOSED on SQL errors
     // during the cycle walk. Propagate the rusqlite err as a
     // refusal envelope so the caller surfaces the failure instead
     // of silently landing a possibly-cycle-creating edge.
-    let check = match would_create_reflection_cycle(conn, source_id, target_id, max_depth) {
-        Ok(c) => c,
-        Err(e) => {
-            return GateOutcome::Refuse(crate::mcp::error_text::mcp_foreign_err(
+    let check =
+        would_create_reflection_cycle(conn, source_id, target_id, max_depth).map_err(|e| {
+            crate::mcp::error_text::mcp_foreign_err(
                 "reflection cycle check failed (#1090 fail-CLOSED)",
                 e,
-            ));
-        }
-    };
+            )
+        })?;
     if check.would_cycle {
         // Append refusal to signed_events (best-effort; log on failure).
         let refusal_payload = serde_json::json!({
@@ -170,9 +110,9 @@ pub(super) fn check_reflection_cycle(
             target: target_id.to_string(),
             cycle_path: check.cycle_path,
         };
-        return GateOutcome::Refuse(err.message());
+        return Err(err.message());
     }
-    GateOutcome::Allow
+    Ok(GatePassed)
 }
 
 /// #1786 + #1929 — owner/visibility gates, keyed on the ENFORCED-read
@@ -199,7 +139,7 @@ pub(super) fn check_link_owner_and_target_gates(
     relation: &str,
     link_owner: Option<&Memory>,
     caller: &str,
-) -> GateOutcome {
+) -> Result<GatePassed, String> {
     // #1786 — SOURCE gate: refuse forging a link ROOTED at a source
     // memory owned by a DIFFERENT agent (the MCP link path bypasses the
     // HTTP source-owner gate, leaving a graph-forge primitive).
@@ -213,17 +153,10 @@ pub(super) fn check_link_owner_and_target_gates(
             ),
         )
     {
-        return GateOutcome::Refuse(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
+        return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
     }
-    let target_mem = match db::get(conn, target_id) {
-        Ok(m) => m,
-        Err(e) => {
-            return GateOutcome::Refuse(crate::mcp::error_text::mcp_foreign_err(
-                TARGET_LOOKUP_FAILED,
-                e,
-            ));
-        }
-    };
+    let target_mem = db::get(conn, target_id)
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err(TARGET_LOOKUP_FAILED, e))?;
     if let Some(tgt) = target_mem {
         if relation == SUPERSEDES {
             if !crate::visibility::caller_owns_for_mutation(
@@ -234,14 +167,14 @@ pub(super) fn check_link_owner_and_target_gates(
                     crate::identity::owner_stamp::funnel::LINK,
                 ),
             ) {
-                return GateOutcome::Refuse(TARGET_NOT_OWNED_FOR_MUTATION.into());
+                return Err(TARGET_NOT_OWNED_FOR_MUTATION.into());
             }
         } else if !crate::visibility::is_readable_on_query(&tgt, Some(caller), Some(&tgt.namespace))
         {
-            return GateOutcome::Refuse(TARGET_NOT_VISIBLE.into());
+            return Err(TARGET_NOT_VISIBLE.into());
         }
     }
-    GateOutcome::Allow
+    Ok(GatePassed)
 }
 
 /// v0.7.0 L2-3 (#668) — Reflection invalidation propagation

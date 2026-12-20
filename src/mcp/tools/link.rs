@@ -119,23 +119,45 @@ pub(super) fn handle_link(
     validate::RequestValidator::validate_link_triple(source_id, target_id, relation)
         .map_err(|e| e.to_string())?;
 
-    // #3171 — bind the K9 permission SUBJECT to the enforced-read caller;
-    // single-operator default unchanged.
-    let agent_id = crate::identity::resolve_governance_subject(
-        params[param_names::AGENT_ID].as_str(),
-        None,
-        "link",
-    )
-    .map_err(|e| e.to_string())?;
-    if let Some(ask) = helpers::evaluate_k9_ask(conn, source_id, target_id, relation, agent_id) {
-        return Ok(ask);
+    // v0.7.0 K9 — unified permission pipeline (Ask short-circuit only;
+    // Allow/Deny are enforced authoritatively by storage::validate_link_pre_create).
+    {
+        use crate::permissions::{Op, PermissionContext, Permissions};
+        let link_ns = match db::get(conn, source_id) {
+            Ok(Some(m)) => m.namespace,
+            _ => crate::DEFAULT_NAMESPACE.to_string(),
+        };
+        // #3171 — bind the K9 permission SUBJECT to the enforced-read caller;
+        // single-operator default unchanged.
+        let agent_id = crate::identity::resolve_governance_subject(
+            params[param_names::AGENT_ID].as_str(),
+            None,
+            "link",
+        )
+        .map_err(|e| e.to_string())?;
+        let ctx = PermissionContext {
+            op: Op::MemoryLink,
+            namespace: link_ns,
+            agent_id,
+            payload: json!({
+                "source_id": source_id,
+                "target_id": target_id,
+                "relation": relation,
+            }),
+        };
+        if let crate::permissions::Decision::Ask(prompt) = Permissions::evaluate(&ctx, &[]) {
+            return Ok(json!({
+                "status": "ask",
+                "reason": prompt,
+                "action": "link",
+                "source_id": source_id,
+                "target_id": target_id,
+            }));
+        }
     }
 
-    if relation == REFLECTS_ON
-        && let helpers::GateOutcome::Refuse(err) =
-            helpers::check_reflection_cycle(conn, source_id, target_id, agent_id_hint)
-    {
-        return Err(err);
+    if relation == REFLECTS_ON {
+        let _ = helpers::check_reflection_cycle(conn, source_id, target_id, agent_id_hint)?;
     }
 
     // v0.7 K8 — per-agent quota gate. The link is charged against the
@@ -162,16 +184,14 @@ pub(super) fn handle_link(
         || crate::quotas::GLOBAL_NAMESPACE.to_string(),
         |mem| mem.namespace.clone(),
     );
-    if let Some(caller) = crate::identity::resolve_read_visibility_caller()
-        && let helpers::GateOutcome::Refuse(err) = helpers::check_link_owner_and_target_gates(
+    if let Some(caller) = crate::identity::resolve_read_visibility_caller() {
+        let _ = helpers::check_link_owner_and_target_gates(
             conn,
             target_id,
             relation,
             link_owner.as_ref(),
             &caller,
-        )
-    {
-        return Err(err);
+        )?;
     }
     // H12 (#628 blocker): combine the link quota check + counter
     // increment in a single atomic transaction. The check + record
