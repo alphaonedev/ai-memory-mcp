@@ -105,7 +105,7 @@ class TestCiTestImpact(unittest.TestCase):
         mcp_dir = consts["MCP_DIR"]
         mcp_core_files = consts["MCP_CORE_FILES"]
         self.assertGreaterEqual(len(mcp_core_files), 19)
-        for name in mcp_core_files:
+        for name in (*mcp_core_files, "dispatch_wrappers/governance.rs"):
             path = f"{mcp_dir}/{name}"
             with self.subTest(path=path):
                 base = self.run_command("git", "rev-parse", "HEAD").strip()

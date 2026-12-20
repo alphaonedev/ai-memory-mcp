@@ -182,6 +182,7 @@ FOUNDATIONAL_PATTERNS = (
     "src/store/*",
     # MCP dispatch & core infrastructure surface (touches every MCP tool)
     *(f"{MCP_DIR}/{name}" for name in MCP_CORE_FILES),
+    f"{MCP_DIR}/dispatch_wrappers/*",
     # Core data model (every test depends on Memory shape)
     "src/models/memory.rs", "src/models/link.rs", "src/models/mod.rs",
     # HTTP topology (every handler depends on transport)
