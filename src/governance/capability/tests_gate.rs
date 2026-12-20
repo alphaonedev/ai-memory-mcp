@@ -384,3 +384,36 @@ fn audit_grant_outcome_noop_emits_nothing() {
     );
     audit_grant_outcome(&r, "pending", &GrantOutcome::Rejected(CapReject::Expired));
 }
+
+#[test]
+fn capability_and_issuer_config_debug_redact_root_secret() {
+    let signing = ed25519_dalek::SigningKey::from_bytes(&[7_u8; 32]);
+    let sentinel = "cap-root-sentinel-bytes-01234567";
+    let issuer = IssuerConfig {
+        pubkey: signing.verifying_key(),
+        root_secret: sentinel.as_bytes().to_vec(),
+        max_op: OpLevel::Write,
+        namespace_prefix: Some("team/".to_string()),
+    };
+    let issuer_dbg = format!("{issuer:?}");
+    assert!(issuer_dbg.contains("IssuerConfig"), "{issuer_dbg}");
+    assert!(issuer_dbg.contains("<redacted>"), "{issuer_dbg}");
+    assert!(issuer_dbg.contains("max_op"), "{issuer_dbg}");
+    assert!(issuer_dbg.contains("namespace_prefix"), "{issuer_dbg}");
+    assert!(
+        !issuer_dbg.contains(sentinel),
+        "root_secret must never appear in Debug: {issuer_dbg}"
+    );
+
+    let mut issuers = std::collections::BTreeMap::new();
+    issuers.insert("ai:iss".to_string(), issuer);
+    let cfg = CapabilityConfig {
+        enabled: true,
+        issuers,
+    };
+    assert_eq!(cfg.issuer_count(), 1);
+    let cfg_dbg = format!("{cfg:?}");
+    assert!(cfg_dbg.contains("CapabilityConfig"), "{cfg_dbg}");
+    assert!(cfg_dbg.contains("enabled: true"), "{cfg_dbg}");
+    assert!(cfg_dbg.contains("issuer_count: 1"), "{cfg_dbg}");
+}

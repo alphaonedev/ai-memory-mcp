@@ -166,3 +166,25 @@ fn precompute_family_embeddings_embed_error_returns_empty() {
     let out = AppState::precompute_family_embeddings(Some(&FailingEmbed));
     assert!(out.is_empty());
 }
+
+#[tokio::test]
+async fn api_key_auth_rejects_removed_query_string_key_2032() {
+    use crate::handlers::{ApiKeyState, api_key_auth};
+    use axum::http::StatusCode;
+    use tower::ServiceExt;
+
+    let configured = String::from("k-2032-header-only");
+    let auth = ApiKeyState {
+        key: Some(configured.clone()),
+        ..Default::default()
+    };
+    let app = axum::Router::new()
+        .route("/protected", axum::routing::get(|| async { "ok" }))
+        .layer(axum::middleware::from_fn_with_state(auth, api_key_auth));
+    let req = axum::http::Request::builder()
+        .uri(format!("/protected?api_key={configured}"))
+        .body(axum::body::Body::empty())
+        .expect("build request");
+    let resp = app.oneshot(req).await.expect("dispatch request");
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}

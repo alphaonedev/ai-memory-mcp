@@ -117,6 +117,45 @@ fn sync_refuses_missing_remote_without_creating_it_3435() {
     );
 }
 
+#[tokio::test]
+async fn sync_tls_helpers_refuse_missing_pins_and_unpaired_insecure_skip() {
+    let err = require_sync_tls_pins(None).expect_err("missing pin set must be refused");
+    assert!(err.to_string().contains("pin set"), "{err:#}");
+
+    let insecure_args = SyncDaemonArgs {
+        peers: vec!["https://peer.example:9077".to_string()],
+        interval: 2,
+        api_key: None,
+        batch_size: 100,
+        client_cert: None,
+        client_key: None,
+        insecure_skip_server_verify: true,
+        ca_cert: None,
+    };
+    let err = build_sync_client(&insecure_args)
+        .await
+        .expect_err("insecure skip without client cert/key must be refused");
+    assert!(
+        err.to_string().contains("requires both --client-cert"),
+        "{err:#}"
+    );
+
+    let plaintext_args = SyncDaemonArgs {
+        peers: vec!["http://peer.example:9077".to_string()],
+        interval: 2,
+        api_key: None,
+        batch_size: 100,
+        client_cert: None,
+        client_key: None,
+        insecure_skip_server_verify: false,
+        ca_cert: None,
+    };
+    assert!(
+        build_sync_client(&plaintext_args).await.is_err(),
+        "plaintext http:// peer URL must be refused"
+    );
+}
+
 /// v1.0.0 #3435 — a dry run opens BOTH stores read-only: a missing
 /// LOCAL path is refused (never created) rather than materialised.
 #[test]

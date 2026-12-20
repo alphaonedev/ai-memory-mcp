@@ -647,3 +647,77 @@ fn run_daemon_handles_unopenable_schema_ahead_and_gc_paths() {
         );
     }
 }
+
+#[test]
+fn run_once_covers_llm_errors_and_autonomy_reserve_edges() {
+    assert_eq!(autonomy_op_reserve(0), 0);
+    assert_eq!(autonomy_op_reserve(1), 0);
+    assert!(autonomy_op_reserve(4) >= 1);
+
+    // 1. No LLM client configured returns early with explicit error note.
+    let tmp_no_llm = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let conn_no_llm = db::open(tmp_no_llm.path()).unwrap();
+    let no_llm_report = run_once(&conn_no_llm, None, &CuratorConfig::default(), None).unwrap();
+    assert!(
+        no_llm_report
+            .errors
+            .iter()
+            .any(|e| e.contains("no LLM client configured")),
+        "{no_llm_report:?}"
+    );
+
+    // 2. Fake Ollama returning HTTP 500 covers auto_tag + detect_contradiction error legs.
+    let failing = FakeOllama::start(FakeOllamaCfg {
+        chat_returns_error: true,
+        ..FakeOllamaCfg::default()
+    });
+    let llm = ollama_for(&failing);
+    let tmp_err = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let conn_err = db::open(tmp_err.path()).unwrap();
+    for i in 0..2 {
+        let m = make_eligible_memory("err-ns", &format!("row-{i}"));
+        db::insert(&conn_err, &m).unwrap();
+    }
+    let cfg = CuratorConfig {
+        max_ops_per_cycle: 8,
+        include_namespaces: vec!["err-ns".to_string()],
+        dry_run: true,
+        ..CuratorConfig::default()
+    };
+    let report = run_once(&conn_err, Some(&llm), &cfg, None).unwrap();
+    assert!(
+        report.errors.iter().any(|e| e.contains("auto_tag failed")),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("detect_contradiction failed")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn run_once_live_cycle_persists_tags_contradictions_and_reports() {
+    let server = FakeOllama::start(FakeOllamaCfg {
+        contradiction_answer: "yes".to_string(),
+        ..FakeOllamaCfg::default()
+    });
+    let llm = ollama_for(&server);
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let conn = db::open(tmp.path()).unwrap();
+    for i in 0..2 {
+        let m = make_eligible_memory("ok-ns", &format!("mem-{i}"));
+        db::insert(&conn, &m).unwrap();
+    }
+    let cfg = CuratorConfig {
+        max_ops_per_cycle: 8,
+        include_namespaces: vec!["ok-ns".to_string()],
+        dry_run: false,
+        ..CuratorConfig::default()
+    };
+    let report = run_once(&conn, Some(&llm), &cfg, None).unwrap();
+    assert!(report.auto_tagged >= 1, "{report:?}");
+    assert!(report.contradictions_found >= 1, "{report:?}");
+}
