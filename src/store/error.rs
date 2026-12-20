@@ -187,16 +187,16 @@ pub enum StoreError {
 /// v1.0.0 #2445 — lift the shared, backend-blind verdict into the SAL error
 /// type so `?` works verbatim in the postgres funnels and both backends emit a
 /// byte-identical message.
-impl From<crate::storage::schema_guard::SchemaAheadOfBinary> for StoreError {
-    fn from(e: crate::storage::schema_guard::SchemaAheadOfBinary) -> Self {
+impl From<crate::store::sal_schema::SchemaAheadOfBinary> for StoreError {
+    fn from(e: crate::store::sal_schema::SchemaAheadOfBinary) -> Self {
         Self::SchemaAheadOfBinary { detail: e.detail }
     }
 }
 
 /// v1.0.0 #2564 — the low-end twin, lifted the same way so `?` works verbatim
 /// in the postgres funnels and both backends emit a byte-identical message.
-impl From<crate::storage::schema_guard::SchemaStampZeroed> for StoreError {
-    fn from(e: crate::storage::schema_guard::SchemaStampZeroed) -> Self {
+impl From<crate::store::sal_schema::SchemaStampZeroed> for StoreError {
+    fn from(e: crate::store::sal_schema::SchemaStampZeroed) -> Self {
         Self::SchemaStampInvalid { detail: e.detail }
     }
 }
@@ -204,8 +204,8 @@ impl From<crate::storage::schema_guard::SchemaStampZeroed> for StoreError {
 /// v1.0.0 #2555 — the poisoned-ledger refusal, lifted the same way so `?` works
 /// verbatim in the postgres bootstrap funnel and both backends emit a
 /// byte-identical message.
-impl From<crate::storage::schema_guard::SchemaVersionPoisoned> for StoreError {
-    fn from(e: crate::storage::schema_guard::SchemaVersionPoisoned) -> Self {
+impl From<crate::store::sal_schema::SchemaVersionPoisoned> for StoreError {
+    fn from(e: crate::store::sal_schema::SchemaVersionPoisoned) -> Self {
         Self::SchemaVersionPoisoned { detail: e.detail }
     }
 }

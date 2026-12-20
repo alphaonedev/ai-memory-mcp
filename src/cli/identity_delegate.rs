@@ -20,7 +20,7 @@
 //! [`MAX_DELEGATION_TTL_SECS`] — refused, never clamped, because the hub does
 //! no direct store lookup; cache refresh and certificate expiry bound revocation.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
@@ -32,31 +32,10 @@ use crate::identity::hub_delegation::{
 };
 use crate::identity::keypair;
 
-/// Format version of the bundle this writes.
-pub const DELEGATION_BUNDLE_VERSION: u32 = 1;
-
-/// Default delegation lifetime when `--ttl-secs` is omitted (1 hour).
-pub const DEFAULT_DELEGATION_TTL_SECS: i64 = 3_600;
-
-/// The on-disk bundle a wake-listener consumes.
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DelegationBundle {
-    /// Bundle format version.
-    pub version: u32,
-    /// The enrolled agent this delegation speaks for.
-    pub agent_id: String,
-    /// The hub it is valid at.
-    pub hub_id: String,
-    /// The delegation certificate, wire-encoded, URL-safe base64.
-    pub delegation_b64: String,
-    /// The DELEGATED private key seed, URL-safe base64. Never the enrolled key.
-    pub delegate_private_b64: String,
-    /// RFC3339 window start, inclusive.
-    pub not_before: String,
-    /// RFC3339 window end, exclusive.
-    pub not_after: String,
-}
+/// Re-exported from L1 [`crate::identity::delegation_bundle`].
+pub use crate::identity::delegation_bundle::{
+    DEFAULT_DELEGATION_TTL_SECS, DELEGATION_BUNDLE_VERSION, DelegationBundle, default_bundle_path,
+};
 
 /// Mint a delegation and write the bundle.
 ///
@@ -199,12 +178,6 @@ pub fn run(
         )?;
     }
     Ok(())
-}
-
-/// Where a bundle lands when `--out` is omitted.
-#[must_use]
-pub fn default_bundle_path(key_dir: &Path, agent_id: &str) -> PathBuf {
-    key_dir.join(format!("{agent_id}.a2a-hub.json"))
 }
 
 /// Write the bundle with owner-only permissions, creating it fresh.

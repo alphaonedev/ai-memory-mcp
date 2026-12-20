@@ -28,13 +28,13 @@ src/audit/fail_closed.rs	LAST_PROBE_MS	atomic: atomic value; single atomic opera
 src/audit/fail_closed.rs	LATCHED	atomic: atomic value; single atomic operations, not a lock over the environment (Set when a failed append or flush latched this process.)
 src/background/atomise_worker.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (These three tests mutate the same process-global env var.)
 src/cli/boot.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide guard for the boot-test suite.)
-src/cli/commands/export_reflections/private_file.rs	DIRECTORY_SYNC_CALLED	thread-local: thread-local state; orders nothing across threads
-src/cli/commands/export_reflections/private_file.rs	FAIL_BEFORE_RENAME	thread-local: thread-local state; orders nothing across threads
-src/cli/commands/export_reflections/private_file.rs	FAIL_DIRECTORY_SYNC	thread-local: thread-local state; orders nothing across threads
-src/cli/commands/export_reflections/private_file.rs	FAIL_STAGE_CLEANUP	thread-local: thread-local state; orders nothing across threads
-src/cli/commands/export_reflections/private_file.rs	FAIL_STALE_REMOVAL	thread-local: thread-local state; orders nothing across threads
-src/cli/commands/export_reflections/private_file.rs	STAGING_SWEEP_COUNT	thread-local: thread-local state; orders nothing across threads
-src/cli/commands/export_reflections/private_file.rs	STALE_REMOVAL_ATTEMPTED	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	DIRECTORY_SYNC_CALLED	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	FAIL_BEFORE_RENAME	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	FAIL_DIRECTORY_SYNC	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	FAIL_STAGE_CLEANUP	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	FAIL_STALE_REMOVAL	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	STAGING_SWEEP_COUNT	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	STALE_REMOVAL_ATTEMPTED	thread-local: thread-local state; orders nothing across threads
 src/cli/curator.rs	READY	atomic: atomic value; single atomic operations, not a lock over the environment
 src/cli/governance_install_defaults.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (v0.7.0 #1042 lock — env-var manipulation in these tests races when run in parallel.)
 src/cli/governance_migrate.rs	BEFORE_BACKUP_READ	thread-local: thread-local state; orders nothing across threads

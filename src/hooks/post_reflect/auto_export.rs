@@ -41,9 +41,10 @@ use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::cli::commands::export_reflections::{self, ExportFormat};
 use crate::db;
-use crate::storage::reflect::{ReflectHooks, ReflectOutcome};
+use crate::hooks::post_reflect::export_helpers::{self as export_reflections, ExportFormat};
+use crate::hooks::post_reflect::private_file;
+use crate::store::sal_reflect::{ReflectHooks, ReflectOutcome};
 
 /// CONCURRENCY-02/13: controls belong to one hook, never to the process.
 /// Clones only share the requesting hook's channels; ordinary hooks use defaults.
@@ -262,10 +263,10 @@ pub fn run_auto_export(
     let payload = export_reflections::render_payload(&mem, &edges, attest_level, config.format);
 
     let relative = export_reflections::sanitise_namespace_for_path(&mem.namespace)?;
-    let root = export_reflections::private_file::PrivateExportDir::open(&config.out_dir)?;
-    let namespace = root.namespace(&relative).with_context(|| {
-        export_reflections::private_file::namespace_context(&config.out_dir.join(&relative))
-    })?;
+    let root = private_file::PrivateExportDir::open(&config.out_dir)?;
+    let namespace = root
+        .namespace(&relative)
+        .with_context(|| private_file::namespace_context(&config.out_dir.join(&relative)))?;
     namespace.sweep_stale_staging();
     namespace.write(
         &format!("{}.{}", mem.id, config.format.extension()),
@@ -392,7 +393,7 @@ mod tests {
     fn run_auto_export_skips_when_policy_disabled() {
         let (conn, dir, db_path) = fresh_db();
         let src = seed_observation(&conn, "skip-ns");
-        let input = crate::storage::reflect::ReflectInput {
+        let input = crate::store::sal_reflect::ReflectInput {
             source_ids: vec![src.clone()],
             title: "rfl".into(),
             content: "rfl body".into(),
@@ -423,7 +424,7 @@ mod tests {
         let (conn, dir, db_path) = fresh_db();
         enable_auto_export_on_namespace(&conn, "write-ns");
         let src = seed_observation(&conn, "write-ns");
-        let input = crate::storage::reflect::ReflectInput {
+        let input = crate::store::sal_reflect::ReflectInput {
             source_ids: vec![src.clone()],
             title: "rfl".into(),
             content: "rfl body line".into(),
@@ -460,7 +461,7 @@ mod tests {
         let (conn, dir, db_path) = fresh_db();
         enable_auto_export_on_namespace(&conn, "json-ns");
         let src = seed_observation(&conn, "json-ns");
-        let input = crate::storage::reflect::ReflectInput {
+        let input = crate::store::sal_reflect::ReflectInput {
             source_ids: vec![src.clone()],
             title: "rfl".into(),
             content: "rfl json body".into(),
@@ -506,8 +507,11 @@ mod tests {
     // Hang guard only: channel ordering proves the property, not host speed.
     const WORKER_HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
 
-    fn reflection_input(source: String, namespace: &str) -> crate::storage::reflect::ReflectInput {
-        crate::storage::reflect::ReflectInput {
+    fn reflection_input(
+        source: String,
+        namespace: &str,
+    ) -> crate::store::sal_reflect::ReflectInput {
+        crate::store::sal_reflect::ReflectInput {
             source_ids: vec![source],
             title: "rfl".into(),
             content: "rfl body".into(),
@@ -629,7 +633,7 @@ mod tests {
                 ..WorkerTestControl::default()
             },
         );
-        let normal_input = crate::storage::reflect::ReflectInput {
+        let normal_input = crate::store::sal_reflect::ReflectInput {
             title: "ordinary reflection".into(),
             ..input
         };

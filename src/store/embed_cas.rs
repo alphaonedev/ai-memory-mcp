@@ -11,7 +11,7 @@
 //! (degrade; never an unconditional vector write).
 
 use super::{MemoryStore, StoreError, StoreResult};
-use crate::storage::embed_cas::DocumentSnapshot;
+use crate::store::sal_embed::DocumentSnapshot;
 
 /// The refusal for a store with no compare-and-set vector write.
 /// Operation label for [`update_embedding_if_document`].
