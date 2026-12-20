@@ -1,0 +1,294 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Storage dispatch and federation fan-out for the A2A HTTP handlers.
+//!
+//! Postgres-backed daemons route through the `MemoryStore` trait; SQLite (and
+//! the default, SAL-less build) uses the storage-layer functions on `app.db`.
+//! Both reach the same `a2a_tasks` contract.
+
+use serde_json::{Value, json};
+
+use super::super::AppState;
+#[cfg(feature = "sal")]
+use super::super::StorageBackend;
+use crate::a2a::{self, A2aError};
+use crate::models::field_names;
+use crate::storage::a2a_tasks::{A2aTaskFilter, A2aTaskRow, A2aTaskUpdate};
+
+type A2aResult<T> = Result<T, A2aError>;
+
+#[cfg(feature = "sal")]
+pub(super) fn is_postgres(app: &AppState) -> bool {
+    matches!(app.storage_backend, StorageBackend::Postgres)
+}
+
+#[cfg(feature = "sal")]
+pub(super) fn store_failure(e: &crate::store::StoreError) -> A2aError {
+    tracing::warn!(target: "a2a", "a2a storage failure: {e}");
+    match e {
+        crate::store::StoreError::InvalidInput { .. } => {
+            A2aError::invalid_params("message was rejected")
+        }
+        _ => A2aError::internal(),
+    }
+}
+
+pub(super) fn sqlite_failure(e: &anyhow::Error) -> A2aError {
+    tracing::warn!(target: "a2a", "a2a storage failure: {e}");
+    A2aError::internal()
+}
+
+pub(super) async fn store_insert(app: &AppState, row: &A2aTaskRow) -> A2aResult<()> {
+    #[cfg(feature = "sal")]
+    if is_postgres(app) {
+        return app
+            .store
+            .a2a_task_insert(row)
+            .await
+            .map_err(|e| store_failure(&e));
+    }
+    let row_owned = row.clone();
+    super::super::transport::flatten_db_op(
+        super::super::transport::db_op(app.db.clone(), move |lock| {
+            crate::storage::a2a_tasks::a2a_task_insert(&lock.0, &row_owned)
+        })
+        .await,
+    )
+    .map_err(|e| sqlite_failure(&e))
+}
+
+pub(super) async fn store_get(
+    app: &AppState,
+    agent: &str,
+    id: &str,
+) -> A2aResult<Option<A2aTaskRow>> {
+    #[cfg(feature = "sal")]
+    if is_postgres(app) {
+        return app
+            .store
+            .a2a_task_get(agent, id)
+            .await
+            .map_err(|e| store_failure(&e));
+    }
+    let agent_owned = agent.to_string();
+    let id_owned = id.to_string();
+    super::super::transport::flatten_db_op(
+        super::super::read_pool::db_read_op(app.db.clone(), move |conn| {
+            crate::storage::a2a_tasks::a2a_task_get(conn, &agent_owned, &id_owned)
+        })
+        .await,
+    )
+    .map_err(|e| sqlite_failure(&e))
+}
+
+pub(super) async fn store_list(
+    app: &AppState,
+    agent: &str,
+    filter: &A2aTaskFilter,
+) -> A2aResult<crate::storage::a2a_tasks::A2aTaskPage> {
+    #[cfg(feature = "sal")]
+    if is_postgres(app) {
+        return app
+            .store
+            .a2a_task_list(agent, filter)
+            .await
+            .map_err(|e| store_failure(&e));
+    }
+    let agent_owned = agent.to_string();
+    let filter_owned = filter.clone();
+    super::super::transport::flatten_db_op(
+        super::super::read_pool::db_read_op(app.db.clone(), move |conn| {
+            crate::storage::a2a_tasks::a2a_task_list(conn, &agent_owned, &filter_owned)
+        })
+        .await,
+    )
+    .map_err(|e| sqlite_failure(&e))
+}
+
+pub(super) async fn store_cas(
+    app: &AppState,
+    agent: &str,
+    id: &str,
+    from_states: &[&str],
+    to_state: &str,
+    update: &A2aTaskUpdate,
+) -> A2aResult<bool> {
+    #[cfg(feature = "sal")]
+    if is_postgres(app) {
+        return app
+            .store
+            .a2a_task_transition(agent, id, from_states, to_state, update)
+            .await
+            .map_err(|e| store_failure(&e));
+    }
+    let agent_owned = agent.to_string();
+    let id_owned = id.to_string();
+    let from_owned: Vec<String> = from_states.iter().map(|s| (*s).to_string()).collect();
+    let to_owned = to_state.to_string();
+    let update_owned = update.clone();
+    super::super::transport::flatten_db_op(
+        super::super::transport::db_op(app.db.clone(), move |lock| {
+            let from_refs: Vec<&str> = from_owned.iter().map(String::as_str).collect();
+            crate::storage::a2a_tasks::a2a_task_transition(
+                &lock.0,
+                &agent_owned,
+                &id_owned,
+                &from_refs,
+                &to_owned,
+                &update_owned,
+            )
+        })
+        .await,
+    )
+    .map_err(|e| sqlite_failure(&e))
+}
+
+/// Store the message in the authenticated caller's inbox through the native
+/// notify path (quota, TTL, wake bus, webhooks, federation fan-out), with the
+/// system stamp applied at memory formation. Returns the stored memory id and
+/// whether its federation fan-out is still pending (quorum not met).
+pub(super) async fn store_message(
+    app: &AppState,
+    agent: &str,
+    text: &str,
+    stamp: &serde_json::Map<String, Value>,
+) -> A2aResult<(String, bool)> {
+    #[cfg(feature = "sal")]
+    if is_postgres(app) {
+        let ctx = crate::store::CallerContext::for_agent(agent);
+        let id = app
+            .store
+            .notify_stamped(
+                &ctx,
+                agent,
+                a2a::A2A_INBOX_SUBJECT,
+                text,
+                None,
+                None,
+                None,
+                Some(stamp),
+            )
+            .await
+            .map_err(|e| store_failure(&e))?;
+        crate::write_events::agent_notified_webhook_postgres(
+            app,
+            &crate::write_events::AgentNotified {
+                recipient_agent_id: agent,
+                sender_agent_id: agent,
+                inbox_row_id: &id,
+                namespace: &crate::inbox_namespace(agent),
+                content: text,
+            },
+        )
+        .await;
+        let pending = match app.store.get(&ctx, &id).await {
+            Ok(mem) => fan_out(app, &mem).await,
+            Err(e) => {
+                tracing::warn!(
+                    target: "a2a",
+                    "a2a message {id} stored but not re-readable for federation fan-out: {e}"
+                );
+                fan_out_unreadable(app, &id)
+            }
+        };
+        return Ok((id, pending));
+    }
+    let params = json!({
+        (field_names::TARGET_AGENT_ID): agent,
+        "title": a2a::A2A_INBOX_SUBJECT,
+        "payload": text,
+    });
+    let agent_owned = agent.to_string();
+    let stamp_owned = stamp.clone();
+    let (result, fanout_mem) = super::super::transport::db_op(app.db.clone(), move |lock| {
+        let ttl = lock.2.clone();
+        let path = lock.1.clone();
+        let result = crate::mcp::handle_notify_as_sender_stamped(
+            &lock.0,
+            &path,
+            &params,
+            &ttl,
+            &agent_owned,
+            &stamp_owned,
+        );
+        let mem = result
+            .as_ref()
+            .ok()
+            .and_then(|v| v.get("id").and_then(Value::as_str))
+            .map(|id| (id.to_string(), crate::db::get(&lock.0, id)));
+        (result, mem)
+    })
+    .await
+    .map_err(|e| {
+        tracing::warn!(target: "a2a", "a2a notify dispatch failure: {e}");
+        A2aError::internal()
+    })?;
+    let value = result.map_err(|e| match e {
+        crate::errors::MemoryError::ValidationFailed(_) => {
+            A2aError::invalid_params("message was rejected")
+        }
+        other => {
+            tracing::warn!(target: "a2a", "a2a notify failure: {}", other.message());
+            A2aError::internal()
+        }
+    })?;
+    let id = value
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(A2aError::internal)?;
+    let pending = match fanout_mem {
+        Some((_, Ok(Some(mem)))) => fan_out(app, &mem).await,
+        Some((read_id, Ok(None))) => {
+            tracing::warn!(
+                target: "a2a",
+                "a2a message {read_id} stored but missing on re-read for federation fan-out"
+            );
+            fan_out_unreadable(app, &read_id)
+        }
+        Some((read_id, Err(e))) => {
+            tracing::warn!(
+                target: "a2a",
+                "a2a message {read_id} stored but not re-readable for federation fan-out: {e}"
+            );
+            fan_out_unreadable(app, &read_id)
+        }
+        None => false,
+    };
+    Ok((id, pending))
+}
+
+/// Fan one stored A2A message out to the federation. Returns whether its
+/// replication is still pending: a quorum miss is logged at warn, counted
+/// ([`a2a::replication_pending_total`]) and surfaced in the task status by
+/// the caller, never dropped. `false` when no federation is configured.
+async fn fan_out(app: &AppState, mem: &crate::models::Memory) -> bool {
+    if super::super::parity::fanout_or_pending(app, mem)
+        .await
+        .is_none()
+    {
+        return false;
+    }
+    a2a::note_replication_pending();
+    tracing::warn!(
+        target: "a2a",
+        "a2a message {} stored locally; federation quorum not met, replication is pending",
+        mem.id
+    );
+    true
+}
+
+/// A stored message that could not be re-read for fan-out: with a federation
+/// configured it was not replicated, so it is pending (counted, surfaced).
+fn fan_out_unreadable(app: &AppState, id: &str) -> bool {
+    if app.federation.as_ref().is_none() {
+        return false;
+    }
+    a2a::note_replication_pending();
+    tracing::warn!(
+        target: "a2a",
+        "a2a message {id} stored locally; not fanned out, replication is pending"
+    );
+    true
+}
