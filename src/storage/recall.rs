@@ -314,7 +314,7 @@ pub(crate) fn build_promotion_clone(
                 source_id: &source.id,
                 source_owner: source
                     .metadata
-                    .get(crate::mcp::param_names::AGENT_ID)
+                    .get(crate::models::mcp_names::AGENT_ID)
                     .and_then(serde_json::Value::as_str),
             },
         );

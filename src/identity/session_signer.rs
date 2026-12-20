@@ -749,7 +749,7 @@ fn reseal_with_stamp(
         .ok_or_else(|| "the merged row is gone".to_string())?;
     let owner = row
         .metadata
-        .get(crate::mcp::param_names::AGENT_ID)
+        .get(crate::models::mcp_names::AGENT_ID)
         .and_then(serde_json::Value::as_str);
     if owner != Some(signer.agent_id.as_str()) {
         return Err("the merged row is not owned by the session agent".to_string());

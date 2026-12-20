@@ -10,6 +10,7 @@ pub mod crdt_merge;
 pub mod crdt_primitives;
 pub mod field_names;
 pub mod link;
+pub mod mcp_names;
 pub mod memory;
 pub mod namespace;
 pub(crate) mod protocol_names;
@@ -21,6 +22,7 @@ pub(crate) mod sal_pure;
 pub mod signal;
 pub mod skill;
 pub mod tag;
+pub mod tool_names;
 pub(crate) mod vocab;
 pub mod write_clock;
 

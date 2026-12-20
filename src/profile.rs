@@ -138,7 +138,7 @@ pub enum Family {
 /// counts treat `memory_load_family` and `memory_smart_load` as core
 /// family members, NOT as always-on; promotion would require updating
 /// `Profile::expected_tool_count` arithmetic accordingly.
-pub const ALWAYS_ON_TOOLS: &[&str] = &[crate::mcp::registry::tool_names::MEMORY_CAPABILITIES];
+pub const ALWAYS_ON_TOOLS: &[&str] = &[crate::models::tool_names::MEMORY_CAPABILITIES];
 
 impl Family {
     /// Lookup the family that owns a given tool name. Source-anchored
@@ -151,9 +151,9 @@ impl Family {
     pub fn for_tool(name: &str) -> Option<Self> {
         // v0.7.x (issue #1174 PR1 — pm-v3.1 MCP tool name sweep) — every
         // match arm references a const from
-        // [`crate::mcp::registry::tool_names`] so the family routing
+        // [`crate::models::tool_names`] so the family routing
         // table and the dispatch table cannot drift in name spelling.
-        use crate::mcp::registry::tool_names as tn;
+        use crate::models::tool_names as tn;
         match name {
             // core (7 — v0.7 B1 added memory_load_family as the always-on
             // alternative to memory_recall when the agent already knows
@@ -412,10 +412,10 @@ impl Family {
     pub const fn tool_names(self) -> &'static [&'static str] {
         // v0.7.x (issue #1174 PR1 — pm-v3.1 MCP tool name sweep) — every
         // entry references a `pub const` from
-        // [`crate::mcp::registry::tool_names`] so the per-family lists,
+        // [`crate::models::tool_names`] so the per-family lists,
         // the dispatch table, and the registry iterator cannot drift
         // in name spelling.
-        use crate::mcp::registry::tool_names as tn;
+        use crate::models::tool_names as tn;
         match self {
             Self::Core => &[
                 tn::MEMORY_STORE,
@@ -919,7 +919,7 @@ mod tests {
         let family_total: usize = Family::all().iter().map(|f| f.tool_names().len()).sum();
         assert_eq!(
             family_total,
-            crate::mcp::registry::tool_names::ALL.len(),
+            crate::models::tool_names::ALL.len(),
             "per-family tool_names slices must cover exactly the registry ALL set; \
              a tool was added to one side but not the other"
         );
@@ -1018,7 +1018,7 @@ mod tests {
         // memory_capture_turn addition flows through automatically.
         assert_eq!(
             p.expected_tool_count(),
-            crate::mcp::registry::tool_names::ALL.len()
+            crate::models::tool_names::ALL.len()
         );
 
         // The `power` profile is Core + Power; same SSOT derivation.

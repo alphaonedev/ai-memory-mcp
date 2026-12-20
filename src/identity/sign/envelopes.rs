@@ -448,7 +448,7 @@ pub fn canonical_cbor_transition(t: &SignableTransition<'_>) -> Result<Vec<u8>> 
         ),
         ("to_state", ciborium::Value::Text(t.to_state.to_string())),
         (
-            crate::mcp::param_names::CLAIMED_BY,
+            crate::models::mcp_names::CLAIMED_BY,
             text_or_null(t.claimed_by),
         ),
         ("nonce", ciborium::Value::Bytes(t.nonce.to_vec())),

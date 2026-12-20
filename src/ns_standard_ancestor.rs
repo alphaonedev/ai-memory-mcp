@@ -123,7 +123,7 @@ pub fn classify_standard_metadata(metadata: &serde_json::Value) -> AncestorLevel
     match classify_standard_metadata_value(metadata) {
         StandardMetadata::Corrupt(_) => AncestorLevel::Severed,
         StandardMetadata::NoGovernance => AncestorLevel::NoPolicy,
-        StandardMetadata::Policy(..) => match metadata.get(crate::mcp::param_names::AGENT_ID) {
+        StandardMetadata::Policy(..) => match metadata.get(crate::models::mcp_names::AGENT_ID) {
             None | Some(serde_json::Value::Null) => AncestorLevel::Governing { owner: None },
             Some(serde_json::Value::String(o)) => AncestorLevel::Governing {
                 owner: normalise_owner(Some(o.clone())),

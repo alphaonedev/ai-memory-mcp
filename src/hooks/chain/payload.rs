@@ -11,7 +11,7 @@ use serde_json::Value;
 /// (post-* / eviction / signal) envelopes, and STAMPED by
 /// [`crate::hooks::chain::dispatch_pre_event_enforced`] on every pre-event
 /// payload so hook handlers can see which namespace the write touches.
-pub const PAYLOAD_KEY_NAMESPACE: &str = crate::mcp::param_names::NAMESPACE;
+pub const PAYLOAD_KEY_NAMESPACE: &str = crate::models::mcp_names::NAMESPACE;
 
 /// Top-level hook-payload key carrying the in-flight namespace SET, for
 /// operations that legitimately span more than one namespace (a link's two

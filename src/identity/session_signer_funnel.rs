@@ -338,7 +338,7 @@ enum SealDecision {
 /// The owner (`metadata.agent_id`) of `row`.
 pub(super) fn row_owner(row: &Memory) -> Option<&str> {
     row.metadata
-        .get(crate::mcp::param_names::AGENT_ID)
+        .get(crate::models::mcp_names::AGENT_ID)
         .and_then(serde_json::Value::as_str)
 }
 
