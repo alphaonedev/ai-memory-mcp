@@ -83,6 +83,7 @@ const SCANNED_FILES: &[&str] = &[
     cli_boot_path!("query.rs"),
     cli_boot_path!("render.rs"),
     cli_boot_path!("tests_core.rs"),
+    cli_boot_path!("tests_formats.rs"),
     cli_boot_path!("types.rs"),
     "src/cli/install.rs",
     "src/cli/schema_init.rs",
@@ -1768,6 +1769,10 @@ sibling_cell!(
 sibling_cell!(
     cleartext_msgs_sibling_cli_boot_tests_core,
     cli_boot_path!("tests_core.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_boot_tests_formats,
+    cli_boot_path!("tests_formats.rs")
 );
 sibling_cell!(
     cleartext_msgs_sibling_cli_boot_types,
