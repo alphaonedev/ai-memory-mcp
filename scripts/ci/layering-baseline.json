@@ -2,9 +2,9 @@
   "version": 1,
   "target_upward_edges": 0,
   "mapped_modules": 117,
-  "total_cross_module_refs": 13868,
-  "downward_refs": 11101,
-  "same_layer_refs": 2138,
+  "total_cross_module_refs": 14082,
+  "downward_refs": 11259,
+  "same_layer_refs": 2194,
   "total_upward_refs": 629,
   "upward_pair_count": 136,
   "upward_edges": {

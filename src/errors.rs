@@ -231,6 +231,7 @@ pub mod error_codes {
 // those irreducible sites stay below the ratchet's 3-site threshold.
 // ---------------------------------------------------------------------------
 
+pub(crate) mod auth_messages;
 pub(crate) mod governance_refusal;
 mod messages;
 pub use messages::msg;

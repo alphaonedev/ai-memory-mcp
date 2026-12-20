@@ -13,6 +13,7 @@ pub mod link;
 pub mod memory;
 pub mod namespace;
 pub(crate) mod protocol_names;
+pub mod recall_filters;
 pub mod recall_request;
 pub mod reflection;
 pub mod replicated_version;
