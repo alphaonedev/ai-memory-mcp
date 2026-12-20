@@ -761,8 +761,11 @@ async fn compaction_helpers_and_fault_paths() {
     assert_eq!(tier_rank(&Tier::Short), 0);
     assert_eq!(tier_rank(&Tier::Mid), 1);
     assert_eq!(tier_rank(&Tier::Long), 2);
-    let gate = super::super::production_pre_compaction_gate();
-    assert!(gate(&["ns".to_string()], &serde_json::json!({})).is_ok());
+    let gate = super::super::default_pre_compaction_gate();
+    assert!(
+        gate.check(&["ns".to_string()], &serde_json::json!({}))
+            .is_ok()
+    );
     let (s0, cands0) = seed_pair(&dir, "s0.db");
     let p0 = ConsolidationPass::new(&s0, &ok_llm, false).with_cosine_threshold(0.8);
     assert!((p0.cosine_threshold - 0.8).abs() < f32::EPSILON);

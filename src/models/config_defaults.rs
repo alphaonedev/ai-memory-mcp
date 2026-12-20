@@ -32,6 +32,10 @@ pub(crate) const DEFAULT_DB: &str = "ai-memory.db";
 /// Compiled-default per-request page / bulk-materialization cap.
 pub const MAX_BULK_SIZE: usize = 1000;
 
+/// Maximum number of auto-generated tags merged into a memory (shared by
+/// HTTP, MCP, and `background::auto_tag_worker`).
+pub const AUTO_TAG_MAX_TAGS: usize = 8;
+
 /// Default retention window (days) for confidence shadow observations.
 pub const DEFAULT_SHADOW_RETENTION_DAYS: i64 = 30;
 

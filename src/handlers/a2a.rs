@@ -780,13 +780,17 @@ async fn store_message(
             .await
             .map_err(|e| store_failure(&e))?;
         crate::write_events::agent_notified_webhook_postgres(
-            app,
             &crate::write_events::AgentNotified {
                 recipient_agent_id: agent,
                 sender_agent_id: agent,
                 inbox_row_id: &id,
                 namespace: &crate::inbox_namespace(agent),
                 content: text,
+            },
+            |event, memory_id, namespace, agent_id, details| {
+                crate::handlers::dispatch_event_postgres(
+                    app, event, memory_id, namespace, agent_id, details,
+                )
             },
         )
         .await;

@@ -590,7 +590,7 @@ async fn run_pre_compaction_deny_aborts_the_merge_2637() {
     // refuses (mirrors a required-but-absent hook → stringified 503 Deny).
     let fired = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let fired_probe = std::sync::Arc::clone(&fired);
-    let deny_gate: PreCompactionGate =
+    let deny_gate: std::sync::Arc<dyn PreCompactionGate> =
         std::sync::Arc::new(move |namespaces: &[String], _payload: &serde_json::Value| {
             fired_probe.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             // The gate is scoped to the cluster's substrate-resolved

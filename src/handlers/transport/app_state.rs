@@ -471,3 +471,37 @@ impl AppState {
         out
     }
 }
+
+impl crate::background::auto_tag_worker::AutoTagRuntime for AppState {
+    fn llm(&self) -> &crate::reload::SwappableLlm {
+        &self.llm
+    }
+
+    fn auto_tag_model(&self) -> &Arc<Option<String>> {
+        &self.auto_tag_model
+    }
+
+    fn llm_call_timeout(&self) -> std::time::Duration {
+        self.llm_call_timeout
+    }
+
+    fn is_postgres(&self) -> bool {
+        #[cfg(feature = "sal")]
+        {
+            matches!(self.storage_backend, StorageBackend::Postgres)
+        }
+        #[cfg(not(feature = "sal"))]
+        {
+            false
+        }
+    }
+
+    fn db(&self) -> &Arc<Mutex<(rusqlite::Connection, std::path::PathBuf, ResolvedTtl, bool)>> {
+        &self.db
+    }
+
+    #[cfg(feature = "sal")]
+    fn store(&self) -> &Arc<dyn crate::store::MemoryStore> {
+        &self.store
+    }
+}

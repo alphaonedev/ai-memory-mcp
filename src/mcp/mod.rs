@@ -85,6 +85,8 @@ pub use backfill::{
 #[cfg(test)]
 use dispatch::handle_request;
 pub(crate) use governance_gates::consult_pre_event_gate;
+#[cfg(feature = "sal")]
+pub(crate) use governance_gates::pre_compaction_gate;
 pub use governance_gates::{
     consult_pre_governance_decision_gate, install_pre_event_enforce_gate_for_tests,
     pre_event_gate_installed,

@@ -273,7 +273,8 @@ pub(super) async fn store_backed_consolidation_sweep(
 
     // #1750 — thread the operator-resolved cosine gate into the clusterer.
     let pass = curator::compaction::ConsolidationPass::new(store, llm, cfg.dry_run)
-        .with_cosine_threshold(cfg.compaction.cosine_threshold);
+        .with_cosine_threshold(cfg.compaction.cosine_threshold)
+        .with_pre_compaction_gate(crate::mcp::pre_compaction_gate());
     match pass.run(&candidates).await {
         Ok(out) => {
             // Preserve any list/namespace errors gathered above.

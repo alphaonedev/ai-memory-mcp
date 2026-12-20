@@ -368,11 +368,7 @@ fn run_export_explicit_output_writes_bundle() {
         output: Some(output.clone()),
     };
     let mut stdout = Vec::<u8>::new();
-    let mut stderr = Vec::<u8>::new();
-    let code = {
-        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
-        run_export(&db_path, &args, &mut out).expect("run_export")
-    };
+    let code = run_export(&db_path, &args, &mut stdout).expect("run_export");
     assert_eq!(code, 0);
     assert!(output.exists(), "bundle file must be written");
     let printed = String::from_utf8(stdout).unwrap();
@@ -397,11 +393,7 @@ fn run_export_default_output_name_derived() {
         output: None,
     };
     let mut stdout = Vec::<u8>::new();
-    let mut stderr = Vec::<u8>::new();
-    let code = {
-        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
-        run_export(&db_path, &args, &mut out).expect("run_export default name")
-    };
+    let code = run_export(&db_path, &args, &mut stdout).expect("run_export default name");
     assert_eq!(code, 0);
     let printed = String::from_utf8(stdout).unwrap();
     // The default name carries the 8-char short id prefix.
@@ -442,11 +434,7 @@ fn run_verify_clean_bundle_exit_zero() {
         bundle_path: bundle_path.clone(),
     };
     let mut stdout = Vec::<u8>::new();
-    let mut stderr = Vec::<u8>::new();
-    let code = {
-        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
-        run_verify(&vargs, &mut out).expect("run_verify")
-    };
+    let code = run_verify(&vargs, &mut stdout).expect("run_verify");
     assert_eq!(code, 0);
     let printed = String::from_utf8(stdout).unwrap();
     assert!(printed.contains("verification OK"));
@@ -481,11 +469,7 @@ fn run_verify_tampered_bundle_exit_two() {
 
     let vargs = VerifyForensicBundleArgs { bundle_path };
     let mut stdout = Vec::<u8>::new();
-    let mut stderr = Vec::<u8>::new();
-    let code = {
-        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
-        run_verify(&vargs, &mut out).expect("run_verify")
-    };
+    let code = run_verify(&vargs, &mut stdout).expect("run_verify");
     assert_eq!(code, 2, "verification failure must exit 2 (#709)");
     let printed = String::from_utf8(stdout).unwrap();
     assert!(printed.contains("verification FAILED"));

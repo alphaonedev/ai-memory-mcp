@@ -67,13 +67,15 @@ pub(super) async fn notify_fanout_and_receipt(
     // id, so the two lanes name the same wake.
     let namespace = crate::inbox_namespace(delivery.recipient);
     crate::write_events::agent_notified_webhook_postgres(
-        app,
         &crate::write_events::AgentNotified {
             recipient_agent_id: delivery.recipient,
             sender_agent_id: delivery.sender,
             inbox_row_id: delivery.id,
             namespace: &namespace,
             content: payload,
+        },
+        |event, memory_id, ns, agent_id, details| {
+            crate::handlers::dispatch_event_postgres(app, event, memory_id, ns, agent_id, details)
         },
     )
     .await;

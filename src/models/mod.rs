@@ -12,6 +12,8 @@ pub mod crdt_field_clock;
 pub mod crdt_merge;
 pub mod crdt_primitives;
 pub mod dequarantine;
+pub mod eviction;
+pub use eviction::EvictionEvent;
 pub mod field_names;
 pub mod fts_integrity_status;
 pub mod layer_consts;

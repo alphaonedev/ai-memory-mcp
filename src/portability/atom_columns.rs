@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::dto::AtomColumnsDto;
 
 /// Top-level key of the sidecar in every export format.
-pub const SIDECAR_KEY: &str = "memory_atom_columns";
+pub use crate::store::sal_portability_dto::SIDECAR_KEY;
 
 pub use crate::store::sal_portability_dto::{
     ATOM_PARENTS_ABSENT_KEY, ATOM_PARENTS_ABSENT_WARNINGS_KEY, ATOM_PARENTS_ABSENT_WARNINGS_MAX,
@@ -142,52 +142,7 @@ pub fn reason_row_absent(id: &str) -> String {
     format!("{SIDECAR_KEY} entry {id} names a row that is not present at the destination")
 }
 
-/// Reason text: the row an entry (or an entry's `atom_of` parent) belongs to
-/// was merged by this import into an existing row with another id, so the
-/// columns cannot follow it (#10411 F2).
-#[must_use]
-pub fn reason_row_merged(id: &str, stored: &str) -> String {
-    format!(
-        "{SIDECAR_KEY} entry {id} names a row this import merged into the existing row \
-         {stored}; its atomisation columns cannot follow it"
-    )
-}
-
-/// Refuse the sidecar when an entry's row, or an entry's `atom_of` parent,
-/// was merged by this import into an existing row with another id. `merged`
-/// maps the bundle id to the id the store returned.
-///
-/// decision: refuse over following the merge, because following would write
-/// the columns onto a row that was already present, which the module rule
-/// forbids, and skipping would let the import report success with the
-/// columns dropped (#10411 F2).
-///
-/// # Errors
-///
-/// [`AtomColumnsRefused`] naming the first entry, in sidecar order.
-pub fn check_merged(
-    entries: &[AtomColumnsDto],
-    merged: &std::collections::HashMap<String, String>,
-) -> std::result::Result<(), AtomColumnsRefused> {
-    if merged.is_empty() {
-        return Ok(());
-    }
-    for e in entries {
-        if let Some(stored) = merged.get(&e.id) {
-            return Err(AtomColumnsRefused {
-                reason: reason_row_merged(&e.id, stored),
-            });
-        }
-        if let Some(target) = e.atom_of.as_deref()
-            && let Some(stored) = merged.get(target)
-        {
-            return Err(AtomColumnsRefused {
-                reason: reason_row_merged(target, stored),
-            });
-        }
-    }
-    Ok(())
-}
+pub use crate::store::sal_portability_dto::{check_merged, reason_row_merged};
 
 /// Reason text: an `atomised_into` value that postgres `INTEGER` cannot hold.
 #[must_use]
@@ -343,46 +298,7 @@ fn check_no_cycle(entries: &[AtomColumnsDto]) -> std::result::Result<(), AtomCol
     Ok(())
 }
 
-/// #10411 F3a — the one rule every import path applies to an entry whose row
-/// was already present under its own id before this import: the entry is
-/// applied only when that row is recall-visible, is the same memory as the
-/// bundle's row (`same_memory`: title and content equal) and all four of its
-/// columns are NULL, so filling them overwrites no stored value. Otherwise
-/// the present row keeps its own columns and the entry is skipped.
-///
-/// decision: fill an identical all-NULL row over skipping every present row,
-/// because the postgres admin import commits per row (#10400) and its retry
-/// after a 409 must converge on the exact columns (#10034 rulings 3-4), and a
-/// NULL is no stored value to lose.
-#[must_use]
-pub const fn present_row_takes_entry(visible: bool, same_memory: bool, all_null: bool) -> bool {
-    visible && same_memory && all_null
-}
-
-/// #10411 F3a — the write-aware form of [`present_row_takes_entry`] for the
-/// two admin imports and `migrate`, whose upsert lets the newer of a present row and the
-/// bundle's row win: a present row that was the same memory before the write
-/// takes the entry only when its columns were all NULL; a present row that
-/// diverged takes it only when the write replaced it with the bundle's copy
-/// (`after_same`), because the row then holds the bundle's memory and its
-/// columns follow it; a diverged row the write left keeps its own columns.
-///
-/// decision: decide a diverged row on the row after the write over the row
-/// before it, because a newer bundle row replaces the present text and a
-/// replaced row left with the destination's columns would restore the
-/// exported text with columns it was never exported with.
-#[must_use]
-pub const fn written_row_takes_entry(
-    before_same: bool,
-    before_all_null: bool,
-    after_same: bool,
-) -> bool {
-    if before_same {
-        present_row_takes_entry(true, true, before_all_null)
-    } else {
-        after_same
-    }
-}
+pub use crate::store::sal_portability_dto::{present_row_takes_entry, written_row_takes_entry};
 
 /// The ids of `entries` whose row is ALREADY present at the destination and
 /// keeps its own columns under [`present_row_takes_entry`]. Read before the

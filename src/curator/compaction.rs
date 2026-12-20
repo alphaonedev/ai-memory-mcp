@@ -125,22 +125,36 @@ pub(crate) const ROLLBACK_INCOMPLETE_SLUG: &str = "consolidation rollback INCOMP
 /// `run()` abort-on-Deny assertion never touches the process-global `OnceLock`
 /// (which cannot be reset and would contaminate sibling lib tests).
 #[cfg(feature = "sal")]
-pub(crate) type PreCompactionGate =
-    std::sync::Arc<dyn Fn(&[String], &serde_json::Value) -> Result<(), String> + Send + Sync>;
+pub trait PreCompactionGate: Send + Sync {
+    /// Return `Ok(())` to allow the destructive merge or `Err(reason)` to abort it.
+    fn check(&self, namespaces: &[String], payload: &serde_json::Value) -> Result<(), String>;
+}
 
-/// The production `PreCompactionGate` — consult the process-global pre-event
-/// enforcement gate. INERT (`Ok`) when no gate is installed (the default
-/// enforce-off deployment), so the consult adds zero cost beyond one
-/// `OnceLock` load and the merge proceeds byte-identically to pre-#2637.
 #[cfg(feature = "sal")]
-fn production_pre_compaction_gate() -> PreCompactionGate {
-    std::sync::Arc::new(|namespaces: &[String], payload: &serde_json::Value| {
-        crate::mcp::consult_pre_event_gate(
-            crate::hooks::events::HookEvent::PreCompaction,
-            namespaces.to_vec(),
-            payload.clone(),
-        )
-    })
+impl<F> PreCompactionGate for F
+where
+    F: Fn(&[String], &serde_json::Value) -> Result<(), String> + Send + Sync,
+{
+    fn check(&self, namespaces: &[String], payload: &serde_json::Value) -> Result<(), String> {
+        self(namespaces, payload)
+    }
+}
+
+/// Default inert [`PreCompactionGate`] used when L5 does not inject the MCP
+/// enforcement gate (keeps `curator` L4 free of upward `mcp` L5 references).
+#[cfg(feature = "sal")]
+pub struct AllowAllPreCompactionGate;
+
+#[cfg(feature = "sal")]
+impl PreCompactionGate for AllowAllPreCompactionGate {
+    fn check(&self, _namespaces: &[String], _payload: &serde_json::Value) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[cfg(feature = "sal")]
+pub(crate) fn default_pre_compaction_gate() -> std::sync::Arc<dyn PreCompactionGate> {
+    std::sync::Arc::new(AllowAllPreCompactionGate)
 }
 
 // ---------------------------------------------------------------------------
@@ -182,7 +196,7 @@ pub struct ConsolidationPass<'a> {
     /// BEFORE the destructive merge. Defaults to [`production_pre_compaction_gate`]
     /// (the process-global enforce gate); tests override it via
     /// [`Self::with_pre_compaction_gate`].
-    pub(crate) pre_compaction_gate: PreCompactionGate,
+    pub(crate) pre_compaction_gate: std::sync::Arc<dyn PreCompactionGate>,
 }
 
 /// Structured outcome of one [`ConsolidationPass::run`] sweep.
@@ -239,17 +253,19 @@ impl<'a> ConsolidationPass<'a> {
             llm,
             dry_run,
             cosine_threshold: super::cluster::DEFAULT_COSINE_THRESHOLD,
-            pre_compaction_gate: production_pre_compaction_gate(),
+            pre_compaction_gate: default_pre_compaction_gate(),
         }
     }
 
     /// #2637 — override the `PreCompaction` gate (test-only). Lets a unit test
-    /// prove `run()` aborts the destructive merge on a Deny without installing
-    /// the process-global `OnceLock` enforce gate (which cannot be reset and
-    /// would leak into sibling lib tests).
-    #[cfg(test)]
+    /// Inject a custom [`PreCompactionGate`] implementation (used by L5
+    /// production callers to wire `McpPreCompactionGate` and by tests to
+    /// assert abort-on-Deny without touching the process-global `OnceLock`).
     #[must_use]
-    pub(crate) fn with_pre_compaction_gate(mut self, gate: PreCompactionGate) -> Self {
+    pub(crate) fn with_pre_compaction_gate(
+        mut self,
+        gate: std::sync::Arc<dyn PreCompactionGate>,
+    ) -> Self {
         self.pre_compaction_gate = gate;
         self
     }
@@ -661,7 +677,7 @@ impl<'a> ConsolidationPass<'a> {
                 "candidate_ids": cluster_ids,
                 "namespaces": ns_scope,
             });
-            if let Err(reason) = (self.pre_compaction_gate)(&ns_scope, &gate_payload) {
+            if let Err(reason) = self.pre_compaction_gate.check(&ns_scope, &gate_payload) {
                 report.clusters_denied_by_hook += 1;
                 tracing::warn!(
                     target: COMPACTION_TRACE_TARGET,

@@ -183,7 +183,20 @@ pub async fn run(
             // substrate-invoked generation is attestable, so loader coverage
             // hard-caps ~40% (ROADMAP.md:1229).
             capture_loader_attestation(&conn, llm.as_ref());
-            curator::run_once(&conn, llm.as_ref(), &cfg_owned, keypair.as_ref())
+            #[cfg(feature = "sal")]
+            {
+                curator::run_once_with_gate(
+                    &conn,
+                    llm.as_ref(),
+                    &cfg_owned,
+                    keypair.as_ref(),
+                    Some(crate::mcp::pre_compaction_gate()),
+                )
+            }
+            #[cfg(not(feature = "sal"))]
+            {
+                curator::run_once(&conn, llm.as_ref(), &cfg_owned, keypair.as_ref())
+            }
         })
         .await??;
         if args.json {

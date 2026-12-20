@@ -121,13 +121,7 @@ pub const LINK_SOURCE_CID_MISMATCH: &str =
 /// with the present target memory's stored `memories.cid`.
 pub const LINK_TARGET_CID_MISMATCH: &str =
     "bundle target_cid does not match the present target memory's stored cid";
-/// The refusal of an insert a table constraint suppressed while no row holds
-/// the natural key (#3151).
-pub const LINK_SUPPRESSED: &str = "the INSERT was suppressed by a table constraint and NO row \
-     holds this (source_id, target_id, relation) at the destination";
-/// The most entries `link_warnings` carries in one receipt; past it one final
-/// entry names how many more there were. The counts stay exact (#10414 LOW).
-pub const LINK_WARNINGS_CAP: usize = 1_000;
+pub use crate::store::sal_portability_dto::{LINK_SUPPRESSED, LINK_WARNINGS_CAP};
 
 /// How an admitted link relates to its claim, counted only once the write
 /// says whether the row landed (#10414 M-1, M-2; rust-1-98 CBC-02).
@@ -988,21 +982,7 @@ impl LinkReceipt {
     }
 }
 
-/// `warnings` cut to [`LINK_WARNINGS_CAP`] entries, followed by one entry
-/// naming how many more were not shown when the list is longer.
-#[must_use]
-pub fn cap_link_warnings(warnings: &[String]) -> Vec<String> {
-    let Some((shown, rest)) = warnings.split_at_checked(LINK_WARNINGS_CAP) else {
-        return warnings.to_vec();
-    };
-    if rest.is_empty() {
-        return warnings.to_vec();
-    }
-    let mut capped = Vec::with_capacity(LINK_WARNINGS_CAP.saturating_add(1));
-    capped.extend_from_slice(shown);
-    capped.push(format!("{} more link warnings not shown", rest.len()));
-    capped
-}
+pub use crate::store::sal_portability_dto::cap_link_warnings;
 
 /// The SQLite admin import's link loop: each link through
 /// [`restore_live_link_gated`], counted in a [`LinkReceipt`]. Returns the

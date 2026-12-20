@@ -13,19 +13,19 @@ use crate::identity::sign::SignableLink;
 use super::report::{ChainReport, EdgeResult, SignedEventSummary};
 
 // ─────────────────────────────────────────────────────────────────────
-// Helpers — package-private (pub(super) keeps the R7 surface clean)
+// Helpers — package-private (pub(crate) keeps the R7 surface clean)
 // ─────────────────────────────────────────────────────────────────────
 
 /// Encode bytes as a lowercase hexadecimal string. Used instead of the
 /// `hex` crate (which is not a direct dependency) to keep the
 /// dependency surface flat per repo convention.
-pub(super) fn bytes_to_hex(bytes: &[u8]) -> String {
+pub(crate) fn bytes_to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Fetch a single memory's (id, namespace, reflection_depth) tuple.
 /// Returns `None` when not found.
-pub(super) fn fetch_memory_meta(
+pub(crate) fn fetch_memory_meta(
     conn: &Connection,
     id: &str,
 ) -> Result<Option<(String, String, i32)>> {
@@ -88,7 +88,7 @@ fn fetch_reflects_on_edges(conn: &Connection, source_id: &str) -> Result<Vec<Edg
 /// reflect use the agent_id field as the actor's identifier; the
 /// memory_id is embedded in the payload). #9505: a query failure is an
 /// error, never an empty list presented as "no events".
-pub(super) fn fetch_signed_events_for(
+pub(crate) fn fetch_signed_events_for(
     conn: &Connection,
     ids: &[String],
 ) -> Result<Vec<SignedEventSummary>> {
@@ -314,7 +314,7 @@ pub fn build_chain_report_at(
 ///
 /// Returns `(verified, failure_reason, signature_hex)`.
 #[allow(clippy::too_many_arguments)] // #3291 adds created_at; signature is the checklist
-pub(super) fn verify_edge(
+pub(crate) fn verify_edge(
     source_id: &str,
     target_id: &str,
     sig_blob: Option<&[u8]>,

@@ -24,12 +24,9 @@ use super::StorageBackend;
 /// at `crate::mcp::handle_store` (short-row skip)) so a memory that's too short to be meaningfully
 /// tagged doesn't burn a 30s Ollama round-trip on each store.
 const AUTO_TAG_MIN_CONTENT_LEN: usize = 50;
-/// v0.7.0 L5 — maximum number of auto-generated tags merged into the
-/// memory. Mirrors `mcp.rs:1827-1828` so postgres + sqlite + MCP all
-/// converge on the same on-disk shape. `pub(crate)` so
-/// `crate::background::auto_tag_worker` can reuse the SAME cap when it
-/// caps the LLM's returned tag list (#2587) — never a second hardcoded 8.
-pub(crate) const AUTO_TAG_MAX_TAGS: usize = 8;
+/// v0.7.0 L5 — maximum number of auto-generated tags is defined in
+/// `crate::models::config_defaults::AUTO_TAG_MAX_TAGS` (shared across HTTP,
+/// MCP, and `crate::background::auto_tag_worker`).
 
 /// v0.7.0 fold-A2A1.6 (#700, S16/S49) — `app.store.get` with bounded
 /// retry on [`crate::store::StoreError::NotFound`].
