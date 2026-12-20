@@ -15,6 +15,7 @@ pub mod link;
 pub mod memory;
 pub mod namespace;
 pub(crate) mod protocol_names;
+pub mod recall_filters;
 pub mod recall_request;
 pub mod record_stop_consts;
 pub mod reflection;

@@ -891,7 +891,7 @@ pub fn handle_recall_dto(
                     valid_at,
                 )
                 .map_err(|e| crate::mcp::error_text::mcp_foreign_err("handle_recall_dto", e))?;
-                let results = crate::cli::recall::apply_form4_recall_filters(
+                let results = crate::models::recall_filters::apply_form4_recall_filters(
                     results,
                     has_citations_filter,
                     source_uri_prefix.as_deref(),
@@ -1021,7 +1021,7 @@ pub fn handle_recall_dto(
         valid_at,
     )
     .map_err(|e| crate::mcp::error_text::mcp_foreign_err("handle_recall_dto", e))?;
-    let results = crate::cli::recall::apply_form4_recall_filters(
+    let results = crate::models::recall_filters::apply_form4_recall_filters(
         results,
         has_citations_filter,
         source_uri_prefix.as_deref(),
