@@ -150,7 +150,7 @@ impl PostgresStore {
         target_id: &str,
     ) -> bool {
         let p_in_list = lineage_relation_in_list();
-        let ceiling = crate::storage::LINEAGE_CYCLE_CHECK_MAX_DEPTH;
+        let ceiling = crate::models::vocab::LINEAGE_CYCLE_CHECK_MAX_DEPTH;
         let ceiling_i32 = i32::try_from(ceiling).unwrap_or(i32::MAX);
         // Lean id-only twin of `lineage_cte` (ancestors direction: anchor =
         // source_id, node = target_id). Same per-hop P filter and same
@@ -412,13 +412,13 @@ impl PostgresStore {
         max_depth: usize,
         include_recall_consumers: bool,
         recall_window_secs: i64,
-    ) -> StoreResult<crate::storage::DeepLineageWalk> {
+    ) -> StoreResult<crate::store::sal_types::DeepLineageWalk> {
         use std::collections::HashSet;
 
-        use crate::storage::{
-            DeepLineageNode, DeepLineageWalk, LINEAGE_MAX_NODES, PROVENANCE_EXPLICIT_LINK,
-            PROVENANCE_RECALL_CONSUMER,
+        use crate::models::vocab::{
+            LINEAGE_MAX_NODES, PROVENANCE_EXPLICIT_LINK, PROVENANCE_RECALL_CONSUMER,
         };
+        use crate::store::sal_types::{DeepLineageNode, DeepLineageWalk};
 
         validate_deep_lineage_depth_pg(max_depth)?;
         let p_in_list = lineage_relation_in_list();
@@ -569,7 +569,7 @@ fn validate_deep_lineage_depth_pg(max_depth: usize) -> StoreResult<()> {
             detail: crate::errors::msg::MAX_DEPTH_MIN.to_string(),
         });
     }
-    let cap = crate::storage::LINEAGE_MAX_SUPPORTED_DEPTH;
+    let cap = crate::models::vocab::LINEAGE_MAX_SUPPORTED_DEPTH;
     if max_depth > cap {
         return Err(StoreError::InvalidInput {
             detail: format!("max_depth={max_depth} exceeds supported depth={cap}"),
@@ -587,7 +587,7 @@ fn validate_lineage_depth(max_depth: usize) -> StoreResult<()> {
             detail: crate::errors::msg::MAX_DEPTH_MIN.to_string(),
         });
     }
-    let cap = crate::storage::LINEAGE_MAX_DEPTH;
+    let cap = crate::models::vocab::LINEAGE_MAX_DEPTH;
     if max_depth > cap {
         return Err(StoreError::InvalidInput {
             detail: format!("max_depth={max_depth} exceeds supported depth={cap}"),

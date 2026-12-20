@@ -33,8 +33,8 @@ impl PostgresStore {
         ctx: &CallerContext,
         inbound: &Memory,
         receiver_verified: bool,
-        authorize_stored: Option<crate::storage::StoredNamespaceAuthorizer<'_>>,
-    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
+        authorize_stored: Option<crate::store::sal_types::StoredNamespaceAuthorizer<'_>>,
+    ) -> StoreResult<crate::store::sal_types::InboundMergeOutcome> {
         self.gate_record_stop().await?;
         // v0.8.1 W2.3 (#1821 / gap G30) — resurrection guard (postgres parity
         // with the sqlite insert_if_newer gate). DROP an inbound write for a
@@ -47,14 +47,14 @@ impl PostgresStore {
             .map_err(|e| to_store_err("merge_inbound tombstone check", e))?;
         if tombstoned {
             tracing::info!(
-                target: crate::storage::FORGET_TOMBSTONE_TRACE_TARGET,
+                target: crate::models::vocab::FORGET_TOMBSTONE_TRACE_TARGET,
                 memory_id = %inbound.id,
                 "{}",
-                crate::storage::FORGET_TOMBSTONE_DROP_MSG
+                crate::models::vocab::FORGET_TOMBSTONE_DROP_MSG
             );
-            return Ok(crate::storage::InboundMergeOutcome::dropped(
+            return Ok(crate::store::sal_types::InboundMergeOutcome::dropped(
                 inbound.id.clone(),
-                crate::storage::ReceiverMergeBarrier::Tombstoned,
+                crate::store::sal_types::ReceiverMergeBarrier::Tombstoned,
             ));
         }
 
@@ -74,7 +74,7 @@ impl PostgresStore {
         consult_governance_pre_write_pg(inbound)?;
         // #2059/#2102 — TRACT covenant clause 1 on the federation-RECEIVE
         // merge funnel. Advisory-only (never refuses), CRDT-safe.
-        crate::storage::consult_why_trace_gate_inbound(inbound);
+        crate::store::sal_types::consult_why_trace_gate_inbound(inbound);
 
         // v0.8.0 Pillar-3 (#1709 / #224) — read the existing row BY id
         // (bypassing the scope=private visibility gate: this is the
@@ -103,9 +103,9 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("merge_inbound tombstone gate", e))?
         {
-            return Ok(crate::storage::InboundMergeOutcome::dropped(
+            return Ok(crate::store::sal_types::InboundMergeOutcome::dropped(
                 inbound.id.clone(),
-                crate::storage::ReceiverMergeBarrier::Tombstoned,
+                crate::store::sal_types::ReceiverMergeBarrier::Tombstoned,
             ));
         }
         let existing_row = sqlx::query(&SQL_SELECT_MEMORY_ROW_BY_ID_FOR_UPDATE)
@@ -141,7 +141,7 @@ impl PostgresStore {
         };
 
         let existing = Self::row_to_memory(&row)?;
-        if cross_id && !crate::storage::is_cross_id_yield_holder(&existing, inbound) {
+        if cross_id && !crate::models::sal_pure::is_cross_id_yield_holder(&existing, inbound) {
             drop(tx);
             return self.apply_remote_memory_outcome(ctx, inbound).await;
         }
@@ -157,7 +157,7 @@ impl PostgresStore {
             return Err(StoreError::PermissionDenied {
                 action: crate::store::FEDERATION_MERGE_INBOUND.to_string(),
                 target: inbound.id.clone(),
-                reason: crate::storage::inbound_stored_namespace_refused(
+                reason: crate::store::sal_types::inbound_stored_namespace_refused(
                     &inbound.id,
                     &existing.namespace,
                 ),
@@ -174,10 +174,10 @@ impl PostgresStore {
                 .await
                 .map_err(|e| to_store_err("merge_inbound merge barrier probe", e))?;
         if let Some(held) = barrier
-            && !crate::storage::barrier_yields_to_verified_release(held, receiver_verified)
+            && !crate::store::sal_types::barrier_yields_to_verified_release(held, receiver_verified)
         {
             drop(tx);
-            return Ok(crate::storage::InboundMergeOutcome::dropped(
+            return Ok(crate::store::sal_types::InboundMergeOutcome::dropped(
                 existing.id,
                 held,
             ));
@@ -209,7 +209,7 @@ impl PostgresStore {
         // #9150 — a yielded quarantine releases the verified unit, not the LWW
         // blend (sqlite twin: `db::merge_inbound`).
         let merged = if barrier.is_some() {
-            crate::storage::verified_release_candidate(&existing, &prepared, merged)
+            crate::models::sal_pure::verified_release_candidate(&existing, &prepared, merged)
         } else {
             merged
         };
@@ -235,7 +235,7 @@ impl PostgresStore {
             && !crate::models::is_verified_signed_unit(&merged, inbound, receiver_verified)
         {
             drop(tx);
-            return Ok(crate::storage::InboundMergeOutcome::dropped(
+            return Ok(crate::store::sal_types::InboundMergeOutcome::dropped(
                 existing.id,
                 held,
             ));
@@ -287,7 +287,7 @@ impl PostgresStore {
             field_names::CONFIDENCE_DECAYED_AT,
             merged.confidence_decayed_at.as_deref(),
         )?;
-        let mentioned_entity_id = crate::storage::extract_mentioned_entity_id(&merged);
+        let mentioned_entity_id = crate::models::sal_pure::extract_mentioned_entity_id(&merged);
         // #2292 — at-rest content-seal on the same-id federation-MERGE funnel.
         // This funnel (found during the #2292 sweep; NOT in the issue's audit
         // list) rewrites an EXISTING row's `content = $5` with the merged
@@ -394,6 +394,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("merge_inbound commit tx", e))?;
 
-        Ok(crate::storage::InboundMergeOutcome::Applied(merged.id))
+        Ok(crate::store::sal_types::InboundMergeOutcome::Applied(
+            merged.id,
+        ))
     }
 }

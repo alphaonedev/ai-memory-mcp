@@ -83,7 +83,7 @@ impl PostgresStore {
                  WHERE embedding IS NOT NULL \
                    AND {} \
                    AND vector_dims(embedding) = $2",
-            crate::storage::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED
+            crate::store::sal_sql_consts::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED
         ))
         .bind(active_fp)
         .bind(dim_i32)
@@ -96,7 +96,7 @@ impl PostgresStore {
                  WHERE embedding IS NOT NULL \
                    AND {} \
                    AND vector_dims(embedding) = $2",
-            crate::storage::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED
+            crate::store::sal_sql_consts::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED
         ))
         .bind(active_fp)
         .bind(dim_i32)
@@ -253,7 +253,7 @@ impl PostgresStore {
     /// the override, or `StoreError::BackendUnavailable` on any probe / count /
     /// read / write failure (fail closed — unreadable is never coerced to 0).
     pub(super) async fn enforce_lineage_watermarks(&self) -> StoreResult<()> {
-        use crate::storage::schema_integrity::{
+        use crate::store::sal_schema::{
             WATERMARKED_RELATIONS, WatermarkVerdict, classify_watermark, lineage_loss_message,
         };
         for relation in WATERMARKED_RELATIONS {

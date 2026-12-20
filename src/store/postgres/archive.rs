@@ -35,7 +35,7 @@ impl PostgresStore {
             memory,
             None,
             None,
-            crate::storage::InsertConflictArm::RestoreSameId,
+            crate::store::sal_types::InsertConflictArm::RestoreSameId,
             None,
         )
         .await
@@ -46,7 +46,7 @@ impl PostgresStore {
         &self,
         ctx: &CallerContext,
         id: &str,
-        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+        authorize_stored: crate::store::sal_types::ByIdNamespaceAuthorizer<'_>,
     ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
         self.apply_remote_archive_pg_with(ctx, id, Some(authorize_stored))

@@ -328,7 +328,9 @@ impl PostgresStore {
                     valid_until: valid_until_raw
                         .as_deref()
                         .and_then(agtype_optional_string)
-                        .map(|raw| crate::storage::canonicalize_valid_until_stamp(Some(&raw))),
+                        .map(|raw| {
+                            crate::models::sal_pure::canonicalize_valid_until_stamp(Some(&raw))
+                        }),
                     observed_by: observed_by_raw.as_deref().and_then(agtype_optional_string),
                     // Filled in below by the `memories` join.
                     title: String::new(),
@@ -489,7 +491,7 @@ impl PostgresStore {
                     target_id,
                     relation,
                     valid_from: valid_from.to_rfc3339(),
-                    valid_until: valid_until.map(crate::storage::render_valid_until_stamp),
+                    valid_until: valid_until.map(crate::models::sal_pure::render_valid_until_stamp),
                     observed_by,
                     title,
                     target_namespace,

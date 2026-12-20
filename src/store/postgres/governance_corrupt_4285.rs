@@ -10,7 +10,7 @@
 //! and the census the doctor Critical and the boot WARN read.
 
 use super::{PostgresStore, StoreResult, to_store_err};
-use crate::storage::{
+use crate::store::sal_types::{
     CorruptStandard, StandardMetadata, classify_standard_metadata, classify_standard_metadata_value,
 };
 
@@ -29,7 +29,12 @@ pub(super) fn parse_level(
         StandardMetadata::Policy(p, _) => (Some(*p), false),
         StandardMetadata::NoGovernance => (None, false),
         StandardMetadata::Corrupt(reason) => {
-            crate::storage::warn_corrupt_standard(BACKEND, namespace, standard_id, &reason);
+            crate::store::sal_types::warn_corrupt_standard(
+                BACKEND,
+                namespace,
+                standard_id,
+                &reason,
+            );
             (None, true)
         }
     }
@@ -41,12 +46,12 @@ pub(super) fn level_state(
     namespace: &str,
     standard_id: &str,
     metadata: &serde_json::Value,
-) -> crate::storage::ApprovalDepthLevelState {
+) -> crate::store::sal_types::ApprovalDepthLevelState {
     let class = classify_standard_metadata_value(metadata);
     if let StandardMetadata::Corrupt(reason) = &class {
-        crate::storage::warn_corrupt_standard(BACKEND, namespace, standard_id, reason);
+        crate::store::sal_types::warn_corrupt_standard(BACKEND, namespace, standard_id, reason);
     }
-    crate::storage::approval_depth_level_state(&class)
+    crate::store::sal_types::approval_depth_level_state(&class)
 }
 
 /// The census SQL: every bound standard that carries a non-null
@@ -92,7 +97,7 @@ impl PostgresStore {
     /// by contract: a census fault is a WARN, never a connect failure.
     pub(super) async fn warn_corrupt_governance_standards_at_boot(&self) {
         match self.corrupt_governance_standards().await {
-            Ok(c) => crate::storage::warn_corrupt_governance_standards(BACKEND, &c),
+            Ok(c) => crate::store::sal_types::warn_corrupt_governance_standards(BACKEND, &c),
             Err(e) => tracing::warn!(
                 error = %e,
                 "corrupt governance standard census could not be read at connect (#4285)"

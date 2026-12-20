@@ -203,7 +203,7 @@ impl PostgresStore {
         &self,
         namespace: &str,
     ) -> StoreResult<Option<u32>> {
-        use crate::storage::{ApprovalDepthLevelState, ApprovalDepthWalk};
+        use crate::store::sal_types::{ApprovalDepthLevelState, ApprovalDepthWalk};
         let chain = pg_namespace_chain(&self.pool, namespace, true).await?;
         let mut walk = ApprovalDepthWalk::default();
         for ns in chain.into_iter().rev() {
@@ -427,7 +427,7 @@ impl PostgresStore {
                     serde_json::to_value(&approvals).map_err(|e| StoreError::IntegrityFailed {
                         detail: format!("serialize approvals: {e}"),
                     })?;
-                let (sig, sig_ver) = crate::storage::pending_decision_sig_8542::sign_decision(
+                let (sig, sig_ver) = crate::store::sal_signing::sign_decision(
                     pending_id, "pending", None, None, &approvals,
                 );
                 sqlx::query(
@@ -463,7 +463,7 @@ impl PostgresStore {
         ctx: &CallerContext,
         pending_id: &str,
         approver_agent_id: &str,
-    ) -> StoreResult<crate::storage::FederatedApproveOutcome> {
+    ) -> StoreResult<crate::store::sal_types::FederatedApproveOutcome> {
         // #4025 — see `postgres/pending_approve_execute_4025.rs`. Gated here
         // too (the #3175 parity scanner reads this arm): record-stop refuses
         // before any read or lock.

@@ -205,7 +205,7 @@ impl PostgresStore {
     /// the sqlite `pragma_table_info` probe, so a ladder re-run never
     /// re-numbers an assigned value; the tail is idempotent on its own.
     pub(super) async fn migrate_v107(&self) -> StoreResult<()> {
-        let marker = crate::storage::sync_seq::MIGRATION_V102_ONCE_MARKER;
+        let marker = crate::store::sal_sql_consts::MIGRATION_V102_ONCE_MARKER;
         let (once, always) = MIGRATION_V107_SYNC_SEQ.split_once(marker).ok_or_else(|| {
             StoreError::IntegrityFailed {
                 detail: format!("v107 migration file lost its {marker} marker"),

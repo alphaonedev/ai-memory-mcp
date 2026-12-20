@@ -118,7 +118,7 @@ pub(super) async fn pg_sever_namespace_standards_in_tx(
         .rows_affected();
 
     tracing::warn!(
-        target: crate::storage::TRACE_TARGET_STANDARD_SEVERED,
+        target: crate::models::vocab::TRACE_TARGET_STANDARD_SEVERED,
         standard_id = %id,
         namespaces = %severed.join(","),
         count = changed,
@@ -134,7 +134,7 @@ pub(super) async fn pg_sever_namespace_standards_in_tx(
     // sqlite-emitted one, and it is composed through the same daemon-signature
     // + chain-append path every other pg audit event uses.
     let signable =
-        crate::storage::namespace_standard_severed_signable_bytes(id, &severed, &now_str);
+        crate::models::sal_pure::namespace_standard_severed_signable_bytes(id, &severed, &now_str);
     let payload_hash = crate::signed_events::payload_hash(&signable);
     let event = crate::signed_events::SignedEvent::with_daemon_signature(
         payload_hash,
@@ -255,7 +255,7 @@ pub(super) async fn pg_tombstone_and_erase_in_tx(
     let purge_victim = [id.to_owned()];
     pg_purge_dlq_dedup_in_tx(tx, &purge_victim).await?;
 
-    let signable = crate::storage::forget_tombstone_signing_body(id, &ns, &now_str);
+    let signable = crate::models::sal_pure::forget_tombstone_signing_body(id, &ns, &now_str);
     let signature: Option<Vec<u8>> = crate::governance::daemon_signer::sign(
         crate::governance::daemon_signer::DaemonDomain::Tombstone,
         &signable,
@@ -271,15 +271,16 @@ pub(super) async fn pg_tombstone_and_erase_in_tx(
         .await?;
 
     let kind = if erased.is_some() {
-        crate::storage::ErasureKind::KeyDestroyed
+        crate::store::sal_types::ErasureKind::KeyDestroyed
     } else {
-        crate::storage::ErasureKind::RowDeletedTombstoned
+        crate::store::sal_types::ErasureKind::RowDeletedTombstoned
     };
     let actor = agent_id
         .as_deref()
         .filter(|s| !s.is_empty())
-        .unwrap_or(crate::storage::CRYPTO_ERASE_ACTOR_DELETE);
-    let erase_signable = crate::storage::crypto_erase_signable_bytes(id, kind, actor, &now_str);
+        .unwrap_or(crate::models::vocab::CRYPTO_ERASE_ACTOR_DELETE);
+    let erase_signable =
+        crate::store::sal_types::crypto_erase_signable_bytes(id, kind, actor, &now_str);
     let ph = crate::signed_events::payload_hash(&erase_signable);
     let event = crate::signed_events::SignedEvent::with_daemon_signature(
         ph,

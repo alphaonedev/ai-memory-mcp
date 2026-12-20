@@ -103,7 +103,7 @@ impl PostgresStore {
                     return Err(invalid(format!(
                         "lineage record does not chain onto the current head for '{agent_id}' \
                          (epoch/predecessor/prev_record_hash mismatch) — {}",
-                        crate::storage::SUCCESSION_ERR_NOT_HEAD
+                        crate::models::vocab::SUCCESSION_ERR_NOT_HEAD
                     )));
                 }
             }
@@ -158,13 +158,13 @@ impl PostgresStore {
             })?;
             // #10112 R-2: prior verified lineage record's committed quorum rules.
             let (committed_gid, committed_thr) =
-                crate::storage::recovery_rebind::resolve_committed_quorum(&verified, &policy)
+                crate::store::sal_attest::resolve_committed_quorum(&verified, &policy)
                     .map_err(|e| invalid(format!("{e:#}")))?;
             if record.guardian_set_id.as_deref() != Some(committed_gid.as_slice())
                 || record.recovery_threshold != Some(committed_thr)
             {
                 return Err(invalid(
-                    crate::storage::row_attest::sqlite::REFUSE_RECOVERY_QUORUM_DRIFT.to_string(),
+                    crate::store::sal_attest::REFUSE_RECOVERY_QUORUM_DRIFT.to_string(),
                 ));
             }
             crate::identity::lineage::verify_recovery_record(record, signature, &policy).map_err(
@@ -179,9 +179,8 @@ impl PostgresStore {
             // PG-accurate named refusal (zero writes).
             if self.pg_row_attestations_armed_on(&mut *tx).await? {
                 return Err(StoreError::UnsupportedCapability {
-                    capability:
-                        crate::storage::row_attest::sqlite::REFUSE_PG_RECOVERY_ARMED_UNSUPPORTED
-                            .to_string(),
+                    capability: crate::store::sal_attest::REFUSE_PG_RECOVERY_ARMED_UNSUPPORTED
+                        .to_string(),
                 });
             }
         } else {
@@ -289,7 +288,7 @@ impl PostgresStore {
                         serde_json::Value::String(now_rfc.clone()),
                     );
                 }
-                crate::storage::downgrade_registration_attestation(&mut meta);
+                crate::store::sal_types::downgrade_registration_attestation(&mut meta);
                 let content =
                     serde_json::to_string(&meta).map_err(|e| StoreError::IntegrityFailed {
                         detail: format!("serialize agent metadata for lineage append: {e}"),

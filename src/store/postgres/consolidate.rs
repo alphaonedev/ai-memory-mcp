@@ -260,7 +260,7 @@ impl PostgresStore {
         // clears it; a why_trace-less one is REFUSED under enforce (postgres
         // parity with the sqlite `consolidate` keying).
         if ctx.bypass_visibility {
-            crate::storage::stamp_substrate_why_trace(&mut merged_metadata_value);
+            crate::models::sal_pure::stamp_substrate_why_trace(&mut merged_metadata_value);
         }
 
         let new_id = uuid::Uuid::new_v4().to_string();
@@ -385,7 +385,7 @@ impl PostgresStore {
         let _consolidate_verdict = pg_title_slot_admission(
             &mut tx,
             &candidate,
-            crate::storage::InsertConflictArm::Merge,
+            crate::store::sal_types::InsertConflictArm::Merge,
             pg_admission_viewer(ctx),
         )
         .await?;

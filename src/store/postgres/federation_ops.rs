@@ -100,7 +100,7 @@ impl PostgresStore {
         &self,
         after_seq: i64,
         limit: usize,
-    ) -> StoreResult<crate::storage::sync_seq::SeqPage> {
+    ) -> StoreResult<crate::store::sal_sync_seq::SeqPage> {
         // v1.0.0 #9082 — postgres twin of `storage::sync_seq::memories_after_seq`.
         // The head, epoch and page are read in ONE repeatable-read snapshot so
         // `effective_after` and the page agree. `memories_sync_seq_assign` runs
@@ -110,11 +110,11 @@ impl PostgresStore {
         // row carries a negative placeholder no walk (`> after_seq >= 0`) sees.
         if after_seq < 0 {
             return Err(StoreError::InvalidInput {
-                detail: crate::storage::sync_seq::negative_after_seq_detail(after_seq),
+                detail: crate::models::sal_pure::negative_after_seq_detail(after_seq),
             });
         }
         // #9176 S4: the one clamp both backends use (`1..=10_000`).
-        let limit_i: i64 = i64::try_from(crate::storage::sync_seq::clamp_seq_limit(limit))
+        let limit_i: i64 = i64::try_from(crate::models::sal_pure::clamp_seq_limit(limit))
             .unwrap_or(STORE_LIST_MAX_LIMIT_SAL);
         let mut tx = self
             .pool
@@ -132,7 +132,7 @@ impl PostgresStore {
                 .map_err(|e| to_store_err("list after seq head", e))?;
         let Some((head, epoch)) = head_row else {
             return Err(StoreError::IntegrityFailed {
-                detail: crate::storage::sync_seq::SYNC_SEQ_COUNTER_MISSING.to_string(),
+                detail: crate::models::vocab::SYNC_SEQ_COUNTER_MISSING.to_string(),
             });
         };
         let effective_after = if after_seq > head { 0 } else { after_seq };
@@ -170,13 +170,13 @@ impl PostgresStore {
                 undecryptable.push((next_seq, id));
             }
         }
-        Ok(crate::storage::sync_seq::SeqPage {
+        Ok(crate::store::sal_sync_seq::SeqPage {
             memories,
             undecryptable,
             raw_count,
             next_seq,
             effective_after,
-            head: crate::storage::sync_seq::SeqHead { head, epoch },
+            head: crate::store::sal_sync_seq::SeqHead { head, epoch },
         })
     }
 
@@ -184,7 +184,7 @@ impl PostgresStore {
         &self,
         _ctx: &CallerContext,
         memory: &Memory,
-    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
+    ) -> StoreResult<crate::store::sal_types::InboundMergeOutcome> {
         self.gate_record_stop().await?;
         // #2314 — sqlite `insert_if_newer` guard parity on the pg
         // federation-apply funnel (reached by the /sync/push receive path
@@ -207,14 +207,14 @@ impl PostgresStore {
             .map_err(|e| to_store_err("apply_remote_memory tombstone check", e))?;
         if tombstoned {
             tracing::info!(
-                target: crate::storage::FORGET_TOMBSTONE_TRACE_TARGET,
+                target: crate::models::vocab::FORGET_TOMBSTONE_TRACE_TARGET,
                 memory_id = %memory.id,
                 "{}",
-                crate::storage::FORGET_TOMBSTONE_DROP_MSG
+                crate::models::vocab::FORGET_TOMBSTONE_DROP_MSG
             );
-            return Ok(crate::storage::InboundMergeOutcome::dropped(
+            return Ok(crate::store::sal_types::InboundMergeOutcome::dropped(
                 memory.id.clone(),
-                crate::storage::ReceiverMergeBarrier::Tombstoned,
+                crate::store::sal_types::ReceiverMergeBarrier::Tombstoned,
             ));
         }
         let screened =
@@ -236,7 +236,7 @@ impl PostgresStore {
         // funnel. Advisory-only (never refuses): a refused inbound write
         // would diverge replicas (postgres twin of the sqlite
         // `insert_if_newer` inbound gate).
-        crate::storage::consult_why_trace_gate_inbound(memory);
+        crate::store::sal_types::consult_why_trace_gate_inbound(memory);
 
         // Mirrors sqlite db::insert_if_newer:
         //   1. INSERT verbatim if no row matches.
@@ -312,7 +312,7 @@ impl PostgresStore {
         // federated reflection landed invisible to the matcher on the
         // receiver — a silent loss of persona-generation coverage on
         // multi-peer deployments.
-        let mentioned_entity_id = crate::storage::extract_mentioned_entity_id(memory);
+        let mentioned_entity_id = crate::models::sal_pure::extract_mentioned_entity_id(memory);
         // v0.9.0 G8 (#1825) — federation RECEIVE genesis. The cid is a
         // deterministic mode-independent function of the genesis fields, so
         // recomputing locally from the inbound PLAINTEXT yields the SAME cid
@@ -346,9 +346,9 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("apply_remote_memory tombstone gate", e))?
         {
-            return Ok(crate::storage::InboundMergeOutcome::dropped(
+            return Ok(crate::store::sal_types::InboundMergeOutcome::dropped(
                 memory.id.clone(),
-                crate::storage::ReceiverMergeBarrier::Tombstoned,
+                crate::store::sal_types::ReceiverMergeBarrier::Tombstoned,
             ));
         }
         // #4216 / #4218 — the slot row's user data + version (locked), and the
@@ -386,7 +386,7 @@ impl PostgresStore {
             tx.rollback()
                 .await
                 .map_err(|e| to_store_err("apply_remote_memory merge barrier rollback", e))?;
-            return Ok(crate::storage::InboundMergeOutcome::dropped(
+            return Ok(crate::store::sal_types::InboundMergeOutcome::dropped(
                 memory.id.clone(),
                 barrier,
             ));
@@ -402,7 +402,7 @@ impl PostgresStore {
         // most-recent snapshot (the sqlite `INSERT OR REPLACE` semantics).
         if let Some(pre) = merge_preimage.as_ref()
             && pg_inbound_wins(pre, updated_at, &memory.id)
-            && crate::storage::preimage_plaintext(
+            && crate::store::sal_types::preimage_plaintext(
                 &pre.content,
                 pre.encrypted_envelope.as_deref(),
                 &pre.owner_agent_id,
@@ -725,7 +725,7 @@ impl PostgresStore {
         // INTO a pg node landed with a NULL denormalised column while the
         // metadata carrier still held the value — the divergence re-emerged on
         // any onward hop that re-derived the column from a pg-sourced row.
-        .bind(crate::storage::extract_kind_provenance(memory))
+        .bind(crate::models::sal_pure::extract_kind_provenance(memory))
         // #2383 (N1) executes this upsert INSIDE the tx (was pool-direct) so
         // the envelope-owner reconciliation below commits atomically with it;
         // the bind above must therefore precede the tx-scoped execute, not the
@@ -796,7 +796,9 @@ impl PostgresStore {
         tx.commit()
             .await
             .map_err(|e| to_store_err("commit apply_remote_memory tx", e))?;
-        Ok(crate::storage::InboundMergeOutcome::Applied(applied_id))
+        Ok(crate::store::sal_types::InboundMergeOutcome::Applied(
+            applied_id,
+        ))
     }
 
     pub(super) async fn merge_inbound_inner(
@@ -807,7 +809,7 @@ impl PostgresStore {
     ) -> StoreResult<String> {
         self.pg_merge_inbound(ctx, inbound, receiver_verified, None)
             .await
-            .map(crate::storage::InboundMergeOutcome::into_id)
+            .map(crate::store::sal_types::InboundMergeOutcome::into_id)
     }
 
     pub(super) async fn merge_inbound_authorized_inner(
@@ -815,8 +817,8 @@ impl PostgresStore {
         ctx: &CallerContext,
         inbound: &Memory,
         receiver_verified: bool,
-        authorize_stored: crate::storage::StoredNamespaceAuthorizer<'_>,
-    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
+        authorize_stored: crate::store::sal_types::StoredNamespaceAuthorizer<'_>,
+    ) -> StoreResult<crate::store::sal_types::InboundMergeOutcome> {
         self.pg_merge_inbound(ctx, inbound, receiver_verified, Some(authorize_stored))
             .await
     }
@@ -826,7 +828,7 @@ impl PostgresStore {
         &self,
         _ctx: &CallerContext,
         id: &str,
-        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+        authorize_stored: crate::store::sal_types::ByIdNamespaceAuthorizer<'_>,
     ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
         self.apply_remote_deletion_inner(id, Some(authorize_stored))
@@ -839,7 +841,7 @@ impl PostgresStore {
         &self,
         ctx: &CallerContext,
         id: &str,
-        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+        authorize_stored: crate::store::sal_types::ByIdNamespaceAuthorizer<'_>,
     ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
         self.apply_remote_restore_pg_with(ctx, id, Some(authorize_stored))

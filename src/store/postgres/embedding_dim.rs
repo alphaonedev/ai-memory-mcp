@@ -207,7 +207,7 @@ impl PostgresStore {
             }
             if attempt >= DDL_ARM_MAX_ATTEMPTS {
                 return Err(StoreError::BackendUnavailable {
-                    backend: crate::storage::schema_guard::BACKEND_POSTGRES.to_string(),
+                    backend: crate::store::sal_schema::BACKEND_POSTGRES.to_string(),
                     sqlstate: None,
                     detail: format!(
                         "{DDL_BUDGET_EXHAUSTED_MARKER} REFUSING to boot: schema migration \
@@ -762,7 +762,7 @@ impl PostgresStore {
         // failure at any later step rolls the trigger and column definitions
         // back atomically. The record-stop gate ran before this transaction,
         // exactly as it did before #3491.
-        sqlx::query(crate::storage::embed_skip::POSTGRES_DROP_CLEAR_TRIGGER)
+        sqlx::query(crate::store::sal_sql_consts::POSTGRES_DROP_CLEAR_TRIGGER)
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("drop v96 embedding-dependent trigger", e))?;
@@ -791,7 +791,7 @@ impl PostgresStore {
         // Restore the exact v96 trigger before the transaction becomes
         // visible. The trigger function itself is independent of the vector
         // type and remains installed throughout the conversion.
-        sqlx::query(crate::storage::embed_skip::POSTGRES_CREATE_CLEAR_TRIGGER)
+        sqlx::query(crate::store::sal_sql_consts::POSTGRES_CREATE_CLEAR_TRIGGER)
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("recreate v96 embedding-dependent trigger", e))?;
