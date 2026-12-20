@@ -146,6 +146,7 @@ pub fn host_is_loopback(host: &str) -> bool {
     config::host_is_loopback(host)
 }
 
+pub(crate) use config::parse_validated_ca_certificate;
 pub use config::validate_peer_url_scheme;
 
 /// Forwarding wrapper; implementation lives in [`config::cert_peer_binding_mode`].

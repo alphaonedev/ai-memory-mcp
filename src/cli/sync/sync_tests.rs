@@ -687,21 +687,33 @@ async fn tls_helpers_cover_pem_identity_pins_and_client_builder_branches() {
     let env = TestEnv::fresh();
     let dir = env.db_path.parent().expect("db parent");
 
+    let empty = parse_ca_certificate(b"", Path::new("empty.pem")).expect_err("empty PEM must fail");
+    assert!(empty.to_string().contains("parse --ca-cert"));
+
     let no_marker = parse_ca_certificate(b"plain text not pem", Path::new("bad.pem"))
         .expect_err("missing BEGIN marker must fail");
     assert!(no_marker.to_string().contains("-----BEGIN "));
 
-    let cert_with_marker = b"-----BEGIN CERTIFICATE-----\nINVALID\n-----END CERTIFICATE-----\n";
-    let parsed_cert = parse_ca_certificate(cert_with_marker, Path::new("bad.pem"))
-        .expect("parse_ca_certificate accepts BEGIN marker and defers DER validation");
-    // Real reqwest/rustls behavior: invalid DER fails when constructing the client.
-    let bad_client = reqwest::Client::builder()
-        .use_rustls_tls()
-        .add_root_certificate(parsed_cert)
-        .build();
+    let cert_with_corrupt_b64 =
+        b"-----BEGIN CERTIFICATE-----\nINVALID\n-----END CERTIFICATE-----\n";
+    let bad_b64 = parse_ca_certificate(cert_with_corrupt_b64, Path::new("bad.pem"))
+        .expect_err("corrupt base64 inside CERTIFICATE block must fail eagerly (#10777)");
+    assert!(bad_b64.to_string().contains("parse --ca-cert"));
+
+    let cert_with_bad_der = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    let bad_der = parse_ca_certificate(cert_with_bad_der, Path::new("bad-der.pem"))
+        .expect_err("invalid DER inside CERTIFICATE block must fail eagerly (#10777)");
     assert!(
-        bad_client.is_err(),
-        "corrupt PEM certificate must fail during TLS client construction"
+        bad_der
+            .to_string()
+            .contains("invalid X.509 certificate DER"),
+        "got: {bad_der}"
+    );
+
+    let wrong_tag = b"-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n";
+    assert!(
+        parse_ca_certificate(wrong_tag, Path::new("key.pem")).is_err(),
+        "non-CERTIFICATE PEM block must fail (#10777)"
     );
 
     assert!(sync_client_identity(None, None).expect("none").is_none());

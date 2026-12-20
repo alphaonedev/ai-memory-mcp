@@ -599,4 +599,39 @@ fn validate_url_with_enforces_transit_and_ssrf_rules() {
     assert!(validate_url_with("https://127.0.0.1/hook", true).is_ok());
 }
 
+#[test]
+fn install_dispatch_root_certificate_rejects_bad_pem_without_latching_10777() {
+    let was_unset = dispatch_root_certificate().is_none();
+    let cases: &[(&str, &[u8])] = &[
+        ("empty", b""),
+        ("no-marker", b"not a pem certificate"),
+        (
+            "corrupt-base64",
+            b"-----BEGIN CERTIFICATE-----\nINVALID\n-----END CERTIFICATE-----\n",
+        ),
+        (
+            "bad-der",
+            b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        ),
+        (
+            "wrong-tag",
+            b"-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n",
+        ),
+    ];
+    for (label, bytes) in cases {
+        let err = install_dispatch_root_certificate(bytes)
+            .expect_err(&format!("{label}: invalid PEM must fail eagerly (#10777)"));
+        assert!(
+            err.to_string().contains("#3705"),
+            "{label}: unexpected error: {err}"
+        );
+        if was_unset {
+            assert!(
+                dispatch_root_certificate().is_none(),
+                "{label}: rejected PEM must never latch DISPATCH_ROOT_CA (#10777)"
+            );
+        }
+    }
+}
+
 // ---------------- send() — TLS-receiver-driven HTTP tests (#3705) ----------------
