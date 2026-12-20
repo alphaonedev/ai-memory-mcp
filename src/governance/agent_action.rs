@@ -237,7 +237,7 @@ pub fn gate_read(
     // outage: fail CLOSED unless the operator opted into the legacy
     // permissive posture (parity with the write pre-hook).
     let load_failed = |e: anyhow::Error| {
-        if crate::daemon_runtime::governance_fail_open_on_error() {
+        if crate::effective_policy::governance_fail_open_on_error() {
             tracing::warn!(
                 "read-gate: rule load failed, failing OPEN per \
                  AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR: {e:#}"

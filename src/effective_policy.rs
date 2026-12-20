@@ -40,8 +40,8 @@ mod env_snapshot;
 mod policy;
 
 pub use self::env_snapshot::EnvSnapshot;
-pub use self::policy::EffectivePolicy;
 pub(crate) use self::policy::RetainedEnv;
+pub use self::policy::{EffectivePolicy, governance_fail_open_on_error};
 
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {

@@ -622,7 +622,7 @@ pub fn evaluate_quarantine_unattributed(
     shape: DeploymentShape,
     raw: Option<&str>,
 ) -> anyhow::Result<Option<&'static str>> {
-    let env = crate::federation::receive_auth::FED_QUARANTINE_UNATTRIBUTED_ENV;
+    let env = crate::models::security_floor_flags::FED_QUARANTINE_UNATTRIBUTED_ENV;
     let line = shape.config_line();
     let enabled = raw.is_some_and(crate::security_profile::is_truthy);
     match shape.derive().quarantine_unattributed {
@@ -970,7 +970,7 @@ mod tests {
         ) {
             return;
         }
-        let env = crate::federation::receive_auth::FED_QUARANTINE_UNATTRIBUTED_ENV;
+        let env = crate::models::security_floor_flags::FED_QUARANTINE_UNATTRIBUTED_ENV;
         let tokens = [
             "true", "TRUE", "True", "1", "yes", "YES", " On ", "on", "off", "0", "false", "FALSE",
             "no", "", "garbage",

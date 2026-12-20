@@ -496,7 +496,7 @@ fn pin_and_verify_role_checkpoint(
             ),
         });
     }
-    if !crate::checkpoints::verify(cp) {
+    if !crate::identity::checkpoint_attest::verify(cp) {
         return Some(RoleSeparationCheck::Forged {
             detail: format!("{role} checkpoint signature failed verification"),
         });
@@ -547,7 +547,7 @@ pub fn compute_witness_verdict(
         }
     }
     // Signature self-consistency over the canonical resolution.
-    if !crate::checkpoints::verify(cp) {
+    if !crate::identity::checkpoint_attest::verify(cp) {
         // #1890 — if a pin MATCHED above (enrolled_pubkey present and equal)
         // but the signature is invalid, an attacker forged a newer anchor
         // under the *public* enrolled pubkey to shadow the real witness. Fail
@@ -606,7 +606,7 @@ pub fn verified_witness_dual_head(
     if cp.resolver_pubkey.as_slice() != expected.to_bytes().as_slice() {
         return None;
     }
-    if !crate::checkpoints::verify(cp) {
+    if !crate::identity::checkpoint_attest::verify(cp) {
         return None;
     }
     crate::governance::audit::parse_witness_dual_head(cp)

@@ -141,7 +141,7 @@ pub(crate) async fn export_memories_page(
         // #10033 — a sealed row is classified from its envelope column
         // BEFORE the projection decrypts, and refuses the page (it is never
         // skipped and counted, and never decrypted onto the wire).
-        match guard.take(crate::export_sealed::classify_pg_row(r, map_row)?) {
+        match guard.take(super::postgres_parity::classify_pg_row(r, map_row)?) {
             Some(Some(m)) => page.memories.push(m),
             Some(None) => page.undecryptable += 1,
             None => {}
