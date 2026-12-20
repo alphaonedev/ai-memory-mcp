@@ -422,6 +422,26 @@ def resolve_merge_base(repo, a, b):
 
 _FED_RECV_STEM = "src/handlers/federation_receive"
 _FED_SIGN_STEM = "src/handlers/federation_signing_check"
+_WS_FED_CRATE_SRC = "crates/ai-memory-federation/src"
+_WS_HTTP_FED_PREFIX = "crates/ai-memory-http/src/federation_"
+_WS_HTTP_FED_RECV_STEM = "crates/ai-memory-http/src/handlers/federation_receive"
+_WS_HTTP_FED_SIGN_STEM = "crates/ai-memory-http/src/handlers/federation_signing_check"
+_FED_ID_PATHSPECS = ("src", ":(glob)crates/*/src/**")
+
+
+def _matches_stem(path, stem):
+    return path == stem or path == stem + ".rs" or path.startswith(stem + "/")
+
+
+def _is_ws_crate_federation_mod(path):
+    parts = path.split("/")
+    return (
+        len(parts) >= 4
+        and parts[0] == "crates"
+        and bool(parts[1])
+        and parts[2] == "src"
+        and (parts[3] == "federation" or (len(parts) == 4 and parts[3] == "federation.rs"))
+    )
 
 
 def is_watched_path(path):
@@ -429,12 +449,14 @@ def is_watched_path(path):
     return (
         path == "src/federation"
         or path.startswith("src/federation/")
-        or path == _FED_RECV_STEM
-        or path == _FED_RECV_STEM + ".rs"
-        or path.startswith(_FED_RECV_STEM + "/")
-        or path == _FED_SIGN_STEM
-        or path == _FED_SIGN_STEM + ".rs"
-        or path.startswith(_FED_SIGN_STEM + "/")
+        or _matches_stem(path, _FED_RECV_STEM)
+        or _matches_stem(path, _FED_SIGN_STEM)
+        or path == _WS_FED_CRATE_SRC
+        or path.startswith(_WS_FED_CRATE_SRC + "/")
+        or _is_ws_crate_federation_mod(path)
+        or path.startswith(_WS_HTTP_FED_PREFIX)
+        or _matches_stem(path, _WS_HTTP_FED_RECV_STEM)
+        or _matches_stem(path, _WS_HTTP_FED_SIGN_STEM)
     )
 
 
@@ -450,8 +472,8 @@ def changed_paths(repo, frm, to):
 
 
 def extract_fed_id_counts(repo, tree):
-    """Occurrences of each AI_MEMORY_FED_* identifier in src/ at TREE
-    (Counter: (identifier, trimmed line text) -> number of occurrences).
+    """Occurrences of each AI_MEMORY_FED_* identifier under _FED_ID_PATHSPECS
+    at TREE (Counter: (identifier, trimmed line text) -> number of occurrences).
 
     -a scans every blob as text: -I would take its binary/text decision from
     attributes (a head's .gitattributes `binary` line could hide a new id,
@@ -462,11 +484,11 @@ def extract_fed_id_counts(repo, tree):
     the name (#6427): a single global count per name could be offset by a
     mention added anywhere else, so a line that carried a name and is gone
     from the head is a loss whatever else mentions the name. Lines are
-    compared without their path, so moving a line between files and
-    re-indenting it is not drift."""
+    compared without their path, so moving a line between files (including
+    into crates/<crate>/src/) and re-indenting it is not drift."""
     proc = run_git(
         repo, "-c", "core.attributesFile=/dev/null", "grep", "-h", "-a", "--no-textconv",
-        "-E", FED_ID_PATTERN, tree, "--", "src",
+        "-E", FED_ID_PATTERN, tree, "--", *_FED_ID_PATHSPECS,
     )
     if proc.returncode == 1:  # no match
         return Counter()
