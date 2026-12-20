@@ -136,3 +136,228 @@ fn success_echoes_caller_spelling_without_root_3762() {
     assert!(root.join("nested/3762-ok/SKILL.md").is_file());
     let _ = dir;
 }
+
+fn seed_skill_with_resource(
+    conn: &rusqlite::Connection,
+    id: &str,
+    resource_path: &str,
+    content: &[u8],
+) {
+    let body_blob = zstd::encode_all("Body.\n".as_bytes(), 3).expect("zstd body");
+    let res_blob = zstd::encode_all(content, 3).expect("zstd resource");
+    let digest = vec![0xcd_u8; 32];
+    conn.execute(
+        "INSERT INTO skills (id, namespace, name, description, metadata, body_blob, digest, created_at) \
+         VALUES (?1, 'ns-jail', 'jailed-res', 'desc', '{}', ?2, ?3, 0)",
+        params![id, body_blob, digest],
+    )
+    .expect("insert skill");
+    conn.execute(
+        "INSERT INTO skill_resources (skill_id, resource_path, resource_kind, content_blob, digest) \
+         VALUES (?1, ?2, 'reference', ?3, ?4)",
+        params![id, resource_path, res_blob, digest],
+    )
+    .expect("insert resource");
+    crate::mcp::reseal_skill_digest_for_tests(conn, id).expect("reseal");
+}
+
+#[test]
+fn classify_skill_export_failure_covers_read_sanitized_and_refused() {
+    let (class, text) = classify_skill_export_failure(&SkillExportFailure::Read {
+        skill_id: "sk-1".to_owned(),
+        raw: "opaque internal sqlite detail".to_owned(),
+    });
+    assert_eq!(class, SkillExportClass::Read(SkillReadClass::Internal));
+    assert!(!text.contains("opaque internal sqlite detail"));
+
+    let (refused_class, refused_text) =
+        classify_skill_export_failure(&SkillExportFailure::Refused("fixed refusal".to_owned()));
+    assert_eq!(refused_class, SkillExportClass::Refused);
+    assert_eq!(refused_text, "fixed refusal");
+}
+
+#[test]
+fn handle_skill_export_classified_missing_skill_returns_read_failure() {
+    let (conn, _dir, db_path) = open_db();
+    let err = handle_skill_export_classified(
+        &conn,
+        &db_path,
+        &json!({"skill_id": "missing-3762", "target_folder": "out"}),
+        None,
+        None,
+    )
+    .expect_err("missing skill must fail");
+    assert!(
+        matches!(err, SkillExportFailure::Read { ref skill_id, .. } if skill_id == "missing-3762"),
+        "expected Read failure for missing skill, got: {err:?}"
+    );
+}
+
+#[test]
+fn export_in_root_rejects_missing_or_empty_required_args() {
+    let (conn, dir, _db_path) = open_db();
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(&root).expect("mkdir root");
+
+    let e1 =
+        handle_skill_export_in_root(&conn, &json!({"target_folder": "out"}), None, &root, None)
+            .expect_err("missing skill_id");
+    assert_eq!(e1, "memory_skill_export requires 'skill_id'");
+
+    let e2 = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": "", "target_folder": "out"}),
+        None,
+        &root,
+        None,
+    )
+    .expect_err("empty skill_id");
+    assert_eq!(e2, "memory_skill_export requires 'skill_id'");
+
+    let e3 = handle_skill_export_in_root(&conn, &json!({"skill_id": "s1"}), None, &root, None)
+        .expect_err("missing target_folder");
+    assert_eq!(e3, "memory_skill_export requires 'target_folder'");
+
+    let e4 = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": "s1", "target_folder": ""}),
+        None,
+        &root,
+        None,
+    )
+    .expect_err("empty target_folder");
+    assert_eq!(e4, "memory_skill_export requires 'target_folder'");
+}
+
+#[test]
+fn export_in_root_rejects_regular_file_as_export_root() {
+    let (conn, dir, _db_path) = open_db();
+    let file_root = dir.path().join("not-a-dir");
+    std::fs::write(&file_root, b"x").expect("write file root");
+    let err = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": "s1", "target_folder": "out"}),
+        None,
+        &file_root,
+        None,
+    )
+    .expect_err("file root must fail");
+    assert_eq!(err, "skills-export root is not a directory");
+}
+
+#[test]
+fn export_in_root_create_dir_all_and_skill_md_write_failures_render_kind_not_path() {
+    let (conn, dir, _db_path) = open_db();
+    let id = "3762dddd-0000-0000-0000-000000000004";
+    seed_skill(&conn, id);
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(&root).expect("mkdir root");
+    let canon_root = std::fs::canonicalize(&root).expect("canon root");
+    let canon_spelling = canon_root.to_str().expect("utf8");
+
+    std::fs::write(root.join("blocker"), b"file").expect("write blocker file");
+    let mkdir_err = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": id, "target_folder": "blocker/sub"}),
+        None,
+        &root,
+        None,
+    )
+    .expect_err("create_dir_all beneath a regular file must fail");
+    assert!(
+        mkdir_err.starts_with("cannot create target_folder 'blocker/sub': "),
+        "unexpected error: {mkdir_err}"
+    );
+    assert!(!mkdir_err.contains(canon_spelling));
+
+    std::fs::create_dir_all(root.join("md-dir/SKILL.md")).expect("mkdir SKILL.md");
+    let write_err = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": id, "target_folder": "md-dir"}),
+        None,
+        &root,
+        None,
+    )
+    .expect_err("writing SKILL.md over a directory must fail");
+    assert!(
+        write_err.starts_with("cannot write SKILL.md for target_folder 'md-dir': "),
+        "unexpected error: {write_err}"
+    );
+    assert!(!write_err.contains(canon_spelling));
+}
+
+#[test]
+fn export_in_root_refuses_unsafe_stored_resource_paths() {
+    let (conn, dir, _db_path) = open_db();
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(&root).expect("mkdir root");
+
+    let id_parent = "3762eeee-0000-0000-0000-000000000005";
+    seed_skill_with_resource(&conn, id_parent, "../escape.txt", b"bad");
+    let err_parent = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": id_parent, "target_folder": "unsafe-parent"}),
+        None,
+        &root,
+        None,
+    )
+    .expect_err("parent traversal resource path must be refused");
+    assert_eq!(err_parent, EXPORT_RESOURCE_PATH_REFUSED);
+
+    let id_abs = "3762ffff-0000-0000-0000-000000000006";
+    seed_skill_with_resource(&conn, id_abs, "/abs/escape.txt", b"bad");
+    let err_abs = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": id_abs, "target_folder": "unsafe-abs"}),
+        None,
+        &root,
+        None,
+    )
+    .expect_err("absolute resource path must be refused");
+    assert_eq!(err_abs, EXPORT_RESOURCE_PATH_REFUSED);
+}
+
+#[test]
+fn export_in_root_resource_mkdir_and_write_failures_render_kind_not_path() {
+    let (conn, dir, _db_path) = open_db();
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(&root).expect("mkdir root");
+    let canon_root = std::fs::canonicalize(&root).expect("canon root");
+    let canon_spelling = canon_root.to_str().expect("utf8");
+
+    let id_dir = "37621111-0000-0000-0000-000000000007";
+    seed_skill_with_resource(&conn, id_dir, "sub/note.txt", b"hello");
+    std::fs::create_dir_all(root.join("res-dir-fail")).expect("mkdir target");
+    std::fs::write(root.join("res-dir-fail/resources"), b"file").expect("write resources blocker");
+    let dir_err = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": id_dir, "target_folder": "res-dir-fail"}),
+        None,
+        &root,
+        None,
+    )
+    .expect_err("creating resource dir through a file must fail");
+    assert!(
+        dir_err.starts_with("cannot create resource directory: "),
+        "unexpected error: {dir_err}"
+    );
+    assert!(!dir_err.contains(canon_spelling));
+
+    let id_file = "37622222-0000-0000-0000-000000000008";
+    seed_skill_with_resource(&conn, id_file, "note.txt", b"hello");
+    std::fs::create_dir_all(root.join("res-file-fail/resources/note.txt"))
+        .expect("mkdir note.txt blocker");
+    let file_err = handle_skill_export_in_root(
+        &conn,
+        &json!({"skill_id": id_file, "target_folder": "res-file-fail"}),
+        None,
+        &root,
+        None,
+    )
+    .expect_err("writing resource over a directory must fail");
+    assert!(
+        file_err.starts_with("cannot write an exported resource: "),
+        "unexpected error: {file_err}"
+    );
+    assert!(!file_err.contains(canon_spelling));
+}
