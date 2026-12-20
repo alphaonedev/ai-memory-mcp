@@ -2446,6 +2446,9 @@ ruling, ratified under adversarial review.
 
 ### Amendment 2026-12-20
 
+- id: AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS
+- id: AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED
+- id: AI_MEMORY_FED_REQUIRE_WRITE_SIG
 - path: src/federation/db_handle.rs
 - path: src/federation/identity/renewal.rs
 - path: src/federation/inbound_attest.rs
