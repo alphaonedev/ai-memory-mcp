@@ -4958,7 +4958,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a thread-local pair of std mpsc channel ends: a test pause, not a lock",
     ),
     (
-        "src/storage/tokens.rs",
+        "src/models/tokens.rs",
         "BPE",
         "type=16315d13",
         r#"Foreign { root: "tiktoken_rs", name: "CoreBPE" }"#,

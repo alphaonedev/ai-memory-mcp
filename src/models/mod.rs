@@ -3,6 +3,7 @@
 
 pub mod action;
 pub mod audit;
+pub mod audit_stage;
 pub mod capture_turn;
 pub mod checkpoint;
 pub(crate) mod config_section_types;
@@ -15,6 +16,7 @@ pub mod memory;
 pub mod namespace;
 pub(crate) mod protocol_names;
 pub mod recall_request;
+pub mod record_stop_consts;
 pub mod reflection;
 pub mod replicated_version;
 pub mod routine;
@@ -22,6 +24,7 @@ pub(crate) mod sal_pure;
 pub mod signal;
 pub mod skill;
 pub mod tag;
+pub mod tokens;
 pub(crate) mod vocab;
 pub mod write_clock;
 

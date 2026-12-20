@@ -82,7 +82,7 @@ use crate::signed_events::{self, SignedEvent, event_types, payload_hash};
 /// one record plane) so the scope is invariant across restarts and need
 /// not be recovered from the attestation payload — the signed event
 /// still commits to it via [`attestation_payload`].
-pub const SCOPE_RECORD_PLANE: &str = "record-plane";
+pub use crate::models::record_stop_consts::SCOPE_RECORD_PLANE;
 
 /// #10646 (`G-02` Wave 2A) — extended stop scope that freezes BOTH the
 /// mutating record plane AND the caller read plane (`get`/`list`/`search`/

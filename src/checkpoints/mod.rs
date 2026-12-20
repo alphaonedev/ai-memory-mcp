@@ -18,12 +18,13 @@
 //! attested-resolution signing logic lands in a subsequent unit.
 
 use crate::identity::keypair::AgentKeypair;
-use crate::identity::verify::verify_checkpoint_resolution;
 use crate::models::{Checkpoint, CheckpointState, ConditionType};
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub(crate) use crate::store::sal_workflows::resolution_signable;
-pub use crate::store::sal_workflows::sign_resolution_into;
+/// Canonical checkpoint-resolution attestation helpers (re-exported from L1
+/// `crate::identity::checkpoint_attest` so callers stay compatible).
+pub(crate) use crate::identity::checkpoint_attest::resolution_signable;
+pub use crate::identity::checkpoint_attest::{sign_resolution_into, verify};
 
 /// #3007 (Wave-2 Cluster B) — persist an EXTERNALLY-produced resolution
 /// attestation (a detached operator Ed25519 signature + the resolver's ENROLLED
@@ -78,21 +79,6 @@ pub fn store_resolution_attestation(
 /// [`store_resolution_attestation`] — both intentionally UNAFFECTED. Outside
 /// the certified posture the daemon signs as before (advisory single-node dev).
 pub use crate::store::sal_workflows::withhold_daemon_signature;
-
-/// Verify a checkpoint's Ed25519 attested-resolution signature against its
-/// embedded `resolver_pubkey`.
-///
-/// Returns `false` for an unattested checkpoint (empty `signature` OR empty
-/// `resolver_pubkey`) and for any signature that does not validate against the
-/// re-derived canonical resolution bytes. Never panics. Mirrors
-/// [`crate::signals::verify`].
-#[must_use]
-pub fn verify(cp: &Checkpoint) -> bool {
-    if cp.signature.is_empty() || cp.resolver_pubkey.is_empty() {
-        return false;
-    }
-    verify_checkpoint_resolution(&resolution_signable(cp), &cp.signature, &cp.resolver_pubkey)
-}
 
 /// SELECT column list for the `checkpoints` table, in the canonical order
 /// [`row_to_checkpoint`] expects. One definition shared by every checkpoint
