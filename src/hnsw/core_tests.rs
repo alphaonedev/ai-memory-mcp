@@ -644,3 +644,20 @@ fn hnsw_poisoned_inner_mutex_recovers_on_insert_remove_and_search() {
     idx.remove("after-poison");
     assert!(idx.is_empty());
 }
+
+#[test]
+fn eviction_rate_ring_poison_recovers_without_over_escalating() {
+    if crate::test_support::run_env_isolated_child_or_spawn(
+        "hnsw::core_tests::eviction_rate_ring_poison_recovers_without_over_escalating",
+    ) {
+        return;
+    }
+    let _ = std::thread::spawn(|| {
+        let _guard = EVICTION_RATE_RING.lock().unwrap();
+        panic!("intentional poison for EVICTION_RATE_RING recovery test");
+    })
+    .join();
+    assert!(EVICTION_RATE_RING.is_poisoned());
+    assert_eq!(record_eviction_and_count_recent(1_000_000_000), 0);
+    reset_eviction_counters_for_test();
+}
