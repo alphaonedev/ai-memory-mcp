@@ -3,6 +3,29 @@
 
 use super::*;
 
+const T: &str = TRACE_TARGET;
+const M_01: &str = "#2614: pre-flight catalog probe unavailable; proceeding with the blocking-DDL arm without a size estimate";
+const M_02A: &str = "#2614: about to run a BLOCKING DDL migrate arm (rewrites `";
+const M_02B: &str = "` under ACCESS EXCLUSIVE). `projected_secs` is an order-of-magnitude estimate from pg_class.reltuples, not a guarantee. Writers to `";
+const M_02C: &str = "` block for the duration; the arm refuses (and this node does not boot) rather than half-applying if it cannot get the lock.";
+const M_03: &str = "#2614: blocking-DDL migrate arm applied on a dedicated connection";
+const M_04: &str = "#2614: blocking-DDL migrate arm lost the lock race to an in-flight writer; backing off and retrying (nothing was applied)";
+const M_05: &str = "#2578: could not probe list-order index validity; leaving it alone this boot (reads fall back to the pre-v88 plan)";
+const M_06: &str = "#2578: could not acquire a connection to build the list-order indexes; reads fall back to the pre-v88 plan (retried next boot)";
+const M_07: &str = "#2578: could not relax timeouts on the index-build connection; skipping the build (reads fall back to the pre-v88 plan)";
+const M_08: &str = "#2578: dropping an INVALID leftover index before rebuilding (a previous CONCURRENTLY build did not finish)";
+const M_09: &str =
+    "#2578: could not drop the invalid leftover index; skipping its rebuild this boot";
+const M_10: &str = "#2578: built list-order index CONCURRENTLY";
+const M_11: &str = "#2578: list-order index build FAILED — degrading to the pre-v88 query plan, NOT refusing the boot (the index is derived, disposable data). It is retried on every subsequent connect; to build it by hand, run: ";
+const M_12A: &str = "v29 embedding-dim migration: column already vector(";
+const M_12B: &str = "); no-op";
+const M_14A: &str = " embeddings NULLed by vector(";
+const M_14B: &str = ") conversion — re-embed required (v29 embedding-dim migration: converting memories.embedding + archived_memories.embedding; operators MUST re-run embeddings after this conversion completes)";
+const M_15: &str = "v29 embedding-dim migration committed; re-run embeddings (e.g. via memory_store with the matching embedder configured)";
+const M_16: &str = "issue #1881: could not acquire a pooled connection to clear its cached plans after the embedding-dim ALTER; some connections may briefly return `cached plan must not change result type` until they recycle";
+const M_17: &str = "issue #1881: clear_cached_statements failed on a pooled connection after the embedding-dim ALTER; that connection may briefly return `cached plan must not change result type` until it recycles";
+
 impl PostgresStore {
     /// v1.0.0 #2614 — pre-flight observability for one blocking-DDL arm.
     ///
@@ -31,34 +54,17 @@ impl PostgresStore {
         .fetch_optional(&self.pool)
         .await;
         let Ok(Some((reltuples, bytes))) = probe else {
-            tracing::debug!(
-                target: TRACE_TARGET,
-                arm = label,
-                table,
-                "#2614: pre-flight catalog probe unavailable; proceeding with the \
-                 blocking-DDL arm without a size estimate"
-            );
+            tracing::debug!(target: T, arm = label, table, "{M_01}");
             return;
         };
         // `reltuples` is -1 on a never-analyzed relation and can be stale;
         // clamp to 0 so the projection is never negative.
         let rows = f64::from(reltuples).max(0.0);
-        tracing::info!(
-            target: TRACE_TARGET,
-            arm = label,
-            schema_version = arm_version,
-            table,
-            estimated_rows = rows,
-            table_bytes = bytes,
-            projected_secs = rows / DDL_REWRITE_ROWS_PER_SEC,
-            lock_timeout_ms = DDL_LOCK_TIMEOUT_MS,
-            statement_timeout_ms = DDL_STATEMENT_TIMEOUT_MS,
-            "#2614: about to run a BLOCKING DDL migrate arm (rewrites `{table}` under \
-             ACCESS EXCLUSIVE). `projected_secs` is an order-of-magnitude estimate from \
-             pg_class.reltuples, not a guarantee. Writers to `{table}` block for the \
-             duration; the arm refuses (and this node does not boot) rather than \
-             half-applying if it cannot get the lock."
-        );
+        let (arm, schema_version, estimated_rows, table_bytes) = (label, arm_version, rows, bytes);
+        let projected_secs = rows / DDL_REWRITE_ROWS_PER_SEC;
+        let (lock_timeout_ms, statement_timeout_ms) =
+            (DDL_LOCK_TIMEOUT_MS, DDL_STATEMENT_TIMEOUT_MS);
+        tracing::info!(target: T, arm, schema_version, table, estimated_rows, table_bytes, projected_secs, lock_timeout_ms, statement_timeout_ms, "{M_02A}{table}{M_02B}{table}{M_02C}");
     }
 
     /// v1.0.0 #2614 — run one BLOCKING-DDL migrate arm on a DEDICATED
@@ -192,13 +198,8 @@ impl PostgresStore {
             close_timeout_relaxed_conn(conn).await;
 
             let Err(e) = outcome else {
-                tracing::info!(
-                    target: TRACE_TARGET,
-                    arm = label,
-                    attempt,
-                    elapsed_ms = started.elapsed().as_millis(),
-                    "#2614: blocking-DDL migrate arm applied on a dedicated connection"
-                );
+                let ms = started.elapsed().as_millis();
+                tracing::info!(target: T, arm = label, attempt, elapsed_ms = ms, "{M_03}");
                 return Ok(());
             };
 
@@ -226,17 +227,8 @@ impl PostgresStore {
                 });
             }
             let backoff_ms = DDL_ARM_RETRY_BACKOFF_MS.saturating_mul(1_u64 << (attempt - 1));
-            tracing::warn!(
-                target: TRACE_TARGET,
-                arm = label,
-                table,
-                attempt,
-                max_attempts = DDL_ARM_MAX_ATTEMPTS,
-                backoff_ms,
-                err = %e,
-                "#2614: blocking-DDL migrate arm lost the lock race to an in-flight \
-                 writer; backing off and retrying (nothing was applied)"
-            );
+            let (a, m) = (label, DDL_ARM_MAX_ATTEMPTS);
+            tracing::warn!(target: T, arm = a, table, attempt, max_attempts = m, backoff_ms, err = %e, "{M_04}");
             tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
             attempt += 1;
         }
@@ -332,13 +324,8 @@ impl PostgresStore {
                 Ok(state) => pending.push((idx, state)),
                 Err(e) => {
                     status.probe_failed += 1;
-                    tracing::warn!(
-                        target: TRACE_TARGET,
-                        index = idx.name,
-                        err = %e,
-                        "#2578: could not probe list-order index validity; leaving it \
-                         alone this boot (reads fall back to the pre-v88 plan)"
-                    );
+                    let n = idx.name;
+                    tracing::warn!(target: T, index = n, err = %e, "{M_05}");
                 }
             }
         }
@@ -352,12 +339,7 @@ impl PostgresStore {
         let mut conn = match self.pool.acquire().await {
             Ok(c) => c,
             Err(e) => {
-                tracing::warn!(
-                    target: TRACE_TARGET,
-                    err = %e,
-                    "#2578: could not acquire a connection to build the list-order \
-                     indexes; reads fall back to the pre-v88 plan (retried next boot)"
-                );
+                tracing::warn!(target: T, err = %e, "{M_06}");
                 return status;
             }
         };
@@ -373,12 +355,7 @@ impl PostgresStore {
             &format!("SET statement_timeout = {INDEX_BUILD_TIMEOUT_MS}"),
         ] {
             if let Err(e) = sqlx::query(stmt).execute(&mut *conn).await {
-                tracing::warn!(
-                    target: TRACE_TARGET,
-                    err = %e,
-                    "#2578: could not relax timeouts on the index-build connection; \
-                     skipping the build (reads fall back to the pre-v88 plan)"
-                );
+                tracing::warn!(target: T, err = %e, "{M_07}");
                 // v1.0.0 #3074 — the first `SET` may already have relaxed a
                 // timeout on this connection; CLOSE it rather than returning it
                 // to the pool half-relaxed (see `close_timeout_relaxed_conn`).
@@ -393,20 +370,10 @@ impl PostgresStore {
             // silently no-op over it, leaving an index the planner ignores
             // but postgres still maintains on every write.
             if state == IndexState::Invalid {
-                tracing::warn!(
-                    target: TRACE_TARGET,
-                    index = idx.name,
-                    "#2578: dropping an INVALID leftover index before rebuilding \
-                     (a previous CONCURRENTLY build did not finish)"
-                );
+                tracing::warn!(target: T, index = idx.name, "{M_08}");
                 if let Err(e) = sqlx::raw_sql(idx.drop_sql).execute(&mut *conn).await {
-                    tracing::warn!(
-                        target: TRACE_TARGET,
-                        index = idx.name,
-                        err = %e,
-                        "#2578: could not drop the invalid leftover index; skipping \
-                         its rebuild this boot"
-                    );
+                    let n = idx.name;
+                    tracing::warn!(target: T, index = n, err = %e, "{M_09}");
                     continue;
                 }
             }
@@ -415,26 +382,14 @@ impl PostgresStore {
                 Ok(_) => {
                     status.valid += 1;
                     status.built += 1;
-                    tracing::info!(
-                        target: TRACE_TARGET,
-                        index = idx.name,
-                        elapsed_ms = started.elapsed().as_millis(),
-                        "#2578: built list-order index CONCURRENTLY"
-                    );
+                    let (n, ms) = (idx.name, started.elapsed().as_millis());
+                    tracing::info!(target: T, index = n, elapsed_ms = ms, "{M_10}");
                 }
                 Err(e) => {
                     status.failed += 1;
-                    tracing::warn!(
-                        target: TRACE_TARGET,
-                        index = idx.name,
-                        elapsed_ms = started.elapsed().as_millis(),
-                        err = %e,
-                        "#2578: list-order index build FAILED — degrading to the \
-                         pre-v88 query plan, NOT refusing the boot (the index is \
-                         derived, disposable data). It is retried on every \
-                         subsequent connect; to build it by hand, run: {}",
-                        idx.create_sql
-                    );
+                    let (n, elapsed_ms) = (idx.name, started.elapsed().as_millis());
+                    let sql = idx.create_sql;
+                    tracing::warn!(target: T, index = n, elapsed_ms, err = %e, "{M_11}{sql}");
                 }
             }
         }
@@ -665,11 +620,7 @@ impl PostgresStore {
         // here without queueing behind writers. A differing one is re-read
         // under the lock below, so this read never authorizes a conversion.
         if intent.matches_live(self.current_embedding_dim().await?) {
-            tracing::info!(
-                target: TRACE_TARGET,
-                dim = target_i32,
-                "v29 embedding-dim migration: column already vector({target_i32}); no-op"
-            );
+            tracing::info!(target: T, dim = target_i32, "{M_12A}{target_i32}{M_12B}");
             return Ok(false);
         }
 
@@ -690,11 +641,7 @@ impl PostgresStore {
 
         let current = current_embedding_dim_on(&mut tx).await?;
         if intent.matches_live(current) {
-            tracing::info!(
-                target: TRACE_TARGET,
-                dim = target_i32,
-                "v29 embedding-dim migration: column already vector({target_i32}); no-op"
-            );
+            tracing::info!(target: T, dim = target_i32, "{M_12A}{target_i32}{M_12B}");
             return Ok(false);
         }
 
@@ -704,13 +651,8 @@ impl PostgresStore {
             return Err(EmbeddingDimMismatch::new(current, intent, embeddings_at_risk).into());
         }
 
-        tracing::warn!(
-            target: TRACE_TARGET,
-            current = ?current,
-            target = target_i32,
-            embeddings_nulled = embeddings_at_risk,
-            "{embeddings_at_risk} embeddings NULLed by vector({target_i32}) conversion — re-embed required (v29 embedding-dim migration: converting memories.embedding + archived_memories.embedding; operators MUST re-run embeddings after this conversion completes)"
-        );
+        let (c, t, n) = (current, target_i32, embeddings_at_risk);
+        tracing::warn!(target: T, current = ?c, target = t, embeddings_nulled = n, "{n}{M_14A}{t}{M_14B}");
 
         // Drop the HNSW indexes that pin the column type. ALTER COLUMN
         // TYPE on a vector column fails while the HNSW index references
@@ -830,11 +772,7 @@ impl PostgresStore {
         // ALTER, so the happy path pays nothing.
         self.discard_pool_cached_plans().await;
 
-        tracing::warn!(
-            target: TRACE_TARGET,
-            target_dim = target_i32,
-            "v29 embedding-dim migration committed; re-run embeddings (e.g. via memory_store with the matching embedder configured)"
-        );
+        tracing::warn!(target: T, target_dim = target_i32, "{M_15}");
 
         Ok(true)
     }
@@ -872,13 +810,7 @@ impl PostgresStore {
             match self.pool.acquire().await {
                 Ok(conn) => held.push(conn),
                 Err(e) => {
-                    tracing::warn!(
-                        target: TRACE_TARGET,
-                        error = %e,
-                        "issue #1881: could not acquire a pooled connection to clear its \
-                         cached plans after the embedding-dim ALTER; some connections may \
-                         briefly return `cached plan must not change result type` until they recycle"
-                    );
+                    tracing::warn!(target: T, error = %e, "{M_16}");
                     break;
                 }
             }
@@ -890,13 +822,7 @@ impl PostgresStore {
         }
         for conn in &mut held {
             if let Err(e) = conn.clear_cached_statements().await {
-                tracing::warn!(
-                    target: TRACE_TARGET,
-                    error = %e,
-                    "issue #1881: clear_cached_statements failed on a pooled connection \
-                     after the embedding-dim ALTER; that connection may briefly return \
-                     `cached plan must not change result type` until it recycles"
-                );
+                tracing::warn!(target: T, error = %e, "{M_17}");
             }
         }
     }

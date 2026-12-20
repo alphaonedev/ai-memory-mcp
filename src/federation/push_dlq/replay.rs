@@ -75,14 +75,8 @@ pub async fn redrive_out_of_scope_once(sink: &dyn FederationDlqSink) {
         .await
     {
         Ok(0) => {}
-        Ok(n) => tracing::info!(
-            target: PUSH_DLQ_TRACE_TARGET,
-            "replay: re-driving {n} out-of-scope DLQ row(s) under the current outbound scope"
-        ),
-        Err(e) => tracing::warn!(
-            target: PUSH_DLQ_TRACE_TARGET,
-            "replay: redrive_out_of_scope_quarantine failed; the rows stay quarantined: {e}"
-        ),
+        Ok(n) => tracing::info!(target: T, "{M_01A}{n}{M_01B}"),
+        Err(e) => tracing::warn!(target: T, "{M_02}{e}"),
     }
 }
 
@@ -99,31 +93,20 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
     // throttle-quarantined.
     match sink.reset_throttled_quarantine().await {
         Ok(0) => {}
-        Ok(n) => tracing::info!(
-            target: PUSH_DLQ_TRACE_TARGET,
-            "replay: un-quarantined {n} throttle-stalled (429) DLQ row(s) for retry"
-        ),
-        Err(e) => tracing::warn!(
-            target: PUSH_DLQ_TRACE_TARGET,
-            "replay: reset_throttled_quarantine failed (non-fatal): {e}"
-        ),
+        Ok(n) => tracing::info!(target: T, "{M_03A}{n}{M_03B}"),
+        Err(e) => tracing::warn!(target: T, "{M_04}{e}"),
     }
     // #9624 — bounded retention sweep for acknowledged (`replayed_at IS NOT NULL`)
     // rows so `federation_push_dlq` cannot grow without bound on long-lived nodes.
     let prune_cutoff = chrono::Utc::now() - chrono::Duration::seconds(REPLAYED_DLQ_RETENTION_SECS);
     match sink.prune_replayed_dlq_rows(prune_cutoff).await {
         Ok(0) => {}
-        Ok(n) => tracing::info!(
-            target: PUSH_DLQ_TRACE_TARGET,
-            pruned = n,
-            retention_secs = REPLAYED_DLQ_RETENTION_SECS,
-            "replay: pruned {n} acknowledged push-DLQ row(s) older than \
-             {REPLAYED_DLQ_RETENTION_SECS}s (#9624)"
-        ),
-        Err(e) => tracing::warn!(
-            target: PUSH_DLQ_TRACE_TARGET,
-            "replay: prune_replayed_dlq_rows failed (non-fatal): {e}"
-        ),
+        Ok(n) => {
+            let (pruned, retention_secs) = (n, REPLAYED_DLQ_RETENTION_SECS);
+            let s = retention_secs;
+            tracing::info!(target: T, pruned, retention_secs, "{M_05A}{n}{M_05B}{s}{M_05C}");
+        }
+        Err(e) => tracing::warn!(target: T, "{M_06}{e}"),
     }
     // #1579 B5 — adaptive drain batch. Scale the per-tick take with
     // the live backlog (`min(backlog, configurable cap)`, floored at
@@ -137,21 +120,14 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
             .unwrap_or(REPLAY_BATCH_SIZE)
             .clamp(REPLAY_BATCH_SIZE, replay_max_batch()),
         Err(e) => {
-            tracing::warn!(
-                target: PUSH_DLQ_TRACE_TARGET,
-                "replay_federation_push_dlq: pending count failed ({e}); \
-                 using fixed batch {REPLAY_BATCH_SIZE}"
-            );
+            tracing::warn!(target: T, "{M_07A}{e}{M_07B}{REPLAY_BATCH_SIZE}");
             REPLAY_BATCH_SIZE
         }
     };
     let rows = match sink.take_pending_dlq_rows(batch).await {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!(
-                target: PUSH_DLQ_TRACE_TARGET,
-                "replay_federation_push_dlq: failed to load pending rows: {e}"
-            );
+            tracing::warn!(target: T, "{M_08}{e}");
             return;
         }
     };
@@ -164,12 +140,8 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
         return;
     }
 
-    tracing::info!(
-        target: PUSH_DLQ_TRACE_TARGET,
-        rows = rows.len(),
-        "federation: replay_federation_push_dlq draining {} row(s)",
-        rows.len(),
-    );
+    let n = rows.len();
+    tracing::info!(target: T, rows = n, "{M_09A}{n}{M_09B}");
 
     for row in rows {
         // #1032 — skip rows that have exceeded the replay-attempt
@@ -186,39 +158,7 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
                 .federation_push_dlq_quarantined_by_cause
                 .with_label_values(&[cause])
                 .inc();
-            if cause == "quota" {
-                // Operator-actionable: name the remediation explicitly.
-                // (Post-#1544 a 429 is a Throttle that never burns an
-                // attempt, so reaching quarantine via a quota cause means
-                // a peer-side throttle the leader cannot classify — still
-                // recoverable by raising the cap or waiting for the reset.)
-                tracing::warn!(
-                    target: PUSH_DLQ_TRACE_TARGET,
-                    row_id = row.id,
-                    peer_id = %row.peer_id,
-                    memory_id = %row.memory_id,
-                    cause,
-                    "replay: row {} quarantined with a QUOTA (429) cause — raise \
-                     AI_MEMORY_MAX_MEMORIES_PER_DAY on the peer or wait for the daily \
-                     quota window to reset; the row will converge once admitted (#1544)",
-                    row.id,
-                );
-            } else {
-                tracing::warn!(
-                    target: PUSH_DLQ_TRACE_TARGET,
-                    row_id = row.id,
-                    peer_id = %row.peer_id,
-                    memory_id = %row.memory_id,
-                    attempt_count = row.attempt_count,
-                    cause,
-                    "replay: row {} quarantined after {} attempts (ceiling {MAX_REPLAY_ATTEMPTS}, \
-                     cause={cause}); no CLI drain surface ships at v0.7.0 — see \
-                     docs/TROUBLESHOOTING.md §federation-push-DLQ for the data-layer drain \
-                     procedure (#1578)",
-                    row.id,
-                    row.attempt_count,
-                );
-            }
+            log_quarantined(&row, cause);
             continue;
         }
 
@@ -292,41 +232,18 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
                 };
                 let _ = sink.bump_dlq_attempt(row.id, &reason).await;
                 if !LEGACY_PEER_ID_WARNED.swap(true, Ordering::Relaxed) {
-                    tracing::warn!(
-                        target: PUSH_DLQ_TRACE_TARGET,
-                        row_id = row.id,
-                        peer_id = %row.peer_id,
-                        memory_id = %row.memory_id,
-                        "replay: DLQ row {} is keyed by a PRE-#2442 POSITIONAL peer id ({}) — \
-                         the --quorum-peers flag INDEX, written by an older binary. This binary \
-                         keys by stable peer identity, so the row has no live endpoint. It will \
-                         NOT be auto-remapped: `peer-N` -> peers[N] is only correct if your peer \
-                         list never changed, and an upgrade is exactly when it does, so guessing \
-                         would deliver this write to the WRONG HOST (that is #2442 itself). \
-                         WHAT IS LOST IF YOU DO NOTHING: after {MAX_REPLAY_ATTEMPTS} attempts \
-                         these rows stop being retried; the payloads are RETAINED, never \
-                         deleted, but the writes stay undelivered until the peer's own \
-                         /sync/since catch-up carries them. REMEDIATION: see \
-                         docs/TROUBLESHOOTING.md §federation-push-DLQ — it gives the \
-                         operator-gated re-key (which MUST also reset attempt_count) and the \
-                         one-liner that computes a peer's stable id from its URL. This warning \
-                         fires ONCE per process; the per-row detail is at debug level and the \
-                         ai_memory_federation_push_dlq_legacy_positional_total counter tracks \
-                         the volume.",
-                        row.id,
-                        row.peer_id,
-                    );
+                    let (row_id, peer_id, memory_id) = (row.id, &row.peer_id, &row.memory_id);
+                    let m = lazy_fmt(|f| {
+                        write!(
+                            f,
+                            "{M_12A}{row_id}{M_12B}{peer_id}{M_12C}{MAX_REPLAY_ATTEMPTS}{M_12D}"
+                        )
+                    });
+                    tracing::warn!(target: T, row_id, %peer_id, %memory_id, "{m}");
                 } else {
-                    tracing::debug!(
-                        target: PUSH_DLQ_TRACE_TARGET,
-                        row_id = row.id,
-                        peer_id = %row.peer_id,
-                        memory_id = %row.memory_id,
-                        "replay: skipping DLQ row {} — pre-#2442 positional peer id {} \
-                         (see the once-per-process WARN above)",
-                        row.id,
-                        row.peer_id,
-                    );
+                    let (row_id, peer_id, memory_id) = (row.id, &row.peer_id, &row.memory_id);
+                    let m = lazy_fmt(|f| write!(f, "{M_13A}{row_id}{M_13B}{peer_id}{M_13C}"));
+                    tracing::debug!(target: T, row_id, %peer_id, %memory_id, "{m}");
                 }
             } else {
                 let _ = sink
@@ -339,13 +256,8 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
                             .stamp("peer no longer in FederationConfig"),
                     )
                     .await;
-                tracing::warn!(
-                    target: PUSH_DLQ_TRACE_TARGET,
-                    row_id = row.id,
-                    peer_id = %row.peer_id,
-                    "replay: peer {} not in FederationConfig — leaving row pending",
-                    row.peer_id,
-                );
+                let (row_id, peer_id) = (row.id, &row.peer_id);
+                tracing::warn!(target: T, row_id, %peer_id, "{M_PEER}{peer_id}{M_14B}");
             }
             continue;
         };
@@ -373,29 +285,18 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
                     // pending — the next tick re-checks and still will not
                     // POST while the restore stands.
                     if let Err(e) = sink.mark_dlq_row_replayed(row.id, row.attempt_count).await {
-                        tracing::warn!(
-                            target: PUSH_DLQ_TRACE_TARGET,
-                            row_id = row.id,
-                            "replay: superseded erasure row {} could not be cleared \
-                             (non-fatal; stays pending, re-checked next tick): {e}",
-                            row.id,
-                        );
+                        let r = row.id;
+                        tracing::warn!(target: T, row_id = r, "{M_15A}{r}{M_15B}{e}");
                     }
-                    tracing::warn!(
-                        target: PUSH_DLQ_TRACE_TARGET,
-                        row_id = row.id,
-                        memory_id = %row.memory_id,
-                        peer_id = %row.peer_id,
-                        failed_at = %row.failed_at,
-                        "replay: pending DELETE for {} SUPERSEDED — the id is LIVE again \
-                         locally with a restore/re-store that POST-DATES the queued erasure \
-                         ({}), so the delete was NOT sent to peer {} (it would have destroyed \
-                         a just-restored replica — #2666/#2716). Re-issue the erasure if it \
-                         is still intended",
-                        row.memory_id,
-                        row.failed_at,
-                        row.peer_id,
-                    );
+                    let (row_id, memory_id, peer_id, failed_at) =
+                        (row.id, &row.memory_id, &row.peer_id, &row.failed_at);
+                    let m = lazy_fmt(|f| {
+                        write!(
+                            f,
+                            "{M_16A}{memory_id}{M_16B}{failed_at}{M_16C}{peer_id}{M_16D}"
+                        )
+                    });
+                    tracing::warn!(target: T, row_id, %memory_id, %peer_id, %failed_at, "{m}");
                     continue;
                 }
                 Ok(false) => {}
@@ -406,15 +307,9 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
                     // burning the attempt budget (this is not a delivery
                     // failure): "never cause unintentional data loss"
                     // OUTRANKS "purged content must not resurrect".
-                    tracing::warn!(
-                        target: PUSH_DLQ_TRACE_TARGET,
-                        row_id = row.id,
-                        memory_id = %row.memory_id,
-                        "replay: could not evaluate the restore-race guard for {} ({e}); \
-                         leaving the pending delete UNSENT this tick (fail-safe: never \
-                         destroy a possibly-restored replica) — retrying next tick (#2716)",
-                        row.memory_id,
-                    );
+                    let (row_id, memory_id) = (row.id, &row.memory_id);
+                    let m = memory_id;
+                    tracing::warn!(target: T, row_id, %memory_id, "{M_17A}{m}{M_LP}{e}{M_17C}");
                     continue;
                 }
             }
@@ -435,32 +330,18 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
             }
             Ok(ErasedStrip::AllErased) => {
                 if let Err(e) = sink.mark_dlq_row_replayed(row.id, row.attempt_count).await {
-                    tracing::warn!(
-                        target: PUSH_DLQ_TRACE_TARGET,
-                        row_id = row.id,
-                        "replay: erased store row {} could not be cleared (stays pending, \
-                         re-checked next tick): {e}",
-                        row.id,
-                    );
+                    let r = row.id;
+                    tracing::warn!(target: T, row_id = r, "{M_18A}{r}{M_18B}{e}");
                 }
-                tracing::warn!(
-                    target: PUSH_DLQ_TRACE_TARGET,
-                    row_id = row.id,
-                    memory_id = %row.memory_id,
-                    peer_id = %row.peer_id,
-                    "replay: {ERASED_STORE_ROW_REASON}",
-                );
+                let (row_id, memory_id, peer_id) = (row.id, &row.memory_id, &row.peer_id);
+                let r = ERASED_STORE_ROW_REASON;
+                tracing::warn!(target: T, row_id, %memory_id, %peer_id, "{M_19}{r}");
                 continue;
             }
             Err(e) => {
-                tracing::warn!(
-                    target: PUSH_DLQ_TRACE_TARGET,
-                    row_id = row.id,
-                    memory_id = %row.memory_id,
-                    "replay: could not evaluate the erased-id guard for {} ({e}); leaving \
-                     the row UNSENT this tick (fail-safe: never re-create an erased row) (#8744)",
-                    row.memory_id,
-                );
+                let (row_id, memory_id) = (row.id, &row.memory_id);
+                let m = memory_id;
+                tracing::warn!(target: T, row_id, %memory_id, "{M_20A}{m}{M_LP}{e}{M_20C}");
                 continue;
             }
         };
@@ -506,37 +387,24 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
                 // concurrent failure.
                 match sink.mark_dlq_row_replayed(row.id, row.attempt_count).await {
                     Ok(true) => {
-                        tracing::info!(
-                            target: PUSH_DLQ_TRACE_TARGET,
-                            row_id = row.id,
-                            memory_id = %row.memory_id,
-                            peer_id = %row.peer_id,
-                            "replay: peer {} acked for {} (DLQ row {} cleared)",
-                            row.peer_id,
-                            row.memory_id,
-                            row.id,
-                        );
+                        let (row_id, memory_id, peer_id) = (row.id, &row.memory_id, &row.peer_id);
+                        let m = lazy_fmt(|f| {
+                            write!(
+                                f,
+                                "{M_PEER}{peer_id}{M_21B}{memory_id}{M_21C}{row_id}{M_21D}"
+                            )
+                        });
+                        tracing::info!(target: T, row_id, %memory_id, %peer_id, "{m}");
                     }
                     Ok(false) => {
-                        tracing::warn!(
-                            target: PUSH_DLQ_TRACE_TARGET,
-                            row_id = row.id,
-                            peer_id = %row.peer_id,
-                            attempt_count = row.attempt_count,
-                            "replay: peer {} acked stale body for DLQ row {} but a \
-                             concurrent failure refreshed it mid-tick — leaving pending \
-                             so the newest body is re-delivered next tick",
-                            row.peer_id,
-                            row.id,
-                        );
+                        let (row_id, peer_id, attempt_count) =
+                            (row.id, &row.peer_id, row.attempt_count);
+                        let m = lazy_fmt(|f| write!(f, "{M_PEER}{peer_id}{M_22B}{row_id}{M_22C}"));
+                        tracing::warn!(target: T, row_id, %peer_id, attempt_count, "{m}");
                     }
                     Err(e) => {
-                        tracing::warn!(
-                            target: PUSH_DLQ_TRACE_TARGET,
-                            row_id = row.id,
-                            "replay: peer {} acked but mark_dlq_row_replayed failed: {e}",
-                            row.peer_id,
-                        );
+                        let (r, p) = (row.id, &row.peer_id);
+                        tracing::warn!(target: T, row_id = r, "{M_PEER}{p}{M_23B}{e}");
                     }
                 }
             }
@@ -553,23 +421,13 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
                             .stamp("replay observed id_drift on peer ack"),
                     )
                     .await;
-                tracing::warn!(
-                    target: PUSH_DLQ_TRACE_TARGET,
-                    row_id = row.id,
-                    "replay: peer {} returned id_drift on row {} — leaving pending",
-                    row.peer_id,
-                    row.id,
-                );
+                let (r, p) = (row.id, &row.peer_id);
+                tracing::warn!(target: T, row_id = r, "{M_PEER}{p}{M_24B}{r}{M_24C}");
             }
             AckOutcome::Fail(reason) => {
                 let _ = sink.bump_dlq_attempt(row.id, &reason).await;
-                tracing::debug!(
-                    target: PUSH_DLQ_TRACE_TARGET,
-                    row_id = row.id,
-                    "replay: peer {} still failing on row {}: {reason}",
-                    row.peer_id,
-                    row.id,
-                );
+                let (r, p) = (row.id, &row.peer_id);
+                tracing::debug!(target: T, row_id = r, "{M_PEER}{p}{M_25B}{r}{M_COL}{reason}");
             }
             // #1544 — a THROTTLE (peer 429: per-agent / federation quota
             // window) is retryable on its own once the window rolls. Do
@@ -582,14 +440,8 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
             // lands.
             AckOutcome::Throttled(reason) => {
                 let _ = sink.note_dlq_throttled(row.id, &reason).await;
-                tracing::debug!(
-                    target: PUSH_DLQ_TRACE_TARGET,
-                    row_id = row.id,
-                    "replay: peer {} throttled (429) on row {} — leaving pending without \
-                     burning a quarantine attempt: {reason}",
-                    row.peer_id,
-                    row.id,
-                );
+                let (r, p) = (row.id, &row.peer_id);
+                tracing::debug!(target: T, row_id = r, "{M_PEER}{p}{M_26B}{r}{M_26C}{reason}");
             }
         }
     }
@@ -608,14 +460,8 @@ async fn quarantine_out_of_scope_row(
     let stamped = crate::federation::dlq_class::DlqErrorClass::Permanent
         .stamp(&format!("{CAUSE_OUTBOUND_SCOPE}: {reason}"));
     if let Err(e) = sink.quarantine_dlq_row(row.id, &stamped).await {
-        tracing::warn!(
-            target: PUSH_DLQ_TRACE_TARGET,
-            row_id = row.id,
-            peer_id = %row.peer_id,
-            "replay: out-of-scope row {} could not be quarantined ({e}); it stays \
-             pending and is refused again next tick (never sent)",
-            row.id,
-        );
+        let (row_id, peer_id) = (row.id, &row.peer_id);
+        tracing::warn!(target: T, row_id, %peer_id, "{M_27A}{row_id}{M_27B}{e}{M_27C}");
         return;
     }
     crate::metrics::registry()
@@ -625,15 +471,8 @@ async fn quarantine_out_of_scope_row(
         .federation_push_dlq_quarantined_by_cause
         .with_label_values(&[classify_quarantine_cause(&stamped)])
         .inc();
-    tracing::warn!(
-        target: PUSH_DLQ_TRACE_TARGET,
-        row_id = row.id,
-        peer_id = %row.peer_id,
-        memory_id = %row.memory_id,
-        "replay: row {} quarantined: outside the peer's outbound scope ({reason}); \
-         kept, never sent, re-drivable after the scope is widened",
-        row.id,
-    );
+    let (row_id, r, peer_id, memory_id) = (row.id, row.id, &row.peer_id, &row.memory_id);
+    tracing::warn!(target: T, row_id, %peer_id, %memory_id, "{M_ROW}{r}{M_28B}{reason}{M_28C}");
 }
 
 /// #2446 — `last_error` stamped on a per-peer row minted by expanding an
@@ -668,14 +507,8 @@ async fn expand_erasure_sentinel_row(
                 "erasure sentinel collides with a configured peer id; refusing to fan out",
             )
             .await;
-        tracing::error!(
-            target: PUSH_DLQ_TRACE_TARGET,
-            row_id = row.id,
-            memory_id = %row.memory_id,
-            "replay: a configured peer id equals the reserved erasure sentinel {sentinel} — \
-             REFUSING to expand row {} (rename the peer; the erasure stays queued, not lost)",
-            row.id,
-        );
+        let (row_id, memory_id) = (row.id, &row.memory_id);
+        tracing::error!(target: T, row_id, %memory_id, "{M_29A}{sentinel}{M_29B}{row_id}{M_29C}");
         return;
     }
     // The DAEMON owns the federation identity, so the canonical delete
@@ -723,14 +556,11 @@ async fn expand_erasure_sentinel_row(
         )
         .await
     {
-        Ok(SentinelExpansion::Expanded(n)) => tracing::info!(
-            target: PUSH_DLQ_TRACE_TARGET,
-            row_id = row.id,
-            memory_id = %row.memory_id,
-            peers = n,
-            "replay: expanded queued erasure for {} into {n} per-peer delete row(s) (#2446)",
-            row.memory_id,
-        ),
+        Ok(SentinelExpansion::Expanded(n)) => {
+            let (row_id, memory_id) = (row.id, &row.memory_id);
+            let m = memory_id;
+            tracing::info!(target: T, row_id, %memory_id, peers = n, "{M_30A}{m}{M_30B}{n}{M_30C}");
+        }
         Ok(SentinelExpansion::SupersededByLiveRow) => {
             // #2716 (CB-12) — a supersede is a data-integrity event, never
             // silent: it CANCELS an erasure the caller requested. LOUD
@@ -740,24 +570,14 @@ async fn expand_erasure_sentinel_row(
             crate::metrics::registry()
                 .federation_erasure_superseded
                 .inc();
-            tracing::warn!(
-                target: PUSH_DLQ_TRACE_TARGET,
-                row_id = row.id,
-                memory_id = %row.memory_id,
-                "replay: queued erasure for {} SUPERSEDED — the id is LIVE again locally with \
-                 an `updated_at` that POST-DATES the erasure (an archive restore or an \
-                 authorized re-store), so the delete was NOT fanned out. An LWW resurrection \
-                 (older `updated_at`) would instead PROCEED. Re-issue the erasure if it is \
-                 still intended (#2446/#2716)",
-                row.memory_id,
-            );
+            let (row_id, memory_id) = (row.id, &row.memory_id);
+            let m = memory_id;
+            tracing::warn!(target: T, row_id, %memory_id, "{M_31A}{m}{M_31B}");
         }
-        Ok(SentinelExpansion::Contended) => tracing::debug!(
-            target: PUSH_DLQ_TRACE_TARGET,
-            row_id = row.id,
-            "replay: erasure sentinel row {} changed mid-tick — retrying next tick",
-            row.id,
-        ),
+        Ok(SentinelExpansion::Contended) => {
+            let r = row.id;
+            tracing::debug!(target: T, row_id = r, "{M_32A}{r}{M_32B}");
+        }
         Err(e) => {
             let _ = sink
                 .bump_dlq_attempt(
@@ -770,13 +590,8 @@ async fn expand_erasure_sentinel_row(
                         .stamp(&format!("erasure sentinel expansion failed: {e}")),
                 )
                 .await;
-            tracing::warn!(
-                target: PUSH_DLQ_TRACE_TARGET,
-                row_id = row.id,
-                memory_id = %row.memory_id,
-                "replay: failed to expand erasure sentinel row {}: {e}",
-                row.id,
-            );
+            let (row_id, memory_id) = (row.id, &row.memory_id);
+            tracing::warn!(target: T, row_id, %memory_id, "{M_33A}{row_id}{M_COL}{e}");
         }
     }
 }
@@ -798,32 +613,15 @@ async fn refresh_depth_gauge(sink: &dyn FederationDlqSink) {
             let now_over = i64::from(depth >= threshold);
             let was_over = DLQ_DEPTH_OVER_THRESHOLD.swap(now_over, Ordering::Relaxed);
             if now_over == 1 && was_over == 0 {
-                tracing::warn!(
-                    target: PUSH_DLQ_TRACE_TARGET,
-                    depth,
-                    threshold,
-                    "federation push-DLQ depth {depth} crossed the alert threshold \
-                     {threshold} — pushes are backing up. Common cause: a peer-side \
-                     per-agent quota (429) throttle on a corpus-scale federation; the \
-                     replayer drains automatically once admitted, or raise \
-                     AI_MEMORY_MAX_MEMORIES_PER_DAY (tune the alarm via \
-                     AI_MEMORY_FED_DLQ_DEPTH_WARN_THRESHOLD). #1544",
-                );
+                let (d, t) = (depth, threshold);
+                tracing::warn!(target: T, depth, threshold, "{M_34A}{d}{M_34B}{t}{M_34C}");
             } else if now_over == 0 && was_over == 1 {
-                tracing::info!(
-                    target: PUSH_DLQ_TRACE_TARGET,
-                    depth,
-                    threshold,
-                    "federation push-DLQ depth recovered below the alert threshold \
-                     {threshold} (now {depth})"
-                );
+                let (d, t) = (depth, threshold);
+                tracing::info!(target: T, depth, threshold, "{M_35A}{t}{M_35B}{d}{M_35C}");
             }
         }
         Err(e) => {
-            tracing::warn!(
-                target: PUSH_DLQ_TRACE_TARGET,
-                "replay: failed to refresh federation_push_dlq_depth: {e}"
-            );
+            tracing::warn!(target: T, "{M_36}{e}");
         }
     }
     // #3654 — the same tick refreshes the per-peer backlog. On error the
@@ -831,9 +629,146 @@ async fn refresh_depth_gauge(sink: &dyn FederationDlqSink) {
     // zeroed, and the aggregate gauge above still carries the total.
     match sink.pending_dlq_backlog_by_peer().await {
         Ok(backlog) => crate::federation::freshness::record_push_dlq_backlog(&backlog),
-        Err(e) => tracing::debug!(
-            target: PUSH_DLQ_TRACE_TARGET,
-            "replay: per-peer federation_push_dlq backlog not refreshed: {e}"
-        ),
+        Err(e) => tracing::debug!(target: T, "{M_37}{e}"),
     }
 }
+
+const T: &str = PUSH_DLQ_TRACE_TARGET;
+
+struct LazyFmt<F>(F);
+
+impl<F: Fn(&mut std::fmt::Formatter<'_>) -> std::fmt::Result> std::fmt::Display for LazyFmt<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (self.0)(f)
+    }
+}
+
+fn lazy_fmt<F: Fn(&mut std::fmt::Formatter<'_>) -> std::fmt::Result>(f: F) -> LazyFmt<F> {
+    LazyFmt(f)
+}
+
+fn log_quarantined(row: &FederationPushDlqRow, cause: &str) {
+    let (row_id, peer_id, memory_id) = (row.id, &row.peer_id, &row.memory_id);
+    if cause == "quota" {
+        // Operator-actionable: name the remediation explicitly.
+        // (Post-#1544 a 429 is a Throttle that never burns an
+        // attempt, so reaching quarantine via a quota cause means
+        // a peer-side throttle the leader cannot classify — still
+        // recoverable by raising the cap or waiting for the reset.)
+        tracing::warn!(target: T, row_id, %peer_id, %memory_id, cause, "{M_ROW}{row_id}{M_10B}");
+    } else {
+        let attempt_count = row.attempt_count;
+        let m = lazy_fmt(|f| {
+            write!(
+                f,
+                "{M_ROW}{row_id}{M_11B}{attempt_count}{M_11C}{MAX_REPLAY_ATTEMPTS}{M_11D}{cause}{M_11E}"
+            )
+        });
+        tracing::warn!(target: T, row_id, %peer_id, %memory_id, attempt_count, cause, "{m}");
+    }
+}
+
+const M_PEER: &str = "replay: peer ";
+const M_ROW: &str = "replay: row ";
+const M_LP: &str = " (";
+const M_COL: &str = ": ";
+const M_01A: &str = "replay: re-driving ";
+const M_01B: &str = " out-of-scope DLQ row(s) under the current outbound scope";
+const M_02: &str = "replay: redrive_out_of_scope_quarantine failed; the rows stay quarantined: ";
+const M_03A: &str = "replay: un-quarantined ";
+const M_03B: &str = " throttle-stalled (429) DLQ row(s) for retry";
+const M_04: &str = "replay: reset_throttled_quarantine failed (non-fatal): ";
+const M_05A: &str = "replay: pruned ";
+const M_05B: &str = " acknowledged push-DLQ row(s) older than ";
+const M_05C: &str = "s (#9624)";
+const M_06: &str = "replay: prune_replayed_dlq_rows failed (non-fatal): ";
+const M_07A: &str = "replay_federation_push_dlq: pending count failed (";
+const M_07B: &str = "); using fixed batch ";
+const M_08: &str = "replay_federation_push_dlq: failed to load pending rows: ";
+const M_09A: &str = "federation: replay_federation_push_dlq draining ";
+const M_09B: &str = " row(s)";
+const M_10B: &str = " quarantined with a QUOTA (429) cause — raise AI_MEMORY_MAX_MEMORIES_PER_DAY \
+    on the peer or wait for the daily quota window to reset; the row will converge once admitted \
+    (#1544)";
+const M_11B: &str = " quarantined after ";
+const M_11C: &str = " attempts (ceiling ";
+const M_11D: &str = ", cause=";
+const M_11E: &str = "); no CLI drain surface ships at v0.7.0 — see docs/TROUBLESHOOTING.md \
+    §federation-push-DLQ for the data-layer drain procedure (#1578)";
+const M_12A: &str = "replay: DLQ row ";
+const M_12B: &str = " is keyed by a PRE-#2442 POSITIONAL peer id (";
+const M_12C: &str = ") — the --quorum-peers flag INDEX, written by an older binary. This binary \
+    keys by stable peer identity, so the row has no live endpoint. It will NOT be auto-remapped: \
+    `peer-N` -> peers[N] is only correct if your peer list never changed, and an upgrade is \
+    exactly when it does, so guessing would deliver this write to the WRONG HOST (that is #2442 \
+    itself). WHAT IS LOST IF YOU DO NOTHING: after ";
+const M_12D: &str = " attempts these rows stop being retried; the payloads are RETAINED, never \
+    deleted, but the writes stay undelivered until the peer's own /sync/since catch-up carries \
+    them. REMEDIATION: see docs/TROUBLESHOOTING.md §federation-push-DLQ — it gives the \
+    operator-gated re-key (which MUST also reset attempt_count) and the one-liner that computes a \
+    peer's stable id from its URL. This warning fires ONCE per process; the per-row detail is at \
+    debug level and the ai_memory_federation_push_dlq_legacy_positional_total counter tracks the \
+    volume.";
+const M_13A: &str = "replay: skipping DLQ row ";
+const M_13B: &str = " — pre-#2442 positional peer id ";
+const M_13C: &str = " (see the once-per-process WARN above)";
+const M_14B: &str = " not in FederationConfig — leaving row pending";
+const M_15A: &str = "replay: superseded erasure row ";
+const M_15B: &str = " could not be cleared (non-fatal; stays pending, re-checked next tick): ";
+const M_16A: &str = "replay: pending DELETE for ";
+const M_16B: &str = " SUPERSEDED — the id is LIVE again locally with a restore/re-store that \
+    POST-DATES the queued erasure (";
+const M_16C: &str = "), so the delete was NOT sent to peer ";
+const M_16D: &str = " (it would have destroyed a just-restored replica — #2666/#2716). Re-issue \
+    the erasure if it is still intended";
+const M_17A: &str = "replay: could not evaluate the restore-race guard for ";
+const M_17C: &str = "); leaving the pending delete UNSENT this tick (fail-safe: never destroy a \
+    possibly-restored replica) — retrying next tick (#2716)";
+const M_18A: &str = "replay: erased store row ";
+const M_18B: &str = " could not be cleared (stays pending, re-checked next tick): ";
+const M_19: &str = "replay: ";
+const M_20A: &str = "replay: could not evaluate the erased-id guard for ";
+const M_20C: &str = "); leaving the row UNSENT this tick (fail-safe: never re-create an erased \
+    row) (#8744)";
+const M_21B: &str = " acked for ";
+const M_21C: &str = " (DLQ row ";
+const M_21D: &str = " cleared)";
+const M_22B: &str = " acked stale body for DLQ row ";
+const M_22C: &str = " but a concurrent failure refreshed it mid-tick — leaving pending so the \
+    newest body is re-delivered next tick";
+const M_23B: &str = " acked but mark_dlq_row_replayed failed: ";
+const M_24B: &str = " returned id_drift on row ";
+const M_24C: &str = " — leaving pending";
+const M_25B: &str = " still failing on row ";
+const M_26B: &str = " throttled (429) on row ";
+const M_26C: &str = " — leaving pending without burning a quarantine attempt: ";
+const M_27A: &str = "replay: out-of-scope row ";
+const M_27B: &str = " could not be quarantined (";
+const M_27C: &str = "); it stays pending and is refused again next tick (never sent)";
+const M_28B: &str = " quarantined: outside the peer's outbound scope (";
+const M_28C: &str = "); kept, never sent, re-drivable after the scope is widened";
+const M_29A: &str = "replay: a configured peer id equals the reserved erasure sentinel ";
+const M_29B: &str = " — REFUSING to expand row ";
+const M_29C: &str = " (rename the peer; the erasure stays queued, not lost)";
+const M_30A: &str = "replay: expanded queued erasure for ";
+const M_30B: &str = " into ";
+const M_30C: &str = " per-peer delete row(s) (#2446)";
+const M_31A: &str = "replay: queued erasure for ";
+const M_31B: &str = " SUPERSEDED — the id is LIVE again locally with an `updated_at` that \
+    POST-DATES the erasure (an archive restore or an authorized re-store), so the delete was NOT \
+    fanned out. An LWW resurrection (older `updated_at`) would instead PROCEED. Re-issue the \
+    erasure if it is still intended (#2446/#2716)";
+const M_32A: &str = "replay: erasure sentinel row ";
+const M_32B: &str = " changed mid-tick — retrying next tick";
+const M_33A: &str = "replay: failed to expand erasure sentinel row ";
+const M_34A: &str = "federation push-DLQ depth ";
+const M_34B: &str = " crossed the alert threshold ";
+const M_34C: &str = " — pushes are backing up. Common cause: a peer-side per-agent quota (429) \
+    throttle on a corpus-scale federation; the replayer drains automatically once admitted, or \
+    raise AI_MEMORY_MAX_MEMORIES_PER_DAY (tune the alarm via \
+    AI_MEMORY_FED_DLQ_DEPTH_WARN_THRESHOLD). #1544";
+const M_35A: &str = "federation push-DLQ depth recovered below the alert threshold ";
+const M_35B: &str = " (now ";
+const M_35C: &str = ")";
+const M_36: &str = "replay: failed to refresh federation_push_dlq_depth: ";
+const M_37: &str = "replay: per-peer federation_push_dlq backlog not refreshed: ";

@@ -13,6 +13,37 @@ use super::pending_scope::{
 use super::push_types::{MutationLanes, SyncPushApplyContext, SyncPushCounters};
 use super::wire_types::ATTESTATION_TRACE_TARGET;
 
+const T: &str = ATTESTATION_TRACE_TARGET;
+const TT: &str = crate::federation::inbound_taint::TRACE_TARGET;
+const C: &str = crate::federation::receive_auth::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE;
+const M_A: &str = "sync_push: refusing federated deletion of ";
+const M_B: &str = " — the target row's namespace is UNRESOLVABLE on this node, so the scope gate cannot decide (#1934/#2488 fail-closed). This row cannot be federated-deleted until the read succeeds; investigate the storage error rather than the peer's scope.";
+const M_3A: &str = "sync_push: archive pre-resolve failed for ";
+const M_3B: &str = "; refusing the archive (#2447 fail-closed)";
+const M_5A: &str = "sync_push: restore pre-resolve failed for ";
+const M_5B: &str = "; refusing the restore (#2447 fail-closed)";
+const M_7: &str = "sync_push: refusing federated link — source namespace unresolvable (#2489)";
+const M_8: &str = "sync_push: refusing federated link — target namespace unresolvable (#2489)";
+const M_9: &str =
+    "sync_push: refusing federated link — endpoint missing so scope cannot decide (#2489)";
+const M_LA: &str = "sync_push: signature rejected for link (";
+const M_LB: &str = ") from observed_by=";
+const M_11: &str = "sync_push (sqlite): post-link ancestor taint propagation failed";
+const M_12: &str = "sync_push: create_link_inbound failed (";
+const M_13: &str = "sync_push: refusing federated pendings entry with non-pending status (#2529) — use pending_decisions[] to converge decisions";
+const M_14: &str = "sync_push: refusing federated pendings entry with non-object payload (#4445)";
+const M_P: &str = "sync_push: peer not authorized to inject a pending action attributed to requested_by (#1920) — skipping";
+const M_16: &str = "sync_push: refusing federated pendings entry — local governance row unresolvable (#2478/#2529 fail-closed)";
+const M_17: &str = "sync_push: refusing federated pendings upsert — local row is already decided (#2529); decisions converge via pending_decisions[]";
+const M_19: &str = "sync_push: refusing federated pending decision — the target governance row is UNRESOLVABLE on this node, so the namespaces its execution would touch cannot be resolved (#2478 fail-closed).";
+const M_20: &str = "sync_push: pending action is approved but carries no execution marker; its effect cannot be proven landed (#4345)";
+const M_R: &str =
+    "sync_push: refusing forged / unauthorized / conflicting federated approval (#1920): ";
+const M_22: &str = "sync_push: approve_execute_pending_action failed for ";
+const M_23: &str = "sync_push: refusing federated pending REJECT — local governance row unresolvable (#2532 fail-closed)";
+const M_24: &str = "sync_push: refusing federated pending REJECT — peer not authorized for the pending's effect namespaces (#2532); unauthorized veto closed";
+const M_25: &str = "sync_push: decide_pending_action (reject) failed for ";
+
 /// SQLite `/sync/push` by-id mutation and governance-pending stages:
 /// deletions, archives, restores, links, pending actions, and pending decisions.
 pub(super) fn apply_inbound_mutations(
@@ -127,17 +158,8 @@ pub(super) fn apply_inbound_mutations(
                         continue;
                     }
                     Err(e) => {
-                        tracing::warn!(
-                            target: ATTESTATION_TRACE_TARGET,
-                            memory_id = %del_id,
-                            cause = crate::federation::receive_auth::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE,
-                            error = %e,
-                            "sync_push: refusing federated deletion of {del_id} — the target \
-                             row's namespace is UNRESOLVABLE on this node, so the scope gate \
-                             cannot decide (#1934/#2488 fail-closed). This row cannot be \
-                             federated-deleted until the read succeeds; investigate the \
-                             storage error rather than the peer's scope."
-                        );
+                        let id = del_id;
+                        tracing::warn!(target:T,memory_id=%id,cause=C,error=%e,"{M_A}{id}{M_B}");
                         skipped += 1;
                         continue;
                     }
@@ -209,12 +231,7 @@ pub(super) fn apply_inbound_mutations(
                     continue;
                 }
                 Err(e) => {
-                    tracing::warn!(
-                        target: ATTESTATION_TRACE_TARGET,
-                        memory_id = %arch_id,
-                        "sync_push: archive pre-resolve failed for {arch_id}: {e}; \
-                         refusing the archive (#2447 fail-closed)"
-                    );
+                    tracing::warn!(target:T,memory_id=%arch_id,"{M_3A}{arch_id}: {e}{M_3B}");
                     skipped += 1;
                     continue;
                 }
@@ -284,12 +301,7 @@ pub(super) fn apply_inbound_mutations(
                     continue;
                 }
                 Err(e) => {
-                    tracing::warn!(
-                        target: ATTESTATION_TRACE_TARGET,
-                        memory_id = %res_id,
-                        "sync_push: restore pre-resolve failed for {res_id}: {e}; \
-                         refusing the restore (#2447 fail-closed)"
-                    );
+                    tracing::warn!(target:T,memory_id=%res_id,"{M_5A}{res_id}: {e}{M_5B}");
                     skipped += 1;
                     continue;
                 }
@@ -365,12 +377,7 @@ pub(super) fn apply_inbound_mutations(
             let src_ns = match probe(&link.source_id) {
                 Ok(ns) => ns,
                 Err(e) => {
-                    tracing::warn!(
-                        target: ATTESTATION_TRACE_TARGET,
-                        memory_id = %link.source_id,
-                        error = %e,
-                        "sync_push: refusing federated link — source namespace unresolvable (#2489)"
-                    );
+                    tracing::warn!(target:T,memory_id=%link.source_id,error=%e,"{M_7}");
                     skipped += 1;
                     continue;
                 }
@@ -378,24 +385,15 @@ pub(super) fn apply_inbound_mutations(
             let dst_ns = match probe(&link.target_id) {
                 Ok(ns) => ns,
                 Err(e) => {
-                    tracing::warn!(
-                        target: ATTESTATION_TRACE_TARGET,
-                        memory_id = %link.target_id,
-                        error = %e,
-                        "sync_push: refusing federated link — target namespace unresolvable (#2489)"
-                    );
+                    tracing::warn!(target:T,memory_id=%link.target_id,error=%e,"{M_8}");
                     skipped += 1;
                     continue;
                 }
             };
             // Missing endpoint under Layer 1: fail closed (cannot prove scope).
             if needs_stored && (src_ns.is_none() || dst_ns.is_none()) {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    source_id = %link.source_id,
-                    target_id = %link.target_id,
-                    "sync_push: refusing federated link — endpoint missing so scope cannot decide (#2489)"
-                );
+                let (sr, tg) = (&link.source_id, &link.target_id);
+                tracing::warn!(target:T,source_id=%sr,target_id=%tg,"{M_9}");
                 skipped += 1;
                 continue;
             }
@@ -443,14 +441,9 @@ pub(super) fn apply_inbound_mutations(
                                 // the operator's signal that a peer is
                                 // misbehaving (or that a key rotation
                                 // got out of sync).
-                                tracing::warn!(
-                                    "sync_push: signature rejected for link \
-                                     ({} -> {} / {}) from observed_by={}: {e}",
-                                    link.source_id,
-                                    link.target_id,
-                                    link.relation,
-                                    observed_by
-                                );
+                                let (sr, tg) = (&link.source_id, &link.target_id);
+                                let (rl, ob) = (&link.relation, observed_by);
+                                tracing::warn!("{M_LA}{sr} -> {tg} / {rl}{M_LB}{ob}: {e}");
                                 skipped += 1;
                                 continue;
                             }
@@ -490,22 +483,13 @@ pub(super) fn apply_inbound_mutations(
                         link.relation.as_str(),
                     )
                 {
-                    tracing::warn!(
-                        target: crate::federation::inbound_taint::TRACE_TARGET,
-                        source_id = %link.source_id,
-                        target_id = %link.target_id,
-                        error = %e,
-                        "sync_push (sqlite): post-link ancestor taint propagation failed"
-                    );
+                    let (sr, tg) = (&link.source_id, &link.target_id);
+                    tracing::warn!(target:TT,source_id=%sr,target_id=%tg,error=%e,"{M_11}");
                 }
             }
             Err(e) => {
-                tracing::warn!(
-                    "sync_push: create_link_inbound failed ({} -> {} / {}): {e}",
-                    link.source_id,
-                    link.target_id,
-                    link.relation
-                );
+                let (sr, tg, rl) = (&link.source_id, &link.target_id, &link.relation);
+                tracing::warn!("{M_12}{sr} -> {tg} / {rl}): {e}");
                 skipped += 1;
             }
         }
@@ -529,24 +513,14 @@ pub(super) fn apply_inbound_mutations(
         // Refuse wire rows that already claim a terminal status, so a peer
         // cannot inject a pre-approved/rejected row and skip the decision path.
         if pa.status != PENDING_STATUS_PENDING {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                pending_id = %pa.id,
-                status = %pa.status,
-                "sync_push: refusing federated pendings entry with non-pending status \
-                 (#2529) — use pending_decisions[] to converge decisions"
-            );
+            tracing::warn!(target:T,pending_id=%pa.id,status=%pa.status,"{M_13}");
             skipped += 1;
             continue;
         }
         // #4445 — reject non-object pending payloads so SQLite `json_set`
         // cannot silently erase `$.__effect_applied_at` on convergence.
         if !pa.payload.is_object() {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                pending_id = %pa.id,
-                "sync_push: refusing federated pendings entry with non-object payload (#4445)"
-            );
+            tracing::warn!(target:T,pending_id=%pa.id,"{M_14}");
             skipped += 1;
             continue;
         }
@@ -555,15 +529,9 @@ pub(super) fn apply_inbound_mutations(
         // action attributed to an arbitrary `requested_by` (or a forged
         // payload author) and then approve+execute it in the same request.
         if !pending_author_authorized(pa, &body.sender_agent_id, &attest_cfg, peer_header_owned) {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                pending_id = %pa.id,
-                requested_by = %pa.requested_by,
-                sender = %body.sender_agent_id,
-                peer_id = %peer_header_owned.unwrap_or(""),
-                "sync_push: peer not authorized to inject a pending action attributed to \
-                 requested_by (#1920) — skipping"
-            );
+            let (id, rq) = (&pa.id, &pa.requested_by);
+            let (sd, pr) = (&body.sender_agent_id, peer_header_owned.unwrap_or(""));
+            tracing::warn!(target:T,pending_id=%id,requested_by=%rq,sender=%sd,peer_id=%pr,"{M_P}");
             skipped += 1;
             continue;
         }
@@ -571,14 +539,7 @@ pub(super) fn apply_inbound_mutations(
         let local_pending = match db::get_pending_action(conn, &pa.id) {
             Ok(row) => row,
             Err(e) => {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    pending_id = %pa.id,
-                    cause = crate::federation::receive_auth::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE,
-                    error = %e,
-                    "sync_push: refusing federated pendings entry — local governance row \
-                     unresolvable (#2478/#2529 fail-closed)"
-                );
+                tracing::warn!(target:T,pending_id=%pa.id,cause=C,error=%e,"{M_16}");
                 skipped += 1;
                 continue;
             }
@@ -587,13 +548,7 @@ pub(super) fn apply_inbound_mutations(
         // Refuse resurrection / clobber of decided_by / approvals / status.
         if let Some(ref existing) = local_pending {
             if existing.status != PENDING_STATUS_PENDING {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    pending_id = %pa.id,
-                    local_status = %existing.status,
-                    "sync_push: refusing federated pendings upsert — local row is already \
-                     decided (#2529); decisions converge via pending_decisions[]"
-                );
+                tracing::warn!(target:T,pending_id=%pa.id,local_status=%existing.status,"{M_17}");
                 skipped += 1;
                 continue;
             }
@@ -727,15 +682,7 @@ pub(super) fn apply_inbound_mutations(
                     continue;
                 }
                 Err(e) => {
-                    tracing::warn!(
-                        target: ATTESTATION_TRACE_TARGET,
-                        pending_id = %dec.id,
-                        cause = crate::federation::receive_auth::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE,
-                        error = %e,
-                        "sync_push: refusing federated pending decision — the target \
-                         governance row is UNRESOLVABLE on this node, so the namespaces its \
-                         execution would touch cannot be resolved (#2478 fail-closed)."
-                    );
+                    tracing::warn!(target:T,pending_id=%dec.id,cause=C,error=%e,"{M_19}");
                     skipped += 1;
                     continue;
                 }
@@ -806,22 +753,12 @@ pub(super) fn apply_inbound_mutations(
                 // retry cannot change it) but never reported as a verified
                 // converge; `doctor` counts these rows.
                 Ok(db::FederatedApproveOutcome::AlreadyApprovedUnmarked) => {
-                    tracing::warn!(
-                        pending_id = %dec.id,
-                        "sync_push: pending action is approved but carries no execution \
-                         marker; its effect cannot be proven landed (#4345)"
-                    );
+                    tracing::warn!(pending_id=%dec.id,"{M_20}");
                     noop += 1;
                 }
                 Ok(db::FederatedApproveOutcome::Refused(reason)) => {
-                    tracing::warn!(
-                        target: ATTESTATION_TRACE_TARGET,
-                        pending_id = %dec.id,
-                        decider = %dec.decider,
-                        bound_decider = %bound_decider,
-                        "sync_push: refusing forged / unauthorized / conflicting federated \
-                         approval (#1920): {reason}"
-                    );
+                    let (i, d, b, r) = (&dec.id, &dec.decider, &bound_decider, reason);
+                    tracing::warn!(target:T,pending_id=%i,decider=%d,bound_decider=%b,"{M_R}{r}");
                     skipped += 1;
                 }
                 Err(e) => {
@@ -829,10 +766,7 @@ pub(super) fn apply_inbound_mutations(
                     // stays `pending`), so the sender's retry re-runs the unit.
                     // #2478 — counted `skipped` so the sender never ACKs a write
                     // that does not exist here.
-                    tracing::warn!(
-                        "sync_push: approve_execute_pending_action failed for {}: {e}",
-                        dec.id
-                    );
+                    tracing::warn!("{M_22}{}: {e}", dec.id);
                     skipped += 1;
                 }
             }
@@ -856,14 +790,7 @@ pub(super) fn apply_inbound_mutations(
                     continue;
                 }
                 Err(e) => {
-                    tracing::warn!(
-                        target: ATTESTATION_TRACE_TARGET,
-                        pending_id = %dec.id,
-                        cause = crate::federation::receive_auth::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE,
-                        error = %e,
-                        "sync_push: refusing federated pending REJECT — local governance \
-                         row unresolvable (#2532 fail-closed)"
-                    );
+                    tracing::warn!(target:T,pending_id=%dec.id,cause=C,error=%e,"{M_23}");
                     skipped += 1;
                     continue;
                 }
@@ -879,13 +806,7 @@ pub(super) fn apply_inbound_mutations(
                     require_push_ns_scope,
                 )
             {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    pending_id = %dec.id,
-                    namespace = %pa.namespace,
-                    "sync_push: refusing federated pending REJECT — peer not authorized \
-                     for the pending's effect namespaces (#2532); unauthorized veto closed"
-                );
+                tracing::warn!(target:T,pending_id=%dec.id,namespace=%pa.namespace,"{M_24}");
                 skipped += 1;
                 continue;
             }
@@ -899,10 +820,7 @@ pub(super) fn apply_inbound_mutations(
                 Ok(true) => pending_decisions_applied += 1,
                 Ok(false) => noop += 1, // already decided — converged state
                 Err(e) => {
-                    tracing::warn!(
-                        "sync_push: decide_pending_action (reject) failed for {}: {e}",
-                        dec.id
-                    );
+                    tracing::warn!("{M_25}{}: {e}", dec.id);
                     skipped += 1;
                 }
             }

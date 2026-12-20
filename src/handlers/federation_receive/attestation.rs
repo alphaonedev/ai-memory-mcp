@@ -8,6 +8,28 @@ use crate::models::Memory;
 
 use super::wire_types::ATTESTATION_TRACE_TARGET;
 
+const T: &str = ATTESTATION_TRACE_TARGET;
+const QT: &str = "federation.quarantine.unattributed";
+const M_1: &str = "sync_push: peer not authorized to author as claimed agent_id (#1464); re-attributing the row to the sender";
+const M_2: &str = "sync_push: peer not authorized to reject-as the claimed decider (#2720 F-12); rebinding the decision actor to the attested sender so the signed audit trail records the real actor";
+const M_3: &str = "sync_push: peer not authorized to relay a signal authored as from_agent — skipping (#1843); batch survives";
+const M_4: &str = "sync_push: AI_MEMORY_FED_REQUIRE_SIGNAL_SIG set but signal is not validly signed by from_agent's enrolled key — skipping (#1843)";
+const M_5A: &str = "federation: timestamp-specific bound-key lookup FAILED for ";
+const M_5B: &str = " — treating as unenrolled for this row (it can only land `claimed` / be quarantined, never mis-attested), with NO unversioned fallback. Check database health and key-history integrity (#3145/#3464).";
+const M_6: &str = "federated _agents public-key binding stripped: peer transport is not proof of possession or lineage (#3464)";
+const M_7A: &str = "sync_push: honored third-party relay refused — ORIGIN author has no locally-enrolled key to verify the propagated write_signature against; enroll author ";
+const M_7B: &str = "'s Ed25519 key at this node (unenrolled_author_strict, #1464/#1801→#1954)";
+const M_8A: &str = "sync_push: relayed write refused — author ";
+const M_8B: &str = " IS enrolled here, but NO agent_pubkey_history version is live at the SIGNED created_at (skew-expanded), and an authoritative history never falls back to the current key. Re-enrolling changes nothing: the author must bind its key BEFORE it signs (no_eligible_key_at_created_at, #3464/#3502)";
+const M_9: &str = "sync_push: honored third-party relay refused — no metadata.write_signature present under the strict flip (author must EMIT the signature at store time, #1801→#1954)";
+const M_10: &str = "sync_push: per-write content attestation failed; rejecting memory (#1464)";
+const M_11: &str = "federation pull: author-less inbound memory refused under AI_MEMORY_FED_REQUIRE_WRITE_SIG=1 (#10646 G-04); skipping row";
+const M_12: &str = "federation pull: author-less inbound self-asserted agent_attested — downgraded to claimed (Wave-2 B4)";
+const M_13: &str = "federation pull: per-write content attestation failed — refusing forged/unverifiable inbound memory (#2715 B-4); skipping this row, the batch survives and re-pull is harmless";
+const M_14: &str = "federation receive: normalised a node-local containment overlay on an inbound row (lifecycle -> open when contaminated/quarantined; metadata.contamination dropped) — containment is node-local and never adopted from the wire (#3266 item 3 R2.3)";
+const M_15: &str = "sync_push: quarantined provenance-less inbound relayed memory (AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED #123 / #1948) — stored lifecycle_state=quarantined, hidden from local reads until dequarantine-on-attest or operator dequarantine (#2966)";
+const M_16: &str = "federation receive: attested inbound merged into a different local row via the (title, namespace) slot — route-OUT dequarantine skipped; that row's node-local containment is preserved (#3901)";
+
 /// v0.7.0 S6-M2 / #1464 (v0.8.0, P0, security-high) — resolve the
 /// quota + ownership attribution for an inbound federated memory, gating
 /// the claimed `metadata.agent_id` against the operator's per-peer
@@ -114,15 +136,13 @@ pub(in crate::handlers) fn resolve_inbound_attribution(
         return claimed;
     }
     // Unauthorized relayed claim: do not trust it for quota OR ownership.
-    tracing::warn!(
-        target: ATTESTATION_TRACE_TARGET,
-        memory_id = %to_insert.id,
-        claimed_agent = %claimed,
-        sender = %sender_agent_id,
-        peer_id = %peer_id.unwrap_or(""),
-        "sync_push: peer not authorized to author as claimed agent_id (#1464); \
-         re-attributing the row to the sender"
+    let (id, cl, sd, pr) = (
+        &to_insert.id,
+        &claimed,
+        sender_agent_id,
+        peer_id.unwrap_or(""),
     );
+    tracing::warn!(target:T,memory_id=%id,claimed_agent=%cl,sender=%sd,peer_id=%pr,"{M_1}");
     if let Some(obj) = to_insert.metadata.as_object_mut() {
         obj.insert(
             crate::META_KEY_AGENT_ID.to_string(),
@@ -235,15 +255,8 @@ pub(in crate::handlers) fn resolve_inbound_decider(
     if authorized {
         return claimed_decider.to_string();
     }
-    tracing::warn!(
-        target: ATTESTATION_TRACE_TARGET,
-        claimed_decider = %claimed_decider,
-        sender = %sender_agent_id,
-        peer_id = %peer_id.unwrap_or(""),
-        "sync_push: peer not authorized to reject-as the claimed decider (#2720 F-12); \
-         rebinding the decision actor to the attested sender so the signed audit \
-         trail records the real actor"
-    );
+    let (cd, sd, pr) = (claimed_decider, sender_agent_id, peer_id.unwrap_or(""));
+    tracing::warn!(target:T,claimed_decider=%cd,sender=%sd,peer_id=%pr,"{M_2}");
     sender_agent_id.to_string()
 }
 
@@ -322,15 +335,9 @@ pub(in crate::handlers) fn signal_author_authorized(
                     .any(|a| a == &sig.from_agent)
             });
         if !authorized {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                signal_id = %sig.id,
-                from_agent = %sig.from_agent,
-                sender = %sender_agent_id,
-                peer_id = %peer_id.unwrap_or(""),
-                "sync_push: peer not authorized to relay a signal authored as from_agent \
-                 — skipping (#1843); batch survives"
-            );
+            let (id, fa) = (&sig.id, &sig.from_agent);
+            let (sd, pr) = (sender_agent_id, peer_id.unwrap_or(""));
+            tracing::warn!(target:T,signal_id=%id,from_agent=%fa,sender=%sd,peer_id=%pr,"{M_3}");
             return false;
         }
     }
@@ -339,13 +346,7 @@ pub(in crate::handlers) fn signal_author_authorized(
         let verified = crate::identity::verify::lookup_peer_public_key(&sig.from_agent)
             .is_some_and(|key| crate::signals::verify_with_key(sig, key.as_bytes()));
         if !verified {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                signal_id = %sig.id,
-                from_agent = %sig.from_agent,
-                "sync_push: AI_MEMORY_FED_REQUIRE_SIGNAL_SIG set but signal is not validly \
-                 signed by from_agent's enrolled key — skipping (#1843)"
-            );
+            tracing::warn!(target: T, signal_id=%sig.id, from_agent=%sig.from_agent, "{M_4}");
             return false;
         }
     }
@@ -384,13 +385,7 @@ pub(crate) fn historical_author_key_or_warn<E: std::fmt::Display>(
             Some(resolved)
         }
         Err(e) => {
-            tracing::warn!(
-                "federation: timestamp-specific bound-key lookup FAILED for \
-                 {attribute_agent}: {e} \
-                 — treating as unenrolled for this row (it can only land `claimed` / be \
-                 quarantined, never mis-attested), with NO unversioned fallback. Check \
-                 database health and key-history integrity (#3145/#3464)."
-            );
+            tracing::warn!("{M_5A}{attribute_agent}: {e}{M_5B}");
             // Preserve a fail-closed, no-fallback sentinel. Callers reach this
             // helper only for a well-shaped presented signature, so an empty
             // authoritative candidate set refuses that row rather than
@@ -411,11 +406,7 @@ pub(crate) fn historical_author_key_or_warn<E: std::fmt::Display>(
 /// refused trust claim visible to operators and keeps both JSON mirrors clean.
 pub(crate) fn strip_federated_pubkey_binding_or_warn(mem: &mut Memory) {
     if crate::storage::strip_unproven_agent_pubkey_binding(mem) {
-        tracing::warn!(
-            target: ATTESTATION_TRACE_TARGET,
-            memory_id = %mem.id,
-            "federated _agents public-key binding stripped: peer transport is not proof of possession or lineage (#3464)"
-        );
+        tracing::warn!(target: T, memory_id = %mem.id, "{M_6}");
     }
 }
 
@@ -667,65 +658,25 @@ pub(crate) fn report_inbound_attestation_rejection(
     // author's key", "bind BEFORE signing", "emit a signature at store time"
     // and "investigate a forgery", and an operator must not be sent down the
     // wrong one.
+    let (m, t, e) = (&memory.id, &memory.created_at, error);
     match cause {
-        CAUSE_UNENROLLED_AUTHOR_STRICT => tracing::warn!(
-            target: ATTESTATION_TRACE_TARGET,
-            memory_id = %memory.id,
-            created_at = %memory.created_at,
-            attribute_agent,
-            sender,
-            cause,
-            backend,
-            error = %error,
-            "sync_push: honored third-party relay refused — ORIGIN author has no \
-             locally-enrolled key to verify the propagated write_signature against; \
-             enroll author {attribute_agent}'s Ed25519 key at this node \
-             (unenrolled_author_strict, #1464/#1801→#1954)"
-        ),
-        CAUSE_NO_ELIGIBLE_KEY_AT_CREATED_AT => tracing::warn!(
-            target: ATTESTATION_TRACE_TARGET,
-            memory_id = %memory.id,
-            created_at = %memory.created_at,
-            attribute_agent,
-            sender,
-            cause,
-            backend,
-            error = %error,
-            "sync_push: relayed write refused — author {attribute_agent} IS enrolled here, but \
-             NO agent_pubkey_history version is live at the SIGNED created_at (skew-expanded), \
-             and an authoritative history never falls back to the current key. Re-enrolling \
-             changes nothing: the author must bind its key BEFORE it signs \
-             (no_eligible_key_at_created_at, #3464/#3502)"
-        ),
-        CAUSE_MISSING_SIGNATURE => tracing::warn!(
-            target: ATTESTATION_TRACE_TARGET,
-            memory_id = %memory.id,
-            created_at = %memory.created_at,
-            attribute_agent,
-            sender,
-            cause,
-            backend,
-            error = %error,
-            "sync_push: honored third-party relay refused — no metadata.write_signature \
-             present under the strict flip (author must EMIT the signature at store time, \
-             #1801→#1954)"
-        ),
+        CAUSE_UNENROLLED_AUTHOR_STRICT => {
+            tracing::warn!(target:T,memory_id=%m,created_at=%t,attribute_agent,sender,cause,backend,error=%e,"{M_7A}{attribute_agent}{M_7B}");
+        }
+        CAUSE_NO_ELIGIBLE_KEY_AT_CREATED_AT => {
+            tracing::warn!(target:T,memory_id=%m,created_at=%t,attribute_agent,sender,cause,backend,error=%e,"{M_8A}{attribute_agent}{M_8B}");
+        }
+        CAUSE_MISSING_SIGNATURE => {
+            tracing::warn!(target:T,memory_id=%m,created_at=%t,attribute_agent,sender,cause,backend,error=%e,"{M_9}");
+        }
         // `CAUSE_FORGED_OR_MALFORMED` — and, deliberately, the catch-all: the
         // `cause` FIELD always carries whatever
         // `classify_inbound_attestation_rejection` returned, so a token added
         // later is still reported honestly even before it earns its own
         // remedy sentence here.
-        _ => tracing::warn!(
-            target: ATTESTATION_TRACE_TARGET,
-            memory_id = %memory.id,
-            created_at = %memory.created_at,
-            attribute_agent,
-            sender,
-            cause,
-            backend,
-            error = %error,
-            "sync_push: per-write content attestation failed; rejecting memory (#1464)"
-        ),
+        _ => {
+            tracing::warn!(target:T,memory_id=%m,created_at=%t,attribute_agent,sender,cause,backend,error=%e,"{M_10}");
+        }
     }
     InboundAttestationRejection {
         memory_id: memory.id.clone(),
@@ -824,12 +775,7 @@ pub(crate) fn attest_inbound_pull_memory_with_policy(
         // #10646 G-04 — fail-closed on author-less pulled rows when per-write
         // signatures are required (closes the pull catch-up author-less bypass).
         if require_write_sig {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                memory_id = %mem.id,
-                "federation pull: author-less inbound memory refused under \
-                 AI_MEMORY_FED_REQUIRE_WRITE_SIG=1 (#10646 G-04); skipping row"
-            );
+            tracing::warn!(target: T, memory_id = %mem.id, "{M_11}");
             return false;
         }
         // Staged rollout (require_write_sig=false): never land a peer-asserted
@@ -845,12 +791,7 @@ pub(crate) fn attest_inbound_pull_memory_with_policy(
                     ),
                 );
             }
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                memory_id = %mem.id,
-                "federation pull: author-less inbound self-asserted \
-                 agent_attested — downgraded to claimed (Wave-2 B4)"
-            );
+            tracing::warn!(target: T, memory_id = %mem.id, "{M_12}");
         }
         return true;
     };
@@ -864,15 +805,7 @@ pub(crate) fn attest_inbound_pull_memory_with_policy(
     ) {
         Ok(()) => true,
         Err(e) => {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                memory_id = %mem.id,
-                author = %author,
-                error = %e,
-                "federation pull: per-write content attestation failed — refusing \
-                 forged/unverifiable inbound memory (#2715 B-4); skipping this row, \
-                 the batch survives and re-pull is harmless"
-            );
+            tracing::warn!(target: T, memory_id=%mem.id, author=%author, error=%e, "{M_13}");
             false
         }
     }
@@ -904,16 +837,8 @@ pub(crate) fn sanitize_inbound_pull_memory(mem: &mut Memory) {
 pub(crate) fn normalise_inbound_node_local_overlay_or_warn(mem: &mut Memory) {
     let wire_state = mem.lifecycle_state;
     if crate::models::crdt_merge::normalise_inbound_node_local_overlay(mem) {
-        tracing::warn!(
-            target: ATTESTATION_TRACE_TARGET,
-            memory_id = %mem.id,
-            namespace = %mem.namespace,
-            wire_lifecycle_state = %wire_state.as_str(),
-            "federation receive: normalised a node-local containment overlay on an \
-             inbound row (lifecycle -> open when contaminated/quarantined; \
-             metadata.contamination dropped) — containment is node-local and never \
-             adopted from the wire (#3266 item 3 R2.3)"
-        );
+        let (id, ns, ws) = (&mem.id, &mem.namespace, wire_state.as_str());
+        tracing::warn!(target:T,memory_id=%id,namespace=%ns,wire_lifecycle_state=%ws,"{M_14}");
     }
 }
 
@@ -955,16 +880,8 @@ pub(crate) fn maybe_quarantine_unattributed(to_insert: &mut Memory, quarantine_e
             .get(crate::META_KEY_AGENT_ID)
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
-        tracing::warn!(
-            target: "federation.quarantine.unattributed",
-            id = %to_insert.id,
-            namespace = %to_insert.namespace,
-            agent_id = %agent_id,
-            "sync_push: quarantined provenance-less inbound relayed memory \
-             (AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED #123 / #1948) — stored \
-             lifecycle_state=quarantined, hidden from local reads until \
-             dequarantine-on-attest or operator dequarantine (#2966)"
-        );
+        let (id, ns) = (&to_insert.id, &to_insert.namespace);
+        tracing::warn!(target:QT,id=%id,namespace=%ns,agent_id=%agent_id,"{M_15}");
     }
 }
 
@@ -1007,14 +924,7 @@ pub(in crate::handlers) fn attest_dequarantine_target<'a>(
         return None;
     }
     if applied_id != inbound.id {
-        tracing::info!(
-            target: ATTESTATION_TRACE_TARGET,
-            inbound_id = %inbound.id,
-            applied_id = %applied_id,
-            "federation receive: attested inbound merged into a different local row via \
-             the (title, namespace) slot — route-OUT dequarantine skipped; that row's \
-             node-local containment is preserved (#3901)"
-        );
+        tracing::info!(target:T,inbound_id=%inbound.id,applied_id=%applied_id,"{M_16}");
         return None;
     }
     Some(applied_id)

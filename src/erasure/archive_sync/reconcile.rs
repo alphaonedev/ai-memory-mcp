@@ -53,6 +53,45 @@ pub(super) trait ReconcileHost {
     fn next_reconcile_start(&self, dir: &Path, step: usize, len: usize) -> usize;
 }
 
+// Single-line tracing target alias and message segments (#4605/#4607).
+const T: &str = ERASURE_TRACE_TARGET;
+const M_LOCK_RL: &str = "erasure cold tier: coordination lock failed; refusing rowless transition";
+const M_PR_RL: &str =
+    "erasure cold tier: row probe failed under coordination lock; refusing rowless transition";
+const M_REAP_OK: &str =
+    "erasure cold tier: reaped bundle for a JOURNALED purge — destruction intent honored";
+const M_REAP_ERR: &str =
+    "erasure cold tier: journaled-purge bundle reap failed (retried next tick): ";
+const M_QUAR_OK: &str = "erasure cold tier: rowless bundle with NO recorded destruction intent — possible DB LOSS; QUARANTINED (preserved, not destroyed). To recover, set AI_MEMORY_ERASURE_RECOVER_QUARANTINE=1 and restart, then `archive restore`.";
+const M_QUAR_ERR: &str =
+    "erasure cold tier: quarantine of rowless bundle failed (retried next tick): ";
+const M_LOCK_INV: &str =
+    "erasure cold tier: coordination lock failed; skipping inventory reconciliation";
+const M_PR_JC: &str = "erasure cold tier: row probe failed during journal compaction; retaining marker for a later tick";
+const M_LOCK_JC: &str = "erasure cold tier: coordination lock failed; skipping journal compaction";
+const M_PR_SI: &str =
+    "erasure cold tier: row probe failed during stale-intent repair; retaining marker";
+const M_LOCK_PI: &str = "erasure cold tier: coordination lock failed; retaining purge intent";
+const M_STALE_CLR: &str =
+    "erasure cold tier: cleared stale purge intent for surviving row and rewound sweep frontier";
+const M_DR_OK: &str = "erasure cold tier: DR mode — quarantined bundle RECOVERED to active; run `archive restore` to reconstruct the row";
+const M_DR_ERR: &str = "erasure cold tier: DR-mode quarantine recovery failed; retrying next tick";
+const M_PROBE_ARC: &str =
+    "erasure cold tier: archived-row existence probe failed; skipping bundle this tick";
+const M_PROBE_LIVE: &str =
+    "erasure cold tier: live-row existence probe failed; skipping bundle this tick";
+const M_SCRUB_ERR: &str = "erasure cold tier: scrub re-mint failed (retried next tick): ";
+
+fn warn_probe_rowless(id: &str, a: Option<&rusqlite::Error>, l: Option<&rusqlite::Error>) {
+    tracing::warn!(target: T, bundle_id = %id, archived_error = ?a, live_error = ?l, "{M_PR_RL}");
+}
+fn warn_probe_compact(id: &str, a: Option<&rusqlite::Error>, l: Option<&rusqlite::Error>) {
+    tracing::warn!(target: T, bundle_id = %id, archived_error = ?a, live_error = ?l, "{M_PR_JC}");
+}
+fn warn_probe_stale(id: &str, a: Option<&rusqlite::Error>, l: Option<&rusqlite::Error>) {
+    tracing::warn!(target: T, bundle_id = %id, archived_error = ?a, live_error = ?l, "{M_PR_SI}");
+}
+
 /// Scrub one CURRENT bundle: hash-verify it (a within-budget degraded bundle
 /// self-heals inside [`ErasureStore::get`]); a torn-BEYOND-budget bundle
 /// (manifest survived a power loss, its shards did not) is re-minted from the
@@ -100,11 +139,7 @@ fn reconcile_one_rowless(
     report: &mut ReconcileReport,
 ) {
     let Ok(_guard) = store.lock_exclusive() else {
-        tracing::warn!(
-            target: ERASURE_TRACE_TARGET,
-            bundle_id = %id,
-            "erasure cold tier: coordination lock failed; refusing rowless transition"
-        );
+        tracing::warn!(target: T, bundle_id = %id, "{M_LOCK_RL}");
         return;
     };
     match (
@@ -114,13 +149,7 @@ fn reconcile_one_rowless(
         (Ok(false), Ok(false)) => {}
         (Ok(_), Ok(_)) => return,
         (archived, live) => {
-            tracing::warn!(
-                target: ERASURE_TRACE_TARGET,
-                bundle_id = %id,
-                archived_error = ?archived.err(),
-                live_error = ?live.err(),
-                "erasure cold tier: row probe failed under coordination lock; refusing rowless transition"
-            );
+            warn_probe_rowless(id, archived.as_ref().err(), live.as_ref().err());
             return;
         }
     }
@@ -129,18 +158,9 @@ fn reconcile_one_rowless(
             Ok(_) => {
                 store.clear_purge_intent(id);
                 report.orphans_reaped += 1;
-                tracing::warn!(
-                    target: ERASURE_TRACE_TARGET,
-                    bundle_id = %id,
-                    "erasure cold tier: reaped bundle for a JOURNALED purge — \
-                     destruction intent honored"
-                );
+                tracing::warn!(target: T, bundle_id = %id, "{M_REAP_OK}");
             }
-            Err(e) => tracing::warn!(
-                target: ERASURE_TRACE_TARGET,
-                bundle_id = %id,
-                "erasure cold tier: journaled-purge bundle reap failed (retried next tick): {e}"
-            ),
+            Err(e) => tracing::warn!(target: T, bundle_id = %id, "{M_REAP_ERR}{e}"),
         }
         return;
     }
@@ -152,20 +172,10 @@ fn reconcile_one_rowless(
     match store.quarantine(id) {
         Ok(true) => {
             report.quarantined += 1;
-            tracing::warn!(
-                target: ERASURE_TRACE_TARGET,
-                bundle_id = %id,
-                "erasure cold tier: rowless bundle with NO recorded destruction intent — \
-                 possible DB LOSS; QUARANTINED (preserved, not destroyed). To recover, set \
-                 AI_MEMORY_ERASURE_RECOVER_QUARANTINE=1 and restart, then `archive restore`."
-            );
+            tracing::warn!(target: T, bundle_id = %id, "{M_QUAR_OK}");
         }
         Ok(false) => {}
-        Err(e) => tracing::warn!(
-            target: ERASURE_TRACE_TARGET,
-            bundle_id = %id,
-            "erasure cold tier: quarantine of rowless bundle failed (retried next tick): {e}"
-        ),
+        Err(e) => tracing::warn!(target: T, bundle_id = %id, "{M_QUAR_ERR}{e}"),
     }
 }
 
@@ -185,11 +195,7 @@ pub(super) fn reconcile_and_scrub<H: ReconcileHost>(
     let (ids, temp_reaped) = match store.lock_exclusive() {
         Ok(_guard) => store.reconcile_inventory(INVENTORY_REFRESH_SECS, grace_secs),
         Err(error) => {
-            tracing::warn!(
-                target: ERASURE_TRACE_TARGET,
-                %error,
-                "erasure cold tier: coordination lock failed; skipping inventory reconciliation"
-            );
+            tracing::warn!(target: T, %error, "{M_LOCK_INV}");
             (Vec::new(), 0)
         }
     };
@@ -202,24 +208,13 @@ pub(super) fn reconcile_and_scrub<H: ReconcileHost>(
                 (Ok(false), Ok(false)) => true,
                 (Ok(_), Ok(_)) => false,
                 (archived, live) => {
-                    tracing::warn!(
-                        target: ERASURE_TRACE_TARGET,
-                        bundle_id = %id,
-                        archived_error = ?archived.err(),
-                        live_error = ?live.err(),
-                        "erasure cold tier: row probe failed during journal compaction; \
-                         retaining marker for a later tick"
-                    );
+                    warn_probe_compact(id, archived.as_ref().err(), live.as_ref().err());
                     false
                 }
             }
         }),
         Err(error) => {
-            tracing::warn!(
-                target: ERASURE_TRACE_TARGET,
-                %error,
-                "erasure cold tier: coordination lock failed; skipping journal compaction"
-            );
+            tracing::warn!(target: T, %error, "{M_LOCK_JC}");
             0
         }
     };
@@ -240,13 +235,7 @@ pub(super) fn reconcile_and_scrub<H: ReconcileHost>(
                 let row_still_exists = match (&archived, &live) {
                     (Ok(archived), Ok(live)) => *archived || *live,
                     _ => {
-                        tracing::warn!(
-                            target: ERASURE_TRACE_TARGET,
-                            bundle_id = %id,
-                            archived_error = ?archived.as_ref().err(),
-                            live_error = ?live.as_ref().err(),
-                            "erasure cold tier: row probe failed during stale-intent repair; retaining marker"
-                        );
+                        warn_probe_stale(&id, archived.as_ref().err(), live.as_ref().err());
                         false
                     }
                 };
@@ -263,23 +252,14 @@ pub(super) fn reconcile_and_scrub<H: ReconcileHost>(
                 admitted
             }
             Err(error) => {
-                tracing::warn!(
-                    target: ERASURE_TRACE_TARGET,
-                    bundle_id = %id,
-                    %error,
-                    "erasure cold tier: coordination lock failed; retaining purge intent"
-                );
+                tracing::warn!(target: T, bundle_id = %id, %error, "{M_LOCK_PI}");
                 false
             }
         };
         if cleared {
             host.reset_sweep_state(store.dir());
             report.stale_intent_cleared += 1;
-            tracing::warn!(
-                target: ERASURE_TRACE_TARGET,
-                bundle_id = %id,
-                "erasure cold tier: cleared stale purge intent for surviving row and rewound sweep frontier"
-            );
+            tracing::warn!(target: T, bundle_id = %id, "{M_STALE_CLR}");
         }
     }
     if recover_mode {
@@ -291,22 +271,12 @@ pub(super) fn reconcile_and_scrub<H: ReconcileHost>(
             match recovered {
                 Ok(true) => {
                     report.quarantine_recovered += 1;
-                    tracing::warn!(
-                        target: ERASURE_TRACE_TARGET,
-                        bundle_id = %id,
-                        "erasure cold tier: DR mode — quarantined bundle RECOVERED to active; \
-                         run `archive restore` to reconstruct the row"
-                    );
+                    tracing::warn!(target: T, bundle_id = %id, "{M_DR_OK}");
                 }
                 Ok(false) => {}
                 Err(error) => {
                     report.quarantine_recovery_failed += 1;
-                    tracing::warn!(
-                        target: ERASURE_TRACE_TARGET,
-                        bundle_id = %id,
-                        %error,
-                        "erasure cold tier: DR-mode quarantine recovery failed; retrying next tick"
-                    );
+                    tracing::warn!(target: T, bundle_id = %id, %error, "{M_DR_ERR}");
                 }
             }
         }
@@ -325,12 +295,7 @@ pub(super) fn reconcile_and_scrub<H: ReconcileHost>(
         let archived = match row_exists(conn, ARCHIVED_TABLE, id) {
             Ok(exists) => exists,
             Err(error) => {
-                tracing::warn!(
-                    target: ERASURE_TRACE_TARGET,
-                    bundle_id = %id,
-                    %error,
-                    "erasure cold tier: archived-row existence probe failed; skipping bundle this tick"
-                );
+                tracing::warn!(target: T, bundle_id = %id, %error, "{M_PROBE_ARC}");
                 continue;
             }
         };
@@ -340,12 +305,7 @@ pub(super) fn reconcile_and_scrub<H: ReconcileHost>(
             match row_exists(conn, MEMORIES_TABLE, id) {
                 Ok(exists) => exists,
                 Err(error) => {
-                    tracing::warn!(
-                        target: ERASURE_TRACE_TARGET,
-                        bundle_id = %id,
-                        %error,
-                        "erasure cold tier: live-row existence probe failed; skipping bundle this tick"
-                    );
+                    tracing::warn!(target: T, bundle_id = %id, %error, "{M_PROBE_LIVE}");
                     continue;
                 }
             }
@@ -374,11 +334,7 @@ pub(super) fn reconcile_and_scrub<H: ReconcileHost>(
             match scrub_one(conn, store, id, host) {
                 Ok(true) => report.scrub_reminted += 1,
                 Ok(false) => {}
-                Err(e) => tracing::warn!(
-                    target: ERASURE_TRACE_TARGET,
-                    bundle_id = %id,
-                    "erasure cold tier: scrub re-mint failed (retried next tick): {e:#}"
-                ),
+                Err(e) => tracing::warn!(target: T, bundle_id = %id, "{M_SCRUB_ERR}{e:#}"),
             }
         }
     }

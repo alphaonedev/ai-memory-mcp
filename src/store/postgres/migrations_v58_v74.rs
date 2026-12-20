@@ -3,6 +3,29 @@
 
 use super::*;
 
+const T: &str = TRACE_TARGET;
+const M_V58: &str = "schema migration v58 applied (#1705: recall_observations agent_id + namespace identity columns)";
+const M_V59: &str = "schema migration v59 applied (#1709 Pillar 1: actions + action_edges + leases coordination substrate)";
+const M_V60: &str =
+    "schema migration v60 applied (#1709 Pillar 1: signals signed-signal storage foundation)";
+const M_V61: &str = "schema migration v61 applied (#1709 Pillar 1: checkpoints attested-checkpoint storage foundation)";
+const M_V62: &str =
+    "schema migration v62 applied (#1709 Pillar 1: routines/routine_runs storage foundation)";
+const M_V63: &str = "schema migration v63 applied (#1709 Pillar 2: memory_links.relation CHECK extended with decomposes_into / depends_on / advances)";
+const M_V64: &str = "schema migration v64 applied (#1709 Pillar 2: memories.lifecycle_state + archived_memories mirror)";
+const M_V65: &str = "schema migration v65 applied (#1709: sqlite-only memory_links signature-trigger restore; postgres signature CHECK already intact — version-stamp no-op)";
+const M_V66: &str = "schema migration v66 applied (#697 §22 PE-5: governance_rules.severity escalate CHECK is sqlite-only; postgres ships no governance_rules table — version-stamp no-op)";
+const M_V67: &str = "schema migration v67 applied (#1720 A1: memories.target_agent_id_idx STORED generated column + idx_memories_target_agent_id)";
+const M_V68: &str = "schema migration v68 applied (#228/#1728: encrypted_envelope BYTEA on memories + archived_memories — at-rest encryption column parity + archive carry)";
+const M_V69: &str = "schema migration v69 applied (#1735 Pillar-4 4.C: kg_projection_outbox — staggered AGE cold-path projection queue)";
+const M_V70: &str = "schema migration v70 applied (#1771: archived_memory_links — archive-link edge-preservation snapshot table)";
+const M_V71: &str = "schema migration v71 applied (#1821: forget_tombstones — signed FORGET-tombstone resurrection guard)";
+const M_V72: &str = "schema migration v72 applied (#1823: memory_revisions — signed identity-only append-only revision ledger)";
+const M_V73: &str =
+    "schema migration v73 applied (#1822: signed_events cause_hash — audit cause-binding)";
+const M_V74A: &str = "schema migration v74 applied (#1825: memories.cid / cid_genesis — additive BLAKE3 content-id; backfilled ";
+const M_V74B: &str = " legacy genesis rows)";
+
 impl PostgresStore {
     /// v58 (#1705, v0.8.0) — recall_observations identity binding.
     /// Adds the additive nullable `agent_id` + `namespace` columns (+
@@ -52,10 +75,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v58 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v58 applied (#1705: recall_observations agent_id + namespace identity columns)"
-        );
+        tracing::info!(target: T, "{M_V58}");
         Ok(())
     }
 
@@ -120,10 +140,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v59 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v59 applied (#1709 Pillar 1: actions + action_edges + leases coordination substrate)"
-        );
+        tracing::info!(target: T, "{M_V59}");
         Ok(())
     }
 
@@ -179,10 +196,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v60 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v60 applied (#1709 Pillar 1: signals signed-signal storage foundation)"
-        );
+        tracing::info!(target: T, "{M_V60}");
         Ok(())
     }
 
@@ -232,10 +246,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v61 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v61 applied (#1709 Pillar 1: checkpoints attested-checkpoint storage foundation)"
-        );
+        tracing::info!(target: T, "{M_V61}");
         Ok(())
     }
 
@@ -303,10 +314,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v62 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v62 applied (#1709 Pillar 1: routines/routine_runs storage foundation)"
-        );
+        tracing::info!(target: T, "{M_V62}");
         Ok(())
     }
 
@@ -358,11 +366,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v63 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v63 applied (#1709 Pillar 2: memory_links.relation CHECK \
-             extended with decomposes_into / depends_on / advances)"
-        );
+        tracing::info!(target: T, "{M_V63}");
         Ok(())
     }
 
@@ -400,11 +404,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v64 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v64 applied (#1709 Pillar 2: memories.lifecycle_state \
-             + archived_memories mirror)"
-        );
+        tracing::info!(target: T, "{M_V64}");
         Ok(())
     }
 
@@ -433,12 +433,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v65 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v65 applied (#1709: sqlite-only memory_links \
-             signature-trigger restore; postgres signature CHECK already intact — \
-             version-stamp no-op)"
-        );
+        tracing::info!(target: T, "{M_V65}");
         Ok(())
     }
 
@@ -463,12 +458,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v66 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v66 applied (#697 §22 PE-5: governance_rules.severity \
-             escalate CHECK is sqlite-only; postgres ships no governance_rules table — \
-             version-stamp no-op)"
-        );
+        tracing::info!(target: T, "{M_V66}");
         Ok(())
     }
 
@@ -512,11 +502,7 @@ impl PostgresStore {
         )
         .await?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v67 applied (#1720 A1: memories.target_agent_id_idx \
-             STORED generated column + idx_memories_target_agent_id)"
-        );
+        tracing::info!(target: T, "{M_V67}");
         Ok(())
     }
 
@@ -558,11 +544,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v68 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v68 applied (#228/#1728: encrypted_envelope BYTEA on \
-             memories + archived_memories — at-rest encryption column parity + archive carry)"
-        );
+        tracing::info!(target: T, "{M_V68}");
         Ok(())
     }
 
@@ -616,11 +598,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v69 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v69 applied (#1735 Pillar-4 4.C: kg_projection_outbox — \
-             staggered AGE cold-path projection queue)"
-        );
+        tracing::info!(target: T, "{M_V69}");
         Ok(())
     }
 
@@ -698,11 +676,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v70 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v70 applied (#1771: archived_memory_links — \
-             archive-link edge-preservation snapshot table)"
-        );
+        tracing::info!(target: T, "{M_V70}");
         Ok(())
     }
 
@@ -746,11 +720,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v71 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v71 applied (#1821: forget_tombstones — signed \
-             FORGET-tombstone resurrection guard)"
-        );
+        tracing::info!(target: T, "{M_V71}");
         Ok(())
     }
 
@@ -781,11 +751,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v72 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v72 applied (#1823: memory_revisions — signed \
-             identity-only append-only revision ledger)"
-        );
+        tracing::info!(target: T, "{M_V72}");
         Ok(())
     }
 
@@ -813,11 +779,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v73 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v73 applied (#1822: signed_events cause_hash — \
-             audit cause-binding)"
-        );
+        tracing::info!(target: T, "{M_V73}");
         Ok(())
     }
 
@@ -867,12 +829,7 @@ impl PostgresStore {
                 .map_err(|e| to_store_err("commit v74 stamp", e))?;
         }
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            stamped,
-            "schema migration v74 applied (#1825: memories.cid / cid_genesis — \
-             additive BLAKE3 content-id; backfilled {stamped} legacy genesis rows)"
-        );
+        tracing::info!(target: T, stamped, "{M_V74A}{stamped}{M_V74B}");
         Ok(())
     }
 }
