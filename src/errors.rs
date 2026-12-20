@@ -232,6 +232,7 @@ pub mod error_codes {
 // ---------------------------------------------------------------------------
 
 pub(crate) mod governance_refusal;
+pub(crate) mod import_messages;
 mod messages;
 pub use messages::msg;
 

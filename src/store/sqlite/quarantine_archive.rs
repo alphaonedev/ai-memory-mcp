@@ -538,9 +538,9 @@ impl SqliteStore {
                 let original_claim = crate::store::restamp_imported_agent_id(&mut mem, &caller);
                 if crate::storage::strip_unproven_agent_pubkey_binding(&mut mem) {
                     pubkey_bindings_stripped += 1;
-                    errors.push(crate::handlers::errors::import_pubkey_stripped_warning(
-                        &mem.id,
-                    ));
+                    errors.push(
+                        crate::errors::import_messages::import_pubkey_stripped_warning(&mem.id),
+                    );
                 }
                 let resolved_pubkeys = if let Some(author) =
                     crate::identity::attest::presented_attestation_author_needing_bound_key(
@@ -550,7 +550,10 @@ impl SqliteStore {
                     match db::agent_pubkey_for_attestation_at(conn, author, &mem.created_at) {
                         Ok(bound) => Some(bound),
                         Err(_) => {
-                            errors.push(crate::handlers::errors::import_key_history_unavailable_msg());
+                            errors.push(
+                                crate::errors::import_messages::import_key_history_unavailable_msg(
+                                ),
+                            );
                             continue;
                         }
                     }
@@ -564,12 +567,15 @@ impl SqliteStore {
                     resolved_pubkeys.as_ref(),
                 );
                 if let Some(cause) = attest.skipped() {
-                    errors.push(crate::handlers::errors::import_attest_refused_msg(&cause));
+                    errors.push(crate::errors::import_messages::import_attest_refused_msg(
+                        &cause,
+                    ));
                     continue;
                 }
                 crate::portability::import::normalise_import_overlay(&mut mem, false);
                 if let Err(e) = crate::validate::RequestValidator::validate_memory(&mem) {
-                    errors.push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
+                    errors
+                        .push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
                     continue;
                 }
                 if crate::portability::import::quarantine_if_unverified_import(
@@ -591,9 +597,11 @@ impl SqliteStore {
                     agent_id,
                     None,
                 ) {
-                    errors.push(crate::handlers::errors::import_pre_governance_refusal_msg(
-                        &mem.id, &reason,
-                    ));
+                    errors.push(
+                        crate::errors::import_messages::import_pre_governance_refusal_msg(
+                            &mem.id, &reason,
+                        ),
+                    );
                     continue;
                 }
                 match db::enforce_governance(
@@ -629,7 +637,7 @@ impl SqliteStore {
                         continue;
                     }
                     Err(e) => {
-                        errors.push(crate::handlers::errors::import_governance_error_msg(
+                        errors.push(crate::errors::import_messages::import_governance_error_msg(
                             &mem.id, &e,
                         ));
                         continue;
@@ -668,8 +676,9 @@ impl SqliteStore {
                         stored_ids.push(stored_id);
                     }
                     Err(e) => {
-                        errors
-                            .push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
+                        errors.push(
+                            crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string(),
+                        );
                     }
                 }
             }
@@ -695,23 +704,23 @@ impl SqliteStore {
                 atoms_absent = Some(applied.parents_absent);
             }
 
-            let (agent_lineage_staged, lineage_rebound, lineage_warnings) = if agent_lineage.is_empty()
-            {
-                (0, 0, Vec::new())
-            } else {
-                let (staged, _, rebound, _, warnings) =
-                    crate::portability::lineage_rebind::sqlite_stage_and_rebind_lineage(
-                        conn,
-                        &prior_lineage,
-                        &claimed_agent_memories,
-                        &agent_lineage,
-                        &signed_events,
-                    )
-                    .map_err(|e| StoreError::IntegrityFailed {
-                        detail: e.to_string(),
-                    })?;
-                (staged, rebound, warnings)
-            };
+            let (agent_lineage_staged, lineage_rebound, lineage_warnings) =
+                if agent_lineage.is_empty() {
+                    (0, 0, Vec::new())
+                } else {
+                    let (staged, _, rebound, _, warnings) =
+                        crate::portability::lineage_rebind::sqlite_stage_and_rebind_lineage(
+                            conn,
+                            &prior_lineage,
+                            &claimed_agent_memories,
+                            &agent_lineage,
+                            &signed_events,
+                        )
+                        .map_err(|e| StoreError::IntegrityFailed {
+                            detail: e.to_string(),
+                        })?;
+                    (staged, rebound, warnings)
+                };
             import_txn.commit().map_err(box_err)?;
             Ok(crate::store::AdminImportOutcome {
                 imported,
