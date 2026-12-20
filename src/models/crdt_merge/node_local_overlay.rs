@@ -108,7 +108,7 @@ pub const NODE_LOCAL_METADATA_KEYS: [&str; 4] = [
     field_names::CONTRADICTION_CONSERVED,
     field_names::CONTRADICTION_SOFT_LOSER,
     field_names::CONTRADICTION_WINNER_ID,
-    crate::storage::CONTAMINATION_METADATA_KEY,
+    crate::models::vocab::CONTAMINATION_METADATA_KEY,
 ];
 
 fn node_local_keys_sql() -> String {
@@ -183,7 +183,7 @@ pub fn normalise_inbound_node_local_overlay(mem: &mut Memory) -> bool {
     }
     if let Some(obj) = mem.metadata.as_object_mut() {
         changed |= obj
-            .remove(crate::storage::CONTAMINATION_METADATA_KEY)
+            .remove(crate::models::vocab::CONTAMINATION_METADATA_KEY)
             .is_some();
     }
     changed
