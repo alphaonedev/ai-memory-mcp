@@ -170,17 +170,13 @@ pub use query::{
     AdminImportOutcome, AdminImportRequest, Filter, LineageImportOutcome, LineageImportRequest,
     MetadataEq, Transaction, prove_possession_via_store,
 };
-<<<<<<< HEAD
 #[cfg(feature = "sal")]
-pub use traits::MemoryStore;
-#[cfg(feature = "sal")]
-=======
 pub use traits::{
     MemoryStore, MemoryStoreArchivePortability, MemoryStoreBatchEmbed, MemoryStoreCognition,
     MemoryStoreCoordination, MemoryStoreCore, MemoryStoreFederation, MemoryStoreGovernance,
     MemoryStoreIdentity, MemoryStoreIntrospectionKg, MemoryStoreSafety,
 };
->>>>>>> origin/refactor/v103-p3b-split-store-traits
+#[cfg(feature = "sal")]
 pub use types::{
     Capabilities, KgBackend, KgInvalidateRow, KgQueryRow, KgTimelineRow, NotifyOutcome, PoolConfig,
 };
