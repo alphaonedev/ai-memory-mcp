@@ -14,11 +14,11 @@
 
 use sqlx::{PgPool, Row};
 
-use crate::portability::atom_columns::{
+use crate::store::postgres::to_store_err;
+use crate::store::sal_portability::atom_columns_pure::{
     parent_present_sql, parent_state_sql, reason_atomised_into_range, reason_row_absent,
     record_absent, state_label,
 };
-use crate::store::postgres::to_store_err;
 use crate::store::sal_portability_dto::{AtomColumnsApplied, AtomColumnsDto};
 use crate::store::{StoreError, StoreResult};
 

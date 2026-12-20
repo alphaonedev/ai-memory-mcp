@@ -386,13 +386,13 @@ fn default_restore_link_returns_unsupported_capability_10388() {
         source_cid: None,
         target_cid: None,
     };
-    let mut tally = crate::portability::link_restore::LinkAdmission::default();
+    let mut tally = crate::store::sal_portability::link_restore_pure::LinkAdmission::default();
     let mut warnings = Vec::new();
     let err = rt
         .block_on(store.restore_link(
             &ctx,
             &link,
-            crate::portability::link_restore::LinkRestoreGates::Import,
+            crate::store::sal_portability::link_restore_pure::LinkRestoreGates::Import,
             &mut tally,
             &mut warnings,
         ))

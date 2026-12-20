@@ -53,6 +53,7 @@
 pub(crate) mod sal_a2a;
 pub(crate) mod sal_attest;
 pub(crate) mod sal_embed;
+pub(crate) mod sal_portability;
 pub(crate) mod sal_portability_dto;
 pub(crate) mod sal_quarantine;
 pub(crate) mod sal_reflect;
@@ -184,17 +185,19 @@ pub use types::{
 // Shared type aliases for L4 DTOs threaded through `MemoryStore` signatures so
 // trait and adapter files do not repeat cross-layer paths on every method.
 #[cfg(feature = "sal")]
-pub(crate) type LinkRestoreGates = crate::portability::link_restore::LinkRestoreGates;
+pub(crate) type LinkRestoreGates =
+    crate::store::sal_portability::link_restore_pure::LinkRestoreGates;
 #[cfg(feature = "sal")]
-pub(crate) type LinkAdmission = crate::portability::link_restore::LinkAdmission;
+pub(crate) type LinkAdmission = crate::store::sal_portability::link_restore_pure::LinkAdmission;
 #[cfg(feature = "sal")]
-pub(crate) type LinkRestoreOutcome = crate::portability::link_restore::LinkRestoreOutcome;
+pub(crate) type LinkRestoreOutcome =
+    crate::store::sal_portability::link_restore_pure::LinkRestoreOutcome;
 #[cfg(feature = "sal")]
-pub(crate) type AtomColumnsDto = crate::portability::dto::AtomColumnsDto;
+pub(crate) type AtomColumnsDto = crate::store::sal_portability_dto::AtomColumnsDto;
 #[cfg(feature = "sal")]
-pub(crate) type AtomColumnsApplied = crate::portability::atom_columns::AtomColumnsApplied;
+pub(crate) type AtomColumnsApplied = crate::store::sal_portability_dto::AtomColumnsApplied;
 #[cfg(feature = "sal")]
-pub(crate) type ArchivedMemoryRow = crate::portability::read::ArchivedMemoryRow;
+pub(crate) type ArchivedMemoryRow = crate::store::sal_portability::dto_pure::ArchivedMemoryRow;
 #[cfg(feature = "sal")]
 pub(crate) type Transcript = crate::transcripts::storage::Transcript;
 #[cfg(feature = "sal")]
@@ -227,11 +230,11 @@ pub(crate) fn require_atom_columns_admin(ctx: &CallerContext, action: &str) -> S
 }
 
 /// #10034 — map a sidecar refusal (or any `SQLite` error) of
-/// [`crate::portability::atom_columns::apply`] onto the store error: the
+/// [`crate::storage::portability_sqlite::atom_columns_apply`] onto the store error: the
 /// refusal keeps its exact reason as [`StoreError::InvalidInput`].
 #[cfg(feature = "sal")]
 pub(crate) fn atom_columns_store_err(e: &anyhow::Error) -> StoreError {
-    match e.downcast_ref::<crate::portability::atom_columns::AtomColumnsRefused>() {
+    match e.downcast_ref::<crate::store::sal_portability_dto::AtomColumnsRefused>() {
         Some(r) => StoreError::InvalidInput {
             detail: r.reason.clone(),
         },
