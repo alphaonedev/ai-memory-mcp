@@ -66,6 +66,8 @@ pub(crate) mod sal_types;
 pub(crate) mod sal_workflows;
 
 #[cfg(feature = "sal")]
+mod identity_sal;
+#[cfg(feature = "sal")]
 pub mod sqlite;
 
 /// v1.0.0 #8907 — the compare-and-set vector write of a re-embed.

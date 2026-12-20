@@ -411,7 +411,12 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/identity/session_signer.rs", 1),
     ("src/inference/mod.rs", 3),
     ("src/keys/roles.rs", 1),
-    ("src/log_paths.rs", 5),
+    // #10749 (5 -> 6): the sixth site is the READ-only `O_DIRECTORY` open of
+    // `open_dir_readonly` (moved from `src/storage/snapshot_file.rs` 3 -> 2,
+    // `.read(true)`, no create/truncate/write flag): it fsyncs a directory and
+    // creates or replaces nothing. Guard:
+    // `storage::snapshot_dir_sync_10214_tests::sync_dir_opens_read_only_and_creates_nothing_10214`.
+    ("src/log_paths.rs", 6),
     ("src/logging.rs", 2),
     // #7251: production key creation routes through
     // `snapshot_file::open_new_private_io` (`O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC`,
@@ -440,11 +445,9 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     // r1 (X-1): the pre-migration VACUUM INTO moved into snapshot_file.rs
     // (migrations.rs 1 -> 0); create_private_target and the by-name settle
     // are gone (snapshot_file.rs 3 -> 2: open_new_private + the VACUUM).
-    // #10214 (2 -> 3): the third site is the READ-only `O_DIRECTORY` open of
-    // `sync_dir` (`.read(true)`, no create/truncate/write flag): it fsyncs a
-    // directory and creates or replaces nothing. Guard:
-    // `storage::snapshot_dir_sync_10214_tests::sync_dir_opens_read_only_and_creates_nothing_10214`.
-    ("src/storage/snapshot_file.rs", 3),
+    // #10749 (3 -> 2): the read-only `O_DIRECTORY` open moved to
+    // `src/log_paths.rs::open_dir_readonly` (net 0 across the tree).
+    ("src/storage/snapshot_file.rs", 2),
     ("src/storage/sqlite_integrity.rs", 1),
     ("src/store_url.rs", 1),
     ("src/test_support.rs", 6),

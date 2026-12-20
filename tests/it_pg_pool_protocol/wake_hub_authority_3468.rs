@@ -19,14 +19,16 @@ fn sqlite_proven_root_exports_and_revocation_is_audited_and_removes_it() {
     let key = keypair::generate(AGENT).unwrap();
     let agents = vec![AGENT.to_owned()];
     assert_eq!(
-        hub_cache::derive_sqlite(&conn, &agents).unwrap().agents,
+        ai_memory::storage::hub_cache_audit::derive_sqlite(&conn, &agents)
+            .unwrap()
+            .agents,
         [] as [ai_memory::wake_hub::delegation_verifier::AllowlistEntry; 0]
     );
     ai_memory::db::bind_agent_pubkey_with_keypair(&conn, AGENT, &key).unwrap();
-    let allowed = hub_cache::derive_sqlite(&conn, &agents).unwrap();
+    let allowed = ai_memory::storage::hub_cache_audit::derive_sqlite(&conn, &agents).unwrap();
     assert_eq!(allowed.agents.len(), 1);
     assert_eq!(allowed.agents[0].pubkey_b64, key.public_base64());
-    hub_cache::audit_sqlite(&conn, None, &allowed).unwrap();
+    ai_memory::storage::hub_cache_audit::audit_sqlite(&conn, None, &allowed).unwrap();
     let path = dir.path().join("public.json");
     hub_cache::publish(&path, &allowed).unwrap();
     assert_eq!(
@@ -38,12 +40,12 @@ fn sqlite_proven_root_exports_and_revocation_is_audited_and_removes_it() {
         key.public
     );
     ai_memory::db::revoke_agent_pubkey(&conn, AGENT).unwrap();
-    let revoked = hub_cache::derive_sqlite(&conn, &agents).unwrap();
+    let revoked = ai_memory::storage::hub_cache_audit::derive_sqlite(&conn, &agents).unwrap();
     assert_eq!(
         revoked.agents,
         [] as [ai_memory::wake_hub::delegation_verifier::AllowlistEntry; 0]
     );
-    hub_cache::audit_sqlite(&conn, Some(&allowed), &revoked).unwrap();
+    ai_memory::storage::hub_cache_audit::audit_sqlite(&conn, Some(&allowed), &revoked).unwrap();
     hub_cache::publish(&path, &revoked).unwrap();
     assert!(
         AllowlistCache::load_from_file(&path)

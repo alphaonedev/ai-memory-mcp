@@ -683,7 +683,7 @@ fn arm_session_write_seal(conn: &Connection) -> Result<()> {
         | crate::storage::row_attest::sqlite::ArmState::NoSigner
         | crate::storage::row_attest::sqlite::ArmState::Refusing => {}
     }
-    match crate::identity::session_signer::install_write_seal_funnel(conn)
+    match crate::storage::session_signer::install_write_seal_funnel(conn)
         .context("mcp session signer write-seal funnel (#10012)")?
     {
         crate::identity::session_signer::FunnelState::Installed

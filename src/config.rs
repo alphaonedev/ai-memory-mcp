@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 // Existing public submodules (preserved verbatim).
+pub mod admin_ids;
 pub mod config_keys;
 pub mod deprecated_keys;
 pub mod shape;

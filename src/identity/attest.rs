@@ -54,13 +54,14 @@ mod import;
 mod timestamp;
 mod write_sign;
 
-#[cfg(feature = "sal")]
-pub use admission::admit_attested_write_async;
 pub use admission::{
     ATTESTED_WRITE_LEDGER_UNAVAILABLE, ATTESTED_WRITE_REPLAY_CODE, ATTESTED_WRITE_REPLAY_REFUSAL,
-    AttestedWriteAdmission, EntitledAttestation, SignedEnvelopeFields, admit_attested_write_sync,
-    apply_entitled_attestation, attested_write_fingerprint, entitled_update_attestation,
+    AttestedWriteAdmission, EntitledAttestation, SignedEnvelopeFields, SyncAttestedWriteLedger,
+    admit_attested_write_sync, apply_entitled_attestation, attested_write_fingerprint,
+    entitled_update_attestation,
 };
+#[cfg(feature = "sal")]
+pub use admission::{AsyncAttestedWriteLedger, admit_attested_write_async};
 pub use import::{
     ImportAttestDisposition, ImportAttestOutcome, ImportClaimedCause, ImportSkipCause,
     presented_attestation_author_needing_bound_key, reconcile_imported_attestation,
@@ -447,45 +448,65 @@ pub(crate) fn resolve_require_agent_attestation(
 }
 
 /// CLI / direct-connection wrapper: resolve the bound key via
-/// [`crate::db::agent_pubkey`] and stamp the attestation on `mem`.
+/// L1 seam for synchronous bound-key lookup (implemented for
+/// `rusqlite::Connection` in L3 `crate::storage::attest_admission`).
+pub trait SyncPubkeyLookup {
+    /// Resolve `agent_id`'s currently bound public key (base64), if any.
+    ///
+    /// # Errors
+    /// Propagates storage lookup failures (fail-closed, #3145).
+    fn lookup_agent_pubkey(&self, agent_id: &str) -> Result<Option<String>>;
+}
+
+/// L1 seam for async bound-key lookup (implemented for `dyn MemoryStore` in
+/// L3 `crate::store::identity_sal`).
+#[cfg(feature = "sal")]
+pub trait AsyncPubkeyLookup: Sync {
+    /// Resolve `agent_id`'s currently bound public key (base64), if any.
+    fn lookup_agent_pubkey<'a>(
+        &'a self,
+        agent_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>>> + Send + 'a>>;
+}
+
+/// CLI / direct-connection wrapper: resolve the bound key via
+/// [`SyncPubkeyLookup`] (implemented for `rusqlite::Connection` via
+/// `crate::db::agent_pubkey`) and stamp the attestation on `mem`.
 ///
 /// # Errors
 ///
 /// Propagates a key-lookup failure or a gate rejection.
-pub fn stamp_attestation_sync(
-    conn: &rusqlite::Connection,
+pub fn stamp_attestation_sync<C: SyncPubkeyLookup + ?Sized>(
+    conn: &C,
     mem: &mut Memory,
     agent_id: &str,
     signature: Option<&[u8]>,
     surface: WriteSurface,
 ) -> Result<AttestLevel> {
-    let bound = crate::db::agent_pubkey(conn, agent_id)?;
+    let bound = conn.lookup_agent_pubkey(agent_id)?;
     let require = require_agent_attestation_for(surface);
     stamp_attestation(mem, agent_id, bound.as_deref(), signature, require)
 }
 
-/// MCP / HTTP wrapper: resolve the bound key via
-/// [`crate::store::MemoryStoreIdentity::agent_pubkey`] and stamp the attestation
-/// on `mem`.
+/// MCP / HTTP wrapper: resolve the bound key via [`AsyncPubkeyLookup`]
+/// (implemented for `dyn crate::store::MemoryStore` in L3) and stamp the
+/// attestation on `mem`.
 ///
-/// Gated on the `sal` feature because the `MemoryStore` trait lives
-/// under the SAL boundary (`#[cfg(feature = "sal")] pub mod store`).
+/// Gated on the `sal` feature because the `MemoryStore` adapter lives under
+/// the SAL boundary (`#[cfg(feature = "sal")] pub mod store`).
 ///
 /// # Errors
 ///
 /// Propagates a key-lookup failure or a gate rejection.
 #[cfg(feature = "sal")]
-pub async fn stamp_attestation_async(
-    store: &dyn crate::store::MemoryStore,
+pub async fn stamp_attestation_async<S: AsyncPubkeyLookup + ?Sized>(
+    store: &S,
     mem: &mut Memory,
     agent_id: &str,
     signature: Option<&[u8]>,
     surface: WriteSurface,
 ) -> Result<AttestLevel> {
-    let bound = store
-        .agent_pubkey(agent_id)
-        .await
-        .map_err(|e| anyhow::anyhow!("resolve bound agent pubkey: {e}"))?;
+    let bound = store.lookup_agent_pubkey(agent_id).await?;
     let require = require_agent_attestation_for(surface);
     stamp_attestation(mem, agent_id, bound.as_deref(), signature, require)
 }
@@ -543,8 +564,8 @@ pub fn persist_write_signature(mem: &mut Memory, signature: &[u8]) {
 /// # Errors
 ///
 /// Propagates [`admit_attested_write_sync`] failures when `level == AgentAttested`.
-pub fn finalize_signed_write_sync(
-    conn: &rusqlite::Connection,
+pub fn finalize_signed_write_sync<C: SyncAttestedWriteLedger + ?Sized>(
+    conn: &C,
     mem: &mut Memory,
     agent_id: &str,
     signature: &[u8],
@@ -572,8 +593,8 @@ pub fn finalize_signed_write_sync(
 ///
 /// Propagates [`admit_attested_write_async`] failures when `level == AgentAttested`.
 #[cfg(feature = "sal")]
-pub async fn finalize_signed_write_async(
-    store: &dyn crate::store::MemoryStore,
+pub async fn finalize_signed_write_async<S: AsyncAttestedWriteLedger + ?Sized>(
+    store: &S,
     mem: &mut Memory,
     agent_id: &str,
     signature: &[u8],
@@ -697,26 +718,6 @@ impl<'a> ImportedLinkClaim<'a> {
                 src_id: &link.source_id,
                 dst_id: &link.target_id,
                 relation: link.relation.as_str(),
-                observed_by: link.observed_by.as_deref(),
-                created_at: Some(link.created_at.as_str()),
-                valid_from: link.valid_from.as_deref(),
-                valid_until: link.valid_until.as_deref(),
-            },
-        }
-    }
-
-    /// The claim of an `archived_memory_links` bundle row. Its relation is
-    /// the free string the archive table holds and its signature is hex on
-    /// the wire; the pre-image is the same one the live row signed.
-    #[must_use]
-    pub fn of_archived(link: &'a crate::portability::dto::ArchivedMemoryLinkDto) -> Self {
-        Self {
-            attest_level: link.attest_level.as_deref(),
-            signature: link.signature.as_ref().map(|s| s.0.as_slice()),
-            signable: crate::identity::sign::SignableLink {
-                src_id: &link.source_id,
-                dst_id: &link.target_id,
-                relation: &link.relation,
                 observed_by: link.observed_by.as_deref(),
                 created_at: Some(link.created_at.as_str()),
                 valid_from: link.valid_from.as_deref(),

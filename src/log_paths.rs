@@ -325,6 +325,24 @@ fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     }
 }
 
+/// Open `dir` read-only with `O_DIRECTORY` (refusing any non-directory) so
+/// callers can `fsync` the directory descriptor (#10214).
+#[cfg(unix)]
+pub(crate) fn open_dir_readonly(dir: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(dir)
+}
+
+/// Test-seam errno constants shared with unit-test modules (#10355).
+#[cfg(test)]
+pub(crate) const ERRNO_EIO: i32 = libc::EIO;
+/// Test-seam errno constant shared with unit-test modules (#10355).
+#[cfg(test)]
+pub(crate) const ERRNO_ENOSPC: i32 = libc::ENOSPC;
+
 /// Reject world-writable directories. Returns `Ok(())` if the path
 /// doesn't exist yet (we'll create it secure) or if it's safely
 /// permissioned.

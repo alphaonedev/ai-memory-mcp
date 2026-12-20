@@ -115,7 +115,7 @@ pub(crate) use fs_ops::{
     PUB_SUFFIX, agent_priv_path, agent_pub_path, archive_public_key_idempotent_at,
     enforce_key_dir_secure, enforce_key_path_chain_secure, ensure_parent,
     find_existing_archived_public_key_at, key_dir_owner_ok, key_material_present,
-    resolved_default_key_dir_path, write_with_mode_durable,
+    resolved_default_key_dir_path, sync_parent_dir, write_with_mode_durable,
 };
 use store::read_private_key_file;
 pub use store::{

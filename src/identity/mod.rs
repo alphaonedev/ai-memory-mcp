@@ -747,7 +747,7 @@ pub fn admin_agent_ids() -> Vec<String> {
     }
     match ADMIN_AGENT_IDS.get() {
         Some(ids) => ids.clone(),
-        None => crate::daemon_runtime::resolve_admin_agent_ids(None),
+        None => crate::config::admin_ids::resolve_admin_agent_ids(None),
     }
 }
 

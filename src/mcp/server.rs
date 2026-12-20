@@ -223,7 +223,7 @@ pub fn run_mcp_server(
     // AI_MEMORY_MCP_SIGNING_KEY_FILE is set (a no-op when unset). Every
     // refusal (unsafe key file, drift from the bound key, unbound agent)
     // aborts boot before the stdio loop opens, under both REQUIRE settings.
-    crate::identity::session_signer::install_from_env(
+    crate::storage::session_signer::install_from_env(
         &conn,
         session_agent.as_deref(),
         app_config.mcp_federation_forward_url.is_some(),

@@ -226,9 +226,21 @@ fn with_ledger<T>(
 /// a source that carries the session's own verifying seal, or a change to a
 /// row whose prior seal was the session's own and intact.
 #[must_use]
-pub(super) struct SessionAuthored(pub(super) ());
+pub(crate) struct SessionAuthored(pub(super) ());
 
-/// Whether [`install_write_seal_funnel`] armed the connection (CBC-02/05).
+/// Callback to read any stored memory row by `id` (injected from L3 storage).
+pub(crate) type ReadMemoryFn = fn(&rusqlite::Connection, &str) -> Result<Option<Memory>>;
+
+/// Callback to re-seal a stored memory row (injected from L3 storage).
+pub(crate) type ResealRowFn = fn(
+    &rusqlite::Connection,
+    &str,
+    &SessionSigner,
+    SessionAuthored,
+) -> std::result::Result<Resealed, String>;
+
+/// Whether [`crate::storage::session_signer::install_write_seal_funnel`] armed
+/// the connection (CBC-02/05).
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FunnelState {
@@ -239,8 +251,9 @@ pub enum FunnelState {
     NoSigner,
 }
 
-/// Arm `conn` with the #10012 write-seal funnel when a session signer is
-/// installed.
+/// Core of [`crate::storage::session_signer::install_write_seal_funnel`]: arm
+/// `conn` with the #10012 write-seal funnel when a session signer is installed,
+/// using L3-injected `read_memory` and `reseal` callbacks.
 ///
 /// Every memory row any MCP tool inserts or changes on this connection then
 /// passes [`seal_stored_row`] inside the same statement. The session signs
@@ -253,7 +266,11 @@ pub enum FunnelState {
 /// # Errors
 ///
 /// Registering the SQL functions or creating the TEMP triggers failed.
-pub fn install_write_seal_funnel(conn: &rusqlite::Connection) -> Result<FunnelState> {
+pub(crate) fn install_write_seal_funnel_with(
+    conn: &rusqlite::Connection,
+    read_memory: ReadMemoryFn,
+    reseal: ResealRowFn,
+) -> Result<FunnelState> {
     use rusqlite::functions::FunctionFlags;
     if session_signer().is_none() {
         return Ok(FunnelState::NoSigner);
@@ -266,7 +283,7 @@ pub fn install_write_seal_funnel(conn: &rusqlite::Connection) -> Result<FunnelSt
         // this call, on the thread that runs the statement, and is never
         // closed or stored (rusqlite `Context::get_connection` contract).
         let conn = unsafe { ctx.get_connection() }?;
-        record_prior_seal(&conn, &prior_ledger, &id)
+        record_prior_seal(&conn, &prior_ledger, &id, read_memory)
             .map(|_recorded| 0_i64)
             .map_err(|reason| rusqlite::Error::UserFunctionError(reason.into()))
     })?;
@@ -275,7 +292,7 @@ pub fn install_write_seal_funnel(conn: &rusqlite::Connection) -> Result<FunnelSt
         let id: String = ctx.get(0)?;
         // SAFETY: as above (rusqlite `Context::get_connection` contract).
         let conn = unsafe { ctx.get_connection() }?;
-        pending_seal_refusal(&conn, &peek_ledger, &id)
+        pending_seal_refusal(&conn, &peek_ledger, &id, read_memory)
             .map_err(|reason| rusqlite::Error::UserFunctionError(reason.into()))
     })?;
     conn.create_scalar_function(SEAL_FN, 2, FunctionFlags::SQLITE_UTF8, move |ctx| {
@@ -288,7 +305,7 @@ pub fn install_write_seal_funnel(conn: &rusqlite::Connection) -> Result<FunnelSt
         } else {
             RowWrite::Updated
         };
-        match seal_stored_row(&conn, &ledger, &id, phase) {
+        match seal_stored_row(&conn, &ledger, &id, phase, read_memory, reseal) {
             Ok(StoredSeal::AlreadySealed | StoredSeal::LeftAsWritten) => Ok(0_i64),
             Ok(StoredSeal::Sealed(Resealed)) => Ok(1_i64),
             Err(reason) => Err(rusqlite::Error::UserFunctionError(reason.into())),
@@ -357,11 +374,12 @@ pub(super) fn carries_seal(row: &Memory) -> bool {
             .is_some_and(|value| !value.is_null())
 }
 
-pub(super) fn read_row(
+fn read_row(
     conn: &rusqlite::Connection,
     id: &str,
+    read_memory: ReadMemoryFn,
 ) -> std::result::Result<Memory, String> {
-    crate::db::get_any(conn, id)
+    read_memory(conn, id)
         .map_err(|e| format!("{SEAL_REFUSAL_PREFIX}: written row read failed: {e}"))?
         .ok_or_else(|| format!("{SEAL_REFUSAL_PREFIX}: the written row is gone"))
 }
@@ -400,6 +418,7 @@ fn record_prior_seal(
     conn: &rusqlite::Connection,
     ledger: &SharedLedger,
     id: &str,
+    read_memory: ReadMemoryFn,
 ) -> std::result::Result<Option<PriorSeal>, String> {
     let Some(signer) = session_signer() else {
         return Ok(None);
@@ -409,7 +428,7 @@ fn record_prior_seal(
     let prior = if fresh {
         PriorSeal::Fresh
     } else {
-        classify_seal(signer, &read_row(conn, id)?, &anchor)
+        classify_seal(signer, &read_row(conn, id, read_memory)?, &anchor)
     };
     with_ledger(ledger, |state| {
         state
@@ -437,6 +456,7 @@ fn pending_seal_refusal(
     conn: &rusqlite::Connection,
     ledger: &SharedLedger,
     id: &str,
+    read_memory: ReadMemoryFn,
 ) -> std::result::Result<Option<String>, String> {
     use crate::identity::attest;
     let Some(signer) = session_signer() else {
@@ -448,7 +468,7 @@ fn pending_seal_refusal(
     else {
         return Ok(None);
     };
-    let row = read_row(conn, id)?;
+    let row = read_row(conn, id, read_memory)?;
     let strict = attest::require_agent_attestation_for(attest::WriteSurface::Mcp);
     Ok(match decide_update(signer, &row, &prior, &anchor) {
         SealDecision::Refuse(refusal) => Some(refusal.text(id)),
@@ -467,6 +487,8 @@ fn seal_stored_row(
     ledger: &SharedLedger,
     id: &str,
     phase: RowWrite,
+    read_memory: ReadMemoryFn,
+    reseal: ResealRowFn,
 ) -> std::result::Result<StoredSeal, String> {
     use crate::identity::attest;
     let Some(signer) = session_signer() else {
@@ -491,11 +513,11 @@ fn seal_stored_row(
             crate::storage::row_attest::anchor::TrustAnchor::from_key_dir(),
         ),
     };
-    let row = read_row(conn, id)?;
+    let row = read_row(conn, id, read_memory)?;
     let strict = attest::require_agent_attestation_for(attest::WriteSurface::Mcp);
     let decision = match prior.as_ref() {
         Some(prior) => decide_update(signer, &row, prior, &anchor),
-        None => decide_insert(conn, signer, &row, &anchor)?,
+        None => decide_insert(conn, signer, &row, &anchor, read_memory)?,
     };
     let proof = match decision {
         SealDecision::AlreadySealed => return Ok(StoredSeal::AlreadySealed),
@@ -524,7 +546,7 @@ fn seal_stored_row(
         // The restamp is itself a covered write: its own trigger has sealed
         // the row already (classified fresh), so only re-check it against the
         // same write's anchor snapshot.
-        let restamped = read_row(conn, id)?;
+        let restamped = read_row(conn, id, read_memory)?;
         match verify_stored_seal_with(&restamped, row_owner(&restamped), &anchor) {
             StoredSealCheck::Verified { .. } => return Ok(StoredSeal::Sealed(Resealed)),
             StoredSealCheck::Defect(SealDefect::Unanchored(why)) => {
@@ -533,7 +555,7 @@ fn seal_stored_row(
             StoredSealCheck::Unsealed | StoredSealCheck::Defect(_) => {}
         }
     }
-    reseal_with(conn, id, signer, proof)
+    reseal(conn, id, signer, proof)
         .map(StoredSeal::Sealed)
         .map_err(seal_refusal)
 }
@@ -581,6 +603,7 @@ fn decide_insert(
     signer: &SessionSigner,
     row: &Memory,
     anchor: &crate::storage::row_attest::anchor::AnchorLoad,
+    read_memory: ReadMemoryFn,
 ) -> std::result::Result<SealDecision, String> {
     use crate::identity::attest::ReownKind;
     match verify_stored_seal_with(row, row_owner(row), anchor) {
@@ -628,7 +651,7 @@ fn decide_insert(
     let source = source_key
         .and_then(|key| row.metadata.get(key))
         .and_then(serde_json::Value::as_str)
-        .map(|source_id| crate::db::get_any(conn, source_id))
+        .map(|source_id| read_memory(conn, source_id))
         .transpose()
         .map_err(|e| seal_refusal(format!("clone source read failed: {e}")))?
         .flatten();
