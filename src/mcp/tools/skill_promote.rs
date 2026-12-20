@@ -60,43 +60,23 @@
 //! re-registers; another principal is refused (#8832,
 //! `check_register_metadata`).
 
-use crate::mcp::param_names;
-use crate::models::field_names;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use crate::identity::keypair::AgentKeypair;
-use crate::models::{MemoryKind, MemoryLinkRelation};
+use crate::mcp::param_names;
+use crate::models::field_names;
 
-use super::export_reflection::sealed_recheck::{
-    RecheckedRow, classify_member_for_recheck, read_and_recheck_unsealed_default,
+use super::export_reflection::sealed_recheck::{RecheckedRow, read_and_recheck_unsealed_default};
+use super::skill_register::{resource_digest, validate_parameters_schema};
+
+#[path = "skill_promote/steps.rs"]
+mod steps;
+
+use steps::{
+    PromoteArgs, VerifiedSkillArtifacts, load_verified_promotion_inputs,
+    register_and_format_outcome,
 };
-use super::skill_register::{
-    RegisterCoreError, RegisterResult, SupersedeGuard, register_core_with_precommit,
-    resource_digest, validate_parameters_schema,
-};
-
-/// Compiled default for `governance.skill_promotion_min_depth` when the
-/// namespace governance blob does not override it. A reflection at
-/// depth 1 represents one level of synthesised insight on top of raw
-/// observations — the minimum surface that carries any reusable
-/// signal. Depth 0 is the kill-switch refusal (no insight to promote).
-const DEFAULT_SKILL_PROMOTION_MIN_DEPTH: u32 = 1;
-
-/// Result of the handler call — broken out as a struct mostly so the
-/// hex-encoding step below has a stable target shape.
-struct PromoteOutcome {
-    skill_id: String,
-    digest_hex: String,
-    namespace: String,
-    name: String,
-    reflection_id: String,
-    reflection_depth: i32,
-    sources_attached: usize,
-    superseded: Option<String>,
-    /// v0.9.0 §11.5 B7-SKILL (#1865) — 1-indexed version-chain position.
-    version: i64,
-}
 
 /// MCP handler for `memory_skill_promote_from_reflection`.
 ///
@@ -167,7 +147,7 @@ pub(crate) fn handle_skill_promote_for_caller(
 /// inject mid-read mutations (inside `with_read_snapshot`) and pre-commit
 /// mutations (between `with_read_snapshot` and `BEGIN IMMEDIATE`) without
 /// sleep-based races (#10178, #10182).
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn handle_skill_promote_for_caller_with_hooks<R, B>(
     conn: &Connection,
     params: &Value,
@@ -175,14 +155,39 @@ fn handle_skill_promote_for_caller_with_hooks<R, B>(
     caller: &str,
     read_caller: Option<&str>,
     principal: &crate::identity::object_owner::MutationPrincipal,
-    mut read_rechecked: R,
+    read_rechecked: R,
     before_commit_tx: B,
 ) -> anyhow::Result<Value>
 where
     R: FnMut(&Connection, &str, &str, Option<&str>) -> anyhow::Result<RecheckedRow>,
     B: FnOnce(&Connection) -> anyhow::Result<()>,
 {
-    // ─── 1. Argument parsing ────────────────────────────────────────────
+    let args = parse_promote_args(params)?;
+    let inputs =
+        load_verified_promotion_inputs(conn, args.reflection_id, read_caller, read_rechecked)?;
+    let artifacts =
+        build_verified_skill_artifacts(&inputs.reflection, &inputs.sources, &args, caller)?;
+
+    // Test hook seam (no-op in production) positioned right between the read
+    // snapshot and `register_core_with_precommit`'s `BEGIN IMMEDIATE` write lock.
+    before_commit_tx(conn)?;
+
+    register_and_format_outcome(
+        conn,
+        &args,
+        &inputs,
+        artifacts,
+        active_keypair,
+        caller,
+        read_caller,
+        principal,
+    )
+}
+
+/// Parse and fail-closed-validate promotion request parameters BEFORE any DB work.
+/// Kept in root `skill_promote.rs` so `mcp_handler_params_subset_of_schema` (#3171)
+/// binds every `params` read to `SkillPromoteFromReflectionTool`'s 5-property schema.
+fn parse_promote_args(params: &Value) -> anyhow::Result<PromoteArgs<'_>> {
     let reflection_id = params[field_names::REFLECTION_ID]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -241,202 +246,12 @@ where
         )));
     }
 
-    // ─── 2 & 3. Fetch + recheck reflection and every reflects_on source ──
-    // #10178 / #10182 — run pre-check, read, outbound edge walk, and post-check
-    // inside ONE SQLite read snapshot (`with_read_snapshot`), proving every
-    // reflection and `reflects_on` source via `RecheckedRow` BEFORE any skill
-    // artifact is rendered or registered. Sealed visible rows fail closed with
-    // `SEALED_EXPORT_REFUSED`; hidden sealed rows fail as `ReflectionNotFound`.
-    let (reflection, source_ids, sources) =
-        crate::governance::policy_version::with_read_snapshot(conn, |snap_conn| {
-            let reflection = read_rechecked(snap_conn, reflection_id, reflection_id, read_caller)?;
-
-            if reflection.as_memory().memory_kind != MemoryKind::Reflection {
-                return Err(crate::errors::refusal(format!(
-                    "memory '{reflection_id}' is memory_kind='{}', expected 'reflection' \
-                     (memory_skill_promote_from_reflection is reflection-only)",
-                    reflection.as_memory().memory_kind
-                )));
-            }
-
-            // Resolve the per-namespace threshold; compiled default is 1.
-            // #4043 — an unreadable threshold refuses the promotion; never the default.
-            let min_depth = crate::db::resolve_skill_promotion_min_depth(
-                snap_conn,
-                &reflection.as_memory().namespace,
-            )
-            .map_err(|e| e.context(crate::storage::GOVERNANCE_POLICY_UNREADABLE))?
-            .unwrap_or(DEFAULT_SKILL_PROMOTION_MIN_DEPTH);
-
-            // `reflection_depth` is stored as i32; clamp negative values to 0
-            // for the comparison so a corrupt row can't slip past the threshold
-            // via signed-underflow.
-            #[allow(clippy::cast_sign_loss)]
-            let actual_depth_u32: u32 = reflection.as_memory().reflection_depth.max(0) as u32;
-            if actual_depth_u32 < min_depth {
-                return Err(crate::errors::refusal(format!(
-                    "reflection '{reflection_id}' has reflection_depth={} but \
-                     namespace '{}' requires skill_promotion_min_depth={} — \
-                     a depth-0 reflection carries no synthesised insight to promote",
-                    reflection.as_memory().reflection_depth,
-                    reflection.as_memory().namespace,
-                    min_depth,
-                )));
-            }
-
-            let source_ids = collect_sorted_source_ids(snap_conn, reflection_id)?;
-
-            // Admit and recheck EVERY source inside the same snapshot before
-            // rendering any resource, auditing, signing, or registering.
-            let mut sources = Vec::with_capacity(source_ids.len());
-            for id in &source_ids {
-                sources.push(read_rechecked(snap_conn, id, reflection_id, read_caller)?);
-            }
-            Ok((reflection, source_ids, sources))
-        })?;
-
-    // ─── 4, 5 & 6. Construct SKILL.md artifacts ONLY from RecheckedRow ───
-    let VerifiedSkillArtifacts {
-        resources,
-        body,
-        metadata,
-        res_digests,
-    } = build_verified_skill_artifacts(
-        &reflection,
-        &sources,
+    Ok(PromoteArgs {
         reflection_id,
         skill_name,
         skill_description,
         parameters_schema,
-        caller,
-    )?;
-    let sources_attached = resources.len();
-
-    // Test hook seam (no-op in production) positioned right between the read
-    // snapshot and `register_core_with_precommit`'s `BEGIN IMMEDIATE` write lock.
-    before_commit_tx(conn)?;
-
-    // ─── 7. Register via the shared core (with in-lock sealed recheck) ──
-    // license is hard-coded to "Apache-2.0" per the L2-6 contract — a
-    // promoted reflection is a derivative work of the source memories,
-    // which themselves carry no per-row license; the project's Apache-2.0
-    // umbrella applies. Callers who need a different license must
-    // re-register the exported folder with an explicit value.
-    let license = Some("Apache-2.0");
-    let compatibility: Option<&str> = None;
-    let allowed_tools: Vec<String> = Vec::new();
-
-    let reflection_mem = reflection.as_memory();
-    let RegisterResult {
-        id: skill_id,
-        digest,
-        superseded,
-        version,
-    } = register_core_with_precommit(
-        conn,
-        &reflection_mem.namespace,
-        skill_name,
-        skill_description,
-        license,
-        compatibility,
-        &allowed_tools,
-        &metadata,
-        body.as_bytes(),
-        res_digests,
-        &resources,
-        active_keypair,
-        principal,
-        // #8832 — promote's binding is substrate-derived, so its supersede
-        // rule is unchanged (the shadow guard is the register path's).
-        SupersedeGuard::Unguarded,
-        |tx_conn| {
-            // #10178 / #10182 — re-verify under the exclusive `BEGIN IMMEDIATE`
-            // write lock that neither the reflection nor any `reflects_on` source
-            // was sealed, hidden, mutated, or newly linked since the read snapshot.
-            reflection.verify_unchanged_unsealed(tx_conn, reflection_id, read_caller)?;
-            let current_source_ids = collect_sorted_source_ids(tx_conn, reflection_id)?;
-            if current_source_ids != source_ids {
-                for id in &current_source_ids {
-                    classify_member_for_recheck(tx_conn, id, reflection_id, read_caller)?;
-                }
-                return Err(crate::errors::refusal(
-                    super::export_reflection::row_version_mismatch_msg(reflection_id),
-                ));
-            }
-            for src in &sources {
-                src.verify_unchanged_unsealed(tx_conn, reflection_id, read_caller)?;
-            }
-            Ok(())
-        },
-    )
-    .map_err(register_core_error)?;
-
-    crate::governance::audit::record_decision(
-        caller,
-        "allow",
-        "skill_promote_from_reflection",
-        "",
-        crate::governance::audit::ForensicPayload::new()
-            .ident(field_names::REFLECTION_ID, reflection_id)
-            .ident(field_names::SKILL_NAME, skill_name),
-    );
-
-    let digest_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-
-    let outcome = PromoteOutcome {
-        skill_id,
-        digest_hex,
-        namespace: reflection_mem.namespace.clone(),
-        name: skill_name.to_string(),
-        reflection_id: reflection_id.to_string(),
-        reflection_depth: reflection_mem.reflection_depth,
-        sources_attached,
-        superseded,
-        version,
-    };
-
-    let mut response = json!({
-        "promoted": true,
-        "skill_id": outcome.skill_id,
-        "namespace": outcome.namespace,
-        "name": outcome.name,
-        "digest": outcome.digest_hex,
-        "derived_from_reflection_id": outcome.reflection_id,
-        "original_reflection_depth": outcome.reflection_depth,
-        "sources_attached": outcome.sources_attached,
-        // #8834 — register_core signs only with a private key.
-        "signed": active_keypair.is_some_and(|kp| kp.private.is_some()),
-        // v0.9.0 §11.5 B7-SKILL (#1865) — surface the version-chain
-        // position (chain already existed via supersede-on-register).
-        "version": outcome.version,
-    });
-    if let Some(prev) = outcome.superseded {
-        response[field_names::SUPERSEDED_ID] = json!(prev);
-    }
-    Ok(response)
-}
-
-/// Outbound `reflects_on` target ids in stable sorted order so
-/// `references/source_{i}.md` stays deterministic for the round-trip digest.
-fn collect_sorted_source_ids(
-    conn: &Connection,
-    reflection_id: &str,
-) -> anyhow::Result<Vec<String>> {
-    let links = crate::db::get_links(conn, reflection_id).context("loading reflects_on edges")?;
-    let mut source_ids: Vec<String> = links
-        .into_iter()
-        .filter(|l| l.source_id == reflection_id && l.relation == MemoryLinkRelation::ReflectsOn)
-        .map(|l| l.target_id)
-        .collect();
-    source_ids.sort();
-    Ok(source_ids)
-}
-
-struct VerifiedSkillArtifacts {
-    resources: Vec<(String, String, Vec<u8>)>,
-    body: String,
-    metadata: Value,
-    res_digests: Vec<Vec<u8>>,
+    })
 }
 
 /// Build the SKILL.md body, per-source resources, metadata, and resource digests
@@ -445,12 +260,15 @@ struct VerifiedSkillArtifacts {
 fn build_verified_skill_artifacts(
     reflection: &RecheckedRow,
     sources: &[RecheckedRow],
-    reflection_id: &str,
-    skill_name: &str,
-    skill_description: &str,
-    parameters_schema: Option<&Value>,
+    args: &PromoteArgs<'_>,
     caller: &str,
 ) -> anyhow::Result<VerifiedSkillArtifacts> {
+    let PromoteArgs {
+        reflection_id,
+        skill_name,
+        skill_description,
+        parameters_schema,
+    } = *args;
     let refl = reflection.as_memory();
     let mut resources: Vec<(String, String, Vec<u8>)> = Vec::with_capacity(sources.len());
     for (i, src) in sources.iter().enumerate() {
@@ -552,7 +370,6 @@ fn build_verified_skill_artifacts(
 // --- D1.5 (#986): per-tool McpTool impl for memory_skill_promote_from_reflection ---
 
 use crate::mcp::tool_schema::McpTool;
-use anyhow::Context as _;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -607,32 +424,9 @@ impl McpTool for SkillPromoteFromReflectionTool {
     }
 }
 
-/// Suffix of the one first-party refusal `register_core` raises as a bare
-/// `String` (`skill lineage '<ns>/<name>' is retired; ...`, #2024).
-const RETIRED_LINEAGE_REFUSAL_SUFFIX: &str = "is retired; unretire before re-registering";
-
-/// #6133 - lift a `register_core` string error onto the typed `anyhow` chain.
-///
-/// The retired-lineage refusal is our own actionable text, so it is planted
-/// as a typed `refusal` (copying the precedent at the minimum-depth refusal
-/// above) and reaches the caller verbatim on MCP and HTTP. Every other
-/// `register_core` string stays untyped: it is either already-sanitized
-/// `mcp_foreign_err` output or foreign serialization / compression text,
-/// and must keep classifying as foreign so it is withheld (ERRORS-15).
-fn register_core_error(error: RegisterCoreError) -> anyhow::Error {
-    let msg = match error {
-        RegisterCoreError::Refused(refusal) => return anyhow::Error::new(refusal),
-        RegisterCoreError::PreInsert(err) => return err,
-        RegisterCoreError::Text(msg) => msg,
-    };
-    if (msg.starts_with("skill lineage '") && msg.ends_with(RETIRED_LINEAGE_REFUSAL_SUFFIX))
-        || msg == crate::errors::msg::CALLER_DOES_NOT_OWN_OBJECT
-    {
-        crate::errors::refusal(msg)
-    } else {
-        anyhow::Error::msg(msg)
-    }
-}
+#[cfg(test)]
+#[path = "skill_promote/tests_toctou.rs"]
+mod tests_toctou;
 
 #[cfg(test)]
 mod d1_5_986_tests {
@@ -691,14 +485,14 @@ mod tests {
     use crate::models::{Memory, MemoryKind, Tier};
     use serde_json::json as sjson;
 
-    fn open_db() -> (rusqlite::Connection, tempfile::TempDir) {
+    pub(super) fn open_db() -> (rusqlite::Connection, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("promote.db");
         let conn = db::open(&path).expect("db open");
         (conn, dir)
     }
 
-    fn insert_observation(conn: &rusqlite::Connection, title: &str, ns: &str) -> String {
+    pub(super) fn insert_observation(conn: &rusqlite::Connection, title: &str, ns: &str) -> String {
         let now = chrono::Utc::now().to_rfc3339();
         let m = Memory {
             cid: None,
@@ -735,7 +529,11 @@ mod tests {
         db::insert(conn, &m).expect("insert observation")
     }
 
-    fn make_reflection(conn: &rusqlite::Connection, sources: &[String], ns: &str) -> String {
+    pub(super) fn make_reflection(
+        conn: &rusqlite::Connection,
+        sources: &[String],
+        ns: &str,
+    ) -> String {
         let input = db::ReflectInput {
             source_ids: sources.to_vec(),
             title: format!("reflection over {} sources", sources.len()),
@@ -804,9 +602,10 @@ mod tests {
     #[test]
     fn issue_6133_other_register_core_strings_stay_foreign() {
         let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
-        let foreign = register_core_error(RegisterCoreError::Text(
-            "zstd compress error: /srv/tenant/x EACCES".into(),
-        ));
+        let foreign =
+            steps::register_core_error(crate::mcp::skill_register::RegisterCoreError::Text(
+                "zstd compress error: /srv/tenant/x EACCES".into(),
+            ));
         assert_eq!(
             crate::mcp::error_text::mcp_foreign_err("issue_6133", foreign),
             crate::mcp::error_text::DB_ERROR_TEXT
@@ -921,532 +720,5 @@ mod tests {
             .unwrap();
         let metadata: Value = serde_json::from_str(&metadata_json).unwrap();
         assert_eq!(metadata["parameters_schema"], schema);
-    }
-
-    fn skill_table_counts(conn: &rusqlite::Connection) -> (i64, i64) {
-        let skills: i64 = conn
-            .query_row("SELECT COUNT(*) FROM skills", [], |r| r.get(0))
-            .expect("count skills");
-        let resources: i64 = conn
-            .query_row("SELECT COUNT(*) FROM skill_resources", [], |r| r.get(0))
-            .expect("count skill_resources");
-        (skills, resources)
-    }
-
-    fn expected_sealed_msg(id: &str) -> String {
-        format!(
-            "SEALED_EXPORT_REFUSED: 1 row(s) of memories are sealed at rest (first id {id}); \
-             no export format carries the at-rest envelope, so the export is refused and \
-             nothing was written. Move an encrypted store with backup/restore (#10028)"
-        )
-    }
-
-    /// #10178 / #10182 TOCTOU (mid-read inside `with_read_snapshot`): sealing
-    /// either the reflection or its `reflects_on` source inside the read step
-    /// MUST refuse with exact `SEALED_EXPORT_REFUSED` naming the sealed row and
-    /// write zero rows into `skills` / `skill_resources`.
-    #[test]
-    fn toctou_mid_read_seal_refuses_promote_with_zero_skill_rows_10178() {
-        let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
-        for seal_source in [false, true] {
-            let (conn, _dir) = open_db();
-            let obs_id = insert_observation(&conn, "source", "ns");
-            let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
-            let victim_id = if seal_source {
-                obs_id.clone()
-            } else {
-                refl_id.clone()
-            };
-            let params = sjson!({
-                "reflection_id": refl_id,
-                "skill_name": "toctou-mid-read",
-                "skill_description": "Must refuse mid-read seal.",
-            });
-            let err = super::handle_skill_promote_for_caller_with_hooks(
-                &conn,
-                &params,
-                None,
-                "ai:test",
-                None,
-                &crate::identity::object_owner::MutationPrincipal::Unbound,
-                |c, member_id, reflection_id, read_caller| {
-                    super::super::export_reflection::sealed_recheck::read_and_recheck_unsealed_member(
-                        c,
-                        member_id,
-                        reflection_id,
-                        read_caller,
-                        |ic, mid, rid, rc| {
-                            let mem =
-                                super::super::export_reflection::read_reflection_member_for_test(
-                                    ic, mid, rid, rc,
-                                )?;
-                            if mid == victim_id {
-                                ic.pragma_update(None, "query_only", false).unwrap();
-                                ic.execute(
-                                    "UPDATE memories SET content = '', encrypted_envelope = ?1 \
-                                     WHERE id = ?2",
-                                    rusqlite::params![vec![1_u8, 2, 3, 4], mid],
-                                )
-                                .unwrap();
-                                ic.pragma_update(None, "query_only", true).unwrap();
-                            }
-                            Ok(mem)
-                        },
-                    )
-                },
-                |_| Ok(()),
-            )
-            .expect_err("mid-read seal must refuse");
-            assert!(
-                err.downcast_ref::<crate::export_sealed::SealedExportRefused>()
-                    .is_some(),
-                "must carry typed SealedExportRefused root: {err:#}"
-            );
-            assert_eq!(err.to_string(), expected_sealed_msg(&victim_id));
-            assert_eq!(skill_table_counts(&conn), (0, 0));
-        }
-    }
-
-    /// #10178 / #10182 TOCTOU (pre-commit between `with_read_snapshot` and
-    /// `BEGIN IMMEDIATE`): sealing either the reflection or its `reflects_on`
-    /// source AFTER the read snapshot completes and BEFORE `register_core`'s
-    /// exclusive write lock inserts MUST refuse with exact `SEALED_EXPORT_REFUSED`
-    /// and leave zero rows in `skills` / `skill_resources`.
-    #[test]
-    fn toctou_pre_commit_seal_refuses_promote_with_zero_skill_rows_10182() {
-        let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
-        for seal_source in [false, true] {
-            let (conn, _dir) = open_db();
-            let obs_id = insert_observation(&conn, "source", "ns");
-            let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
-            let victim_id = if seal_source {
-                obs_id.clone()
-            } else {
-                refl_id.clone()
-            };
-            let params = sjson!({
-                "reflection_id": refl_id,
-                "skill_name": "toctou-pre-commit",
-                "skill_description": "Must refuse pre-commit seal.",
-            });
-            let err = super::handle_skill_promote_for_caller_with_hooks(
-                &conn,
-                &params,
-                None,
-                "ai:test",
-                None,
-                &crate::identity::object_owner::MutationPrincipal::Unbound,
-                |c, member_id, reflection_id, read_caller| {
-                    super::read_and_recheck_unsealed_default(
-                        c,
-                        member_id,
-                        reflection_id,
-                        read_caller,
-                    )
-                },
-                |c| {
-                    let changed = c.execute(
-                        "UPDATE memories SET content = '', encrypted_envelope = ?1 WHERE id = ?2",
-                        rusqlite::params![vec![9_u8, 8, 7, 6], &victim_id],
-                    )?;
-                    assert_eq!(changed, 1);
-                    Ok(())
-                },
-            )
-            .expect_err("pre-commit seal must refuse");
-            assert!(
-                err.downcast_ref::<crate::export_sealed::SealedExportRefused>()
-                    .is_some(),
-                "must carry typed SealedExportRefused root: {err:#}"
-            );
-            assert_eq!(err.to_string(), expected_sealed_msg(&victim_id));
-            assert_eq!(skill_table_counts(&conn), (0, 0));
-        }
-    }
-
-    /// #10178 / #10182 TOCTOU (newly linked sealed source before commit):
-    /// attaching a new `reflects_on` edge to a sealed source between the read
-    /// snapshot and `BEGIN IMMEDIATE` MUST refuse with exact
-    /// `SEALED_EXPORT_REFUSED` naming the newly-linked source and zero skill rows.
-    #[test]
-    fn toctou_pre_commit_newly_linked_sealed_source_refuses_10182() {
-        let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
-        let (conn, _dir) = open_db();
-        let obs_id = insert_observation(&conn, "source-1", "ns");
-        let extra_src = insert_observation(&conn, "source-2-sealed", "ns");
-        conn.execute(
-            "UPDATE memories SET content = '', encrypted_envelope = ?1 WHERE id = ?2",
-            rusqlite::params![vec![4_u8, 5, 6], &extra_src],
-        )
-        .expect("seal extra source");
-        let refl_id = make_reflection(&conn, &[obs_id], "ns");
-        let params = sjson!({
-            "reflection_id": refl_id,
-            "skill_name": "toctou-new-edge",
-            "skill_description": "Must refuse newly linked sealed source.",
-        });
-        let err = super::handle_skill_promote_for_caller_with_hooks(
-            &conn,
-            &params,
-            None,
-            "ai:test",
-            None,
-            &crate::identity::object_owner::MutationPrincipal::Unbound,
-            |c, member_id, reflection_id, read_caller| {
-                super::read_and_recheck_unsealed_default(c, member_id, reflection_id, read_caller)
-            },
-            |c| {
-                c.execute(
-                    "INSERT INTO memory_links (source_id, target_id, relation, created_at, attest_level) \
-                     VALUES (?1, ?2, 'reflects_on', ?3, 'unsigned')",
-                    rusqlite::params![&refl_id, &extra_src, chrono::Utc::now().to_rfc3339()],
-                )?;
-                Ok(())
-            },
-        )
-        .expect_err("newly linked sealed source must refuse");
-        assert!(
-            err.downcast_ref::<crate::export_sealed::SealedExportRefused>()
-                .is_some(),
-            "must carry typed SealedExportRefused root: {err:#}"
-        );
-        assert_eq!(err.to_string(), expected_sealed_msg(&extra_src));
-        assert_eq!(skill_table_counts(&conn), (0, 0));
-    }
-
-    /// #10180 / #10181 — reader returning wrong `memory.id` or pre-commit
-    /// content mutation MUST refuse with exact identity / version mismatch text
-    /// and leave zero skill rows.
-    #[test]
-    fn toctou_identity_and_version_mismatch_refuse_promote_10180_10181() {
-        let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
-        // Wrong id substituted by reader.
-        {
-            let (conn, _dir) = open_db();
-            let obs_id = insert_observation(&conn, "source", "ns");
-            let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
-            let other_id = make_reflection(&conn, &[obs_id], "ns-other");
-            let params = sjson!({
-                "reflection_id": refl_id,
-                "skill_name": "wrong-id-skill",
-                "skill_description": "Must refuse wrong id.",
-            });
-            let err = super::handle_skill_promote_for_caller_with_hooks(
-                &conn,
-                &params,
-                None,
-                "ai:test",
-                None,
-                &crate::identity::object_owner::MutationPrincipal::Unbound,
-                |c, member_id, reflection_id, read_caller| {
-                    super::super::export_reflection::sealed_recheck::read_and_recheck_unsealed_member(
-                        c,
-                        member_id,
-                        reflection_id,
-                        read_caller,
-                        |ic, _mid, rid, rc| {
-                            super::super::export_reflection::read_reflection_member_for_test(
-                                ic, &other_id, rid, rc,
-                            )
-                        },
-                    )
-                },
-                |_| Ok(()),
-            )
-            .expect_err("wrong id must refuse");
-            assert_eq!(
-                err.to_string(),
-                super::super::export_reflection::row_identity_mismatch_msg(&refl_id, &other_id)
-            );
-            assert_eq!(skill_table_counts(&conn), (0, 0));
-        }
-
-        // Pre-commit content mutation on reflection.
-        {
-            let (conn, _dir) = open_db();
-            let obs_id = insert_observation(&conn, "source", "ns");
-            let refl_id = make_reflection(&conn, &[obs_id], "ns");
-            let params = sjson!({
-                "reflection_id": refl_id,
-                "skill_name": "mutated-content-skill",
-                "skill_description": "Must refuse pre-commit mutation.",
-            });
-            let err = super::handle_skill_promote_for_caller_with_hooks(
-                &conn,
-                &params,
-                None,
-                "ai:test",
-                None,
-                &crate::identity::object_owner::MutationPrincipal::Unbound,
-                |c, member_id, reflection_id, read_caller| {
-                    super::read_and_recheck_unsealed_default(
-                        c,
-                        member_id,
-                        reflection_id,
-                        read_caller,
-                    )
-                },
-                |c| {
-                    c.execute(
-                        "UPDATE memories SET content = 'mutated-mid-flight' WHERE id = ?1",
-                        rusqlite::params![&refl_id],
-                    )?;
-                    Ok(())
-                },
-            )
-            .expect_err("pre-commit content mutation must refuse");
-            assert_eq!(
-                err.to_string(),
-                super::super::export_reflection::row_version_mismatch_msg(&refl_id)
-            );
-            assert_eq!(skill_table_counts(&conn), (0, 0));
-        }
-    }
-
-    /// #10178 / #10182 (R2 Finding 1a) — pre-commit unsealed hide (`scope=private`
-    /// for another owner) or non-recall-visible lifecycle (`tombstoned` /
-    /// `quarantined`) WITHOUT bumping `updated_at`/`version` MUST refuse inside
-    /// `BEGIN IMMEDIATE` with typed `ReflectionNotFound(reflection_id)` and `(0, 0)`
-    /// skill/resource rows.
-    #[test]
-    fn toctou_pre_commit_unsealed_hide_or_lifecycle_change_refuses_not_found_10182() {
-        let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
-        enum HideMutation {
-            ScopePrivateOtherOwner,
-            TombstoneReflection,
-            QuarantineSource,
-        }
-        for (label, kind) in [
-            (
-                "unsealed source hidden via private scope without version bump",
-                HideMutation::ScopePrivateOtherOwner,
-            ),
-            (
-                "unsealed reflection tombstoned without version bump",
-                HideMutation::TombstoneReflection,
-            ),
-            (
-                "unsealed source quarantined without version bump",
-                HideMutation::QuarantineSource,
-            ),
-        ] {
-            let (conn, _dir) = open_db();
-            let obs_id = insert_observation(&conn, "source", "ns");
-            let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
-            conn.execute(
-                "UPDATE memories SET metadata = ?1 WHERE id IN (?2, ?3)",
-                rusqlite::params![
-                    r#"{"agent_id":"ai:alice","scope":"collective"}"#,
-                    &obs_id,
-                    &refl_id,
-                ],
-            )
-            .expect("seed collective metadata");
-            let params = sjson!({
-                "reflection_id": refl_id,
-                "skill_name": "toctou-unsealed-hide",
-                "skill_description": "Must refuse unsealed hide.",
-            });
-            let err = super::handle_skill_promote_for_caller_with_hooks(
-                &conn,
-                &params,
-                None,
-                "ai:bob",
-                Some("ai:bob"),
-                &crate::identity::object_owner::MutationPrincipal::Unbound,
-                |c, member_id, reflection_id, read_caller| {
-                    super::read_and_recheck_unsealed_default(
-                        c,
-                        member_id,
-                        reflection_id,
-                        read_caller,
-                    )
-                },
-                |c| {
-                    match kind {
-                        HideMutation::ScopePrivateOtherOwner => {
-                            c.execute(
-                                "UPDATE memories SET metadata = ?1 WHERE id = ?2",
-                                rusqlite::params![
-                                    r#"{"agent_id":"ai:alice","scope":"private"}"#,
-                                    &obs_id,
-                                ],
-                            )?;
-                        }
-                        HideMutation::TombstoneReflection => {
-                            c.execute(
-                                "UPDATE memories SET lifecycle_state = 'tombstoned' WHERE id = ?1",
-                                rusqlite::params![&refl_id],
-                            )?;
-                        }
-                        HideMutation::QuarantineSource => {
-                            c.execute(
-                                "UPDATE memories SET lifecycle_state = 'quarantined' WHERE id = ?1",
-                                rusqlite::params![&obs_id],
-                            )?;
-                        }
-                    }
-                    Ok(())
-                },
-            )
-            .expect_err(label);
-            assert!(
-                err.downcast_ref::<crate::errors::ReflectionNotFound>()
-                    .is_some(),
-                "{label}: must carry typed ReflectionNotFound root: {err:#}"
-            );
-            assert_eq!(
-                err.to_string(),
-                format!("reflection not found: {refl_id}"),
-                "{label}"
-            );
-            assert_eq!(skill_table_counts(&conn), (0, 0), "{label}");
-        }
-    }
-
-    /// #10178 / #10182 (R2 Finding 1b) — newly linking a hidden unsealed
-    /// `reflects_on` source before commit MUST refuse with typed
-    /// `ReflectionNotFound(reflection_id)` (byte-identical to a newly linked
-    /// hidden sealed source, zero oracle) and `(0, 0)` skill/resource rows.
-    #[test]
-    fn toctou_pre_commit_newly_linked_hidden_unsealed_source_matches_sealed_10182() {
-        let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
-        let mut messages = Vec::new();
-        for seal_extra in [false, true] {
-            let (conn, _dir) = open_db();
-            let obs_id = insert_observation(&conn, "source-1", "ns");
-            let hidden_src = insert_observation(&conn, "source-2-hidden", "ns");
-            let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
-            conn.execute(
-                "UPDATE memories SET metadata = ?1 WHERE id IN (?2, ?3)",
-                rusqlite::params![
-                    r#"{"agent_id":"ai:alice","scope":"collective"}"#,
-                    &obs_id,
-                    &refl_id,
-                ],
-            )
-            .expect("seed collective metadata");
-            conn.execute(
-                "UPDATE memories SET metadata = ?1 WHERE id = ?2",
-                rusqlite::params![r#"{"agent_id":"ai:alice","scope":"private"}"#, &hidden_src],
-            )
-            .expect("mark extra source private");
-            if seal_extra {
-                conn.execute(
-                    "UPDATE memories SET content = '', encrypted_envelope = ?1 WHERE id = ?2",
-                    rusqlite::params![vec![7_u8, 8, 9], &hidden_src],
-                )
-                .expect("seal hidden source");
-            }
-            let params = sjson!({
-                "reflection_id": refl_id,
-                "skill_name": "toctou-hidden-edge",
-                "skill_description": "Must refuse newly linked hidden source.",
-            });
-            let err = super::handle_skill_promote_for_caller_with_hooks(
-                &conn,
-                &params,
-                None,
-                "ai:bob",
-                Some("ai:bob"),
-                &crate::identity::object_owner::MutationPrincipal::Unbound,
-                |c, member_id, reflection_id, read_caller| {
-                    super::read_and_recheck_unsealed_default(
-                        c,
-                        member_id,
-                        reflection_id,
-                        read_caller,
-                    )
-                },
-                |c| {
-                    c.execute(
-                        "INSERT INTO memory_links (source_id, target_id, relation, created_at, attest_level) \
-                         VALUES (?1, ?2, 'reflects_on', ?3, 'unsigned')",
-                        rusqlite::params![&refl_id, &hidden_src, chrono::Utc::now().to_rfc3339()],
-                    )?;
-                    Ok(())
-                },
-            )
-            .expect_err("newly linked hidden source must refuse");
-            assert!(
-                err.downcast_ref::<crate::errors::ReflectionNotFound>()
-                    .is_some(),
-                "seal_extra={seal_extra}: must carry typed ReflectionNotFound root: {err:#}"
-            );
-            assert_eq!(err.to_string(), format!("reflection not found: {refl_id}"));
-            assert_eq!(skill_table_counts(&conn), (0, 0));
-            messages.push(err.to_string().replace(&refl_id, "<REFL_ID>"));
-        }
-        assert_eq!(
-            messages[0], messages[1],
-            "hidden unsealed and hidden sealed newly-linked sources must be byte-identical"
-        );
-    }
-
-    /// #10178 / #10182 (R2 Finding 1c) — pre-commit in-place scope narrowing
-    /// (`collective` -> `private` for the owner, preserving `updated_at`/`version`
-    /// and staying readable by the owner) MUST refuse with exact
-    /// `row_version_mismatch_msg` (because `RowVersion` binds normalized
-    /// metadata) and leave `(0, 0)` skill/resource rows.
-    #[test]
-    fn toctou_pre_commit_scope_narrowing_without_version_bump_refuses_10182() {
-        let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
-        for narrow_source in [false, true] {
-            let (conn, _dir) = open_db();
-            let obs_id = insert_observation(&conn, "source", "ns");
-            let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
-            conn.execute(
-                "UPDATE memories SET metadata = ?1 WHERE id IN (?2, ?3)",
-                rusqlite::params![
-                    r#"{"agent_id":"ai:alice","scope":"collective"}"#,
-                    &obs_id,
-                    &refl_id,
-                ],
-            )
-            .expect("seed collective metadata");
-            let victim_id = if narrow_source {
-                obs_id.clone()
-            } else {
-                refl_id.clone()
-            };
-            let params = sjson!({
-                "reflection_id": refl_id,
-                "skill_name": "toctou-narrow-scope",
-                "skill_description": "Must refuse in-place scope narrowing.",
-            });
-            let err = super::handle_skill_promote_for_caller_with_hooks(
-                &conn,
-                &params,
-                None,
-                "ai:alice",
-                Some("ai:alice"),
-                &crate::identity::object_owner::MutationPrincipal::Unbound,
-                |c, member_id, reflection_id, read_caller| {
-                    super::read_and_recheck_unsealed_default(
-                        c,
-                        member_id,
-                        reflection_id,
-                        read_caller,
-                    )
-                },
-                |c| {
-                    // In-place metadata narrowing WITHOUT bumping updated_at or version.
-                    c.execute(
-                        "UPDATE memories SET metadata = ?1 WHERE id = ?2",
-                        rusqlite::params![
-                            r#"{"agent_id":"ai:alice","scope":"private"}"#,
-                            &victim_id,
-                        ],
-                    )?;
-                    Ok(())
-                },
-            )
-            .expect_err("in-place scope narrowing must refuse");
-            assert_eq!(
-                err.to_string(),
-                super::super::export_reflection::row_version_mismatch_msg(&victim_id)
-            );
-            assert_eq!(skill_table_counts(&conn), (0, 0));
-        }
     }
 }
