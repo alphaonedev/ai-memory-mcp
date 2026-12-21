@@ -16,8 +16,13 @@ and seen ids the inbox still lists are never trimmed (config refuses timing.seen
 Notice: "[A2A] from <sender> p<priority> id <id>: <title> | <content>", cut to timing.pane_limit_chars with a pointer
 to inbox_read.py --id for the whole message.
 
-Exit codes: 0 done (--once) or stopped by SIGTERM, 1 runtime failure or another deliverer holds the lock, 2 config or
-usage error.
+A failed round (memory, state, transport, runner or OS error) is logged as round-failed and the loop goes on. SIGTERM
+or SIGINT stops the loop: a sleep between rounds ends within STOP_POLL_SECS, a running round first finishes (each of
+its steps is bounded by timing.command_timeout_secs), then "stopped" is logged and the pid file is removed (it is
+removed on every exit from the loop).
+
+Exit codes: 0 done (--once) or stopped by SIGTERM or SIGINT, 1 runtime failure (in --once, or before the loop starts)
+or another deliverer holds the lock, 2 config or usage error.
 """
 
 import fcntl
@@ -36,7 +41,8 @@ READS = ("agent.id", "agent.id_pattern", "memory.bin", "memory.db", "memory.key_
          "paths.state_dir", "paths.tmp_dir", "transport.kind", "transport.target", "transport.tmux_bin",
          "transport.ssh_bin", "transport.ssh_host", "transport.ssh_options", "transport.file_dir",
          "transport.file_max_pending", "transport.webhook_url", "transport.webhook_token_file",
-         "transport.webhook_token_env", "transport.webhook_allow_http", "profile.name", "profile.file",
+         "transport.webhook_token_env", "transport.webhook_allow_http", "transport.webhook_token_in_clear",
+         "transport.webhook_proxy", "profile.name", "profile.file",
          "profiles.<name>", "triage.kind", "triage.command", "triage.confidence_floor", "triage.noise_floor",
          "authority.senders", "authority.bypass_leads", "authority.bypass_priority", "timing.pane_limit_chars",
          "timing.capture_limit_chars", "timing.digest_max_items", "timing.digest_flush_secs",
@@ -52,6 +58,8 @@ DIGEST_PREFIX = "[A2A digest] "
 CUT_MARK = " [CUT; read it whole: inbox_read.py --id %s]"
 DIGEST_ITEM_MAX_CHARS = 600
 LOG_FIELD_MAX_CHARS = 300
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+STOP_POLL_SECS = 0.2
 
 
 class LockHeld(Exception):
@@ -239,6 +247,54 @@ def acquire_lock(state_dir):
     return fd
 
 
+class StopFlag:
+    """A stop request set from a signal handler. It takes no lock (a handler that waits on a lock the interrupted
+    code holds would hang), and wait() sleeps in short slices so a set flag is seen within STOP_POLL_SECS."""
+
+    def __init__(self):
+        self.requested = False
+
+    def set(self):
+        self.requested = True
+
+    def is_set(self):
+        return self.requested
+
+    def wait(self, seconds):
+        deadline = time.monotonic() + seconds
+        while not self.requested:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(STOP_POLL_SECS, remaining))
+        return self.requested
+
+
+def note(deliverer, stderr, event, reason=""):
+    """Log one event; when the log itself cannot be written, say so on stderr and go on."""
+    try:
+        deliverer.log(event, reason=reason)
+    except (OSError, state.StateError) as exc:
+        try:
+            stderr.write(cli.ERROR_PREFIX + "%s (log write failed: %s)\n" % (event, type(exc).__name__))
+        except (OSError, ValueError):
+            pass
+
+
+def serve(deliverer, stop, stderr=None):
+    """Run rounds until `stop` is set. A runtime failure in a round (memory, state, transport, runner or OS error) is
+    logged as round-failed and the next round runs after timing.poll_sleep_secs; it never ends the loop."""
+    stderr = stderr or sys.stderr
+    while not stop.is_set():
+        try:
+            deliverer.round()
+        except cli.RUNTIME_ERRORS as exc:
+            note(deliverer, stderr, "round-failed", str(exc))
+        if stop.is_set():
+            break
+        stop.wait(deliverer.timing["poll_sleep_secs"])
+
+
 def build_parser():
     parser = cli.make_parser(__doc__, READS)
     parser.add_argument("--once", action="store_true", help="run one round and exit")
@@ -249,7 +305,7 @@ def build_parser():
 def main(argv=None, stderr=None):
     stderr = stderr or sys.stderr
     args = build_parser().parse_args(argv)
-    stopping = []
+    stop = StopFlag()
 
     def body(_argv):
         config = cli.load(args)
@@ -266,17 +322,15 @@ def main(argv=None, stderr=None):
             if args.once:
                 deliverer.round()
                 return cli.EXIT_OK
+            for signum in STOP_SIGNALS:
+                signal.signal(signum, lambda *_: stop.set())
             pidfile.write(deliverer.state_dir, os.getpid(), pidfile.start_token(os.getpid(), runner) or "")
-            signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
-            deliverer.log("started", reason="transport %s" % target.kind)
-            while not stopping:
-                try:
-                    deliverer.round()
-                except (memory.MemoryError_, state.StateError, tmod.TransportError) as exc:
-                    deliverer.log("round-failed", reason=str(exc))
-                time.sleep(deliverer.timing["poll_sleep_secs"])
-            deliverer.log("stopped")
-            pidfile.remove(deliverer.state_dir)
+            try:
+                deliverer.log("started", reason="transport %s" % target.kind)
+                serve(deliverer, stop, stderr)
+                note(deliverer, stderr, "stopped")
+            finally:
+                pidfile.remove(deliverer.state_dir)
             return cli.EXIT_OK
         finally:
             os.close(lock_fd)

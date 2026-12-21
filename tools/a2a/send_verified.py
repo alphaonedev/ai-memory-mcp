@@ -7,7 +7,8 @@ composer is read again until the text is gone (timing.enter_tries). Typed-but-un
 touched. Other transports send at once. The text is sanitised (no newline or control character) and cut to
 timing.pane_limit_chars.
 
-Exit codes: 0 submitted, 1 no pane (the transport cannot be reached), 2 pasted but not submitted, 3 not idle after
+Exit codes: 0 submitted, 1 no pane (the transport cannot be reached) or the send failed (for example text that is
+not valid UTF-8: "error: <kind> send failed: text is not valid UTF-8", nothing sent), 2 pasted but not submitted, 3 not idle after
 timing.idle_wait_tries reads, 4 submitted while the agent was busy (--allow-busy), 5 the pane cannot be read
 (no prompt line found), 64 config or usage error (kept apart from 2, which here means "not submitted").
 """
@@ -24,7 +25,7 @@ from a2alib import busy, cli, config as cfgmod, text as textmod, transport as tm
 READS = ("transport.kind", "transport.target", "transport.tmux_bin", "transport.ssh_bin", "transport.ssh_host",
          "transport.ssh_options", "transport.file_dir", "transport.file_max_pending", "transport.webhook_url",
          "transport.webhook_token_file", "transport.webhook_token_env", "transport.webhook_allow_http",
-         "profile.name", "profile.file", "profiles.<name>", "paths.tmp_dir", "timing.pane_limit_chars",
+         "transport.webhook_token_in_clear", "transport.webhook_proxy", "profile.name", "profile.file", "profiles.<name>", "paths.tmp_dir", "timing.pane_limit_chars",
          "timing.capture_limit_chars", "timing.idle_wait_tries", "timing.idle_wait_secs", "timing.settle_secs",
          "timing.enter_tries", "timing.command_timeout_secs")
 STDIN_MARK = "-"

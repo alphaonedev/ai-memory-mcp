@@ -3,9 +3,11 @@
 import itertools
 import json
 import os
+import stat
 from pathlib import Path
 
 DIR_MODE = 0o700
+OPEN_TO_OTHERS = 0o077  # group and other permission bits; setgid or sticky bits alone do not open a directory
 FILE_MODE = 0o600
 TEMP_SUFFIX = ".part"
 _COUNTER = itertools.count()
@@ -16,11 +18,18 @@ class StateError(Exception):
 
 
 def private_dir(path):
-    """Create `path` (and parents) as 0700 if missing; refuse a symlink or a non-directory."""
+    """Create `path` (and parents) as 0700 if missing; refuse a symlink, a non-directory, a directory another user
+    owns and a directory open to group or others (a mode wider than 0700). Parents are not checked."""
     path = Path(path)
     path.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
-    if path.is_symlink() or not path.is_dir():
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
         raise StateError("state error: %s is not a private directory" % path)
+    if info.st_uid != os.geteuid():
+        raise StateError("state error: %s is owned by uid %d, not by this user (uid %d)"
+                         % (path, info.st_uid, os.geteuid()))
+    if stat.S_IMODE(info.st_mode) & OPEN_TO_OTHERS:
+        raise StateError("state error: %s has mode %04o, wider than 0700" % (path, stat.S_IMODE(info.st_mode)))
     return path
 
 

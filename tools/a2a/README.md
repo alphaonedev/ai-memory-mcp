@@ -18,7 +18,10 @@ or token is written in the source: every deployment value comes from that file o
 
 Every program has `--help`, which lists each config key it reads. The exit codes are the same everywhere:
 0 is success, 1 is a runtime failure and 2 is a config or usage error. `send_file.py` and `inbox_read.py` add
-3 (unreadable file, unknown id). `send_verified.py` uses its own codes, listed in its `--help`.
+3 (unreadable file, unknown id). `send_verified.py` uses its own codes, listed in its `--help`. Text that cannot be
+encoded as UTF-8 (a lone surrogate) is refused before anything is sent: `error: <kind> send failed: text is not
+valid UTF-8` (exit 1), and a command argument the operating system cannot take is `error: ... runner error: an
+argument cannot be encoded for the operating system` (exit 1).
 
 ## Config schema
 
@@ -44,13 +47,15 @@ TOML. A path ending in `.json` is read as JSON instead, with the same tables. An
 | `transport.ssh_options` | list of strings | `[]` | extra ssh arguments, one per item |
 | `transport.file_dir` | absolute path | none | directory for the `file` transport |
 | `transport.file_max_pending` | integer | 100 | the file channel reads busy at this many unread files |
-| `transport.webhook_url` | string | none | https URL; credentials in the URL are refused |
+| `transport.webhook_url` | string | none | https URL; credentials, whitespace and control characters are refused |
 | `transport.webhook_token_file` | absolute path | none | file holding the bearer token |
 | `transport.webhook_token_env` | string | none | name of the variable holding the bearer token |
 | `transport.webhook_allow_http` | bool | false | allow a plain `http` URL |
+| `transport.webhook_token_in_clear` | bool | false | required with an `http` URL and a token: accepts that the token crosses the network in clear text |
+| `transport.webhook_proxy` | string | none | `http` or `https` proxy URL; environment proxy variables are never used |
 | `profile.name` | string | none | the agent profile that reads the pane (`tmux`, `tmux-ssh`) |
 | `profile.file` | absolute path | none | a file of `[profiles.<name>]` tables (see `examples/profiles.toml`) |
-| `profiles.<name>` | table | none | an inline profile: `busy_patterns`, `prompt_patterns`, `placeholder_patterns`, `tail_lines` |
+| `profiles.<name>` | table | none | an inline profile: `busy_patterns`, `prompt_patterns`, `placeholder_patterns`, `echo_patterns`, `tail_lines`, `footer_lines` (0..50, default 3) |
 | `triage.kind` | string | `none` | `none`, `jev` or `command` |
 | `triage.command` | list of strings | `[]` | the triage program's argv |
 | `triage.confidence_floor` | number 0..1 | 0.8 | a status answer below it is delivered at once |
@@ -63,7 +68,24 @@ TOML. A path ending in `.json` is read as JSON instead, with the same tables. An
 | `timing.*` | number | see `--help` | bounds and waits; each has a fixed lower and upper limit |
 
 `paths.state_dir`, `paths.tmp_dir` and `transport.file_dir` are refused under `/tmp`, `/var/tmp`, `/private/tmp`,
-`/dev/shm` and `/run`, before and after symlinks are followed.
+`/dev/shm` and `/run`, before and after symlinks are followed. A private directory the tools find already there
+(`paths.state_dir`, `transport.file_dir`, the held copies) is refused when it is a symlink or not a directory, when
+another user owns it, or when its mode is wider than 0700; it is never repaired silently.
+
+### Pane state
+
+A profile reads busy markers only in the status region of the pane, not in the transcript: a message that names a
+marker is echoed into the pane and must not make an idle agent look busy. The region is the lines below the last
+prompt line plus at most `footer_lines` lines above it that hold a letter or digit (blank lines and box borders are
+skipped). The walk upward stops at a line an `echo_patterns` pattern matches (the agent's echo of a message) or at an
+earlier prompt line. With no prompt on screen the region is the last `footer_lines` text lines.
+
+### Child processes
+
+Every child (ai-memory, tmux, ssh, a triage program) runs in its own process group with a timeout. On a timeout, or
+when the child exits but something it started still holds its output open, the whole group is killed and every pipe
+is closed. An ssh connection shared through `ControlMaster`/`ControlPersist` lives outside that group: use
+`ControlPersist=no` (or no control master) in `transport.ssh_options` if you need the kill to reach the remote side.
 
 ### Secrets
 
@@ -200,7 +222,15 @@ webhook_token_env = "BUILDER1_WEBHOOK_TOKEN"
 
 Each notice is POSTed as `{"text": "..."}` with `Authorization: Bearer <token>` when a token is configured.
 Redirects are not followed (the token never goes to a host the config did not name). The URL comes only from the
-config file, never from a message.
+config file, never from a message. The whole request has one deadline, `timing.command_timeout_secs`: a server that
+answers slowly but steadily still fails at that deadline (`webhook send failed: no answer within <n> s`). Proxy
+variables in the environment (`http_proxy`, `https_proxy` and their upper-case forms) are ignored; set
+`transport.webhook_proxy` to use a proxy. A plain `http` URL with a token is refused unless
+`transport.webhook_token_in_clear = true` states that the token may cross the network unencrypted.
+
+`deliver.py` keeps running through a failed round (it logs `round-failed` and tries again after
+`timing.poll_sleep_secs`). SIGTERM or SIGINT stops it: a wait between rounds ends at once, a running round finishes
+first, then `stopped` is logged, the pid file is removed and the exit code is 0.
 
 ## Sending
 

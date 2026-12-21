@@ -38,6 +38,7 @@ DEFAULT_TMUX_BIN = "tmux"
 DEFAULT_SSH_BIN = "ssh"
 DEFAULT_AGENT_TYPE = "agent"
 DEFAULT_TAIL_LINES = 40
+MAX_FOOTER_LINES = 50
 DEFAULT_PRIORITY = 5
 DEFAULT_TIER = "mid"
 DEFAULT_FILE_MAX_PENDING = 100
@@ -87,9 +88,14 @@ KEYS = {
     "transport.webhook_token_file": "file holding the webhook bearer token",
     "transport.webhook_token_env": "name of the environment variable holding the webhook bearer token",
     "transport.webhook_allow_http": "allow a plain http webhook URL (default false)",
+    "transport.webhook_token_in_clear": "with webhook_allow_http and a token, accept that the token crosses the "
+                                        "network in clear text (default false: refused)",
+    "transport.webhook_proxy": "http or https proxy URL for the webhook (default none: environment proxies are "
+                               "never used)",
     "profile.name": "the agent profile that reads the pane",
     "profile.file": "TOML or JSON file with a [profiles.<name>] table per agent profile (absolute)",
-    "profiles.<name>": "inline profile: busy_patterns, prompt_patterns, placeholder_patterns, tail_lines",
+    "profiles.<name>": "inline profile: busy_patterns, prompt_patterns, placeholder_patterns, echo_patterns, "
+                       "tail_lines, footer_lines",
     "triage.kind": "one of " + ", ".join(TRIAGE_KINDS) + " (absent, down or unsure always means deliver)",
     "triage.command": "argv list of the triage program (jev and command kinds)",
     "triage.confidence_floor": "an answer below this confidence is no answer (deliver)",
@@ -103,7 +109,8 @@ KEYS = {
 }
 KEYS.update({"timing." + name: "tuning number (default %s)" % spec[0] for name, spec in TIMING.items()})
 SECTIONS = ("agent", "memory", "paths", "transport", "profile", "profiles", "triage", "authority", "notify", "timing")
-PROFILE_KEYS = ("busy_patterns", "prompt_patterns", "placeholder_patterns", "tail_lines")
+PROFILE_KEYS = ("busy_patterns", "prompt_patterns", "placeholder_patterns", "echo_patterns", "tail_lines",
+                "footer_lines")
 
 
 class ConfigError(Exception):
@@ -125,6 +132,7 @@ class TransportConfig:
     webhook_url: str | None
     webhook_token_file: Path | None
     webhook_token_env: str | None
+    webhook_proxy: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -320,11 +328,17 @@ def parse_profile(name, table):
     tail = table.get("tail_lines", DEFAULT_TAIL_LINES)
     if isinstance(tail, bool) or not isinstance(tail, int) or not 1 <= tail <= 500:
         raise ConfigError("config error: %s.tail_lines must be a whole number between 1 and 500" % key)
+    footer = table.get("footer_lines", busy.DEFAULT_FOOTER_LINES)
+    if isinstance(footer, bool) or not isinstance(footer, int) or not 0 <= footer <= MAX_FOOTER_LINES:
+        raise ConfigError("config error: %s.footer_lines must be a whole number between 0 and %d"
+                          % (key, MAX_FOOTER_LINES))
     return busy.PaneProfile(name=name, busy=compile_patterns(key + ".busy_patterns", table.get("busy_patterns", [])),
                             prompt=prompt,
                             placeholder=compile_patterns(key + ".placeholder_patterns",
                                                          table.get("placeholder_patterns", [])),
-                            tail_lines=tail)
+                            tail_lines=tail,
+                            echo=compile_patterns(key + ".echo_patterns", table.get("echo_patterns", [])),
+                            footer_lines=footer)
 
 
 def parse_profiles(data, reader):
@@ -360,15 +374,26 @@ def parse_transport(reader):
     if host is not None and (host.startswith("-") or any(c.isspace() for c in host)):
         raise ConfigError("config error: transport.ssh_host must not start with '-' or hold whitespace")
     url = reader.string("webhook_url")
+    allow_http = reader.boolean("webhook_allow_http", False)
+    in_clear = reader.boolean("webhook_token_in_clear", False)
     if url is not None:
-        check_webhook_url(url, reader.boolean("webhook_allow_http", False))
+        check_webhook_url(url, allow_http)
+    proxy = reader.string("webhook_proxy")
+    if proxy is not None:
+        check_url("transport.webhook_proxy", proxy, WEBHOOK_SCHEMES + (WEBHOOK_PLAIN_SCHEME,),
+                  "transport.webhook_proxy must not carry credentials")
     token_env = reader.string("webhook_token_env")
+    token_file = reader.path("webhook_token_file")
+    if (url is not None and urlsplit(url).scheme == WEBHOOK_PLAIN_SCHEME and (token_env or token_file)
+            and not in_clear):
+        raise ConfigError("config error: transport.webhook_allow_http with a webhook token sends the token in clear "
+                          "text; set transport.webhook_token_in_clear = true to accept that risk")
     config = TransportConfig(
         kind=kind, target=target, tmux_bin=reader.string("tmux_bin", DEFAULT_TMUX_BIN),
         ssh_bin=reader.string("ssh_bin", DEFAULT_SSH_BIN), ssh_host=host, ssh_options=reader.strings("ssh_options"),
         file_dir=reader.path("file_dir", scratch=True),
         file_max_pending=reader.number("file_max_pending", DEFAULT_FILE_MAX_PENDING, 1, 1000000, True),
-        webhook_url=url, webhook_token_file=reader.path("webhook_token_file"), webhook_token_env=token_env)
+        webhook_url=url, webhook_token_file=token_file, webhook_token_env=token_env, webhook_proxy=proxy)
     needs = {"tmux": ("target",), "tmux-ssh": ("target", "ssh_host"), "file": ("file_dir",),
              "webhook": ("webhook_url",)}
     for field in needs.get(kind, ()):
@@ -379,19 +404,27 @@ def parse_transport(reader):
 
 def check_webhook_url(url, allow_http):
     """A webhook URL from config: https (or http when allowed), a host, and no credentials in it."""
+    check_url("transport.webhook_url", url, WEBHOOK_SCHEMES + ((WEBHOOK_PLAIN_SCHEME,) if allow_http else ()),
+              "transport.webhook_url must not carry credentials; use transport.webhook_token_file or "
+              "transport.webhook_token_env")
+
+
+def check_url(key, url, schemes, credentials_message):
+    """A URL from config: no whitespace or control character anywhere (checked before parsing, which would strip
+    some of them silently), one of `schemes`, a host, and no user information."""
+    if any(c.isspace() or not c.isprintable() for c in url):
+        raise ConfigError("config error: %s must not hold whitespace or control characters" % key)
     try:
         parts = urlsplit(url)
         host = parts.hostname
     except ValueError:
-        raise ConfigError("config error: transport.webhook_url does not parse") from None
-    schemes = WEBHOOK_SCHEMES + ((WEBHOOK_PLAIN_SCHEME,) if allow_http else ())
+        raise ConfigError("config error: %s does not parse" % key) from None
     if parts.scheme not in schemes:
-        raise ConfigError("config error: transport.webhook_url must use %s" % " or ".join(schemes))
+        raise ConfigError("config error: %s must use %s" % (key, " or ".join(schemes)))
     if not host:
-        raise ConfigError("config error: transport.webhook_url has no host")
-    if parts.username is not None or parts.password is not None:
-        raise ConfigError("config error: transport.webhook_url must not carry credentials; "
-                          "use transport.webhook_token_file or transport.webhook_token_env")
+        raise ConfigError("config error: %s has no host" % key)
+    if "@" in parts.netloc:  # urlsplit reports user information exactly when the netloc holds "@"
+        raise ConfigError("config error: " + credentials_message)
 
 
 def parse_triage(reader, tmp_dir):

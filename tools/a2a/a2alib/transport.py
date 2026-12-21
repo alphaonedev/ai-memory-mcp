@@ -2,14 +2,24 @@
 
 Implementations: tmux on this host, tmux on a peer over ssh, a file channel, stdout and a webhook. Message text never
 reaches a command line: tmux gets it on stdin (load-buffer), ssh carries it on stdin too and its remote command is
-built only from config values, each quoted. Text is sanitised (no newline, ESC or other control character) first.
+built only from config values, each quoted. Text is sanitised (no newline, ESC or other control character) first, and
+text that cannot be encoded as UTF-8 (a lone surrogate) is refused before any step runs: TransportError
+"<kind> send failed: text is not valid UTF-8", which the programs report with exit 1.
+
+The webhook has one total deadline (`timeout` seconds for the whole request, not per read): when it passes, the
+connection is shut down and the send fails "webhook send failed: no answer within <timeout> s". Environment proxy
+variables are never read; a proxy is used only when transport.webhook_proxy names one. Redirects are not followed and
+an error response is closed.
 """
 
+import http.client
 import itertools
 import json
 import os
 import shlex
+import socket
 import sys
+import threading
 import time
 import typing
 import urllib.error
@@ -24,11 +34,21 @@ ENTER_KEY = "Enter"
 FILE_SUFFIX = ".msg"
 JSON_TYPE = "application/json"
 BEARER = "Bearer "
+ABORT_JOIN_SECS = 1.0
 _SEQ = itertools.count()
 
 
 class TransportError(Exception):
     """A delivery failed; the message names the transport and the step, never the text or a secret."""
+
+
+def encoded(kind, text):
+    """The sanitised text as UTF-8 bytes; text that cannot be encoded is a TransportError before anything is sent."""
+    clean = textmod.sanitize(text)
+    try:
+        return clean.encode("utf-8")
+    except UnicodeEncodeError:
+        raise TransportError("%s send failed: text is not valid UTF-8" % kind) from None
 
 
 @typing.runtime_checkable
@@ -73,8 +93,7 @@ class _TmuxBase:
 
     def paste(self, text):
         """Put the sanitised text in the composer without submitting it."""
-        clean = textmod.sanitize(text)
-        self._tmux("load-buffer", ["load-buffer", "-b", BUFFER_NAME, "-"], clean.encode("utf-8"))
+        self._tmux("load-buffer", ["load-buffer", "-b", BUFFER_NAME, "-"], encoded(self.kind, text))
         self._tmux("paste-buffer", ["paste-buffer", "-d", "-p", "-b", BUFFER_NAME, "-t", self.target])
 
     def press_enter(self):
@@ -140,10 +159,13 @@ class FileChannel:
             return []
 
     def send(self, text):
+        data = encoded(self.kind, text) + b"\n"
         name = "%020d-%d-%d%s" % (time.time_ns(), os.getpid(), next(_SEQ), FILE_SUFFIX)
         try:
-            state.write_private(self.directory / name, (textmod.sanitize(text) + "\n").encode("utf-8"))
-        except (OSError, state.StateError) as exc:
+            state.write_private(self.directory / name, data)
+        except state.StateError as exc:
+            raise TransportError("file send failed: %s" % exc) from None
+        except OSError as exc:
             raise TransportError("file send failed: %s" % type(exc).__name__) from None
 
     def is_idle(self):
@@ -162,8 +184,9 @@ class StdoutTransport:
         self.stream = stream
 
     def send(self, text):
+        line = encoded(self.kind, text).decode("utf-8") + "\n"
         try:
-            self.stream.write(textmod.sanitize(text) + "\n")
+            self.stream.write(line)
             self.stream.flush()
         except (OSError, ValueError) as exc:
             raise TransportError("stdout send failed: %s" % type(exc).__name__) from None
@@ -182,11 +205,93 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def default_opener(request, timeout):
-    """POST `request` without following redirects; the HTTP status."""
-    opener = urllib.request.build_opener(_NoRedirect)
-    with opener.open(request, timeout=timeout) as response:
-        return response.status
+class _Connections:
+    """The connections one webhook request opens, so the deadline can shut them down from another thread."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.open = []
+        self.aborted = False
+
+    def factory(self, cls):
+        def make(*args, **kwargs):
+            with self.lock:
+                if self.aborted:
+                    raise TimeoutError("the webhook deadline passed")
+                conn = cls(*args, **kwargs)
+                self.open.append(conn)
+            return conn
+        return make
+
+    def abort(self):
+        """Shut every connection down; a read blocked on one returns at once."""
+        with self.lock:
+            self.aborted = True
+            conns = list(self.open)
+        for conn in conns:
+            sock = conn.sock
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            conn.close()
+
+
+class _TrackedHTTP(urllib.request.HTTPHandler):
+    def __init__(self, connections):
+        super().__init__()
+        self.connections = connections
+
+    def http_open(self, req):
+        return self.do_open(self.connections.factory(http.client.HTTPConnection), req)
+
+
+class _TrackedHTTPS(urllib.request.HTTPSHandler):
+    def __init__(self, connections):
+        super().__init__()
+        self.connections = connections
+
+    def https_open(self, req):
+        return self.do_open(self.connections.factory(http.client.HTTPSConnection), req, context=self._context)
+
+
+def make_opener(proxy=None):
+    """An opener `(request, timeout) -> status` that POSTs within one total deadline, never follows a redirect and
+    uses only the proxy given here (environment proxy variables are never read)."""
+    proxies = {} if proxy is None else {"http": proxy, "https": proxy}
+
+    def opener(request, timeout):
+        connections = _Connections()
+        built = urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _NoRedirect,
+                                            _TrackedHTTP(connections), _TrackedHTTPS(connections))
+        outcome = {}
+
+        def run():
+            try:
+                with built.open(request, timeout=timeout) as response:
+                    outcome["status"] = response.status
+            except BaseException as exc:  # noqa: BLE001 - handed to the calling thread, which re-raises it
+                outcome["error"] = exc
+
+        worker = threading.Thread(target=run, name="a2a-webhook", daemon=True)
+        worker.start()
+        worker.join(timeout)
+        if worker.is_alive():
+            connections.abort()
+            worker.join(ABORT_JOIN_SECS)
+            error = outcome.get("error")
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+            raise TransportError("webhook send failed: no answer within %s s" % timeout)
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["status"]
+
+    return opener
+
+
+default_opener = make_opener()
 
 
 class WebhookTransport:
@@ -201,7 +306,8 @@ class WebhookTransport:
         return "WebhookTransport(url=<config>, token=%s)" % ("<set>" if self._token else "<unset>")
 
     def send(self, text):
-        body = json.dumps({"text": textmod.sanitize(text)}).encode("utf-8")
+        clean = encoded(self.kind, text).decode("utf-8")
+        body = json.dumps({"text": clean}).encode("utf-8")
         headers = {"Content-Type": JSON_TYPE}
         if self._token:
             headers["Authorization"] = BEARER + self._token
@@ -209,7 +315,12 @@ class WebhookTransport:
         try:
             status = self.opener(request, self.timeout)
         except urllib.error.HTTPError as exc:
-            raise TransportError("webhook send failed: HTTP %d" % exc.code) from None
+            code = exc.code
+            try:
+                exc.close()
+            except OSError:
+                pass
+            raise TransportError("webhook send failed: HTTP %d" % code) from None
         except (OSError, ValueError) as exc:
             raise TransportError("webhook send failed: %s" % type(exc).__name__) from None
         if not isinstance(status, int) or not 200 <= status < 300:
@@ -251,7 +362,7 @@ def build_transport(config, *, kind=None, runner=None, environ=None, stream=None
         token = cfgmod.read_secret("transport.webhook_token_file", tc.webhook_token_file,
                                    "transport.webhook_token_env", tc.webhook_token_env, environ)
         return WebhookTransport(url=tc.webhook_url, token=token, timeout=config.timing["command_timeout_secs"],
-                                opener=opener or default_opener)
+                                opener=opener or make_opener(tc.webhook_proxy))
     if kind == "stdout":
         return StdoutTransport(stream=stream or sys.stdout)
     raise cfgmod.ConfigError("config error: transport.kind must be one of %s" % ", ".join(cfgmod.TRANSPORT_KINDS))

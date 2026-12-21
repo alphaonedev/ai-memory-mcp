@@ -108,6 +108,8 @@ class ProfileTableTest(unittest.TestCase):
         self.assertIs(busy.classify_pane("working\n>> \n", config.profile, LIMIT), BUSY)
         self.assertIs(busy.classify_pane("working\nline\n>> \n", config.profile, LIMIT), IDLE)
         self.assertIs(busy.classify_pane("said: working\n>> \n", config.profile, LIMIT), IDLE)
+        self.assertIs(busy.classify_pane(">> \nworking\n", config.profile, LIMIT), BUSY)
+        self.assertIs(busy.classify_pane(">> \nsaid: working\n", config.profile, LIMIT), IDLE)
 
     def test_footer_and_echo_config_errors(self):
         root = support.scratch(self)

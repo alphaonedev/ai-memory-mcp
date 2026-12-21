@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Send the whole of one UTF-8 text file to another agent as the payload of one `ai-memory notify`.
 
-Exit codes: 0 sent, 1 the notify call failed, 2 config or usage error, 3 the file cannot be read, is larger than the
-payload limit or is not UTF-8 (nothing is sent).
+Exit codes: 0 sent, 1 the notify call failed (also when an argument such as the title cannot be encoded for the
+operating system: "error: notify failed: runner error: an argument cannot be encoded for the operating system"),
+2 config or usage error, 3 the file cannot be read, is larger than the payload limit or is not UTF-8 (nothing is
+sent).
 """
 
 import sys
