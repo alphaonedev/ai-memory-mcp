@@ -62,7 +62,9 @@ pub(crate) use crate::models::layer_consts::INVALIDATION_TRACE_TARGET as TRACE_T
 use crate::models::ConfidenceSource;
 use crate::models::{Memory, MemoryKind, Tier};
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
+#[cfg(test)]
+use rusqlite::params;
 use serde_json::json;
 
 /// One namespaced notification row to be written into
@@ -131,60 +133,8 @@ pub fn propagate_reflection_invalidation(
     Ok(notified_ids)
 }
 
-/// List the dependents of an invalidated reflection — every memory
-/// whose row writes `(self → invalidated_id, "reflects_on")` into
-/// `memory_links`. Returned as `(dependent_id, dependent_namespace)`
-/// so the caller can shape the notification's target namespace
-/// without a second DB round-trip.
-///
-/// Public via the parent module so the
-/// `memory_dependents_of_invalidated` MCP tool can call it directly
-/// without re-running the walker.
-///
-/// # Errors
-///
-/// Bubbles up rusqlite errors from the inner JOIN.
-pub fn list_dependents_of_invalidated(
-    conn: &Connection,
-    invalidated_id: &str,
-) -> Result<Vec<DependentRecord>> {
-    let rows = list_dependents_of_invalidated_internal(conn, invalidated_id)?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, namespace)| DependentRecord { id, namespace })
-        .collect())
-}
-
-/// Wire shape for the `memory_dependents_of_invalidated` MCP tool.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DependentRecord {
-    pub id: String,
-    pub namespace: String,
-}
-
-/// SQL helper: pull `(dependent_id, dependent_namespace)` for every
-/// inbound `reflects_on` edge pointed at `invalidated_id`.
-fn list_dependents_of_invalidated_internal(
-    conn: &Connection,
-    invalidated_id: &str,
-) -> Result<Vec<(String, String)>> {
-    let sql = format!(
-        "SELECT m.id, m.namespace
-           FROM memory_links l
-           JOIN memories m ON m.id = l.source_id
-          WHERE l.target_id = ?1 AND l.relation = 'reflects_on' {}",
-        crate::models::quarantine_hidden_clause("m"),
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![invalidated_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    let mut out: Vec<(String, String)> = Vec::new();
-    for r in rows {
-        out.push(r?);
-    }
-    Ok(out)
-}
+use crate::storage::sqlite_kg_bridges::list_dependents_of_invalidated_internal;
+pub use crate::storage::sqlite_kg_bridges::{DependentRecord, list_dependents_of_invalidated};
 
 /// Compose `<namespace>/_invalidations` for the notification target.
 ///

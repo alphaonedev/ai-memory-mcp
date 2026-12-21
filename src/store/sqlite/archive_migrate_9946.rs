@@ -7,7 +7,7 @@
 use rusqlite::{Connection, params};
 
 use crate::models::Tier;
-use crate::portability::read::{ArchivedMemoryRow, row_to_archived_memory};
+use crate::storage::sqlite_archive_read::{ArchivedMemoryRow, row_to_archived_memory};
 use crate::store::{ArchiveImportOutcome, BoxBackendError, StoreError, StoreResult};
 
 fn sqlite_err(context: &str, err: impl std::fmt::Display) -> StoreError {

@@ -131,14 +131,14 @@ transcripts).
 `memory_replay(memory_id, depth=N)` returns the **union** of
 transcripts reachable by walking `reflects_on` edges from the target
 memory up to `depth` levels
-([`replay_transcript_union`](../src/transcripts/replay.rs)).
+([`replay_transcript_union`](../src/storage/sqlite_transcripts.rs)).
 `depth=0` reproduces the pre-L2-4 shape (the memory's own links only);
 `depth` omitted or null walks the full chain, and a visited set stops
 cycles. Only a reflection is walked; for any other kind `depth` is ignored. The cap is the `depth` argument; the walk does not consult
 `max_reflection_depth`.
 
 Each returned entry is a
-[`ReplayEntry`](../src/transcripts/replay.rs) with three fields:
+[`ReplayEntry`](../src/storage/sqlite_transcripts.rs) with three fields:
 `memory_id` (the memory the link was found through), `link` (the I2 link
 row, including the optional `span_start`/`span_end`) and `meta` (the
 transcript metadata: id, namespace, sizes, `created_at`). It does not
