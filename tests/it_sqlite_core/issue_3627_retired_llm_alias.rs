@@ -346,7 +346,7 @@ impl ScratchFixture {
             let dir = base.join(format!("{name}-{nonce:016x}-{nanos}-{attempt}"));
             match std::fs::create_dir(&dir) {
                 Ok(()) => return Self(dir),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(err) => panic!("create fixture scratch dir {}: {err}", dir.display()),
             }
         }
