@@ -420,12 +420,11 @@ def resolve_merge_base(repo, a, b):
 # ---------------------------------------------------------------------------
 
 
-_FED_RECV_STEM = "src/handlers/federation_receive"
-_FED_SIGN_STEM = "src/handlers/federation_signing_check"
-_WS_FED_CRATE_SRC = "crates/ai-memory-federation/src"
-_WS_HTTP_FED_PREFIX = "crates/ai-memory-http/src/federation_"
-_WS_HTTP_FED_RECV_STEM = "crates/ai-memory-http/src/handlers/federation_receive"
-_WS_HTTP_FED_SIGN_STEM = "crates/ai-memory-http/src/handlers/federation_signing_check"
+_FED_RECV_REL = "handlers/federation_receive"
+_FED_SIGN_REL = "handlers/federation_signing_check"
+_FED_RECV_STEM = "src/" + _FED_RECV_REL
+_FED_SIGN_STEM = "src/" + _FED_SIGN_REL
+_WS_FED_CRATE_SUFFIX = "-federation"
 _FED_ID_PATHSPECS = ("src", ":(glob)crates/*/src/**")
 
 
@@ -433,15 +432,28 @@ def _matches_stem(path, stem):
     return path == stem or path == stem + ".rs" or path.startswith(stem + "/")
 
 
-def _is_ws_crate_federation_mod(path):
+def _is_ws_watched_path(path):
+    """True iff `path` is a watched federation-wire path under `crates/<crate>/src/...`."""
     parts = path.split("/")
-    return (
-        len(parts) >= 4
-        and parts[0] == "crates"
-        and bool(parts[1])
-        and parts[2] == "src"
-        and (parts[3] == "federation" or (len(parts) == 4 and parts[3] == "federation.rs"))
-    )
+    if (
+        len(parts) < 3
+        or parts[0] != "crates"
+        or parts[2] != "src"
+        or any(not p or p in (".", "..") for p in parts)
+    ):
+        return False
+    crate_name = parts[1]
+    if crate_name == "federation" or crate_name.endswith(_WS_FED_CRATE_SUFFIX):
+        return True
+    if len(parts) < 4:
+        return False
+    top = parts[3]
+    if top == "federation" or (len(parts) == 4 and top == "federation.rs"):
+        return True
+    if top.startswith("federation_"):
+        return True
+    rel = "/".join(parts[3:])
+    return _matches_stem(rel, _FED_RECV_REL) or _matches_stem(rel, _FED_SIGN_REL)
 
 
 def is_watched_path(path):
@@ -451,12 +463,7 @@ def is_watched_path(path):
         or path.startswith("src/federation/")
         or _matches_stem(path, _FED_RECV_STEM)
         or _matches_stem(path, _FED_SIGN_STEM)
-        or path == _WS_FED_CRATE_SRC
-        or path.startswith(_WS_FED_CRATE_SRC + "/")
-        or _is_ws_crate_federation_mod(path)
-        or path.startswith(_WS_HTTP_FED_PREFIX)
-        or _matches_stem(path, _WS_HTTP_FED_RECV_STEM)
-        or _matches_stem(path, _WS_HTTP_FED_SIGN_STEM)
+        or _is_ws_watched_path(path)
     )
 
 

@@ -2369,6 +2369,430 @@ class TestRound7MemoAndSpaceLessGenericRegressions(SyntheticRepoMixin, unittest.
         self.assertEqual(mismatches, [], f"r10 jump/memo parity mismatches: {mismatches}")
 
 
+class TestWorkspaceAndCrossCrateLayering(SyntheticRepoMixin, unittest.TestCase):
+    """Cross-crate `ai_memory_<crate>::` resolution and workspace `crates/<crate>` guard."""
+
+    def make_workspace_repo(
+        self,
+        repo_files: dict[str, str],
+        baseline_edges: dict[str, int] | None = None,
+        toml_text: str = MINIMAL_TOML,
+    ) -> Path:
+        root = Path(tempfile.mkdtemp(prefix="layering_ws_", dir=_disk_scratch_parent()))
+        self.addCleanup(shutil.rmtree, root, True)
+
+        cfg = root / "scripts" / "ci" / "layering.toml"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(toml_text, encoding="utf-8")
+
+        for rel, content in repo_files.items():
+            fpath = root / rel
+            fpath.parent.mkdir(parents=True, exist_ok=True)
+            fpath.write_text(content, encoding="utf-8")
+
+        if baseline_edges is not None:
+            bpath = root / "scripts" / "ci" / "layering-baseline.json"
+            payload = {
+                "version": 1,
+                "target_upward_edges": 0,
+                "total_upward_refs": sum(baseline_edges.values()),
+                "upward_pair_count": len(baseline_edges),
+                "upward_edges": dict(sorted(baseline_edges.items())),
+            }
+            bpath.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+        return root
+
+    def test_extract_cross_crate_paths_use_trees_leading_colons_and_fallbacks(self) -> None:
+        known_modules = frozenset({"models", "storage", "store", "federation", "handlers", "mcp"})
+        known_crates = frozenset({"ai_memory_core", "ai_memory_store", "ai_memory_engine", "ai_memory_surface"})
+        aliases = {"db": "storage"}
+        src = (
+            "use ai_memory_http::{handlers, mcp};\n"
+            "use ::ai_memory_store::storage::SqliteStore;\n"
+            "use ai_memory_federation::SyncEngine;\n"
+            "use ai_memory_store::*;\n"
+            "use ai_memory_core::{self, Memory};\n"
+            "use ai_memory_store::db::open;\n"
+            "pub fn f() -> ::ai_memory_store::Store {\n"
+            "    let _ = ai_memory_core::Memory { id: ai_memory_store::storage::next() };\n"
+            "    return ::ai_memory_surface::App::new();\n"
+            "}\n"
+        )
+        refs = LINT.extract_crate_refs(
+            src,
+            known_modules,
+            aliases,
+            file_mod_depth=0,
+            known_crates=known_crates,
+        )
+        targets = [t for t, _ in refs]
+        self.assertEqual(
+            targets,
+            [
+                "handlers",
+                "mcp",
+                "storage",
+                "federation",
+                "ai_memory_store",
+                "ai_memory_core",
+                "ai_memory_core",
+                "storage",
+                "ai_memory_store",
+                "ai_memory_core",
+                "storage",
+                "ai_memory_surface",
+            ],
+        )
+
+    def test_extract_cross_crate_rejects_non_root_prefixes_and_substrings(self) -> None:
+        known_modules = frozenset({"models", "storage", "mcp"})
+        known_crates = frozenset({"ai_memory_core", "ai_memory_store"})
+        src = (
+            "use foo::ai_memory_core::models::X;\n"
+            "use foo::r#ai_memory_core::models::X2;\n"
+            "use foo::{ai_memory_core as c};\n"
+            "use my_ai_memory_core::models::Y;\n"
+            "use ai_memory::models::RootCrate;\n"
+            "pub fn f() {\n"
+            "    let ai_memory_store = 1;\n"
+            "    let _ = { ai_memory_store };\n"
+            "    let _ = obj.ai_memory_store::storage::call();\n"
+            "    let _ = obj.r#ai_memory_store::storage::call();\n"
+            "    let _ = Vec::<u8>::ai_memory_store::storage::assoc();\n"
+            "    let _ = Foo<T>::ai_memory_core::models::X;\n"
+            "    let _ = Vec<Option<T>>::ai_memory_core::models::X;\n"
+            "    let _ = foo()::ai_memory_store::storage::call();\n"
+            "    let _ = r#use::ai_memory_store::storage::raw_kw();\n"
+            "}\n"
+        )
+        refs = LINT.extract_crate_refs(
+            src,
+            known_modules,
+            {},
+            file_mod_depth=1,
+            known_crates=known_crates,
+        )
+        self.assertEqual(refs, [])
+
+    def test_extract_cross_crate_respects_cfg_test_stripping(self) -> None:
+        repo = self.make_workspace_repo(
+            {
+                "crates/ai-memory-core/src/lib.rs": (
+                    "pub struct CoreType;\n"
+                    "#[cfg(test)]\n"
+                    "mod tests {\n"
+                    "    use ai_memory_store::storage::SqliteStore;\n"
+                    "    use ai_memory_http::{handlers, mcp};\n"
+                    "}\n"
+                ),
+            },
+            baseline_edges={},
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["current_total"], 0)
+        self.assertEqual(data["violations"], [])
+
+    def test_workspace_crate_lib_rs_never_treated_as_l5_lib(self) -> None:
+        repo = self.make_workspace_repo(
+            {
+                "crates/ai-memory-core/src/lib.rs": (
+                    "use ai_memory_store::storage::SqliteStore;\n"
+                    "use ai_memory_store::Store;\n"
+                    "use ai_memory_http::{handlers, mcp};\n"
+                    "use ai_memory_federation::SyncEngine;\n"
+                ),
+                "crates/ai-memory-store/src/lib.rs": (
+                    "use ai_memory_core::models::Memory;\n"
+                    "use ai_memory_core::Memory as CoreMem;\n"
+                ),
+            },
+            baseline_edges={},
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_VIOLATION, proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        by_pair = {v["pair"]: v for v in data["violations"] if v["kind"] == "new_upward_edge"}
+        self.assertEqual(
+            set(by_pair.keys()),
+            {
+                "ai_memory_core->storage",
+                "ai_memory_core->ai_memory_store",
+                "ai_memory_core->handlers",
+                "ai_memory_core->mcp",
+                "ai_memory_core->federation",
+            },
+        )
+        self.assertEqual(by_pair["ai_memory_core->storage"]["from_layer"], "L0")
+        self.assertEqual(by_pair["ai_memory_core->storage"]["to_layer"], "L3")
+        self.assertEqual(by_pair["ai_memory_core->ai_memory_store"]["from_layer"], "L0")
+        self.assertEqual(by_pair["ai_memory_core->ai_memory_store"]["to_layer"], "L3")
+        self.assertEqual(by_pair["ai_memory_core->federation"]["from_layer"], "L0")
+        self.assertEqual(by_pair["ai_memory_core->federation"]["to_layer"], "L4")
+        # Downward cross-crate refs from ai-memory-store (L3) -> ai-memory-core (L0) are allowed
+        self.assertEqual(data["downward_refs"], 2)
+
+    def test_workspace_downward_cross_crate_refs_allowed(self) -> None:
+        repo = self.make_workspace_repo(
+            {
+                "crates/ai-memory-core/src/lib.rs": "pub mod models;\npub struct Core;\n",
+                "crates/ai-memory-core/src/models.rs": "pub struct Memory;\n",
+                "crates/ai-memory-store/src/lib.rs": (
+                    "use ai_memory_core::models::Memory;\n"
+                    "use ::ai_memory_core::Core;\n"
+                ),
+            },
+            baseline_edges={},
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["current_total"], 0)
+        self.assertEqual(data["downward_refs"], 2)
+        self.assertEqual(data["violations"], [])
+
+    def test_workspace_crates_symlink_and_path_escape_fail_closed(self) -> None:
+        # Symlink inside crates/<crate> source tree fails closed
+        repo_sym = self.make_workspace_repo(
+            {"crates/ai-memory-core/src/lib.rs": "pub struct Core;\n"},
+            baseline_edges={},
+        )
+        target_file = repo_sym / "README.md"
+        target_file.write_text("hi\n", encoding="utf-8")
+        (repo_sym / "crates" / "ai-memory-core" / "src" / "leak.rs").symlink_to(target_file)
+        proc_sym = self.run_cli(repo_sym, "--check", "--json")
+        self.assertEqual(proc_sym.returncode, LINT.EXIT_ERROR, proc_sym.stdout + proc_sym.stderr)
+
+        # Production #[path] escaping crates/<crate> source root fails closed
+        repo_esc = self.make_workspace_repo(
+            {
+                "crates/ai-memory-core/src/lib.rs": '#[path = "../../outside.rs"]\nmod outside;\n',
+                "crates/outside.rs": "use ai_memory_surface::mcp;\n",
+            },
+            baseline_edges={},
+        )
+        proc_esc = self.run_cli(repo_esc, "--check", "--json")
+        self.assertEqual(proc_esc.returncode, LINT.EXIT_ERROR, proc_esc.stdout + proc_esc.stderr)
+
+        # Unmapped workspace crate fails closed
+        repo_unmapped = self.make_workspace_repo(
+            {"crates/unknown-crate/src/lib.rs": "pub struct X;\n"},
+            baseline_edges={},
+        )
+        proc_unmapped = self.run_cli(repo_unmapped, "--check", "--json")
+        self.assertEqual(
+            proc_unmapped.returncode, LINT.EXIT_VIOLATION, proc_unmapped.stdout + proc_unmapped.stderr
+        )
+        v_kinds = {v["kind"] for v in json.loads(proc_unmapped.stdout)["violations"]}
+        self.assertIn("unmapped_module", v_kinds)
+
+    def test_cross_crate_submodule_never_downgrades_target_layer_or_escalates_lib_main(self) -> None:
+        # Higher-layer crate exposing L0-named submodules (models/validate) must NEVER downgrade L0 -> L3/L4/L5.
+        repo = self.make_workspace_repo(
+            {
+                "crates/ai-memory-core/src/lib.rs": (
+                    "use ai_memory_surface::models::SurfaceModel;\n"
+                    "use ai_memory_store::models::StoreModel;\n"
+                    "use ai_memory_engine::validate::EngineCheck;\n"
+                    "use ai_memory_federation::models::FedModel;\n"
+                ),
+                "crates/ai-memory-store/src/lib.rs": (
+                    "use ai_memory_core::lib::Helper;\n"
+                    "use ai_memory_core::main::Entry;\n"
+                ),
+            },
+            baseline_edges={},
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_VIOLATION, proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        by_pair = {v["pair"]: v for v in data["violations"] if v["kind"] == "new_upward_edge"}
+        self.assertEqual(
+            set(by_pair.keys()),
+            {
+                "ai_memory_core->ai_memory_surface",
+                "ai_memory_core->ai_memory_store",
+                "ai_memory_core->ai_memory_engine",
+                "ai_memory_core->federation",
+            },
+        )
+        self.assertEqual(by_pair["ai_memory_core->ai_memory_surface"]["to_layer"], "L5")
+        self.assertEqual(by_pair["ai_memory_core->ai_memory_store"]["to_layer"], "L3")
+        self.assertEqual(by_pair["ai_memory_core->ai_memory_engine"]["to_layer"], "L4")
+        self.assertEqual(by_pair["ai_memory_core->federation"]["to_layer"], "L4")
+        # ai_memory_core::lib::Helper and ai_memory_core::main::Entry resolve to L0 ai_memory_core (downward from L3)
+        self.assertEqual(data["downward_refs"], 2)
+
+    def test_workspace_hack_clean_stub_passes_and_prod_refs_fail_closed(self) -> None:
+        # Clean hakari stub passes with zero unmapped_module errors.
+        repo_clean = self.make_workspace_repo(
+            {
+                "crates/ai-memory-core/src/lib.rs": "pub struct Core;\n",
+                "crates/ai-memory-workspace-hack/src/lib.rs": (
+                    "// This file is generated by cargo hakari.\n"
+                ),
+            },
+            baseline_edges={},
+        )
+        proc_clean = self.run_cli(repo_clean, "--check", "--json")
+        self.assertEqual(proc_clean.returncode, 0, proc_clean.stdout + proc_clean.stderr)
+        data_clean = json.loads(proc_clean.stdout)
+        self.assertEqual(data_clean["violations"], [])
+        self.assertEqual(data_clean["current_total"], 0)
+
+        # Any production ref to a mapped crate/module inside workspace-hack fails closed as upward violation.
+        repo_bad = self.make_workspace_repo(
+            {
+                "crates/ai-memory-core/src/lib.rs": "pub struct Core;\n",
+                "crates/ai-memory-workspace-hack/src/lib.rs": (
+                    "use ai_memory_core::models::Memory;\n"
+                    "use ai_memory_store::Store;\n"
+                ),
+            },
+            baseline_edges={},
+        )
+        proc_bad = self.run_cli(repo_bad, "--check", "--json")
+        self.assertEqual(proc_bad.returncode, LINT.EXIT_VIOLATION, proc_bad.stdout + proc_bad.stderr)
+        by_pair = {
+            v["pair"]: v
+            for v in json.loads(proc_bad.stdout)["violations"]
+            if v["kind"] == "new_upward_edge"
+        }
+        self.assertEqual(
+            set(by_pair.keys()),
+            {"ai_memory_workspace_hack->models", "ai_memory_workspace_hack->ai_memory_store"},
+        )
+        self.assertEqual(by_pair["ai_memory_workspace_hack->models"]["from_layer"], "workspace-hack")
+
+        # Even an unmapped local crate:: reference inside workspace-hack fails closed.
+        repo_local = self.make_workspace_repo(
+            {
+                "crates/ai-memory-workspace-hack/src/lib.rs": (
+                    "mod internal { pub fn x() {} }\n"
+                    "pub fn f() { crate::internal::x(); }\n"
+                ),
+            },
+            baseline_edges={},
+        )
+        proc_local = self.run_cli(repo_local, "--check", "--json")
+        self.assertEqual(proc_local.returncode, LINT.EXIT_ERROR, proc_local.stdout + proc_local.stderr)
+
+    def test_cross_crate_bare_aliased_raw_ident_and_leading_colon_forms_caught(self) -> None:
+        cases = (
+            ("bare_use", "pub use ai_memory_store;\n"),
+            ("use_as", "use ai_memory_store as s;\npub fn f() { s::storage::call(); }\n"),
+            ("use_leading_as", "use ::ai_memory_store as s;\n"),
+            ("use_brace_as", "use {ai_memory_store as s};\n"),
+            ("use_leading_brace_as", "use ::{ai_memory_store as s};\n"),
+            ("extern_crate", "extern crate ai_memory_store;\n"),
+            ("extern_crate_as", "extern crate ai_memory_store as s;\n"),
+            ("extern_crate_raw", "extern crate r#ai_memory_store;\n"),
+            ("use_raw_as", "use r#ai_memory_store as s;\n"),
+            ("use_raw_path", "use r#ai_memory_store::storage::call;\n"),
+            ("use_leading_raw_path", "use ::r#ai_memory_store::storage::call;\n"),
+            ("attr_leading", "pub fn f() -> u32 { #[allow(unused)] ::ai_memory_store::storage::call() }\n"),
+            ("pub_leading", "pub struct S(pub ::ai_memory_store::Store);\n"),
+            ("pub_crate_leading", "pub struct S2(pub(crate) ::ai_memory_store::Store);\n"),
+            ("lifetime_leading", "pub fn f<'a>(x: &'a ::ai_memory_store::Store) {}\n"),
+            ("static_lifetime_leading", "pub fn f(x: &'static ::ai_memory_store::Store) {}\n"),
+            ("hrtb_leading", "pub fn g<T>() where T: for<'a> ::ai_memory_store::Trait<'a> {}\n"),
+            ("impl_generic_leading", "impl<T> ::ai_memory_store::Trait for T {}\n"),
+            ("impl_lifetime_leading", "impl<'a> ::ai_memory_store::Trait for &'a () {}\n"),
+            ("let_pattern_leading", "pub fn f(x: u32) { let ::ai_memory_store::S = x; }\n"),
+            ("if_let_leading", "pub fn f(x: u32) { if let ::ai_memory_store::E::A = x {} }\n"),
+            ("while_let_leading", "pub fn f(x: u32) { while let ::ai_memory_store::E::A = x {} }\n"),
+            ("gt_cmp_leading", "pub fn f<T>(x: usize) -> bool { x > ::ai_memory_store::LIMIT }\n"),
+            ("shr_op_leading", "pub fn f(x: usize) -> usize { x >> ::ai_memory_store::SHIFT }\n"),
+            ("range_leading", "pub fn f() { let _ = 0..::ai_memory_store::LIMIT; }\n"),
+            ("range_open_leading", "pub fn f() { let _ = ..::ai_memory_store::LIMIT; }\n"),
+            ("range_bare", "pub fn f() { let _ = 0..ai_memory_store::LIMIT; }\n"),
+        )
+        for label, body in cases:
+            with self.subTest(case=label):
+                repo = self.make_workspace_repo(
+                    {"crates/ai-memory-core/src/lib.rs": body},
+                    baseline_edges={},
+                )
+                proc = self.run_cli(repo, "--check", "--json")
+                self.assertEqual(
+                    proc.returncode,
+                    LINT.EXIT_VIOLATION,
+                    f"{label} failed to trip upward violation: {proc.stdout}\n{proc.stderr}",
+                )
+                data = json.loads(proc.stdout)
+                self.assertGreaterEqual(data["current_total"], 1, f"{label}: {data}")
+
+    def test_nested_glob_inside_cross_crate_use_tree_no_double_count(self) -> None:
+        known_modules = frozenset({"storage", "store"})
+        known_crates = frozenset({"ai_memory_store"})
+        refs = LINT.extract_crate_refs(
+            "use ai_memory_store::{storage::*, self as st};\n",
+            known_modules,
+            {"db": "storage"},
+            file_mod_depth=0,
+            known_crates=known_crates,
+            node_layers={"storage": 3, "store": 3, "ai_memory_store": 3},
+        )
+        self.assertEqual(refs, [("storage", 1), ("ai_memory_store", 1)])
+
+    def test_cross_crate_cfg_test_path_cannot_poison_other_root_test_only(self) -> None:
+        toml_with_test_only = MINIMAL_TOML.replace(
+            "modules = []",
+            'modules = ["test_support"]',
+            1,
+        )
+        repo = self.make_workspace_repo(
+            {
+                f"{LINT.SRC_DIR_NAME}/lib.rs": "pub mod test_support;\n",
+                f"{LINT.SRC_DIR_NAME}/test_support.rs": "use crate::mcp::Tool;\n",
+                "crates/ai-memory-core/src/lib.rs": (
+                    "#[cfg(test)]\n"
+                    f'#[path = "../../../{LINT.SRC_DIR_NAME}/test_support.rs"]\n'
+                    "mod poison;\n"
+                ),
+            },
+            baseline_edges={},
+            toml_text=toml_with_test_only,
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_VIOLATION, proc.stdout + proc.stderr)
+        kinds = {v["kind"] for v in json.loads(proc.stdout)["violations"]}
+        self.assertIn("unproven_test_only", kinds)
+
+    def test_workspace_bin_targets_seeded_as_prod_roots(self) -> None:
+        repo = self.make_workspace_repo(
+            {
+                "crates/ai-memory-core/src/lib.rs": "pub struct Core;\n",
+                "crates/ai-memory-core/src/bin/server.rs": (
+                    '#[path = "helper.rs"]\n'
+                    "mod helper;\n"
+                    "pub fn main() { helper::run(); }\n"
+                ),
+                "crates/ai-memory-core/src/bin/other.rs": (
+                    "#[cfg(test)]\n"
+                    '#[path = "helper.rs"]\n'
+                    "mod helper;\n"
+                    "pub fn main() {}\n"
+                ),
+                "crates/ai-memory-core/src/bin/helper.rs": (
+                    "use ai_memory_store::storage::SqliteStore;\n"
+                    "pub fn run() { let _ = SqliteStore; }\n"
+                ),
+            },
+            baseline_edges={},
+        )
+        proc = self.run_cli(repo, "--check", "--json")
+        self.assertEqual(proc.returncode, LINT.EXIT_VIOLATION, proc.stdout + proc.stderr)
+        pairs = {
+            v.get("pair")
+            for v in json.loads(proc.stdout)["violations"]
+            if v["kind"] == "new_upward_edge"
+        }
+        self.assertIn("ai_memory_core->storage", pairs)
+
+
 class TestWorkflowWiring(unittest.TestCase):
     """Verify `.github/workflows/c8-precheck.yml` wires the layering lint gate."""
 

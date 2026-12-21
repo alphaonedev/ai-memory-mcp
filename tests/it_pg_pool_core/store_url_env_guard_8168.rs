@@ -49,8 +49,8 @@
 //!    outside such a body is `MacroStatic`, because its name is unknown
 //!    until expansion. #10251: a reason starts with `<category>: `, the
 //!    category one word of `Category::ALL_CATEGORIES`, or the row is refused; the row
-//!    count is pinned to `STATICS_TABLE_ROWS` (627) and the `lock` keys to
-//!    the hand-written `LOCK_ROWS` (307), both exact: a change that adds or
+//!    count is pinned to `STATICS_TABLE_ROWS` (754) and the `lock` keys to
+//!    the hand-written `LOCK_ROWS` (375), both exact: a change that adds or
 //!    removes a row moves the pin under a `Count-Declared` trailer, and a
 //!    new static needs a new row with its reason. #10275, #10283, #10293:
 //!    every name in the type of a static resolves through its own scope

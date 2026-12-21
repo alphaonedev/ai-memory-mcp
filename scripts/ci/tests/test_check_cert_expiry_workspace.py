@@ -124,6 +124,12 @@ class CheckCertExpiryWorkspaceTests(unittest.TestCase):
             posixpath.join("crates/ai-memory-http", SRC, "handlers", "federation_signing_check.rs"),
             posixpath.join("crates/ai-memory-http", SRC, "federation_wiring.rs"),
             posixpath.join("crates/ai-memory-http", SRC, "federation_routes", "mod.rs"),
+            posixpath.join("crates/ai-memory-server", SRC, "handlers", "federation_receive.rs"),
+            posixpath.join("crates/ai-memory-server", SRC, "handlers", "federation_receive", "ingest.rs"),
+            posixpath.join("crates/ai-memory-server", SRC, "handlers", "federation_signing_check.rs"),
+            posixpath.join("crates/ai-memory-gateway", SRC, "federation_signing_check", "verify.rs"),
+            posixpath.join("crates/ai-memory-edge", SRC, "federation", "wire.rs"),
+            posixpath.join("crates/enterprise-federation", SRC, "transport.rs"),
         )
         for path in watched:
             with self.subTest(watched=path):
@@ -136,9 +142,15 @@ class CheckCertExpiryWorkspaceTests(unittest.TestCase):
             posixpath.join("crates/ai-memory-core", SRC, "lib.rs"),
             posixpath.join("crates/ai-memory-http", SRC, "handlers", "health.rs"),
             posixpath.join("crates/ai-memory-http", SRC, "handlers", "federation_receive_extra.rs"),
+            posixpath.join("crates/ai-memory-server", SRC, "handlers", "health.rs"),
+            posixpath.join("crates/ai-memory-server", SRC, "handlers", "federation_receive_extra.rs"),
+            posixpath.join("crates/ai-memory-store", SRC, "storage", "federation_merge.rs"),
             posixpath.join("crates/other-crate", SRC, "federation.rs", "extra.rs"),
             posixpath.join("crates/a/b", SRC, "federation", "wire.rs"),
             posixpath.join("crates/a/b", SRC, "federation.rs"),
+            f"crates/..//{SRC}/federation.rs",
+            f"crates/../{SRC}/federation.rs",
+            f"crates/./{SRC}/federation.rs",
             "crates/ai-memory-federation/Cargo.toml",
             "docs/README.md",
         )
@@ -154,6 +166,9 @@ class CheckCertExpiryWorkspaceTests(unittest.TestCase):
             posixpath.join("crates/ai-memory-http", SRC, "federation.rs"),
             posixpath.join("crates/ai-memory-custom", SRC, "federation.rs"),
             posixpath.join("crates/ai-memory-custom", SRC, "federation", "frame.rs"),
+            posixpath.join("crates/ai-memory-server", SRC, "handlers", "federation_receive.rs"),
+            posixpath.join("crates/ai-memory-gateway", SRC, "federation_signing_check", "verify.rs"),
+            posixpath.join("crates/ai-memory-edge", SRC, "federation", "wire.rs"),
         ):
             with self.subTest(path=rel):
                 sub = self.tmp / rel.replace("/", "_")

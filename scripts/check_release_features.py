@@ -4355,13 +4355,16 @@ def run_guard(root: Path, advisory: Optional[bool] = None) -> Tuple[List[str], s
             check_inline_use(name, text, rep)
     if rel is not None:
         check_release_yml(rel, rep)
+    cargo_toml = root / "Cargo.toml"
+    ws_manifest: Optional[Dict[str, object]] = None
+    if cargo_toml.exists() or cargo_toml.is_symlink():
+        ws_manifest = read_cargo_toml(cargo_toml)
     if docker is not None:
         check_dockerfile(docker, rep)
-        cargo_toml = root / "Cargo.toml"
-        if cargo_toml.is_file():
-            ws_manifest = read_cargo_toml(cargo_toml)
-            if _has_workspace_crates_members(root, ws_manifest):
-                rep.errors.extend(check_dockerfile_workspace_copy(docker, has_workspace=True))
+        if ws_manifest is not None and _has_workspace_crates_members(root, ws_manifest):
+            rep.errors.extend(check_dockerfile_workspace_copy(docker, has_workspace=True))
+    if ws_manifest is not None:
+        rep.errors.extend(check_workspace_publish_posture(root, stage_a=True, ws_manifest=ws_manifest))
     for wf_name, wf_text in (("c8-precheck.yml", c8), ("publish-ci-image.yml", publish)):
         if wf_text is not None:
             wf_doc = parse_yaml(wf_text, wf_name, rep)
@@ -7104,7 +7107,11 @@ def _has_workspace_crates_members(root: Path, ws_manifest: Dict[str, object]) ->
     return any(m.parts and m.parts[0] == "crates" for m in discover_workspace_members(root, ws_manifest))
 
 
-def check_workspace_publish_posture(root: Path, stage_a: bool = True) -> List[str]:
+def check_workspace_publish_posture(
+    root: Path,
+    stage_a: bool = True,
+    ws_manifest: Optional[Dict[str, object]] = None,
+) -> List[str]:
     """Enforce workspace crate ``publish = false`` posture (blueprint §3.1).
 
     - ``ai-memory-workspace-hack`` MUST always set ``publish = false`` (Stage A and B).
@@ -7113,10 +7120,10 @@ def check_workspace_publish_posture(root: Path, stage_a: bool = True) -> List[st
       or internal crates.
     - Returns ``[]`` on single-crate repositories with no ``[workspace]`` table.
     """
-    ws_manifest = read_cargo_toml(root / "Cargo.toml")
-    if "workspace" not in ws_manifest:
+    manifest = ws_manifest if ws_manifest is not None else read_cargo_toml(root / "Cargo.toml")
+    if "workspace" not in manifest:
         return []
-    members = discover_workspace_members(root, ws_manifest)
+    members = discover_workspace_members(root, manifest)
     errors: List[str] = []
     for rel in members:
         manifest_path = root / rel / "Cargo.toml"

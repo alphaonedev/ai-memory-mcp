@@ -391,6 +391,121 @@ class CheckReleaseFeaturesWorkspaceTests(unittest.TestCase):
         errors_ok, _ = GUARD.run_guard(ws_root)
         self.assertEqual(errors_ok, [])
 
+    def test_run_guard_publish_posture_noop_without_cargo_or_single_crate(self):
+        # Absent Cargo.toml (mk_root layout): run_guard() stays a clean no-op for publish posture.
+        no_cargo = self.tmp / "guard-no-cargo"
+        GUARD.mk_root(REPO_ROOT, no_cargo)
+        self.assertFalse((no_cargo / "Cargo.toml").exists())
+        errors_absent, _ = GUARD.run_guard(no_cargo)
+        self.assertEqual(errors_absent, [])
+
+        # Single-crate Cargo.toml (no [workspace] table): exact no-op.
+        (no_cargo / "Cargo.toml").write_text(
+            '[package]\nname = "ai-memory"\nversion = "1.0.2"\nedition = "2024"\n',
+            encoding="utf-8",
+        )
+        errors_single, _ = GUARD.run_guard(no_cargo)
+        self.assertEqual(errors_single, [])
+
+    def test_run_guard_enforces_publish_posture_even_without_dockerfile(self):
+        ws_root = self.tmp / "guard-no-docker"
+        GUARD.mk_root(REPO_ROOT, ws_root)
+        (ws_root / "Dockerfile").unlink()
+        (ws_root / "Cargo.toml").write_text(
+            "[workspace]\n"
+            'resolver = "3"\n'
+            'members = ["crates/ai-memory-core", "crates/ai-memory-workspace-hack", "."]\n'
+            "[workspace.package]\n"
+            'version = "1.0.2"\n'
+            "[package]\n"
+            'name = "ai-memory"\n'
+            "version.workspace = true\n",
+            encoding="utf-8",
+        )
+        core_manifest = ws_root / "crates" / "ai-memory-core" / "Cargo.toml"
+        core_manifest.parent.mkdir(parents=True, exist_ok=True)
+        core_manifest.write_text(
+            '[package]\nname = "ai-memory-core"\nversion.workspace = true\n',
+            encoding="utf-8",
+        )
+        hack_manifest = ws_root / "crates" / "ai-memory-workspace-hack" / "Cargo.toml"
+        hack_manifest.parent.mkdir(parents=True, exist_ok=True)
+        hack_manifest.write_text(
+            '[package]\nname = "ai-memory-workspace-hack"\nversion.workspace = true\n',
+            encoding="utf-8",
+        )
+        errors, _ = GUARD.run_guard(ws_root)
+        self.assertTrue(any("Dockerfile" in e for e in errors), errors)
+        self.assertTrue(
+            any("ai-memory-core" in e and "Stage A" in e for e in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("ai-memory-workspace-hack" in e and "publish = false" in e for e in errors),
+            errors,
+        )
+
+    def test_run_guard_passes_when_workspace_members_set_publish_false(self):
+        ws_root = self.tmp / "guard-publish-ok"
+        GUARD.mk_root(REPO_ROOT, ws_root)
+        docker_path = ws_root / "Dockerfile"
+        copy_src_line = f"COPY {SRC}/ {SRC}/"
+        docker_text = docker_path.read_text(encoding="utf-8")
+        docker_path.write_text(
+            docker_text.replace(copy_src_line, copy_src_line + "\nCOPY crates/ crates/", 1),
+            encoding="utf-8",
+        )
+        (ws_root / "Cargo.toml").write_text(
+            "[workspace]\n"
+            'resolver = "3"\n'
+            'members = ["crates/ai-memory-core", "crates/ai-memory-workspace-hack", "."]\n'
+            "[workspace.package]\n"
+            'version = "1.0.2"\n'
+            "[package]\n"
+            'name = "ai-memory"\n'
+            "version.workspace = true\n",
+            encoding="utf-8",
+        )
+        core_manifest = ws_root / "crates" / "ai-memory-core" / "Cargo.toml"
+        core_manifest.parent.mkdir(parents=True, exist_ok=True)
+        core_manifest.write_text(
+            '[package]\nname = "ai-memory-core"\nversion.workspace = true\npublish = false\n',
+            encoding="utf-8",
+        )
+        hack_manifest = ws_root / "crates" / "ai-memory-workspace-hack" / "Cargo.toml"
+        hack_manifest.parent.mkdir(parents=True, exist_ok=True)
+        hack_manifest.write_text(
+            '[package]\nname = "ai-memory-workspace-hack"\nversion.workspace = true\npublish = false\n',
+            encoding="utf-8",
+        )
+        errors, _ = GUARD.run_guard(ws_root)
+        self.assertEqual(errors, [])
+
+    def test_run_guard_fails_closed_on_malformed_broken_symlink_or_dir_cargo_toml(self):
+        # Malformed Cargo.toml fails closed via InputError both with and without Dockerfile.
+        bad_toml = self.tmp / "guard-bad-toml"
+        GUARD.mk_root(REPO_ROOT, bad_toml)
+        (bad_toml / "Cargo.toml").write_text("[workspace\nnot valid toml =\n", encoding="utf-8")
+        with self.assertRaises(GUARD.InputError):
+            GUARD.run_guard(bad_toml)
+        (bad_toml / "Dockerfile").unlink()
+        with self.assertRaises(GUARD.InputError):
+            GUARD.run_guard(bad_toml)
+
+        # Broken symlink at Cargo.toml must NOT be silently skipped as absent.
+        broken_sym = self.tmp / "guard-broken-symlink"
+        GUARD.mk_root(REPO_ROOT, broken_sym)
+        (broken_sym / "Cargo.toml").symlink_to(broken_sym / "nonexistent_cargo.toml")
+        with self.assertRaises(GUARD.InputError):
+            GUARD.run_guard(broken_sym)
+
+        # Directory at Cargo.toml must fail closed via InputError.
+        dir_cargo = self.tmp / "guard-dir-cargo"
+        GUARD.mk_root(REPO_ROOT, dir_cargo)
+        (dir_cargo / "Cargo.toml").mkdir()
+        with self.assertRaises(GUARD.InputError):
+            GUARD.run_guard(dir_cargo)
+
     def test_live_repo_guard_and_publish_posture_pass(self):
         errors, declared = GUARD.run_guard(REPO_ROOT)
         self.assertEqual(errors, [])

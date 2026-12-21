@@ -6,7 +6,7 @@
 //! The lock function is private to this file. The one way to take it is
 //! [`StoreUrlEnvGuard::acquire`], which borrows the held crate-wide env
 //! lock, so the order is env lock first and store-url lock second, and a
-//! lone take does not compile. `tests/store_url_env_guard_8168.rs` pins it.
+//! lone take does not compile. `tests/it_pg_pool_core/store_url_env_guard_8168.rs` pins it.
 
 /// Process-global lock for every test (and test-only caller) that reads or
 /// mutates `AI_MEMORY_STORE_URL` / `_FILE`. A per-test local mutex does NOT
