@@ -1,0 +1,114 @@
+# A2A documentation manifest (issue #10784).
+#
+# Membership of the A2A surface, one item per line, each with its kind:
+#   mcp_tool <name> | http_route <METHOD> <path> | cli_verb <verb> | helper_tool <name>
+# An item that matches an A2A family pattern in the source but is not listed
+# here, and has no `exclude` line below, fails scripts/check_a2a_docs_coverage.py.
+# Every listed item must have a documented section in docs/a2a/*.md.
+#
+# Exclusion form (reason required):
+#   exclude <kind> <name> -- <reason>
+#
+# helper_tool entries are added when tools/a2a/ lands (sibling lane
+# fix/10784-a2a-tools); the gate passes while that directory is absent.
+
+
+# mcp_tool (43)
+mcp_tool memory_action_add_edge
+mcp_tool memory_action_create
+mcp_tool memory_action_edges
+mcp_tool memory_action_frontier
+mcp_tool memory_action_get
+mcp_tool memory_action_list
+mcp_tool memory_action_next
+mcp_tool memory_action_transition
+mcp_tool memory_agent_list
+mcp_tool memory_agent_register
+mcp_tool memory_capture_turn
+mcp_tool memory_check_agent_action
+mcp_tool memory_checkpoint_create
+mcp_tool memory_checkpoint_query
+mcp_tool memory_checkpoint_resolve
+mcp_tool memory_checkpoint_verify
+mcp_tool memory_inbox
+mcp_tool memory_lease_acquire
+mcp_tool memory_lease_get
+mcp_tool memory_lease_release
+mcp_tool memory_lease_renew
+mcp_tool memory_list_subscriptions
+mcp_tool memory_notify
+mcp_tool memory_pending_approve
+mcp_tool memory_pending_list
+mcp_tool memory_pending_reject
+mcp_tool memory_quota_status
+mcp_tool memory_routine_create
+mcp_tool memory_routine_freeze
+mcp_tool memory_routine_list
+mcp_tool memory_routine_run
+mcp_tool memory_routine_status
+mcp_tool memory_share
+mcp_tool memory_signal_ack
+mcp_tool memory_signal_inbox
+mcp_tool memory_signal_read
+mcp_tool memory_signal_send
+mcp_tool memory_signal_thread
+mcp_tool memory_subscribe
+mcp_tool memory_subscription_dlq_list
+mcp_tool memory_subscription_replay
+mcp_tool memory_swarm_rewind
+mcp_tool memory_unsubscribe
+
+# http_route (31)
+http_route DELETE /api/v1/subscriptions
+http_route GET /.well-known/agent-card.json
+http_route GET /api/v1/agents
+http_route GET /api/v1/approvals/stream
+http_route GET /api/v1/inbox
+http_route GET /api/v1/inbox/stream
+http_route GET /api/v1/pending
+http_route GET /api/v1/subscriptions
+http_route GET /api/v1/sync/since
+http_route POST /api/v1/a2a
+http_route POST /api/v1/actions/{id}/transition
+http_route POST /api/v1/agents
+http_route POST /api/v1/agents/{id}/api-key
+http_route POST /api/v1/agents/{id}/api-key/revoke
+http_route POST /api/v1/agents/{id}/pubkey/challenge
+http_route POST /api/v1/approvals/{pending_id}
+http_route POST /api/v1/capture_turn
+http_route POST /api/v1/checkpoints/{id}/resolve
+http_route POST /api/v1/memory_check_agent_action
+http_route POST /api/v1/memory_subscription_dlq_list
+http_route POST /api/v1/memory_subscription_replay
+http_route POST /api/v1/memory_swarm_rewind
+http_route POST /api/v1/notify
+http_route POST /api/v1/pending/{id}/approve
+http_route POST /api/v1/pending/{id}/reject
+http_route POST /api/v1/quota/status
+http_route POST /api/v1/share
+http_route POST /api/v1/signals
+http_route POST /api/v1/subscriptions
+http_route POST /api/v1/sync/push
+http_route PUT /api/v1/agents/{id}/pubkey
+
+# cli_verb (20)
+cli_verb agents
+cli_verb capture-turn
+cli_verb identity
+cli_verb inbox
+cli_verb keys
+cli_verb list-subscriptions
+cli_verb notify
+cli_verb pending
+cli_verb quota-status
+cli_verb share
+cli_verb subscribe
+cli_verb subscription-dlq-list
+cli_verb subscription-replay
+cli_verb swarm-rewind
+cli_verb sync
+cli_verb sync-daemon
+cli_verb unsubscribe
+cli_verb wake-hub
+cli_verb wake-listen
+cli_verb watch
