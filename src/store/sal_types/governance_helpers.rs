@@ -53,3 +53,35 @@ pub fn warn_corrupt_governance_standards(backend: &str, corrupt: &[CorruptStanda
         corrupt.len()
     );
 }
+
+/// Optional governance pre-write hook. When `Some`, every substrate
+/// `INSERT` path consults the closure BEFORE the SQL write; an
+/// `Err(reason)` short-circuits the write with no row touched.
+///
+/// Installation is one-shot (`OnceLock::set`); the daemon `serve`
+/// bootstrap is the only caller in production. Re-exported from
+/// `crate::storage::GOVERNANCE_PRE_WRITE`.
+pub static GOVERNANCE_PRE_WRITE: std::sync::OnceLock<
+    Box<dyn Fn(&crate::models::memory::Memory) -> std::result::Result<(), String> + Send + Sync>,
+> = std::sync::OnceLock::new();
+
+/// Internal helper consulted by every substrate write path BEFORE
+/// the SQL write. When [`GOVERNANCE_PRE_WRITE`] is unset, this is a
+/// zero-cost no-op `Ok(())`.
+///
+/// # Errors
+///
+/// Wraps a hook refusal reason in [`crate::errors::governance_refusal::GovernanceRefusal`].
+#[inline]
+pub(crate) fn consult_governance_pre_write(
+    mem: &crate::models::memory::Memory,
+) -> anyhow::Result<()> {
+    if let Some(hook) = GOVERNANCE_PRE_WRITE.get()
+        && let Err(reason) = hook(mem)
+    {
+        return Err(anyhow::Error::new(
+            crate::errors::governance_refusal::GovernanceRefusal { reason },
+        ));
+    }
+    Ok(())
+}

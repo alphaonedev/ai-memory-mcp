@@ -78,7 +78,7 @@ pub trait MemoryStoreCoordination: Send + Sync {
         _to: crate::models::ActionState,
         _claimed_by: Option<&str>,
         _now: i64,
-    ) -> StoreResult<crate::actions::CasOutcome> {
+    ) -> StoreResult<crate::store::sal_workflows::CasOutcome> {
         Err(StoreError::UnsupportedCapability {
             capability: "ACTIONS".to_string(),
         })
@@ -101,8 +101,8 @@ pub trait MemoryStoreCoordination: Send + Sync {
     async fn action_transition_cas_once(
         &self,
         _ctx: &CallerContext,
-        _t: &crate::actions::RemoteTransition<'_>,
-    ) -> StoreResult<crate::actions::RemoteCasOutcome> {
+        _t: &crate::store::sal_workflows::RemoteTransition<'_>,
+    ) -> StoreResult<crate::store::sal_workflows::RemoteCasOutcome> {
         Err(StoreError::UnsupportedCapability {
             capability: "ACTIONS".to_string(),
         })
@@ -468,7 +468,7 @@ pub trait MemoryStoreCoordination: Send + Sync {
         _resolution_note: Option<&str>,
         _resolved_at: i64,
         _keypair: Option<&crate::identity::keypair::AgentKeypair>,
-    ) -> StoreResult<crate::checkpoints::ResolveOutcome> {
+    ) -> StoreResult<crate::store::sal_workflows::ResolveOutcome> {
         Err(StoreError::UnsupportedCapability {
             capability: CAP_CHECKPOINTS.to_string(),
         })

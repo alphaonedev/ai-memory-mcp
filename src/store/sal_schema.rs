@@ -3,9 +3,10 @@
 
 //! Backend-agnostic schema-guard and watermark DTOs (`ai-memory-sal` L3 leaf).
 //!
-//! Zero `rusqlite`/`sqlx` dependencies and zero process-global statics;
-//! re-exported from `crate::storage::schema_guard` and
-//! `crate::storage::schema_integrity` so existing callers compile unchanged.
+//! Zero `rusqlite`/`sqlx` dependencies (carries only the once-per-version
+//! atomic `LIVE_HATCH_WARNED` guard for `live_write_verdict`); re-exported
+//! from `crate::storage::schema_guard` and `crate::storage::schema_integrity`
+//! so existing callers compile unchanged.
 
 use std::fmt;
 
@@ -305,4 +306,70 @@ pub fn assert_schema_not_poisoned(
         return Err(refusal);
     }
     Ok(())
+}
+
+/// v1.0.0 #5035 — the last observed version the hatch authorised for a
+/// LIFETIME write, so the "OVERRIDDEN" WARN fires once per version instead of
+/// once per write.
+static LIVE_HATCH_WARNED: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(i64::MIN);
+
+/// v1.0.0 #5035 — the QUIET lifetime twin of [`evaluate_schema_guard`],
+/// shared by both backends' write gates.
+///
+/// # Errors
+///
+/// [`SchemaAheadOfBinary`] rendered against [`crate::models::vocab::LIVE_TARGET_LABEL`].
+pub fn live_write_verdict(
+    observed: i64,
+    supported: i64,
+    backend: &'static str,
+) -> Result<(), SchemaAheadOfBinary> {
+    use std::sync::atomic::Ordering;
+    if observed <= supported {
+        return Ok(());
+    }
+    let target = crate::models::vocab::LIVE_TARGET_LABEL;
+    if observed > crate::models::vocab::MAX_SCHEMA_VERSION {
+        return Err(SchemaAheadOfBinary {
+            observed,
+            supported,
+            backend,
+            target: target.to_string(),
+            detail: SchemaVersionPoisoned::new(observed, backend, target).detail,
+        });
+    }
+    let raw = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.allow_schema_ahead.clone().unwrap_or_default()
+    })
+    .unwrap_or_else(|| {
+        std::env::var(crate::models::vocab::SCHEMA_AHEAD_OVERRIDE_ENV).unwrap_or_default()
+    });
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() && trimmed.parse::<i64>() == Ok(observed) {
+        if LIVE_HATCH_WARNED.swap(observed, Ordering::AcqRel) != observed {
+            tracing::warn!(
+                target: crate::models::vocab::SCHEMA_GUARD_TRACE_TARGET,
+                observed,
+                supported,
+                backend,
+                "schema-downgrade guard OVERRIDDEN by operator hatch for writes on an \
+                 already-open connection — the schema moved ahead after open; any write \
+                 may corrupt rows the newer schema owns (warned once per version)"
+            );
+        }
+        return Ok(());
+    }
+    let detail = if trimmed.is_empty() {
+        render_schema_ahead(observed, supported, backend, target)
+    } else {
+        render_schema_hatch_mismatch(observed, supported, backend, target, trimmed)
+    };
+    Err(SchemaAheadOfBinary {
+        observed,
+        supported,
+        backend,
+        target: target.to_string(),
+        detail,
+    })
 }

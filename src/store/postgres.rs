@@ -60,6 +60,7 @@ mod parity_3064; // #3064 L-PGP postgres SAL parity (qual_10 budget) // #3535 tr
 mod a2a_tasks;
 // #8907 - compare-and-set vector re-embed after content updates (qual_10 budget).
 mod embed_cas;
+pub mod embed_skip;
 mod pubkey_history;
 // #3527 — the single funnel that allocates a hash-chain `sequence` and
 // appends the row claiming it, for BOTH postgres chains. Own module for the

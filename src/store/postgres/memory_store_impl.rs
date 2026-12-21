@@ -62,7 +62,7 @@ impl crate::store::MemoryStoreCore for PostgresStore {
             memory,
             embedding,
             space,
-            crate::storage::InsertConflictArm::Merge,
+            crate::store::sal_types::InsertConflictArm::Merge,
             None,
         )
         .await
@@ -265,9 +265,9 @@ impl crate::store::MemoryStoreBatchEmbed for PostgresStore {
         ctx: &CallerContext,
         namespace: Option<&str>,
         to_id: &str,
-        select: crate::storage::ReownSelect,
+        select: crate::store::sal_types::ReownSelect,
         dry_run: bool,
-    ) -> StoreResult<crate::storage::ReownReport> {
+    ) -> StoreResult<crate::store::sal_types::ReownReport> {
         self.reown_inner(ctx, namespace, to_id, select, dry_run)
             .await
     }
@@ -275,10 +275,12 @@ impl crate::store::MemoryStoreBatchEmbed for PostgresStore {
     async fn corroborate_memory(
         &self,
         _ctx: &CallerContext,
-        input: &crate::corroboration::CorroborateInput,
-        policy: crate::corroboration::ResolvedCorroborationConfig,
-    ) -> Result<crate::corroboration::CorroborationOutcome, crate::corroboration::CorroborationError>
-    {
+        input: &crate::store::sal_signals::CorroborateInput,
+        policy: crate::store::sal_signals::ResolvedCorroborationConfig,
+    ) -> Result<
+        crate::store::sal_signals::CorroborationOutcome,
+        crate::store::sal_signals::CorroborationError,
+    > {
         self.corroborate_memory_pg(input, policy).await
     }
 
@@ -339,7 +341,7 @@ impl crate::store::MemoryStoreSafety for PostgresStore {
         &self,
         ctx: &CallerContext,
         id: &str,
-        operator_key: Option<&crate::storage::decontaminate::OperatorDecontaminateKey>,
+        operator_key: Option<&crate::store::sal_quarantine::OperatorDecontaminateKey>,
     ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
         self.operator_dequarantine_pg(ctx, id, operator_key).await
@@ -351,8 +353,8 @@ impl crate::store::MemoryStoreSafety for PostgresStore {
         root_id: &str,
         max_depth: usize,
         dry_run: bool,
-        operator_key: Option<&crate::storage::decontaminate::OperatorDecontaminateKey>,
-    ) -> StoreResult<crate::storage::decontaminate::SubtreeDecontaminateReport> {
+        operator_key: Option<&crate::store::sal_quarantine::OperatorDecontaminateKey>,
+    ) -> StoreResult<crate::store::sal_quarantine::SubtreeDecontaminateReport> {
         self.decontaminate_subtree_inner(ctx, root_id, max_depth, dry_run, operator_key)
             .await
     }
@@ -390,7 +392,7 @@ impl crate::store::MemoryStoreSafety for PostgresStore {
         target_kind: &str,
         freeze_routine_ids: &[String],
         dry_run: bool,
-    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+    ) -> StoreResult<crate::store::sal_types::SwarmRewindReport> {
         self.swarm_rewind_inner(
             ctx,
             root_id,
@@ -411,7 +413,7 @@ impl crate::store::MemoryStoreSafety for PostgresStore {
         freeze_routine_ids: &[String],
         auto_freeze_routines: bool,
         dry_run: bool,
-    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+    ) -> StoreResult<crate::store::sal_types::SwarmRewindReport> {
         self.swarm_rewind_with_auto_freeze_inner(
             ctx,
             root_id,
@@ -436,7 +438,7 @@ impl crate::store::MemoryStoreSafety for PostgresStore {
         ctx: &CallerContext,
         root_id: &str,
         max_depth: usize,
-    ) -> StoreResult<crate::storage::ContaminationStampReport> {
+    ) -> StoreResult<crate::store::sal_types::ContaminationStampReport> {
         self.stamp_contaminated_descendants_inner(ctx, root_id, max_depth)
             .await
     }
@@ -449,8 +451,8 @@ impl crate::store::MemoryStoreSafety for PostgresStore {
         target_kind: &str,
         freeze_routine_ids: &[String],
         dry_run: bool,
-        options: &crate::storage::SwarmRewindOptions,
-    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        options: &crate::store::sal_types::SwarmRewindOptions,
+    ) -> StoreResult<crate::store::sal_types::SwarmRewindReport> {
         self.swarm_rewind_with_options_inner(
             ctx,
             root_id,
@@ -476,7 +478,7 @@ impl crate::store::MemoryStoreSafety for PostgresStore {
         ctx: &CallerContext,
         pending_id: &str,
         approver_agent_id: &str,
-    ) -> StoreResult<crate::storage::FederatedApproveOutcome> {
+    ) -> StoreResult<crate::store::sal_types::FederatedApproveOutcome> {
         self.approve_execute_pending_action_inner(ctx, pending_id, approver_agent_id)
             .await
     }
@@ -555,7 +557,7 @@ impl crate::store::MemoryStoreIdentity for PostgresStore {
     async fn agent_pubkey_versions(
         &self,
         agent_id: &str,
-    ) -> StoreResult<Vec<crate::storage::AgentPubkeyVersion>> {
+    ) -> StoreResult<Vec<crate::store::sal_types::AgentPubkeyVersion>> {
         self.agent_pubkey_versions_inner(agent_id).await
     }
 
@@ -563,7 +565,7 @@ impl crate::store::MemoryStoreIdentity for PostgresStore {
         &self,
         agent_id: &str,
         at_rfc3339: &str,
-    ) -> StoreResult<crate::storage::AttestationPubkeyAt> {
+    ) -> StoreResult<crate::store::sal_types::AttestationPubkeyAt> {
         self.agent_pubkey_for_attestation_at_inner(agent_id, at_rfc3339)
             .await
     }
@@ -598,7 +600,7 @@ impl crate::store::MemoryStoreIdentity for PostgresStore {
         _ctx: &CallerContext,
         agent_id: &str,
         token_sha256: &str,
-    ) -> StoreResult<crate::storage::BindApiKeyOutcome> {
+    ) -> StoreResult<crate::store::sal_types::BindApiKeyOutcome> {
         self.bind_agent_api_key_inner(_ctx, agent_id, token_sha256)
             .await
     }
@@ -625,7 +627,7 @@ impl crate::store::MemoryStoreIdentity for PostgresStore {
         &self,
         _ctx: &CallerContext,
         agent_id: &str,
-    ) -> StoreResult<crate::storage::RevokeUnlessLastOutcome> {
+    ) -> StoreResult<crate::store::sal_types::RevokeUnlessLastOutcome> {
         self.revoke_agent_api_key_unless_last_inner(_ctx, agent_id)
             .await
     }
@@ -669,9 +671,9 @@ impl crate::store::MemoryStoreIdentity for PostgresStore {
         &self,
         _ctx: &CallerContext,
         _anchor_dir: &std::path::Path,
-        _req: &crate::storage::recovery_rebind::RecoveryRequest<'_>,
-        _arm: crate::storage::recovery_rebind::RecoveryArm<'_>,
-    ) -> StoreResult<crate::storage::recovery_rebind::RecoveryOutcome> {
+        _req: &crate::store::sal_attest::RecoveryRequest<'_>,
+        _arm: crate::store::sal_attest::RecoveryArm<'_>,
+    ) -> StoreResult<crate::store::sal_attest::RecoveryOutcome> {
         self.recover_rebind_inner(_ctx, _anchor_dir, _req, _arm)
             .await
     }
@@ -715,7 +717,7 @@ impl crate::store::MemoryStoreCoordination for PostgresStore {
         to: crate::models::ActionState,
         claimed_by: Option<&str>,
         now: i64,
-    ) -> StoreResult<crate::actions::CasOutcome> {
+    ) -> StoreResult<crate::store::sal_workflows::CasOutcome> {
         self.action_transition_cas_inner(_ctx, id, from, to, claimed_by, now)
             .await
     }
@@ -723,8 +725,8 @@ impl crate::store::MemoryStoreCoordination for PostgresStore {
     async fn action_transition_cas_once(
         &self,
         _ctx: &CallerContext,
-        t: &crate::actions::RemoteTransition<'_>,
-    ) -> StoreResult<crate::actions::RemoteCasOutcome> {
+        t: &crate::store::sal_workflows::RemoteTransition<'_>,
+    ) -> StoreResult<crate::store::sal_workflows::RemoteCasOutcome> {
         self.action_transition_cas_once_inner(_ctx, t).await
     }
 
@@ -905,7 +907,7 @@ impl crate::store::MemoryStoreCoordination for PostgresStore {
         resolution_note: Option<&str>,
         resolved_at: i64,
         keypair: Option<&crate::identity::keypair::AgentKeypair>,
-    ) -> StoreResult<crate::checkpoints::ResolveOutcome> {
+    ) -> StoreResult<crate::store::sal_workflows::ResolveOutcome> {
         self.checkpoint_resolve_inner(
             _ctx,
             id,
@@ -1334,10 +1336,7 @@ impl crate::store::MemoryStoreArchivePortability for PostgresStore {
         .map(|o| o.id)
     }
 
-    async fn a2a_task_insert(
-        &self,
-        task: &crate::storage::a2a_tasks::A2aTaskRow,
-    ) -> StoreResult<()> {
+    async fn a2a_task_insert(&self, task: &crate::store::sal_a2a::A2aTaskRow) -> StoreResult<()> {
         // B7' parity: the sqlite twin gates; the submodule owning the INSERT
         // gates too (B7), and so does this arm.
         self.gate_record_stop().await?;
@@ -1348,15 +1347,15 @@ impl crate::store::MemoryStoreArchivePortability for PostgresStore {
         &self,
         agent_id: &str,
         id: &str,
-    ) -> StoreResult<Option<crate::storage::a2a_tasks::A2aTaskRow>> {
+    ) -> StoreResult<Option<crate::store::sal_a2a::A2aTaskRow>> {
         self.a2a_task_get_pg(agent_id, id).await
     }
 
     async fn a2a_task_list(
         &self,
         agent_id: &str,
-        filter: &crate::storage::a2a_tasks::A2aTaskFilter,
-    ) -> StoreResult<crate::storage::a2a_tasks::A2aTaskPage> {
+        filter: &crate::store::sal_a2a::A2aTaskFilter,
+    ) -> StoreResult<crate::store::sal_a2a::A2aTaskPage> {
         self.a2a_task_list_pg(agent_id, filter).await
     }
 
@@ -1366,13 +1365,13 @@ impl crate::store::MemoryStoreArchivePortability for PostgresStore {
         id: &str,
         from_states: &[&str],
         to_state: &str,
-        update: &crate::storage::a2a_tasks::A2aTaskUpdate,
+        update: &crate::store::sal_a2a::A2aTaskUpdate,
     ) -> StoreResult<bool> {
         self.a2a_task_transition_inner(agent_id, id, from_states, to_state, update)
             .await
     }
 
-    async fn a2a_task_export(&self) -> StoreResult<Vec<crate::storage::a2a_tasks::A2aTaskRow>> {
+    async fn a2a_task_export(&self) -> StoreResult<Vec<crate::store::sal_a2a::A2aTaskRow>> {
         self.a2a_task_export_pg().await
     }
 
@@ -1751,18 +1750,21 @@ impl crate::store::MemoryStoreCognition for PostgresStore {
     async fn raise_link_attestation(
         &self,
         _ctx: &CallerContext,
-        req: &crate::storage::RaiseLinkAttestRequest,
-    ) -> StoreResult<crate::storage::RaiseLinkAttestOutcome> {
-        self.raise_link_attestation_with_fault(req, crate::storage::RaiseLinkTestFault::None)
-            .await
+        req: &crate::store::sal_attest::RaiseLinkAttestRequest,
+    ) -> StoreResult<crate::store::sal_attest::RaiseLinkAttestOutcome> {
+        self.raise_link_attestation_with_fault(
+            req,
+            crate::store::sal_attest::RaiseLinkTestFault::None,
+        )
+        .await
     }
 
     async fn reflect(
         &self,
         ctx: &CallerContext,
-        input: &crate::storage::reflect::ReflectInput,
+        input: &crate::store::sal_reflect::ReflectInput,
         signing_key: Option<&crate::identity::keypair::AgentKeypair>,
-    ) -> Result<crate::storage::reflect::ReflectOutcome, crate::storage::reflect::ReflectError>
+    ) -> Result<crate::store::sal_reflect::ReflectOutcome, crate::store::sal_reflect::ReflectError>
     {
         self.reflect_inner(ctx, input, signing_key).await
     }
@@ -1776,13 +1778,13 @@ impl crate::store::MemoryStoreCognition for PostgresStore {
 
     async fn list_recall_observations(
         &self,
-        scope: crate::observations::ObservationScope<'_>,
+        scope: crate::store::sal_signals::ObservationScope<'_>,
         recall_id: Option<&str>,
         consumed: Option<bool>,
         since: Option<&str>,
         until: Option<&str>,
         limit: usize,
-    ) -> StoreResult<Vec<crate::observations::Observation>> {
+    ) -> StoreResult<Vec<crate::store::sal_signals::Observation>> {
         self.list_recall_observations_inner(scope, recall_id, consumed, since, until, limit)
             .await
     }
@@ -1826,7 +1828,7 @@ impl crate::store::MemoryStoreCognition for PostgresStore {
         ctx: &CallerContext,
         days: i64,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> StoreResult<crate::confidence::calibrate::CalibrationReport> {
+    ) -> StoreResult<crate::store::sal_signals::CalibrationReport> {
         self.calibrate_confidence_report_inner(ctx, days, now).await
     }
 
@@ -1870,7 +1872,7 @@ impl crate::store::MemoryStoreFederation for PostgresStore {
         &self,
         after_seq: i64,
         limit: usize,
-    ) -> StoreResult<crate::storage::sync_seq::SeqPage> {
+    ) -> StoreResult<crate::store::sal_sync_seq::SeqPage> {
         self.list_memories_after_seq_inner(after_seq, limit).await
     }
 
@@ -1881,14 +1883,14 @@ impl crate::store::MemoryStoreFederation for PostgresStore {
     ) -> StoreResult<String> {
         self.apply_remote_memory_outcome(ctx, memory)
             .await
-            .map(crate::storage::InboundMergeOutcome::into_id)
+            .map(crate::store::sal_types::InboundMergeOutcome::into_id)
     }
 
     async fn apply_remote_memory_outcome(
         &self,
         _ctx: &CallerContext,
         memory: &Memory,
-    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
+    ) -> StoreResult<crate::store::sal_types::InboundMergeOutcome> {
         self.apply_remote_memory_outcome_inner(_ctx, memory).await
     }
 
@@ -1907,8 +1909,8 @@ impl crate::store::MemoryStoreFederation for PostgresStore {
         ctx: &CallerContext,
         inbound: &Memory,
         receiver_verified: bool,
-        authorize_stored: crate::storage::StoredNamespaceAuthorizer<'_>,
-    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
+        authorize_stored: crate::store::sal_types::StoredNamespaceAuthorizer<'_>,
+    ) -> StoreResult<crate::store::sal_types::InboundMergeOutcome> {
         self.merge_inbound_authorized_inner(ctx, inbound, receiver_verified, authorize_stored)
             .await
     }
@@ -1929,7 +1931,7 @@ impl crate::store::MemoryStoreFederation for PostgresStore {
         ctx: &CallerContext,
         link: &MemoryLink,
         attest_level: &str,
-        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+        authorize_stored: crate::store::sal_types::ByIdNamespaceAuthorizer<'_>,
     ) -> StoreResult<()> {
         self.apply_remote_link_authorized_inner(ctx, link, attest_level, authorize_stored)
             .await
@@ -1951,7 +1953,7 @@ impl crate::store::MemoryStoreFederation for PostgresStore {
         &self,
         ctx: &CallerContext,
         incoming: &crate::models::Checkpoint,
-    ) -> StoreResult<crate::checkpoints::InboundResolutionOutcome> {
+    ) -> StoreResult<crate::store::sal_workflows::InboundResolutionOutcome> {
         self.apply_remote_checkpoint_resolution_inner(ctx, incoming)
             .await
     }
@@ -1991,7 +1993,7 @@ impl crate::store::MemoryStoreFederation for PostgresStore {
         &self,
         _ctx: &CallerContext,
         id: &str,
-        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+        authorize_stored: crate::store::sal_types::ByIdNamespaceAuthorizer<'_>,
     ) -> StoreResult<bool> {
         self.apply_remote_deletion_authorized_inner(_ctx, id, authorize_stored)
             .await
@@ -2001,7 +2003,7 @@ impl crate::store::MemoryStoreFederation for PostgresStore {
         &self,
         ctx: &CallerContext,
         id: &str,
-        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+        authorize_stored: crate::store::sal_types::ByIdNamespaceAuthorizer<'_>,
     ) -> StoreResult<bool> {
         self.apply_remote_archive_authorized_inner(ctx, id, authorize_stored)
             .await
@@ -2011,7 +2013,7 @@ impl crate::store::MemoryStoreFederation for PostgresStore {
         &self,
         ctx: &CallerContext,
         id: &str,
-        authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+        authorize_stored: crate::store::sal_types::ByIdNamespaceAuthorizer<'_>,
     ) -> StoreResult<bool> {
         self.apply_remote_restore_authorized_inner(ctx, id, authorize_stored)
             .await

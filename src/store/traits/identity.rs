@@ -120,7 +120,7 @@ pub trait MemoryStoreIdentity: Send + Sync {
     async fn agent_pubkey_versions(
         &self,
         _agent_id: &str,
-    ) -> StoreResult<Vec<crate::storage::AgentPubkeyVersion>> {
+    ) -> StoreResult<Vec<crate::store::sal_types::AgentPubkeyVersion>> {
         Err(StoreError::UnsupportedCapability {
             capability: "AGENT_PUBKEY_VERSIONS".to_string(),
         })
@@ -144,7 +144,7 @@ pub trait MemoryStoreIdentity: Send + Sync {
         &self,
         _agent_id: &str,
         _at_rfc3339: &str,
-    ) -> StoreResult<crate::storage::AttestationPubkeyAt> {
+    ) -> StoreResult<crate::store::sal_types::AttestationPubkeyAt> {
         Err(StoreError::UnsupportedCapability {
             capability: "AGENT_PUBKEY_FOR_ATTESTATION_AT".to_string(),
         })
@@ -266,7 +266,7 @@ pub trait MemoryStoreIdentity: Send + Sync {
         _ctx: &CallerContext,
         _agent_id: &str,
         _token_sha256: &str,
-    ) -> StoreResult<crate::storage::BindApiKeyOutcome> {
+    ) -> StoreResult<crate::store::sal_types::BindApiKeyOutcome> {
         Err(StoreError::UnsupportedCapability {
             capability: "BIND_AGENT_API_KEY".to_string(),
         })
@@ -333,7 +333,7 @@ pub trait MemoryStoreIdentity: Send + Sync {
         &self,
         _ctx: &CallerContext,
         _agent_id: &str,
-    ) -> StoreResult<crate::storage::RevokeUnlessLastOutcome> {
+    ) -> StoreResult<crate::store::sal_types::RevokeUnlessLastOutcome> {
         Err(StoreError::UnsupportedCapability {
             capability: "REVOKE_AGENT_API_KEY_UNLESS_LAST".to_string(),
         })
@@ -454,9 +454,9 @@ pub trait MemoryStoreIdentity: Send + Sync {
         &self,
         _ctx: &CallerContext,
         _anchor_dir: &std::path::Path,
-        _req: &crate::storage::recovery_rebind::RecoveryRequest<'_>,
-        _arm: crate::storage::recovery_rebind::RecoveryArm<'_>,
-    ) -> StoreResult<crate::storage::recovery_rebind::RecoveryOutcome> {
+        _req: &crate::store::sal_attest::RecoveryRequest<'_>,
+        _arm: crate::store::sal_attest::RecoveryArm<'_>,
+    ) -> StoreResult<crate::store::sal_attest::RecoveryOutcome> {
         Err(StoreError::UnsupportedCapability {
             capability: "RECOVER_REBIND".to_string(),
         })

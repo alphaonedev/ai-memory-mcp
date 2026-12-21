@@ -168,7 +168,7 @@ impl PostgresStore {
     ///    postgres fleet upgrade is NEVER a silent semantic-recall outage.
     pub async fn embedding_space_boot_maintenance(&self, active_fp: &str, active_dim: usize) {
         // §5 adoption — [G1] strict off.
-        if crate::hnsw::strict_embed_model_match_enabled() {
+        if crate::models::embedding_contract::strict_embed_model_match_enabled() {
             tracing::info!(
                 active_space = %active_fp,
                 "#2167 (pg): strict embed-model-match mode ON — skipping legacy NULL-space \

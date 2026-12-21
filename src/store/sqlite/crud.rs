@@ -107,7 +107,7 @@ impl SqliteStore {
         self.with_write(move |conn| {
             let issued_by = issued_by.as_str();
             let scope = scope.as_str();
-            crate::store::record_stop::actuate_sqlite(conn, engage, issued_by, scope)
+            crate::storage::record_stop::actuate_sqlite(conn, engage, issued_by, scope)
                 .map_err(box_err)
         })
         .await
@@ -118,8 +118,10 @@ impl SqliteStore {
         &self,
         _ctx: &CallerContext,
     ) -> StoreResult<crate::store::record_stop::RecordStopStatus> {
-        self.with_read(move |conn| crate::store::record_stop::status_sqlite(conn).map_err(box_err))
-            .await
+        self.with_read(move |conn| {
+            crate::storage::record_stop::status_sqlite(conn).map_err(box_err)
+        })
+        .await
     }
 
     pub(super) async fn store_impl(

@@ -22,13 +22,12 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::encryption::agent_encryption_key_fingerprint;
 
 /// Skip-cache relation name (SSOT for the table, shared by the DDL doc
 /// twins and every statement in this module).
-pub const TABLE: &str = "embed_skip";
+pub use crate::store::sal_embed::EMBED_SKIP_TABLE as TABLE;
 
 /// Predicate excluding remembered-unembeddable rows from an unembedded
 /// scan (#3344). Leading ` AND` so it composes onto an existing WHERE.
@@ -253,21 +252,7 @@ pub fn count_sqlite(conn: &Connection) -> Result<i64> {
 }
 
 /// Log the remembered-skip count ONCE per process (INFO, not per-row WARN).
-pub fn log_remembered_once(count: i64) {
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    if count <= 0 {
-        return;
-    }
-    if LOGGED.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    tracing::info!(
-        skipped = count,
-        "embedding backfill: {count} row(s) remembered as unembeddable under \
-         current key material (#3344); skipped without re-scan. Restore the \
-         decryption key to heal."
-    );
-}
+pub use crate::store::sal_embed::log_remembered_once;
 
 /// Invalidate stale markers (amortised: at most once per
 /// [`INVALIDATE_MIN_INTERVAL`] **on this store**), then emit the
@@ -316,114 +301,8 @@ pub fn record_sqlite_best_effort(
 pub use crate::models::sal_pure::agent_id_from_metadata_json;
 
 #[cfg(feature = "sal-postgres")]
-pub mod postgres {
-    //! Postgres twins of the sqlite skip-cache helpers. Gated with the
-    //! adapter so default builds do not pull sqlx.
-
-    use super::{
-        EmbedSkipAmortisation, EmbedSkipReason, TABLE, fingerprint_for, log_remembered_once,
-    };
-    use sqlx::{PgPool, Row};
-    use std::collections::HashMap;
-
-    const SQL_INSERT_IGNORE: &str = "INSERT INTO embed_skip \
-        (memory_id, agent_id, key_fingerprint, reason, created_at) \
-        VALUES ($1, $2, $3, $4, now()) \
-        ON CONFLICT (memory_id) DO NOTHING";
-
-    const SQL_SELECT_ALL: &str =
-        "SELECT memory_id, agent_id, key_fingerprint, reason FROM embed_skip";
-
-    const SQL_DELETE_BY_ID: &str = "DELETE FROM embed_skip WHERE memory_id = $1";
-
-    const SQL_COUNT: &str = "SELECT COUNT(*) FROM embed_skip";
-
-    /// See [`super::prepare_scan_sqlite`]. The walk decision is taken
-    /// (and the mutex dropped) before the `.await` (CONCURRENCY-20).
-    pub async fn prepare_scan(pool: &PgPool, amort: &EmbedSkipAmortisation) {
-        if amort.should_walk() {
-            match invalidate_stale(pool).await {
-                Ok(_) => {
-                    amort.bump_walk();
-                    amort.mark_walked();
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "embed skip stale-invalidate failed (#3344)");
-                }
-            }
-        }
-        match count(pool).await {
-            Ok(n) => log_remembered_once(n),
-            Err(e) => tracing::warn!(error = %e, "embed skip count failed (#3344)"),
-        }
-    }
-
-    async fn count(pool: &PgPool) -> Result<i64, sqlx::Error> {
-        sqlx::query_scalar(SQL_COUNT).fetch_one(pool).await
-    }
-
-    async fn invalidate_stale(pool: &PgPool) -> Result<usize, sqlx::Error> {
-        let rows = sqlx::query(SQL_SELECT_ALL).fetch_all(pool).await?;
-        let mut fp_by_agent: HashMap<String, String> = HashMap::new();
-        let mut n = 0usize;
-        for row in rows {
-            let id: String = row.try_get("memory_id")?;
-            let agent_id: String = row.try_get("agent_id")?;
-            let stored_fp: String = row.try_get("key_fingerprint")?;
-            let reason_raw: String = row.try_get("reason")?;
-            let stale = match EmbedSkipReason::from_stored(&reason_raw) {
-                Some(EmbedSkipReason::Undecryptable) => {
-                    let live = fp_by_agent
-                        .entry(agent_id.clone())
-                        .or_insert_with(|| fingerprint_for(&agent_id));
-                    stored_fp != *live
-                }
-                Some(EmbedSkipReason::Oversize) => false,
-                None => true,
-            };
-            if stale {
-                sqlx::query(SQL_DELETE_BY_ID)
-                    .bind(&id)
-                    .execute(pool)
-                    .await?;
-                n = n.saturating_add(1);
-            }
-        }
-        Ok(n)
-    }
-
-    /// Best-effort persist. Returns whether this was a new insert.
-    pub async fn record_best_effort(
-        pool: &PgPool,
-        memory_id: &str,
-        agent_id: &str,
-        reason: EmbedSkipReason,
-    ) -> bool {
-        let fp = match reason {
-            EmbedSkipReason::Undecryptable => fingerprint_for(agent_id),
-            EmbedSkipReason::Oversize => EmbedSkipReason::Oversize.as_str().to_string(),
-        };
-        match sqlx::query(SQL_INSERT_IGNORE)
-            .bind(memory_id)
-            .bind(agent_id)
-            .bind(&fp)
-            .bind(reason.as_str())
-            .execute(pool)
-            .await
-        {
-            Ok(res) => res.rows_affected() > 0,
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    memory_id,
-                    table = TABLE,
-                    "embed skip persist failed (#3344)"
-                );
-                true
-            }
-        }
-    }
-}
+#[allow(unused_imports)]
+pub use crate::store::postgres::embed_skip as postgres;
 
 #[cfg(test)]
 mod tests {

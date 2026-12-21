@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use sqlx::Row;
 
 use super::{PostgresStore, seal_content_for_insert, to_store_err};
-use crate::embeddings::{decode_embedding_blob, encode_embedding_blob};
+use crate::models::embedding_contract::{decode_embedding_blob, encode_embedding_blob};
 use crate::models::{Tier, field_names};
 use crate::store::sal_portability::dto_pure::ArchivedMemoryRow;
 use crate::store::{ArchiveImportOutcome, StoreError, StoreResult};

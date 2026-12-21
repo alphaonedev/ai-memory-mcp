@@ -37,8 +37,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use super::{CURRENT_SCHEMA_VERSION, PostgresStore, SELECT_SCHEMA_VERSION_BIGINT_SQL};
 use crate::models::vocab::LIVE_TARGET_LABEL;
-use crate::storage::schema_guard::live_write_verdict;
 use crate::store::sal_schema::BACKEND_POSTGRES;
+use crate::store::sal_schema::live_write_verdict;
 use crate::store::{StoreError, StoreResult};
 
 /// The shared, pool-clone-wide cache of the last observed schema version.

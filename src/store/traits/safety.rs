@@ -26,7 +26,7 @@ pub trait MemoryStoreSafety: Send + Sync {
         _target_kind: &str,
         _freeze_routine_ids: &[String],
         _dry_run: bool,
-    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+    ) -> StoreResult<crate::store::sal_types::SwarmRewindReport> {
         Err(StoreError::UnsupportedCapability {
             capability: "SWARM_REWIND".to_string(),
         })
@@ -52,7 +52,7 @@ pub trait MemoryStoreSafety: Send + Sync {
         freeze_routine_ids: &[String],
         auto_freeze_routines: bool,
         dry_run: bool,
-    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+    ) -> StoreResult<crate::store::sal_types::SwarmRewindReport> {
         if !auto_freeze_routines {
             return self
                 .swarm_rewind(
@@ -94,7 +94,7 @@ pub trait MemoryStoreSafety: Send + Sync {
         _ctx: &CallerContext,
         _root_id: &str,
         _max_depth: usize,
-    ) -> StoreResult<crate::storage::ContaminationStampReport> {
+    ) -> StoreResult<crate::store::sal_types::ContaminationStampReport> {
         Err(StoreError::UnsupportedCapability {
             capability: "STAMP_CONTAMINATED_DESCENDANTS".to_string(),
         })
@@ -116,8 +116,8 @@ pub trait MemoryStoreSafety: Send + Sync {
         target_kind: &str,
         freeze_routine_ids: &[String],
         dry_run: bool,
-        _options: &crate::storage::SwarmRewindOptions,
-    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        _options: &crate::store::sal_types::SwarmRewindOptions,
+    ) -> StoreResult<crate::store::sal_types::SwarmRewindReport> {
         self.swarm_rewind(
             ctx,
             root_id,
@@ -211,7 +211,7 @@ pub trait MemoryStoreSafety: Send + Sync {
         &self,
         ctx: &CallerContext,
         id: &str,
-        operator_key: Option<&crate::storage::decontaminate::OperatorDecontaminateKey>,
+        operator_key: Option<&crate::store::sal_quarantine::OperatorDecontaminateKey>,
     ) -> StoreResult<bool> {
         if operator_key.is_none() {
             return self.operator_dequarantine(ctx, id).await;
@@ -236,8 +236,8 @@ pub trait MemoryStoreSafety: Send + Sync {
         _root_id: &str,
         _max_depth: usize,
         _dry_run: bool,
-        _operator_key: Option<&crate::storage::decontaminate::OperatorDecontaminateKey>,
-    ) -> StoreResult<crate::storage::decontaminate::SubtreeDecontaminateReport> {
+        _operator_key: Option<&crate::store::sal_quarantine::OperatorDecontaminateKey>,
+    ) -> StoreResult<crate::store::sal_quarantine::SubtreeDecontaminateReport> {
         Err(StoreError::UnsupportedCapability {
             capability: "DECONTAMINATE_SUBTREE".to_string(),
         })
@@ -326,7 +326,7 @@ pub trait MemoryStoreSafety: Send + Sync {
         _ctx: &CallerContext,
         _pending_id: &str,
         _approver_agent_id: &str,
-    ) -> StoreResult<crate::storage::FederatedApproveOutcome> {
+    ) -> StoreResult<crate::store::sal_types::FederatedApproveOutcome> {
         Err(StoreError::UnsupportedCapability {
             capability: "FEDERATED_APPROVE_EXECUTE".to_string(),
         })

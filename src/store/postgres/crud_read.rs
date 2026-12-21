@@ -379,8 +379,8 @@ impl PostgresStore {
         limit: Option<usize>,
     ) -> StoreResult<Vec<Memory>> {
         let cap_usize = limit
-            .unwrap_or(crate::storage::LIST_DEFAULT_CAP)
-            .min(crate::storage::LIST_MAX_LIMIT);
+            .unwrap_or(crate::models::vocab::LIST_DEFAULT_CAP)
+            .min(crate::models::vocab::LIST_MAX_LIMIT);
         let cap: i64 = i64::try_from(cap_usize).unwrap_or(DEFAULT_LIST_CAP_I64);
         let rows = sqlx::query(&format!(
             "SELECT m.* FROM memories m
