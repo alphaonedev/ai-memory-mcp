@@ -515,7 +515,7 @@ pub use pubkey_history::{
     prove_possession_with_conn, reap_expired_pubkey_bind_challenges,
 };
 pub(crate) use pubkey_history::{
-    LineageRebindStep, restore_lineage_bindings_no_tx, select_agent_pubkey_version_at,
+    restore_lineage_bindings_no_tx, select_agent_pubkey_version_at,
     strip_unproven_agent_pubkey_binding, validate_agent_pubkey_transition_time,
 };
 // Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_types`.
@@ -571,9 +571,9 @@ mod recall_hybrid;
 mod recall_hybrid_stages;
 mod recall_hybrid_telemetry;
 mod row_decode;
+#[cfg(feature = "sal")]
 pub(crate) mod sqlite_archive_read;
 pub(crate) mod sqlite_kg_bridges;
-pub(crate) mod sqlite_link_restore;
 pub(crate) mod sqlite_reflection_export;
 pub(crate) mod sqlite_transcripts;
 mod sync_health;

@@ -4,35 +4,10 @@
 //! L3 SQLite `archived_memories` row struct and mapper (extracted from
 //! `portability::read` for layering parity under Epic #10749).
 
-use crate::models::{Memory, Tier, field_names};
+use crate::models::{Tier, field_names};
 
-/// One `archived_memories` row for export (issue #2571) — the v1 spec §6.4
-/// class ("same column set as `memories[]`, plus `archived_at` /
-/// `archive_reason` / `original_tier` / `original_expires_at` /
-/// `embedding` / `embedding_dim`") extended with the v49/#1025
-/// atomisation/entity columns and the v84/v87 `embedding_space` /
-/// `kind_provenance` additions. The live-shaped columns cross through
-/// [`crate::storage::row_to_memory`] — the SAME mapper `export_all` uses for
-/// `memories[]` — so content is DECRYPTED at read time exactly like a live
-/// export (the envelope never carries ciphertext) and `cid` is always
-/// `None`: `archived_memories` never gained the v74 cid columns (content-
-/// addressing is a `memories`-only concept).
-#[derive(Debug, Clone)]
-pub struct ArchivedMemoryRow {
-    /// The live-Memory-shaped columns (decrypted content, typed enums).
-    pub memory: Memory,
-    pub archived_at: String,
-    pub archive_reason: String,
-    pub original_tier: Option<Tier>,
-    pub original_expires_at: Option<String>,
-    pub embedding: Option<Vec<u8>>,
-    pub embedding_dim: Option<i32>,
-    pub embedding_space: Option<String>,
-    pub atomised_into: Option<i64>,
-    pub atom_of: Option<String>,
-    pub mentioned_entity_id: Option<String>,
-    pub kind_provenance: Option<String>,
-}
+// Single SSOT lifted in w4-store-portability (`#10749`).
+pub use crate::store::sal_portability::dto_pure::ArchivedMemoryRow;
 
 /// Column name for `archived_memories.original_tier` (shared across SQLite/PG archive migration).
 pub(crate) const COL_ORIGINAL_TIER: &str = "original_tier";

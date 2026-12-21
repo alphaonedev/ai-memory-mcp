@@ -218,7 +218,6 @@ fn producer_bound_at(key_dir: &Path, now: &str) -> Result<String> {
 /// can filter for exactly these without a substring match on the message.
 const PRODUCER_BINDING_TRACE_TARGET: &str = "identity::hub_cache::producer_binding";
 
-
 /// Build the same identity-only audit events for either backend.
 ///
 /// # Errors
@@ -289,9 +288,10 @@ pub fn publish(path: &Path, snapshot: &AllowlistFile) -> Result<()> {
     file.persist(path).map_err(|error| error.error)?;
     // #10214: a failed directory fsync is "written, not confirmed durable";
     // the new snapshot stays and the error says so.
-    crate::models::snapshot_durability::require_durable(
-        crate::identity::keypair::sync_parent_dir(path, HUB_SNAPSHOT_WHAT),
-    )
+    crate::models::snapshot_durability::require_durable(crate::identity::keypair::sync_parent_dir(
+        path,
+        HUB_SNAPSHOT_WHAT,
+    ))
 }
 
 /// The `what` of the hub allowlist snapshot in a publish error (#10214).

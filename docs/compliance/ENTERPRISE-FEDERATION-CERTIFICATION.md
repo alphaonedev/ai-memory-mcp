@@ -2530,3 +2530,9 @@ ruling, ratified under adversarial review.
 - path: src/handlers/federation_signing_check/verify.rs
 - path: src/models/reflection_cap.rs
 - path: src/models/security_floor_flags.rs
+
+### Amendment 2026-12-21
+
+- path: src/federation/reflection_bookkeeping.rs
+- path: src/handlers/federation_signing_check.rs
+- path: src/handlers/federation_signing_check/verify.rs

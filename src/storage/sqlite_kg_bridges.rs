@@ -7,6 +7,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
+#[cfg(feature = "sal")]
 use crate::models::AttestLevel;
 
 /// List the dependents of an invalidated reflection — every memory
@@ -65,6 +66,7 @@ pub(crate) fn list_dependents_of_invalidated_internal(
 }
 
 /// Ordinal trust rank for recall attestation decoration.
+#[cfg(feature = "sal")]
 pub(crate) const fn attest_rank(level: AttestLevel) -> u8 {
     // v0.7.0 #1430 fix: new SignedByPeer (L4 capture_turn) + DaemonSigned
     // (governance audit) variants ranked alongside the original 3.
@@ -109,6 +111,7 @@ pub(crate) const fn attest_rank(level: AttestLevel) -> u8 {
 /// `memory_id` and only entries with a non-`None` level land in it.
 /// Best-effort: a SQL error returns an empty map so the recall
 /// response keeps its remaining decoration.
+#[cfg(feature = "sal")]
 pub(crate) fn latest_link_attest_level_many(
     conn: &rusqlite::Connection,
     ids: &[&str],

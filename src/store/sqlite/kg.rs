@@ -62,7 +62,7 @@ impl SqliteStore {
         let mut warnings_owned = std::mem::take(warnings);
         let (outcome, tally_back, warnings_back) = self
             .with_write(move |conn| {
-                let res = crate::storage::sqlite_link_restore::restore_live_link_gated(
+                let res = crate::storage::portability_link_restore_sqlite::restore_live_link_gated(
                     conn,
                     &link,
                     &principal,

@@ -19,9 +19,9 @@ use crate::url_display::db_path_display;
 const WIRE_ACTION_ACTOR: &str = "daemon:wire_action";
 
 pub use crate::effective_policy::governance_fail_open_on_error;
-pub(crate) use crate::models::security_floor_flags::{
-    ENV_GOVERNANCE_FAIL_OPEN, governance_fail_open_value_enabled,
-};
+pub(crate) use crate::models::security_floor_flags::ENV_GOVERNANCE_FAIL_OPEN;
+#[cfg(test)]
+pub(crate) use crate::models::security_floor_flags::governance_fail_open_value_enabled;
 
 /// #1583 (SEC, MED) — install the substrate `GOVERNANCE_PRE_WRITE`
 /// storage hook (the L1-6 agent-action `memory_write` gate). Extracted

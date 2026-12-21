@@ -167,6 +167,10 @@ fn stored_link_row(
 }
 
 /// Which endpoint of a link a backfill cid read is for.
+pub(super) fn read_endpoint_cid_ctx(label: &str, end_name: &str) -> String {
+    format!("import {label}: read {end_name} cid")
+}
+
 #[derive(Debug, Clone, Copy)]
 enum LinkEnd {
     Source,
@@ -219,9 +223,7 @@ fn resolve_cid(
     };
     if let Some(cid) = carried {
         let presence = crate::storage::read_memory_cid_presence(conn, endpoint)
-            .with_context(|| {
-                super::sqlite_link_restore::read_endpoint_cid_ctx(&row.label(table), end_name)
-            })?;
+            .with_context(|| read_endpoint_cid_ctx(&row.label(table), end_name))?;
         return Ok(match presence {
             crate::storage::StoredMemoryCid::Absent => CidResolution::Value(Some(cid.to_string())),
             crate::storage::StoredMemoryCid::Present(Some(stored)) if stored == cid => {
@@ -233,9 +235,9 @@ fn resolve_cid(
     if matches!(table, LinkTable::Archived { .. }) || !crate::config::lineage_dag_enabled() {
         return Ok(CidResolution::Value(None));
     }
-    let cid = match crate::storage::read_memory_cid_presence(conn, endpoint).with_context(|| {
-        super::sqlite_link_restore::read_endpoint_cid_ctx(&row.label(table), end_name)
-    })? {
+    let cid = match crate::storage::read_memory_cid_presence(conn, endpoint)
+        .with_context(|| read_endpoint_cid_ctx(&row.label(table), end_name))?
+    {
         crate::storage::StoredMemoryCid::Present(cid) => cid,
         crate::storage::StoredMemoryCid::Absent => None,
     };

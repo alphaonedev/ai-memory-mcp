@@ -107,7 +107,6 @@ pub fn stamp_reflection_origin(mem: &Memory, sender_agent_id: &str, local_cap: u
     out
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

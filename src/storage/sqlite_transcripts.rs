@@ -10,29 +10,20 @@
 //! is owned by a parallel batch).
 
 use anyhow::{Context, Result};
+#[cfg(feature = "sal")]
 use chrono::{Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashSet, VecDeque};
+#[cfg(feature = "sal")]
 use std::io::Write;
 
 /// Default zstd compression level. Matches `cli::logs::zstd_compress`
 /// for cross-codebase consistency.
+#[cfg(feature = "sal")]
 pub(crate) const ZSTD_LEVEL: i32 = 3;
 
-/// Lightweight handle for a stored transcript. Does NOT carry the blob
-/// itself — callers fetch the decompressed content on demand via
-/// `crate::transcripts::storage::fetch`. The [`Transcript`] handle is what
-/// insert/list operations return so the (potentially multi-MB) payload
-/// doesn't need to flow through every API surface.
-#[derive(Debug, Clone)]
-pub struct Transcript {
-    pub id: String,
-    pub namespace: String,
-    pub created_at: String,
-    pub expires_at: Option<String>,
-    pub compressed_size: i64,
-    pub original_size: i64,
-}
+// Single SSOT lifted in w4b-store-tail (`#10749`).
+pub use crate::store::sal_transcript::Transcript;
 
 /// Compress `content` with zstd-3 and write a row to `memory_transcripts`.
 ///
@@ -47,6 +38,7 @@ pub struct Transcript {
 ///
 /// Returns an error if zstd encoding fails (out-of-memory) or the
 /// SQLite INSERT fails (disk full, schema mismatch, etc.).
+#[cfg(feature = "sal")]
 pub fn store(
     conn: &Connection,
     namespace: &str,
@@ -163,6 +155,7 @@ pub struct TranscriptLink {
 /// Returns an error when the INSERT fails — most commonly a foreign-key
 /// violation (one of the ids is unknown or has been deleted), or a
 /// disk-write failure.
+#[cfg(feature = "sal")]
 pub fn link_transcript(
     conn: &Connection,
     memory_id: &str,
@@ -207,36 +200,6 @@ pub fn transcripts_for_memory(conn: &Connection, memory_id: &str) -> Result<Vec<
     Ok(out)
 }
 
-/// Return every memory derived from a given transcript.
-///
-/// Order is stable on `memory_id` so the fan-in is deterministic for
-/// downstream tooling (e.g. archive sweepers in I3).
-///
-/// # Errors
-///
-/// Returns an error when the SELECT or row decoding fails.
-pub fn memories_for_transcript(
-    conn: &Connection,
-    transcript_id: &str,
-) -> Result<Vec<TranscriptLink>> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT memory_id, transcript_id, span_start, span_end
-             FROM memory_transcript_links
-             WHERE transcript_id = ?1
-             ORDER BY memory_id",
-        )
-        .context("PREPARE memories_for_transcript failed")?;
-    let rows = stmt
-        .query_map(params![transcript_id], row_to_link)
-        .context("QUERY memories_for_transcript failed")?;
-    let mut out = Vec::new();
-    for r in rows {
-        out.push(r.context("decode memories_for_transcript row")?);
-    }
-    Ok(out)
-}
-
 fn row_to_link(row: &rusqlite::Row<'_>) -> rusqlite::Result<TranscriptLink> {
     Ok(TranscriptLink {
         memory_id: row.get(0)?,
@@ -246,6 +209,7 @@ fn row_to_link(row: &rusqlite::Row<'_>) -> rusqlite::Result<TranscriptLink> {
     })
 }
 
+#[cfg(feature = "sal")]
 pub(crate) fn zstd_compress(input: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() / 4 + 64);
     {

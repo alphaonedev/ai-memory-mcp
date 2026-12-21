@@ -89,9 +89,7 @@ pub const REFUSE_ALREADY_INSTALLED: &str =
 pub const REFUSE_UNSUPPORTED_PLATFORM: &str =
     "mcp session signer (#9926): signing key file custody checks require Unix; refusing to start";
 
-pub use crate::errors::session_signer_funnel::{
-    REFUSE_SEAL_UNANCHORED_PREFIX, SEAL_REFUSAL_PREFIX, SIDE_ROW_STRICT_REFUSAL,
-};
+pub use crate::errors::session_signer_funnel::{SEAL_REFUSAL_PREFIX, SIDE_ROW_STRICT_REFUSAL};
 
 /// The one spelling of a per-write refusal: [`SEAL_REFUSAL_PREFIX`], then the reason.
 fn seal_refusal(reason: impl std::fmt::Display) -> String {

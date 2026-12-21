@@ -47,67 +47,9 @@ pub fn db_synchronous() -> &'static str {
 /// properties (#3555), never something `PRAGMA synchronous` can raise.
 pub use crate::models::sentinels::DURABILITY_CLASS_LOCAL_ONLY;
 
-/// Where the resolved [`SynchronousLevel`] came from (the ladder rung that
-/// won), so an operator-facing report can say WHY a process runs at a level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SynchronousSource {
-    /// A recognised `AI_MEMORY_DB_SYNCHRONOUS` token.
-    Env,
-    /// The env was unset: the compiled [`DEFAULT_DB_SYNCHRONOUS`].
-    CompiledDefault,
-    /// The env was set to an UNRECOGNISED token and fell through to the
-    /// compiled default (a typo never weakens durability below the floor).
-    CompiledDefaultAfterUnrecognisedEnv,
-}
-
-impl SynchronousSource {
-    /// Short operator-facing label.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Env => "env AI_MEMORY_DB_SYNCHRONOUS",
-            Self::CompiledDefault => "compiled default",
-            Self::CompiledDefaultAfterUnrecognisedEnv => {
-                "compiled default (AI_MEMORY_DB_SYNCHRONOUS set but unrecognised)"
-            }
-        }
-    }
-}
-
-/// The resolved `PRAGMA synchronous` posture of THIS process: the level every
-/// connection this binary opens ([`open`], [`open_unmigrated`],
-/// [`open_read_only`]) applies, and the rung of the ladder that produced it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResolvedSynchronous {
-    /// The level applied at every open.
-    pub level: SynchronousLevel,
-    /// Which ladder rung won.
-    pub source: SynchronousSource,
-}
-
-/// Pure value-level helper shared by [`resolved_synchronous`] and
-/// [`crate::effective_policy::EffectivePolicy::resolve`].
-#[must_use]
-pub(crate) fn resolve_synchronous_value(raw: Option<&str>) -> ResolvedSynchronous {
-    let compiled =
-        SynchronousLevel::parse(DEFAULT_DB_SYNCHRONOUS).unwrap_or(SynchronousLevel::Normal);
-    match raw {
-        Some(v) => match SynchronousLevel::parse(v) {
-            Some(level) => ResolvedSynchronous {
-                level,
-                source: SynchronousSource::Env,
-            },
-            None => ResolvedSynchronous {
-                level: compiled,
-                source: SynchronousSource::CompiledDefaultAfterUnrecognisedEnv,
-            },
-        },
-        None => ResolvedSynchronous {
-            level: compiled,
-            source: SynchronousSource::CompiledDefault,
-        },
-    }
-}
+// Single SSOT lifted to L1 `effective_policy::synchronous_level` (`#10749`).
+pub(crate) use crate::effective_policy::synchronous_level::resolve_synchronous_value;
+pub use crate::effective_policy::synchronous_level::{ResolvedSynchronous, SynchronousSource};
 
 /// v1.0.0 #3553 — resolve the effective `PRAGMA synchronous` level AND its
 /// provenance. Same ladder as [`db_synchronous`] (which is now a thin view

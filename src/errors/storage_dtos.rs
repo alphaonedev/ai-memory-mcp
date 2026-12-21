@@ -12,31 +12,6 @@ use std::fmt;
 
 use crate::errors::{error_codes, msg};
 
-/// v0.7.0 Provenance Gap 1 (issue #884) — typed optimistic-concurrency
-/// error returned by `update_with_expected_version` when the caller
-/// passed `expected_version` and the stored row's current `version`
-/// has drifted. Carries both expected + current so the caller can
-/// surface a useful diagnostic and choose between re-read+re-apply
-/// or bubbling CONFLICT upstream.
-#[derive(Debug, Clone)]
-pub struct VersionConflict {
-    pub id: String,
-    pub expected: i64,
-    pub current: i64,
-}
-
-impl fmt::Display for VersionConflict {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "CONFLICT: memory {} expected_version={} but stored version={}",
-            self.id, self.expected, self.current
-        )
-    }
-}
-
-impl std::error::Error for VersionConflict {}
-
 /// The export refused because the source holds rows sealed at rest (#10061).
 ///
 /// The message names the table, the number of sealed rows and the first row

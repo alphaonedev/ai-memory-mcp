@@ -97,9 +97,10 @@ pub use constants::FatalShutdownError;
 use dispatch_core::dispatch_core_command;
 use dispatch_ops::dispatch_ops_command;
 pub use governance_hooks::governance_fail_open_on_error;
+#[cfg(test)]
+pub(crate) use governance_hooks::governance_fail_open_value_enabled;
 pub(crate) use governance_hooks::{
-    ENV_GOVERNANCE_FAIL_OPEN, governance_fail_open_value_enabled,
-    install_governance_pre_action_hook, install_governance_pre_write_hook,
+    ENV_GOVERNANCE_FAIL_OPEN, install_governance_pre_action_hook, install_governance_pre_write_hook,
 };
 #[cfg(feature = "sal")]
 pub use maintenance_tick_10009::pg_maintenance_tick;

@@ -35,9 +35,10 @@ pub(super) use verify::GetSignatureOutcome;
 pub(super) use verify::canonical_get_bytes;
 pub(crate) use verify::{
     ALLOW_UNENROLLED_PEERS_ENV, REQUIRE_PEER_ENROLLMENT_ENV, allow_unenrolled_peers_enabled,
-    allow_unenrolled_peers_value_enabled, peer_enrollment_value_enabled,
     require_peer_enrollment_enabled,
 };
+#[cfg(test)]
+pub(crate) use verify::{allow_unenrolled_peers_value_enabled, peer_enrollment_value_enabled};
 
 use std::sync::OnceLock;
 
