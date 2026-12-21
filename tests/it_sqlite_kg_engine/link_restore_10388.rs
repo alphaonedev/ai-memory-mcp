@@ -1346,10 +1346,10 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 /// calls `restore_link`.
 #[test]
 fn only_the_admin_import_reaches_restore_mode_10388() {
+    const LINK_RESTORE_RS: &str = "src/portability/link_restore.rs";
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     rust_sources(&root.join("src"), &mut files);
-    const LINK_RESTORE_RS: &str = "src/portability/link_restore.rs";
     let mut loop_callers = Vec::new();
     let mut import_rows_callers = Vec::new();
     let mut migrate_calls = 0_usize;

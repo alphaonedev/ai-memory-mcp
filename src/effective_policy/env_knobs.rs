@@ -10,18 +10,12 @@
 //! suite below pins exact equality against every L4/L5 definition.
 
 // ---------------------------------------------------------------------------
-// Governance fail-open knob (re-exported by `daemon_runtime::governance_hooks`)
+// Governance fail-open knob (canonical L0 SSOT in `models::security_floor_flags`)
 // ---------------------------------------------------------------------------
 
-/// #1455 legacy fail-open opt-out env var.
-pub(crate) const ENV_GOVERNANCE_FAIL_OPEN: &str = "AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR";
-
-/// Value-level half of `governance_fail_open_on_error`: exact `"1"` or
-/// case-insensitive `"true"` (untrimmed).
-#[must_use]
-pub(crate) fn governance_fail_open_value_enabled(v: &str) -> bool {
-    v == "1" || v.eq_ignore_ascii_case("true")
-}
+pub(crate) use crate::models::security_floor_flags::{
+    ENV_GOVERNANCE_FAIL_OPEN, governance_fail_open_value_enabled,
+};
 
 // ---------------------------------------------------------------------------
 // Admin agent-id allowlist parser (pure L1 helper)
