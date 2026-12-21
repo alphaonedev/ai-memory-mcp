@@ -28,6 +28,7 @@ JSON_SUFFIX = ".json"
 FORBIDDEN_SCRATCH_ROOTS = tuple("/".join(parts) for parts in (("", "tmp"), ("", "var", "tmp"), ("", "private", "tmp"),
                                                                ("", "dev", "shm"), ("", "run")))
 TRANSPORT_KINDS = ("file", "stdout", "tmux", "tmux-ssh", "webhook")
+TRIAGE_KINDS = ("none", "jev", "command")
 TIER_CHOICES = ("short", "mid", "long")
 WEBHOOK_SCHEMES = ("https",)
 WEBHOOK_PLAIN_SCHEME = "http"
@@ -41,18 +42,23 @@ MAX_FOOTER_LINES = 50
 DEFAULT_PRIORITY = 5
 DEFAULT_TIER = "mid"
 DEFAULT_FILE_MAX_PENDING = 100
+DEFAULT_CONFIDENCE_FLOOR = 0.8
+DEFAULT_NOISE_FLOOR = 0.85
 TARGET_RE = re.compile(r"[A-Za-z0-9_.:%$@+=][A-Za-z0-9_.:%$@+=-]{0,127}")
 
 # name: (default, lowest, highest). Seconds may be fractional; every other number is a whole number.
 TIMING = {
     "pane_limit_chars": (3500, 200, 100000),
     "capture_limit_chars": (262144, 1000, 4194304),
+    "digest_max_items": (8, 1, 1000),
+    "digest_flush_secs": (1800, 0, 604800),
     "idle_wait_tries": (20, 1, 10000),
     "idle_wait_secs": (15, 0, 3600),
     "poll_sleep_secs": (2, 0, 3600),
     "settle_secs": (2, 0, 60),
     "enter_tries": (3, 1, 20),
     "command_timeout_secs": (60, 1, 3600),
+    "triage_timeout_secs": (25, 1, 600),
     "inbox_limit": (500, 1, 500),
     "seen_max_ids": (5000, 100, 1000000),
 }
@@ -68,8 +74,8 @@ KEYS = {
     "memory.db": "database path passed as --db (absolute)",
     "memory.key_dir": "signing key directory exported as AI_MEMORY_KEY_DIR (absolute)",
     "memory.db_passphrase_file": "file holding the database passphrase, passed as --db-passphrase-file (absolute)",
-    "paths.state_dir": "private state directory (seen ids, held copies, pid file, logs; absolute, disk-backed)",
-    "paths.tmp_dir": "scratch directory passed to child programs as TMPDIR (absolute, disk-backed)",
+    "paths.state_dir": "private state directory (seen ids, digest queue, pid file, logs; absolute, disk-backed)",
+    "paths.tmp_dir": "scratch directory for triage files and child TMPDIR (absolute, disk-backed)",
     "transport.kind": "one of " + ", ".join(TRANSPORT_KINDS),
     "transport.target": "tmux pane target (tmux and tmux-ssh)",
     "transport.tmux_bin": "tmux binary (default tmux on PATH)",
@@ -90,11 +96,19 @@ KEYS = {
     "profile.file": "TOML or JSON file with a [profiles.<name>] table per agent profile (absolute)",
     "profiles.<name>": "inline profile: busy_patterns, prompt_patterns, placeholder_patterns, echo_patterns, "
                        "tail_lines, footer_lines",
+    "triage.kind": "one of " + ", ".join(TRIAGE_KINDS) + " (absent, down or unsure always means deliver)",
+    "triage.command": "argv list of the triage program (jev and command kinds)",
+    "triage.confidence_floor": "an answer below this confidence is no answer (deliver)",
+    "triage.noise_floor": "a noise answer at or above this confidence is not typed into the pane",
+    "authority.senders": "inert until the store attests senders (issue #9345): a sender id is only a claim, so "
+                         "no sender skips triage",
+    "authority.bypass_leads": "title leads (whole words, case-insensitive) that always go straight to the pane",
+    "authority.bypass_priority": "messages at or above this priority always go straight to the pane",
     "notify.priority": "default notify priority (1..10)",
     "notify.tier": "default notify tier: " + ", ".join(TIER_CHOICES),
 }
 KEYS.update({"timing." + name: "tuning number (default %s)" % spec[0] for name, spec in TIMING.items()})
-SECTIONS = ("agent", "memory", "paths", "transport", "profile", "profiles", "notify", "timing")
+SECTIONS = ("agent", "memory", "paths", "transport", "profile", "profiles", "triage", "authority", "notify", "timing")
 PROFILE_KEYS = ("busy_patterns", "prompt_patterns", "placeholder_patterns", "echo_patterns", "tail_lines",
                 "footer_lines")
 
@@ -122,6 +136,25 @@ class TransportConfig:
 
 
 @dataclasses.dataclass(frozen=True)
+class TriageConfig:
+    """The optional triage hook."""
+
+    kind: str
+    command: tuple
+    confidence_floor: float
+    noise_floor: float
+
+
+@dataclasses.dataclass(frozen=True)
+class AuthorityConfig:
+    """Who and what bypasses triage and the digest."""
+
+    senders: tuple
+    lead_re: re.Pattern | None
+    bypass_priority: int | None
+
+
+@dataclasses.dataclass(frozen=True)
 class Config:
     """One validated config file."""
 
@@ -138,6 +171,8 @@ class Config:
     tmp_dir: Path | None
     transport: TransportConfig
     profile: busy.PaneProfile | None
+    triage: TriageConfig
+    authority: AuthorityConfig
     timing: dict
     notify_priority: int
     notify_tier: str
@@ -392,12 +427,39 @@ def check_url(key, url, schemes, credentials_message):
         raise ConfigError("config error: " + credentials_message)
 
 
+def parse_triage(reader, tmp_dir):
+    """The [triage] table."""
+    reader.known(("kind", "command", "confidence_floor", "noise_floor"))
+    kind = reader.choice("kind", TRIAGE_KINDS, "none")
+    command = reader.strings("command")
+    if kind != "none" and not command:
+        raise ConfigError("config error: triage.command is required for triage %s" % kind)
+    if kind == "jev" and tmp_dir is None:
+        raise ConfigError("config error: paths.tmp_dir is required for triage jev")
+    return TriageConfig(kind=kind, command=command,
+                        confidence_floor=reader.number("confidence_floor", DEFAULT_CONFIDENCE_FLOOR, 0, 1, False),
+                        noise_floor=reader.number("noise_floor", DEFAULT_NOISE_FLOOR, 0, 1, False))
+
+
+def parse_authority(reader):
+    """The [authority] table."""
+    reader.known(("senders", "bypass_leads", "bypass_priority"))
+    leads = reader.strings("bypass_leads")
+    lead_re = None
+    if leads:
+        lead_re = re.compile(r"\s*(?:%s)\b" % "|".join(re.escape(lead) for lead in leads), re.IGNORECASE)
+    bypass_priority = None
+    if "bypass_priority" in reader.data:
+        bypass_priority = reader.number("bypass_priority", None, 1, 10, True)
+    return AuthorityConfig(senders=reader.strings("senders"), lead_re=lead_re, bypass_priority=bypass_priority)
+
+
 def parse_config(data, source):
     """Validate a parsed config document."""
     for section, table in data.items():
         if section not in SECTIONS:
-            # A table names its first key, so a config written for another version (a section this loader no
-            # longer reads) is refused with the exact key it still holds; nothing unknown is ever ignored.
+            # A table names its first key, so a config written for another version (a section this loader does
+            # not read) is refused with the exact key it holds; nothing unknown is ever ignored.
             if isinstance(table, dict) and table:
                 raise ConfigError("config error: unknown key %s.%s" % (section, next(iter(table))))
             raise ConfigError("config error: unknown section [%s]" % section)
@@ -433,7 +495,8 @@ def parse_config(data, source):
         state_dir=paths.path("state_dir", scratch=True), tmp_dir=tmp_dir,
         transport=parse_transport(_Reader(data, "transport")),
         profile=parse_profiles(data, _Reader(data, "profile")),
-        timing=timing,
+        triage=parse_triage(_Reader(data, "triage"), tmp_dir),
+        authority=parse_authority(_Reader(data, "authority")), timing=timing,
         notify_priority=notify.number("priority", DEFAULT_PRIORITY, 1, 10, True),
         notify_tier=notify.choice("tier", TIER_CHOICES, DEFAULT_TIER))
 

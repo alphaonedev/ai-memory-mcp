@@ -20,6 +20,7 @@ REPO_ROOT = TOOLS_DIR.parent.parent
 SCRATCH_ROOT = REPO_ROOT / ".local-runs" / "a2a-tests"
 AGENT_ID = "agent-under-test"
 PEER_ID = "peer-agent"
+AUTHORITY_ID = "lead-agent"
 TARGET = "work:0.1"
 SSH_HOST = "peer-alias"
 SECRET_VALUE = "s3cr3t-value-for-tests-0123456789"

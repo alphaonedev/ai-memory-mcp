@@ -1,5 +1,5 @@
 """No message value reaches a shell, an ssh command string or a tmux argument: it travels as one argv element in
-equals form (ai-memory) or on stdin (tmux), and config values that become arguments are validated."""
+equals form (ai-memory) or on stdin (tmux, triage), and config values that become arguments are validated."""
 
 import io
 import json
@@ -8,7 +8,7 @@ import sys
 import unittest
 
 import a2a_lane
-from a2alib import config as cfgmod, memory, transport as tmod
+from a2alib import config as cfgmod, memory, transport as tmod, triage
 
 from tests import support
 
@@ -141,6 +141,19 @@ class TmuxInjectionTest(support.ScratchCase):
                 with self.assertRaises(cfgmod.ConfigError) as caught:
                     support.make_config(self.root, **sections)
                 self.assertEqual(str(caught.exception), expected)
+
+
+class TriageInjectionTest(support.ScratchCase):
+    def test_command_hook_gets_text_on_stdin_only(self):
+        hook = ["triage-hook"]
+        config = support.make_config(self.root, triage={"kind": "command", "command": hook})
+        runner = support.FakeRunner(lambda a, i: support.ok(b'{"choice": "action", "confidence": 1}'))
+        for value in HOSTILE:
+            with self.subTest(value=value):
+                triage.Triage(config, runner).classify(value, value)
+                argv, input_bytes, _timeout = runner.calls[-1]
+                self.assertEqual(argv, hook)
+                self.assertNotIn("\n", json.loads(input_bytes)["state"])
 
 
 if __name__ == "__main__":

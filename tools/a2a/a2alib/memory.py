@@ -6,8 +6,8 @@ database, key directory and TMPDIR come from config.
 
 Wire facts at the ai-memory base this was written against (the tests' fixtures carry the same shapes):
 - an inbox row names its sender in `from`, `agent_id`, `metadata.agent_id` and `from_agent_id`; all four are the
-  `--agent-id` the sender passed. No row field attests a sender, so no sender is ever treated as attested here (see
-  README, "Sender authority").
+  `--agent-id` the sender passed. No row field attests a sender, so no sender is ever treated as attested here and
+  authority senders never skip triage until the store attests senders (see README, "Sender authority").
 - `inbox` lists priority first, then newest first, at most `--limit` rows, with no offset and no read marker
   (`--unread-only` narrows nothing), so a handled message leaves the listing only through `delete`, which archives
   it (it stays restorable) and answers `{"deleted": true, "id": <id>, "archived": true}`.

@@ -25,9 +25,7 @@ argument cannot be encoded for the operating system` (exit 1).
 
 ## Config schema
 
-TOML. A path ending in `.json` is read as JSON instead, with the same tables. An unknown section or key is an
-error, never ignored: a table this loader does not read is refused with its first key, for example
-`config error: unknown key extra.name`, and an empty one with `config error: unknown section [extra]`.
+TOML. A path ending in `.json` is read as JSON instead, with the same tables. An unknown section or key is an error.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -39,8 +37,8 @@ error, never ignored: a table this loader does not read is refused with its firs
 | `memory.db` | absolute path | none | passed as `--db` |
 | `memory.key_dir` | absolute path | none | exported as `AI_MEMORY_KEY_DIR` |
 | `memory.db_passphrase_file` | absolute path | none | passed as `--db-passphrase-file` (the path, never the value) |
-| `paths.state_dir` | absolute path | none | seen ids, held copies, pid file, logs (mode 0700) |
-| `paths.tmp_dir` | absolute path | none | the children's `TMPDIR` |
+| `paths.state_dir` | absolute path | none | seen ids, held copies, digest queue, pid file, logs (mode 0700) |
+| `paths.tmp_dir` | absolute path | none | triage scratch files and the children's `TMPDIR` |
 | `transport.kind` | string | `stdout` | `file`, `stdout`, `tmux`, `tmux-ssh` or `webhook` |
 | `transport.target` | string | none | tmux pane target |
 | `transport.tmux_bin` | string | `tmux` | tmux binary |
@@ -58,6 +56,13 @@ error, never ignored: a table this loader does not read is refused with its firs
 | `profile.name` | string | none | the agent profile that reads the pane (`tmux`, `tmux-ssh`) |
 | `profile.file` | absolute path | none | a file of `[profiles.<name>]` tables (see `examples/profiles.toml`) |
 | `profiles.<name>` | table | none | an inline profile: `busy_patterns`, `prompt_patterns`, `placeholder_patterns`, `echo_patterns`, `tail_lines`, `footer_lines` (0..50, default 3) |
+| `triage.kind` | string | `none` | `none`, `jev` or `command` |
+| `triage.command` | list of strings | `[]` | the triage program's argv |
+| `triage.confidence_floor` | number 0..1 | 0.8 | a status answer below it is delivered at once |
+| `triage.noise_floor` | number 0..1 | 0.85 | a noise answer at or above it is logged, not typed |
+| `authority.senders` | list of strings | `[]` | inert until the store attests senders (issue #9345); no sender skips triage |
+| `authority.bypass_leads` | list of strings | `[]` | title leads (whole words, any case) that skip triage |
+| `authority.bypass_priority` | integer 1..10 | none | priorities at or above it skip triage |
 | `notify.priority` | integer 1..10 | 5 | default send priority |
 | `notify.tier` | string | `mid` | default send tier: `short`, `mid` or `long` |
 | `timing.*` | number | see `--help` | bounds and waits; each has a fixed lower and upper limit |
@@ -77,7 +82,7 @@ earlier prompt line. With no prompt on screen the region is the last `footer_lin
 
 ### Child processes
 
-Every child (ai-memory, tmux, ssh) runs in its own process group with a timeout. On a timeout, or
+Every child (ai-memory, tmux, ssh, a triage program) runs in its own process group with a timeout. On a timeout, or
 when the child exits but something it started still holds its output open, the whole group is killed and every pipe
 is closed. An ssh connection shared through `ControlMaster`/`ControlPersist` lives outside that group: use
 `ControlPersist=no` (or no control master) in `transport.ssh_options` if you need the kill to reach the remote side.
@@ -88,13 +93,24 @@ A secret is only ever named by the file or the variable that holds it: `memory.d
 `transport.webhook_token_file` or `transport.webhook_token_env`. The tools read it at the point of use. They never
 log it, print it, put it in an error message or pass it on a command line.
 
+### Triage
+
+Triage is optional and advisory. With `triage.kind = "none"` every message is delivered. With `jev` the deliverer
+runs `triage.command` with `--state-file`, `--questions` and `--format json` (scratch files in `paths.tmp_dir`,
+removed afterwards). With `command` it writes `{"state": ..., "question": ...}` to the program's stdin and reads
+`{"choice": "action"|"status"|"noise", "confidence": 0..1}`. A triage program that is missing, fails, times out,
+answers badly or is unsure always means "deliver". Status answers are folded into one digest line; noise answers are
+recorded in `noise.log` in the state directory by id, sender, length and hash (see Logs and suspicious messages).
+
 ### Sender authority
 
 The sender shown in a notice is the inbox row's `from` field: the `--agent-id` the sender passed to `notify`. The
 store does not attest it (no inbox row field says a sender was verified; issue #9345 tracks a signed `notify`), so
-every sender is shown with ` (claimed)`, whatever extra field a row carries. A row whose `from` disagrees with its
-`agent_id`, `metadata.agent_id` or `from_agent_id` is shown with sender `?`. No sender, title or priority changes how
-a message is delivered: every message is delivered the same way.
+every sender is shown with ` (claimed)` and authority fails closed: no sender skips triage, whatever
+`authority.senders` lists and whatever extra field a row carries. A row whose `from` disagrees with its `agent_id`,
+`metadata.agent_id` or `from_agent_id` is shown with sender `?`. Title leads and priorities still skip triage
+(`authority.bypass_leads`, `authority.bypass_priority`); a sender can set both, so they only make delivery louder,
+never quieter.
 
 ### Delivery state
 
@@ -112,19 +128,55 @@ Each message is sent at most once, and handled messages never hide newer ones:
 - `inbox_read.py --id <id>` reads the held copy when the inbox no longer lists the row, so the pointer in a cut
   notice still answers.
 
-### Message text goes to the transport only
+### Logs and suspicious messages
 
-No title, body or other sender-controlled text is handed to any process, hook, classifier or network endpoint other
-than the configured delivery transport. The deliverer runs no other program on a message.
+Triage and logs never see a suspicious body. No tool masks secrets inside a message any more; a message that might
+hold one is kept away from every place it could leak instead.
 
-- **Logs hold metadata only.** `deliver.log`, every error line and every stderr diagnostic name a message by its id,
-  its claimed sender, the byte length and the first 12 hex digits of the SHA-256 of its title, a newline and its
-  content (UTF-8), plus the decision. No part of the title or body is ever logged and no option turns body logging
-  on. To read a message, use `inbox_read.py --id <id>`; the hash lets an operator match a log line to a message
-  without the log holding its text.
-- **What is written to disk.** Only the held copies under `<paths.state_dir>/held` (mode 0600) and, for the `file`
-  transport, the delivered files in `transport.file_dir` carry message text. Every other file the tools write holds
-  ids and metadata only.
+- **Logs hold metadata only.** `deliver.log`, `noise.log`, every error line and every stderr diagnostic name a
+  message by its id, its claimed sender, the byte length and the first 12 hex digits of the SHA-256 of its title, a
+  newline and its content (UTF-8), plus the decision and its reason. No part of the title or body is ever logged and
+  no option turns body logging on. To read a message, use `inbox_read.py --id <id>`; the hash lets an operator match
+  a log line to a message without the log holding its text.
+- **A suspicious message is withheld from triage.** Before a triage hook runs, the title and body pass a credential
+  detector (`a2alib/suspicion.py`). It normalises first, then matches. Normalising runs six steps in order: decode
+  (NFKC, percent escapes and HTML character references, repeated at most 4 times), remove invisible characters
+  (zero-width, soft hyphen, bidirectional and other format or control characters), remove combining marks, map
+  look-alike letters to Latin ones, join a word split by a line break or a hyphen and a line break, and join a word
+  spaced out letter by letter. Matching then looks for an indicator word (password, secret, token and key words in
+  English and in the other languages of the `VOCABULARY` table in `a2alib/suspicion.py`; PIN, OTP, MFA, passcode
+  and login next to a value; mnemonic and seed phrase words), key armour, a command-line credential flag (`-p<value>`, `-u`, `-H`, `--password` and the like),
+  URL userinfo, a known key prefix, and a generated-looking value (20 or more token characters mixing digits,
+  upper-case and lower-case letters, or 10 or more of all three that change class, on average, at least once
+  every second character). A flagged message,
+  or one the detector fails on, is not sent to the hook: it is delivered at once with the reason
+  `triage: withheld (suspicion)`. It is never dropped.
+- **Fail closed.** A body that is not valid Unicode, longer than 262,144 characters, longer than four times that once
+  decoded, still changing after the last decode pass, or not checked within 5 seconds is withheld, and so is a body
+  the detector raises on.
+- **Why withhold rather than mask.** The hook is an external program whose input may be logged or kept by someone
+  else, and masking has to find every form a secret can take. The detector only has to suspect one. Over-withholding
+  costs only a triage decision, since a withheld message is delivered: in the test corpus of 70 ordinary status
+  messages 4 are withheld (5.7 percent), each for a credential word used as a word ("password policy", "bearer",
+  "max_tokens") or the flag `-p`.
+- **Bounds.** Every step is one linear pass and the module uses no regular expression (a test forbids importing
+  one). Every pair of 16 character classes repeated to 200,000 characters is checked inside the test ceiling, and
+  the triage state is cut to `TRIAGE_STATE_CHARS` before it is written.
+
+#### What the detector cannot catch
+
+Each of these is let through, with one test row apiece (`LIMIT_ROWS` in `tests/test_suspicion.py`).
+
+- A bare value with no indicator word, flag or armour beside it: a short password ("use Hx7q2 for it"), a value in
+  one letter case or in hex, or a generated value shorter than 10 characters.
+- A short indicator word followed by a value with no digit and no case change ("pass hunter").
+- A seed or recovery phrase with no phrase word beside it.
+- A message encoded or encrypted as a whole by anything other than percent escapes and HTML references: base64 of a
+  short message, rot13, a cipher.
+- An indicator word in a language or script the vocabulary table does not hold, or written with a look-alike letter
+  the table does not map and no Latin letter beside it.
+- **Transport is unchanged.** The notice a transport delivers carries the message as before; only triage and the
+  logs are kept from it.
 
 ## Transports, one worked example each
 

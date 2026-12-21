@@ -2,9 +2,11 @@
 """The A2A deliverer: read this agent's inbox and hand each new message to the agent through one transport.
 
 One program for every target: transport.kind (or --transport) picks tmux on this host, tmux on a peer over ssh, a
-file channel, stdout or a webhook. Every message is delivered; no message is dropped, folded or filtered. A notice is
-typed only into an idle agent; otherwise the message waits for the next round. A message is marked seen only after it
-is delivered, so nothing is lost when the process stops. Only one deliverer runs per state directory (a lock file).
+file channel, stdout or a webhook. Per message: an optional triage hook ([triage]) decides deliver now, fold into the
+status digest, or log as noise; any triage failure or doubt means deliver. Title leads and high priorities skip
+triage; no sender does, because the store attests no sender yet (issue #9345) and a sender id is only a claim. A notice is typed only into an idle agent; otherwise the message waits for the
+next round. A message is marked seen only after it is delivered, queued in the digest or logged as noise, so nothing
+is lost when the process stops. Only one deliverer runs per state directory (a lock file).
 
 The inbox lists priority first, then newest first, at most timing.inbox_limit rows, with no offset, so each handled
 message is acknowledged: a private copy is held under <state_dir>/held (inbox_read.py --id reads it), then the row
@@ -14,10 +16,13 @@ and seen ids the inbox still lists are never trimmed (config refuses timing.seen
 Notice: "[A2A] from <sender> p<priority> id <id>: <title> | <content>", cut to timing.pane_limit_chars with a pointer
 to inbox_read.py --id for the whole message.
 
-No title, body or other sender-controlled text is handed to any process, hook, classifier or network endpoint other
-than the configured delivery transport. The log (<state_dir>/deliver.log) and every error line hold metadata only: the
-message id, the claimed sender, the byte length and a SHA-256 prefix of "<title>\n<content>", and the decision. No
-title or body text is ever logged, and no option turns body logging on; read a message whole with inbox_read.py --id.
+Triage and logs never see a suspicious body. Before a triage hook runs, the title and body pass a deliberately broad
+credential detector; a message it flags (or cannot check) is withheld from the hook and delivered at once with the
+reason "triage: withheld (suspicion)". The hook is an external program and its input may be logged or kept elsewhere,
+so a message that might hold a secret never reaches it; some ordinary messages are withheld too and simply delivered.
+The logs (<state_dir>/deliver.log, noise.log) and every error line hold metadata only: the message id, the claimed
+sender, the byte length and a SHA-256 prefix of "<title>\n<content>", and the decision. No title or body text is ever
+logged, and no option turns body logging on; read a message whole with inbox_read.py --id.
 
 A failed round (memory, state, transport, runner or OS error) is logged as round-failed and the loop goes on. SIGTERM
 or SIGINT stops the loop: a sleep between rounds ends within STOP_POLL_SECS, a running round first finishes (each of
@@ -48,16 +53,29 @@ READS = ("agent.id", "agent.id_pattern", "memory.bin", "memory.db", "memory.key_
          "transport.file_max_pending", "transport.webhook_url", "transport.webhook_token_file",
          "transport.webhook_token_env", "transport.webhook_allow_http", "transport.webhook_token_in_clear",
          "transport.webhook_proxy", "profile.name", "profile.file",
-         "profiles.<name>", "timing.pane_limit_chars", "timing.capture_limit_chars", "timing.poll_sleep_secs",
-         "timing.settle_secs", "timing.command_timeout_secs", "timing.inbox_limit", "timing.seen_max_ids")
+         "profiles.<name>", "triage.kind", "triage.command", "triage.confidence_floor", "triage.noise_floor",
+         "authority.senders", "authority.bypass_leads", "authority.bypass_priority", "timing.pane_limit_chars",
+         "timing.capture_limit_chars", "timing.digest_max_items", "timing.digest_flush_secs",
+         "timing.poll_sleep_secs", "timing.settle_secs", "timing.command_timeout_secs",
+         "timing.triage_timeout_secs", "timing.inbox_limit", "timing.seen_max_ids")
 SEEN_FILE = "seen.json"
+DIGEST_FILE = "digest.json"
+NOISE_LOG = "noise.log"
 DELIVER_LOG = "deliver.log"
 LOCK_FILE = "deliver.lock"
 NOTICE_PREFIX = "[A2A] "
+DIGEST_PREFIX = "[A2A digest] "
 CUT_MARK = " [CUT; read it whole: inbox_read.py --id %s]"
+DIGEST_ITEM_MAX_CHARS = 600
 LOG_FIELD_MAX_CHARS = 300
 BODY_SEPARATOR = "\n"
 SHA_PREFIX_CHARS = 12
+TRIAGE_OFF = "none"
+# The actions a2alib.triage.decide returns; tests pin them equal to triage's own constants.
+DELIVER = "deliver"
+DIGEST = "digest"
+NOISE = "noise"
+NO_TRIAGE = (DELIVER, "no-triage")
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 STOP_POLL_SECS = 0.2
 
@@ -74,6 +92,13 @@ def notice(message, limit):
     return textmod.cut(line, limit, CUT_MARK % textmod.one_line(message.id))
 
 
+def digest_line(items, limit):
+    """One line for queued status items."""
+    parts = [textmod.cut(textmod.one_line("%s from %s: %s" % (i["id"], i["sender"], i["title"])),
+                         DIGEST_ITEM_MAX_CHARS, "...") for i in items]
+    return textmod.cut("%s%d status: %s" % (DIGEST_PREFIX, len(items), "; ".join(parts)), limit, " [CUT]")
+
+
 def log_field(value):
     return textmod.cut(textmod.one_line(value), LOG_FIELD_MAX_CHARS, "...")
 
@@ -85,14 +110,27 @@ def body_meta(message):
                                              len(body), hashlib.sha256(body).hexdigest()[:SHA_PREFIX_CHARS])
 
 
-class Deliverer:
-    """One deliverer bound to a config, a runner and a transport."""
+def load_triage(config, runner):
+    """(classify, decide) for the configured hook, or None when triage.kind is none.
 
-    def __init__(self, config, runner, target):
+    a2alib.triage (and its detector) is imported only when a hook is configured."""
+    if config.triage.kind == TRIAGE_OFF:
+        return None
+    from a2alib import triage  # noqa: PLC0415 - imported only when a hook is configured
+
+    return triage.Triage(config, runner).classify, triage.decide
+
+
+class Deliverer:
+    """One deliverer bound to a config, a runner, a transport and a clock."""
+
+    def __init__(self, config, runner, target, now=time.time):
         config.require("agent.id", "paths.state_dir")
-        self.config, self.runner, self.target = config, runner, target
+        self.config, self.runner, self.target, self.now = config, runner, target, now
         self.state_dir = state.private_dir(config.state_dir)
+        self.triage = load_triage(config, runner)
         self.timing = config.timing
+        self.decisions = {}  # id -> (action, reason): a deferred message is not triaged again
         self.ack_failed = set()  # ids whose refused delete is already logged
         self.listing_full = False  # logged once per stretch of full, all-handled listings
 
@@ -149,8 +187,50 @@ class Deliverer:
         self.ack_failed.discard(message.id)
         return True
 
-    def handle(self, message):
-        """Deliver one message; True when it is delivered (safe to mark seen)."""
+    def load_digest(self):
+        digest = state.read_json(self.path(DIGEST_FILE), {"since": None, "items": []})
+        if not isinstance(digest, dict) or not isinstance(digest.get("items"), list):
+            raise state.StateError("state error: %s is not a digest queue" % self.path(DIGEST_FILE))
+        return digest
+
+    def flush_digest(self, digest, force=False):
+        """Send the digest when it is full or old and the agent is idle; True when the queue is empty afterwards."""
+        items = digest["items"]
+        if not items:
+            return True
+        age = self.now() - (digest.get("since") or self.now())
+        due = force or len(items) >= self.timing["digest_max_items"] or age >= self.timing["digest_flush_secs"]
+        if not due or not self.target.is_idle():
+            return False
+        self.target.send(digest_line(items, self.timing["pane_limit_chars"]))
+        state.write_json(self.path(DIGEST_FILE), {"since": None, "items": []})
+        self.log("digest-sent", reason="%d items" % len(items))
+        return True
+
+    def handle(self, message, digest):
+        """Deliver, queue or log one message; True when it is handled (safe to mark seen)."""
+        if message.id not in self.decisions:
+            if len(self.decisions) >= self.timing["seen_max_ids"]:
+                self.decisions.clear()
+            if self.triage is None:
+                self.decisions[message.id] = NO_TRIAGE
+            else:
+                classify, decide = self.triage
+                self.decisions[message.id] = decide(message, classify(message.title, message.content), self.config)
+        action, reason = self.decisions[message.id]
+        if action == NOISE:
+            state.append_line(self.path(NOISE_LOG), "%s %s %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                                                 body_meta(message), log_field(reason)))
+            self.log("noise", message, reason)
+            return True
+        if action == DIGEST:
+            if not digest["items"]:
+                digest["since"] = self.now()
+            digest["items"].append({"id": message.id, "sender": memory.format_sender(message),
+                                    "title": textmod.one_line(message.title)[:DIGEST_ITEM_MAX_CHARS]})
+            state.write_json(self.path(DIGEST_FILE), digest)
+            self.log("digest-queued", message, reason)
+            return True
         if not self.target.is_idle():
             # A pane that could not be read is named as such (the transport's own error, metadata only), so a dead
             # pane or a missing tmux is not logged as a busy agent forever.
@@ -158,13 +238,14 @@ class Deliverer:
             self.log("deferred", message, "agent not idle (%s)" % capture_error if capture_error else "agent not idle")
             return False
         self.target.send(notice(message, self.timing["pane_limit_chars"]))
-        self.log("delivered", message)
+        self.log("delivered", message, reason)
         return True
 
     def round(self):
         """One pass over the inbox; the number of messages handled."""
         seen = self.load_seen()
         seen_set = set(seen)
+        digest = self.load_digest()
         handled = 0
         messages = memory.read_inbox(self.runner, self.config)
         listed = {m.id for m in messages}
@@ -173,11 +254,12 @@ class Deliverer:
                 self.acknowledge(message)  # handled before; its delete failed then
                 continue
             try:
-                done = self.handle(message)
+                done = self.handle(message, digest)
             except tmod.TransportError as exc:
                 self.log("send-failed", message, str(exc))
                 break
             if done:
+                self.decisions.pop(message.id, None)
                 seen.append(message.id)
                 seen_set.add(message.id)
                 self.save_seen(seen, listed)
@@ -187,6 +269,10 @@ class Deliverer:
         if full and not self.listing_full:
             self.log("listing-full", reason="every listed row is handled but not yet deleted")
         self.listing_full = full
+        try:
+            self.flush_digest(digest)
+        except tmod.TransportError as exc:
+            self.log("send-failed", reason=str(exc))
         return handled
 
 
