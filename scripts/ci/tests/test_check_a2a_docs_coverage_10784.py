@@ -786,11 +786,10 @@ class DerivationFormsN2(FixtureCase):
         self.assertGreater(len(unclosed), 100_000)
         self.tree.write("src/handlers/unclosed.rs", unclosed)
         started = time.monotonic()
-        try:
-            self.tree.run()
-        except gate.GateError:
-            pass
+        code, failures, _ = self.tree.run()
         self.assertLess(time.monotonic() - started, SCALE_CEILING_SECS)
+        # No run names an env var or carries a clap `env`, so the scan finishes with no finding.
+        self.assertEqual((code, failures), (0, []))
 
 
 class ReasonTextN3(FixtureCase):
