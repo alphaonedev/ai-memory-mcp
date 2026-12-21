@@ -1483,6 +1483,8 @@ GATE_LOAD_EXIT_CODES = {
     "scripts/ci/pathpin.py": 2,  # WA_EXIT_LOAD_REFUSED (#7260)
     "scripts/ci/check_src_path_literals.py": 2,  # WA_EXIT_LOAD_REFUSED (#7260)
     "scripts/qc-codegraph-precheck.py": 2,  # WA_EXIT_LOAD_REFUSED (#7260)
+    "scripts/check_a2a_docs_coverage.py": 2,  # WA_EXIT_LOAD_REFUSED (#10784)
+    "scripts/render-a2a-docs.py": 2,  # WA_EXIT_LOAD_REFUSED (#10784)
 }
 GATE_LOAD_ERROR_LINE = ("::error title={prog} refused::{prog}: refused: shared module workflow_annotation.py next to "
                         "the script cannot be loaded")
