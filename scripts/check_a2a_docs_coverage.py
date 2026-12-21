@@ -31,8 +31,9 @@ File forms (``#`` starts a comment line)::
     MANIFEST.txt     <kind> <name>
     EXCLUSIONS.txt   <kind> <name> -- <class>: <text>
 
-``<class>`` is one of ``REASON_CLASSES`` and ``<text>`` has at least
-``MIN_REASON_CHARS`` characters. An exclusion or manifest line for an item
+``<class>`` is one of ``REASON_CLASSES`` and ``<text>`` is prose: at least
+``MIN_REASON_CHARS`` characters and ``MIN_REASON_WORDS`` distinct words, with
+no run of single-character words or one character repeated. An exclusion or manifest line for an item
 that is no longer in source fails the gate.
 
 A manifest item is documented when ``docs/a2a/*.md`` holds a rendered
@@ -59,6 +60,7 @@ import argparse
 import html
 import itertools
 import re
+import string
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -127,6 +129,11 @@ OPERATION_LABELS = ("Purpose", "Parameters", "Request", "Response", "Errors", "A
 SETTING_LABELS = ("Purpose", "Values", "Default", "Security")
 REASON_CLASSES = ("not-a2a", "internal", "test-harness", "deprecated")
 MIN_REASON_CHARS = 24
+# A reason is prose: this many distinct words (case folded, edge punctuation
+# dropped), no word of one character repeated, no run of single-character words.
+MIN_REASON_WORDS = 4
+MAX_SINGLE_CHAR_RUN = 2
+MIN_REPEATED_CHAR_TOKEN = 4
 MAX_ECHO_CHARS = 160
 MAX_TYPE_DEPTH = 12
 ENV_NAME_PREFIX = "AI_MEMORY_"
@@ -1425,6 +1432,27 @@ def parse_manifest(path: Path, failures: list[str] | None = None) -> list[Item]:
     return items
 
 
+def reason_text_problem(text: str) -> str | None:
+    """Why an exclusion reason text is padding rather than prose, or None; linear in its length."""
+    if len(text) < MIN_REASON_CHARS:
+        return f"reason text under {MIN_REASON_CHARS} characters"
+    words: set[str] = set()
+    run = 0
+    for token in text.split():
+        if len(token) >= MIN_REPEATED_CHAR_TOKEN and len(set(token)) == 1:
+            return "reason text has a run of single characters"
+        word = token.strip(string.punctuation).casefold()
+        if not word:
+            continue
+        run = run + 1 if len(word) == 1 else 0
+        if run > MAX_SINGLE_CHAR_RUN:
+            return "reason text has a run of single characters"
+        words.add(word)
+    if len(words) < MIN_REASON_WORDS:
+        return f"reason text has under {MIN_REASON_WORDS} distinct words"
+    return None
+
+
 def parse_exclusions(path: Path, failures: list[str]) -> dict[Item, str]:
     result: dict[Item, str] = {}
     for _, line in data_lines(path):
@@ -1441,8 +1469,8 @@ def parse_exclusions(path: Path, failures: list[str]) -> dict[Item, str]:
             failures.append(f"exclusion for {item.label()}: reason must be `<class>: <text>`")
         elif reason_class not in REASON_CLASSES:
             failures.append(f"exclusion for {item.label()}: unknown reason class `{echo(reason_class)}`")
-        elif len(text.strip()) < MIN_REASON_CHARS:
-            failures.append(f"exclusion for {item.label()}: reason text under {MIN_REASON_CHARS} characters")
+        elif (problem := reason_text_problem(text.strip())) is not None:
+            failures.append(f"exclusion for {item.label()}: {problem}")
         elif item in result:
             failures.append(f"duplicate exclusion line: {item.label()}")
         else:
