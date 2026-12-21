@@ -53,7 +53,7 @@
       {
         "rust": "tests/it_sqlite_core/issue_3627_retired_llm_alias.rs",
         "guard": "scripts/ci/tests/test_retired_alias_walk_3627.py",
-        "roots": ["src", "tools", "tests", "scripts", "docs", "changelog.d"]
+        "roots": ["src", "crates", "tools", "tests", "scripts", "docs", "changelog.d"]
       },
       {
         "rust": "src/encryption/mod.rs",

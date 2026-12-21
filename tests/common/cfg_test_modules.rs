@@ -316,9 +316,52 @@ fn join(base: &str, rel: &str) -> String {
     parts.join("/")
 }
 
+fn is_valid_segment(s: &str) -> bool {
+    !s.is_empty() && s != "." && s != ".."
+}
+
+/// Whether `p` is a workspace source path (`src/<rest>` or `crates/<crate>/src/<rest>`).
+fn is_source_path(p: &str) -> bool {
+    if p.strip_prefix("src/").is_some_and(|rest| !rest.is_empty()) {
+        return true;
+    }
+    let mut it = p.splitn(4, '/');
+    matches!(
+        (it.next(), it.next(), it.next(), it.next()),
+        (Some("crates"), Some(c), Some("src"), Some(rest))
+            if is_valid_segment(c) && !rest.is_empty()
+    )
+}
+
+/// Whether `p` is a crate root (`lib.rs`, `main.rs`, `bin/*.rs`, or `bin/*/main.rs`
+/// under root or a workspace member crate).
+fn is_crate_root(p: &str) -> bool {
+    if matches!(p, "src/lib.rs" | "src/main.rs") {
+        return true;
+    }
+    let parts: Vec<&str> = p.split('/').collect();
+    if parts.first() == Some(&"src") {
+        return match parts.as_slice() {
+            ["src", "bin", file] => file.strip_suffix(".rs").is_some_and(is_valid_segment),
+            ["src", "bin", bin_dir, "main.rs"] => is_valid_segment(bin_dir),
+            _ => false,
+        };
+    }
+    if parts.len() < 4 || parts[0] != "crates" || !is_valid_segment(parts[1]) || parts[2] != "src" {
+        return false;
+    }
+    match parts.as_slice() {
+        [_, _, _, "lib.rs" | "main.rs"] => true,
+        [_, _, _, "bin", file] => file.strip_suffix(".rs").is_some_and(is_valid_segment),
+        [_, _, _, "bin", bin_dir, "main.rs"] => is_valid_segment(bin_dir),
+        _ => false,
+    }
+}
+
 /// Walk the module graph of `files` (`(rel path, source)`).
 ///
-/// Roots are `src/lib.rs` and `src/main.rs`. STRICT: every file must be
+/// Roots are the root crate (`lib.rs`, `main.rs`) and every workspace member
+/// crate root under `crates/<crate>/src/`. STRICT: every file must be
 /// reached, or it is reported in `orphans`. LENIENT (a synthetic fixture
 /// without crate roots): any file nothing reaches becomes a production root,
 /// which errs toward scanning more.
@@ -336,10 +379,15 @@ pub fn module_graph(files: &[(String, String)], strict: bool) -> ModuleGraph {
     let mut state: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     // (file, test, override (file_dir, mod_dir) for included text)
     let mut work: Vec<WorkItem> = Vec::new();
-    for root in ["src/lib.rs", "src/main.rs"] {
-        if by_path.contains_key(root) {
-            work.push((root.to_string(), false, None));
-        }
+    let mut roots: Vec<&String> = files
+        .iter()
+        .map(|(p, _)| p)
+        .filter(|p| is_crate_root(p.as_str()))
+        .collect();
+    roots.sort();
+    roots.dedup();
+    for root in roots {
+        work.push((root.clone(), false, None));
     }
     let drain = |work: &mut Vec<WorkItem>, state: &mut std::collections::HashMap<String, bool>| {
         while let Some((file, test, ctx)) = work.pop() {
@@ -354,11 +402,12 @@ pub fn module_graph(files: &[(String, String)], strict: bool) -> ModuleGraph {
                 .unwrap_or_else(|| panic!("#4198 module graph: {file} is not a src file"));
             let file_dir = file.rsplit_once('/').map_or("", |(d, _)| d).to_string();
             let base_name = file.rsplit('/').next().unwrap_or("");
-            let own_mod_dir = if matches!(base_name, "mod.rs" | "lib.rs" | "main.rs") {
-                file_dir.clone()
-            } else {
-                join(&file_dir, base_name.trim_end_matches(".rs"))
-            };
+            let own_mod_dir =
+                if matches!(base_name, "mod.rs" | "lib.rs" | "main.rs") || is_crate_root(&file) {
+                    file_dir.clone()
+                } else {
+                    join(&file_dir, base_name.trim_end_matches(".rs"))
+                };
             let (path_dir, mod_dir) = ctx.clone().unwrap_or((file_dir.clone(), own_mod_dir));
             for edge in scan_edges(src) {
                 match edge {
@@ -383,11 +432,11 @@ pub fn module_graph(files: &[(String, String)], strict: bool) -> ModuleGraph {
                         };
                         let child_test = test || t;
                         if !by_path.contains_key(target.as_str()) {
-                            // A TEST-ONLY module may live outside src/ (e.g. a
-                            // `#[path = "../../../tests/unit/x.rs"]` cell file);
-                            // it is not src code, so no src scanner reads it.
+                            // A TEST-ONLY module may live outside workspace source trees
+                            // (e.g. a `#[path = "../../../tests/unit/x.rs"]` cell file);
+                            // it is not workspace source code, so no source scanner reads it.
                             assert!(
-                                child_test && !target.starts_with("src/"),
+                                child_test && !is_source_path(&target),
                                 "#4198 module graph: `mod {name};` in {file} resolves to {target}, \
                                  which is not a src file (an unresolved declaration must not hide a module)"
                             );
@@ -649,25 +698,114 @@ pub fn cfg_test_inline_mod_kept_lines(text: &str) -> Vec<bool> {
 /// On an unreadable file, an empty tree (anti-vacuity), or an unclosed
 /// test-only module.
 pub fn production_sources(root: &std::path::Path) -> Vec<(String, String)> {
+    production_sources_with_min(root, pathpin::SRC_RS_MIN)
+}
+
+/// Same as [`production_sources`] with a caller-supplied minimum `.rs` file
+/// floor (for synthetic workspace disk fixtures).
+pub fn production_sources_with_min(
+    root: &std::path::Path,
+    min_files: usize,
+) -> Vec<(String, String)> {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(dir).expect("read_dir src") {
-            let path = entry.expect("dir entry").path();
-            if path.is_dir() {
+        for entry in std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("#4198 read_dir {}: {e}", dir.display()))
+        {
+            let entry = entry.expect("dir entry");
+            let path = entry.path();
+            let ft = entry.file_type().expect("dir entry file_type");
+            assert!(
+                !ft.is_symlink(),
+                "#4198 production_sources: symlink refused in source tree: {}",
+                path.display()
+            );
+            if ft.is_dir() {
                 walk(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
+            } else if ft.is_file() && path.extension().is_some_and(|e| e == "rs") {
                 out.push(path);
             }
         }
     }
     let mut paths = Vec::new();
-    walk(
-        &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
-        &mut paths,
-    );
+    let root_src = root.join("src");
+    match std::fs::symlink_metadata(&root_src) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!(
+            "#4198 production_sources: cannot inspect {}: {e}",
+            root_src.display()
+        ),
+        Ok(meta) => {
+            assert!(
+                !meta.file_type().is_symlink(),
+                "#4198 production_sources: root source dir must not be a symlink: {}",
+                root_src.display()
+            );
+            walk(&pathpin::pin_dir(&root_src), &mut paths);
+        }
+    }
+    let crates_dir = root.join("crates");
+    match std::fs::symlink_metadata(&crates_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!(
+            "#4198 production_sources: cannot inspect {}: {e}",
+            crates_dir.display()
+        ),
+        Ok(meta) => {
+            assert!(
+                !meta.file_type().is_symlink(),
+                "#4198 production_sources: crates dir must not be a symlink: {}",
+                crates_dir.display()
+            );
+            let pinned_crates = pathpin::pin_dir(&crates_dir);
+            let mut crate_src_dirs = Vec::new();
+            for entry in std::fs::read_dir(&pinned_crates)
+                .unwrap_or_else(|e| panic!("#4198 read_dir {}: {e}", pinned_crates.display()))
+            {
+                let entry = entry.expect("crates dir entry");
+                let member_dir = entry.path();
+                let member_meta = std::fs::symlink_metadata(&member_dir).unwrap_or_else(|e| {
+                    panic!(
+                        "#4198 production_sources: cannot inspect {}: {e}",
+                        member_dir.display()
+                    )
+                });
+                assert!(
+                    !member_meta.file_type().is_symlink(),
+                    "#4198 production_sources: workspace crate dir must not be a symlink: {}",
+                    member_dir.display()
+                );
+                if !member_meta.is_dir() {
+                    continue;
+                }
+                let member_src = member_dir.join("src");
+                match std::fs::symlink_metadata(&member_src) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => panic!(
+                        "#4198 production_sources: cannot inspect {}: {e}",
+                        member_src.display()
+                    ),
+                    Ok(src_meta) => {
+                        assert!(
+                            !src_meta.file_type().is_symlink(),
+                            "#4198 production_sources: crate source dir must not be a symlink: {}",
+                            member_src.display()
+                        );
+                        crate_src_dirs.push(pathpin::pin_dir(&member_src));
+                    }
+                }
+            }
+            crate_src_dirs.sort();
+            for member_src in crate_src_dirs {
+                walk(&member_src, &mut paths);
+            }
+        }
+    }
     paths.sort();
     assert!(
-        paths.len() > 100,
-        "production_sources must see the whole src tree"
+        paths.len() >= min_files,
+        "production_sources must see the whole workspace source tree (got {} < {})",
+        paths.len(),
+        min_files
     );
     let files: Vec<(String, String)> = paths
         .iter()
@@ -684,8 +822,8 @@ pub fn production_sources(root: &std::path::Path) -> Vec<(String, String)> {
     let graph = module_graph(&files, true);
     assert!(
         graph.orphans.is_empty(),
-        "#4198 production_sources: src files no declaration reaches from src/lib.rs or \
-         src/main.rs (unaccounted code is never silently skipped): {:?}",
+        "#4198 production_sources: source files no declaration reaches from any workspace \
+         crate root (unaccounted code is never silently skipped): {:?}",
         graph.orphans
     );
     files

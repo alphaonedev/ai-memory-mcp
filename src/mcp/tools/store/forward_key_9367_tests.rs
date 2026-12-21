@@ -661,62 +661,8 @@ fn every_forward_site_goes_through_the_one_funnel_9367() {
         "forward_as_agent: the definition plus the three forward sites"
     );
     let root = crate::workspace_paths::workspace_root();
-    let src_roots = crate::workspace_paths::workspace_source_roots(&root);
-    assert!(
-        !src_roots.is_empty(),
-        "workspace_source_roots must not be empty"
-    );
-    let mut all_prod: Vec<(String, String)> = Vec::new();
-    for src_root in &src_roots {
-        let crate_root = src_root
-            .parent()
-            .expect("source root has parent crate directory");
-        if crate_root == root {
-            all_prod.extend(production_sources(crate_root));
-        } else {
-            fn walk_member_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-                for entry in std::fs::read_dir(dir).expect("read_dir member src") {
-                    let path = entry.expect("dir entry").path();
-                    let meta = std::fs::symlink_metadata(&path).expect("stat member path");
-                    assert!(
-                        !meta.file_type().is_symlink(),
-                        "refusing symlink in member crate: {}",
-                        path.display()
-                    );
-                    if meta.file_type().is_dir() {
-                        walk_member_rs(&path, out);
-                    } else if path.extension().is_some_and(|e| e == "rs") {
-                        out.push(path);
-                    }
-                }
-            }
-            let mut paths = Vec::new();
-            walk_member_rs(src_root, &mut paths);
-            paths.sort();
-            let member_files: Vec<(String, String)> = paths
-                .iter()
-                .map(|p| {
-                    let logical = crate::workspace_paths::logical_src_rel(src_root, p)
-                        .expect("member path under src_root");
-                    let text = std::fs::read_to_string(p)
-                        .unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
-                    (logical, text)
-                })
-                .collect();
-            let test_only = cfg_test_declared_files(&member_files);
-            for (path, (logical, text)) in paths.iter().zip(member_files) {
-                if test_only.contains(&logical) {
-                    continue;
-                }
-                let repo_rel = path
-                    .strip_prefix(&root)
-                    .expect("member path under workspace root")
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                all_prod.push((repo_rel, strip_cfg_test_inline_mods(&text)));
-            }
-        }
-    }
+    let all_prod = production_sources(&root);
+    assert!(!all_prod.is_empty(), "production_sources must not be empty");
     let builders: Vec<String> = all_prod
         .into_iter()
         .filter(|(rel, prod)| {
