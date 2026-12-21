@@ -12,17 +12,25 @@ qualified name of the def or class, or <module>) and what stands there:
   call <scope> <dotted callee>         every call (os.system, <Constant>.join, RUN, ...)
   import <scope> <module>              every import and from-import, with its alias
   op <scope> <kind>                    every assembly or arithmetic: BinOp.<op>, AugAssign.<op>, JoinedStr
+  bind <scope> <node kind> <target>    every name, attribute or subscript assigned, annotated, augmented or deleted
+  ref <scope> <dotted>                 every attribute reached through an imported name, other than as a callee
+  def <scope> <node kind> <name>       every def and class statement
   line <text>                          every non-blank line of a file that is not Python (README, examples)
 
 Each site carries its count, so a value or construct used once more anywhere, even in the same scope, is red: a
 fragment allowed in one place cannot be reassembled at another (join, concatenation, %, format, f-string, arithmetic
-on allowed numbers). A listed site that appears fewer times is red too, so the list only shrinks with the code. Every
-file under tools/a2a is covered, tests and examples included; the left-out paths and the bytecode cache name are
-listed in the allowlist file with their reason, and inside a bytecode cache only interpreter bytecode is skipped.
+on allowed numbers), and a reviewed name cannot be rebound, deleted or redefined. A listed site that appears fewer
+times is red too, so the list only shrinks with the code. The files are the ones git lists for tools/a2a (tracked,
+plus untracked and not ignored), tests and examples included; nothing is skipped by its path, and the one left-out
+path is listed in the allowlist file with its reason.
 
-Some forms are refused even if a reviewer lists them: os.system, os.popen, os.exec*, os.spawn*, os.posix_spawn*,
-eval, exec, compile and __import__ calls, any shell= other than shell=False, socket imports outside the webhook
-module, and any import of the test or example tree from a module outside the test tree.
+Some forms are refused even if a reviewer lists them: any reference, not only a call, to os.system, os.popen,
+os.exec*, os.spawn*, os.posix_spawn*, eval, exec, compile or __import__, under any alias (import os as o, from os
+import system, posix, builtins); any reference to globals, locals, vars, setattr, delattr, __builtins__ or __dict__;
+one of those names given as a string to getattr or hasattr or used as a subscript key; star imports; any shell=
+other than shell=False; socket imports outside the webhook module; any import of the test or example tree from a
+module outside the test tree; and any tracked bytecode, native module, file in a bytecode cache directory or
+symbolic link, because a force-added file under an ignored directory is still tracked, shipped and loaded.
 """
 
 import ast
@@ -45,10 +53,26 @@ MODULE_SCOPE = "<module>"
 SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 LITERAL_TYPES = (str, bytes, int, float, complex)
 ASSEMBLY_NODES = tuple(node for node in (ast.JoinedStr, getattr(ast, "TemplateStr", None)) if node is not None)
-SITE_KINDS = ("literal", "comment", "call", "import", "op", "line")
-BYTECODE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\.[a-z]+-[0-9]+(?:\.opt-[0-9]+)?\.pyc")
+SITE_KINDS = ("literal", "comment", "call", "import", "op", "line", "ref", "bind", "def")
 NEVER_CALLS = frozenset({"os.system", "os.popen", "eval", "exec", "compile", "__import__"})
 NEVER_CALL_PREFIXES = ("os.exec", "os.spawn", "os.posix_spawn")
+# Names whose every reference is refused: they reach any name or attribute by string, or rebind one.
+NEVER_NAMES = frozenset({"globals", "locals", "vars", "setattr", "delattr", "__builtins__"})
+NEVER_ATTRIBUTES = frozenset({"__dict__"})
+# A string naming one of these, given to getattr/hasattr or used as a subscript key, is refused.
+STRING_NAME_CALLS = frozenset({"getattr", "hasattr"})
+GUARDED_STRING_RE = re.compile(r"system|popen|eval|exec\w*|compile|__import__|__builtins__|spawn\w*|posix_spawn\w*")
+# Modules that are other names for os or for the builtins.
+OS_ALIASES = frozenset({"posix", "nt"})
+BUILTINS_MODULE = "builtins"
+OS_MODULE = "os"
+STAR = "*"
+BOUND_NODES = (ast.Name, ast.Attribute, ast.Subscript)
+STORE_CONTEXTS = (ast.Store, ast.Del)
+# Tracked files that are never source: bytecode, native modules and anything in a bytecode cache directory.
+NEVER_SUFFIXES = frozenset({".pyc", ".pyo", ".pyd", ".so", ".dll", ".dylib"})
+BYTECODE_CACHE_DIR = "__pycache__"
+GIT_LIST = ("ls-files", "-z", "--cached", "--others", "--exclude-standard")
 SHELL_KEYWORD = "shell"
 NETWORK_MODULES = frozenset({"socket"})
 WEBHOOK_MODULE = "a2alib/transport.py"
@@ -83,17 +107,78 @@ def imported(node):
         yield name, name + (" as " + alias.asname if alias.asname else "")
 
 
+def canonical_module(name):
+    """`name` with an alias module of os or of the builtins replaced: posix.system is os.system, builtins.eval is eval."""
+    head, dot, rest = name.partition(".")
+    if head in OS_ALIASES:
+        return OS_MODULE + dot + rest
+    if head == BUILTINS_MODULE and rest:
+        return rest
+    return name
+
+
+def import_bindings(tree):
+    """{bound name: canonical dotted name it stands for} over every import in the file, at any depth."""
+    bound = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    bound[alias.asname] = canonical_module(alias.name)
+                else:
+                    head = alias.name.split(".")[0]
+                    bound[head] = canonical_module(head)
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            for alias in node.names:
+                if alias.name != STAR:
+                    bound[alias.asname or alias.name] = canonical_module(node.module + "." + alias.name)
+    return bound
+
+
+def guarded(name):
+    """True for a canonical dotted name that is never referenced: the spawning calls and the dynamic-access names."""
+    return (name in NEVER_CALLS or name.startswith(NEVER_CALL_PREFIXES) or name in NEVER_NAMES
+            or name.rpartition(".")[2] in NEVER_ATTRIBUTES)
+
+
+def string_key(node):
+    """The value of a str constant, else None."""
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
 def python_sites(rel, source):
     """(Counter of sites, list of refusals) of one Python source text."""
     sites = Counter()
     refusals = []
     scopes = []
     shipped = not rel.startswith(TEST_TREE + "/")
+    tree = ast.parse(source, filename=rel)
+    bindings = import_bindings(tree)
+
+    def canonical(node):
+        head, dot, rest = dotted(node).partition(".")
+        return canonical_module(bindings.get(head, head) + dot + rest)
+
+    def by_string(key, scope):
+        if key is not None and GUARDED_STRING_RE.fullmatch(key):
+            refusals.append("%s: name %r by string in %s is never allowed" % (rel, key, scope))
 
     def walk(node, scope, kind):
         if isinstance(node, SCOPE_NODES):
+            sites["def %s %s %s" % (scope, type(node).__name__, node.name)] += 1
             scope = node.name if scope == MODULE_SCOPE else scope + "." + node.name
             scopes.append((node.lineno, node.end_lineno, scope))
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            name = canonical(node)
+            if guarded(name):
+                refusals.append("%s: reference %s in %s is never allowed" % (rel, name, scope))
+        if isinstance(node, BOUND_NODES) and isinstance(node.ctx, STORE_CONTEXTS):
+            sites["bind %s %s %s" % (scope, kind, dotted(node))] += 1
+        elif (isinstance(node, ast.Attribute) and kind not in ("Call.func", "Attribute.value")
+              and dotted(node).split(".")[0] in bindings):
+            sites["ref %s %s" % (scope, dotted(node))] += 1
+        if isinstance(node, ast.Subscript):
+            by_string(string_key(node.slice), scope)
         if isinstance(node, ast.Constant) and isinstance(node.value, LITERAL_TYPES):
             sites["literal %s %s %r" % (scope, kind, node.value)] += 1
         elif isinstance(node, ast.Call):
@@ -101,6 +186,8 @@ def python_sites(rel, source):
             sites["call %s %s" % (scope, name)] += 1
             if name in NEVER_CALLS or name.startswith(NEVER_CALL_PREFIXES):
                 refusals.append("%s: call %s in %s is never allowed" % (rel, name, scope))
+            if canonical(node.func) in STRING_NAME_CALLS and len(node.args) > 1:
+                by_string(string_key(node.args[1]), scope)
             for keyword in node.keywords:
                 if keyword.arg == SHELL_KEYWORD and not (isinstance(keyword.value, ast.Constant)
                                                          and keyword.value.value is False):
@@ -113,6 +200,10 @@ def python_sites(rel, source):
                     refusals.append("%s: import %s in %s is allowed only in %s" % (rel, name, scope, WEBHOOK_MODULE))
                 if shipped and root in TEST_AND_EXAMPLE_TREES:
                     refusals.append("%s: shipped module imports %s from the test or example tree" % (rel, name))
+                if name.rpartition(".")[2] == STAR:
+                    refusals.append("%s: import * from %s in %s is never allowed" % (rel, name[:-2], scope))
+                elif guarded(canonical_module(name)):
+                    refusals.append("%s: import %s in %s is never allowed" % (rel, canonical_module(name), scope))
         elif isinstance(node, (ast.BinOp, ast.AugAssign)):
             sites["op %s %s.%s" % (scope, type(node).__name__, type(node.op).__name__)] += 1
         elif isinstance(node, ASSEMBLY_NODES):
@@ -126,7 +217,7 @@ def python_sites(rel, source):
                 if isinstance(child, ast.AST):
                     walk(child, scope, child_kind)
 
-    walk(ast.parse(source, filename=rel), MODULE_SCOPE, "Module.body")
+    walk(tree, MODULE_SCOPE, "Module.body")
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
         if token.type == tokenize.COMMENT:
             line = token.start[0]
@@ -142,6 +233,11 @@ def text_sites(text):
 
 def file_sites(path, rel):
     """(Counter of sites, list of failures) of one file; an unreadable file is a failure."""
+    pure = Path(rel)
+    if path.is_symlink():
+        return Counter(), ["%s: symbolic link is never allowed" % rel]
+    if BYTECODE_CACHE_DIR in pure.parts or NEVER_SUFFIXES.intersection(pure.suffixes):
+        return Counter(), ["%s: tracked bytecode, native or cache file is never allowed" % rel]
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
@@ -154,20 +250,30 @@ def file_sites(path, rel):
         return Counter(), ["%s: file does not parse as Python: %s" % (rel, type(exc).__name__)]
 
 
+def listed_files(root):
+    """(sorted paths relative to `root`, failures): every git-tracked file plus every untracked file git does not
+    ignore. The file set is git's, so a force-added file under an ignored directory is listed and nothing is
+    skipped by its path. A tree git cannot list is a failure, never an empty tree."""
+    try:
+        done = subprocess.run(["git", "-C", str(root), *GIT_LIST], capture_output=True, timeout=GIT_TIMEOUT_SECS)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return [], ["%s: git cannot list the tracked files: %s" % (root, type(exc).__name__)]
+    if done.returncode != 0:
+        return [], ["%s: git cannot list the tracked files: exit %d" % (root, done.returncode)]
+    names = done.stdout.decode("utf-8", "surrogateescape").split("\0")
+    return sorted(set(name for name in names if name)), []
+
+
 def scan_tree(root, allowlist):
-    """({rel: Counter of sites}, failures that do not depend on the listed counts) under `root`."""
+    """({rel: Counter of sites}, failures that do not depend on the listed counts) of the files git lists."""
     found = {}
-    failures = []
-    cache_names = allowlist["bytecode_cache"]
-    for path in sorted(p for p in Path(root).rglob("*") if p.is_file()):
-        rel = path.relative_to(root).as_posix()
-        parts = Path(rel).parts
+    names, failures = listed_files(root)
+    for rel in names:
         if rel in allowlist["left_out"]:
             continue
-        if any(part in cache_names for part in parts[:-1]):
-            if parts[-2] in cache_names and BYTECODE_NAME_RE.fullmatch(parts[-1]):
-                continue
-            failures.append("%s: file in a bytecode cache directory is not interpreter bytecode" % rel)
+        path = Path(root) / rel
+        if not path.is_symlink() and not path.is_file():
+            failures.append("%s: tracked file is missing or not a regular file" % rel)
             continue
         sites, file_failures = file_sites(path, rel)
         failures.extend(file_failures)
@@ -201,14 +307,18 @@ def check_tree(root, allowlist):
 class AllowlistShapeTest(unittest.TestCase):
     def test_every_left_out_path_has_a_reason(self):
         allowlist = load_allowlist()
-        self.assertEqual(sorted(allowlist), ["bytecode_cache", "files", "left_out"])
-        for table in ("left_out", "bytecode_cache"):
-            for path, reason in allowlist[table].items():
-                with self.subTest(path=path):
-                    self.assertIsInstance(reason, str)
-                    self.assertGreater(len(reason.split()), 3)
+        self.assertEqual(sorted(allowlist), ["files", "left_out"])
+        for path, reason in allowlist["left_out"].items():
+            with self.subTest(path=path):
+                self.assertIsInstance(reason, str)
+                self.assertGreater(len(reason.split()), 3)
         self.assertEqual(sorted(allowlist["left_out"]), ["tests/literal_allowlist.json"])
-        self.assertEqual(sorted(allowlist["bytecode_cache"]), ["__pycache__"])
+
+    def test_every_listed_file_is_scanned_or_left_out_with_a_reason(self):
+        allowlist = load_allowlist()
+        names, failures = listed_files(support.TOOLS_DIR)
+        self.assertEqual(failures, [])
+        self.assertEqual(sorted(set(allowlist["files"]) | set(allowlist["left_out"])), names)
 
     def test_every_site_is_well_formed_and_counted(self):
         for rel, entry in load_allowlist()["files"].items():
@@ -226,6 +336,9 @@ class AllowlistShapeTest(unittest.TestCase):
                 if kind == "call":
                     name = rest.split(" ", 1)[1]
                     self.assertFalse(name in NEVER_CALLS or name.startswith(NEVER_CALL_PREFIXES), (rel, site))
+                elif kind in ("ref", "bind"):
+                    name = rest.rsplit(" ", 1)[1]
+                    self.assertFalse(guarded(canonical_module(name)), (rel, site))
 
 
 class SourceRatchetTest(unittest.TestCase):
@@ -240,8 +353,9 @@ class MutantTest(support.ScratchCase):
     def setUp(self):
         super().setUp()
         self.tree = self.root / "a2a"
-        listed = self.git(support.TOOLS_DIR, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-        for rel in sorted(set(name for name in listed.split("\0") if name)):
+        names, failures = listed_files(support.TOOLS_DIR)
+        self.assertEqual(failures, [])
+        for rel in names:
             target = self.tree / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(support.TOOLS_DIR / rel, target)
@@ -354,10 +468,12 @@ class MutantTest(support.ScratchCase):
                  "a2alib/peers.toml: line host = 'node-2' is not in the allowlist")
 
     def test_binary_file(self):
-        self.append("a2alib/hosts.cpython-312.pyc", "")
         (self.tree / "a2alib/hosts.cpython-312.pyc").write_bytes(b"\xff\xfe\x00node")
-        self.red("a2alib/hosts.cpython-312.pyc: file is not UTF-8 text",
-                 "a2alib/hosts.cpython-312.pyc: file is not in the allowlist")
+        (self.tree / "a2alib/hosts.dat").write_bytes(b"\xff\xfe\x00node")
+        self.red("a2alib/hosts.cpython-312.pyc: tracked bytecode, native or cache file is never allowed",
+                 "a2alib/hosts.cpython-312.pyc: file is not in the allowlist",
+                 "a2alib/hosts.dat: file is not UTF-8 text",
+                 "a2alib/hosts.dat: file is not in the allowlist")
 
     def test_removed_literal_is_stale(self):
         path = self.tree / "send_file.py"
@@ -457,7 +573,8 @@ class MutantTest(support.ScratchCase):
 
     def test_source_in_bytecode_cache(self):
         self.append("a2alib/__pycache__/hosts.py", 'HOST = "node-2.lan"\n')
-        self.red("a2alib/__pycache__/hosts.py: file in a bytecode cache directory is not interpreter bytecode")
+        self.red("a2alib/__pycache__/hosts.py: tracked bytecode, native or cache file is never allowed",
+                 "a2alib/__pycache__/hosts.py: file is not in the allowlist")
 
     def test_shipped_module_imports_test_tree(self):
         self.append("tests/peers.py", 'PEER_HOST = "node-2.lan"\n')
@@ -606,6 +723,12 @@ class MutantTest(support.ScratchCase):
     def test_symbolic_link(self):
         (self.tree / "a2alib/peers.toml").symlink_to(self.tree / "README.md")
         self.red("a2alib/peers.toml: symbolic link is never allowed")
+
+    def test_a_tree_git_cannot_list_is_a_failure(self):
+        gone = self.root / "gone"
+        found, failures = scan_tree(gone, load_allowlist())
+        self.assertEqual(found, {})
+        self.assertEqual(failures, ["%s: git cannot list the tracked files: exit 128" % gone])
 
 
 if __name__ == "__main__":
