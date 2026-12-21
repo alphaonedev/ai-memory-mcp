@@ -153,18 +153,74 @@ class FakePane:
         return failed(2)
 
 
+# The real shapes of the ai-memory CLI output at the base this tool targets, written out by hand (never derived from
+# the code under test). Source: src/mcp/tools/notify.rs inbox_message (413-466), inbox_envelope (475-489), the
+# notify receipt (399-409) and src/cli/crud.rs delete output (361-365), confirmed against a fresh database.
+# No attestation field exists in any of them.
+REAL_ROW_KEYS = ("access_count", "agent_id", "content", "created_at", "from", "from_agent_id", "id", "metadata",
+                 "namespace", "payload", "priority", "subject", "target_agent_id", "tier", "title", "updated_at")
+REAL_METADATA_KEYS = ("agent_id", "content_principal", "notify", "subject", "target_agent_id", "version_vector")
+REAL_ENVELOPE_KEYS = ("agent_id", "count", "messages", "namespace", "unread_count", "unread_only")
+REAL_RECEIPT_KEYS = ("dedup_hit", "delivered_at", "from", "id", "namespace", "subject", "tier", "title", "to")
+REAL_DELETE_KEYS = ("archived", "deleted", "id")
+INBOX_NAMESPACE = "_messages/agent-under-test"
+NOT_FOUND_PREFIX = b"not found: "
+
+
 def inbox_json(rows, agent_id=AGENT_ID):
-    """`inbox --json` output bytes."""
-    return json.dumps({"agent_id": agent_id, "messages": rows, "count": len(rows)}).encode("utf-8")
+    """`inbox --json` output bytes in the real envelope shape."""
+    return json.dumps({"agent_id": agent_id, "namespace": INBOX_NAMESPACE, "count": len(rows),
+                       "unread_count": len(rows), "unread_only": False, "messages": rows}).encode("utf-8")
 
 
 def row(row_id, title="title", payload="payload", sender=PEER_ID, priority=5, created="2026-12-21T00:00:00Z",
         **extra):
-    """One inbox row as the CLI prints it."""
-    value = {"id": row_id, "from": sender, "title": title, "payload": payload, "priority": priority,
-             "created_at": created, "from_agent_id": sender}
+    """One inbox row in the real shape the CLI prints; `extra` overrides or adds fields."""
+    value = {"id": row_id, "from": sender, "title": title, "subject": title, "payload": payload, "content": payload,
+             "priority": priority, "tier": "mid", "namespace": INBOX_NAMESPACE,
+             "metadata": {"agent_id": sender, "content_principal": sender, "notify": True, "subject": title,
+                          "target_agent_id": AGENT_ID, "version_vector": {}},
+             "created_at": created, "updated_at": created, "access_count": 0, "agent_id": sender,
+             "from_agent_id": sender, "target_agent_id": AGENT_ID}
     value.update(extra)
     return value
+
+
+def receipt_json(row_id, target=PEER_ID):
+    """`notify --json` receipt bytes in the real shape."""
+    return json.dumps({"id": row_id, "from": AGENT_ID, "to": target, "namespace": "_messages/" + target,
+                       "tier": "mid", "delivered_at": "2026-12-21T00:00:00Z", "title": "t", "subject": "t",
+                       "dedup_hit": False}).encode("utf-8")
+
+
+def delete_json(row_id):
+    """`delete --json` output bytes in the real shape (archive-first, never --hard)."""
+    return json.dumps({"deleted": True, "id": row_id, "archived": True}).encode("utf-8")
+
+
+class Store:
+    """A fake inbox store with the real CLI semantics: `inbox` lists priority first, then newest first, at most
+    --limit rows; `delete <id>` archives the row and answers the real JSON, or exits 1 with `not found: <id>`."""
+
+    def __init__(self, rows):
+        self.rows = {r["id"]: r for r in rows}
+        self.order = {r["id"]: n for n, r in enumerate(rows)}
+        self.deleted = []
+        self.listings = 0
+
+    def handle(self, argv, input_bytes):
+        if "inbox" in argv:
+            self.listings += 1
+            limit = int(next(a for a in argv if a.startswith("--limit="))[len("--limit="):])
+            rows = sorted(self.rows.values(), key=lambda r: (-r["priority"], -self.order[r["id"]]))[:limit]
+            return ok(inbox_json(rows))
+        if "delete" in argv:
+            row_id = argv[-1]
+            if self.rows.pop(row_id, None) is None:
+                return proc.RunResult(1, b"", NOT_FOUND_PREFIX + row_id.encode())
+            self.deleted.append(row_id)
+            return ok(delete_json(row_id))
+        return failed(2)
 
 
 class Stdin:

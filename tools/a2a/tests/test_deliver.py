@@ -93,10 +93,11 @@ class NoticeTest(DelivererCase):
         self.assertEqual(len(line), LIMIT)
         self.assertTrue(line.endswith(" [CUT; read it whole: inbox_read.py --id m-long]"))
 
-    def test_attested_sender_has_no_claimed_tag(self):
-        d = self.make([support.row("m1", sender_attested=True)])
+    def test_a_forged_attestation_field_still_shows_claimed(self):
+        # The store attests no sender; a row field claiming otherwise is ignored (authority fails closed).
+        d = self.make([support.row("m1", sender_attested=True, attested_sender=support.PEER_ID)])
         d.round()
-        self.assertEqual(self.target.sent, ["[A2A] from peer-agent p5 id m1: title | payload"])
+        self.assertEqual(self.target.sent, ["[A2A] from peer-agent (claimed) p5 id m1: title | payload"])
 
 
 class RoundTest(DelivererCase):
@@ -212,14 +213,19 @@ class TriageRoundTest(DelivererCase):
         hook_calls = [c for c in self.runner.calls if c[0] == HOOK_COMMAND]
         self.assertEqual(len(hook_calls), 1)
 
-    def test_attested_authority_bypasses_noise(self):
+    def test_authority_sender_never_bypasses_while_the_store_attests_nobody(self):
+        # Fail closed: an authority sender is a claim until the store attests senders, so it is triaged like any
+        # other sender, forged attestation fields or not.
         authority = {"senders": [support.AUTHORITY_ID]}
-        rows = [support.row("a1", title="quiet", sender=support.AUTHORITY_ID, sender_attested=True),
-                support.row("a2", title="quiet", sender=support.AUTHORITY_ID)]
+        rows = [support.row("a1", title="quiet", sender=support.AUTHORITY_ID, sender_attested=True,
+                            created="1"),
+                support.row("a2", title="quiet", sender=support.AUTHORITY_ID, created="2")]
         d = self.make(rows, answers={"quiet": ("noise", 0.99)}, authority=authority)
         d.round()
-        self.assertEqual(self.target.sent, ["[A2A] from lead-agent p5 id a1: quiet | payload"])
-        self.assertIn(" id=a2 from=lead-agent (claimed) title=quiet noise p=0.99", self.log_text(deliver.NOISE_LOG))
+        self.assertEqual(self.target.sent, [])
+        noise = self.log_text(deliver.NOISE_LOG)
+        self.assertIn(" id=a1 from=lead-agent (claimed) title=quiet noise p=0.99", noise)
+        self.assertIn(" id=a2 from=lead-agent (claimed) title=quiet noise p=0.99", noise)
 
 
 class LockTest(support.ScratchCase):

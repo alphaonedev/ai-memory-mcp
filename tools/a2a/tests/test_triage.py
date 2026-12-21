@@ -143,12 +143,15 @@ class DecideTest(support.ScratchCase):
             with self.subTest(verdict=verdict):
                 self.assertEqual(triage.decide(message(), verdict, config), expected)
 
-    def test_bypass_needs_attested_sender(self):
+    def test_authority_sender_never_bypasses_while_the_store_attests_nobody(self):
+        # Fail closed: the store exposes no sender attestation, so authority.senders grants nothing, even to a
+        # Message built with attested=True by a caller.
         config = self.config(senders=[support.AUTHORITY_ID])
         noise = triage.Verdict("noise", 0.99)
-        self.assertEqual(triage.decide(message(sender=support.AUTHORITY_ID), noise, config), ("deliver", "bypass"))
-        self.assertEqual(triage.decide(message(sender=support.AUTHORITY_ID, attested=False), noise, config),
-                         ("noise", "noise p=0.99"))
+        for attested in (True, False):
+            with self.subTest(attested=attested):
+                self.assertEqual(triage.decide(message(sender=support.AUTHORITY_ID, attested=attested), noise,
+                                               config), ("noise", "noise p=0.99"))
 
     def test_bypass_by_lead_and_priority(self):
         config = self.config(bypass_leads=["STOP", "FIX-FIRST"], bypass_priority=9)
