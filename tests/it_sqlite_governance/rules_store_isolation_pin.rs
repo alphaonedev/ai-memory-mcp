@@ -280,7 +280,7 @@ fn governance_hooks_capture_consultation_connection_at_install_time_1017() {
     // time as an `Arc<std::sync::Mutex<Connection>>` and reused for
     // the lifetime of the daemon process.
     //
-    // We pin this structurally by scanning daemon_runtime.rs and
+    // We pin this structurally by scanning hooks/governance_install.rs and
     // asserting:
     //   1. The shared consultation handle is named
     //      `hook_consultation_conn` and exists at install scope.
@@ -300,9 +300,9 @@ fn governance_hooks_capture_consultation_connection_at_install_time_1017() {
     .expect("read daemon_runtime/serve_entry.rs");
     let body = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/daemon_runtime/governance_hooks.rs"
+        "/src/hooks/governance_install.rs"
     ))
-    .expect("read daemon_runtime/governance_hooks.rs");
+    .expect("read hooks/governance_install.rs");
 
     assert!(
         serve_body.contains("let hook_consultation_conn"),
@@ -323,14 +323,14 @@ fn governance_hooks_capture_consultation_connection_at_install_time_1017() {
         ),
         (
             "crate::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(",
-            "pub(super) fn governance_consultation_refusal_reason(",
+            "pub(crate) fn governance_consultation_refusal_reason(",
         ),
     ] {
         let install_idx = body.find(hook_marker).unwrap_or_else(|| {
-            panic!("hook install line `{hook_marker}` missing from daemon_runtime.rs")
+            panic!("hook install line `{hook_marker}` missing from hooks/governance_install.rs")
         });
         // Bound the scan at the next Rust item. Avoid an arbitrary byte
-        // offset: daemon_runtime.rs contains non-ASCII documentation, so a
+        // offset: hooks/governance_install.rs contains non-ASCII documentation, so a
         // numeric byte window can land inside a UTF-8 code point and panic
         // before checking the actual regression invariant.
         let end_idx = body[install_idx..].find(next_item_marker).map_or_else(
@@ -432,25 +432,25 @@ fn governance_hooks_fail_closed_on_rule_consultation_error_1054() {
     // (chaos-test windows, etc.) can opt back in via
     // `AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR=1`.
     //
-    // Structural pin: assert daemon_runtime.rs's hook bodies
+    // Structural pin: assert hooks/governance_install.rs's hook bodies
     // contain the fail-closed marker AND the env-var escape hatch
     // — re-introduction of an unconditional "degrading to ALLOW"
     // arm fails this pin.
     let body = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/daemon_runtime/governance_hooks.rs"
+        "/src/hooks/governance_install.rs"
     ))
-    .expect("read daemon_runtime/governance_hooks.rs");
+    .expect("read hooks/governance_install.rs");
 
     assert!(
         body.contains("AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR"),
-        "post-#1054: daemon_runtime.rs must reference the \
+        "post-#1054: hooks/governance_install.rs must reference the \
          `AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR` opt-in escape \
          hatch in the hook error arm"
     );
     assert!(
         body.contains("governance:consultation_failed"),
-        "post-#1054: daemon_runtime.rs must emit a synthetic \
+        "post-#1054: hooks/governance_install.rs must emit a synthetic \
          `governance:consultation_failed` refusal to the audit \
          queue so the chain captures the consultation failure"
     );

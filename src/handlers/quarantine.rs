@@ -87,7 +87,7 @@ pub struct QuarantineListQuery {
     /// #3945 — optional lifecycle state filter (`quarantined` or `contaminated`).
     pub state: Option<String>,
     /// Maximum rows to return. Clamped to
-    /// [`crate::cli::quarantine::DEFAULT_LIST_LIMIT`] when absent and bounded
+    /// [`crate::models::vocab::QUARANTINE_DEFAULT_LIST_LIMIT`] when absent and bounded
     /// by [`MAX_LIST_LIMIT`] regardless of what the caller asks for — an
     /// unbounded operator read of a federation-storm backlog is its own
     /// availability hazard.
@@ -117,7 +117,7 @@ pub const MAX_LIST_LIMIT: i64 = 1_000;
 pub fn clamp_limit(requested: Option<i64>) -> i64 {
     match requested {
         Some(n) if n > 0 => n.min(MAX_LIST_LIMIT),
-        _ => crate::cli::quarantine::DEFAULT_LIST_LIMIT,
+        _ => crate::models::vocab::QUARANTINE_DEFAULT_LIST_LIMIT,
     }
 }
 
@@ -402,15 +402,15 @@ mod tests {
     fn a_missing_or_nonsense_limit_falls_back_to_the_default_page_not_to_zero() {
         assert_eq!(
             clamp_limit(None),
-            crate::cli::quarantine::DEFAULT_LIST_LIMIT
+            crate::models::vocab::QUARANTINE_DEFAULT_LIST_LIMIT
         );
         assert_eq!(
             clamp_limit(Some(0)),
-            crate::cli::quarantine::DEFAULT_LIST_LIMIT
+            crate::models::vocab::QUARANTINE_DEFAULT_LIST_LIMIT
         );
         assert_eq!(
             clamp_limit(Some(-5)),
-            crate::cli::quarantine::DEFAULT_LIST_LIMIT,
+            crate::models::vocab::QUARANTINE_DEFAULT_LIST_LIMIT,
             "LIMIT 0 would report an EMPTY quarantine — the one wrong answer here"
         );
     }

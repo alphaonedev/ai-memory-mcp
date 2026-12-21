@@ -78,10 +78,10 @@ pub use boot_env::{apply_anonymize_default, apply_startup_env, is_write_command}
 use boot_env::{init_tracing, install_boot_console_subscriber};
 pub use bootstrap::ServeBootstrap;
 #[allow(unused_imports)] // Preserve pre-split pub(crate) visibility on daemon_runtime root
+pub(crate) use builders::load_boot_index_entries;
+#[allow(unused_imports)] // Preserve pre-split pub(crate) visibility on daemon_runtime root
 pub(crate) use builders::resolve_embedder_model_reported;
-pub(crate) use builders::{
-    BootEmbedderModel, load_boot_index_entries, resolve_boot_embedder_model,
-};
+pub(crate) use builders::{BootEmbedderModel, resolve_boot_embedder_model};
 pub use builders::{
     build_embedder, build_llm_client, build_vector_index, spawn_vector_index_boot_load,
 };
@@ -96,11 +96,13 @@ pub(crate) use constants::DEFAULT_DB;
 pub use constants::FatalShutdownError;
 use dispatch_core::dispatch_core_command;
 use dispatch_ops::dispatch_ops_command;
+pub(crate) use governance_hooks::ENV_GOVERNANCE_FAIL_OPEN;
 pub use governance_hooks::governance_fail_open_on_error;
 #[cfg(test)]
 pub(crate) use governance_hooks::governance_fail_open_value_enabled;
+#[allow(unused_imports)] // Preserve pre-split pub(crate) visibility on daemon_runtime root
 pub(crate) use governance_hooks::{
-    ENV_GOVERNANCE_FAIL_OPEN, install_governance_pre_action_hook, install_governance_pre_write_hook,
+    install_governance_pre_action_hook, install_governance_pre_write_hook,
 };
 #[cfg(feature = "sal")]
 pub use maintenance_tick_10009::pg_maintenance_tick;

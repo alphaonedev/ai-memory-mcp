@@ -41,7 +41,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::storage::a2a_tasks::{A2aHistoryEntry, A2aTaskRow};
+use crate::store::sal_a2a::{A2aHistoryEntry, A2aTaskRow};
 
 mod error;
 /// The ONE place the `a2a-lf` crate is named. Inside this crate `crate::a2a`

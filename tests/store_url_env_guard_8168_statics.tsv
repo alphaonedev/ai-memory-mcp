@@ -227,7 +227,6 @@ src/inbox_wake.rs	RECIPIENT_SEQS	lock: shared state behind a lock; guards data, 
 src/inbox_wake.rs	SINK_INSTALLED	atomic: atomic value; single atomic operations, not a lock over the environment (Guards [`install_sink`] against a second installation.)
 src/inbox_wake.rs	WAKE_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (Monotonic wake sequence, assigned at publish time.)
 src/lib.rs	MAX_INFLIGHT_REQUESTS	atomic: atomic value; single atomic operations, not a lock over the environment (Build the daemon's HTTP `axum::Router` from the API-key middleware state and the composite app state.)
-src/lib.rs	MAX_PAGE_SIZE	atomic: atomic value; single atomic operations, not a lock over the environment (#3040 — process-wide list/bulk page-size cap (`AI_MEMORY_MAX_PAGE_SIZE`, env #52), the OOM guard that bounds ...)
 src/llm.rs	ENV_GUARD_1143	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
 src/logging.rs	CENSUS_CALLSITE_3650	crate-type: value of a crate type; holds program state, not a lock over the process environment
 src/logging.rs	CENSUS_DUMMY_METADATA_3650	crate-type: value of a crate type; holds program state, not a lock over the process environment
@@ -264,6 +263,7 @@ src/metrics.rs	HNSW_EVICTIONS_TOTAL	atomic: atomic value; single atomic operatio
 src/metrics.rs	HNSW_LAST_EVICTION_AT_NANOS	atomic: atomic value; single atomic operations, not a lock over the environment
 src/models/default_namespace.rs	CONFIGURED_DEFAULT_NAMESPACE	lock: shared state behind a lock; guards data, not the process environment (#1590 — process-wide operator-configured default namespace, seeded once at boot by ...)
 src/models/default_namespace.rs	GATE_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Test-only gate serialising mutations of the process-wide [`CONFIGURED_DEFAULT_NAMESPACE`] slot (same pattern ...)
+src/models/page_limits.rs	MAX_PAGE_SIZE	atomic: atomic value; single atomic operations, not a lock over the environment (#3040 — process-wide list/bulk page-size cap (`AI_MEMORY_MAX_PAGE_SIZE`, env #52), the OOM guard that bounds ...)
 src/portability/import.rs	IMPORT_TRACE_GUARD	lock: lib serialisation lock in a file that writes no env variable
 src/portability/import.rs	IMPORT_TRACE_LOG	lock: shared state behind a lock; guards data, not the process environment
 src/quotas.rs	QUOTA_DEFAULTS	once: value computed once; no lock is held after init

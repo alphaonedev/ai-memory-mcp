@@ -401,13 +401,13 @@ fn skill_export_invokes_wire_check_before_each_filesystem_write() {
 
 #[test]
 fn bootstrap_serve_installs_governance_pre_action_hook_exactly_once() {
-    let body = src("src/daemon_runtime/governance_hooks.rs");
+    let body = src("src/hooks/governance_install.rs");
     // The OnceLock is set inside install_governance_pre_action_hook (called by bootstrap_serve).
     // We pin the exact call shape — a future refactor that moves the install elsewhere
     // (or installs it twice) trips this assertion.
     assert!(
         body.contains("GOVERNANCE_PRE_ACTION.set(Box::new("),
-        "src/daemon_runtime/governance_hooks.rs must call GOVERNANCE_PRE_ACTION.set"
+        "src/hooks/governance_install.rs must call GOVERNANCE_PRE_ACTION.set"
     );
     // .set() is the only mutation API on OnceLock (there is no take/replace
     // in std). Asserting `.set(` is sufficient to pin the immutability —
@@ -416,7 +416,7 @@ fn bootstrap_serve_installs_governance_pre_action_hook_exactly_once() {
     assert_eq!(
         installs.len(),
         1,
-        "expected exactly one GOVERNANCE_PRE_ACTION.set call in daemon_runtime.rs (found {})",
+        "expected exactly one GOVERNANCE_PRE_ACTION.set call in hooks/governance_install.rs (found {})",
         installs.len()
     );
 }
