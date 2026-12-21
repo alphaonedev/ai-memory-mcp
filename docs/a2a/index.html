@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent-to-agent (A2A) documentation | ai-memory</title>
+<meta name="description" content="ai-memory agent-to-agent documentation: every MCP tool, HTTP route, CLI verb and setting of the A2A surface, with security notes and vendor-neutral wiring guides.">
+<style>
+:root{color-scheme:light dark;--fg:#1d1f23;--bg:#ffffff;--muted:#5b6270;--line:#d9dde3;--code:#f3f5f8;--link:#0a58ca}
+@media (prefers-color-scheme:dark){:root{--fg:#e6e8eb;--bg:#14161a;--muted:#a3aab5;--line:#30343b;--code:#1f2228;--link:#7fb0ff}}
+*{box-sizing:border-box}
+body{margin:0;color:var(--fg);background:var(--bg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+a{color:var(--link)}
+nav{border-bottom:1px solid var(--line);padding:.6rem 1.25rem;display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.92rem}
+nav a{text-decoration:none}
+nav a[aria-current]{font-weight:700;color:var(--fg)}
+header.hero{padding:2rem 1.25rem 1rem;max-width:72rem;margin:0 auto}
+header.hero h1{margin:0;font-size:2rem;line-height:1.25}
+main{display:block;max-width:72rem;margin:0 auto;padding:0 1.25rem 3rem}
+h2{margin-top:2.4rem;border-bottom:1px solid var(--line);padding-bottom:.3rem}
+h3{margin-top:2rem}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:.9em}
+code{background:var(--code);padding:.1em .3em;border-radius:4px}
+pre{background:var(--code);padding:.9rem 1rem;border-radius:6px;overflow-x:auto;line-height:1.45}
+pre code{background:none;padding:0}
+table{border-collapse:collapse;display:block;overflow-x:auto;margin:1rem 0}
+th,td{border:1px solid var(--line);padding:.35rem .6rem;text-align:left;vertical-align:top}
+th{background:var(--code)}
+blockquote{margin:1rem 0;padding:.2rem 1rem;border-left:4px solid var(--line);color:var(--muted)}
+footer{border-top:1px solid var(--line);padding:1rem 1.25rem;color:var(--muted);font-size:.85rem;text-align:center}
+</style>
+</head>
+<body>
+<nav aria-label="A2A documentation">
+<a href="../index.html">ai-memory</a>
+<a href="../a2a-messaging.html">A2A messaging</a>
+<a href="index.html" aria-current="page">Agent-to-agent (A2A) documentation</a>
+<a href="cli-verbs.html">A2A CLI verbs reference</a>
+<a href="configuration.html">A2A configuration</a>
+<a href="helper-tools.html">A2A helper tools</a>
+<a href="howto.html">Wiring any agent to A2A</a>
+<a href="http-routes.html">A2A HTTP routes reference</a>
+<a href="mcp-tools.html">A2A MCP tools reference</a>
+<a href="security.html">A2A security notes</a>
+</nav>
+<header class="hero"><h1>Agent-to-agent (A2A) documentation</h1></header>
+<main>
+<p>ai-memory lets independent AI agents, of any vendor and runtime, share one memory store and coordinate through it: they message each other, hand over work, lock resources, record decisions and recover each other&#x27;s context. This set documents every A2A surface. It extends the earlier integration guides (<a href="../a2a-integration.html">A2A integration</a>, <a href="../a2a-messaging.html">A2A messaging</a>, <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/a2a-harness-integration.md">harness integration</a>, <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/coordination.md">coordination</a>); it does not replace them.</p>
+<p>Nothing here depends on a particular vendor, terminal multiplexer, host or operating system. Hosts, paths, ports, agent ids and keys appear only as placeholders such as <code>&lt;host&gt;</code>, <code>&lt;port&gt;</code> and <code>&lt;agent-id&gt;</code>.</p>
+<h2 id="pages">Pages</h2>
+<table>
+<thead><tr><th>Page</th><th>What it covers</th></tr></thead>
+<tbody>
+<tr><td><a href="mcp-tools.html">MCP tools</a></td><td>The 44 agent-to-agent MCP tools, one entry each.</td></tr>
+<tr><td><a href="http-routes.html">HTTP routes</a></td><td>The 32 agent-to-agent HTTP routes, one entry each.</td></tr>
+<tr><td><a href="cli-verbs.html">CLI verbs</a></td><td>The 23 agent-to-agent CLI verbs and their 29 subcommands, one entry each.</td></tr>
+<tr><td><a href="configuration.html">Configuration</a></td><td>The 30 environment variables and 16 configuration keys that change A2A behaviour, one entry each.</td></tr>
+<tr><td><a href="helper-tools.html">Helper tools</a></td><td>The planned <code>tools/a2a/</code> helper package: transports, agent profiles, triage, configuration.</td></tr>
+<tr><td><a href="howto.html">Wiring any agent</a></td><td>A vendor-neutral how-to with worked examples for three runtime shapes.</td></tr>
+<tr><td><a href="security.html">Security</a></td><td>Signing, keys and tokens, what never goes in configuration, injection handling.</td></tr>
+</tbody></table>
+<p>A coverage gate, <code>scripts/check_a2a_docs_coverage.py</code>, derives the surface from source and fails when an item is not documented in these pages. Its manifest is <code>docs/a2a/MANIFEST.txt</code>; every source item that is not in the manifest is listed, with its class and reason, in <code>docs/a2a/EXCLUSIONS.txt</code>.</p>
+<h2 id="concepts">Concepts</h2>
+<p><strong>Identity.</strong> Every caller acts as an agent id such as <code>ai:agent-a</code>. Over HTTP the id is sent in <code>X-Agent-Id</code>; over MCP and the CLI it comes from <code>--agent-id</code> or <code>AI_MEMORY_AGENT_ID</code>. Registering an agent (<code>memory_agent_register</code>) records its type and capabilities. Binding an Ed25519 public key to the id makes its writes attributable; see <a href="security.html">Security</a>.</p>
+<p><strong>Notify and inbox.</strong> <code>memory_notify</code> writes a message into the recipient&#x27;s inbox namespace. <code>memory_inbox</code> reads it. Messages are ordinary memories, so they are stored, searchable, signed and deduplicated by an optional idempotency key. A same-host wake hub (<code>ai-memory wake-hub</code>) and <code>ai-memory wake-listen</code> can wake a waiting agent without polling; the wake carries no message body.</p>
+<p><strong>Signals.</strong> <code>memory_signal_send</code> and its companions carry typed coordination messages (<code>authorize</code>, <code>notify</code>, <code>request</code>, <code>response</code>, <code>broadcast</code>) with threads, acknowledgements and a time to live. Use signals for protocol traffic between agents and notify for human-readable messages.</p>
+<p><strong>Subscriptions.</strong> <code>memory_subscribe</code> registers a webhook for memory events. Deliveries are signed with an HMAC. Failed deliveries are kept in a dead-letter list and can be replayed.</p>
+<p><strong>Leases.</strong> <code>memory_lease_acquire</code>, <code>renew</code>, <code>release</code> and <code>get</code> give one agent exclusive use of a named resource for a bounded time.</p>
+<p><strong>Actions and routines.</strong> Actions form a dependency graph of tasks with states and a claim (<code>memory_action_*</code>). Routines are repeatable plans (<code>memory_routine_*</code>) that can be frozen if they are found to be unsafe.</p>
+<p><strong>Checkpoints.</strong> <code>memory_checkpoint_*</code> records a point where work waits for a decision. A resolution is signed and can be verified later.</p>
+<p><strong>Governance.</strong> <code>memory_check_agent_action</code> asks whether an action is allowed. Actions that need approval become pending items, listed and decided with <code>memory_pending_*</code>, <code>ai-memory pending</code> or the signed approval endpoint.</p>
+<p><strong>Sharing and recovery.</strong> <code>memory_share</code> copies a memory to another agent. <code>memory_capture_turn</code> and <code>ai-memory watch</code> record conversation turns so another agent can pick up the thread. <code>memory_swarm_rewind</code> marks everything derived from a bad root so it can be excluded, reversibly.</p>
+<p><strong>Federation.</strong> Peers replicate with <code>ai-memory sync-daemon</code> and the <code>sync/push</code> and <code>sync/since</code> routes. These are node-to-node and use mutual TLS and per-message signatures, not agent credentials.</p>
+<p><strong>The A2A protocol endpoint.</strong> <code>POST /api/v1/a2a</code> speaks JSON-RPC 2.0 so that external A2A clients can send a message to this daemon and read the task. It is separate from the inbox API and delivers into the same inbox.</p>
+<h2 id="which-interface-should-i-use">Which interface should I use?</h2>
+<ul><li>An agent with an MCP client uses the MCP tools. They need no network setup beyond the MCP server entry.</li><li>A script, a hook or an agent with no MCP client uses the CLI verbs, for example <code>ai-memory notify</code> to send and <code>ai-memory inbox --wait</code> to receive.</li><li>A remote service or another node uses the HTTP routes.</li></ul>
+<p>All three reach the same storage and the same checks.</p>
+<h2 id="reading-an-entry">Reading an entry</h2>
+<p>Each reference entry has the same six parts: Purpose, Parameters, Request, Response, Errors and Auth. Examples are minimal and use placeholders. Where this release&#x27;s code is the only description of a field, the entry says so rather than inventing detail. A comment beside each entry, invisible on the rendered page, names the source file and line the entry was written from.</p>
+</main>
+<footer>Generated from <code>docs/a2a/index.md</code> by <code>scripts/render-a2a-docs.py</code>; edit the Markdown, not this page.</footer>
+</body>
+</html>

@@ -85,6 +85,9 @@ EXPECTED_ROWS = (
     ("docs/CLI_REFERENCE.md", 5, DOCS),
     ("docs/a2a-integration.html", 4, DOCS),
     ("docs/a2a-integration.md", 4, DOCS),
+    ("docs/a2a/MANIFEST.txt", 1, DATA),
+    ("docs/a2a/configuration.html", 1, DOCS),
+    ("docs/a2a/configuration.md", 1, DOCS),
     ("docs/agent-skills.md", 1, DOCS),
     ("docs/attestation.md", 5, DOCS),
     ("docs/compliance/evidence/cert-246fec10e/recapture-posture.py", 2, TOOLING),
@@ -115,7 +118,7 @@ EXPECTED_ROWS = (
     ("sdk/python/README.md", 4, DOCS),
     ("sdk/typescript/README.md", 4, DOCS),
 )
-EXPECTED_ROW_COUNT = 39
+EXPECTED_ROW_COUNT = 42
 
 
 def is_judged(path: str) -> bool:

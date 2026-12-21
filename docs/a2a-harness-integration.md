@@ -64,3 +64,6 @@ ticket (#718) can be closed with a cross-ref to:
 - Operator directive: `28860423-d12c-4959-bc8b-8fa9a94a33d9`
 - Triage: `.local-runs/issue-triage-2026-05-18.md`
 - Substrate cure for #238 (parent of #717/#791 attestation gap): PR #716
+
+See also the [A2A reference set](a2a/index.md) for every tool, route and
+CLI verb, and the [vendor-neutral wiring guide](a2a/howto.md).
