@@ -202,11 +202,21 @@ class Store:
     """A fake inbox store with the real CLI semantics: `inbox` lists priority first, then newest first, at most
     --limit rows; `delete <id>` archives the row and answers the real JSON, or exits 1 with `not found: <id>`."""
 
-    def __init__(self, rows):
-        self.rows = {r["id"]: r for r in rows}
-        self.order = {r["id"]: n for n, r in enumerate(rows)}
+    REFUSED_EXIT = 2
+
+    def __init__(self, rows=()):
+        self.rows = {}
+        self.order = {}
         self.deleted = []
         self.listings = 0
+        self.refuse_delete = False
+        for value in rows:
+            self.add(value)
+
+    def add(self, value):
+        """A row that arrives now (newer than every row before it)."""
+        self.rows[value["id"]] = value
+        self.order[value["id"]] = len(self.order)
 
     def handle(self, argv, input_bytes):
         if "inbox" in argv:
@@ -216,6 +226,8 @@ class Store:
             return ok(inbox_json(rows))
         if "delete" in argv:
             row_id = argv[-1]
+            if self.refuse_delete:
+                return proc.RunResult(self.REFUSED_EXIT, b"", b"delete refused")
             if self.rows.pop(row_id, None) is None:
                 return proc.RunResult(1, b"", NOT_FOUND_PREFIX + row_id.encode())
             self.deleted.append(row_id)

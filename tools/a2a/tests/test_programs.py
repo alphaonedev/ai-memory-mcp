@@ -146,7 +146,8 @@ class InboxReadTest(support.ScratchCase):
 
     def test_missing_id_is_3(self):
         self.assertEqual(self.main(["--id", "nope\nx"], []),
-                         (inbox_read.EXIT_NOT_FOUND, "", "error: no message with id nope x in the inbox\n"))
+                         (inbox_read.EXIT_NOT_FOUND, "",
+                          "error: no message with id nope x in the inbox or among held messages\n"))
 
     def test_failed_inbox_call_is_1(self):
         config_path = support.write_config(self.root, support.document(self.root))

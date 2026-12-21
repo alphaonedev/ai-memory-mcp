@@ -43,18 +43,16 @@ class Clock:
         return self.value
 
 
-def hook_answers(answers):
-    """A runner handler: the inbox from `rows`, and the triage hook answer keyed by title."""
+def hook_answers(answers, store):
+    """A runner handler: the triage hook answer keyed by title; every ai-memory verb goes to `store`."""
 
-    def handler(rows):
-        def run(argv, input_bytes):
-            if argv == HOOK_COMMAND:
-                title = json.loads(input_bytes)["state"].split(" | ")[0]
-                choice, confidence = answers[title]
-                return support.ok(json.dumps({"choice": choice, "confidence": confidence}).encode())
-            return support.ok(support.inbox_json(rows))
-        return run
-    return handler
+    def run(argv, input_bytes):
+        if argv == HOOK_COMMAND:
+            title = json.loads(input_bytes)["state"].split(" | ")[0]
+            choice, confidence = answers[title]
+            return support.ok(json.dumps({"choice": choice, "confidence": confidence}).encode())
+        return store.handle(argv, input_bytes)
+    return run
 
 
 class DelivererCase(support.ScratchCase):
@@ -63,9 +61,8 @@ class DelivererCase(support.ScratchCase):
         if answers is not None:
             sections["triage"] = {"kind": "command", "command": HOOK_COMMAND}
         config = support.make_config(self.root, **sections)
-        self.rows = list(rows)
-        handler = hook_answers(answers or {})
-        self.runner = support.FakeRunner(lambda argv, input_bytes: handler(self.rows)(argv, input_bytes))
+        self.store = support.Store(rows)
+        self.runner = support.FakeRunner(hook_answers(answers or {}, self.store))
         self.target = FakeTarget()
         self.clock = Clock()
         self.deliverer = deliver.Deliverer(config, self.runner, self.target, now=self.clock)
@@ -108,6 +105,7 @@ class RoundTest(DelivererCase):
         self.assertEqual(d.round(), 2)
         self.assertEqual([s.split(": ")[1].split(" |")[0] for s in self.target.sent], ["first", "second"])
         self.assertEqual(self.seen(), ["a", "b"])
+        self.assertEqual(self.store.deleted, ["a", "b"])
         self.assertEqual(d.round(), 0)
         self.assertEqual(len(self.target.sent), 2)
 
@@ -118,6 +116,7 @@ class RoundTest(DelivererCase):
         self.assertEqual(self.target.sent, [])
         self.assertFalse((self.root / "state" / deliver.SEEN_FILE).exists())
         self.assertIn(" deferred id=m1 from=peer-agent (claimed) title=title reason=agent not idle", self.log_text())
+        self.assertEqual(self.store.deleted, [])
         self.target.idle = True
         self.assertEqual(d.round(), 1)
         self.assertEqual(self.seen(), ["m1"])
@@ -131,12 +130,16 @@ class RoundTest(DelivererCase):
                       self.log_text())
         self.assertNotIn("id=m2", self.log_text())
 
-    def test_seen_is_bounded(self):
-        d = self.make([support.row("r%04d" % n) for n in range(120)], timing={"seen_max_ids": 100,
-                                                                              "pane_limit_chars": LIMIT})
-        self.assertEqual(d.round(), 120)
-        self.assertEqual(len(self.seen()), 100)
-        self.assertEqual(self.seen()[0], "r0020")
+    def test_seen_is_bounded_and_drops_unlisted_ids_first(self):
+        timing = {"seen_max_ids": 100, "inbox_limit": 100, "pane_limit_chars": LIMIT}
+        d = self.make([support.row("r%04d" % n) for n in range(120)], timing=timing)
+        # The listing holds the 100 newest rows (r0020..r0119); each is acknowledged, so the rest follow next round.
+        self.assertEqual(d.round(), 100)
+        self.assertEqual(self.store.deleted, ["r%04d" % n for n in range(20, 120)])
+        self.assertEqual(d.round(), 20)
+        self.assertEqual(self.seen(), ["r%04d" % n for n in range(40, 120)] + ["r%04d" % n for n in range(20)])
+        self.assertEqual(len(self.target.sent), 120)
+        self.assertEqual(self.store.rows, {})
 
     def test_corrupt_state_is_an_error(self):
         d = self.make([support.row("m1")])
@@ -175,7 +178,7 @@ class TriageRoundTest(DelivererCase):
         d = self.make([support.row("s1", title="status one", created="1")], answers=answers, timing=timing)
         self.assertEqual(d.round(), 1)
         self.assertEqual(self.target.sent, [])
-        self.rows.append(support.row("s2", title="status two", created="2"))
+        self.store.add(support.row("s2", title="status two", created="2"))
         self.assertEqual(d.round(), 1)
         self.assertEqual(self.target.sent, ["[A2A digest] 2 status: s1 from peer-agent (claimed): status one; "
                                             "s2 from peer-agent (claimed): status two"])
