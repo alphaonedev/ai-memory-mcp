@@ -250,64 +250,6 @@ fn merge_memory_local_taint_survives_and_remote_taint_is_not_adopted() {
 }
 
 #[test]
-fn merge_memory_contamination_marker_is_node_local_3266() {
-    // Boids item 3 R2.3 — the local marker (the restore anchor) survives a
-    // newer remote clean row; a remote marker is never adopted.
-    let key = crate::storage::CONTAMINATION_METADATA_KEY;
-    let mut local = base("a", "2026-06-16T00:00:00+00:00");
-    local.lifecycle_state = LifecycleState::Contaminated;
-    local.metadata = json!({ key: { "prior_lifecycle_state": "done" } });
-    let mut remote = base("a", "2026-06-16T09:00:00+00:00");
-    remote.metadata = json!({ "note": "peer" });
-    let merged = merge_memory(&local, &remote);
-    assert_eq!(merged.metadata[key]["prior_lifecycle_state"], "done");
-    assert_eq!(merged.metadata["note"], "peer");
-
-    let clean_local = base("a", "2026-06-16T00:00:00+00:00");
-    let mut marked_remote = base("a", "2026-06-16T09:00:00+00:00");
-    marked_remote.metadata = json!({ key: { "prior_lifecycle_state": "open" } });
-    assert!(
-        merge_memory(&clean_local, &marked_remote)
-            .metadata
-            .get(key)
-            .is_none(),
-        "a remote contamination marker must never be adopted"
-    );
-}
-
-#[test]
-fn normalise_inbound_node_local_overlay_3266() {
-    // Boids item 3 R2.3 — the receive gate: a wire taint / quarantine lands
-    // `open` with no marker; a wire tombstone and ordinary states pass
-    // through untouched (variant B).
-    let key = crate::storage::CONTAMINATION_METADATA_KEY;
-    for st in NODE_LOCAL_LIFECYCLE_STATES {
-        let mut m = base("a", "2026-06-16T00:00:00+00:00");
-        m.lifecycle_state = st;
-        m.metadata = json!({ key: { "prior_lifecycle_state": "done" }, "k": 1 });
-        assert!(normalise_inbound_node_local_overlay(&mut m));
-        assert_eq!(m.lifecycle_state, LifecycleState::Open);
-        assert!(m.metadata.get(key).is_none());
-        assert_eq!(m.metadata["k"], 1);
-    }
-    for st in [
-        LifecycleState::Tombstoned,
-        LifecycleState::Done,
-        LifecycleState::Open,
-    ] {
-        let mut m = base("a", "2026-06-16T00:00:00+00:00");
-        m.lifecycle_state = st;
-        assert!(!normalise_inbound_node_local_overlay(&mut m));
-        assert_eq!(m.lifecycle_state, st);
-    }
-    // A marker alone (on a visible row) is still stripped.
-    let mut m = base("a", "2026-06-16T00:00:00+00:00");
-    m.metadata = json!({ key: {} });
-    assert!(normalise_inbound_node_local_overlay(&mut m));
-    assert!(m.metadata.get(key).is_none());
-}
-
-#[test]
 fn title_slot_metadata_sql_names_every_node_local_key_f1_goal4() {
     let (sqlite, pg) = (
         sqlite_title_slot_newer_metadata(),

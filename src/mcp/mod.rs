@@ -264,6 +264,17 @@ mod cost;
 pub mod share;
 #[path = "tools/store/mod.rs"]
 mod store;
+/// Test-only re-export of the #9367 HTTP forwarder helpers for relocated
+/// integration tests (`tests/it_sqlite_mcp/forward_key_daemon_9367.rs` and
+/// `tests/it_pg_pool_protocol/forward_key_daemon_9367_pg.rs`, #10749).
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_forward_9367 {
+    pub use super::store::transport::{
+        forward_action_transition_to_http, forward_signal_send_to_http, forward_store_to_http,
+    };
+}
+#[cfg(any(test, feature = "test-support"))]
+pub use registry::tool_names as test_tool_names;
 #[path = "tools/subscribe.rs"]
 mod subscribe;
 #[path = "tools/swarm_rewind.rs"]

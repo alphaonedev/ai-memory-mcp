@@ -1,21 +1,25 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+#![cfg(unix)]
+
+use ai_memory::hooks::post_reflect::private_file_test_hooks as pf;
+use ai_memory::hooks::post_reflect::private_file_test_hooks::PrivateExportDir;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::Path;
 use std::path::PathBuf;
 
 use anyhow::Result;
 use chrono::Utc;
 use tempfile::TempDir;
 
-use crate::cli::CliOutput;
-use crate::cli::commands::export_reflections::{self, ExportFormat, ExportReflectionsArgs};
-use crate::db;
-use crate::hooks::post_reflect::auto_export::{AutoExportConfig, run_auto_export};
-use crate::models::{ExportPolicy, GovernancePolicy, Memory, MemoryKind, Tier};
+use ai_memory::cli::CliOutput;
+use ai_memory::cli::commands::export_reflections::{self, ExportFormat, ExportReflectionsArgs};
+use ai_memory::db;
+use ai_memory::hooks::post_reflect::auto_export::{AutoExportConfig, run_auto_export};
+use ai_memory::models::{ExportPolicy, GovernancePolicy, Memory, MemoryKind, Tier};
 
 const NAMESPACE: &str = "private-export-8369";
 const CONTENT: &str = "new reflection export content";
@@ -154,14 +158,14 @@ struct InjectFailure;
 
 impl InjectFailure {
     fn new() -> Self {
-        super::FAIL_BEFORE_RENAME.set(true);
+        pf::set_fail_before_rename(true);
         Self
     }
 }
 
 impl Drop for InjectFailure {
     fn drop(&mut self) {
-        super::FAIL_BEFORE_RENAME.set(false);
+        pf::set_fail_before_rename(false);
     }
 }
 
@@ -267,18 +271,18 @@ fn auto_refuses_non_regular_file_8369() {
     refuses_non_regular_file(Writer::Auto);
 }
 
-struct InjectFlag(&'static std::thread::LocalKey<std::cell::Cell<bool>>);
+struct InjectFlag(fn(bool));
 
 impl InjectFlag {
-    fn new(flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> Self {
-        flag.set(true);
-        Self(flag)
+    fn new(setter: fn(bool)) -> Self {
+        setter(true);
+        Self(setter)
     }
 }
 
 impl Drop for InjectFlag {
     fn drop(&mut self) {
-        self.0.set(false);
+        (self.0)(false);
     }
 }
 
@@ -292,18 +296,15 @@ fn set_stale(path: &std::path::Path) {
 
 fn syncs_published_directory(writer: Writer) {
     let fixture = Fixture::new();
-    super::DIRECTORY_SYNC_CALLED.set(false);
+    pf::set_directory_sync_called(false);
     fixture.export(writer).unwrap();
-    assert!(
-        super::DIRECTORY_SYNC_CALLED.get(),
-        "directory was not synced"
-    );
+    assert!(pf::directory_sync_called(), "directory was not synced");
     fixture.assert_private_content();
 }
 
 fn directory_sync_failure_keeps_published_file(writer: Writer) {
     let fixture = Fixture::new();
-    let injection = InjectFlag::new(&super::FAIL_DIRECTORY_SYNC);
+    let injection = InjectFlag::new(pf::set_fail_directory_sync);
     let error = fixture.export(writer).unwrap_err();
     drop(injection);
     assert!(format!("{error:#}").contains("directory sync injected failure"));
@@ -392,8 +393,8 @@ fn stale_removal_failure_keeps_export_working(writer: Writer) {
         .join(".private-export-stale.stage");
     fs::write(&stale, OLD_CONTENT).unwrap();
     set_stale(&stale);
-    super::STALE_REMOVAL_ATTEMPTED.set(false);
-    let injection = InjectFlag::new(&super::FAIL_STALE_REMOVAL);
+    pf::set_stale_removal_attempted(false);
+    let injection = InjectFlag::new(pf::set_fail_stale_removal);
     let warnings = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let capture = std::sync::Arc::clone(&warnings);
     let subscriber = tracing_subscriber::fmt()
@@ -407,7 +408,7 @@ fn stale_removal_failure_keeps_export_working(writer: Writer) {
     let warning_text = String::from_utf8_lossy(&warning_bytes);
     assert!(warning_text.contains("private_export_stale_stage_cleanup_failed"));
     assert!(
-        super::STALE_REMOVAL_ATTEMPTED.get(),
+        pf::stale_removal_attempted(),
         "stale cleanup was not attempted"
     );
     assert_eq!(fs::read(&stale).unwrap(), OLD_CONTENT);
@@ -444,8 +445,8 @@ fn auto_sweeps_only_stale_regular_staging_r2_8369() {
 }
 #[test]
 fn cli_stale_removal_failure_keeps_export_working_r2_8369() {
-    if crate::config::run_env_isolated_child_or_spawn(
-        "hooks::post_reflect::private_file::tests::cli_stale_removal_failure_keeps_export_working_r2_8369",
+    if crate::sandboxed_child::run_env_isolated_child_or_spawn(
+        "private_file_export_tests::cli_stale_removal_failure_keeps_export_working_r2_8369",
     ) {
         return;
     }
@@ -453,8 +454,8 @@ fn cli_stale_removal_failure_keeps_export_working_r2_8369() {
 }
 #[test]
 fn auto_stale_removal_failure_keeps_export_working_r2_8369() {
-    if crate::config::run_env_isolated_child_or_spawn(
-        "hooks::post_reflect::private_file::tests::auto_stale_removal_failure_keeps_export_working_r2_8369",
+    if crate::sandboxed_child::run_env_isolated_child_or_spawn(
+        "private_file_export_tests::auto_stale_removal_failure_keeps_export_working_r2_8369",
     ) {
         return;
     }
@@ -485,7 +486,7 @@ fn cli_sweeps_once_per_destination_directory_per_run_8595() {
         quiet: true,
     };
     for (expected_sweeps, expected_exports) in [(1, 3), (2, 5), (2, 5)] {
-        super::STAGING_SWEEP_COUNT.set(0);
+        pf::set_staging_sweep_count(0);
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let mut output = CliOutput {
@@ -502,7 +503,7 @@ fn cli_sweeps_once_per_destination_directory_per_run_8595() {
                 .contains(&format!("exported {expected_exports} reflection(s)"))
         );
         assert_eq!(
-            super::STAGING_SWEEP_COUNT.get(),
+            pf::staging_sweep_count(),
             expected_sweeps,
             "each destination directory must be swept once on every CLI run"
         );
@@ -516,20 +517,16 @@ fn cli_sweeps_once_per_destination_directory_per_run_8595() {
         );
     }
     for _ in 0..2 {
-        super::STAGING_SWEEP_COUNT.set(0);
+        pf::set_staging_sweep_count(0);
         fixture.export(Writer::Auto).unwrap();
-        assert_eq!(
-            super::STAGING_SWEEP_COUNT.get(),
-            1,
-            "each auto-export must sweep"
-        );
+        assert_eq!(pf::staging_sweep_count(), 1, "each auto-export must sweep");
     }
 }
 const PRIVATE_FILE_MODE: u32 = 0o600;
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 
 fn scratch() -> tempfile::TempDir {
-    let root = crate::workspace_paths::workspace_local_runs().join("private-export-8592-8593");
+    let root = ai_memory::workspace_paths::workspace_local_runs().join("private-export-8592-8593");
     fs::create_dir_all(&root).unwrap();
     tempfile::tempdir_in(root).unwrap()
 }
@@ -541,7 +538,7 @@ fn pre_rename_failure_removes_only_owned_stage_8592() {
     let root = PrivateExportDir::open(&path).unwrap();
     root.write("entity.md", b"old private").unwrap();
     fs::write(path.join("unrelated.stage"), b"unrelated").unwrap();
-    let injection = InjectFlag::new(&FAIL_BEFORE_RENAME);
+    let injection = InjectFlag::new(pf::set_fail_before_rename);
     let error = root.write("entity.md", b"new private").unwrap_err();
     drop(injection);
     assert!(error.to_string().contains("before rename injected failure"));
@@ -558,8 +555,8 @@ fn stage_cleanup_failure_retains_original_error_8592() {
     let scratch = scratch();
     let path = scratch.path().join("root");
     let root = PrivateExportDir::open(&path).unwrap();
-    let before = InjectFlag::new(&FAIL_BEFORE_RENAME);
-    let cleanup = InjectFlag::new(&FAIL_STAGE_CLEANUP);
+    let before = InjectFlag::new(pf::set_fail_before_rename);
+    let cleanup = InjectFlag::new(pf::set_fail_stage_cleanup);
     let error = root.write("entity.md", b"private").unwrap_err();
     drop(cleanup);
     drop(before);
@@ -592,7 +589,7 @@ fn directory_sync_failure_keeps_published_private_file_8592() {
     let scratch = scratch();
     let path = scratch.path().join("root");
     let root = PrivateExportDir::open(&path).unwrap();
-    let injection = InjectFlag::new(&FAIL_DIRECTORY_SYNC);
+    let injection = InjectFlag::new(pf::set_fail_directory_sync);
     let error = root.write("entity.md", b"private").unwrap_err();
     drop(injection);
     assert!(
@@ -613,7 +610,7 @@ fn namespace_creation_sync_failure_is_reported_8593() {
     let scratch = scratch();
     let path = scratch.path().join("root");
     let root = PrivateExportDir::open(&path).unwrap();
-    let injection = InjectFlag::new(&FAIL_DIRECTORY_SYNC);
+    let injection = InjectFlag::new(pf::set_fail_directory_sync);
     let error = root.namespace(Path::new("team")).map(|_| ()).unwrap_err();
     drop(injection);
     assert!(

@@ -140,7 +140,7 @@ impl crate::store::MemoryStoreArchivePortability for MinimalStore {
         &self,
         _ctx: &crate::store::CallerContext,
         _ids: &[String],
-    ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+    ) -> crate::store::StoreResult<Vec<crate::store::sal_portability_dto::AtomColumnsDto>> {
         Err(crate::store::StoreError::UnsupportedCapability {
             capability: "READ_ATOM_COLUMNS".to_string(),
         })
@@ -149,8 +149,8 @@ impl crate::store::MemoryStoreArchivePortability for MinimalStore {
     async fn apply_atom_columns(
         &self,
         _ctx: &crate::store::CallerContext,
-        _entries: &[crate::portability::dto::AtomColumnsDto],
-    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        _entries: &[crate::store::sal_portability_dto::AtomColumnsDto],
+    ) -> crate::store::StoreResult<crate::store::sal_portability_dto::AtomColumnsApplied> {
         Err(crate::store::StoreError::UnsupportedCapability {
             capability: "APPLY_ATOM_COLUMNS".to_string(),
         })
@@ -174,149 +174,6 @@ impl crate::store::MemoryStoreCognition for MinimalStore {}
 impl crate::store::MemoryStoreFederation for MinimalStore {}
 
 impl MemoryStore for MinimalStore {}
-
-/// Configurable backfill double for the sweep loop-termination
-/// pins: `list_unembedded` always reports `rows` candidate rows
-/// (a stalled scan — the pathological re-scan-forever shape), and
-/// `set_embeddings_batch` reports `written_per_chunk` rows
-/// actually updated (0 models every row vanishing between scan
-/// and write).
-pub(self) struct StalledBackfillStore {
-    pub(self) rows: usize,
-    pub(self) written_per_chunk: usize,
-}
-
-#[async_trait]
-impl crate::store::MemoryStoreCore for StalledBackfillStore {
-    fn capabilities(&self) -> Capabilities {
-        Capabilities::DURABLE
-    }
-
-    async fn store(&self, _: &CallerContext, m: &Memory) -> StoreResult<String> {
-        Ok(m.id.clone())
-    }
-
-    async fn get(&self, _: &CallerContext, id: &str) -> StoreResult<Memory> {
-        Err(StoreError::NotFound { id: id.to_string() })
-    }
-
-    async fn update(&self, _: &CallerContext, _: &str, _: UpdatePatch) -> StoreResult<()> {
-        Ok(())
-    }
-
-    async fn delete(&self, _: &CallerContext, _: &str) -> StoreResult<()> {
-        Ok(())
-    }
-
-    async fn list(&self, _: &CallerContext, _: &Filter) -> StoreResult<Vec<Memory>> {
-        Ok(vec![])
-    }
-
-    async fn search(&self, _: &CallerContext, _: &str, _: &Filter) -> StoreResult<Vec<Memory>> {
-        Ok(vec![])
-    }
-
-    async fn verify(&self, _: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
-        Ok(VerifyReport {
-            memory_id: id.to_string(),
-            integrity_ok: true,
-            findings: vec![],
-            signature_verified: false,
-            cid_ok: None,
-            cid_mismatch: None,
-        })
-    }
-
-    async fn link(&self, _: &CallerContext, _: &MemoryLink) -> StoreResult<()> {
-        Ok(())
-    }
-
-    async fn list_links(&self, _: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
-        Ok(vec![])
-    }
-}
-
-#[async_trait]
-impl crate::store::MemoryStoreBatchEmbed for StalledBackfillStore {
-    async fn list_unembedded(
-        &self,
-        _ctx: &CallerContext,
-        limit: usize,
-    ) -> StoreResult<Vec<(String, String, String)>> {
-        Ok((0..self.rows.min(limit))
-            .map(|i| {
-                (
-                    format!("stalled-{i}"),
-                    format!("title {i}"),
-                    format!("content {i}"),
-                )
-            })
-            .collect())
-    }
-
-    async fn set_embeddings_batch(
-        &self,
-        _ctx: &CallerContext,
-        _entries: &[(String, Vec<f32>)],
-        _space: &str,
-    ) -> StoreResult<usize> {
-        Ok(self.written_per_chunk)
-    }
-}
-
-impl crate::store::MemoryStoreSafety for StalledBackfillStore {}
-
-#[async_trait]
-impl crate::store::MemoryStoreIdentity for StalledBackfillStore {
-    async fn register_agent(&self, _: &CallerContext, _: &AgentRegistration) -> StoreResult<()> {
-        Ok(())
-    }
-}
-
-impl crate::store::MemoryStoreCoordination for StalledBackfillStore {}
-
-impl crate::store::MemoryStoreGovernance for StalledBackfillStore {}
-
-#[async_trait]
-impl crate::store::MemoryStoreArchivePortability for StalledBackfillStore {
-    async fn read_atom_columns(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        _ids: &[String],
-    ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
-        Err(crate::store::StoreError::UnsupportedCapability {
-            capability: "READ_ATOM_COLUMNS".to_string(),
-        })
-    }
-
-    async fn apply_atom_columns(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        _entries: &[crate::portability::dto::AtomColumnsDto],
-    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
-        Err(crate::store::StoreError::UnsupportedCapability {
-            capability: "APPLY_ATOM_COLUMNS".to_string(),
-        })
-    }
-
-    async fn import_rows(
-        &self,
-        _ctx: &crate::store::CallerContext,
-        _req: crate::store::AdminImportRequest,
-    ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
-        Err(crate::store::StoreError::UnsupportedCapability {
-            capability: "IMPORT_ROWS".to_string(),
-        })
-    }
-}
-
-impl crate::store::MemoryStoreIntrospectionKg for StalledBackfillStore {}
-
-impl crate::store::MemoryStoreCognition for StalledBackfillStore {}
-
-impl crate::store::MemoryStoreFederation for StalledBackfillStore {}
-
-impl MemoryStore for StalledBackfillStore {}
 
 /// Minimal adapter that implements only the required trait methods
 /// and deliberately does NOT override `begin_transaction`, so the
@@ -407,7 +264,7 @@ impl crate::store::MemoryStoreArchivePortability for DefaultImplProbeStore {
         &self,
         _ctx: &crate::store::CallerContext,
         _ids: &[String],
-    ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+    ) -> crate::store::StoreResult<Vec<crate::store::sal_portability_dto::AtomColumnsDto>> {
         Err(crate::store::StoreError::UnsupportedCapability {
             capability: "READ_ATOM_COLUMNS".to_string(),
         })
@@ -416,8 +273,8 @@ impl crate::store::MemoryStoreArchivePortability for DefaultImplProbeStore {
     async fn apply_atom_columns(
         &self,
         _ctx: &crate::store::CallerContext,
-        _entries: &[crate::portability::dto::AtomColumnsDto],
-    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        _entries: &[crate::store::sal_portability_dto::AtomColumnsDto],
+    ) -> crate::store::StoreResult<crate::store::sal_portability_dto::AtomColumnsApplied> {
         Err(crate::store::StoreError::UnsupportedCapability {
             capability: "APPLY_ATOM_COLUMNS".to_string(),
         })
@@ -451,7 +308,7 @@ fn shared_sal_guards_and_error_mappers() {
     let err = require_atom_columns_admin(&agent, OP_READ_ATOM_COLUMNS).unwrap_err();
     assert!(matches!(err, StoreError::PermissionDenied { .. }), "{err}");
 
-    let refused = anyhow::Error::new(crate::portability::atom_columns::AtomColumnsRefused {
+    let refused = anyhow::Error::new(crate::store::sal_portability_dto::AtomColumnsRefused {
         reason: "bad sidecar".to_string(),
     });
     match atom_columns_store_err(&refused) {
@@ -527,161 +384,5 @@ fn integrity_cid_and_restamp_helpers() {
     assert_eq!(
         diff_origin.metadata[crate::models::field_names::IMPORTED_FROM_AGENT_ID],
         "ai:original"
-    );
-}
-
-#[tokio::test]
-async fn backfill_sweep_handles_zero_batch_embed_err_and_write_err() {
-    struct BackfillStore {
-        fail_write: bool,
-    }
-    #[async_trait]
-    impl crate::store::MemoryStoreCore for BackfillStore {
-        fn capabilities(&self) -> Capabilities {
-            Capabilities::DURABLE
-        }
-        async fn store(&self, _ctx: &CallerContext, m: &Memory) -> StoreResult<String> {
-            Ok(m.id.clone())
-        }
-        async fn get(&self, _ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
-            Err(StoreError::NotFound { id: id.to_string() })
-        }
-        async fn update(
-            &self,
-            _ctx: &CallerContext,
-            _id: &str,
-            _patch: UpdatePatch,
-        ) -> StoreResult<()> {
-            Ok(())
-        }
-        async fn delete(&self, _ctx: &CallerContext, id: &str) -> StoreResult<()> {
-            Err(StoreError::NotFound { id: id.to_string() })
-        }
-        async fn list(&self, _ctx: &CallerContext, _filter: &Filter) -> StoreResult<Vec<Memory>> {
-            Ok(vec![])
-        }
-        async fn search(
-            &self,
-            _ctx: &CallerContext,
-            _query: &str,
-            _filter: &Filter,
-        ) -> StoreResult<Vec<Memory>> {
-            Ok(vec![])
-        }
-        async fn verify(&self, _ctx: &CallerContext, id: &str) -> StoreResult<VerifyReport> {
-            Ok(VerifyReport {
-                memory_id: id.to_string(),
-                integrity_ok: true,
-                findings: vec![],
-                signature_verified: false,
-                cid_ok: None,
-                cid_mismatch: None,
-            })
-        }
-        async fn link(&self, _ctx: &CallerContext, _link: &MemoryLink) -> StoreResult<()> {
-            Ok(())
-        }
-        async fn list_links(&self, _ns: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
-            Ok(vec![])
-        }
-    }
-    #[async_trait]
-    impl crate::store::MemoryStoreBatchEmbed for BackfillStore {
-        async fn list_unembedded(
-            &self,
-            _ctx: &CallerContext,
-            _limit: usize,
-        ) -> StoreResult<Vec<(String, String, String)>> {
-            Ok(vec![("m1".to_string(), "t".to_string(), "c".to_string())])
-        }
-        async fn set_embeddings_batch(
-            &self,
-            _ctx: &CallerContext,
-            _entries: &[(String, Vec<f32>)],
-            _space: &str,
-        ) -> StoreResult<usize> {
-            if self.fail_write {
-                Err(StoreError::Backend(BoxBackendError::new("write fault")))
-            } else {
-                Ok(0)
-            }
-        }
-    }
-    impl crate::store::MemoryStoreSafety for BackfillStore {}
-    #[async_trait]
-    impl crate::store::MemoryStoreIdentity for BackfillStore {
-        async fn register_agent(
-            &self,
-            _ctx: &CallerContext,
-            _agent: &AgentRegistration,
-        ) -> StoreResult<()> {
-            Ok(())
-        }
-    }
-    impl crate::store::MemoryStoreCoordination for BackfillStore {}
-    impl crate::store::MemoryStoreGovernance for BackfillStore {}
-    #[async_trait]
-    impl crate::store::MemoryStoreArchivePortability for BackfillStore {
-        async fn read_atom_columns(
-            &self,
-            _ctx: &CallerContext,
-            _ids: &[String],
-        ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
-            Err(StoreError::UnsupportedCapability {
-                capability: "READ_ATOM_COLUMNS".to_string(),
-            })
-        }
-        async fn apply_atom_columns(
-            &self,
-            _ctx: &CallerContext,
-            _entries: &[crate::portability::dto::AtomColumnsDto],
-        ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
-            Err(StoreError::UnsupportedCapability {
-                capability: "APPLY_ATOM_COLUMNS".to_string(),
-            })
-        }
-        async fn import_rows(
-            &self,
-            _ctx: &CallerContext,
-            _req: AdminImportRequest,
-        ) -> StoreResult<AdminImportOutcome> {
-            Err(StoreError::UnsupportedCapability {
-                capability: "IMPORT_ROWS".to_string(),
-            })
-        }
-    }
-    impl crate::store::MemoryStoreIntrospectionKg for BackfillStore {}
-    impl crate::store::MemoryStoreCognition for BackfillStore {}
-    impl crate::store::MemoryStoreFederation for BackfillStore {}
-    impl MemoryStore for BackfillStore {}
-
-    struct FailingEmbedder;
-    impl crate::embeddings::Embed for FailingEmbedder {
-        fn embed(&self, _text: &str) -> anyhow::Result<Vec<f32>> {
-            anyhow::bail!("synthetic embed failure")
-        }
-        fn space_fingerprint(&self) -> String {
-            "failing-test-3".to_string()
-        }
-    }
-
-    let ctx = CallerContext::for_admin("backfill-cov");
-    let ok_emb = crate::embeddings::test_support::MockEmbedder::new_ollama();
-    // batch_size == 0 coerces to default, then set_embeddings_batch fails and stops.
-    assert_eq!(
-        run_embedding_backfill_on_store(&BackfillStore { fail_write: true }, &ctx, &ok_emb, 0)
-            .await,
-        0
-    );
-    // embed_batch error stops sweep cleanly without panicking.
-    assert_eq!(
-        run_embedding_backfill_on_store(
-            &BackfillStore { fail_write: false },
-            &ctx,
-            &FailingEmbedder,
-            4
-        )
-        .await,
-        0
     );
 }

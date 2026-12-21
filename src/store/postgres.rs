@@ -833,6 +833,13 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
 //       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
 const CURRENT_SCHEMA_VERSION: i32 = 109;
 
+/// Test-only accessor for [`CURRENT_SCHEMA_VERSION`] used by relocated schema
+/// parity integration tests (`tests/it_pg_pool_parity/postgres_cross_crate_parity_tests.rs`, #10749).
+#[cfg(any(test, feature = "test-support"))]
+pub const fn current_schema_version_for_test() -> i32 {
+    CURRENT_SCHEMA_VERSION
+}
+
 /// #3276 — process-global monotonic baseline for the record-stop re-check
 /// clock. [`std::time::Instant`] is monotonic and unaffected by wall-clock
 /// adjustments, so elapsed-millis since this baseline is a stable TTL clock.

@@ -960,5 +960,3 @@ mod core_tests;
 mod legacy_inbox_3401_tests;
 #[cfg(test)]
 mod namespace_read_scope_3505_tests;
-#[cfg(test)]
-mod sql_param_style_3507_tests;

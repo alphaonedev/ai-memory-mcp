@@ -768,8 +768,3 @@ impl From<crate::content_patch::PatchError> for MemoryError {
         Self::ValidationFailed(e.to_string())
     }
 }
-
-#[cfg(test)]
-mod arch_9_slug_tests;
-#[cfg(test)]
-mod core_tests;

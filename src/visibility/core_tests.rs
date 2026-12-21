@@ -176,87 +176,6 @@ fn empty_owner_not_visible_to_empty_caller_9356() {
 }
 
 #[test]
-fn caller_owns_for_mutation_1786() {
-    use crate::identity::owner_stamp::{
-        MutationSite, UnstampedMutationMode, funnel, metadata_admits_mutation_with_mode,
-    };
-    let site = MutationSite::sqlite(funnel::UPDATE);
-    // #3124 rule (e) census — the pre-#3124 pin "Unstamped row → ANYONE
-    // may mutate" is the `warn` (default) posture of the ONE predicate;
-    // `refuse` is its twin. Pinned through the explicit-mode seam so no
-    // lib test has to mutate the process environment.
-    let unstamped = mem_with_metadata(json!({}));
-    assert!(metadata_admits_mutation_with_mode(
-        &unstamped.metadata,
-        &unstamped.id,
-        "ai:alice",
-        false,
-        site,
-        UnstampedMutationMode::Warn
-    ));
-    assert!(!metadata_admits_mutation_with_mode(
-        &unstamped.metadata,
-        &unstamped.id,
-        "ai:alice",
-        false,
-        site,
-        UnstampedMutationMode::Refuse
-    ));
-    // #3124 R2 — a MALFORMED (non-string) owner is neither matched nor
-    // admitted as unstamped, in either posture (pre-#3124 `as_str()`
-    // treated it as unstamped → mutable by anyone).
-    let malformed = mem_with_metadata(json!({"agent_id": 123}));
-    for mode in [UnstampedMutationMode::Warn, UnstampedMutationMode::Refuse] {
-        assert!(!metadata_admits_mutation_with_mode(
-            &malformed.metadata,
-            &malformed.id,
-            "123",
-            false,
-            site,
-            mode
-        ));
-    }
-    // #3124 — an unstamped row is not an addressed inbox row: the inbox
-    // carve-out does not rescue it under `refuse` (the #1628 shape).
-    let unstamped_inbox = mem_with_metadata(json!({"target_agent_id": "ai:bob"}));
-    assert!(!metadata_admits_mutation_with_mode(
-        &unstamped_inbox.metadata,
-        &unstamped_inbox.id,
-        "ai:bob",
-        true,
-        site,
-        UnstampedMutationMode::Refuse
-    ));
-
-    // Self-owned → ok; cross-owner → REFUSED (the gap #1786 closes).
-    let alice = mem_with_metadata(json!({"agent_id": "ai:alice"}));
-    assert!(caller_owns_for_mutation(&alice, "ai:alice", false, site));
-    assert!(!caller_owns_for_mutation(&alice, "ai:bob", false, site));
-
-    // Daemon principal bypasses (curator / internal mutations).
-    assert!(caller_owns_for_mutation(
-        &alice,
-        crate::identity::sentinels::DAEMON_PRINCIPAL,
-        false,
-        site
-    ));
-
-    // Inbox carve-out applies ONLY when allow_inbox=true (delete-side).
-    let inbox = mem_with_metadata(json!({
-        "agent_id": "ai:alice",
-        "target_agent_id": "ai:bob"
-    }));
-    assert!(
-        !caller_owns_for_mutation(&inbox, "ai:bob", false, site),
-        "no inbox carve-out without allow_inbox"
-    );
-    assert!(
-        caller_owns_for_mutation(&inbox, "ai:bob", true, site),
-        "inbox recipient may mutate with allow_inbox"
-    );
-}
-
-#[test]
 fn legacy_owner_admits_read_is_unchanged_3124() {
     // The read-side predicate keeps the pre-#3124 semantics verbatim.
     assert!(legacy_owner_admits_read(
@@ -322,21 +241,6 @@ fn scope_agent_private_arm_is_keyed_on_the_caller_3386() {
     assert!(!is_visible_to_scope_agent(&m, "ai:bob", None));
     // DENIED — an identified caller who is not the owner.
     assert!(!is_visible_to_scope_agent(&m, "ai:alice", Some("ai:bob")));
-}
-
-#[test]
-fn scope_agent_preserves_legacy_inbox_recipient_3386() {
-    let mut m = mem_with_metadata(json!({
-        "agent_id": "ai:alice",
-        "recipient_agent_id": "ai:bob",
-    }));
-    m.namespace = format!("{}ai:bob", crate::LEGACY_INBOX_NAMESPACE_PREFIX);
-    assert!(is_visible_to_scope_agent(&m, "ai:bob", Some("ai:bob")));
-    assert!(!is_visible_to_scope_agent(&m, "ai:bob", Some("ai:eve")));
-    assert!(!is_visible_to_scope_agent(&m, "ai:bob", None));
-    // The existing private-inbox fallback is namespace-bound.
-    m.namespace = "team/notes".to_string();
-    assert!(!is_visible_to_scope_agent(&m, "ai:bob", Some("ai:bob")));
 }
 
 #[test]

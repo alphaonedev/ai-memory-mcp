@@ -456,7 +456,7 @@ fn action_id_segment(params: &Value) -> Result<&str, ForwardRouteError> {
 /// # Errors
 ///
 /// Forwards transport / encode failures from [`forward_to_http`].
-pub(super) fn forward_store_to_http(
+pub fn forward_store_to_http(
     forward_url: &str,
     params: &Value,
     mcp_client: Option<&str>,
@@ -497,7 +497,7 @@ pub(super) fn forward_store_to_http(
 ///
 /// Returns a structured error when the `id` param is missing/empty, agent-id
 /// resolution fails, or the forward transport / daemon returns non-2xx.
-pub(crate) fn forward_action_transition_to_http(
+pub fn forward_action_transition_to_http(
     forward_url: &str,
     params: &Value,
     mcp_client: Option<&str>,
@@ -546,7 +546,7 @@ pub(crate) fn forward_action_transition_to_http(
 ///
 /// Returns a structured error when agent-id resolution fails or the forward
 /// transport / daemon returns non-2xx.
-pub(crate) fn forward_signal_send_to_http(
+pub fn forward_signal_send_to_http(
     forward_url: &str,
     params: &Value,
     mcp_client: Option<&str>,
@@ -812,7 +812,3 @@ mod credential_to_sink_3711_tests {
 #[cfg(test)]
 #[path = "forward_key_9367_tests.rs"]
 mod forward_key_9367_tests;
-
-#[cfg(test)]
-#[path = "forward_key_daemon_9367_tests.rs"]
-mod forward_key_daemon_9367_tests;

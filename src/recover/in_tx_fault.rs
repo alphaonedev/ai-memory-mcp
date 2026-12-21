@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 /// What reaching the armed point does.
-pub(crate) enum Action {
+pub enum Action {
     /// Write `marker`, then `std::process::abort()`: no destructor, no
     /// rollback, no connection close. A SIGKILL between the statements.
     Abort { marker: PathBuf },
@@ -38,7 +38,7 @@ pub(crate) enum Action {
 static ARMED: Mutex<Vec<(String, Action)>> = Mutex::new(Vec::new());
 
 /// Arm the point for memory `id` only.
-pub(crate) fn arm(id: &str, action: Action) {
+pub fn arm(id: &str, action: Action) {
     ARMED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -46,7 +46,7 @@ pub(crate) fn arm(id: &str, action: Action) {
 }
 
 /// Disarm the point for memory `id`.
-pub(crate) fn disarm(id: &str) {
+pub fn disarm(id: &str) {
     ARMED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -56,7 +56,7 @@ pub(crate) fn disarm(id: &str) {
 /// Called by the update funnels between the patch and the transition. A
 /// no-op unless the point is armed for `id`. An observer runs with the
 /// registry locked, so it must not itself reach the point.
-pub(crate) fn patched_before_lifecycle(id: &str) {
+pub fn patched_before_lifecycle(id: &str) {
     let armed = ARMED.lock().unwrap_or_else(PoisonError::into_inner);
     let Some((_, action)) = armed.iter().find(|(armed, _)| armed == id) else {
         return;
@@ -72,21 +72,21 @@ pub(crate) fn patched_before_lifecycle(id: &str) {
 
 /// Env var naming the role a re-executed test plays. Read, never set, in
 /// the test process: the parent passes it only to the child's `Command`.
-pub(crate) const CHILD_ROLE_ENV: &str = "AI_MEMORY_TEST_3152_CHILD_ROLE";
+pub const CHILD_ROLE_ENV: &str = "AI_MEMORY_TEST_3152_CHILD_ROLE";
 /// Env var carrying the sqlite database path the child acts on.
-pub(crate) const CHILD_DB_ENV: &str = "AI_MEMORY_TEST_3152_CHILD_DB";
+pub const CHILD_DB_ENV: &str = "AI_MEMORY_TEST_3152_CHILD_DB";
 /// Env var carrying the memory id the child updates.
-pub(crate) const CHILD_ID_ENV: &str = "AI_MEMORY_TEST_3152_CHILD_ID";
+pub const CHILD_ID_ENV: &str = "AI_MEMORY_TEST_3152_CHILD_ID";
 /// Env var carrying the file the child writes just before aborting.
-pub(crate) const CHILD_MARKER_ENV: &str = "AI_MEMORY_TEST_3152_CHILD_MARKER";
+pub const CHILD_MARKER_ENV: &str = "AI_MEMORY_TEST_3152_CHILD_MARKER";
 
 /// Is this process a child re-executed to play `role`?
-pub(crate) fn child_role_is(role: &str) -> bool {
+pub fn child_role_is(role: &str) -> bool {
     std::env::var(CHILD_ROLE_ENV).is_ok_and(|r| r == role)
 }
 
 /// A variable the parent must have passed to a #3152 child.
-pub(crate) fn child_var(key: &str) -> String {
+pub fn child_var(key: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| panic!("{key} must be set in a #3152 child"))
 }
 
@@ -97,7 +97,7 @@ const SIGABRT: i32 = 6;
 /// The child died AT the fault point: by `SIGABRT`, after writing `marker`
 /// with the id it was updating.
 #[cfg(unix)]
-pub(crate) fn assert_aborted_at_fault_point(
+pub fn assert_aborted_at_fault_point(
     out: &std::process::Output,
     marker: &std::path::Path,
     id: &str,

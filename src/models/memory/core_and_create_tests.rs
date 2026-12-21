@@ -397,36 +397,6 @@ fn create_memory_defaults_tier_to_mid() {
 }
 
 #[test]
-fn create_memory_defaults_namespace_to_global() {
-    // #1590 — the serde default now consults the process-wide
-    // operator-configured default namespace; hold the test gate so
-    // a concurrently-running #1590 seeding test can't bleed into
-    // this unconfigured-deployment assertion.
-    let _gate = crate::config::lock_configured_default_namespace_for_test();
-    crate::config::set_configured_default_namespace(None);
-    let cm: CreateMemory = serde_json::from_value(cm_minimal()).unwrap();
-    assert_eq!(cm.namespace, "global");
-}
-
-/// #1590 regression — with an operator-configured
-/// `[storage].default_namespace` seeded at boot, an HTTP
-/// `CreateMemory` body that omits `namespace` lands in the
-/// configured namespace instead of the compiled `"global"`.
-/// An explicit body `namespace` still wins.
-#[test]
-fn create_memory_namespace_default_honours_configured_1590() {
-    let _gate = crate::config::lock_configured_default_namespace_for_test();
-    crate::config::set_configured_default_namespace(Some("alphaone".to_string()));
-    let cm: CreateMemory = serde_json::from_value(cm_minimal()).unwrap();
-    assert_eq!(cm.namespace, "alphaone", "#1590: configured default wins");
-    let mut v = cm_minimal();
-    v["namespace"] = serde_json::json!("explicit-ns");
-    let cm: CreateMemory = serde_json::from_value(v).unwrap();
-    assert_eq!(cm.namespace, "explicit-ns", "explicit body value wins");
-    crate::config::set_configured_default_namespace(None);
-}
-
-#[test]
 fn create_memory_defaults_priority_to_5() {
     // Lines 181-183.
     let cm: CreateMemory = serde_json::from_value(cm_minimal()).unwrap();

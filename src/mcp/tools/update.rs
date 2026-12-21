@@ -493,7 +493,7 @@ fn handle_update_inner(
             // v1.0.0 #1834 — opt-in valid_until patch (valid_from immutable).
             valid_until,
         )?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::recover::in_tx_fault::patched_before_lifecycle(&resolved_id);
         // v0.8.0 Pillar 2 (#1709) — lifecycle transition enforcement. When
         // the caller supplies a `lifecycle_state` that DIFFERS from the

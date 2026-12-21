@@ -52,27 +52,6 @@ async fn default_store_batch_refuses_rather_than_approximating_atomicity_2638() 
 }
 
 #[tokio::test]
-async fn default_update_embedding_refuses_rather_than_dropping_the_vector_3242() {
-    let s = MinimalStore;
-    let ctx = CallerContext::for_agent("alice");
-    match s
-        .update_embedding(
-            &ctx,
-            "any",
-            Some(&[0.5_f32]),
-            &crate::embeddings::embedding_space_fingerprint("test-space"),
-        )
-        .await
-    {
-        Err(StoreError::UnsupportedCapability { capability }) => {
-            assert_eq!(capability, "UPDATE_EMBEDDING");
-        }
-        Err(other) => panic!("expected UnsupportedCapability, got: {other}"),
-        Ok(()) => panic!("returned success while discarding the embedding"),
-    }
-}
-
-#[tokio::test]
 async fn default_execute_pending_action_unsupported() {
     let s = MinimalStore;
     let ctx = CallerContext::for_agent("alice");
@@ -172,7 +151,7 @@ async fn default_v07_v08_capability_methods_report_documented_defaults() {
     ));
     assert!(matches!(
         s.list_recall_observations(
-            crate::observations::ObservationScope::All,
+            crate::store::sal_signals::ObservationScope::All,
             None,
             None,
             None,
@@ -351,7 +330,8 @@ async fn default_apply_remote_deletion_true_on_ok_false_on_notfound() {
             &self,
             _ctx: &crate::store::CallerContext,
             _ids: &[String],
-        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        ) -> crate::store::StoreResult<Vec<crate::store::sal_portability_dto::AtomColumnsDto>>
+        {
             Err(crate::store::StoreError::UnsupportedCapability {
                 capability: "READ_ATOM_COLUMNS".to_string(),
             })
@@ -360,8 +340,8 @@ async fn default_apply_remote_deletion_true_on_ok_false_on_notfound() {
         async fn apply_atom_columns(
             &self,
             _ctx: &crate::store::CallerContext,
-            _entries: &[crate::portability::dto::AtomColumnsDto],
-        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            _entries: &[crate::store::sal_portability_dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<crate::store::sal_portability_dto::AtomColumnsApplied>
         {
             Err(crate::store::StoreError::UnsupportedCapability {
                 capability: "APPLY_ATOM_COLUMNS".to_string(),

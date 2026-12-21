@@ -27,6 +27,14 @@ pub(crate) use common::tmp_retain;
 mod a2a_standard_8444_common;
 
 #[allow(unused_imports)]
+#[path = "../common/sandboxed_child.rs"]
+mod sandboxed_child;
+
+#[allow(unused_imports)]
+#[path = "../common/forward_key_daemon_9367_harness.rs"]
+mod forward_key_daemon_9367_harness;
+
+#[allow(unused_imports)]
 #[path = "../common/cfg_test_modules.rs"]
 mod cfg_test_modules;
 
@@ -97,6 +105,8 @@ mod failure_injection_enospc;
 )]
 #[cfg(feature = "sal-postgres")]
 mod fold_a2a1_6_remaining_substrate;
+#[cfg(feature = "sal-postgres")]
+mod forward_key_daemon_9367_pg;
 #[allow(
     clippy::cast_possible_wrap,
     clippy::doc_markdown,

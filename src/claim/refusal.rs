@@ -137,19 +137,4 @@ mod tests {
         );
         assert_eq!(RefusalClaim::would_be_memory_kind(), MemoryKind::Claim);
     }
-
-    /// The projection is the live constructor behind `GovernanceRefusal`'s
-    /// `Display`, so the rendered error is byte-identical whether or not it
-    /// routes through the projection (the anchor is wired, not floating).
-    #[test]
-    fn display_is_byte_identical_through_the_projection() {
-        let r = sample();
-        let c = RefusalClaim::of_refusal(&r);
-        let via_projection = crate::governance::deny_message(
-            &c.action,
-            crate::governance::DenyGate::Governance,
-            &c.reason,
-        );
-        assert_eq!(via_projection, r.to_string());
-    }
 }

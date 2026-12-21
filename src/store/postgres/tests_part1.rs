@@ -136,7 +136,7 @@ fn only_lock_contention_errors_are_retried_2614() {
     ];
     for detail in contention {
         let e = StoreError::BackendUnavailable {
-            backend: crate::storage::schema_guard::BACKEND_POSTGRES.to_string(),
+            backend: crate::store::sal_schema::BACKEND_POSTGRES.to_string(),
             sqlstate: None,
             detail: detail.to_string(),
         };
@@ -156,7 +156,7 @@ fn only_lock_contention_errors_are_retried_2614() {
     ];
     for detail in permanent {
         let e = StoreError::BackendUnavailable {
-            backend: crate::storage::schema_guard::BACKEND_POSTGRES.to_string(),
+            backend: crate::store::sal_schema::BACKEND_POSTGRES.to_string(),
             sqlstate: None,
             detail: detail.to_string(),
         };
@@ -178,7 +178,7 @@ fn only_lock_contention_errors_are_retried_2614() {
     // deadline — converting the brick this fix removes into the
     // crash-loop it also refuses to create.
     let exhausted = StoreError::BackendUnavailable {
-        backend: crate::storage::schema_guard::BACKEND_POSTGRES.to_string(),
+        backend: crate::store::sal_schema::BACKEND_POSTGRES.to_string(),
         sqlstate: None,
         detail: format!(
             "{DDL_BUDGET_EXHAUSTED_MARKER} REFUSING to boot: schema migration v57 \
