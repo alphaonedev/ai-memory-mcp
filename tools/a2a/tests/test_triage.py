@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from unittest import mock
 
 from a2alib import memory, proc, triage
 
@@ -59,13 +60,16 @@ class ParseTest(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(triage.parse_command_output(raw), expected)
 
-    def test_state_is_scrubbed_bounded_and_one_line(self):
-        text = triage.triage_state("t\nitle", "token=abc123def password: hunter2 " + "x" * 5000)
-        self.assertNotIn("abc123def", text)
-        self.assertNotIn("hunter2", text)
+    def test_state_is_bounded_and_one_line(self):
+        text = triage.triage_state("t\nitle", "build green " + "x " * 5000)
         self.assertNotIn("\n", text)
         self.assertEqual(len(text), triage.TRIAGE_STATE_CHARS)
-        self.assertTrue(text.startswith("t itle | token=[redacted] password: [redacted] x"))
+        self.assertTrue(text.startswith("t itle | build green x"))
+
+    def test_a_detector_failure_withholds(self):
+        with mock.patch.object(triage.suspicion, "reason", side_effect=RuntimeError("detector failed")):
+            self.assertTrue(triage.suspicious("build green", "all checks ran"))
+        self.assertFalse(triage.suspicious("build green", "all checks ran"))
 
 
 class HookTest(support.ScratchCase):

@@ -3,14 +3,20 @@
 Triage is a pluggable hook (config [triage]): `none`, `jev` (a Jev-compatible classifier run with a state file and a
 question file) or `command` (any program that reads one JSON request on stdin and prints one JSON answer). It is
 advice only and fails safe: an absent, slow, failing or unsure hook, or an answer that does not parse, means deliver.
-The text a hook sees is sanitised, credential-scrubbed and cut to TRIAGE_STATE_CHARS.
+
+Withhold on suspicion: before a hook sees anything, the title and the body go through a deliberately broad detector
+(a2alib.suspicion). A message that may hold a credential in any form, or whose text cannot be checked, is never shown
+to the hook: it is delivered at once with the reason WITHHELD_REASON. Nothing is located or masked, so no spelling of a
+credential can slip past a masker into an external classifier; the cost is that some ordinary messages skip triage and
+are delivered directly, which is the safe direction. A clean message reaches the hook one-lined and cut to
+TRIAGE_STATE_CHARS.
 """
 
 import dataclasses
 import json
 import math
 
-from . import state, text as textmod
+from . import state, suspicion, text as textmod
 
 CHOICES = ("action", "status", "noise")
 QUESTION_ID = "cls"
@@ -35,6 +41,7 @@ INSTRUCTIONS = ("Classify the notification in `state` for its recipient, an agen
 DELIVER = "deliver"
 DIGEST = "digest"
 NOISE = "noise"
+WITHHELD_REASON = "triage: withheld (suspicion)"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -45,9 +52,20 @@ class Verdict:
     confidence: float
 
 
+WITHHELD = Verdict(choice="withheld", confidence=0.0)
+
+
 def triage_state(title, content):
-    """The text a triage hook sees: sanitised, scrubbed, bounded."""
-    return textmod.scrub(textmod.one_line(title + SEPARATOR + content))[:TRIAGE_STATE_CHARS]
+    """The text a triage hook sees: one line, bounded. Only ever built for a message the detector found clean."""
+    return textmod.one_line(title + SEPARATOR + content)[:TRIAGE_STATE_CHARS]
+
+
+def suspicious(title, content):
+    """True unless both the title and the body are clean; a detector failure counts as suspicious (fail closed)."""
+    try:
+        return suspicion.reason(title) is not None or suspicion.reason(content) is not None
+    except Exception:  # noqa: BLE001 - an unexpected detector failure withholds, never shows the body
+        return True
 
 
 def question():
@@ -95,7 +113,7 @@ def parse_command_output(raw):
 
 
 class Triage:
-    """The configured hook. classify() never raises: every failure is None (deliver)."""
+    """The configured hook. classify() never raises: a suspicious message is WITHHELD, every failure is None."""
 
     def __init__(self, config, runner):
         self.config, self.runner = config, runner
@@ -104,6 +122,8 @@ class Triage:
     def classify(self, title, content):
         if self.kind == "none":
             return None
+        if suspicious(title, content):
+            return WITHHELD
         try:
             if self.kind == "jev":
                 return self._jev(triage_state(title, content))
@@ -150,6 +170,8 @@ def decide(message, verdict, config):
     """(DELIVER | DIGEST | NOISE, reason). Anything unusable or unsure means deliver."""
     if bypasses(message, config.authority):
         return DELIVER, "bypass"
+    if verdict is WITHHELD:
+        return DELIVER, WITHHELD_REASON
     if verdict is None:
         return DELIVER, "no-triage"
     if verdict.choice == "action":
