@@ -529,7 +529,7 @@ const PRIVATE_FILE_MODE: u32 = 0o600;
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 
 fn scratch() -> tempfile::TempDir {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs/private-export-8592-8593");
+    let root = crate::workspace_paths::workspace_local_runs().join("private-export-8592-8593");
     fs::create_dir_all(&root).unwrap();
     tempfile::tempdir_in(root).unwrap()
 }

@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn emit_inference_egress_refusal_appends_a_row() {
         // Fresh db under .local-runs (no-/tmp HARD RULE).
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+        let dir = crate::workspace_paths::workspace_local_runs();
         std::fs::create_dir_all(&dir).expect("mkdir .local-runs");
         let path = dir.join(format!("egress-refusal-{}.db", uuid::Uuid::new_v4()));
         let conn = crate::db::open(&path).expect("open db");
@@ -182,7 +182,7 @@ mod tests {
                 "posture".to_string()
             )
         );
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+        let dir = crate::workspace_paths::workspace_local_runs();
         std::fs::create_dir_all(&dir).expect("mkdir .local-runs");
         let path = dir.join(format!("egress-no-decision-{}.db", uuid::Uuid::new_v4()));
         drop(crate::db::open(&path).expect("create db"));

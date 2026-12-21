@@ -91,7 +91,7 @@ fn key_missing_from_anchor_or_owned_by_another_agent_is_named_10086() {
 
 /// Scratch directory for the loader tests (never /tmp).
 pub(super) fn anchor_dir() -> tempfile::TempDir {
-    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs/anchor_10086");
+    let scratch = crate::workspace_paths::workspace_local_runs().join("anchor_10086");
     std::fs::create_dir_all(&scratch).expect("scratch");
     let mut b = tempfile::Builder::new();
     #[cfg(unix)]
@@ -338,14 +338,19 @@ fn no_verify_path_reads_a_key_from_the_database_ratchet_10086() {
             1,
         ),
     ];
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = crate::workspace_paths::workspace_root();
+    let src_roots = crate::workspace_paths::workspace_source_roots(&root);
+    assert!(
+        !src_roots.is_empty(),
+        "workspace_source_roots must not be empty"
+    );
     let mut files = Vec::new();
-    let mut stack = vec![
-        root.join("src"),
+    let mut stack = src_roots;
+    stack.extend([
         root.join("tests"),
         root.join("benches"),
         root.join("examples"),
-    ];
+    ]);
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
@@ -367,11 +372,12 @@ fn no_verify_path_reads_a_key_from_the_database_ratchet_10086() {
     let mut builders = Vec::new();
     let mut readers = Vec::new();
     for path in &files {
-        let rel = path
-            .strip_prefix(root)
+        let repo_rel = path
+            .strip_prefix(&root)
             .expect("under root")
             .to_string_lossy()
             .replace('\\', "/");
+        let logical = crate::workspace_paths::normalize_workspace_src_rel(&repo_rel);
         let text = std::fs::read_to_string(path).expect("read source");
         let code: String = text
             .lines()
@@ -379,21 +385,21 @@ fn no_verify_path_reads_a_key_from_the_database_ratchet_10086() {
             .collect::<Vec<_>>()
             .join("\n");
         let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-        if compact.contains("VerifyInput{") && !CONSTRUCTS_VERIFY_INPUT.contains(&rel.as_str()) {
-            builders.push(rel.clone());
+        if compact.contains("VerifyInput{") && !CONSTRUCTS_VERIFY_INPUT.contains(&logical) {
+            builders.push(repo_rel.clone());
         }
-        if rel.starts_with("src/storage/row_attest/")
-            && rel != "src/storage/row_attest/tests.rs"
-            && !rel.starts_with("src/storage/row_attest/tests/")
+        if logical.starts_with("src/storage/row_attest/")
+            && logical != "src/storage/row_attest/tests.rs"
+            && !logical.starts_with("src/storage/row_attest/tests/")
         {
             for reader in DB_KEY_READERS {
                 let n = compact.matches(reader).count();
                 let allowed = ARM_SITE
                     .iter()
-                    .find(|(f, r, _)| *f == rel && r == reader)
+                    .find(|(f, r, _)| *f == logical && r == reader)
                     .map_or(0, |(_, _, c)| *c);
                 if n != allowed {
-                    readers.push(format!("{rel}: {reader} x{n} (allowed {allowed})"));
+                    readers.push(format!("{repo_rel}: {reader} x{n} (allowed {allowed})"));
                 }
             }
         }

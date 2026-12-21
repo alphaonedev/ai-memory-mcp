@@ -141,9 +141,10 @@ fn names_on_line(line: &str) -> Vec<&'static str> {
 fn unlisted_names(files: &[(String, String)]) -> Vec<String> {
     let mut found = Vec::new();
     for (path, text) in files {
-        let permit = ALLOWLIST.iter().find(|p| p.path == path);
+        let logical = crate::workspace_paths::normalize_workspace_src_rel(path);
+        let permit = ALLOWLIST.iter().find(|p| p.path == logical);
         let lines: Vec<&str> = text.lines().collect();
-        let tests_start = if path == FAIL_CLOSED_PATH {
+        let tests_start = if logical == FAIL_CLOSED_PATH {
             let start = lines.iter().position(|l| l.trim_end() == "mod tests {");
             if start.is_none() {
                 found.push(format!("{path}: no `mod tests {{` line found"));
@@ -201,12 +202,14 @@ fn read_tree(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
 }
 
 fn whole_tree() -> Vec<(String, String)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = crate::workspace_paths::workspace_root();
     let mut files = Vec::new();
-    read_tree(root, root, &mut files);
+    read_tree(&root, &root, &mut files);
     assert!(files.len() > 100, "the scan must see the whole tree");
     assert!(
-        files.iter().any(|(p, _)| p == FAIL_CLOSED_PATH),
+        files.iter().any(
+            |(p, _)| crate::workspace_paths::normalize_workspace_src_rel(p) == FAIL_CLOSED_PATH
+        ),
         "the scan must see {FAIL_CLOSED_PATH}"
     );
     files
@@ -232,10 +235,18 @@ fn every_allowlist_entry_is_used_and_explained_7321() {
     let files = whole_tree();
     for permit in &ALLOWLIST {
         assert!(!permit.reason.is_empty(), "{} has no reason", permit.path);
-        let (_, text) = files
+        let matches: Vec<_> = files
             .iter()
-            .find(|(p, _)| p == permit.path)
-            .unwrap_or_else(|| panic!("allowlisted file {} is gone", permit.path));
+            .filter(|(p, _)| crate::workspace_paths::normalize_workspace_src_rel(p) == permit.path)
+            .collect();
+        assert_eq!(
+            matches.len(),
+            1,
+            "allowlisted file {} expected once, found {:?}",
+            permit.path,
+            matches.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>()
+        );
+        let (_, text) = matches[0];
         for name in permit.names {
             assert!(
                 text.lines().any(|l| names_on_line(l).contains(name)),

@@ -8,12 +8,10 @@ use crate::egress::{EgressClass, InferenceEgressMode};
 
 #[test]
 fn refused_probe_reports_an_unrecorded_refusal_in_the_note_9175() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join(".local-runs")
-        .join(format!(
-            "doctor-audit-unrecorded-9175-{}",
-            uuid::Uuid::new_v4()
-        ));
+    let dir = crate::workspace_paths::workspace_local_runs().join(format!(
+        "doctor-audit-unrecorded-9175-{}",
+        uuid::Uuid::new_v4()
+    ));
     std::fs::create_dir_all(&dir).expect("mkdir scratch");
     let missing = dir.join("vanished.db");
     let target = "https://llm.example.invalid/v1";

@@ -298,7 +298,12 @@ fn ensure_autocommit_rolls_back_an_unguarded_transaction() {
 /// (`db_op` sweep tests that *must* open an unguarded BEGIN).
 #[test]
 fn no_raw_sql_begin_immediate_outside_allowlisted_sites_3163() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let ws_root = crate::workspace_paths::workspace_root();
+    let src_roots = crate::workspace_paths::workspace_source_roots(&ws_root);
+    assert!(
+        !src_roots.is_empty(),
+        "#3163: workspace_source_roots must not be empty"
+    );
     let allow = [
         "storage/connection.rs",
         "storage/connection/write_txn.rs",
@@ -307,24 +312,49 @@ fn no_raw_sql_begin_immediate_outside_allowlisted_sites_3163() {
         "handlers/transport.rs",
     ];
     let mut hits = Vec::new();
-    fn walk(dir: &std::path::Path, hits: &mut Vec<String>, allow: &[&str], root: &std::path::Path) {
+    let mut scanned = 0_usize;
+    let mut allow_matches: std::collections::BTreeMap<&'static str, Vec<String>> =
+        std::collections::BTreeMap::new();
+    fn walk(
+        dir: &std::path::Path,
+        ws_root: &std::path::Path,
+        src_root: &std::path::Path,
+        allow: &[&'static str],
+        hits: &mut Vec<String>,
+        scanned: &mut usize,
+        allow_matches: &mut std::collections::BTreeMap<&'static str, Vec<String>>,
+    ) {
         let Ok(rd) = std::fs::read_dir(dir) else {
             return;
         };
         for ent in rd.flatten() {
             let path = ent.path();
             if path.is_dir() {
-                walk(&path, hits, allow, root);
+                walk(
+                    &path,
+                    ws_root,
+                    src_root,
+                    allow,
+                    hits,
+                    scanned,
+                    allow_matches,
+                );
                 continue;
             }
             if path.extension().and_then(|e| e.to_str()) != Some("rs") {
                 continue;
             }
+            *scanned += 1;
             let rel = path
-                .strip_prefix(root)
+                .strip_prefix(src_root)
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
-            if allow.iter().any(|a| rel == *a) {
+            let repo_rel = path
+                .strip_prefix(ws_root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| rel.clone());
+            if let Some(&allowed) = allow.iter().find(|a| rel == **a) {
+                allow_matches.entry(allowed).or_default().push(repo_rel);
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&path) else {
@@ -335,12 +365,33 @@ fn no_raw_sql_begin_immediate_outside_allowlisted_sites_3163() {
                     && (line.contains("SQL_BEGIN_IMMEDIATE")
                         || line.contains("SQL_BEGIN_EXCLUSIVE"))
                 {
-                    hits.push(format!("{rel}:{}:{line}", i + 1));
+                    hits.push(format!("{repo_rel}:{}:{line}", i + 1));
                 }
             }
         }
     }
-    walk(&root, &mut hits, &allow, &root);
+    for src_root in &src_roots {
+        walk(
+            src_root,
+            &ws_root,
+            src_root,
+            &allow,
+            &mut hits,
+            &mut scanned,
+            &mut allow_matches,
+        );
+    }
+    assert!(
+        scanned > 100,
+        "#3163: expected >100 scanned .rs files, got {scanned}"
+    );
+    for (allowed, matched_paths) in &allow_matches {
+        assert!(
+            matched_paths.len() <= 1,
+            "#3163: allowlisted entry `{allowed}` matched multiple workspace files \
+             (would silently widen raw SQL_BEGIN_* allowlist): {matched_paths:?}"
+        );
+    }
     assert!(
         hits.is_empty(),
         "raw execute_batch(SQL_BEGIN_*) outside allow-listed sites (#3163):\n{}",
@@ -348,17 +399,25 @@ fn no_raw_sql_begin_immediate_outside_allowlisted_sites_3163() {
     );
     // #5461: the DEFERRED verb constant was removed by #5084, so the walk
     // above can no longer match it. The primitive file is allow-listed, so
-    // pin its absence directly; the needle is split so this test does not
-    // match itself.
+    // pin its absence directly across EVERY matching source root; the needle
+    // is split so this test does not match itself.
     let needle = ["SQL_BEGIN_", "DEFERRED"].concat();
     for rel in ["storage/connection.rs", "storage/connection/write_txn.rs"] {
-        let own =
-            std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        let matches = crate::workspace_paths::find_all_workspace_src_files(&ws_root, rel);
         assert!(
-            !own.contains(&needle),
-            "{needle} in {rel} was removed by #5084; re-introducing a DEFERRED transaction \
-             verb needs a fresh allowlist decision (#3163, #5084, #5461)"
+            !matches.is_empty(),
+            "#5461: expected at least one `{rel}` under workspace source roots"
         );
+        for path in matches {
+            let own = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            assert!(
+                !own.contains(&needle),
+                "{needle} in {} was removed by #5084; re-introducing a DEFERRED transaction \
+                 verb needs a fresh allowlist decision (#3163, #5084, #5461)",
+                path.display()
+            );
+        }
     }
 }
 

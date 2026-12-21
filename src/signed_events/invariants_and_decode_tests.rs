@@ -51,9 +51,12 @@ fn payload_hash_known_vector() {
 /// `signed_events.rs`, the MCP/HTTP handlers, etc.).
 #[test]
 fn append_only_invariant_no_mutators_in_src() {
-    use std::path::Path;
-
-    let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let ws_root = crate::workspace_paths::workspace_root();
+    let src_roots = crate::workspace_paths::workspace_source_roots(&ws_root);
+    assert!(
+        !src_roots.is_empty(),
+        "workspace_source_roots must not be empty"
+    );
     // Two forbidden patterns. We split each into halves and
     // concat at runtime so the grep still flags real call sites
     // even if a future contributor copy-pastes a literal needle
@@ -64,8 +67,8 @@ fn append_only_invariant_no_mutators_in_src() {
     ];
     // Files allowed to contain the v34 backfill UPDATE — these
     // are the migration paths described in the doc comment above.
-    // Path matching is by suffix so the test passes on every
-    // OS / working-directory layout.
+    // Matched by canonical logical `src/...` path across all workspace
+    // source roots so single-crate and Stage-A layouts match identically.
     let migration_carveouts: [&str; 2] = [
         "src/storage/migrations/backup_and_backfill.rs",
         "src/store/postgres/migrations_v27_v42.rs",
@@ -74,26 +77,35 @@ fn append_only_invariant_no_mutators_in_src() {
     // mutate `signed_events` to verify tamper detection.
     let test_tamper_carveouts: [&str; 1] = ["src/portability/import_lineage_rebind_10027_tests.rs"];
     let mut hits: Vec<String> = Vec::new();
-    walk_rs_files(&src_root, &mut |path, contents| {
-        // Skip the v34 backfill UPDATE in migration paths.
-        let path_str = path.to_string_lossy().replace('\\', "/");
-        if test_tamper_carveouts.iter().any(|c| path_str.ends_with(c)) {
-            return;
-        }
-        let is_carveout = migration_carveouts.iter().any(|c| path_str.ends_with(c));
-        let stripped = strip_rust_comments(contents);
-        for needle in &forbidden {
-            if !stripped.contains(needle.as_str()) {
-                continue;
+    let mut scanned = 0_usize;
+    for src_root in &src_roots {
+        walk_rs_files(src_root, &mut |path, contents| {
+            scanned += 1;
+            let logical = crate::workspace_paths::logical_src_rel(src_root, path)
+                .expect("walked path under src_root");
+            // Skip the v34 backfill UPDATE in migration paths.
+            if test_tamper_carveouts.contains(&logical.as_str()) {
+                return;
             }
-            if is_carveout && needle.starts_with("UPDATE") {
-                // Carve-out: backfill is allowed to UPDATE.
-                // DELETE FROM is still flagged.
-                continue;
+            let is_carveout = migration_carveouts.contains(&logical.as_str());
+            let stripped = strip_rust_comments(contents);
+            for needle in &forbidden {
+                if !stripped.contains(needle.as_str()) {
+                    continue;
+                }
+                if is_carveout && needle.starts_with("UPDATE") {
+                    // Carve-out: backfill is allowed to UPDATE.
+                    // DELETE FROM is still flagged.
+                    continue;
+                }
+                hits.push(format!("{}: {}", path.display(), needle));
             }
-            hits.push(format!("{}: {}", path.display(), needle));
-        }
-    });
+        });
+    }
+    assert!(
+        scanned > 100,
+        "append-only invariant scan must see the whole source tree (got {scanned} files)"
+    );
     assert!(
         hits.is_empty(),
         "found forbidden mutator(s) on signed_events: {hits:?} \

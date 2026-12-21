@@ -53,8 +53,7 @@ fn synthetic_key() -> String {
 
 /// Scratch dir under the clone (never /tmp).
 fn scratch(cell: &str) -> std::path::PathBuf {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(".local-runs")
+    let dir = crate::workspace_paths::workspace_local_runs()
         .join("9367")
         .join(format!("{cell}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

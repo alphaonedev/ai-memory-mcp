@@ -35,6 +35,8 @@ pub mod tag;
 pub mod tokens;
 pub mod tool_names;
 pub(crate) mod vocab;
+#[cfg(any(test, feature = "test-support"))]
+pub mod workspace_paths;
 pub mod write_clock;
 
 #[allow(unused_imports)]

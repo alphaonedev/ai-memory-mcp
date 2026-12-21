@@ -399,12 +399,18 @@ mod tests {
             ),
             (
                 "src/store/postgres_parity.rs",
-                include_str!("../store/postgres_parity.rs"),
+                include_str!(concat!(
+                    env!("AI_MEMORY_WORKSPACE_ROOT"),
+                    "/src/store/postgres_parity.rs"
+                )),
                 &["pub(crate) async fn evict_tombstone_and_erase_in_tx"],
             ),
             (
                 "src/store/postgres/erasure.rs",
-                include_str!("../store/postgres/erasure.rs"),
+                include_str!(concat!(
+                    env!("AI_MEMORY_WORKSPACE_ROOT"),
+                    "/src/store/postgres/erasure.rs"
+                )),
                 &[
                     "pub(super) const SQL_CRYPTO_ERASE_ENVELOPE_BY_ID",
                     "pub(super) async fn pg_tombstone_and_erase_in_tx",
@@ -665,8 +671,8 @@ mod tests {
     /// erase doc fails either way.
     #[test]
     fn docs_describing_erase_list_every_erasable_version_8315() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let found = match docs_census_8315(root) {
+        let root = crate::workspace_paths::workspace_root();
+        let found = match docs_census_8315(&root) {
             Ok(found) => found,
             Err(reason) => {
                 eprintln!("skipped: {reason}");

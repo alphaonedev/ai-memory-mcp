@@ -588,8 +588,7 @@ mod tests {
         let _g = env_var_lock();
         super::sections_tests::scrub_llm_env();
         // Tempdir under .local-runs (project HARD rule: no /tmp).
-        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".local-runs")
+        let base = crate::workspace_paths::workspace_local_runs()
             .join(format!("test-1146-perms-{}", super::env_consts::test_pid()));
         std::fs::create_dir_all(&base).unwrap();
         let key_path = base.join("xai.key");
@@ -625,12 +624,10 @@ mod tests {
         let _g = env_var_lock();
         super::sections_tests::scrub_llm_env();
         super::sections_tests::scrub_embed_env();
-        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".local-runs")
-            .join(format!(
-                "test-1598-perms-lax-{}",
-                super::env_consts::test_pid()
-            ));
+        let base = crate::workspace_paths::workspace_local_runs().join(format!(
+            "test-1598-perms-lax-{}",
+            super::env_consts::test_pid()
+        ));
         std::fs::create_dir_all(&base).unwrap();
         let key_path = base.join("embed.key");
         std::fs::write(&key_path, "leaky-embed-key\n").unwrap();

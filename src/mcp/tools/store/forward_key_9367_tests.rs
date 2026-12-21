@@ -660,10 +660,69 @@ fn every_forward_site_goes_through_the_one_funnel_9367() {
         4,
         "forward_as_agent: the definition plus the three forward sites"
     );
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let builders: Vec<String> = production_sources(root)
+    let root = crate::workspace_paths::workspace_root();
+    let src_roots = crate::workspace_paths::workspace_source_roots(&root);
+    assert!(
+        !src_roots.is_empty(),
+        "workspace_source_roots must not be empty"
+    );
+    let mut all_prod: Vec<(String, String)> = Vec::new();
+    for src_root in &src_roots {
+        let crate_root = src_root
+            .parent()
+            .expect("source root has parent crate directory");
+        if crate_root == root {
+            all_prod.extend(production_sources(crate_root));
+        } else {
+            fn walk_member_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+                for entry in std::fs::read_dir(dir).expect("read_dir member src") {
+                    let path = entry.expect("dir entry").path();
+                    let meta = std::fs::symlink_metadata(&path).expect("stat member path");
+                    assert!(
+                        !meta.file_type().is_symlink(),
+                        "refusing symlink in member crate: {}",
+                        path.display()
+                    );
+                    if meta.file_type().is_dir() {
+                        walk_member_rs(&path, out);
+                    } else if path.extension().is_some_and(|e| e == "rs") {
+                        out.push(path);
+                    }
+                }
+            }
+            let mut paths = Vec::new();
+            walk_member_rs(src_root, &mut paths);
+            paths.sort();
+            let member_files: Vec<(String, String)> = paths
+                .iter()
+                .map(|p| {
+                    let logical = crate::workspace_paths::logical_src_rel(src_root, p)
+                        .expect("member path under src_root");
+                    let text = std::fs::read_to_string(p)
+                        .unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+                    (logical, text)
+                })
+                .collect();
+            let test_only = cfg_test_declared_files(&member_files);
+            for (path, (logical, text)) in paths.iter().zip(member_files) {
+                if test_only.contains(&logical) {
+                    continue;
+                }
+                let repo_rel = path
+                    .strip_prefix(&root)
+                    .expect("member path under workspace root")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                all_prod.push((repo_rel, strip_cfg_test_inline_mods(&text)));
+            }
+        }
+    }
+    let builders: Vec<String> = all_prod
         .into_iter()
-        .filter(|(rel, prod)| rel.starts_with("src/mcp/") && builds_http_client(prod))
+        .filter(|(rel, prod)| {
+            crate::workspace_paths::normalize_workspace_src_rel(rel).starts_with("src/mcp/")
+                && builds_http_client(prod)
+        })
         .map(|(rel, _)| rel)
         .collect();
     assert_eq!(
@@ -671,8 +730,9 @@ fn every_forward_site_goes_through_the_one_funnel_9367() {
         1,
         "one outbound client builder under src/mcp: {builders:?}"
     );
-    assert!(
-        builders[0].ends_with("src/mcp/tools/store/transport.rs"),
+    assert_eq!(
+        crate::workspace_paths::normalize_workspace_src_rel(&builders[0]),
+        "src/mcp/tools/store/transport.rs",
         "{builders:?}"
     );
 }
@@ -851,12 +911,14 @@ fn production_text_is_linear_on_a_large_source_9367() {
 /// stays green unedited: the bind-api-key precedence and texts are unchanged.)
 #[test]
 fn reader_and_env_names_live_in_the_one_neutral_module_9367() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let prod = |rel: &str| -> String {
-        let text = std::fs::read_to_string(root.join(rel)).expect("read source");
+    let root = crate::workspace_paths::workspace_root();
+    let prod = |rel_under_src: &str| -> String {
+        let path = crate::workspace_paths::find_workspace_src_file(&root, rel_under_src)
+            .unwrap_or_else(|| panic!("locate {rel_under_src} under workspace source roots"));
+        let text = std::fs::read_to_string(&path).expect("read source");
         strip_cfg_test_inline_mods(&text)
     };
-    let neutral = prod("src/agent_key_file.rs");
+    let neutral = prod("agent_key_file.rs");
     for needle in [
         "pub(crate) fn read_api_key_token_file(",
         "const AGENT_API_KEY_FILE_ENV: &str",
@@ -867,7 +929,7 @@ fn reader_and_env_names_live_in_the_one_neutral_module_9367() {
             "src/agent_key_file.rs must define `{needle}`"
         );
     }
-    let cli = prod("src/cli/agents.rs");
+    let cli = prod("cli/agents.rs");
     assert!(
         !cli.contains("fn read_api_key_token_file("),
         "the CLI must not keep its own reader"
@@ -881,7 +943,7 @@ fn reader_and_env_names_live_in_the_one_neutral_module_9367() {
         "the CLI imports the neutral module"
     );
     assert!(
-        prod("src/mcp/tools/store/transport.rs").contains("crate::agent_key_file::"),
+        prod("mcp/tools/store/transport.rs").contains("crate::agent_key_file::"),
         "the transport imports the neutral module"
     );
 }

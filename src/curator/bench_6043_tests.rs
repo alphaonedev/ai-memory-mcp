@@ -1255,7 +1255,7 @@ async fn bench_6043_real_llm_threshold_sweep() {
         "llm_configured": true,
         "runs": runs,
     });
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs/bench-6043");
+    let dir = crate::workspace_paths::workspace_local_runs().join("bench-6043");
     std::fs::create_dir_all(&dir).expect("create report dir");
     let path = dir.join("consolidation-report.json");
     std::fs::write(&path, serde_json::to_string_pretty(&report).expect("json"))

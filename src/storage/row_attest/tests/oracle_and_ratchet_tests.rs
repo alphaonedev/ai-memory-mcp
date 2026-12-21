@@ -762,9 +762,10 @@ fn ratchet_sites(rel: &str, text: &str) -> [usize; 4] {
         .iter()
         .map(|w| ratchet_word(&compact, w, Some(">,];")))
         .sum();
-    let collect = if rel.starts_with(RATCHET_DIR_10116)
-        && rel != RATCHET_TESTS_10116
-        && !rel.starts_with("src/storage/row_attest/tests/")
+    let logical = crate::workspace_paths::normalize_workspace_src_rel(rel);
+    let collect = if logical.starts_with(RATCHET_DIR_10116)
+        && logical != RATCHET_TESTS_10116
+        && !logical.starts_with("src/storage/row_attest/tests/")
     {
         ratchet_word(&code, "collect", None)
     } else {
@@ -784,8 +785,8 @@ fn ratchet_sites(rel: &str, text: &str) -> [usize; 4] {
 /// `row_attest/` turns it red.
 #[test]
 fn verify_path_collect_sites_are_allowlisted_10116() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut stack = vec![root.to_path_buf()];
+    let root = crate::workspace_paths::workspace_root();
+    let mut stack = vec![root.clone()];
     let mut found = Vec::new();
     let mut scanned = 0_usize;
     while let Some(dir) = stack.pop() {
@@ -803,15 +804,17 @@ fn verify_path_collect_sites_are_allowlisted_10116() {
                 }
             } else if p.extension().is_some_and(|e| e == "rs") {
                 scanned += 1;
-                let rel = p
-                    .strip_prefix(root)
+                let repo_rel = p
+                    .strip_prefix(&root)
                     .expect("under root")
                     .to_string_lossy()
                     .replace('\\', "/");
+                let logical =
+                    crate::workspace_paths::normalize_workspace_src_rel(&repo_rel).to_string();
                 let text = std::fs::read_to_string(&p).expect("read source");
-                let sites = ratchet_sites(&rel, &text);
+                let sites = ratchet_sites(&repo_rel, &text);
                 if sites != [0; 4] {
-                    found.push((rel, sites));
+                    found.push((logical, sites));
                 }
             }
         }

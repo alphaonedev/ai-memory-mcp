@@ -75,7 +75,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "77db6a75783e4d07a78325d14c379f22",
         "77db6a75783e4d07a78325d14c379f22",
         "705a28be98461bff822ab9101b77e233",
-        "925bfcb4e2873721ef728c74328ac8f0",
+        "c873f0e713ace6983e71c15937425667",
     ]),
     ("src/audit.rs", &[
         "6dbe8ff0a756dcab03bfe95afa473941",
@@ -221,8 +221,8 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "277cb88b5619be46763ed89253aa14f0",
     ]),
     ("src/cli/identity/succession_txn_10141_tests.rs", &[
-        "5441cd2e1e85789faa5711caebe1fc5c",
-        "5441cd2e1e85789faa5711caebe1fc5c",
+        "9cdf97cd4997bb85fd764686a70e3674",
+        "9cdf97cd4997bb85fd764686a70e3674",
     ]),
     ("src/cli/install/apply_tests.rs", &[
         "23209e694abed853b0c90e7aa8e0dad5",
@@ -1245,7 +1245,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "e16ab3d1e306cff5653e96341b78de2e",
     ]),
     ("src/mcp/tools/store/forward_key_daemon_9367_tests.rs", &[
-        "f8c8dd8bd3e82e4cbca835196418bae8",
+        "29cf5f88aa9b100dbc760a3813bcfab1",
     ]),
     ("src/recover/durability.rs", &[
         "b56a25524f25de5591d2212ef4f4baa0",

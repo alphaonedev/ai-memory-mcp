@@ -141,10 +141,9 @@ fn select_sync_tls_mode_refuses_accept_any_when_verify_required_2448() {
 #[test]
 fn build_pinning_client_config_with_client_cert() {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let cert = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_cert.pem");
-    let key = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_key_pkcs8.pem");
+    let cert = crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_cert.pem");
+    let key =
+        crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_pkcs8.pem");
     let cfg = build_rustls_pinning_client_config(
         pin_map("peer.example", b"x"),
         Some(cert.as_path()),
@@ -192,10 +191,9 @@ async fn test_load_rustls_config_pins_tls13_and_tls12() {
     // End-to-end: build a real ServerConfig via the production
     // helper and assert it accepts ONLY TLS 1.2 + TLS 1.3.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let cert = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_cert.pem");
-    let key = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_key_pkcs8.pem");
+    let cert = crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_cert.pem");
+    let key =
+        crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_pkcs8.pem");
 
     // `rustls::ServerConfig`'s `versions` field is private in 0.23+,
     // so we assert version pinning at the input layer (the
@@ -379,10 +377,9 @@ fn test_allowlist_contains_ct_empty_allowlist_rejects() {
 #[tokio::test]
 async fn test_load_mtls_rustls_config_happy_path() {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let cert = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_cert.pem");
-    let key = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_key_pkcs8.pem");
+    let cert = crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_cert.pem");
+    let key =
+        crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_pkcs8.pem");
     // Build a single-entry allowlist on disk; the parser converts hex
     // into a [u8; 32] which goes into the verifier. Hex content is
     // irrelevant to the builder — it just needs to be non-empty so
@@ -403,10 +400,9 @@ async fn test_load_mtls_rustls_config_empty_allowlist_refuses() {
     // Line 148-152: the operator-friendly refusal when an allowlist
     // file parses but contains zero fingerprints. We deliberately
     // never reach the cert/key reads.
-    let cert = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_cert.pem");
-    let key = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_key_pkcs8.pem");
+    let cert = crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_cert.pem");
+    let key =
+        crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_pkcs8.pem");
     let allowlist = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
     // Comment-only allowlist — parses successfully, but the set is empty.
     std::fs::write(allowlist.path(), "# nothing here\n").unwrap();
@@ -425,8 +421,8 @@ async fn test_load_mtls_rustls_config_empty_allowlist_refuses() {
 async fn test_load_mtls_rustls_config_missing_cert_errors() {
     // Line 156-158: cert-read failure path inside the mTLS builder.
     let cert = std::path::PathBuf::from("/does/not/exist/mtls-cert.pem");
-    let key = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_key_pkcs8.pem");
+    let key =
+        crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_pkcs8.pem");
     let allowlist = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
     std::fs::write(allowlist.path(), format!("{}\n", "b".repeat(64))).unwrap();
 
@@ -442,8 +438,7 @@ async fn test_load_mtls_rustls_config_missing_cert_errors() {
 #[tokio::test]
 async fn test_load_mtls_rustls_config_missing_key_errors() {
     // Line 159-161: key-read failure path inside the mTLS builder.
-    let cert = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_cert.pem");
+    let cert = crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_cert.pem");
     let key = std::path::PathBuf::from("/does/not/exist/mtls-key.pem");
     let allowlist = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
     std::fs::write(allowlist.path(), format!("{}\n", "c".repeat(64))).unwrap();
@@ -462,10 +457,9 @@ async fn test_load_mtls_rustls_config_missing_allowlist_errors() {
     // The first read inside load_mtls_rustls_config — the allowlist
     // file itself — must surface a clean error envelope when the
     // file does not exist.
-    let cert = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_cert.pem");
-    let key = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_key_pkcs8.pem");
+    let cert = crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_cert.pem");
+    let key =
+        crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_pkcs8.pem");
     let allowlist = std::path::PathBuf::from("/does/not/exist/allowlist.txt");
 
     let err = load_mtls_rustls_config(&cert, &key, &allowlist)

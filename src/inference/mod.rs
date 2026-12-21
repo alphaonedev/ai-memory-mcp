@@ -386,7 +386,7 @@ mod tests {
     fn compute_and_verify_attested_weights_round_trip() {
         // Write a tiny fixture file to .local-runs/ so we honor the
         // no-/tmp HARD RULE in CLAUDE.md.
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+        let dir = crate::workspace_paths::workspace_local_runs();
         std::fs::create_dir_all(&dir).expect("mkdir .local-runs");
         let path = dir.join(format!(
             "inference-attest-fixture-{}.bin",
@@ -441,7 +441,7 @@ mod tests {
     // hermetically, independent of the operator key directory.
 
     fn write_attest_fixture(content: &[u8]) -> std::path::PathBuf {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+        let dir = crate::workspace_paths::workspace_local_runs();
         std::fs::create_dir_all(&dir).expect("mkdir .local-runs");
         let path = dir.join(format!("inference-attest-sig-{}.bin", uuid::Uuid::new_v4()));
         let mut f = std::fs::File::create(&path).expect("create fixture");

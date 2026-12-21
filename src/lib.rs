@@ -1002,6 +1002,9 @@ mod test_support;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "../tests/common/tmp_retain.rs"]
 pub(crate) mod test_tmp_retain;
+/// Workspace-root & multi-crate source-root discovery for Stage A tests (#10749).
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::models::workspace_paths;
 // #9367 — the lib's ONE include of the cfg(test) resolver (#4198/#4200).
 #[cfg(test)]
 mod test_resolver;

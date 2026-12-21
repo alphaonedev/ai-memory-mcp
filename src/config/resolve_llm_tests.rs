@@ -318,12 +318,10 @@ fn resolve_llm_1146_api_key_file_accepts_0400() {
     use std::os::unix::fs::PermissionsExt;
     let _g = env_var_lock();
     scrub_llm_env();
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join(".local-runs")
-        .join(format!(
-            "test-1146-perms-ok-{}",
-            super::env_consts::test_pid()
-        ));
+    let base = crate::workspace_paths::workspace_local_runs().join(format!(
+        "test-1146-perms-ok-{}",
+        super::env_consts::test_pid()
+    ));
     std::fs::create_dir_all(&base).unwrap();
     let key_path = base.join("xai.key");
     std::fs::write(&key_path, "the-actual-key\n").unwrap();

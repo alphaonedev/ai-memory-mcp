@@ -20,7 +20,7 @@ pub(crate) fn seed_anchor_key(dir: &std::path::Path) {
 
 /// A 0700 scratch directory under `.local-runs/` (never a tmpfs path).
 fn scratch_dir() -> tempfile::TempDir {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs/posture_10086");
+    let root = crate::workspace_paths::workspace_local_runs().join("posture_10086");
     std::fs::create_dir_all(&root).expect("scratch");
     let mut b = tempfile::Builder::new();
     #[cfg(unix)]
