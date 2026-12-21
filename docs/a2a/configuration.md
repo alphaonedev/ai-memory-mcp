@@ -47,6 +47,20 @@ Truthy values, where a variable is a switch, are `1`, `true`, `yes` and `on` (ca
 
 **Security**: The file channel exists so the token never appears on a command line (`/proc/<pid>/cmdline` is world-readable). A token passed with `--token` is refused.
 
+### `AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS`
+
+<!-- src: src/agent_key_file.rs:61 -->
+<!-- src: src/agent_key_file.rs:145 -->
+<!-- src: src/security_profile.rs:559 -->
+
+**Purpose**: An escape hatch for the permission check on the per-agent API key file. When it is truthy, `ai-memory agents bind-api-key` accepts a token file (named by `--token-file` or `AI_MEMORY_AGENT_API_KEY_FILE`) whose mode grants group or other access, and logs a warning that names the path and the mode. It relaxes only the group/other mode bits: the file must still be a regular file, owned by the current user or root, at most 4096 bytes and not empty.
+
+**Values**: A switch. `1`, `true`, `yes` and `on` (case-insensitive, surrounding blanks ignored) open the hatch; any other value, or unset, leaves it closed.
+
+**Default**: Unset. A key file with any group or other bit set is refused, and the error names `chmod 0600` as the fix.
+
+**Security**: An open hatch lets another local user read the key file and act over HTTP as this agent, so never set it on a shared host, in a fleet or on any production deployment; fix the file mode instead. The MCP forwarder that sends the same file as `X-API-Key` never honours the hatch and always refuses a group- or world-readable file. Under the `asi-hard` security profile (`AI_MEMORY_SECURITY_PROFILE=asi-hard`) a truthy value refuses boot, and `ai-memory doctor` lists the hatch as below the hardened floor while it is set.
+
 ### `AI_MEMORY_AGENT_KEY_REFRESH_SECS`
 
 <!-- src: src/handlers/identity_binding.rs:528 -->
