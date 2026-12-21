@@ -13,7 +13,7 @@
 use std::sync::OnceLock;
 
 /// Function signature matching `mcp::governance_gates::consult_pre_governance_decision_gate`
-/// (uses `Box<str>` to stay under the QUAL-7 `Result<(), String>` ceiling).
+/// (uses `Box<str>` to stay under the QUAL-7 legacy error-type ceiling).
 pub(crate) type PreGovDecisionHook = fn(&str, &str, &str, Option<&str>) -> Result<(), Box<str>>;
 
 static PRE_GOV_DECISION_HOOK: OnceLock<PreGovDecisionHook> = OnceLock::new();
