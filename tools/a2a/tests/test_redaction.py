@@ -76,6 +76,11 @@ POSITIVE = (
     ("clientSecret: %s" % S, "clientSecret: %s" % R),
     ("Authorization: Bearer %s then token=%s" % (S, S), "Authorization: %s then token=%s" % (R, R)),
     ("(password=%s)" % S, "(password=%s)" % R),
+    ("token_value=%s" % S, "token_value=%s" % R),
+    ("session_id=%s" % S, "session_id=%s" % R),
+    ("SESSION-ID: %s" % S, "SESSION-ID: %s" % R),
+    ("private_key_pem: %s" % S, "private_key_pem: %s" % R),
+    ("{'Authorization': 'Bearer %s'}" % S, "{'Authorization': '%s'}" % R),
 )
 
 NEGATIVE = (

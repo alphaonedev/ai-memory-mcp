@@ -106,6 +106,18 @@ Each message is sent at most once, and handled messages never hide newer ones:
 - `inbox_read.py --id <id>` reads the held copy when the inbox no longer lists the row, so the pointer in a cut
   notice still answers.
 
+### Redaction
+
+Text sent to a triage hook and every log field is scrubbed first (`a2alib/text.py`, `scrub`). Redaction is
+structural and linear in the input. A key before `=` or `:` is split into words (on `_`, `-`, `.` and camelCase,
+case-folded); it names a credential when a word is one of password, passwd, pwd, passphrase, secret, token, apikey,
+credential(s), authorization or cookie, when two adjacent words are api key, access key, private key or session id,
+or when the words run together end in password, secret, token, apikey, accesskey or privatekey (`DB_PASSWORD`,
+`clientSecret`, `aws_secret_access_key`, `dbpassword`). Its whole value is replaced: a quoted value to its closing
+quote (escapes honoured; to the end of the text when unterminated), an Authorization or Cookie value with its scheme
+and every credential parameter, any other value to the next blank or delimiter. URL userinfo, bare Bearer tokens,
+well-known token prefixes and private key blocks (to END, or to the end of the text) are replaced as well.
+
 ## Transports, one worked example each
 
 The common part of each example:
