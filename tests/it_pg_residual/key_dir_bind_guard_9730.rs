@@ -862,6 +862,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
+        file: "tests/it_sqlite_governance/audit_fail_closed_4400.rs",
+        site: "mod audit_fail_closed_4400::fn run_isolated_child_or_spawn",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
         file: "tests/it_sqlite_ratchets/authority_boundary_3549.rs",
         site: "mod authority_boundary_3549::fn spawn_mcp",
         op: Op::Child,
@@ -1530,6 +1536,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
     SiteRow {
         file: "tests/it_sqlite_kg_engine/curator_once_bounded_8779.rs",
         site: "#[cfg(unix)] mod curator_once_bounded_8779::fn run_once_bounded",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
+        file: "tests/it_sqlite_governance/deferred_audit_sink_recovery.rs",
+        site: "mod deferred_audit_sink_recovery::fn journal_recovery_serializes_occurrence_and_legacy_claims_across_processes",
         op: Op::Child,
         reason: CHILD,
     },
@@ -2314,6 +2326,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
+        file: "tests/it_sqlite_governance/security_profile_enforcement.rs",
+        site: "mod security_profile_enforcement::fn run_isolated_child_or_spawn",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
         file: "tests/it_sqlite_core/security_profile_prerun_2386.rs",
         site: "mod security_profile_prerun_2386::fn below_floor_abort_still_fires_after_relocation_2386",
         op: Op::Child,
@@ -3044,6 +3062,12 @@ const ALLOWED_FRAGMENTS: &[FragmentRow] = &[
         reason: SIBLING,
     },
     FragmentRow {
+        file: "tests/it_sqlite_governance/audit_fail_closed_4400.rs",
+        site: "mod audit_fail_closed_4400::fn run_isolated_child_or_spawn",
+        text: "AI_MEMORY_WITNESS_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
         file: "tests/it_sqlite_governance/boot_posture_banner_2908.rs",
         site: "mod boot_posture_banner_2908::fn cli_one_shot_still_installs_no_console_subscriber_2908",
         text: "AI_MEMORY_WITNESS_@K@",
@@ -3058,6 +3082,12 @@ const ALLOWED_FRAGMENTS: &[FragmentRow] = &[
     FragmentRow {
         file: "tests/it_sqlite_http_cli/conformance_export_roundtrip_2030.rs",
         site: "mod conformance_export_roundtrip_2030::fn build_fixture_envelope",
+        text: "AI_MEMORY_WITNESS_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
+        file: "tests/it_sqlite_governance/deferred_audit_sink_recovery.rs",
+        site: "mod deferred_audit_sink_recovery::fn journal_recovery_serializes_occurrence_and_legacy_claims_across_processes",
         text: "AI_MEMORY_WITNESS_@K@",
         reason: SIBLING,
     },
@@ -3088,6 +3118,12 @@ const ALLOWED_FRAGMENTS: &[FragmentRow] = &[
     FragmentRow {
         file: "tests/it_sqlite_a2a_coord/security_profile_dispatch_1961.rs",
         site: "mod security_profile_dispatch_1961::fn asi_hard_cold_boot_fresh_db_boots_clean_2942",
+        text: "AI_MEMORY_WITNESS_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
+        file: "tests/it_sqlite_governance/security_profile_enforcement.rs",
+        site: "mod security_profile_enforcement::fn run_isolated_child_or_spawn",
         text: "AI_MEMORY_WITNESS_@K@",
         reason: SIBLING,
     },
@@ -6150,9 +6186,9 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 456;
+const ALLOWED_SITES_COUNT: usize = 459;
 /// Rows of `ALLOWED_FRAGMENTS`.
-const ALLOWED_FRAGMENTS_COUNT: usize = 47;
+const ALLOWED_FRAGMENTS_COUNT: usize = 50;
 /// Rows of `NON_RUST`.
 const NON_RUST_COUNT: usize = 37;
 /// Rows of `known_green_rows`, the forms tracked at `KNOWN_GREEN_TRACKER`.

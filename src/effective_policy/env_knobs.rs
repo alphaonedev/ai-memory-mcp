@@ -6,8 +6,9 @@
 //!
 //! Kept in L1 so `effective_policy` carries zero upward dependencies into
 //! `daemon_runtime` (L5), `handlers` (L5), or `federation` (L4), while leaving
-//! `#6124`-watched federation wire files untouched. The `#[cfg(test)]` parity
-//! suite below pins exact equality against every L4/L5 definition.
+//! `#6124`-watched federation wire files untouched. The integration parity
+//! suite (`tests/it_sqlite_governance/effective_policy_env_knobs_parity.rs`)
+//! pins exact equality against every L4/L5 definition.
 
 // ---------------------------------------------------------------------------
 // Governance fail-open knob (canonical L0 SSOT in `models::security_floor_flags`)
@@ -116,134 +117,4 @@ pub(crate) fn allow_unenrolled_peers_value_enabled(v: &str) -> bool {
         || t.eq_ignore_ascii_case("true")
         || t.eq_ignore_ascii_case("yes")
         || t.eq_ignore_ascii_case("on")
-}
-
-#[cfg(test)]
-mod parity_tests {
-    use super::*;
-
-    #[test]
-    fn env_names_and_defaults_match_federation_and_handler_originals() {
-        assert_eq!(
-            TRUST_DOMAIN_ENV,
-            crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV
-        );
-        assert_eq!(
-            PEER_ATTESTATION_ENV,
-            crate::federation::peer_attestation::PEER_ATTESTATION_ENV
-        );
-        assert_eq!(
-            SYNC_TRUST_PEER_ENV,
-            crate::federation::peer_attestation::SYNC_TRUST_PEER_ENV
-        );
-        assert_eq!(
-            TRUST_BODY_AGENT_ID_ENV,
-            crate::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV
-        );
-        assert_eq!(REQUIRE_SIG_ENV, crate::federation::signing::REQUIRE_SIG_ENV);
-        assert_eq!(
-            REQUIRE_NONCE_ENV,
-            crate::federation::signing::REQUIRE_NONCE_ENV
-        );
-        assert_eq!(
-            REQUIRE_WRITE_SIG_ENV,
-            crate::federation::receive_auth::REQUIRE_WRITE_SIG_ENV
-        );
-        assert_eq!(
-            REQUIRE_SIGNAL_SIG_ENV,
-            crate::federation::receive_auth::REQUIRE_SIGNAL_SIG_ENV
-        );
-        assert_eq!(
-            REQUIRE_TRANSITION_SIG_ENV,
-            crate::federation::receive_auth::REQUIRE_TRANSITION_SIG_ENV
-        );
-        assert_eq!(
-            REQUIRE_CHECKPOINT_SIG_ENV,
-            crate::federation::receive_auth::REQUIRE_CHECKPOINT_SIG_ENV
-        );
-        assert_eq!(
-            REQUIRE_POLICY_CURRENT_ENV,
-            crate::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV
-        );
-        assert_eq!(
-            REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
-            crate::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV
-        );
-        assert_eq!(
-            FED_QUARANTINE_UNATTRIBUTED_ENV,
-            crate::federation::receive_auth::FED_QUARANTINE_UNATTRIBUTED_ENV
-        );
-        assert_eq!(
-            FED_REQUIRE_WRITE_SIG_DEFAULT,
-            crate::federation::receive_auth::FED_REQUIRE_WRITE_SIG_DEFAULT
-        );
-        assert_eq!(
-            FED_REQUIRE_SIGNAL_SIG_DEFAULT,
-            crate::federation::receive_auth::FED_REQUIRE_SIGNAL_SIG_DEFAULT
-        );
-        assert_eq!(
-            REQUIRE_PEER_ENROLLMENT_ENV,
-            crate::handlers::federation_signing_check::REQUIRE_PEER_ENROLLMENT_ENV
-        );
-        assert_eq!(
-            ALLOW_UNENROLLED_PEERS_ENV,
-            crate::handlers::federation_signing_check::ALLOW_UNENROLLED_PEERS_ENV
-        );
-        assert_eq!(
-            ENV_GOVERNANCE_FAIL_OPEN,
-            crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN
-        );
-    }
-
-    #[test]
-    fn value_parsers_match_originals_across_exhaustive_token_table() {
-        const TOKENS: &[&str] = &[
-            "", " ", "0", " 0 ", "1", " 1 ", "true", "TRUE", " true ", "false", "FALSE", "yes",
-            "YES", "no", "NO", "on", "ON", "off", "OFF", "maybe", "2",
-        ];
-        for &tok in TOKENS {
-            assert_eq!(
-                flag_value_default_on(tok),
-                crate::federation::receive_auth::flag_value_default_on(tok),
-                "flag_value_default_on mismatch on {tok:?}"
-            );
-            assert_eq!(
-                peer_enrollment_value_enabled(tok),
-                crate::handlers::federation_signing_check::peer_enrollment_value_enabled(tok),
-                "peer_enrollment_value_enabled mismatch on {tok:?}"
-            );
-            assert_eq!(
-                allow_unenrolled_peers_value_enabled(tok),
-                crate::handlers::federation_signing_check::allow_unenrolled_peers_value_enabled(
-                    tok
-                ),
-                "allow_unenrolled_peers_value_enabled mismatch on {tok:?}"
-            );
-            assert_eq!(
-                governance_fail_open_value_enabled(tok),
-                crate::daemon_runtime::governance_fail_open_value_enabled(tok),
-                "governance_fail_open_value_enabled mismatch on {tok:?}"
-            );
-            for default_on in [false, true] {
-                assert_eq!(
-                    resolve_fed_sig_flag_value(Some(tok), default_on),
-                    crate::daemon_runtime::resolve_federation_sig_flag(Some(tok), default_on),
-                    "resolve_fed_sig_flag_value mismatch on ({tok:?}, {default_on})"
-                );
-            }
-        }
-        for default_on in [false, true] {
-            assert_eq!(
-                resolve_fed_sig_flag_value(None, default_on),
-                crate::daemon_runtime::resolve_federation_sig_flag(None, default_on),
-            );
-        }
-        for raw in [None, Some(""), Some("  "), Some("ai:a, ai:b, *, invalid!")] {
-            assert_eq!(
-                resolve_admin_agent_ids_from_raw(raw, None),
-                crate::daemon_runtime::resolve_admin_agent_ids_from_raw(raw, None),
-                "resolve_admin_agent_ids_from_raw mismatch on {raw:?}"
-            );
-        }
-    }
 }

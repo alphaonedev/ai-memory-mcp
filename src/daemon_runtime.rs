@@ -98,8 +98,25 @@ use dispatch_core::dispatch_core_command;
 use dispatch_ops::dispatch_ops_command;
 pub(crate) use governance_hooks::ENV_GOVERNANCE_FAIL_OPEN;
 pub use governance_hooks::governance_fail_open_on_error;
-#[cfg(test)]
-pub(crate) use governance_hooks::governance_fail_open_value_enabled;
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub const ENV_GOVERNANCE_FAIL_OPEN_FOR_TEST: &str = ENV_GOVERNANCE_FAIL_OPEN;
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn governance_fail_open_value_enabled_for_test(v: &str) -> bool {
+    crate::models::security_floor_flags::governance_fail_open_value_enabled(v)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn resolve_admin_agent_ids_from_raw_for_test(
+    raw_env: Option<&str>,
+    admin_cfg: Option<&crate::config::AdminConfig>,
+) -> Vec<String> {
+    tls_posture::resolve_admin_agent_ids_from_raw(raw_env, admin_cfg)
+}
 #[allow(unused_imports)] // Preserve pre-split pub(crate) visibility on daemon_runtime root
 pub(crate) use governance_hooks::{
     install_governance_pre_action_hook, install_governance_pre_write_hook,

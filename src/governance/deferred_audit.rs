@@ -454,27 +454,12 @@ pub(crate) fn install_deferred_audit_drainer_with_shutdown_and_opener(
     )
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn recovery_test_barrier() {}
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn recovery_test_barrier() {
-    const READY_ENV: &str = "AI_MEMORY_TEST_RECOVERY_SNAPSHOT_READY";
-    const RELEASE_ENV: &str = "AI_MEMORY_TEST_RECOVERY_SNAPSHOT_RELEASE";
-    let (Some(ready), Some(release)) = (std::env::var_os(READY_ENV), std::env::var_os(RELEASE_ENV))
-    else {
-        return;
-    };
-    std::fs::write(ready, b"ready").expect("write recovery snapshot-ready marker");
-    let release = PathBuf::from(release);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !release.exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "recovery snapshot release timeout"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    test_support::recovery_test_barrier();
 }
 
 #[cfg(test)]
@@ -482,30 +467,23 @@ mod drainer_tests;
 #[cfg(test)]
 mod journal_tests;
 #[cfg(test)]
-mod recovery_tests;
-#[cfg(test)]
-mod sink_tests;
-#[cfg(test)]
 mod spool_tests;
 #[cfg(test)]
 use {
-    self::sink::{
-        append_occurrence_serialized, is_unique_constraint_race, land_occurrence_in_dlq_serialized,
-    },
     self::spool_fs::{
         create_new_private_file, create_or_validate_spool_dir, journal_frame, scan_spool_usage,
         spool_ancestor_permissions_trusted,
     },
     self::types::{JOURNAL_MAX_FRAME_BYTES, JOURNAL_OVERFLOW_PREFIX, JOURNAL_SPOOL_MAX_BYTES},
     crate::governance::agent_action::{AgentAction, Decision},
-    crate::signed_events::{SignedEvent, append_signed_event_no_tx},
-    crate::storage::deferred_audit::{
-        install_deferred_audit_drainer, install_deferred_audit_drainer_with_journal,
-        install_deferred_audit_drainer_with_shutdown, recover_deferred_audit,
-    },
+    crate::storage::deferred_audit::recover_deferred_audit,
     std::io::Write,
     std::sync::atomic::{AtomicU64, Ordering},
 };
 
 #[cfg(test)]
 mod support_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;

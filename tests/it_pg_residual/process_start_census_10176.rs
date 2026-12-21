@@ -523,7 +523,12 @@ const START_ROWS: &[(&str, usize)] = &[
         1,
     ),
     ("tests/it_sqlite_governance/audit_cli_honors_db_3429.rs", 1),
+    ("tests/it_sqlite_governance/audit_fail_closed_4400.rs", 1),
     ("tests/it_sqlite_governance/boot_posture_banner_2908.rs", 2),
+    (
+        "tests/it_sqlite_governance/deferred_audit_sink_recovery.rs",
+        1,
+    ),
     (
         "tests/it_sqlite_governance/deployment_shape_posture_3700.rs",
         1,
@@ -542,6 +547,10 @@ const START_ROWS: &[(&str, usize)] = &[
         1,
     ),
     ("tests/it_sqlite_governance/forensic_exit_drain_4319.rs", 1),
+    (
+        "tests/it_sqlite_governance/security_profile_enforcement.rs",
+        1,
+    ),
     ("tests/it_sqlite_governance/unstamped_policy_3124.rs", 3),
     (
         "tests/it_sqlite_http_cli/b3_precompute_doesnt_block_serve.rs",

@@ -619,6 +619,17 @@ pub fn runtime_boot_report() -> Result<(SecurityPosture, Vec<PinReport>)> {
     Ok((posture, reports))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[must_use]
+pub fn expected_loosening_refusal_for_test(env_key: &str, bad_val: &str) -> String {
+    let knob = KNOBS
+        .iter()
+        .find(|k| k.env == env_key)
+        .unwrap_or_else(|| panic!("knob {env_key} missing from KNOBS"));
+    loosening_refusal(knob, bad_val).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -667,13 +678,6 @@ mod tests {
 
     pub(super) fn assert_env_unset_noop(env: &str) {
         assert!(std::env::var(env).is_err(), "{env} must remain unset");
-    }
-
-    pub(super) fn assert_env_not_mutated(env: &str) {
-        assert!(
-            std::env::var(env).is_err(),
-            "{env} must NOT mutate the process environment (#10749)"
-        );
     }
 
     impl EnvSession {
@@ -741,7 +745,10 @@ mod tests {
         pub(super) fn set_governance_fail_open(&mut self, value: &str) {
             // SAFETY: `&mut self` proves `env_lock()` is held.
             unsafe {
-                std::env::set_var(crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN, value);
+                std::env::set_var(
+                    crate::models::security_floor_flags::ENV_GOVERNANCE_FAIL_OPEN,
+                    value,
+                );
             }
         }
 
@@ -749,7 +756,7 @@ mod tests {
             // SAFETY: `&mut self` proves `env_lock()` is held.
             unsafe {
                 std::env::set_var(
-                    crate::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV,
+                    crate::models::security_floor_flags::REQUIRE_POLICY_CURRENT_ENV,
                     value,
                 );
             }

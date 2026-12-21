@@ -85,35 +85,23 @@ static FAILURE_EPOCH: AtomicU64 = AtomicU64::new(0);
 /// direct-read `AI_MEMORY_REQUIRE_*` knobs).
 #[must_use]
 pub fn require_audit_trail_enabled() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if FORCE_ON_FOR_TEST.load(Ordering::SeqCst) {
         return true;
     }
     std::env::var(REQUIRE_AUDIT_TRAIL_ENV).is_ok_and(|v| crate::security_profile::is_truthy(&v))
 }
 
-/// Test-only: the refusal every latch mutator gives outside an isolated child
-/// test process (#7321). One message, naming the function that was reached.
-#[cfg(test)]
-fn require_isolated_child(function: &str) {
-    let isolated = std::env::var(crate::test_support::TEST_ENV_ISOLATION_ROLE_ENV)
-        .is_ok_and(|role| role == "child");
-    assert!(
-        isolated,
-        "{function} mutates the process-global audit latch and may only run in an isolated \
-         child test process (#7321); wrap the test in run_env_isolated_child_or_spawn"
-    );
-}
-
 /// Test-only: turn the mode on without touching the process environment.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FORCE_ON_FOR_TEST: AtomicBool = AtomicBool::new(false);
 
 /// Test-only: force the mode on (or back to the environment) and reset the
 /// latch and retry clock. Callers hold `audit::sink_test_lock`.
-#[cfg(test)]
-pub(crate) fn force_on_for_test(on: bool) {
-    require_isolated_child("force_on_for_test");
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn force_on_for_test(on: bool) {
+    super::test_support::require_isolated_child("force_on_for_test");
     FORCE_ON_FOR_TEST.store(on, Ordering::SeqCst);
     reset_for_test();
 }
@@ -255,7 +243,7 @@ fn probe_trail() -> bool {
 /// (#9840). Guards drop innermost first, which scope order guarantees.
 #[cfg(test)]
 pub(crate) fn latch_for_test() -> LatchGuard {
-    require_isolated_child("latch_for_test");
+    super::test_support::require_isolated_child("latch_for_test");
     let prior = LatchGuard {
         forced: FORCE_ON_FOR_TEST.load(Ordering::SeqCst),
         latched: LATCHED.load(Ordering::SeqCst),
@@ -288,9 +276,10 @@ impl Drop for LatchGuard {
 }
 
 /// Test-only: let the next latched gate retry at once.
-#[cfg(test)]
-pub(crate) fn reset_probe_clock_for_test() {
-    require_isolated_child("reset_probe_clock_for_test");
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn reset_probe_clock_for_test() {
+    super::test_support::require_isolated_child("reset_probe_clock_for_test");
     LAST_PROBE_MS.store(0, Ordering::SeqCst);
 }
 
@@ -309,9 +298,9 @@ fn probe_clock_for_test() -> u64 {
 }
 
 /// Test-only: reset the process-global latch state.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn reset_for_test() {
-    require_isolated_child("reset_for_test");
+    super::test_support::require_isolated_child("reset_for_test");
     LATCHED.store(false, Ordering::SeqCst);
     LAST_PROBE_MS.store(0, Ordering::SeqCst);
 }
@@ -320,7 +309,7 @@ pub(crate) fn reset_for_test() {
 /// failing append. The only way a test names the latch static (#7321).
 #[cfg(test)]
 pub(crate) fn set_latched_for_test(latched: bool) {
-    require_isolated_child("set_latched_for_test");
+    super::test_support::require_isolated_child("set_latched_for_test");
     LATCHED.store(latched, Ordering::SeqCst);
 }
 
@@ -331,7 +320,7 @@ mod tests {
     /// The latch is process-global and read by every write path, so each cell
     /// runs in an isolated child process (#7321) and, inside it, holds the ONE
     /// audit sink lock (a private lock here raced the end-to-end cells in
-    /// `fail_closed_4400_tests`).
+    /// `tests/it_sqlite_governance/audit_fail_closed_4400.rs`).
     fn lock() -> std::sync::MutexGuard<'static, ()> {
         super::super::sink_test_lock()
     }

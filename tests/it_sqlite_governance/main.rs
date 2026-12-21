@@ -48,6 +48,7 @@ mod append_only_upsert_supersede_2948;
 mod audit_cli_honors_db_3429;
 #[allow(clippy::missing_panics_doc)]
 mod audit_exoneration_asymmetry_l7;
+mod audit_fail_closed_4400;
 #[allow(clippy::missing_panics_doc)]
 mod audit_truncation_anchor_1850;
 mod auth_failure_backoff_2502;
@@ -66,16 +67,21 @@ mod cli_pending_reject_3448;
 mod contaminated_lifecycle_3324;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 mod contaminated_stamp_http_cli_parity_10646;
+mod cost_sqlite_tests;
 #[cfg(feature = "sal")]
 #[allow(clippy::await_holding_lock)]
 #[allow(clippy::redundant_closure_for_method_calls)]
 mod cov_fupb_approvals;
+mod deferred_audit_sink_recovery;
 mod deferred_audit_soak;
 mod delete_governance_strip_2503;
 mod deploy_templates;
 mod deployment_shape_posture_3700;
 mod doctor_posture_exit_code_3003;
 mod doctor_synchronous_posture_3553;
+mod effective_policy_env_knobs_parity;
+mod effective_policy_parity;
+mod egress_sqlite_audit;
 mod embed_budget_funnel_ceiling_2577;
 mod export_namespace_leak_3427_head;
 mod feature_flag_audit_arch_11;
@@ -182,7 +188,9 @@ mod record_stop_gate_fail_closed_3877;
 mod record_stop_read_only_property_3818;
 mod rerank_budget_seam_2608;
 mod rules_store_isolation_pin;
+mod security_profile_enforcement;
 mod share_sqlite_posture_3379;
+mod signed_events_record_stop_gate;
 mod token_budget_guard;
 #[allow(clippy::missing_panics_doc, clippy::too_many_lines)]
 mod unstamped_policy_3124;

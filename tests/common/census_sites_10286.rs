@@ -1294,7 +1294,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "6e6b87c5df4ab53e9a8141da726edf77",
         "21724847ad969f5bd0154ff3e433071c",
         "31d50fa9372b257eb469c2e34df53490",
-        "3471a37791f91c441068cb60ea3f1262",
         "2446a94c0d767aaccd70aa134d43ab5a",
         "2446a94c0d767aaccd70aa134d43ab5a",
         "2446a94c0d767aaccd70aa134d43ab5a",
@@ -3240,11 +3239,21 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "e96d4508328d23dd598677ff1b779cd2",
         "edf15f567a94fee1ecc0c9dc7b9f4faa",
     ]),
+    ("tests/it_sqlite_governance/audit_fail_closed_4400.rs", &[
+        "9e26a0e32615640e2503bbaea3211337",
+        "9e26a0e32615640e2503bbaea3211337",
+        "7780ced1b32c33246e9ae6b93af7dcd3",
+    ]),
     ("tests/it_sqlite_governance/boot_posture_banner_2908.rs", &[
         "c0bfb5403622ee9c730568ceec94d0fd",
         "c0bfb5403622ee9c730568ceec94d0fd",
         "d2c3b3bd848b633350716bb697639ca9",
         "21795dabe7e0ce96affbc47025b6c2eb",
+    ]),
+    ("tests/it_sqlite_governance/deferred_audit_sink_recovery.rs", &[
+        "0073dad76666020f6771f48eac51097e",
+        "b34d934ebff74ba9eec3de06fcf006ac",
+        "b34d934ebff74ba9eec3de06fcf006ac",
     ]),
     ("tests/it_sqlite_governance/deployment_shape_posture_3700.rs", &[
         "a7d0da7362a1db8ff474bab2ba9256a5",
@@ -3434,6 +3443,12 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ]),
     ("tests/it_sqlite_governance/r40_airgapped_approval.rs", &[
         "9d48cb10a0df0c9e4432f1cd34d39a6d",
+    ]),
+    ("tests/it_sqlite_governance/security_profile_enforcement.rs", &[
+        "9e26a0e32615640e2503bbaea3211337",
+        "9e26a0e32615640e2503bbaea3211337",
+        "7780ced1b32c33246e9ae6b93af7dcd3",
+        "3471a37791f91c441068cb60ea3f1262",
     ]),
     ("tests/it_sqlite_governance/unstamped_policy_3124.rs", &[
         "65cf9a1b61ae423b7f61b754e34d1918",

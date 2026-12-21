@@ -111,6 +111,7 @@ mod confidence_source_curator_derived_1242;
 mod confidence_tier;
 #[allow(clippy::doc_markdown)]
 mod config_auto_tag_endpoint_3808_3819;
+mod config_reflection_pass_defaults;
 mod curator;
 #[allow(
     clippy::missing_panics_doc,
@@ -319,6 +320,7 @@ mod reflect_read_visibility_caller_3282;
 mod reflection_export_screen_9606;
 #[allow(clippy::needless_update)]
 mod reranker_reflection_test;
+mod runtime_context_reranker_install;
 #[allow(
     clippy::doc_markdown,
     clippy::missing_panics_doc,

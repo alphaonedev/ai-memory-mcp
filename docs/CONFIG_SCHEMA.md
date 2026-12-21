@@ -541,9 +541,8 @@ methods:
 
 - `AppConfig::resolve_llm(cli_backend, cli_model, cli_base_url)`
 - `AppConfig::resolve_llm_auto_tag()` — the one EXCEPTION to the sentence
-  above: at v1.0.0 it has no production caller (test-only, `src/config/sections_tests.rs:638`
-  / `:14067` / `:14083`, all inside the `#[cfg(test)] mod tests` block at
-  `src/config.rs:576`). Production consumes only `[llm.auto_tag].model`,
+  above: at v1.0.0 it has no production caller (test-only, `src/config/sections_tests.rs:627`
+  / `:639`, and `tests/it_sqlite_core/config_sections_cross_crate.rs:68`). Production consumes only `[llm.auto_tag].model`,
   threaded through the PRIMARY `[llm]` client; its `backend` / `base_url` /
   `api_key_env` / `api_key_file` are parsed, WARNed about at boot, and
   otherwise ignored (#3808, #3902).
@@ -771,11 +770,13 @@ operator does not override:
 
 Alias URLs for `[llm]` are resolved from the same canonical table as the
 environment-based client. At v1.0.0 that resolution reaches production for
-`[llm]` ONLY: `AppConfig::resolve_llm_auto_tag` (`src/config/app_config_resolvers.rs:429`) does
+`[llm]` ONLY: `AppConfig::resolve_llm_auto_tag` (`src/config/app_config_resolvers.rs:430`) does
 resolve an alias URL from the same canonical table for `[llm.auto_tag]`, but
 it has no production caller — its only callers are test cells inside the
-`#[cfg(test)] mod tests` block that begins at `src/config.rs:576`
-(`src/config/sections_tests.rs:638`, `:655`, `:671`). Production threads only the
+`#[cfg(test)] mod tests` block that begins at `src/config.rs:578`
+(`src/config/sections_tests.rs:627`, `:639`),
+`tests/it_sqlite_core/config_sections_cross_crate.rs:68`, and
+`tests/it_sqlite_core/retired_provider_aliases.rs:706`, `:717`. Production threads only the
 `[llm.auto_tag].model` string through the PRIMARY `[llm]` client, so setting
 `[llm.auto_tag].base_url` — or an aliased `[llm.auto_tag].backend` — does NOT
 point auto-tagging at a different endpoint, and the daemon WARNs at boot that

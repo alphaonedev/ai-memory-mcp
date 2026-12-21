@@ -152,6 +152,7 @@ mod http_per_agent_key_binding_2044;
 mod http_per_agent_key_route_gate_2044;
 #[allow(clippy::doc_markdown)]
 mod i4_memory_replay_authz;
+mod identity_attest_v2_sqlite;
 #[cfg(feature = "sal")]
 mod import_attestation_3421;
 #[allow(clippy::needless_pass_by_value)]

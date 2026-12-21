@@ -339,26 +339,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn install_and_read_reranker_on_fresh_context() {
-        // #1691 — the reranker slot is empty on a fresh context (every
-        // non-autonomous tier + all test scaffolds), installs once, and
-        // is first-writer-wins. Exercised on a FRESH instance so it never
-        // pollutes the process-global singleton other tests share.
-        let ctx = RuntimeContext::default();
-        assert!(ctx.reranker().is_none(), "fresh context has no reranker");
-        ctx.install_reranker(Arc::new(crate::reranker::BatchedReranker::new(
-            crate::reranker::CrossEncoder::new(),
-        )));
-        assert!(ctx.reranker().is_some(), "reranker present after install");
-        // First-writer-wins (OnceLock): a second install is ignored and
-        // does not panic.
-        ctx.install_reranker(Arc::new(crate::reranker::BatchedReranker::new(
-            crate::reranker::CrossEncoder::new(),
-        )));
-        assert!(ctx.reranker().is_some());
-    }
-
-    #[test]
     fn runtime_context_default_is_constructible() {
         // Pin: every field has a sensible default that lets unit
         // tests exercise the struct without booting the daemon.

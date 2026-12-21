@@ -37,8 +37,38 @@ pub(crate) use verify::{
     ALLOW_UNENROLLED_PEERS_ENV, REQUIRE_PEER_ENROLLMENT_ENV, allow_unenrolled_peers_enabled,
     require_peer_enrollment_enabled,
 };
-#[cfg(test)]
-pub(crate) use verify::{allow_unenrolled_peers_value_enabled, peer_enrollment_value_enabled};
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub const REQUIRE_PEER_ENROLLMENT_ENV_FOR_TEST: &str = REQUIRE_PEER_ENROLLMENT_ENV;
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub const ALLOW_UNENROLLED_PEERS_ENV_FOR_TEST: &str = ALLOW_UNENROLLED_PEERS_ENV;
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn allow_unenrolled_peers_enabled_for_test() -> bool {
+    allow_unenrolled_peers_enabled()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn require_peer_enrollment_enabled_for_test() -> bool {
+    require_peer_enrollment_enabled()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn allow_unenrolled_peers_value_enabled_for_test(v: &str) -> bool {
+    crate::models::security_floor_flags::allow_unenrolled_peers_value_enabled(v)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn peer_enrollment_value_enabled_for_test(v: &str) -> bool {
+    crate::models::security_floor_flags::peer_enrollment_value_enabled(v)
+}
 
 use std::sync::OnceLock;
 
