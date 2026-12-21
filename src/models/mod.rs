@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod action;
+pub mod agent_notified;
 pub mod attest_rank;
 pub mod audit;
 pub mod audit_stage;
@@ -12,6 +13,7 @@ pub(crate) mod config_section_types;
 pub mod crdt_field_clock;
 pub mod crdt_merge;
 pub mod crdt_primitives;
+pub mod decision_provider;
 pub mod dequarantine;
 pub mod field_names;
 pub mod fts_integrity_status;

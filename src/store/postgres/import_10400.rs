@@ -224,7 +224,7 @@ impl PostgresStore {
                 .and_then(|v| v.as_str())
                 .unwrap_or(caller.as_str());
             let payload_for_pending = serde_json::to_value(&mem).unwrap_or_else(|_| json!({}));
-            if let Err(reason) = crate::mcp::consult_pre_governance_decision_gate(
+            if let Err(reason) = crate::store::sal_hooks::consult_pre_governance_decision_gate(
                 &mem.namespace,
                 "store",
                 agent_id,

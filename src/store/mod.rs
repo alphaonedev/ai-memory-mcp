@@ -55,6 +55,7 @@ pub(crate) mod sal_attest;
 pub(crate) mod sal_bulk_row_error;
 pub(crate) mod sal_curator_reports;
 pub(crate) mod sal_embed;
+pub(crate) mod sal_hooks;
 pub(crate) mod sal_portability;
 pub(crate) mod sal_portability_dto;
 pub(crate) mod sal_quarantine;

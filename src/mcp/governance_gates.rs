@@ -72,6 +72,7 @@ pub(super) fn set_pre_event_enforce_gate(
     required: Vec<crate::hooks::HookEvent>,
     registry: crate::hooks::ExecutorRegistry,
 ) {
+    crate::store::sal_hooks::set_pre_gov_decision_hook(consult_pre_governance_decision_gate);
     let _ = PRE_EVENT_ENFORCE_GATE.set(PreEventEnforceGate {
         all_hooks,
         mode,
