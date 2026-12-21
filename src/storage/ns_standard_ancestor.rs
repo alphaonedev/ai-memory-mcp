@@ -87,13 +87,13 @@ pub fn set_admission_conn(
         return Ok(());
     }
     let binding = super::namespace_standard_binding(conn, namespace).map_err(|e| {
-        tracing::error!(target: crate::mcp::error_text::TRACE_TARGET, error = %e,
+        tracing::error!(target: crate::models::layer_consts::MCP_TOOL_ERROR_TRACE_TARGET, error = %e,
             "namespace_set_standard: cannot read the current standard binding; refusing");
         SetRefusal::Unverifiable
     })?;
     let ancestor = if crate::ns_standard_ancestor::needs_ancestor(&binding) {
         governing_ancestor_binding(conn, namespace).map_err(|e| {
-            tracing::error!(target: crate::mcp::error_text::TRACE_TARGET, error = %e,
+            tracing::error!(target: crate::models::layer_consts::MCP_TOOL_ERROR_TRACE_TARGET, error = %e,
                 "namespace_set_standard: cannot resolve the governing ancestor; refusing");
             SetRefusal::Unverifiable
         })?

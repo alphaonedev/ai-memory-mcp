@@ -286,7 +286,7 @@ pub(super) fn resolve_embeddings_inner(
                 .map(|s| s.trim().to_ascii_lowercase())
                 .filter(|s| !s.is_empty())
         })
-        .unwrap_or_else(|| crate::llm::BACKEND_OLLAMA.to_string());
+        .unwrap_or_else(|| BACKEND_OLLAMA.to_string());
 
     let url = std::env::var(ENV_EMBED_BASE_URL)
         .ok()
@@ -314,12 +314,12 @@ pub(super) fn resolve_embeddings_inner(
             // (declared once in llm.rs); `openai-compatible` has no
             // sane default and falls through.
             if is_api_embed_backend(&backend) {
-                crate::llm::default_base_url_for_alias(&backend).map(str::to_string)
+                default_base_url_for_alias(&backend).map(str::to_string)
             } else {
                 None
             }
         })
-        .unwrap_or_else(|| crate::llm::DEFAULT_OLLAMA_URL.to_string());
+        .unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string());
 
     let model = std::env::var(ENV_EMBED_MODEL)
         .ok()
@@ -460,13 +460,14 @@ pub(super) fn resolve_reranker_inner(
     // #1604 — rerank input sequence cap, uniform ladder:
     // env > [reranker] section > compiled default. Zero,
     // unparseable, or above-model-ceiling values fall through.
-    let admissible = |n: &usize| *n > 0 && *n <= crate::reranker::CROSS_ENCODER_MAX_SEQ;
+    let admissible =
+        |n: &usize| *n > 0 && *n <= crate::models::config_defaults::CROSS_ENCODER_MAX_SEQ;
     let max_seq_tokens = std::env::var(ENV_RERANK_MAX_SEQ)
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())
         .filter(admissible)
         .or_else(|| cfg.and_then(|r| r.max_seq_tokens).filter(admissible))
-        .unwrap_or(crate::reranker::RERANK_MAX_SEQ_DEFAULT);
+        .unwrap_or(crate::models::config_defaults::RERANK_MAX_SEQ_DEFAULT);
 
     let source = if cfg.is_some() {
         ConfigSource::Config
@@ -562,7 +563,7 @@ pub(super) fn resolve_compaction_cosine_threshold_inner(curator: Option<&Curator
         .and_then(|c| c.compaction.as_ref())
         .and_then(|c| c.cosine_threshold)
         .filter(|t| valid(*t))
-        .unwrap_or(crate::curator::cluster::DEFAULT_COSINE_THRESHOLD)
+        .unwrap_or(crate::models::subsystem_consts::DEFAULT_COSINE_THRESHOLD)
 }
 
 /// #1691/n14 — resolve the recall-reranker score floor. Uniform
@@ -629,7 +630,7 @@ pub(super) fn confidence_decay_half_life_for_inner(
         .and_then(|m| m.get(namespace))
         .copied()
         .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(crate::confidence::DEFAULT_HALF_LIFE_DAYS)
+        .unwrap_or(crate::models::vocab::DEFAULT_HALF_LIFE_DAYS)
 }
 
 /// n15 — snapshot the per-namespace confidence-decay half-life

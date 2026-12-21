@@ -52,7 +52,7 @@
 //! mutually exclusive independently of the isolation level, and is released
 //! by COMMIT or ROLLBACK with no cleanup path to leak.
 
-use crate::storage::BindApiKeyOutcome;
+use crate::store::sal_types::BindApiKeyOutcome;
 
 use super::api_key_revoke_3529::PG_AGENT_API_KEY_REGISTRY_LOCK_KEY;
 use super::{PostgresStore, StoreResult, to_store_err};

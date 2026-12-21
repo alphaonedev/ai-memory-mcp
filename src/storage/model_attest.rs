@@ -242,23 +242,7 @@ pub fn attested_family_of(
 /// candidate + its own `model_attestations` existence query so the
 /// forgery gate (stamp without a backing row → CLAIMED) holds identically
 /// on both backends.
-#[must_use]
-pub fn attested_family_candidate(metadata: &serde_json::Value) -> Option<String> {
-    let attest = metadata
-        .get(crate::identity::META_KEY_MODEL_FAMILY_ATTEST)
-        .and_then(serde_json::Value::as_str)?;
-    if attest != crate::identity::ATTEST_MODEL_LOADER_OBSERVED {
-        return None;
-    }
-    let family = metadata
-        .get(crate::identity::META_KEY_MODEL_FAMILY)
-        .and_then(serde_json::Value::as_str)?;
-    if family.is_empty() {
-        None
-    } else {
-        Some(family.to_string())
-    }
-}
+pub use crate::store::sal_reflect::attested_family_candidate;
 
 /// `true` when `metadata` reads as ATTESTED per [`attested_family_of`].
 ///

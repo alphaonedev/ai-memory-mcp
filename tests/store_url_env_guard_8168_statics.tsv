@@ -28,13 +28,13 @@ src/audit/fail_closed.rs	LAST_PROBE_MS	atomic: atomic value; single atomic opera
 src/audit/fail_closed.rs	LATCHED	atomic: atomic value; single atomic operations, not a lock over the environment (Set when a failed append or flush latched this process.)
 src/background/atomise_worker.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (These three tests mutate the same process-global env var.)
 src/cli/boot.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide guard for the boot-test suite.)
-src/cli/commands/export_reflections/private_file.rs	DIRECTORY_SYNC_CALLED	thread-local: thread-local state; orders nothing across threads
-src/cli/commands/export_reflections/private_file.rs	FAIL_BEFORE_RENAME	thread-local: thread-local state; orders nothing across threads
-src/cli/commands/export_reflections/private_file.rs	FAIL_DIRECTORY_SYNC	thread-local: thread-local state; orders nothing across threads
-src/cli/commands/export_reflections/private_file.rs	FAIL_STAGE_CLEANUP	thread-local: thread-local state; orders nothing across threads
-src/cli/commands/export_reflections/private_file.rs	FAIL_STALE_REMOVAL	thread-local: thread-local state; orders nothing across threads
-src/cli/commands/export_reflections/private_file.rs	STAGING_SWEEP_COUNT	thread-local: thread-local state; orders nothing across threads
-src/cli/commands/export_reflections/private_file.rs	STALE_REMOVAL_ATTEMPTED	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	DIRECTORY_SYNC_CALLED	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	FAIL_BEFORE_RENAME	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	FAIL_DIRECTORY_SYNC	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	FAIL_STAGE_CLEANUP	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	FAIL_STALE_REMOVAL	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	STAGING_SWEEP_COUNT	thread-local: thread-local state; orders nothing across threads
+src/hooks/post_reflect/private_file.rs	STALE_REMOVAL_ATTEMPTED	thread-local: thread-local state; orders nothing across threads
 src/cli/curator.rs	READY	atomic: atomic value; single atomic operations, not a lock over the environment
 src/cli/governance_install_defaults.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (v0.7.0 #1042 lock — env-var manipulation in these tests races when run in parallel.)
 src/cli/governance_migrate.rs	BEFORE_BACKUP_READ	thread-local: thread-local state; orders nothing across threads
@@ -112,7 +112,7 @@ src/federation/freshness.rs	TABLE	lock: shared state behind a lock; guards data,
 src/federation/identity/outbound.rs	GLOBAL	lock: value computed once that holds a lock; guards data, not the process environment (The process-wide outbound credential holder, seeded once from `AI_MEMORY_FED_CRED_PATH` (leaf) + ...)
 src/federation/identity/renewal.rs	LAST_RENEW_UNIX	atomic: atomic value; single atomic operations, not a lock over the environment (Wall-clock UNIX seconds of the last tick that observed a held credential (seeded on first observation, ...)
 src/federation/identity/resolver.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialises the process-global env mutation across the env-var tests in this module (mirrors the lock ...)
-src/federation/identity/resolver.rs	NODE_ID	once: value computed once; no lock is held after init (#1757 / #1719 item 2b — process-cached LOCAL node identity for the per-memory vector clock.)
+src/identity/node_id.rs	NODE_ID	once: value computed once; no lock is held after init (#1757 / #1719 item 2b — process-cached LOCAL node identity for the per-memory vector clock.)
 src/federation/outbound_scope/policy.rs	BOOT_SCOPE_ROWS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/federation/outbound_scope/policy.rs	FILTERED_SERIES	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/federation/outbound_scope_serve.rs	PULL_INDEX_CACHE	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
@@ -291,7 +291,7 @@ src/storage/escalation_frame_reporting_8184_tests.rs	WRITE_PAUSE	thread-local: t
 src/storage/link_savepoint.rs	FAIL_ENCODE	thread-local: thread-local state; orders nothing across threads
 src/storage/link_savepoint.rs	FAIL_ROLLBACK_TO	thread-local: thread-local state; orders nothing across threads
 src/storage/migrations_attested_fixture_tests.rs	DDL	once: value computed once; no lock is held after init
-src/storage/tokens.rs	BPE	once: value computed once; no lock is held after init (Phase P6 (R1) — count tokens in `text` using OpenAI's `cl100k_base` BPE encoding.)
+src/models/tokens.rs	BPE	once: value computed once; no lock is held after init (Phase P6 (R1) — count tokens in `text` using OpenAI's `cl100k_base` BPE encoding.)
 src/storage/list_search.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment
 src/storage/mod.rs	GOVERNANCE_PRE_WRITE	once: value computed once; no lock is held after init (Optional governance pre-write hook.)
 src/storage/federation_merge.rs	INSERT_IF_NEWER_SQL	once: value computed once; no lock is held after init (#3690 — the ONE federation newer-wins literal, built ONCE:)

@@ -442,7 +442,12 @@ async fn exec_executor_covers_spawn_error_child_error_and_timeout_metrics() {
     assert!(matches!(err, ExecutorError::Spawn { .. }), "{err:?}");
 
     // Non-zero exit records fire latency and returns ChildExit.
-    let fail_script = write_exec_script(&dir, "exec_fail.sh", "echo oops >&2\nexit 7");
+    // Drain stdin first so the parent writer never races with an early exit (EPIPE).
+    let fail_script = write_exec_script(
+        &dir,
+        "exec_fail.sh",
+        "cat >/dev/null\necho oops >&2\nexit 7",
+    );
     let mut fail_cfg = cfg(HookMode::Exec);
     fail_cfg.command = fail_script;
     fail_cfg.timeout_ms = 10_000;
@@ -559,4 +564,116 @@ async fn daemon_executor_covers_allow_eof_stderr_framing_error_timeout_and_drop(
         .await
         .unwrap_err();
     assert!(matches!(err, ExecutorError::Spawn { .. }), "{err:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exec_executor_covers_allow_modify_and_decode_errors() {
+    crate::governance::wire_check::ensure_installed_for_test();
+    let dir = tempfile::tempdir().unwrap();
+
+    // Valid allow response after draining stdin.
+    let allow_script = write_exec_script(
+        &dir,
+        "exec_allow.sh",
+        "cat >/dev/null\nprintf '{\"action\":\"allow\"}\\n'",
+    );
+    let mut allow_cfg = cfg(HookMode::Exec);
+    allow_cfg.command = allow_script;
+    allow_cfg.timeout_ms = 10_000;
+    let allow_exec = ExecExecutor::new(allow_cfg);
+    let dec = allow_exec
+        .fire(HookEvent::PostStore, serde_json::json!({"ok": true}))
+        .await
+        .unwrap();
+    assert!(matches!(dec, HookDecision::Allow));
+    assert_eq!(allow_exec.metrics().events_fired, 1);
+
+    // Invalid JSON stdout surfaces ExecutorError::Decode.
+    let bad_script = write_exec_script(
+        &dir,
+        "exec_bad_json.sh",
+        "cat >/dev/null\nprintf 'not-json\\n'",
+    );
+    let mut bad_cfg = cfg(HookMode::Exec);
+    bad_cfg.command = bad_script;
+    bad_cfg.timeout_ms = 10_000;
+    let bad_exec = ExecExecutor::new(bad_cfg);
+    let err = bad_exec
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ExecutorError::Decode { .. }), "{err:?}");
+
+    // Empty stdout defaults to HookDecision::Allow.
+    let empty_script = write_exec_script(&dir, "exec_empty.sh", "cat >/dev/null\nexit 0");
+    let mut empty_cfg = cfg(HookMode::Exec);
+    empty_cfg.command = empty_script;
+    empty_cfg.timeout_ms = 10_000;
+    let empty_exec = ExecExecutor::new(empty_cfg);
+    let dec = empty_exec
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await
+        .unwrap();
+    assert!(matches!(dec, HookDecision::Allow));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_executor_covers_empty_stderr_eof_and_stdin_write_error() {
+    crate::governance::wire_check::ensure_installed_for_test();
+    let dir = tempfile::tempdir().unwrap();
+
+    // Child closes stdout with empty stderr -> generic closed stdout message.
+    let quiet_eof_script =
+        write_exec_script(&dir, "daemon_quiet_eof.sh", "IFS= read -r _;\nexit 0");
+    let mut quiet_cfg = cfg(HookMode::Daemon);
+    quiet_cfg.command = quiet_eof_script;
+    quiet_cfg.timeout_ms = 10_000;
+    let quiet_daemon = DaemonExecutor::new(quiet_cfg);
+    let err = quiet_daemon
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await
+        .unwrap_err();
+    match err {
+        ExecutorError::ChildExit { code: None, stderr } => {
+            assert_eq!(stderr, "daemon child closed stdout");
+        }
+        other => panic!("expected ChildExit(None), got {other:?}"),
+    }
+
+    // Valid allow response followed by exiting child -> reconnects on next fire.
+    let oneshot_daemon_script = write_exec_script(
+        &dir,
+        "daemon_oneshot.sh",
+        "IFS= read -r _\nprintf '{\"action\":\"allow\"}\\n'\nexit 0",
+    );
+    let mut oneshot_cfg = cfg(HookMode::Daemon);
+    oneshot_cfg.command = oneshot_daemon_script;
+    oneshot_cfg.timeout_ms = 10_000;
+    let oneshot_daemon = DaemonExecutor::new(oneshot_cfg);
+    let first = oneshot_daemon
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await
+        .unwrap();
+    assert!(matches!(first, HookDecision::Allow));
+    // Wait briefly for the child to exit so the second fire hits either stdin
+    // write EPIPE or EOF and drops the stale connection cleanly.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let second = oneshot_daemon
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await;
+    assert!(
+        matches!(
+            second,
+            Err(ExecutorError::Io(_) | ExecutorError::ChildExit { code: None, .. })
+        ),
+        "{second:?}"
+    );
+    // Third fire reconnects cleanly to a fresh child.
+    let third = oneshot_daemon
+        .fire(HookEvent::PostStore, serde_json::json!({}))
+        .await
+        .unwrap();
+    assert!(matches!(third, HookDecision::Allow));
 }

@@ -858,3 +858,333 @@ fn load_operator_signing_key_refuses_wrong_mode_and_wrong_length() {
     let err_len = load_operator_signing_key(&short).unwrap_err().to_string();
     assert!(err_len.contains("16 bytes"), "{err_len}");
 }
+
+#[cfg(unix)]
+#[test]
+fn load_operator_signing_key_from_dir_covers_all_three_layouts_and_errors() {
+    use base64::Engine;
+    use std::os::unix::fs::PermissionsExt;
+
+    let write_0600 = |p: &Path, bytes: &[u8]| {
+        std::fs::write(p, bytes).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+
+    let sk = SigningKey::from_bytes(&[7u8; ED25519_SEED_LEN]);
+    let other_sk = SigningKey::from_bytes(&[9u8; ED25519_SEED_LEN]);
+    let pub_b64 =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sk.verifying_key().to_bytes());
+    let wrong_pub_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(other_sk.verifying_key().to_bytes());
+    let short_pub_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([1u8; 8]);
+
+    // Empty dir -> unified error naming all three layouts.
+    let empty_root = tempfile::tempdir().unwrap();
+    let empty_child = empty_root.path().join("keys");
+    std::fs::create_dir_all(&empty_child).unwrap();
+    let err = load_operator_signing_key_from_dir(&empty_child)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no operator key found"), "{err}");
+
+    // Layout 1: legacy operator.priv + operator.pub.
+    let l1_dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(l1_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let kp = kp::generate(OPERATOR_KEY_ID).expect("generate");
+    kp::save(&kp, l1_dir.path()).expect("save kp");
+    let loaded_l1 = load_operator_signing_key_from_dir(l1_dir.path()).unwrap();
+    assert_eq!(
+        loaded_l1.to_bytes(),
+        kp.private.expect("private half").to_bytes()
+    );
+
+    // Layout 2: operator.key + operator.key.pub (valid, bad b64, wrong len, mismatch).
+    let l2_dir = tempfile::tempdir().unwrap();
+    let l2_priv = l2_dir.path().join(OPERATOR_KEY_FILENAME);
+    let l2_pub = l2_dir.path().join("operator.key.pub");
+    write_0600(&l2_priv, &sk.to_bytes());
+    // Without .pub file still loads.
+    assert_eq!(
+        load_operator_signing_key_from_dir(l2_dir.path())
+            .unwrap()
+            .to_bytes(),
+        sk.to_bytes()
+    );
+    std::fs::write(&l2_pub, &pub_b64).unwrap();
+    assert_eq!(
+        load_operator_signing_key_from_dir(l2_dir.path())
+            .unwrap()
+            .to_bytes(),
+        sk.to_bytes()
+    );
+    std::fs::write(&l2_pub, "!!!not-base64!!!").unwrap();
+    assert!(
+        load_operator_signing_key_from_dir(l2_dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("decode base64url")
+    );
+    std::fs::write(&l2_pub, &short_pub_b64).unwrap();
+    assert!(
+        load_operator_signing_key_from_dir(l2_dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("decoded to 8 bytes")
+    );
+    std::fs::write(&l2_pub, &wrong_pub_b64).unwrap();
+    assert!(
+        load_operator_signing_key_from_dir(l2_dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("does not match public key")
+    );
+
+    // Layout 3: parent directory fallback (valid, bad b64, wrong len, mismatch).
+    let l3_parent = tempfile::tempdir().unwrap();
+    let l3_child = l3_parent.path().join("keys");
+    std::fs::create_dir_all(&l3_child).unwrap();
+    let l3_priv = l3_parent.path().join(OPERATOR_KEY_FILENAME);
+    let l3_pub = l3_parent.path().join("operator.key.pub");
+    write_0600(&l3_priv, &sk.to_bytes());
+    std::fs::write(&l3_pub, &pub_b64).unwrap();
+    assert_eq!(
+        load_operator_signing_key_from_dir(&l3_child)
+            .unwrap()
+            .to_bytes(),
+        sk.to_bytes()
+    );
+    std::fs::write(&l3_pub, "!!!not-base64!!!").unwrap();
+    assert!(
+        load_operator_signing_key_from_dir(&l3_child)
+            .unwrap_err()
+            .to_string()
+            .contains("decode base64url")
+    );
+    std::fs::write(&l3_pub, &short_pub_b64).unwrap();
+    assert!(
+        load_operator_signing_key_from_dir(&l3_child)
+            .unwrap_err()
+            .to_string()
+            .contains("decoded to 8 bytes")
+    );
+    std::fs::write(&l3_pub, &wrong_pub_b64).unwrap();
+    assert!(
+        load_operator_signing_key_from_dir(&l3_child)
+            .unwrap_err()
+            .to_string()
+            .contains("does not match public key")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn sign_seed_rules_is_idempotent_and_rejects_missing_key() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let conn = fresh_rules_conn();
+    let rule = Rule {
+        id: "r-idem-seed".into(),
+        kind: "bash".into(),
+        matcher: r#"{"command_substring":"echo"}"#.into(),
+        severity: "refuse".into(),
+        reason: "test".into(),
+        namespace: "global".into(),
+        created_by: "tester".into(),
+        created_at: chrono::Utc::now().timestamp(),
+        enabled: false,
+        signature: None,
+        attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
+    };
+    rules_store::insert(&conn, &rule).unwrap();
+
+    let missing_key = dir.path().join("missing.key");
+    let (mut s0, mut e0) = (Vec::new(), Vec::new());
+    assert!(
+        sign_seed_rules(
+            &conn,
+            Some(&missing_key),
+            true,
+            &mut CliOutput {
+                stdout: &mut s0,
+                stderr: &mut e0,
+            },
+        )
+        .is_err()
+    );
+
+    let key_path = dir.path().join("operator.key");
+    let sk = SigningKey::from_bytes(&[11u8; ED25519_SEED_LEN]);
+    std::fs::write(&key_path, sk.to_bytes()).unwrap();
+    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let (mut s1, mut e1) = (Vec::new(), Vec::new());
+    let first = sign_seed_rules(
+        &conn,
+        Some(&key_path),
+        true,
+        &mut CliOutput {
+            stdout: &mut s1,
+            stderr: &mut e1,
+        },
+    )
+    .unwrap();
+    assert_eq!(first, 1);
+
+    let (mut s2, mut e2) = (Vec::new(), Vec::new());
+    let second = sign_seed_rules(
+        &conn,
+        Some(&key_path),
+        true,
+        &mut CliOutput {
+            stdout: &mut s2,
+            stderr: &mut e2,
+        },
+    )
+    .unwrap();
+    assert_eq!(second, 0);
+}
+
+#[test]
+fn write_operator_create_new_reports_open_and_fsync_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut report = crate::storage::snapshot_file::NotDurableReport::new();
+
+    // Missing parent directory fails open.
+    let missing = dir.path().join("no-such-dir").join("operator.key");
+    let err = write_operator_create_new(&missing, b"seed", 0o600, "op key", "seed", &mut report)
+        .expect_err("missing parent must fail create_new");
+    assert!(err.to_string().contains("rules.keygen: create"));
+
+    // Injected FileSync failure removes the partial file and returns Err.
+    let sync_fail_path = dir.path().join("sync-fail.key");
+    crate::storage::snapshot_file::seam::reset();
+    crate::storage::snapshot_file::seam::inject_step_errno(
+        crate::storage::snapshot_file::seam::Step::FileSync,
+        crate::storage::snapshot_file::seam::ERRNO_EIO,
+    );
+    let sync_res = write_operator_create_new(
+        &sync_fail_path,
+        b"seed-bytes",
+        0o600,
+        "op key",
+        "seed",
+        &mut report,
+    );
+    crate::storage::snapshot_file::seam::reset();
+    assert!(sync_res.is_err(), "injected fsync error must fail");
+    assert!(
+        !sync_fail_path.exists(),
+        "failed create_new must clean up partial file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn load_operator_signing_key_and_dir_report_directory_read_errors() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+
+    // Passing a 0600 directory triggers read_to_end EISDIR.
+    let key_is_dir = dir.path().join("dir-as-key");
+    std::fs::create_dir(&key_is_dir).unwrap();
+    std::fs::set_permissions(&key_is_dir, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let err = load_operator_signing_key(&key_is_dir).expect_err("dir must fail read");
+    std::fs::set_permissions(&key_is_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(err.to_string().contains("load_operator_signing_key: read"));
+
+    // Layout 2: invalid operator.key fails load_operator_signing_key_from_dir.
+    let bad_dir = dir.path().join("bad-layout2");
+    std::fs::create_dir(&bad_dir).unwrap();
+    let bad_key = bad_dir.join("operator.key");
+    std::fs::write(&bad_key, b"short").unwrap();
+    std::fs::set_permissions(&bad_key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(load_operator_signing_key_from_dir(&bad_dir).is_err());
+
+    // Layout 2: valid operator.key + directory at operator.key.pub fails read_to_string.
+    let pub_dir = dir.path().join("pub-is-dir");
+    std::fs::create_dir(&pub_dir).unwrap();
+    let good_key = pub_dir.join("operator.key");
+    std::fs::write(&good_key, [0x42_u8; 32]).unwrap();
+    std::fs::set_permissions(&good_key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::create_dir(pub_dir.join("operator.key.pub")).unwrap();
+    let err = load_operator_signing_key_from_dir(&pub_dir)
+        .expect_err("directory at operator.key.pub must fail");
+    assert!(err.to_string().contains("governance.no_operator_key: read"));
+}
+
+#[cfg(unix)]
+#[test]
+fn load_operator_signing_key_from_dir_parent_fallback_cases() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("parent");
+    let child = parent.join("child");
+    std::fs::create_dir_all(&child).unwrap();
+
+    // Parent has invalid operator.key -> error context on parent fallback.
+    let pkey = parent.join("operator.key");
+    std::fs::write(&pkey, b"short").unwrap();
+    std::fs::set_permissions(&pkey, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(load_operator_signing_key_from_dir(&child).is_err());
+
+    // Parent has valid operator.key with no .pub -> returns signing key.
+    std::fs::write(&pkey, [0x42_u8; 32]).unwrap();
+    std::fs::set_permissions(&pkey, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(load_operator_signing_key_from_dir(&child).is_ok());
+
+    // Parent has valid operator.key + directory at operator.key.pub -> read error.
+    std::fs::create_dir(parent.join("operator.key.pub")).unwrap();
+    let err = load_operator_signing_key_from_dir(&child)
+        .expect_err("directory at parent operator.key.pub must fail");
+    assert!(err.to_string().contains("governance.no_operator_key: read"));
+}
+
+#[cfg(unix)]
+#[test]
+fn run_rules_keygen_warns_when_enabled_unsigned_rule_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("rules.db");
+    let key_dir = dir.path().join("keys");
+    std::fs::create_dir_all(&key_dir).unwrap();
+    let conn = crate::db::open(&db_path).expect("db::open");
+    rules_store::insert(
+        &conn,
+        &Rule {
+            id: "R-dormant".into(),
+            kind: "filesystem_write".into(),
+            matcher: r#"{"glob":"/etc/**"}"#.into(),
+            severity: "refuse".into(),
+            reason: "unsigned enabled".into(),
+            namespace: "_global".into(),
+            created_by: "system:seed".into(),
+            created_at: 0,
+            enabled: true,
+            signature: None,
+            attest_level: "unsigned".into(),
+        },
+    )
+    .unwrap();
+    drop(conn);
+
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let args = RulesArgs {
+        key_dir: Some(key_dir.clone()),
+        action: RulesAction::Keygen {
+            out: Some(key_dir.join("operator.key")),
+            force: false,
+        },
+    };
+    run(
+        &db_path,
+        args,
+        false,
+        &mut CliOutput {
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        },
+    )
+    .expect("keygen succeeds");
+    let err_txt = String::from_utf8(stderr).unwrap();
+    assert!(err_txt.contains("WARNING: 1 enabled rule(s) are not operator-signed"));
+}

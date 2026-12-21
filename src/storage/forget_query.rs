@@ -60,55 +60,7 @@ pub(super) fn forget_fts_query(pat: &str) -> Result<String> {
 /// operator, or contains a token that sanitises to nothing — each of which the
 /// CLAMPING read sanitiser would silently DROP, and each dropped token is a
 /// dropped narrowing AND-conjunct.
-pub fn strict_forget_tokens(pat: &str) -> std::result::Result<Vec<String>, String> {
-    let cleaned = strip_invisible(pat);
-    let raw: Vec<&str> = cleaned
-        .split_whitespace()
-        .filter(|t| !t.is_empty())
-        .collect();
-    if raw.is_empty() {
-        return Err(
-            "forget pattern is empty after sanitisation; refusing rather than \
-                    widening the delete"
-                .to_string(),
-        );
-    }
-    if raw.len() > MAX_FTS_OR_TERMS {
-        return Err(format!(
-            "forget pattern has {} terms, over the {MAX_FTS_OR_TERMS}-term cap; \
-             the clamp would DROP narrowing AND-conjuncts and widen the delete — \
-             narrow the pattern instead",
-            raw.len()
-        ));
-    }
-    let mut tokens: Vec<String> = Vec::with_capacity(raw.len());
-    for token in raw {
-        let upper = token.to_uppercase();
-        if upper == "AND" || upper == "OR" || upper == "NOT" || upper == "NEAR" {
-            return Err(format!(
-                "forget pattern token {token:?} is an FTS5 boolean operator, which \
-                 the sanitiser strips; every token must be a literal search term"
-            ));
-        }
-        let clean: String = token
-            .chars()
-            .filter(|c| {
-                !matches!(
-                    *c,
-                    '"' | '*' | '^' | '{' | '}' | '(' | ')' | ':' | '|' | '+'
-                )
-            })
-            .collect();
-        if clean.is_empty() {
-            return Err(format!(
-                "forget pattern token {token:?} sanitises to nothing; dropping it \
-                 would widen the delete to rows that do not match it"
-            ));
-        }
-        tokens.push(clean);
-    }
-    Ok(tokens)
-}
+pub use crate::models::sal_pure::strict_forget_tokens;
 
 /// Count memories that would be deleted by forget (for `dry_run`).
 pub fn forget_count(
@@ -404,56 +356,19 @@ pub(super) fn purge_and_tombstone_forget(
 /// delimiter-joined form so a receiver can recompute + verify the Ed25519
 /// signature against the signer's enrolled key. Versioned domain-separation
 /// prefix so a future shape change cannot collide with v1.
-#[must_use]
-pub fn forget_tombstone_signable_bytes(
-    memory_id: &str,
-    namespace: &str,
-    forgotten_at: &str,
-) -> Vec<u8> {
-    crate::governance::daemon_signer::preimage(
-        crate::governance::daemon_signer::DaemonDomain::Tombstone,
-        &forget_tombstone_signing_body(memory_id, namespace, forgotten_at),
-    )
-}
+pub use crate::store::sal_types::forget_tombstone_signable_bytes;
 
-/// #10074 — the tombstone body the daemon signs under
-/// [`crate::governance::daemon_signer::DaemonDomain::Tombstone`]; tag plus body is byte-identical to
-/// [`forget_tombstone_signable_bytes`], so every stored tombstone signature
-/// still verifies.
-#[must_use]
-pub fn forget_tombstone_signing_body(
-    memory_id: &str,
-    namespace: &str,
-    forgotten_at: &str,
-) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(memory_id.len() + namespace.len() + forgotten_at.len() + 2);
-    bytes.extend_from_slice(memory_id.as_bytes());
-    bytes.push(0);
-    bytes.extend_from_slice(namespace.as_bytes());
-    bytes.push(0);
-    bytes.extend_from_slice(forgotten_at.as_bytes());
-    bytes
-}
+/// #10074 — the tombstone body the daemon signs under `DaemonDomain::Tombstone`.
+pub use crate::models::sal_pure::forget_tombstone_signing_body;
 
-/// v0.8.1 W2.3 (#1821 / gap G30) — has `memory_id` been forgotten (a
-/// Tracing target shared by every resurrection-guard drop site (sqlite +
-/// both postgres funnels) so the forget-tombstone audit signal is one
-/// greppable stream.
+/// Tracing target shared by every resurrection-guard drop site.
 pub use crate::models::vocab::FORGET_TOMBSTONE_TRACE_TARGET;
 
 /// The one resurrection-guard drop message, shared across backends.
 pub use crate::models::vocab::FORGET_TOMBSTONE_DROP_MSG;
 
-/// v1.0.0 #4029 — the ONE audit line every resurrection-guard drop site
-/// emits (sqlite admission funnels + the postgres `tombstone_serial_4029`
-/// gate), so the target and message cannot drift between sites.
-pub(crate) fn log_forget_tombstone_drop(memory_id: &str) {
-    tracing::info!(
-        target: FORGET_TOMBSTONE_TRACE_TARGET,
-        memory_id = %memory_id,
-        "{FORGET_TOMBSTONE_DROP_MSG}"
-    );
-}
+/// v1.0.0 #4029 — the ONE audit line every resurrection-guard drop site emits.
+pub(crate) use crate::models::sal_pure::log_forget_tombstone_drop;
 
 /// `forget_tombstones` row exists)? The federation RECEIVE funnel consults
 /// this BEFORE accepting an inbound write so a peer that still holds a
@@ -558,7 +473,4 @@ pub fn memory_exists(conn: &Connection, memory_id: &str) -> Result<bool> {
 /// never silently overwrites a live row on the default disposition, and never
 /// silently swallows a divergent backup either. To overwrite a diverged row
 /// the operator opts into `--on-conflict merge`.
-#[must_use]
-pub fn imported_row_diverges(existing: &Memory, incoming: &Memory) -> bool {
-    existing.title != incoming.title || existing.content != incoming.content
-}
+pub use crate::models::sal_pure::imported_row_diverges;

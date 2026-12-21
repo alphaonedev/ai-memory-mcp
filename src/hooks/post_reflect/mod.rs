@@ -11,6 +11,8 @@ pub mod auto_export;
 // reflection writes when the namespace policy
 // `auto_persona_trigger_every_n_memories` is set.
 pub mod auto_persona;
+pub(crate) mod export_helpers;
+pub(crate) mod private_file;
 
 pub use auto_export::{AutoExportConfig, build_post_reflect_hook};
 pub use auto_persona::{AutoPersonaConfig, run_auto_persona};

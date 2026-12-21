@@ -303,7 +303,7 @@ pub(super) struct PgTitleSlotVerdict {
 pub(super) async fn pg_title_slot_admission(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     memory: &Memory,
-    conflict_arm: crate::storage::InsertConflictArm,
+    conflict_arm: crate::store::sal_types::InsertConflictArm,
     viewer: Option<&str>,
 ) -> StoreResult<PgTitleSlotVerdict> {
     let prior_version = pg_probe_upsert_prior_version(tx, &memory.title, &memory.namespace)
@@ -633,7 +633,7 @@ pub(super) async fn pg_apply_entitled_attestation_in_tx(
 /// predicate", which hid the divergence from every reviewer who read it. The
 /// claim is now true by construction rather than by assertion.
 pub(super) fn pg_frontier_where_tail() -> String {
-    crate::actions::frontier_where_tail_with(PG_FRONTIER_NS_PLACEHOLDER)
+    crate::store::sal_workflows::frontier_where_tail_with(PG_FRONTIER_NS_PLACEHOLDER)
 }
 
 /// v1.0.0 #3180 — read one pending action INSIDE the caller's transaction,

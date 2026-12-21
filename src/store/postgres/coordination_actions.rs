@@ -64,7 +64,7 @@ impl PostgresStore {
         let from = crate::models::ActionState::from_str(&cs).unwrap_or_default();
         if !from.can_transition_to(to) {
             return Err(StoreError::InvalidInput {
-                detail: crate::actions::illegal_transition_detail(from, to),
+                detail: crate::models::sal_pure::illegal_transition_detail(from, to),
             });
         }
         // #3191 F-2 — the `SELECT ... FOR UPDATE` above already holds the row
@@ -115,9 +115,9 @@ impl PostgresStore {
         to: crate::models::ActionState,
         claimed_by: Option<&str>,
         now: i64,
-    ) -> StoreResult<crate::actions::CasOutcome> {
+    ) -> StoreResult<crate::store::sal_workflows::CasOutcome> {
         self.gate_record_stop().await?;
-        use crate::actions::CasOutcome;
+        use crate::store::sal_workflows::CasOutcome;
         // Reject illegal edges before locking the row (mirrors the sqlite
         // free-fn order in `crate::actions::transition_cas`).
         if !from.can_transition_to(to) {
@@ -169,8 +169,8 @@ impl PostgresStore {
     pub(super) async fn action_transition_cas_once_inner(
         &self,
         _ctx: &CallerContext,
-        t: &crate::actions::RemoteTransition<'_>,
-    ) -> StoreResult<crate::actions::RemoteCasOutcome> {
+        t: &crate::store::sal_workflows::RemoteTransition<'_>,
+    ) -> StoreResult<crate::store::sal_workflows::RemoteCasOutcome> {
         // Gate here as well as in the child module: the record-stop parity
         // scanner (`qual_pg_record_stop_gate_parity_3175`) reads only this file.
         self.gate_record_stop().await?;
@@ -635,7 +635,7 @@ impl PostgresStore {
             // obs-structured-fields — same field shape as the sqlite twin so one
             // aggregator query covers both backends.
             tracing::info!(
-                target: crate::actions::LEASE_SWEEP_TRACE_TARGET,
+                target: crate::models::vocab::LEASE_SWEEP_TRACE_TARGET,
                 requeued = requeued.len(),
                 reclaimed = reclaimed.len(),
                 "lease sweep requeued stranded claimed actions to pending"

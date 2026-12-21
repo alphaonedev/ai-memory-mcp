@@ -11,7 +11,7 @@ use super::*;
 /// Default (unset) = the split posture documented on
 /// [`DecryptFailurePolicy`]. Read ONLY on the rare decrypt-failure branch,
 /// never on the per-row happy path, so it costs nothing on a clean corpus.
-pub const ENV_STRICT_DECRYPT_READS: &str = "AI_MEMORY_STRICT_DECRYPT_READS";
+pub use crate::models::vocab::ENV_STRICT_DECRYPT_READS;
 
 /// Structured `tracing` target for the #2383 skip-with-WARN read degrade, so
 /// operators can alert on exactly this event class without string-matching a
@@ -26,23 +26,7 @@ pub(crate) use crate::models::vocab::UNDECRYPTABLE_ROW_SKIPPED_MSG;
 /// (`hnsw::strict_dim_enabled`, `identity::lineage::require_identity_lineage_enabled`).
 /// NOT cached: this is consulted only when a decrypt has already failed, so a
 /// process-env read here is off every hot path.
-#[must_use]
-pub fn strict_decrypt_reads_enabled() -> bool {
-    if let Some(enabled) =
-        crate::effective_policy::EffectivePolicy::with_current(|p| p.strict_decrypt_reads)
-    {
-        return enabled;
-    }
-    std::env::var(ENV_STRICT_DECRYPT_READS)
-        .map(|v| {
-            let v = v.trim();
-            v == "1"
-                || v.eq_ignore_ascii_case("true")
-                || v.eq_ignore_ascii_case("yes")
-                || v.eq_ignore_ascii_case("on")
-        })
-        .unwrap_or(false)
-}
+pub use crate::store::sal_types::strict_decrypt_reads_enabled;
 
 /// v1.0.0 #2383 (N1) — disposition for a row whose `encrypted_envelope` will
 /// not open under the row's persisted `metadata.agent_id`.
@@ -415,87 +399,9 @@ fn row_to_memory_with_policy(
     Ok(Some(memory))
 }
 
-/// v0.7.0 polish PERF-8 (issue #781) — extract the canonical
-/// `mentioned_entity_id` from a memory at write time.
-///
-/// The auto-persona matcher (`hooks::post_reflect::auto_persona`) and
-/// the persona source-pool loader (`persona::load_reflections_for_entity`)
-/// previously scanned `(title|content|metadata) LIKE '%<entity>%'` to
-/// find candidate reflections — a full-table scan against three TEXT
-/// columns for every reflection in the namespace. PERF-8 denormalises
-/// the entity descriptor onto a dedicated indexed column so the matcher
-/// resolves with `WHERE mentioned_entity_id = ?` instead.
-///
-/// Resolution order mirrors the runtime extractor in
-/// `auto_persona::resolve_entity_id`:
-///
-/// 1. `metadata.entity_id` (the structured tag the curator + most
-///    operators supply when minting a reflection about a known entity).
-/// 2. `[entity:X]` marker in the title (operator-supplied fallback
-///    when no structured tag exists yet).
-///
-/// Returns `None` when neither yields a non-empty string — the row
-/// stays NULL on the column and contributes zero index pages (matches
-/// the partial index predicate `WHERE mentioned_entity_id IS NOT NULL`).
-///
-/// Restricted to `memory_kind = 'reflection'` rows: the matcher only
-/// scans reflections, so populating the column on observations would
-/// inflate the index footprint without speeding any query. (Persona
-/// rows already use the orthogonal QW-2 `entity_id` column for their
-/// own attribution.)
-pub(crate) fn extract_mentioned_entity_id(mem: &Memory) -> Option<String> {
-    if mem.memory_kind != MemoryKind::Reflection {
-        return None;
-    }
-    // Step 1: structured metadata.entity_id tag.
-    if let Some(eid) = mem
-        .metadata
-        .get(field_names::ENTITY_ID)
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(eid.to_string());
-    }
-    // Step 2: `[entity:X]` title marker. Mirrors the runtime extractor
-    // in `auto_persona::resolve_entity_id` so cadence accounting and
-    // matcher selection agree on the same descriptor for a given row.
-    if let Some(start) = mem.title.find("[entity:") {
-        let rest = &mem.title[start + "[entity:".len()..];
-        if let Some(end) = rest.find(']') {
-            let extracted = rest[..end].trim();
-            if !extracted.is_empty() {
-                return Some(extracted.to_string());
-            }
-        }
-    }
-    None
-}
-
-/// v1.0.0 (#1945, spec §4) — denormalise the `kind_provenance` column from
-/// the `metadata.kind_provenance` carrier at the persist funnel (the
-/// `mentioned_entity_id` precedent).
-///
-/// Returns the validated closed-vocab wire string
-/// (`declared`/`channel_derived`/`regex`/`llm`) stamped by the write entry
-/// point, or `None` when unstamped / off-vocab — so the column stays NULL on
-/// legacy and untyped rows (NULL is legal). The provenance value itself also
-/// lives in `metadata` (surfaced in recall); this column is the SQL-queryable
-/// copy.
-pub(crate) fn extract_kind_provenance(mem: &Memory) -> Option<&'static str> {
-    crate::models::KindProvenance::from_metadata(&mem.metadata).map(|p| p.as_str())
-}
-
-/// The `metadata.agent_id` NHI provenance marker a memory carries, resolved
-/// EXACTLY the way the read path resolves it (`row_to_memory`): a non-string
-/// or absent value reads as the empty string. One home for the extraction so
-/// the seal key and the decrypt key can never drift apart.
-pub(crate) fn memory_agent_id(mem: &Memory) -> &str {
-    mem.metadata
-        .get("agent_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-}
+pub(crate) use crate::models::sal_pure::{
+    extract_kind_provenance, extract_mentioned_entity_id, memory_agent_id,
+};
 
 /// Resolve a `serde_json` `metadata` object's `agent_id` the way the SQL
 /// `json_patch(<base>, <existing provenance>)` overlay + `row_to_memory`

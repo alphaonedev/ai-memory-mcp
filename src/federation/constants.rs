@@ -31,12 +31,12 @@ pub(crate) const PUSH_DLQ_TRACE_TARGET: &str = "ai_memory::federation::push_dlq"
 
 /// #3699 — `tracing` target of the per-merge WARN paired with
 /// `ai_memory_fed_cross_id_title_merge_total`.
-pub const CROSS_ID_TITLE_MERGE_TARGET: &str = "federation.cross_id_merge";
+pub use crate::models::layer_consts::CROSS_ID_TITLE_MERGE_TARGET;
 
 /// `tracing` target for federation peer-construction events. Hoisted to a
 /// named const so the bare `"federation"` string lives at one site (the
 /// pm-v3.1 no-hardcoded-literal discipline), referenced by name everywhere.
-pub(crate) const FED_LOG_TARGET: &str = "federation";
+pub(crate) use crate::models::layer_consts::FED_LOG_TARGET;
 
 /// The path the daemon appends to a peer URL (trailing slashes trimmed) to
 /// form the push URL it dials. #10065: the shared-source binding builds its

@@ -64,7 +64,7 @@ const EXEMPT: &[(&str, &str, &str)] = &[
         "short tags only, no memory content stored",
     ),
     (
-        "storage/mod.rs",
+        "models/vocab.rs",
         "WHY_TRACE_SUBSTRATE_SYSTEM",
         "provenance marker string, never sent to a model",
     ),

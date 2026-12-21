@@ -209,10 +209,10 @@ fn daemon_refusal(status: reqwest::StatusCode, text: &str) -> DaemonRefusal {
     let error = body.get("error").and_then(Value::as_str);
     let credential = match status {
         reqwest::StatusCode::UNAUTHORIZED => {
-            error == Some(crate::handlers::errors::API_KEY_REFUSED_ERROR)
+            error == Some(crate::errors::auth_messages::API_KEY_REFUSED_ERROR)
         }
         reqwest::StatusCode::FORBIDDEN => {
-            error == Some(crate::handlers::errors::IDENTITY_BINDING_MISMATCH_ERROR)
+            error == Some(crate::errors::auth_messages::IDENTITY_BINDING_MISMATCH_ERROR)
         }
         _ => false,
     };

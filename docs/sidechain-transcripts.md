@@ -152,7 +152,7 @@ on demand, and omits it (setting `truncated`) for transcripts over
 The v0.7.0 release/v0.7.0 branch landed
 **`TranscriptsConfig.max_decompressed_bytes`** as a config-driven
 cap (commit `26fab06`) with a default of `MAX_DECOMPRESSED_BYTES =
-16 * 1024 * 1024` (16 MiB, [`MAX_DECOMPRESSED_BYTES`](../src/transcripts/storage.rs)).
+16 * 1024 * 1024` (16 MiB, [`MAX_DECOMPRESSED_BYTES`](../src/models/subsystem_consts.rs)).
 Prior to I1, a malicious peer could push a 1 KiB zstd payload that
 decompressed to hundreds of MiB and exhaust the daemon's memory. The
 cap is checked on every `fetch`; payloads above the cap are refused

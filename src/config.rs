@@ -38,10 +38,9 @@ mod sections;
 mod tier_types;
 mod ttl_scoring;
 
-use crate::hooks::{HookEnforceMode, HookEvent};
-use crate::reranker::RerankerScoreFloor;
 #[cfg(feature = "sal")]
-use crate::store::PoolConfig;
+use crate::models::config_section_types::PoolConfig;
+use crate::models::config_section_types::{HookEnforceMode, HookEvent, RerankerScoreFloor};
 pub use agent_sections::*;
 pub use app_config::AppConfig;
 pub use backend_models::*;

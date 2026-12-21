@@ -333,7 +333,7 @@ pub(super) fn restore_archived_impl(
             && !authorize(id, &stored)
         {
             return Err(anyhow::Error::new(InboundByIdNamespaceRefused {
-                lane: crate::federation::receive_auth::LANE_RESTORES,
+                lane: crate::models::layer_consts::LANE_RESTORES,
                 id: id.to_string(),
                 stored_namespace: stored,
             }));

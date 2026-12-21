@@ -408,6 +408,22 @@ impl<'a> ReflectionPass<'a> {
 // Driver (consumed by CLI --reflect)
 // ---------------------------------------------------------------------------
 
+/// Single-line `tracing::debug!` helper keeping #4605 llvm-cov line parity.
+#[cfg(feature = "sal")]
+fn log_ns_totals_err(error: &dyn std::fmt::Display) {
+    const M: &str = "reflection pass: namespace totals unavailable; skipped-row count not logged";
+    tracing::debug!(target: REFLECTION_VISIBILITY_TRACE_TARGET, %error, "{M}");
+}
+
+/// Single-line `tracing::info!` helper keeping #4605 llvm-cov & #8850 log parity.
+#[cfg(feature = "sal")]
+fn log_visibility_skipped(ns: &str, skipped: usize, visible: usize, curator: &str) {
+    let m = format!(
+        "namespace={ns} skipped={skipped} visible={visible} curator={curator} {VISIBILITY_SKIPPED_LOG}"
+    );
+    tracing::info!(target: REFLECTION_VISIBILITY_TRACE_TARGET, "{m}");
+}
+
 /// Drive a single reflection-pass invocation over `namespace` (when
 /// `Some`) or every observable namespace (when `None`).
 ///
@@ -468,11 +484,7 @@ pub async fn run_reflection_pass(
                 .map(|nc| (nc.namespace, nc.count))
                 .collect(),
             Err(e) => {
-                tracing::debug!(
-                    target: REFLECTION_VISIBILITY_TRACE_TARGET,
-                    error = %e,
-                    "reflection pass: namespace totals unavailable; skipped-row count not logged"
-                );
+                log_ns_totals_err(&e);
                 std::collections::HashMap::new()
             }
         };
@@ -509,13 +521,11 @@ pub async fn run_reflection_pass(
             scanned_here,
             MAX_CLUSTER_SIZE * 16,
         ) {
-            tracing::info!(
-                target: REFLECTION_VISIBILITY_TRACE_TARGET,
-                namespace = %ns,
+            log_visibility_skipped(
+                ns.as_str(),
                 skipped,
-                visible = scanned_here,
-                curator = %pass.ctx.agent_id,
-                "{VISIBILITY_SKIPPED_LOG}"
+                scanned_here,
+                pass.ctx.agent_id.as_str(),
             );
         }
 

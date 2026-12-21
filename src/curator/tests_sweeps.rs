@@ -721,3 +721,288 @@ fn run_once_live_cycle_persists_tags_contradictions_and_reports() {
     assert!(report.auto_tagged >= 1, "{report:?}");
     assert!(report.contradictions_found >= 1, "{report:?}");
 }
+
+// ---------------------------------------------------------------------------
+// Coverage top-up (#10779 / cov-topup-i): curator/mod.rs + transcript_classify_pass.rs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cov_i_curator_run_once_no_llm_and_compaction_enabled_budget_reserve() {
+    let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
+    let conn = db::open(tmp.path()).unwrap();
+    let cfg = CuratorConfig {
+        dry_run: true,
+        max_ops_per_cycle: 1,
+        ..Default::default()
+    };
+    let report = run_once(&conn, None, &cfg, None).expect("no-llm ok");
+    assert!(
+        report.errors.iter().any(|e| e.contains("no LLM client")),
+        "expected no LLM error in {:?}",
+        report.errors
+    );
+    assert_eq!(autonomy_op_reserve(0), 0);
+    assert_eq!(autonomy_op_reserve(1), 0);
+    assert!(autonomy_op_reserve(2) >= 1);
+}
+
+#[cfg(feature = "sal")]
+#[tokio::test]
+async fn cov_i_transcript_classify_pass_all_branches_and_errors() {
+    use crate::autonomy::AutonomyLlm;
+    use crate::curator::transcript_classify_pass::run_transcript_classify_pass;
+    use crate::models::{MemoryKind, Tier};
+    use crate::recover::RECOVERED_FROM_TRANSCRIPT_TAG;
+    use crate::store::sqlite::SqliteStore;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SeqLlm(AtomicUsize);
+    impl AutonomyLlm for SeqLlm {
+        fn auto_tag(&self, _t: &str, _c: &str) -> anyhow::Result<Vec<String>> {
+            Ok(vec![])
+        }
+        fn detect_contradiction(&self, _a: &str, _b: &str) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn summarize_memories(&self, _m: &[(String, String)]) -> anyhow::Result<String> {
+            Ok("s".to_string())
+        }
+        fn classify_kind(&self, title: &str, _content: &str) -> anyhow::Result<Option<MemoryKind>> {
+            let _ = self.0.fetch_add(1, Ordering::Relaxed);
+            match title {
+                "make-decision" | "fail-reclassify" => Ok(Some(MemoryKind::Decision)),
+                "stay-obs" => Ok(Some(MemoryKind::Observation)),
+                "abstain" => Ok(None),
+                "llm-err" => Err(anyhow::anyhow!("synthetic classify error")),
+                _ => Ok(Some(MemoryKind::Claim)),
+            }
+        }
+    }
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tc.db");
+    let store = SqliteStore::open(&db_path).expect("open sqlite store");
+    let conn = db::open(&db_path).expect("open conn");
+
+    let insert_row = |id: &str, ns: &str, title: &str, kind: MemoryKind, tag: &str| {
+        let mut m = make_eligible_memory(ns, title);
+        m.id = id.to_string();
+        m.tier = Tier::Mid;
+        m.memory_kind = kind;
+        m.tags = vec![tag.to_string()];
+        // #9220: curator reads as ordinary agent `ai:curator`; collective scope is readable.
+        m.metadata = serde_json::json!({ "agent_id": "test-agent", "scope": "collective" });
+        db::insert(&conn, &m).expect("insert");
+    };
+    insert_row(
+        "r1",
+        "ns-a",
+        "make-decision",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r2",
+        "ns-a",
+        "stay-obs",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r3",
+        "ns-a",
+        "abstain",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r4",
+        "ns-a",
+        "llm-err",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r5",
+        "ns-a",
+        "already-claim",
+        MemoryKind::Claim,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r6",
+        "ns-b",
+        "make-decision",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r7",
+        "_internal",
+        "make-decision",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+    insert_row(
+        "r8",
+        "ns-err",
+        "fail-reclassify",
+        MemoryKind::Observation,
+        RECOVERED_FROM_TRANSCRIPT_TAG,
+    );
+
+    // Block UPDATE on r8 to exercise reclassify_memory_kind Err path.
+    conn.execute_batch(
+        "CREATE TRIGGER block_r8 BEFORE UPDATE ON memories
+         WHEN OLD.id = 'r8'
+         BEGIN
+             SELECT RAISE(ABORT, 'synthetic reclassify failure');
+         END;",
+    )
+    .expect("trigger");
+
+    let llm = SeqLlm(AtomicUsize::new(0));
+    // Dry-run suppresses writes on ns-b (keeps r6 as Observation for the budget=1 cap run).
+    let dr = run_transcript_classify_pass(&store, &llm, "ai:curator", Some("ns-b"), true, 10)
+        .await
+        .expect("dry-run ok");
+    assert_eq!(dr.reclassified, 0);
+    assert_eq!(dr.classified, 1);
+
+    // Single namespace exercises all LLM arms and non-candidate skip.
+    let r = run_transcript_classify_pass(&store, &llm, "ai:curator", Some("ns-a"), false, 10)
+        .await
+        .expect("ns-a ok");
+    assert!(r.abstained >= 2);
+    assert!(r.errors.iter().any(|e| e.contains("classify_kind failed")));
+
+    // Triggered reclassify error is collected in report.errors.
+    let re = run_transcript_classify_pass(&store, &llm, "ai:curator", Some("ns-err"), false, 10)
+        .await
+        .expect("ns-err ok");
+    assert!(re.errors.iter().any(|e| e.contains("reclassify failed")));
+
+    // All namespaces with tight budget=1 exercises namespace=None, '_' skip, and budget==0 break.
+    let capped = run_transcript_classify_pass(&store, &llm, "ai:curator", None, false, 1)
+        .await
+        .expect("capped ok");
+    assert_eq!(capped.observations_scanned, 1);
+
+    // Drop memories table to hit list_namespaces Err and list Err.
+    conn.execute_batch("DROP TABLE memories;").expect("drop");
+    assert!(
+        run_transcript_classify_pass(&store, &llm, "ai:curator", None, false, 0)
+            .await
+            .is_err()
+    );
+    let list_err = run_transcript_classify_pass(&store, &llm, "ai:curator", Some("ns-a"), false, 0)
+        .await
+        .expect("list err collected");
+    assert!(list_err.errors.iter().any(|e| e.contains("list failed")));
+}
+
+#[test]
+fn cov_m_run_daemon_cycle_gc_and_error_paths() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    if crate::test_support::run_env_isolated_child_or_spawn(
+        "curator::tests_sweeps::cov_m_run_daemon_cycle_gc_and_error_paths",
+    ) {
+        return;
+    }
+    let (subscriber, _sink) = crate::test_support::error_debug_capture();
+    tracing::subscriber::with_default(subscriber, || {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("curator-daemon.db");
+        let conn = crate::storage::open(&db_path).expect("open db");
+        // Seed 1 already-expired memory so gc_if_needed reaps > 0 (covers line 498).
+        let mut exp = make_eligible_memory("app", "expired body");
+        exp.id = "expired-1".to_string();
+        crate::storage::insert(&conn, &exp).expect("insert expired");
+        conn.execute(
+            "UPDATE memories SET expires_at = '2020-01-01T00:00:00Z' WHERE id = 'expired-1'",
+            [],
+        )
+        .expect("backdate expires_at");
+        drop(conn);
+
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&shutdown);
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            flag.store(true, Ordering::Relaxed);
+        });
+        super::run_daemon(
+            db_path,
+            None,
+            CuratorConfig::default(),
+            shutdown,
+            None,
+            false,
+        );
+        stopper.join().expect("stopper join");
+    });
+}
+
+#[test]
+fn cov_m_run_once_empty_tags_and_daemon_error_arms() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let server = FakeOllama::start(FakeOllamaCfg {
+        tag_response: String::new(),
+        ..FakeOllamaCfg::default()
+    });
+    let llm = ollama_for(&server);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    // 1. auto_tag Ok(empty) (195) + self-report/daily-rollup trigger errors (354, 369).
+    let db_path = dir.path().join("curator-err.db");
+    let conn = crate::storage::open(&db_path).expect("open db");
+    let m = make_eligible_memory("app", "eligible body content for empty tag llm");
+    crate::storage::insert(&conn, &m).expect("insert");
+    conn.execute_batch(
+        "CREATE TRIGGER block_curator_reports BEFORE INSERT ON memories
+         WHEN NEW.namespace = '_curator'
+         BEGIN
+             SELECT RAISE(ABORT, 'synthetic curator report failure');
+         END;",
+    )
+    .expect("trigger");
+    let cfg = CuratorConfig {
+        max_ops_per_cycle: 4,
+        include_namespaces: vec!["app".to_string()],
+        dry_run: false,
+        ..CuratorConfig::default()
+    };
+    let report = run_once(&conn, Some(&llm), &cfg, None).expect("run_once ok");
+    assert_eq!(report.auto_tagged, 0);
+
+    // 2. Schema-ahead DB hits run_daemon refusal branch (454-456).
+    let ahead_path = dir.path().join("schema-ahead.db");
+    let ahead_conn = crate::storage::open(&ahead_path).expect("open ahead");
+    ahead_conn
+        .execute_batch("UPDATE schema_version SET version = 99999;")
+        .expect("set schema_version ahead");
+    drop(ahead_conn);
+    let sd1 = Arc::new(AtomicBool::new(false));
+    let f1 = Arc::clone(&sd1);
+    let t1 = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        f1.store(true, Ordering::Relaxed);
+    });
+    super::run_daemon(ahead_path, None, CuratorConfig::default(), sd1, None, false);
+    t1.join().expect("t1 join");
+
+    // 3. Dropped memories table hits run_once Err (485).
+    conn.execute_batch("DROP TABLE memories;").expect("drop");
+    drop(conn);
+    let sd2 = Arc::new(AtomicBool::new(false));
+    let f2 = Arc::clone(&sd2);
+    let t2 = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        f2.store(true, Ordering::Relaxed);
+    });
+    super::run_daemon(db_path, None, CuratorConfig::default(), sd2, None, false);
+    t2.join().expect("t2 join");
+}

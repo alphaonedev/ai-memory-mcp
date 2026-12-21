@@ -406,9 +406,8 @@ pub(crate) fn ensure_keypair_reported(
     disabled: bool,
 ) -> Result<(EnsureOutcome, NotDurableReport)> {
     if disabled {
-        tracing::info!(
-            "identity: auto-gen disabled by config; link signing will be skipped at boot"
-        );
+        let msg = "identity: auto-gen disabled by config; link signing will be skipped at boot";
+        tracing::info!("{msg}");
         return Ok((EnsureOutcome::SkippedDisabled, NotDurableReport::new()));
     }
     // #977 — shape-only here: `ensure_keypair` is called from the
@@ -460,8 +459,7 @@ pub(crate) fn ensure_keypair_reported(
                 PUBLIC_KEY_WHAT,
             )
             .with_context(|| format!("re-deriving public key {}", pub_path.display()))?;
-            tracing::warn!(
-                target: KEYPAIR_TRACE_TARGET,
+            let msg = format!(
                 "identity: {} was missing while {} was present — RE-DERIVED the public \
                  key from the private key. The identity is unchanged and every prior \
                  signature stays verifiable, but this is the fingerprint of an interrupted \
@@ -470,6 +468,7 @@ pub(crate) fn ensure_keypair_reported(
                 pub_path.display(),
                 priv_path.display(),
             );
+            tracing::warn!(target: KEYPAIR_TRACE_TARGET, "{msg}");
             // #10214: the re-derived `.pub` is written; one not confirmed
             // durable is reported, never read as "not repaired".
             let mut report = NotDurableReport::new();
@@ -485,8 +484,7 @@ pub(crate) fn ensure_keypair_reported(
         // the operator's back, so the only honest actions are to shout and (per
         // posture, at the caller) refuse. See [`public_only_refusal`].
         (true, false) => {
-            tracing::warn!(
-                target: KEYPAIR_TRACE_TARGET,
+            let msg = format!(
                 "identity: {} exists but {} does NOT — this agent can verify but can \
                  NEVER sign, and it will not self-heal on restart. A private key cannot be \
                  derived from a public key, and it is deliberately NOT regenerated (that \
@@ -496,6 +494,7 @@ pub(crate) fn ensure_keypair_reported(
                 pub_path.display(),
                 priv_path.display(),
             );
+            tracing::warn!(target: KEYPAIR_TRACE_TARGET, "{msg}");
             Ok((
                 EnsureOutcome::PublicOnlyDegraded {
                     pub_path,
@@ -536,10 +535,11 @@ pub fn ensure_and_load_label_keypair_in(
         Err(e) => {
             // #3198 — WARN with the cause: this arm also carries the key
             // directory posture refusal (group- or world-writable store).
-            tracing::warn!(
+            let msg = format!(
                 "identity: no usable key directory, link/persona/witness signing is \
                  DISABLED: {e:#}"
             );
+            tracing::warn!("{msg}");
             if let Some(reason) = no_signing_identity_refusal(asi_hard, &format!("{e:#}")) {
                 anyhow::bail!(reason);
             }
@@ -576,21 +576,23 @@ pub fn ensure_and_load_label_keypair_in(
     }
     let kp = match load(label, &dir) {
         Ok(kp) if kp.can_sign() => {
-            tracing::info!(
+            let msg = format!(
                 "identity: loaded signing keypair for {label} from {}",
                 dir.display()
             );
+            tracing::info!("{msg}");
             Some(kp)
         }
         Ok(_) => {
             // #3147 — WARN, not INFO: this process signs nothing until an
             // operator intervenes.
-            tracing::warn!(
+            let msg = format!(
                 "identity: only the PUBLIC key is on disk for {label} in {} — \
                  link/persona/witness signing is DISABLED and will stay disabled across \
                  restarts. See `ai-memory doctor` -> Identity (#3147).",
                 dir.display()
             );
+            tracing::warn!("{msg}");
             if let Some(reason) =
                 no_signing_identity_refusal(asi_hard, "only the public key is on disk")
             {
@@ -599,9 +601,9 @@ pub fn ensure_and_load_label_keypair_in(
             None
         }
         Err(e) => {
-            tracing::warn!(
-                "identity: keypair load failed for {label}: {e:#}; link signing disabled"
-            );
+            let msg =
+                format!("identity: keypair load failed for {label}: {e:#}; link signing disabled");
+            tracing::warn!("{msg}");
             if let Some(reason) = no_signing_identity_refusal(asi_hard, &format!("{e:#}")) {
                 anyhow::bail!(reason);
             }
@@ -670,10 +672,11 @@ fn ensure_generate(
             // COVERAGE: tracing::info! lazy-format closure — the format args are
             //           constructed lazily; the closure body runs when the INFO
             //           subscriber is enabled. Documented per L0.7 playbook §3c.
-            tracing::info!(
+            let msg = format!(
                 "auto-generated identity keypair at {} — consider backing up",
                 pub_path.display()
             );
+            tracing::info!("{msg}");
             Ok((EnsureOutcome::Generated { pub_path }, report))
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -758,21 +761,23 @@ pub(crate) fn ensure_and_load_daemon_keypair_at(
     }
     let kp = match load(DAEMON_KEYPAIR_LABEL, dir) {
         Ok(kp) if kp.can_sign() => {
-            tracing::info!(
+            let msg = format!(
                 "identity: loaded signing keypair for {DAEMON_KEYPAIR_LABEL} from {}",
                 dir.display()
             );
+            tracing::info!("{msg}");
             Some(kp)
         }
         Ok(_) => {
             // #3147 — WARN, not INFO: a lost `daemon.priv` signs nothing until
             // an operator intervenes.
-            tracing::warn!(
+            let msg = format!(
                 "identity: only the PUBLIC key is on disk for {DAEMON_KEYPAIR_LABEL} in {} — \
                  link/persona/witness signing is DISABLED and will stay disabled across \
                  restarts. See `ai-memory doctor` -> Identity (#3147).",
                 dir.display()
             );
+            tracing::warn!("{msg}");
             if let Some(reason) =
                 no_signing_identity_refusal(asi_hard, "only the public key is on disk")
             {
@@ -781,9 +786,10 @@ pub(crate) fn ensure_and_load_daemon_keypair_at(
             None
         }
         Err(e) => {
-            tracing::warn!(
+            let msg = format!(
                 "identity: keypair load failed for {DAEMON_KEYPAIR_LABEL}: {e:#}; link signing disabled"
             );
+            tracing::warn!("{msg}");
             if let Some(reason) = no_signing_identity_refusal(asi_hard, &format!("{e:#}")) {
                 bail!(reason);
             }

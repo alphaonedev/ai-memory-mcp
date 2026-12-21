@@ -511,7 +511,7 @@ impl CostQuery {
             })?;
             let clamped_depth = max_depth
                 .unwrap_or(DEFAULT_ROLLUP_DEPTH)
-                .min(crate::storage::LINEAGE_MAX_DEPTH);
+                .min(crate::models::vocab::LINEAGE_MAX_DEPTH);
             return Ok(Self::Lineage {
                 root_id: trimmed.to_string(),
                 max_depth: clamped_depth,

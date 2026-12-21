@@ -672,3 +672,104 @@ async fn observers_drain_real_allow_hook_and_exit_on_drop() {
     let fired = std::fs::read_to_string(&marker).unwrap_or_default();
     assert_eq!(fired.len(), 2, "both observers should fire their hook");
 }
+
+// ---------------------------------------------------------------------------
+// Coverage top-up (#10779 / cov-topup-i): chain.rs + payload.rs + observers.rs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cov_i_payload_namespaces_and_stamp_namespaces_all_arms() {
+    use super::payload::{PAYLOAD_KEY_NAMESPACE, PAYLOAD_KEY_NAMESPACES, stamp_namespaces};
+
+    // Array with blank + non-string + valid entries keeps only valid.
+    let v = json!({ PAYLOAD_KEY_NAMESPACES: ["", "   ", 42, "alpha", "beta"] });
+    assert_eq!(payload_namespaces(&v), vec!["alpha", "beta"]);
+
+    // Array with only blank/non-string falls back to scalar namespace.
+    let v = json!({ PAYLOAD_KEY_NAMESPACES: [" ", 7], PAYLOAD_KEY_NAMESPACE: "fallback" });
+    assert_eq!(payload_namespaces(&v), vec!["fallback"]);
+
+    // Blank scalar / missing / non-object return empty.
+    assert!(payload_namespaces(&json!({ PAYLOAD_KEY_NAMESPACE: "   " })).is_empty());
+    assert!(payload_namespaces(&json!({})).is_empty());
+    assert!(payload_namespaces(&json!("scalar")).is_empty());
+
+    // stamp_namespaces on non-object is a no-op.
+    let mut scalar = json!(123);
+    stamp_namespaces(&mut scalar, &["ns".to_string()]);
+    assert_eq!(scalar, json!(123));
+
+    // Empty slice drops `namespaces` while preserving caller's scalar `namespace`.
+    let mut empty_case = json!({ PAYLOAD_KEY_NAMESPACE: "", PAYLOAD_KEY_NAMESPACES: ["spoof"] });
+    stamp_namespaces(&mut empty_case, &[]);
+    assert_eq!(empty_case.get(PAYLOAD_KEY_NAMESPACE), Some(&json!("")));
+    assert!(empty_case.get(PAYLOAD_KEY_NAMESPACES).is_none());
+
+    // Single entry overwrites scalar and removes array.
+    let mut one_case =
+        json!({ PAYLOAD_KEY_NAMESPACE: "spoof", PAYLOAD_KEY_NAMESPACES: ["a", "b"] });
+    stamp_namespaces(&mut one_case, &["real".to_string()]);
+    assert_eq!(one_case.get(PAYLOAD_KEY_NAMESPACE), Some(&json!("real")));
+    assert!(one_case.get(PAYLOAD_KEY_NAMESPACES).is_none());
+
+    // Multiple entries stamp both scalar [0] and array.
+    let mut many_case = json!({ PAYLOAD_KEY_NAMESPACE: "spoof" });
+    stamp_namespaces(&mut many_case, &["ns1".to_string(), "ns2".to_string()]);
+    assert_eq!(many_case.get(PAYLOAD_KEY_NAMESPACE), Some(&json!("ns1")));
+    assert_eq!(
+        many_case.get(PAYLOAD_KEY_NAMESPACES),
+        Some(&json!(["ns1", "ns2"]))
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cov_i_observers_and_dispatch_pre_event_unresolved_namespace_deny() {
+    use super::observers::{build_post_event_runtime, recv_next_eviction, spawn_eviction_rx};
+    use crate::hooks::enforce::HookEnforceMode;
+
+    // Sender drop terminates recv_next_eviction cleanly.
+    let (tx, rx) = spawn_eviction_rx();
+    drop(tx);
+    assert!(recv_next_eviction(&rx).await.is_none());
+
+    // Post-event runtime builds successfully (dropped on a dedicated non-async thread).
+    assert!(
+        std::thread::spawn(|| build_post_event_runtime(HookEvent::PostStore).is_some())
+            .join()
+            .expect("join runtime builder")
+    );
+
+    // Unresolved namespace + scoped hook under enforce denies closed.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let allow = write_exec_script(
+        &dir,
+        "allow_scoped.sh",
+        "cat >/dev/null\nprintf '{\"decision\":\"allow\"}\\n'\n",
+    );
+    let mut scoped = exec_cfg(HookEvent::PreStore, allow, 1_000, FailMode::Open);
+    scoped.namespace = "team/*".to_string();
+    let mut reg = ExecutorRegistry::new();
+    let deny = dispatch_pre_event_enforced(
+        HookEvent::PreStore,
+        json!({"content": "x"}),
+        &[],
+        &[scoped.clone()],
+        HookEnforceMode::Enforce,
+        &[HookEvent::PreStore],
+        &mut reg,
+    )
+    .await;
+    assert!(matches!(deny, ChainResult::Deny { code: 503, .. }));
+
+    // Multi-namespace stamp path + hooks() accessor + fire_on_index_eviction non-empty chain.
+    let chain = HookChain::new(vec![scoped]);
+    assert!(!chain.hooks().is_empty());
+    let ev_res = fire_on_index_eviction(
+        &chain,
+        &mut reg,
+        EvictionEvent::new("m1", "other", "max_entries_reached"),
+    )
+    .await;
+    assert_eq!(ev_res, ChainResult::Allow);
+}

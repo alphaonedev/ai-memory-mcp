@@ -60,6 +60,7 @@ mod constants;
 mod dispatch;
 mod dispatch_core;
 mod dispatch_ops;
+pub mod enterprise_posture;
 mod governance_hooks;
 #[path = "daemon_runtime_maintenance_tick_10009.rs"]
 mod maintenance_tick_10009;
@@ -90,6 +91,7 @@ pub use cli_subargs::MigrateArgs;
 pub use cli_subargs::{
     BenchArgs, CompletionsArgs, DoctorCliArgs, GovernanceAction, GovernanceCliArgs, ServeArgs,
 };
+#[cfg(test)]
 pub(crate) use constants::DEFAULT_DB;
 pub use constants::FatalShutdownError;
 use dispatch_core::dispatch_core_command;

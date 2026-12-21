@@ -336,7 +336,7 @@ impl SqliteStore {
         if !ctx.bypass_visibility {
             return Err(StoreError::PermissionDenied {
                 action: "prune_curator_reports".to_string(),
-                target: crate::autonomy::CURATOR_REPORTS_NAMESPACE.to_string(),
+                target: crate::models::layer_consts::CURATOR_REPORTS_NAMESPACE.to_string(),
                 reason: "admin context required".to_string(),
             });
         }

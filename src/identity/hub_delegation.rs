@@ -93,7 +93,7 @@ pub const HUB_DELEGATION_ELEMENTS: usize = 7;
 
 /// The only scope this domain admits. A delegation carrying anything else is
 /// refused: the scope element exists to be CHECKED, not merely recorded.
-pub const A2A_HUB_SCOPE: &str = "a2a-hub";
+pub use crate::models::sentinels::A2A_HUB_SCOPE;
 
 /// Longest delegation lifetime, in seconds (12 hours).
 ///

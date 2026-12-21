@@ -36,8 +36,8 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("pending_decide begin tx", e))?;
-        let now = crate::storage::pending_decision_sig_8542::utc_now_micros();
-        let now_str = crate::storage::pending_decision_sig_8542::format_utc_micros(now);
+        let now = crate::models::sal_pure::utc_now_micros();
+        let now_str = crate::models::sal_pure::format_utc_micros(now);
         let approvals_val: Option<serde_json::Value> =
             sqlx::query_scalar("SELECT approvals FROM pending_actions WHERE id = $1 FOR UPDATE")
                 .bind(id)
@@ -47,7 +47,7 @@ impl PostgresStore {
         let approvals: Vec<crate::models::Approval> = approvals_val
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
-        let (sig, sig_ver) = crate::storage::pending_decision_sig_8542::sign_decision(
+        let (sig, sig_ver) = crate::store::sal_signing::sign_decision(
             id,
             new_status,
             Some(decided_by),
@@ -61,7 +61,7 @@ impl PostgresStore {
                     decision_sig = $4, decision_sig_version = $5
              WHERE id = $6 AND status = 'pending'
                AND ($1 = 'approved' OR ",
-            crate::storage::marker_absent_pg!("payload"),
+            crate::store::sal_sql_consts::marker_absent_pg!("payload"),
             ")"
         ))
         .bind(new_status)
@@ -119,7 +119,7 @@ impl PostgresStore {
         let pending_id = uuid::Uuid::new_v4().to_string();
         // #4416 — the server-only execution marker is never caller-writable.
         let mut payload = payload.clone();
-        crate::storage::strip_reserved_payload_keys(&mut payload);
+        crate::models::sal_pure::strip_reserved_payload_keys(&mut payload);
         let payload = &payload;
         sqlx::query(
             "INSERT INTO pending_actions \
@@ -162,7 +162,7 @@ impl PostgresStore {
                 SET status = 'expired', expired_at = NOW()
               WHERE status = 'pending'
                 AND ",
-            crate::storage::marker_absent_pg!("payload"),
+            crate::store::sal_sql_consts::marker_absent_pg!("payload"),
             "
                 AND requested_at
                     + make_interval(secs => COALESCE(default_timeout_seconds, $1)::double precision)
@@ -220,7 +220,7 @@ impl PostgresStore {
         }
         // #4416/F3 — a marked row's effect already landed (the marker is only
         // written server-side, after an effect): never run it a second time.
-        let memory_id = if crate::storage::payload_has_effect_marker(&pa.payload) {
+        let memory_id = if crate::models::sal_pure::payload_has_effect_marker(&pa.payload) {
             None
         } else {
             let id = self.pg_execute_pending_effect(ctx, &pa).await?;
@@ -238,7 +238,7 @@ impl PostgresStore {
         if let Err(e) = self
             .pg_emit_pending_action_event(
                 &pa,
-                crate::storage::PENDING_ACTION_APPROVED_EVENT,
+                crate::models::vocab::PENDING_ACTION_APPROVED_EVENT,
                 pa.decided_by.as_deref(),
             )
             .await

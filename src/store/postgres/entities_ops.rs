@@ -49,7 +49,7 @@ impl PostgresStore {
         // is verbatim caller content, so the substrate never stamps its own
         // rationale here; see the trait docs). Sqlite adapter parity.
         if let Some(wt) = why_trace.filter(|s| !s.trim().is_empty()) {
-            metadata[crate::storage::META_KEY_WHY_TRACE] = serde_json::json!(wt);
+            metadata[crate::models::vocab::META_KEY_WHY_TRACE] = serde_json::json!(wt);
         }
         // #8444 - system-stamped provenance lands at memory formation, never
         // via a post-hoc patch. Stamps overwrite any same-named key.
@@ -137,7 +137,7 @@ impl PostgresStore {
                 &mem,
                 None,
                 None,
-                crate::storage::InsertConflictArm::Refuse,
+                crate::store::sal_types::InsertConflictArm::Refuse,
                 dedup.as_ref(),
             )
             .await;

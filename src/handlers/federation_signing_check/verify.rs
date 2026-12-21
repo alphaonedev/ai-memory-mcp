@@ -147,114 +147,11 @@ pub(super) async fn verify_push_signature_with_key(
     }
 }
 
-/// Env var gating peer-enrollment enforcement. Hoisted to a named const
-/// (v1.0.0 §5.3 cutline ruling) — was a bare literal at the single
-/// `std::env::var` call site inside [`require_peer_enrollment_enabled`];
-/// `crate::enterprise_federation_posture` reuses this const rather than
-/// re-declaring the env-var-name string.
-pub(crate) const REQUIRE_PEER_ENROLLMENT_ENV: &str = "AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT";
-
-/// v0.8.0 #1789 — `true` when peer-enrollment is required (the v0.8
-/// **secure default**). UNSET — or any non-falsy value — returns `true`:
-/// federation refuses an `X-Peer-Id` without an enrolled Ed25519 key.
-/// An explicit falsy value (`0` / `false` / `no` / `off`, case-insensitive,
-/// trimmed) returns `false`, reverting to the v0.7.x permissive posture
-/// where unenrolled peers are accepted. Honored by both
-/// `verify_signature_or_reject` and `verify_get_signature_or_reject`
-/// so the `(None, None)` arm fails closed on both surfaces by default.
-///
-/// History: at v0.7.0 (#1088) this defaulted OFF (permissive) and only
-/// `1`/`true` opted IN to strict enforcement. v0.8.0 (#1789) flipped the
-/// secure default ON; the companion escape hatch
-/// `AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS` (`allow_unenrolled_peers_enabled`)
-/// preserves a rollout opt-out. The 5-agent vote (memory `4d3ea1c5`)
-/// fixed this flip.
-///
-/// `pub(crate)` (v1.0.0 §5.3 cutline ruling) — reused verbatim by
-/// `crate::enterprise_federation_posture::evaluate` so the
-/// `doctor --posture enterprise-federation` check + the boot gate
-/// share the EXACT same resolution logic as the receive-path gate
-/// instead of re-deriving the truthy/falsy grammar a second time.
-pub(crate) fn require_peer_enrollment_enabled() -> bool {
-    if let Some(v) =
-        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_require_peer_enrollment)
-    {
-        return v;
-    }
-    match std::env::var(REQUIRE_PEER_ENROLLMENT_ENV) {
-        Ok(v) => peer_enrollment_value_enabled(&v),
-        // UNSET → secure default ON (#1789).
-        Err(_) => true,
-    }
-}
-
-/// Value-level half of [`require_peer_enrollment_enabled`]'s grammar: given
-/// an already-resolved value, is peer-enrollment still REQUIRED? Explicit
-/// falsy values (`0`/`false`/`no`/`off`, case-INSENSITIVE, trimmed) revert to
-/// the v0.7.x permissive posture; everything else — the truthy set and any
-/// other non-empty string — keeps the v0.8 secure default ON.
-///
-/// Split out of [`require_peer_enrollment_enabled`] (#3033) as the ONE
-/// grammar SSOT both the live receive gate AND the `asi-hard` KNOBS
-/// `meets_floor` predicate for `AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT` share,
-/// so the boot-refusal floor is decided by the EXACT parse the runtime uses
-/// (case-insensitive here — deliberately unlike the case-sensitive
-/// [`crate::federation::receive_auth::flag_value_default_on`] siblings) rather
-/// than a re-derived grammar (the NB1 false-red class).
-pub(crate) fn peer_enrollment_value_enabled(v: &str) -> bool {
-    let t = v.trim();
-    !(t.eq_ignore_ascii_case("0")
-        || t.eq_ignore_ascii_case("false")
-        || t.eq_ignore_ascii_case("no")
-        || t.eq_ignore_ascii_case("off"))
-}
-
-/// Env var gating the unenrolled-peer rollout escape hatch. Hoisted to a
-/// named const (v1.0.0 §5.3 cutline ruling B1 fix) — was a bare literal
-/// at the single `std::env::var` call site inside
-/// [`allow_unenrolled_peers_enabled`]; `crate::enterprise_federation_posture`
-/// reuses this const AND the function itself rather than re-deriving the
-/// combined `require_peer_enrollment_enabled() && !allow_unenrolled_peers_enabled()`
-/// gate a second time.
-pub(crate) const ALLOW_UNENROLLED_PEERS_ENV: &str = "AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS";
-
-/// v0.8.0 #1789 — companion permissive escape hatch (env #44).
-/// Returns `true` when `AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS` is truthy
-/// (`1` / `true` / `yes` / `on`, case-insensitive, trimmed), `false`
-/// otherwise (the default). When enabled it accepts unenrolled peers on
-/// the `(None, None)` arm even though enrollment is required by the v0.8
-/// secure default — the rollout window opt-out so the #1789 flip is not a
-/// hard break with no escape. Honored by both `verify_signature_or_reject`
-/// and `verify_get_signature_or_reject`.
-///
-/// `pub(crate)` (v1.0.0 §5.3 cutline ruling B1) — reused verbatim by
-/// `crate::enterprise_federation_posture::evaluate` so the peer-enrollment
-/// posture check shares the EXACT combined predicate the live receive
-/// gate uses, instead of checking only half of it.
-pub(crate) fn allow_unenrolled_peers_enabled() -> bool {
-    if let Some(v) =
-        crate::effective_policy::EffectivePolicy::with_current(|p| p.fed_allow_unenrolled_peers)
-    {
-        return v;
-    }
-    std::env::var(ALLOW_UNENROLLED_PEERS_ENV)
-        .map(|v| allow_unenrolled_peers_value_enabled(&v))
-        .unwrap_or(false)
-}
-
-/// Value-level half of [`allow_unenrolled_peers_enabled`]. Trimmed `1` /
-/// case-insensitive `true`/`yes`/`on` arms the hatch; every other token
-/// (including empty) keeps it CLOSED. Shared with the `asi-hard` KNOBS
-/// `meets_floor` (#3201) so a value the live receive gate would not honour
-/// cannot refuse boot (NB1).
-#[must_use]
-pub(crate) fn allow_unenrolled_peers_value_enabled(v: &str) -> bool {
-    let t = v.trim();
-    t == "1"
-        || t.eq_ignore_ascii_case("true")
-        || t.eq_ignore_ascii_case("yes")
-        || t.eq_ignore_ascii_case("on")
-}
+pub(crate) use crate::federation::peer_enrollment_policy::{
+    ALLOW_UNENROLLED_PEERS_ENV, REQUIRE_PEER_ENROLLMENT_ENV, allow_unenrolled_peers_enabled,
+    allow_unenrolled_peers_value_enabled, peer_enrollment_value_enabled,
+    require_peer_enrollment_enabled,
+};
 
 // ---------------------------------------------------------------------------
 // #1031 (Agent-5 #2) — verify per-message signature on GET /sync/since

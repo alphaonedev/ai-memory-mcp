@@ -110,7 +110,7 @@ fn signer_10379(keypair: AgentKeypair) -> SessionSigner {
 fn owner_metadata(owner: Option<&Value>) -> Value {
     owner.map_or_else(
         || json!({}),
-        |owner| json!({ crate::mcp::param_names::AGENT_ID: owner }),
+        |owner| json!({ crate::models::mcp_names::AGENT_ID: owner }),
     )
 }
 

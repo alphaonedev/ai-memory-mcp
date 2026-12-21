@@ -3,6 +3,8 @@
 
 //! Full SQLite dispatch against an isolated, verifying TLS receiver (#6401).
 
+#![cfg(test)]
+
 use super::super::*;
 use axum::{
     Json,
@@ -227,7 +229,7 @@ fn register(conn: &Connection, url: &str) -> String {
         conn,
         &NewSubscription {
             url,
-            events: crate::mcp::registry::tool_names::MEMORY_STORE,
+            events: crate::models::tool_names::MEMORY_STORE,
             secret: Some(TEST_SECRET),
             namespace_filter: None,
             agent_filter: None,
@@ -241,7 +243,7 @@ fn register(conn: &Connection, url: &str) -> String {
 async fn dispatch(conn: &Connection, path: &std::path::Path) {
     dispatch_event(
         conn,
-        crate::mcp::registry::tool_names::MEMORY_STORE,
+        crate::models::tool_names::MEMORY_STORE,
         "tls-memory",
         "tls-namespace",
         None,

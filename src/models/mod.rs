@@ -3,24 +3,37 @@
 
 pub mod action;
 pub mod audit;
+pub mod audit_stage;
 pub mod capture_turn;
 pub mod checkpoint;
+pub mod config_defaults;
+pub(crate) mod config_section_types;
 pub mod crdt_field_clock;
 pub mod crdt_merge;
 pub mod crdt_primitives;
+pub mod dequarantine;
 pub mod field_names;
+pub mod fts_integrity_status;
+pub mod layer_consts;
 pub mod link;
+pub mod mcp_names;
 pub mod memory;
 pub mod namespace;
 pub(crate) mod protocol_names;
+pub mod recall_filters;
 pub mod recall_request;
+pub mod record_stop_consts;
 pub mod reflection;
 pub mod replicated_version;
 pub mod routine;
 pub(crate) mod sal_pure;
+pub mod sentinels;
 pub mod signal;
 pub mod skill;
+pub mod subsystem_consts;
 pub mod tag;
+pub mod tokens;
+pub mod tool_names;
 pub(crate) mod vocab;
 pub mod write_clock;
 

@@ -1233,6 +1233,7 @@ mod tests {
     };
 
     // Existing focused test suites under `src/cli/backup/tests/`:
+    mod cov_l_tests;
     mod pair_dir_sync_10253;
     mod publish_3550;
     mod signed_manifest_3199;

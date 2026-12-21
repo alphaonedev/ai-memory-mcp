@@ -286,7 +286,7 @@ pub(super) fn scan_head_anchor_log(db_id: Option<&str>) -> AnchorScan {
         );
         if is_foreign {
             // Only need one verified foreign line to record `any_pinned`.
-            if !any_pinned && crate::checkpoints::verify(&cp) {
+            if !any_pinned && crate::identity::checkpoint_attest::verify(&cp) {
                 any_pinned = true;
             }
             continue;
@@ -297,7 +297,7 @@ pub(super) fn scan_head_anchor_log(db_id: Option<&str>) -> AnchorScan {
         // Ed25519 verification unless we still need to verify `legacy_counted`.
         let needs_verify =
             high.is_none_or(|h| seq > h) || !any_pinned || (is_legacy && !legacy_counted);
-        if needs_verify && !crate::checkpoints::verify(&cp) {
+        if needs_verify && !crate::identity::checkpoint_attest::verify(&cp) {
             continue;
         }
         any_pinned = true;

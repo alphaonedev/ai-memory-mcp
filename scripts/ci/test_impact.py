@@ -185,13 +185,17 @@ FOUNDATIONAL_PATTERNS = (
     f"{MCP_DIR}/dispatch_wrappers/*",
     # Core data model (every test depends on Memory shape)
     "src/models/memory.rs", "src/models/memory/*", "src/models/link.rs", "src/models/mod.rs",
+    *(
+        f"{SRC_DIR}/models/{name}"
+        for name in ("mcp_names.rs", "tool_names.rs", "subsystem_consts.rs")
+    ),
     # HTTP topology (every handler depends on transport)
     "src/handlers/transport.rs", f"{SRC_DIR}/handlers/transport/*", "src/handlers/mod.rs",
     "src/handlers/http.rs",
     # #3503: binding, authorization and visibility changes must run every
     # acceptance/attestation/pubkey/federation suite, including explicitly
     # named Cargo.toml targets under tests/acceptance/.
-    "src/handlers/admin[./]*", "src/handlers/identity_binding.rs",
+    "src/handlers/admin[./]*", "src/handlers/identity_binding[./]*",
     *(f"src/{rel}" for rel in ("visibility.rs", "visibility/*")),
     # Federation RECEIVE authorization surface (#2488/#2491): the two
     # `/sync/push` funnels and the shared verdict they both route through.

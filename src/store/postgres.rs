@@ -875,7 +875,7 @@ pub struct PostgresStore {
     /// ONE timer (not process-global; not per-clone-fresh). A key
     /// rotation is honoured within at most
     /// [`crate::storage::embed_skip::INVALIDATE_MIN_INTERVAL`].
-    embed_skip_amort: std::sync::Arc<crate::storage::embed_skip::EmbedSkipAmortisation>,
+    embed_skip_amort: std::sync::Arc<crate::store::sal_embed::EmbedSkipAmortisation>,
     /// `#10732` — `true` when every pool connection ran `after_connect` AGE
     /// session setup (`LOAD 'age'` + trailing `ag_catalog` on `search_path`).
     age_session_ready: bool,

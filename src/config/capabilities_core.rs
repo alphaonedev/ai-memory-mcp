@@ -491,9 +491,10 @@ pub struct ReflectionBoostReport {
 impl Default for ReflectionBoostReport {
     fn default() -> Self {
         Self {
-            boost: crate::reranker::DEFAULT_REFLECTION_BOOST,
-            per_depth_increment: crate::reranker::DEFAULT_REFLECTION_PER_DEPTH_INCREMENT,
-            max_depth_cap: crate::reranker::DEFAULT_REFLECTION_MAX_DEPTH_CAP,
+            boost: crate::models::config_defaults::DEFAULT_REFLECTION_BOOST,
+            per_depth_increment:
+                crate::models::config_defaults::DEFAULT_REFLECTION_PER_DEPTH_INCREMENT,
+            max_depth_cap: crate::DEFAULT_REFLECTION_MAX_DEPTH_CAP,
         }
     }
 }
@@ -761,10 +762,10 @@ fn default_webhook_events() -> Vec<String> {
         tn::MEMORY_STORE.to_string(),
         tn::MEMORY_PROMOTE.to_string(),
         tn::MEMORY_DELETE.to_string(),
-        crate::subscriptions::webhook_events::MEMORY_LINK_CREATED.to_string(),
-        crate::subscriptions::webhook_events::MEMORY_LINK_INVALIDATED.to_string(),
-        crate::subscriptions::webhook_events::MEMORY_CONSOLIDATED.to_string(),
-        crate::subscriptions::webhook_events::APPROVAL_REQUESTED.to_string(),
+        crate::models::config_defaults::webhook_events::MEMORY_LINK_CREATED.to_string(),
+        crate::models::config_defaults::webhook_events::MEMORY_LINK_INVALIDATED.to_string(),
+        crate::models::config_defaults::webhook_events::MEMORY_CONSOLIDATED.to_string(),
+        crate::models::config_defaults::webhook_events::APPROVAL_REQUESTED.to_string(),
     ]
 }
 
@@ -826,7 +827,7 @@ impl ResolvedModels {
                 // the tier-preset enabled the cross-encoder. Preserve
                 // that here so legacy assertions stay byte-equal.
                 model: "cross-encoder/ms-marco-MiniLM-L-6-v2".to_string(),
-                max_seq_tokens: crate::reranker::RERANK_MAX_SEQ_DEFAULT,
+                max_seq_tokens: crate::models::config_defaults::RERANK_MAX_SEQ_DEFAULT,
                 source: ConfigSource::CompiledDefault,
             },
         }

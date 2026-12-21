@@ -30,7 +30,7 @@ pub(crate) const ZSTD_LEVEL: i32 = 3;
 /// hostile writer with direct DB access). Surfaced as a constant so a
 /// downstream operator can audit the boundary in a code review without
 /// chasing magic numbers across modules.
-pub const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
+pub use crate::models::subsystem_consts::MAX_DECOMPRESSED_BYTES;
 
 /// Lightweight handle for a stored transcript. Does NOT carry the blob
 /// itself — callers fetch the decompressed content on demand via

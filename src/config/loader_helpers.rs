@@ -428,14 +428,14 @@ pub(super) fn refuse_unknown_keys_inner(path: &Path, contents: &str) -> anyhow::
 ///
 /// Precedence: explicit CLI/env > `[db]` in `config.toml` (with a leading
 /// `~` expanded against `$HOME`, issue #507) > the compiled
-/// [`crate::daemon_runtime::DEFAULT_DB`].
+/// [`crate::models::config_defaults::DEFAULT_DB`].
 #[must_use]
 pub(super) fn effective_db_explicit_inner(db: Option<&str>, cli_db: Option<&Path>) -> PathBuf {
     if let Some(p) = cli_db {
         return p.to_path_buf();
     }
     db.map_or_else(
-        || PathBuf::from(crate::daemon_runtime::DEFAULT_DB),
+        || PathBuf::from(crate::models::config_defaults::DEFAULT_DB),
         |s| expand_tilde(s),
     )
 }

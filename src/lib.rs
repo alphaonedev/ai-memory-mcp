@@ -268,12 +268,7 @@ pub const HEADER_AI_MEMORY_TIMESTAMP: &str = "x-ai-memory-timestamp";
 // site `grep` + replace; pre-sweep it was a substrate-wide search.
 // ---------------------------------------------------------------------------
 
-/// `metadata.agent_id` — the NHI identity stamp written on every
-/// substrate row per `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity". Read by visibility
-/// predicates, governance rule evaluator, federation peer attestation,
-/// audit chain. Immutable post-write (preserved across update / dedup
-/// / import / sync / consolidate per `identity::preserve_agent_id`).
-pub const META_KEY_AGENT_ID: &str = "agent_id";
+pub use crate::models::vocab::META_KEY_AGENT_ID;
 
 /// `metadata.scope` — visibility marker (one of [`MemoryScope::all_strs`]
 /// at `crate::models::namespace::MemoryScope`). Controls which agents

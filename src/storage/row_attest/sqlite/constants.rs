@@ -86,7 +86,7 @@ pub const REFUSE_ANCHOR_UNATTESTED_KEY_SWAP: &str =
 /// Refusal (#10112 R-8 / C-F14): direct `db::append_recovery` on an armed SQLite store.
 pub const REFUSE_DIRECT_RECOVERY_ON_ARMED_STORE: &str = "armed store: use `ai-memory identity recover` with a signing arm instead of direct `append_recovery` (#10112 R-8)";
 /// Refusal (#10112 R-13 / C-F2): PostgreSQL armed-store guardian recovery is not yet supported.
-pub const REFUSE_PG_RECOVERY_ARMED_UNSUPPORTED: &str = "PostgreSQL armed-store guardian recovery is not yet supported (no PG row-attestation K_new signing arm; #10112 R-13)";
+pub use crate::store::sal_attest::REFUSE_PG_RECOVERY_ARMED_UNSUPPORTED;
 
 /// Refusal (#10091): a connection opened without the arming constructor
 /// tried to write an attested table.

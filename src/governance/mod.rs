@@ -217,7 +217,7 @@ impl Op {
     /// itself an MCP tool name and therefore stays as a raw literal.
     #[must_use]
     pub fn as_str(self) -> &'static str {
-        use crate::mcp::registry::tool_names as tn;
+        use crate::models::tool_names as tn;
         match self {
             Op::MemoryStore => tn::MEMORY_STORE,
             Op::MemoryLink => tn::MEMORY_LINK,
@@ -231,7 +231,7 @@ impl Op {
     /// Parse from the wire name. Used by rule loaders.
     #[must_use]
     pub fn from_str(s: &str) -> Option<Op> {
-        use crate::mcp::registry::tool_names as tn;
+        use crate::models::tool_names as tn;
         match s {
             tn::MEMORY_STORE => Some(Op::MemoryStore),
             tn::MEMORY_LINK => Some(Op::MemoryLink),

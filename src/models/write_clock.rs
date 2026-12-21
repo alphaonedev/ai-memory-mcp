@@ -178,7 +178,7 @@ impl WriteClock {
         } else {
             t
         };
-        let floored = crate::storage::truncate_to_microseconds(folded);
+        let floored = crate::models::sal_pure::truncate_to_microseconds(folded);
         if !RFC3339_YEARS.contains(&chrono::Datelike::year(&floored)) {
             return Err(WriteClockError::YearOutOfRange {
                 what: what.to_owned(),
@@ -312,7 +312,7 @@ pub fn clock_earlier(a: &str, b: &str) -> bool {
 /// peer agrees on.
 #[must_use]
 pub fn sqlite_updated_at_newer(new: &str, old: &str, id_tiebreak: bool) -> String {
-    let f = crate::storage::connection::SQL_FN_RFC3339_EPOCH_MICROS;
+    let f = crate::models::sentinels::SQL_FN_RFC3339_EPOCH_MICROS;
     let kn = format!("{f}({new}.updated_at)");
     let ko = format!("{f}({old}.updated_at)");
     let newer = format!("({kn} > {ko} OR ({ko} IS NULL AND {kn} IS NOT NULL))");

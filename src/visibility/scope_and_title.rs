@@ -455,7 +455,7 @@ pub fn caller_owns_for_mutation(
     allow_inbox: bool,
     site: crate::identity::owner_stamp::MutationSite,
 ) -> bool {
-    if caller == crate::identity::sentinels::DAEMON_PRINCIPAL {
+    if caller == crate::models::sentinels::DAEMON_PRINCIPAL {
         return true;
     }
     crate::identity::owner_stamp::metadata_admits_mutation(
@@ -573,7 +573,7 @@ pub fn namespace_standard_mutation_admission(
         // Row exists with a NAMED owner that is not the caller → refuse.
         NamespaceStandardBinding::Resolved(Some(owner))
             if !owner.is_empty()
-                && owner != crate::identity::sentinels::SYSTEM_PRINCIPAL
+                && owner != crate::models::sentinels::SYSTEM_PRINCIPAL
                 && owner != caller =>
         {
             tracing::warn!(

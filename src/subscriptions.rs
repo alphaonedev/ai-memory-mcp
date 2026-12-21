@@ -176,9 +176,9 @@ pub fn shutdown_drain_timeout() -> std::time::Duration {
 // [`webhook_events`] below. Pre-sweep these were the last raw-literal
 // holdouts in this array; centralising them closes the drift class.
 pub const WEBHOOK_EVENT_TYPES: &[&str] = &[
-    crate::mcp::registry::tool_names::MEMORY_STORE,
-    crate::mcp::registry::tool_names::MEMORY_PROMOTE,
-    crate::mcp::registry::tool_names::MEMORY_DELETE,
+    crate::models::tool_names::MEMORY_STORE,
+    crate::models::tool_names::MEMORY_PROMOTE,
+    crate::models::tool_names::MEMORY_DELETE,
     webhook_events::MEMORY_LINK_CREATED,
     webhook_events::MEMORY_LINK_INVALIDATED,
     webhook_events::MEMORY_CONSOLIDATED,
@@ -197,25 +197,9 @@ pub const WEBHOOK_EVENT_TYPES: &[&str] = &[
 /// array (which is statically-asserted to contain every const here
 /// via the unit test `webhook_event_consts_appear_in_array`).
 pub mod webhook_events {
-    /// Fired by `memory_link.create` substrate path after every
-    /// successful link write (signed or unsigned). Subscribers consume
-    /// via the K10 / J4 webhook fan-out.
-    pub const MEMORY_LINK_CREATED: &str = "memory_link_created";
-
-    /// Fired by `memory_kg_invalidate` after `valid_until` is set,
-    /// regardless of which KG backend handled the SET. Joined the
-    /// webhook set at v0.7 J4 / G14 so subscribers can replay the
-    /// audit-edge timeline.
-    pub const MEMORY_LINK_INVALIDATED: &str = "memory_link_invalidated";
-
-    /// Fired by `memory_consolidate` after a successful consolidation
-    /// write (post-#867 W6 consolidation primitive).
-    pub const MEMORY_CONSOLIDATED: &str = "memory_consolidated";
-
-    /// Fired by the K10 Approval API after a governance `Pending`
-    /// decision queues a pending action. Consumed directly by the
-    /// K10 Approval HTTP+SSE handler.
-    pub const APPROVAL_REQUESTED: &str = "approval_requested";
+    pub use crate::models::config_defaults::webhook_events::{
+        APPROVAL_REQUESTED, MEMORY_CONSOLIDATED, MEMORY_LINK_CREATED, MEMORY_LINK_INVALIDATED,
+    };
 
     /// v1.0.0 #3465 — fired after a `memory_notify` inbox row commits,
     /// on every notify funnel (MCP `handle_notify`, the CLI + HTTP

@@ -10,7 +10,7 @@ impl PostgresStore {
         &self,
         ctx: &CallerContext,
         incoming: &crate::models::Checkpoint,
-    ) -> StoreResult<crate::checkpoints::InboundResolutionOutcome> {
+    ) -> StoreResult<crate::store::sal_workflows::InboundResolutionOutcome> {
         // #3175 parity double-gate — see `apply_remote_pending_action` above.
         self.gate_record_stop().await?;
         self.apply_remote_checkpoint_resolution_pg(ctx, incoming)
@@ -38,7 +38,7 @@ impl PostgresStore {
         let (to_store, attest) = match keypair {
             Some(kp) if kp.can_sign() => {
                 let mut signed = signal.clone();
-                crate::signals::sign_into(&mut signed, kp).map_err(|e| {
+                crate::store::sal_workflows::sign_into(&mut signed, kp).map_err(|e| {
                     StoreError::IntegrityFailed {
                         detail: format!("signal sign failed: {e:#}"),
                     }
@@ -214,11 +214,11 @@ impl PostgresStore {
         );
         qb.push_bind(namespace.to_string());
         if let Some(st) = state {
-            qb.push(crate::checkpoints::SQL_AND_STATE_EQ)
+            qb.push(crate::store::sal_sql_consts::SQL_AND_STATE_EQ)
                 .push_bind(st.as_str().to_string());
         }
         let lim = i64::try_from(limit).unwrap_or(i64::MAX);
-        qb.push(crate::checkpoints::SQL_ORDER_BY_CREATED_DESC_LIMIT)
+        qb.push(crate::store::sal_sql_consts::SQL_ORDER_BY_CREATED_DESC_LIMIT)
             .push_bind(lim);
         let rows = qb
             .build()
@@ -238,9 +238,9 @@ impl PostgresStore {
         resolution_note: Option<&str>,
         resolved_at: i64,
         keypair: Option<&crate::identity::keypair::AgentKeypair>,
-    ) -> StoreResult<crate::checkpoints::ResolveOutcome> {
+    ) -> StoreResult<crate::store::sal_workflows::ResolveOutcome> {
         self.gate_record_stop().await?;
-        use crate::checkpoints::ResolveOutcome;
+        use crate::store::sal_workflows::ResolveOutcome;
         // #3191 F-1 (CRITICAL, fail-closed / ERRORS-09) — the postgres twin of
         // the sqlite `crate::checkpoints::resolve` fix. Pre-fix the CAS
         // state-flip and the attestation-signature write ran as TWO separate
@@ -311,8 +311,8 @@ impl PostgresStore {
         // caller-mintable authority, so it degrades to Unsigned (verify:false)
         // here too rather than being auto-signed and quorum-broadcast.
         if let Some(kp) = keypair {
-            if kp.can_sign() && !crate::checkpoints::withhold_daemon_signature(&cp) {
-                crate::checkpoints::sign_resolution_into(&mut cp, kp).map_err(|e| {
+            if kp.can_sign() && !crate::store::sal_workflows::withhold_daemon_signature(&cp) {
+                crate::store::sal_workflows::sign_resolution_into(&mut cp, kp).map_err(|e| {
                     // Returning here drops `tx` before `commit` -> the CAS
                     // state-flip ROLLS BACK, so the checkpoint stays PENDING and
                     // a retry can succeed (never a stranded resolved-but-unsigned
@@ -358,11 +358,11 @@ impl PostgresStore {
                 .push_bind(ct.as_str().to_string());
         }
         if let Some(st) = state {
-            qb.push(crate::checkpoints::SQL_AND_STATE_EQ)
+            qb.push(crate::store::sal_sql_consts::SQL_AND_STATE_EQ)
                 .push_bind(st.as_str().to_string());
         }
         let lim = i64::try_from(limit).unwrap_or(i64::MAX);
-        qb.push(crate::checkpoints::SQL_ORDER_BY_CREATED_DESC_LIMIT)
+        qb.push(crate::store::sal_sql_consts::SQL_ORDER_BY_CREATED_DESC_LIMIT)
             .push_bind(lim);
         let rows = qb
             .build()
@@ -434,11 +434,11 @@ impl PostgresStore {
         );
         qb.push_bind(namespace.to_string());
         if let Some(st) = state {
-            qb.push(crate::checkpoints::SQL_AND_STATE_EQ)
+            qb.push(crate::store::sal_sql_consts::SQL_AND_STATE_EQ)
                 .push_bind(st.as_str().to_string());
         }
         let lim = i64::try_from(limit).unwrap_or(i64::MAX);
-        qb.push(crate::checkpoints::SQL_ORDER_BY_CREATED_DESC_LIMIT)
+        qb.push(crate::store::sal_sql_consts::SQL_ORDER_BY_CREATED_DESC_LIMIT)
             .push_bind(lim);
         let rows = qb
             .build()
@@ -492,7 +492,7 @@ impl PostgresStore {
         let mut frozen = frozen;
         if let Some(kp) = keypair {
             if kp.can_sign() {
-                crate::routines::sign_freeze_into(&mut frozen, kp).map_err(|e| {
+                crate::store::sal_workflows::sign_freeze_into(&mut frozen, kp).map_err(|e| {
                     StoreError::IntegrityFailed {
                         detail: format!("routine freeze sign failed: {e:#}"),
                     }
@@ -565,7 +565,7 @@ impl PostgresStore {
         );
         qb.push_bind(routine_id.to_string());
         let lim = i64::try_from(limit).unwrap_or(i64::MAX);
-        qb.push(crate::routines::SQL_ORDER_BY_STARTED_DESC_LIMIT)
+        qb.push(crate::store::sal_sql_consts::SQL_ORDER_BY_STARTED_DESC_LIMIT)
             .push_bind(lim);
         let rows = qb
             .build()

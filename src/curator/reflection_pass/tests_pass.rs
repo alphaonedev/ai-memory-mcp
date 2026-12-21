@@ -947,3 +947,85 @@ async fn run_reflection_pass_records_persist_non_depth_error() {
     );
     assert_eq!(report.reflections_persisted, 0);
 }
+
+// ---------------------------------------------------------------------------
+// Coverage top-up (#10779 / cov-topup-i): reflection_pass.rs error/edge paths
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn cov_i_run_reflection_pass_enabled_false_keypair_and_store_errors() {
+    let (store, dir) = open_db();
+    let conn = conn_of(&store);
+    let llm = StubLlm::new("cov-i reflection");
+
+    let mut rng = rand_core::OsRng;
+    let sk = ed25519_dalek::SigningKey::generate(&mut rng);
+    let vk: ed25519_dalek::VerifyingKey = (&sk).into();
+    let kp = AgentKeypair {
+        agent_id: "ai:curator-cov-i".to_string(),
+        public: vk,
+        private: Some(sk),
+    };
+    let _ = dir.path();
+
+    // Seed normal and internal namespaces.
+    insert_observation(&conn, "cov-skip", "T1", "shared alpha beta gamma", 2);
+    insert_observation(&conn, "cov-skip", "T2", "shared alpha beta gamma", 2);
+    insert_observation(&conn, "_sys", "T1", "shared alpha beta gamma", 2);
+
+    // enabled_check=false skips namespace cleanly; keypair exercises agent_id clone.
+    let skipped = run_reflection_pass(&store, &llm, Some(&kp), None, Some(1), true, |_| false)
+        .await
+        .expect("skip ok");
+    assert_eq!(skipped.observations_scanned, 0);
+
+    // Trigger depth refusal inside run_reflection_pass via max_depth=Some(0).
+    let depth_r = run_reflection_pass(
+        &store,
+        &llm,
+        Some(&kp),
+        Some("cov-skip"),
+        Some(0),
+        false,
+        |_| true,
+    )
+    .await
+    .expect("depth refusal ok");
+    assert_eq!(depth_r.reflections_persisted, 0);
+
+    // Drop memories table to exercise list_namespaces Err (None), namespace totals Err, and list Err.
+    conn.execute_batch("DROP TABLE memories;").expect("drop");
+    assert!(
+        run_reflection_pass(&store, &llm, None, None, None, false, |_| true)
+            .await
+            .is_err()
+    );
+    let list_err = run_reflection_pass(&store, &llm, None, Some("cov-skip"), None, false, |_| true)
+        .await
+        .expect("list err collected");
+    assert!(
+        list_err
+            .errors
+            .iter()
+            .any(|e| e.contains("store.list failed")),
+        "expected store.list failed in {:?}",
+        list_err.errors
+    );
+}
+
+#[tokio::test]
+async fn cov_m_reflection_pass_logs_skipped_private_row() {
+    let (store, _dir) = open_db();
+    let conn = conn_of(&store);
+    let mut priv_mem = make_obs("cov-priv", "cov-vis", "T", "private obs", 2);
+    priv_mem.metadata = serde_json::json!({
+        "agent_id": "ai:alice",
+        (crate::META_KEY_SCOPE): "private",
+    });
+    crate::db::insert(&conn, &priv_mem).expect("insert private");
+    let llm = StubLlm::new("S");
+    let r = run_reflection_pass(&store, &llm, None, Some("cov-vis"), None, false, |_| true)
+        .await
+        .expect("pass ok");
+    assert_eq!(r.observations_scanned, 0);
+}

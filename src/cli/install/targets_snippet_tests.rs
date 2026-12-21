@@ -720,6 +720,31 @@ fn snippet_not_emitted_on_uninstall() {
     let cfg = config_path(&env, "settings.json");
     // Seed an existing managed block so uninstall has work to do.
     seed(&cfg, "{}\n");
+    // Exercise snippet-write warning stderr `?` when snippet path is a directory.
+    let snippet_blocker = snippet_dir.path().join("system-prompt-claude-code.md");
+    fs::create_dir(&snippet_blocker).unwrap();
+    struct FailStderr;
+    impl std::io::Write for FailStderr {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+    }
+    let mut ok_out = Vec::new();
+    let mut fail_err = FailStderr;
+    assert!(
+        run(
+            &args_for_apply(Target::ClaudeCode, cfg.clone()),
+            &mut CliOutput {
+                stdout: &mut ok_out,
+                stderr: &mut fail_err,
+            },
+        )
+        .is_err()
+    );
+    fs::remove_dir(&snippet_blocker).unwrap();
     run(
         &args_for_apply(Target::ClaudeCode, cfg.clone()),
         &mut env.output(),
@@ -827,4 +852,137 @@ fn resolve_config_path_grok_cli_bails_without_config() {
     );
     let err = r.unwrap_err();
     assert!(format!("{err}").contains("grok-cli config path"));
+}
+
+#[test]
+fn resolve_config_path_gemini_and_claude_desktop_and_snippet_edge_cases() {
+    let gem = resolve_config_path(
+        Target::GeminiCli,
+        &TargetArgs {
+            config: None,
+            ..TargetArgs::default()
+        },
+    )
+    .unwrap_err();
+    assert!(gem.to_string().contains("gemini-cli config path"), "{gem}");
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let cd = resolve_config_path(
+            Target::ClaudeDesktop,
+            &TargetArgs {
+                config: None,
+                ..TargetArgs::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            cd.to_string().contains("claude-desktop config path"),
+            "{cd}"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    // Whitespace-only file treated as empty JSON object.
+    let ws_json = dir.path().join("ws.json");
+    std::fs::write(&ws_json, "   \n\t  ").unwrap();
+    let (raw, val) = read_config_or_empty(&ws_json).unwrap();
+    assert_eq!(raw, "   \n\t  ");
+    assert_eq!(val, serde_json::json!({}));
+
+    // Malformed JSON refused without overwriting.
+    let bad_json = dir.path().join("bad.json");
+    std::fs::write(&bad_json, "{ not json").unwrap();
+    let err = read_config_or_empty(&bad_json).unwrap_err().to_string();
+    assert!(err.contains("not valid JSON"), "{err}");
+
+    // is_managed_value true vs false.
+    assert!(is_managed_value(&serde_json::json!({
+        MARKER_START_KEY: "managed"
+    })));
+    assert!(!is_managed_value(&serde_json::json!({})));
+    assert!(!is_managed_value(&serde_json::json!("not-an-object")));
+
+    // emit_diff exercises equal, changed, removed, and added line arms.
+    let mut out_buf = Vec::new();
+    let mut err_buf = Vec::new();
+    let mut out = CliOutput {
+        stdout: &mut out_buf,
+        stderr: &mut err_buf,
+    };
+    emit_diff(&mut out, "same\nold\nremoved\n", "same\nnew\n").unwrap();
+    let diff = String::from_utf8(out_buf).unwrap();
+    assert!(diff.contains(" same"), "{diff}");
+    assert!(diff.contains("-old"), "{diff}");
+    assert!(diff.contains("+new"), "{diff}");
+    assert!(diff.contains("-removed"), "{diff}");
+
+    let mut out_buf2 = Vec::new();
+    let mut err_buf2 = Vec::new();
+    let mut out2 = CliOutput {
+        stdout: &mut out_buf2,
+        stderr: &mut err_buf2,
+    };
+    emit_diff(&mut out2, "same\n", "same\nadded\n").unwrap();
+    let diff2 = String::from_utf8(out_buf2).unwrap();
+    assert!(diff2.contains("+added"), "{diff2}");
+}
+
+#[cfg(unix)]
+#[test]
+fn install_apply_refuses_symlink_and_reports_noop() {
+    let dir = tempfile::tempdir().unwrap();
+    let target_file = dir.path().join("real.json");
+    std::fs::write(&target_file, "{}\n").unwrap();
+    let link_path = dir.path().join("settings.json");
+    std::os::unix::fs::symlink(&target_file, &link_path).unwrap();
+
+    let args = InstallArgs {
+        target: TargetCmd::ClaudeCode(TargetArgs {
+            config: Some(link_path),
+            apply: true,
+            ..TargetArgs::default()
+        }),
+    };
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut out = CliOutput {
+        stdout: &mut stdout,
+        stderr: &mut stderr,
+    };
+    assert!(run(&args, &mut out).is_err());
+
+    // Applying twice reports explicit no-op on the second call.
+    let real_cfg = dir.path().join("claude.json");
+    std::fs::write(&real_cfg, "{}\n").unwrap();
+    let apply_args = InstallArgs {
+        target: TargetCmd::ClaudeCode(TargetArgs {
+            config: Some(real_cfg),
+            apply: true,
+            binary: Some(PathBuf::from("/usr/local/bin/ai-memory")),
+            ..TargetArgs::default()
+        }),
+    };
+    let (mut s1, mut e1) = (Vec::new(), Vec::new());
+    run(
+        &apply_args,
+        &mut CliOutput {
+            stdout: &mut s1,
+            stderr: &mut e1,
+        },
+    )
+    .unwrap();
+    let (mut s2, mut e2) = (Vec::new(), Vec::new());
+    run(
+        &apply_args,
+        &mut CliOutput {
+            stdout: &mut s2,
+            stderr: &mut e2,
+        },
+    )
+    .unwrap();
+    assert!(
+        String::from_utf8(s2).unwrap().contains("no-op"),
+        "expected idempotent no-op message"
+    );
 }

@@ -12,7 +12,7 @@
 //! sqlite probe so the two backends cannot drift.
 
 use super::*;
-use crate::storage::ReceiverMergeBarrier;
+use crate::store::sal_types::ReceiverMergeBarrier;
 
 /// `true` when the id is archived on this node and has no live row (#9149).
 const SQL_ARCHIVED_WITHOUT_LIVE: &str = "SELECT EXISTS(SELECT 1 FROM archived_memories WHERE id = $1) \
@@ -133,7 +133,8 @@ pub(super) async fn pg_purge_archived_copy_in_tx(
     };
     if !live_deleted {
         let now_str = chrono::Utc::now().to_rfc3339();
-        let signable = crate::storage::forget_tombstone_signable_bytes(id, namespace, &now_str);
+        let signable =
+            crate::store::sal_types::forget_tombstone_signable_bytes(id, namespace, &now_str);
         let signature: Option<Vec<u8>> = crate::governance::daemon_signer::sign(
             crate::governance::daemon_signer::DaemonDomain::Tombstone,
             &signable,

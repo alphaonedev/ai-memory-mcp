@@ -336,6 +336,9 @@ fn which_ai_memory_returns_some_when_path_has_binary() {
         std::env::set_var("PATH", tmp.path());
     }
     let found = which_ai_memory();
+    // With an empty $PATH, resolve_binary(None) falls through to current_exe().
+    std::fs::remove_file(&bin).unwrap();
+    let fallback = resolve_binary(None);
     // Restore PATH.
     unsafe {
         if let Some(p) = orig {
@@ -345,6 +348,10 @@ fn which_ai_memory_returns_some_when_path_has_binary() {
         }
     }
     assert!(found.is_some(), "expected to find ai-memory under $PATH");
+    assert!(
+        !fallback.is_empty(),
+        "current_exe fallback must be non-empty"
+    );
 }
 
 // ------------------------------------------------------------------

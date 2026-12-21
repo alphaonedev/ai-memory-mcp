@@ -53,7 +53,7 @@ pub(crate) use helpers::urlencoding_encode;
 /// during the original write deadline.
 pub fn spawn_catchup_loop(
     config: FederationConfig,
-    db: crate::handlers::Db,
+    db: crate::federation::db_handle::Db,
     interval: Duration,
 ) -> tokio::task::JoinHandle<()> {
     // Pre-existing no-sal build break (caught by the #625 port subagent
@@ -96,7 +96,7 @@ pub fn spawn_catchup_loop(
 #[cfg(feature = "sal")]
 pub fn spawn_catchup_loop_with_store(
     config: FederationConfig,
-    db: crate::handlers::Db,
+    db: crate::federation::db_handle::Db,
     store: Option<Arc<dyn crate::store::MemoryStore>>,
     interval: Duration,
 ) -> tokio::task::JoinHandle<()> {
@@ -123,7 +123,7 @@ pub fn spawn_catchup_loop_with_store(
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn catchup_once(
     config: &FederationConfig,
-    db: &crate::handlers::Db,
+    db: &crate::federation::db_handle::Db,
 ) -> Vec<(String, crate::federation::pull_cursor::PullOutcome)> {
     #[cfg(feature = "sal")]
     {
@@ -141,7 +141,7 @@ pub(crate) async fn catchup_once(
 #[doc(hidden)]
 pub async fn catchup_pass_for_tests(
     config: &FederationConfig,
-    db: &crate::handlers::Db,
+    db: &crate::federation::db_handle::Db,
 ) -> Vec<(String, crate::federation::pull_cursor::PullOutcome)> {
     catchup_once(config, db).await
 }
@@ -152,7 +152,7 @@ pub async fn catchup_pass_for_tests(
 #[doc(hidden)]
 pub async fn catchup_pass_with_store_for_tests(
     config: &FederationConfig,
-    db: &crate::handlers::Db,
+    db: &crate::federation::db_handle::Db,
     store: &Arc<dyn crate::store::MemoryStore>,
 ) -> Vec<(String, crate::federation::pull_cursor::PullOutcome)> {
     catchup_once_with_store(config, db, Some(store)).await
@@ -181,7 +181,7 @@ pub async fn catchup_once_for_tests(config: &FederationConfig) {
     for peer in &config.peers {
         let base = peer
             .sync_push_url
-            .trim_end_matches(crate::handlers::routes::SYNC_PUSH)
+            .trim_end_matches(crate::federation::wire_consts::SYNC_PUSH)
             .to_string();
         let url = sync_since_url(&base, &local_id, None, None);
 

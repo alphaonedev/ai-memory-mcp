@@ -671,3 +671,146 @@ fn reembed_changed_row_covers_missing_failing_write_error_and_success() {
         "expected Failed on write error, got: {write_err_status:?}"
     );
 }
+
+#[test]
+fn update_covers_validation_rejections_metadata_merge_and_unowned_growth() {
+    let _agent_env = crate::identity::test_agent_id::AgentIdOverride::unset();
+    let conn = fresh_conn();
+    let mut mem = make_mem("validation-target");
+    mem.metadata = json!({"agent_id": "ai:orig-owner", "model_attest": "loader_observed"});
+    let id = db::insert(&conn, &mem).expect("insert");
+
+    // Invalid tier fails closed.
+    let bad_tier = handle_update(
+        &conn,
+        &json!({"id": id, "tier": "mythic"}),
+        None,
+        None,
+        None,
+    )
+    .expect_err("invalid tier must fail");
+    assert!(!bad_tier.is_empty());
+
+    // Invalid valid_until format fails closed.
+    let bad_vu = handle_update(
+        &conn,
+        &json!({"id": id, "valid_until": "not-a-timestamp"}),
+        None,
+        None,
+        None,
+    )
+    .expect_err("invalid valid_until must fail");
+    assert!(!bad_vu.is_empty());
+
+    // Non-integer expected_version refused before any write (#4061).
+    for bad_ev in [json!("1"), json!(true), json!(1.5)] {
+        let err = handle_update(
+            &conn,
+            &json!({"id": id, "content": "x", "expected_version": bad_ev}),
+            None,
+            None,
+            None,
+        )
+        .expect_err("non-integer expected_version must fail");
+        assert!(!err.is_empty());
+    }
+
+    // Invalid tags rejected.
+    let bad_tags = handle_update(&conn, &json!({"id": id, "tags": [""]}), None, None, None)
+        .expect_err("empty tag must fail");
+    assert!(!bad_tags.is_empty());
+
+    // Invalid metadata.scope rejected (#2633).
+    let bad_scope = handle_update(
+        &conn,
+        &json!({"id": id, "metadata": {"scope": "bogus-wide"}}),
+        None,
+        None,
+        None,
+    )
+    .expect_err("invalid scope must fail");
+    assert!(!bad_scope.is_empty());
+
+    // Valid metadata update preserves immutable agent_id and downgrades forged loader_observed.
+    let ok = handle_update(
+        &conn,
+        &json!({
+            "id": id,
+            "metadata": {
+                "agent_id": "ai:attacker",
+                "model_attest": "loader_observed",
+                "note": "updated",
+            }
+        }),
+        None,
+        None,
+        None,
+    )
+    .expect("valid metadata update");
+    assert_eq!(ok["updated"], true);
+    let stored = db::get(&conn, &id).expect("get").expect("row");
+    assert_eq!(
+        stored.metadata.get("agent_id").and_then(Value::as_str),
+        Some("ai:orig-owner")
+    );
+    assert_eq!(
+        stored.metadata.get("note").and_then(Value::as_str),
+        Some("updated")
+    );
+
+    // Incomplete replace patch (replace_from without replace_to) refused.
+    let bad_patch = handle_update(
+        &conn,
+        &json!({"id": id, "content_replace_from": "foo"}),
+        None,
+        None,
+        None,
+    )
+    .expect_err("incomplete replace patch must fail");
+    assert!(!bad_patch.is_empty());
+
+    // Unowned legacy row skips quota charge cleanly even on content growth.
+    let mut unowned = make_mem("legacy-unowned");
+    unowned.metadata = json!({});
+    let unowned_id = db::insert(&conn, &unowned).expect("insert unowned");
+    let grown = handle_update(
+        &conn,
+        &json!({"id": unowned_id, "content": "much longer unowned content payload"}),
+        None,
+        None,
+        None,
+    )
+    .expect("unowned growth succeeds");
+    assert_eq!(grown["updated"], true);
+
+    // Append-and-archive (`edit_source: "llm"`) with stale expected_version returns conflict JSON.
+    let conflict = handle_update(
+        &conn,
+        &json!({
+            "id": id,
+            "content": "stale llm rewrite",
+            "edit_source": "llm",
+            "expected_version": 999,
+        }),
+        None,
+        None,
+        None,
+    )
+    .expect_err("stale llm expected_version must conflict");
+    assert!(conflict.contains("\"conflict\""), "{conflict}");
+
+    // Valid tags + valid_until round-trip succeeds.
+    let valid_patch = handle_update(
+        &conn,
+        &json!({
+            "id": id,
+            "tags": ["alpha", "beta"],
+            "valid_until": "2030-01-01T00:00:00Z",
+        }),
+        None,
+        None,
+        None,
+    )
+    .expect("valid tags and valid_until");
+    assert_eq!(valid_patch["updated"], true);
+}

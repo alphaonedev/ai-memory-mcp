@@ -71,7 +71,7 @@ impl WriteDurability {
 
     fn local(fsync: &str) -> Self {
         Self {
-            durability_class: crate::storage::DURABILITY_CLASS_LOCAL_ONLY.to_owned(),
+            durability_class: crate::models::sentinels::DURABILITY_CLASS_LOCAL_ONLY.to_owned(),
             fsync: fsync.to_owned(),
             quorum_acks: None,
             quorum_n: None,

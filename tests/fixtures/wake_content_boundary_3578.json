@@ -117,7 +117,7 @@
     "path": "src/wake_client/bundle.rs",
     "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
     "mode": "rust-production-tokens",
-    "sha256": "baadf0ea4cb6fe49154f98d86ea1355c0d739e4eaf2dea5ab0cd8ad9ad70723e"
+    "sha256": "17e7a94e49a386f47f019b1d9517b66fc0eb02fd0eab2f216052d1e5c387bc93"
   },
   {
     "path": "src/wake_client/dial.rs",

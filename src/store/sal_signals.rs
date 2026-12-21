@@ -17,8 +17,7 @@ use crate::models::LifecycleState;
 
 // ---- Corroboration ---------------------------------------------------------
 
-/// Metadata key storing the serialized [`CorroborationRecord`].
-pub const CORROBORATION_METADATA_KEY: &str = "corroboration";
+pub use crate::models::config_section_types::CORROBORATION_METADATA_KEY;
 
 /// Optional metadata key storing the writer's model family at create time.
 pub const MODEL_FAMILY_METADATA_KEY: &str = "model_family";
@@ -372,4 +371,216 @@ impl<'a> ObservationScope<'a> {
             Self::Agent(agent) => Some(agent),
         }
     }
+}
+
+// ---- Corroboration config DTO & pure helpers -------------------------------
+
+/// Compiled default for `require_corroboration` (`0` = disabled).
+pub const DEFAULT_REQUIRE_CORROBORATION: usize = 0;
+/// Minimum threshold used when corroboration progression is active.
+pub const MIN_ACTIVE_CORROBORATION_THRESHOLD: usize = 2;
+/// Upper bound on `require_corroboration` to prevent unbounded state growth.
+pub const MAX_REQUIRE_CORROBORATION: usize = 64;
+/// Compiled default for `cap_non_operator_writes` (`false`).
+pub const DEFAULT_CAP_NON_OPERATOR_WRITES: bool = false;
+/// Compiled default for `same_model_family_discount` (`0.5`).
+pub const DEFAULT_SAME_MODEL_FAMILY_DISCOUNT: f64 = 0.5;
+/// Compiled default for `non_operator_max_confidence` (`0.75`).
+pub const DEFAULT_NON_OPERATOR_MAX_CONFIDENCE: f64 = 0.75;
+/// Compiled default for `non_operator_max_priority` (`7`).
+pub const DEFAULT_NON_OPERATOR_MAX_PRIORITY: i32 = 7;
+
+/// Fully resolved corroboration policy (env > TOML > compiled defaults).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedCorroborationConfig {
+    /// Configured corroboration threshold (`0` = disabled; `>= 2` = enforced).
+    pub require_corroboration: usize,
+    /// Whether non-operator write caps are active.
+    pub cap_non_operator_writes: bool,
+    /// Weight multiplier for same-model-family corroboration in `[0.0, 1.0]`.
+    pub same_model_family_discount: f64,
+    /// Maximum confidence for non-operator writes in `[0.0, 1.0]`.
+    pub non_operator_max_confidence: f64,
+    /// Maximum priority for non-operator writes in `1..=10`.
+    pub non_operator_max_priority: i32,
+}
+
+impl ResolvedCorroborationConfig {
+    /// Returns `true` when multi-writer corroboration gating is active
+    /// (`require_corroboration >= 2`).
+    #[must_use]
+    pub const fn corroboration_gate_enabled(&self) -> bool {
+        self.require_corroboration >= MIN_ACTIVE_CORROBORATION_THRESHOLD
+    }
+
+    /// Returns the effective threshold for an explicit corroboration call
+    /// (always at least [`MIN_ACTIVE_CORROBORATION_THRESHOLD`]).
+    #[must_use]
+    pub fn effective_threshold(&self) -> usize {
+        self.require_corroboration.clamp(
+            MIN_ACTIVE_CORROBORATION_THRESHOLD,
+            MAX_REQUIRE_CORROBORATION,
+        )
+    }
+}
+
+impl Default for ResolvedCorroborationConfig {
+    fn default() -> Self {
+        Self {
+            require_corroboration: DEFAULT_REQUIRE_CORROBORATION,
+            cap_non_operator_writes: DEFAULT_CAP_NON_OPERATOR_WRITES,
+            same_model_family_discount: DEFAULT_SAME_MODEL_FAMILY_DISCOUNT,
+            non_operator_max_confidence: DEFAULT_NON_OPERATOR_MAX_CONFIDENCE,
+            non_operator_max_priority: DEFAULT_NON_OPERATOR_MAX_PRIORITY,
+        }
+    }
+}
+
+/// Normalize and validate an optional `model_family` token.
+///
+/// # Errors
+///
+/// [`CorroborationError::InvalidInput`] on oversize or illegal characters.
+pub fn parse_model_family(raw: Option<&str>) -> Result<Option<String>, CorroborationError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > MAX_MODEL_FAMILY_BYTES {
+        return Err(CorroborationError::InvalidInput(format!(
+            "model_family exceeds {MAX_MODEL_FAMILY_BYTES} bytes"
+        )));
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':'))
+    {
+        return Err(CorroborationError::InvalidInput(
+            "model_family contains invalid characters".to_string(),
+        ));
+    }
+    Ok(Some(crate::llm::canonical_model_family(trimmed)))
+}
+
+/// Validate a [`CorroborateInput`] before acquiring any database transaction.
+///
+/// # Errors
+///
+/// [`CorroborationError::InvalidInput`] on malformed IDs, anonymous callers,
+/// oversized evidence, self-referencing source, or invalid `model_family`.
+pub fn validate_corroborate_input(
+    input: &CorroborateInput,
+) -> Result<(Option<String>, Option<String>), CorroborationError> {
+    crate::validate::RequestValidator::validate_id(&input.memory_id)
+        .map_err(|e| CorroborationError::InvalidInput(e.to_string()))?;
+
+    let writer = input.writer_id.trim();
+    if writer.is_empty() {
+        return Err(CorroborationError::InvalidInput(
+            "writer_id is required".to_string(),
+        ));
+    }
+    if crate::identity::is_anonymous_request_id(writer) {
+        return Err(CorroborationError::InvalidInput(
+            "anonymous callers cannot corroborate memories".to_string(),
+        ));
+    }
+    crate::validate::validate_agent_id_shape(writer)
+        .map_err(|e| CorroborationError::InvalidInput(e.to_string()))?;
+
+    let normalized_model = parse_model_family(input.model_family.as_deref())?;
+
+    let evidence = match input.evidence.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(ev) => {
+            if ev.len() > MAX_EVIDENCE_BYTES {
+                return Err(CorroborationError::InvalidInput(format!(
+                    "evidence exceeds {MAX_EVIDENCE_BYTES} bytes"
+                )));
+            }
+            Some(ev.to_string())
+        }
+    };
+
+    if let Some(ref src_id) = input.source_memory_id {
+        let trimmed = src_id.trim();
+        if trimmed.is_empty() {
+            return Err(CorroborationError::InvalidInput(
+                "source_memory_id cannot be empty".to_string(),
+            ));
+        }
+        crate::validate::RequestValidator::validate_id(trimmed)
+            .map_err(|e| CorroborationError::InvalidInput(e.to_string()))?;
+        if trimmed == input.memory_id {
+            return Err(CorroborationError::InvalidInput(
+                "source_memory_id cannot equal target memory_id".to_string(),
+            ));
+        }
+    }
+
+    Ok((normalized_model, evidence))
+}
+
+/// Canonical JSON pre-image hashed into the `memory.corroborated` audit event.
+///
+/// # Errors
+///
+/// Propagates serialization failures rather than committing a wrong hash.
+pub fn corroboration_audit_payload(
+    memory_id: &str,
+    writer_id: &str,
+    previous_status: CorroborationStatus,
+    record: &CorroborationRecord,
+    model_family: Option<&str>,
+    source_memory_id: Option<&str>,
+    operator_endorsed: bool,
+    timestamp: &str,
+) -> Result<Vec<u8>, CorroborationError> {
+    let canonical = serde_json::json!({
+        "action": crate::signed_events::event_types::MEMORY_CORROBORATED,
+        "memory_id": memory_id,
+        "writer_id": writer_id,
+        (FIELD_PREVIOUS_STATUS): previous_status.as_str(),
+        "status": record.status.as_str(),
+        "distinct_writers": record.distinct_writers.len(),
+        "distinct_model_families": record.distinct_model_families.len(),
+        "required_corroboration": record.required_corroboration,
+        "effective_weight": record.effective_weight,
+        (MODEL_FAMILY_METADATA_KEY): model_family,
+        "source_memory_id": source_memory_id,
+        "operator_endorsed": operator_endorsed,
+        "timestamp": timestamp,
+    });
+    serde_json::to_vec(&canonical).map_err(|e| CorroborationError::Storage(e.to_string()))
+}
+
+/// Enforce fail-closed caller read visibility for a corroboration target or
+/// `source_memory_id` via `crate::visibility::is_readable_on_query`.
+pub(crate) fn caller_can_read_for_corroboration(
+    id: &str,
+    namespace: &str,
+    metadata: &serde_json::Value,
+    writer_id: &str,
+    operator_endorsed: bool,
+) -> bool {
+    if operator_endorsed {
+        return true;
+    }
+    let probe = crate::models::Memory {
+        id: id.to_string(),
+        namespace: namespace.to_string(),
+        metadata: metadata.clone(),
+        ..crate::models::Memory::default()
+    };
+    crate::visibility::is_readable_on_query(&probe, Some(writer_id), None)
+}
+
+/// Returns `true` when `AI_MEMORY_CONFIDENCE_DECAY` is set to `"1"`.
+#[must_use]
+pub fn decay_enabled() -> bool {
+    use crate::models::vocab::ENV_DECAY;
+    std::env::var(ENV_DECAY).is_ok_and(|v| v == "1")
 }

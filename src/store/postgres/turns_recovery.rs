@@ -70,7 +70,7 @@ impl PostgresStore {
         let captured = {
             let mut m = screened.unwrap_or_else(|| write.memory.clone());
             if ctx.bypass_visibility {
-                crate::storage::stamp_substrate_why_trace(&mut m.metadata);
+                crate::models::sal_pure::stamp_substrate_why_trace(&mut m.metadata);
             }
             m
         };
@@ -123,7 +123,7 @@ impl PostgresStore {
             ),
             None => None,
         };
-        let mentioned_entity_id = crate::storage::extract_mentioned_entity_id(memory);
+        let mentioned_entity_id = crate::models::sal_pure::extract_mentioned_entity_id(memory);
         let event_ts = parse_rfc3339_required(&write.signed_event.timestamp)?;
 
         // Step 2 — atomic three-row write.
@@ -178,7 +178,7 @@ impl PostgresStore {
         let capture_verdict = pg_title_slot_admission(
             &mut tx,
             memory,
-            crate::storage::InsertConflictArm::Merge,
+            crate::store::sal_types::InsertConflictArm::Merge,
             pg_admission_viewer(ctx),
         )
         .await?;
@@ -367,7 +367,7 @@ impl PostgresStore {
         // The sqlite L4 twin (`storage::capture_turn_idempotent`) funnels
         // through `storage::insert`, which binds this column, so omitting it
         // here landed NULL on postgres for every captured turn.
-        .bind(crate::storage::extract_kind_provenance(memory))
+        .bind(crate::models::sal_pure::extract_kind_provenance(memory))
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| to_store_err("capture_turn insert memory", e))?
@@ -393,7 +393,7 @@ impl PostgresStore {
                 crate::revisions::RecordKind::Supersede,
                 Some(prior_version),
                 &memory.namespace,
-                Some(crate::storage::memory_agent_id(memory)).filter(|s| !s.is_empty()),
+                Some(crate::models::sal_pure::memory_agent_id(memory)).filter(|s| !s.is_empty()),
                 &memory.updated_at,
             )
             .await
@@ -535,7 +535,7 @@ impl PostgresStore {
         let recovered = {
             let mut m = screened.unwrap_or_else(|| write.memory.clone());
             if ctx.bypass_visibility {
-                crate::storage::stamp_substrate_why_trace(&mut m.metadata);
+                crate::models::sal_pure::stamp_substrate_why_trace(&mut m.metadata);
             }
             m
         };
@@ -584,7 +584,7 @@ impl PostgresStore {
             ),
             None => None,
         };
-        let mentioned_entity_id = crate::storage::extract_mentioned_entity_id(memory);
+        let mentioned_entity_id = crate::models::sal_pure::extract_mentioned_entity_id(memory);
 
         // Step 2 — atomic two-row write (memory + dedup; NO signed_events).
         let mut tx = self
@@ -603,7 +603,7 @@ impl PostgresStore {
         let recover_verdict = pg_title_slot_admission(
             &mut tx,
             memory,
-            crate::storage::InsertConflictArm::Merge,
+            crate::store::sal_types::InsertConflictArm::Merge,
             pg_admission_viewer(ctx),
         )
         .await?;
@@ -787,7 +787,7 @@ impl PostgresStore {
         // The sqlite L2 twin (`storage::recover_turn_idempotent`) funnels
         // through `storage::insert`, which binds this column, so omitting it
         // here landed NULL on postgres for every transcript-recovered turn.
-        .bind(crate::storage::extract_kind_provenance(memory))
+        .bind(crate::models::sal_pure::extract_kind_provenance(memory))
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| to_store_err("recover_turn insert memory", e))?
@@ -835,7 +835,7 @@ impl PostgresStore {
                 crate::revisions::RecordKind::Supersede,
                 Some(prior_version),
                 &memory.namespace,
-                Some(crate::storage::memory_agent_id(memory)).filter(|s| !s.is_empty()),
+                Some(crate::models::sal_pure::memory_agent_id(memory)).filter(|s| !s.is_empty()),
                 &memory.updated_at,
             )
             .await

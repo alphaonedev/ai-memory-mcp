@@ -45,37 +45,7 @@ pub(crate) const MIN_RECALL_COUNT: i64 = 1;
 // ReflectionPassConfig — per-namespace opt-in (defaults to `enabled = false`)
 // ---------------------------------------------------------------------------
 
-/// Per-namespace configuration for the reflection pass.
-///
-/// Defaults to `enabled = false` per #666 acceptance: reflection is
-/// opt-in because (a) it depends on the Ollama LLM being available
-/// at the time the pass runs, and (b) it writes new (typed) memories
-/// to the namespace, which operators may want to gate by namespace
-/// rather than enable globally.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-pub struct ReflectionPassConfig {
-    /// When `false` (default), the pass skips this namespace entirely.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Per-namespace override of the operator-supplied `--max-depth`
-    /// flag. When `None`, the pass uses the resolved governance-policy
-    /// `max_reflection_depth` (default `3`) as its ceiling. When
-    /// `Some(N)`, the pass refuses to *propose* a reflection whose
-    /// new depth would exceed `N` (the substrate cap still applies
-    /// on top — this is a curator-side guard rail, not a substrate
-    /// override).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_depth: Option<u32>,
-}
-
-impl Default for ReflectionPassConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            max_depth: None,
-        }
-    }
-}
+pub use crate::models::config_section_types::ReflectionPassConfig;
 
 // ---------------------------------------------------------------------------
 // Report types (consumed by CLI --reflect)

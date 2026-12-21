@@ -27,7 +27,7 @@ pub const CLI_HNSW_BUILD_MIN_ENTRIES: usize = 20_000;
 /// running with the default cap. The constant lives here so call
 /// sites (and the per-event tracing payload) reference one canonical
 /// value.
-pub const DEFAULT_MAX_ENTRIES: usize = 100_000;
+pub use crate::models::subsystem_consts::DEFAULT_MAX_ENTRIES;
 
 // ---------------------------------------------------------------------------
 // v0.9 #1005 — minimal vector-search slice: opt-in flags.

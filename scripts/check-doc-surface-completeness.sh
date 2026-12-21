@@ -388,12 +388,17 @@ FROZEN = re.compile(
     r"v1\.0\.0/perfect-endpoint-assessment/)")
 
 MCP_DIR = "src/mcp"
-reg = read(f"{MCP_DIR}/tool_schema.rs") or read(f"{MCP_DIR}/registry.rs")
-if reg:
-    tnb = re.search(r"pub mod tool_names\s*\{(.*?)\n\}", reg, re.S)
-    tools = []
-    if tnb:
-        tools = re.findall(r'pub const [A-Z0-9_]+: &str = "([a-z_][a-z0-9_]*)"', tnb.group(1))
+tn_src = read(os.path.join("src", "models", "tool_names.rs"))
+tools = []
+if tn_src:
+    tools = re.findall(r'pub const [A-Z0-9_]+: &str = "([a-z_][a-z0-9_]*)"', tn_src)
+else:
+    reg = read(f"{MCP_DIR}/tool_schema.rs") or read(f"{MCP_DIR}/registry.rs")
+    if reg:
+        tnb = re.search(r"pub mod tool_names\s*\{(.*?)\n\}", reg, re.S)
+        if tnb:
+            tools = re.findall(r'pub const [A-Z0-9_]+: &str = "([a-z_][a-z0-9_]*)"', tnb.group(1))
+if tools:
     # LIVE doc corpus: top-level + docs/**/*.md minus frozen + CHANGELOG.
     docs = ["README.md", "ROADMAP.md", "CLAUDE.md", "PERFORMANCE.md"]
     docs += [d[len(root) + 1:] for d in glob.glob(os.path.join(root, "docs/**/*.md"), recursive=True)]

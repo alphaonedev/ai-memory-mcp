@@ -34,20 +34,11 @@
 use super::*;
 use crate::models::LifecycleState;
 
+pub use crate::models::sal_pure::{is_cross_id_yield_holder, verified_release_candidate};
 pub use crate::store::sal_types::{
     InboundMergeOutcome, MERGE_BARRIER_TRACE_TARGET, ReceiverMergeBarrier,
+    barrier_yields_to_verified_release, trace_merge_barrier_drop,
 };
-
-impl InboundMergeOutcome {
-    /// A drop: trace it, count it in
-    /// [`crate::metrics::inc_fed_merge_barrier_dropped`], and build the outcome.
-    #[must_use]
-    pub fn dropped(id: String, barrier: ReceiverMergeBarrier) -> Self {
-        trace_merge_barrier_drop(&id, barrier);
-        crate::metrics::inc_fed_merge_barrier_dropped(barrier.as_str());
-        Self::Dropped { id, barrier }
-    }
-}
 
 /// [`insert_if_newer_outcome`] answering only the resolved id, applied or
 /// dropped. A caller that counts applies, advances a durability mark on an
@@ -130,30 +121,6 @@ pub fn receiver_merge_barrier(
     Ok(held_state(conn, memory_id, title_slot)?.map(ReceiverMergeBarrier::Held))
 }
 
-/// Log one barrier drop (identity only, never content).
-pub fn trace_merge_barrier_drop(memory_id: &str, barrier: ReceiverMergeBarrier) {
-    tracing::debug!(
-        target: MERGE_BARRIER_TRACE_TARGET,
-        memory_id = %memory_id,
-        barrier = barrier.as_str(),
-        "dropped inbound federation write: the receiver holds this id at a terminal or \
-         hidden lifecycle state (#9147 merge barrier)"
-    );
-}
-
-/// #1948 route-OUT exemption: only a `quarantined` hold yields, and only to
-/// a push THIS receiver verified. The caller must still drop the write unless
-/// the merged row is the exact verified signed unit
-/// ([`crate::models::is_verified_signed_unit`]). Contaminated, tombstoned and
-/// archived barriers never yield.
-#[must_use]
-pub fn barrier_yields_to_verified_release(
-    barrier: ReceiverMergeBarrier,
-    receiver_verified: bool,
-) -> bool {
-    receiver_verified && barrier == ReceiverMergeBarrier::Held(LifecycleState::Quarantined)
-}
-
 /// #9187 / #3901 — the live `(title, namespace)` slot holder a push of an id
 /// with NO live row would merge into, when that merge may pass the barrier
 /// under the #1948 verified-quarantine yield: the barrier is then decided from
@@ -202,41 +169,6 @@ pub fn cross_id_verified_slot_holder(
         return Ok(None);
     }
     Ok(get_any(conn, &pre.id)?.filter(|holder| is_cross_id_yield_holder(holder, inbound)))
-}
-
-/// #9187 — the backend-shared holder check of the cross-id yield: a
-/// `quarantined` holder (contaminated never yields) whose stored, non-empty
-/// `agent_id` is the author the inbound row names.
-#[must_use]
-pub fn is_cross_id_yield_holder(holder: &Memory, inbound: &Memory) -> bool {
-    fn author(m: &Memory) -> Option<&str> {
-        m.metadata
-            .get(crate::META_KEY_AGENT_ID)
-            .and_then(serde_json::Value::as_str)
-            .filter(|a| !a.is_empty())
-    }
-    holder.id != inbound.id
-        && holder.lifecycle_state == LifecycleState::Quarantined
-        && author(holder).is_some()
-        && author(holder) == author(inbound)
-}
-
-/// #9150 — the row a merge funnel writes once a quarantine barrier has
-/// yielded ([`barrier_yields_to_verified_release`]). The LWW blend of
-/// `existing` and `prepared` keeps the local `created_at` and so is never the
-/// signed unit; when the inbound data won the merge the candidate is instead
-/// the prepared inbound unit itself, keeping the local id and hold state (the
-/// #1948 route-OUT `dequarantine` lifts the hold afterwards). When the local
-/// data won, `merged` is returned and the caller's signed-unit check drops it.
-#[must_use]
-pub fn verified_release_candidate(existing: &Memory, prepared: &Memory, merged: Memory) -> Memory {
-    if merged.content != prepared.content || merged.title != prepared.title {
-        return merged;
-    }
-    let mut unit = prepared.clone();
-    unit.id.clone_from(&existing.id);
-    unit.lifecycle_state = existing.lifecycle_state;
-    unit
 }
 
 /// The transaction-free core of a federated deletion: hard-delete the live
@@ -303,7 +235,7 @@ pub(super) fn federated_delete_authorized_in_tx(
         && !authorize(id, &stored)
     {
         return Err(anyhow::Error::new(InboundByIdNamespaceRefused {
-            lane: crate::federation::receive_auth::LANE_DELETIONS,
+            lane: crate::models::layer_consts::LANE_DELETIONS,
             id: id.to_string(),
             stored_namespace: stored,
         }));

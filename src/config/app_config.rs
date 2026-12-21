@@ -340,7 +340,7 @@ pub struct AppConfig {
     pub admin: Option<AdminConfig>,
 
     /// Health-only scope assignments for ordinary enrolled identities (#3646).
-    pub monitoring: Option<crate::handlers::monitoring::MonitoringConfig>,
+    pub monitoring: Option<crate::models::config_section_types::MonitoringConfig>,
 
     // ------------------------------------------------------------------
     // v0.7.x enterprise configuration sections (issue #1146).
@@ -387,7 +387,7 @@ pub struct AppConfig {
     /// (`heuristic` [default, offline] | `ollama` | `http`) with fail-closed
     /// abstention threshold.
     #[serde(default)]
-    pub decision: Option<crate::decision::DecisionSection>,
+    pub decision: Option<crate::models::config_section_types::DecisionSection>,
 
     /// v0.7.x (#1146) — `[embeddings]` sectioned embedding-model
     /// configuration. Consumed by the embedder bootstrap in
@@ -445,7 +445,7 @@ pub struct AppConfig {
     /// `#10646` `G-03b` — `[corroboration]` multi-writer corroboration gate
     /// and non-operator write caps (confidence/priority/tier).
     #[serde(default)]
-    pub corroboration: Option<crate::corroboration::CorroborationConfig>,
+    pub corroboration: Option<crate::models::config_section_types::CorroborationConfig>,
 }
 
 // #1454 (SEC, LOW) — manual `Debug` so the `api_key` secret renders as
@@ -525,7 +525,7 @@ impl std::fmt::Debug for AppConfig {
             .field("encryption", &self.encryption)
             .field("deployment", &self.deployment)
             .field(
-                crate::corroboration::CORROBORATION_METADATA_KEY,
+                crate::models::config_section_types::CORROBORATION_METADATA_KEY,
                 &self.corroboration,
             )
             .finish()

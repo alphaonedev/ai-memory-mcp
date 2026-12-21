@@ -46,7 +46,7 @@ pub fn dequarantine_if_verified_unit(
     crate::storage::connection::in_write_txn(conn, || {
         // #6162 — when operator disables auto-dequarantine-on-attest, explicit
         // operator release (`operator_dequarantine`) is the sole route out.
-        if crate::federation::peer_reputation::disable_auto_dequarantine_enabled() {
+        if crate::models::dequarantine::disable_auto_dequarantine_enabled() {
             return Ok(false);
         }
         let Some(persisted) = super::get_any(conn, id)? else {
@@ -55,7 +55,7 @@ pub fn dequarantine_if_verified_unit(
         if persisted.lifecycle_state != LifecycleState::Quarantined {
             return Ok(false);
         }
-        if crate::federation::peer_reputation::is_peer_reputation_quarantined(&persisted) {
+        if crate::models::dequarantine::is_peer_reputation_quarantined(&persisted) {
             return Ok(false);
         }
         if !crate::models::persisted_is_verified_unit(&persisted, verified_inbound) {

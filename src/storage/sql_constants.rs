@@ -1,18 +1,7 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
-
 // ── #1558 batch 6 — file-local SQL SSOT (pm-v3.1 hardcoded-literal gate) ──
-/// v1.0.0 #2564 — the two DURABLE row tiers, named ONCE.
-///
-/// The memory TEXT is the source of truth and it lives in exactly these two
-/// relations: the live tier and its cold mirror. Several probes have to name
-/// them as data rather than bake them into a SQL string — the pre-migration
-/// snapshot gate, the erasure orphan reconciler — and a table name retyped at
-/// each such site is precisely the hardcoded-literal class the operator
-/// directive forbids. Single-sourced here, in the module that owns the sqlite
-/// schema, so `erasure::archive_sync` and `storage::migrations` cannot drift.
 /// #3202 / #3755 — the ONE refusal reason for a `mode: "vertical"` pending-store
 /// payload that names no source id or no `to_namespace`; both executors
 /// (`execute_pending_action` here, `PostgresStore::execute_pending_action`)
@@ -148,66 +137,8 @@ pub(super) const SQL_LIST_ORDER_LIMIT: &str =
 /// the full design context.
 pub use crate::models::sal_pure::truncate_to_microseconds;
 
-/// #3281 (audit-integrity, tamper-evident chain byte-parity) — canonicalize a
-/// caller-supplied `valid_until` into the ONE byte-form BOTH the sqlite and
-/// postgres invalidation paths stamp into `memory_links.valid_until` AND hash
-/// into the `memory_link.invalidated` audit-leaf pre-image
-/// ([`crate::identity::sign::SignableLink`]).
-///
-/// The divergence this closes: a caller supplies `valid_until` on the wire
-/// (e.g. `"2026-05-06T12:00:00Z"`). The sqlite path used to hash the RAW wire
-/// string, while the postgres path bound it as `TIMESTAMPTZ` and re-rendered
-/// the DB readback through chrono `to_rfc3339()` (`+00:00`, fractional-second
-/// normalization). Different bytes → different canonical CBOR → a DIFFERENT
-/// audit-leaf hash for the SAME logical invalidation — which breaks
-/// cross-backend verifiability of the hash-chained audit trail.
-///
-/// The canonical form is `parse-as-RFC3339 → UTC → truncate to microseconds →
-/// `to_rfc3339_opts(AutoSi, use_z = true)`` — i.e. the RFC3339 `Z` (zulu)
-/// suffix, NOT chrono's default `+00:00`. This matches the caller's `...Z` wire
-/// form and the export golden's `Z` convention while staying identical to the
-/// `None → now` default below and to the microsecond precision postgres durably
-/// stores in `TIMESTAMPTZ`. Both backends now derive the pre-image `valid_until`
-/// from this same string, so the leaf hash matches by construction rather than
-/// by a fragile parse/re-render round-trip agreeing on both sides.
-///
-/// An UNPARSEABLE `valid_until` is returned verbatim — postgres already
-/// rejects such a value at its `::TIMESTAMPTZ` bind (so no cross-backend hash
-/// exists to diverge), and sqlite's pre-#3281 lenient passthrough is preserved
-/// for sqlite-only deployments. `None` substitutes a microsecond-truncated
-/// `now`, matching the outbound signers and the postgres `TIMESTAMPTZ` twin.
-#[must_use]
-pub(crate) fn canonicalize_valid_until_stamp(valid_until: Option<&str>) -> String {
-    match valid_until {
-        // #3281 renders UTC as the RFC3339 `Z` (zulu) suffix, NOT chrono's
-        // default `+00:00`, so the canonical wire form matches the caller's /
-        // export-golden `...Z` convention while staying byte-identical across
-        // backends. `AutoSi` keeps the same fractional-second behaviour as the
-        // former `to_rfc3339()` (0/3/6/9 digits by precision); only the zone
-        // suffix changes (#3322, 2026-08-31).
-        Some(raw) => chrono::DateTime::parse_from_rfc3339(raw).map_or_else(
-            |_| raw.to_string(),
-            |dt| render_valid_until_stamp(dt.with_timezone(&Utc)),
-        ),
-        None => render_valid_until_stamp(Utc::now()),
-    }
-}
-
-/// Canonical-on-read rule for a stored link `valid_until` (#3809): re-render a
-/// parseable stamp as the canonical `Z` form, pass an unparseable one through,
-/// and keep `None`. The STORED text is untouched, so the H2 signature bytes
-/// stay intact; only the KG reader output is normalised.
-#[must_use]
-pub(crate) fn canonical_valid_until_on_read(stored: Option<String>) -> Option<String> {
-    stored.map(|raw| canonicalize_valid_until_stamp(Some(&raw)))
-}
-
-/// Render an instant as the canonical `valid_until` wire stamp (UTC,
-/// microsecond precision, RFC3339 `Z` suffix). The single renderer shared by
-/// [`canonicalize_valid_until_stamp`] and the postgres KG read paths (#3809),
-/// which decode `TIMESTAMPTZ` into a `DateTime<Utc>` and must emit the same
-/// bytes sqlite and AGE emit rather than chrono's `+00:00` default.
-#[must_use]
-pub(crate) fn render_valid_until_stamp(instant: DateTime<Utc>) -> String {
-    truncate_to_microseconds(instant).to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
-}
+#[cfg(feature = "sal-postgres")]
+pub(crate) use crate::models::sal_pure::render_valid_until_stamp;
+pub(crate) use crate::models::sal_pure::{
+    canonical_valid_until_on_read, canonicalize_valid_until_stamp,
+};

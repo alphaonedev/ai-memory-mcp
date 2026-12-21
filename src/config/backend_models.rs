@@ -8,6 +8,51 @@ use super::env_consts::{ENV_EMBED_API_KEY, ENV_LLM_API_KEY, KeySource, read_env_
 use super::sections::{EmbeddingsSection, LlmSection};
 
 // ---------------------------------------------------------------------------
+// LLM backend selectors & vendor alias URL SSOT (moved from `src/llm.rs`
+// to break `config -> llm` upward edges; `#10749` Phase 3A).
+// ---------------------------------------------------------------------------
+
+/// Default local Ollama server URL.
+pub(crate) const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
+
+/// Canonical name of the Ollama-native backend selector (#1174 PR4-remainder).
+pub const BACKEND_OLLAMA: &str = "ollama";
+
+/// Generic OpenAI-compatible escape hatch (`AI_MEMORY_LLM_BACKEND` /
+/// `[llm].backend`). Requires an explicit base URL; no vendor default.
+pub const BACKEND_OPENAI_COMPATIBLE: &str = "openai-compatible";
+
+/// v0.8.0 #1709 §11.4.C — canonical wire value for the dedicated vLLM
+/// backend alias.
+pub const BACKEND_VLLM: &str = "vllm";
+
+/// Placeholder model identifier for single-model OpenAI-compatible servers
+/// (LMStudio, vLLM) that ignore the request's `model` field.
+pub const LOCAL_SERVER_MODEL_PLACEHOLDER: &str = "local-model";
+
+/// Per-vendor default base URLs for the OpenAI-compatible alias backends.
+/// Operator-provided `AI_MEMORY_LLM_BASE_URL` overrides these.
+pub(crate) fn default_base_url_for_alias(alias: &str) -> Option<&'static str> {
+    match alias {
+        "openai" => Some("https://api.openai.com/v1"),
+        "xai" => Some("https://api.x.ai/v1"),
+        "anthropic" => Some("https://api.anthropic.com/v1"),
+        "gemini" => Some("https://generativelanguage.googleapis.com/v1beta/openai"),
+        "mistral" => Some("https://api.mistral.ai/v1"),
+        "groq" => Some("https://api.groq.com/openai/v1"),
+        "together" => Some("https://api.together.xyz/v1"),
+        "cerebras" => Some("https://api.cerebras.ai/v1"),
+        "openrouter" => Some("https://openrouter.ai/api/v1"),
+        "fireworks" => Some("https://api.fireworks.ai/inference/v1"),
+        "lmstudio" => Some("http://localhost:1234/v1"),
+        // v0.8.0 #1709 §11.4.C — vLLM's OpenAI-compatible server
+        // defaults to `--port 8000` with the `/v1` OpenAI route mount.
+        BACKEND_VLLM => Some("http://localhost:8000/v1"),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // LLM model defaults
 // ---------------------------------------------------------------------------
 
@@ -28,7 +73,7 @@ use super::sections::{EmbeddingsSection, LlmSection};
 /// presets carry this resolved default string, not a model-named enum.
 #[must_use]
 pub fn default_tier_llm_model() -> &'static str {
-    backend_default_model(crate::llm::BACKEND_OLLAMA)
+    backend_default_model(BACKEND_OLLAMA)
 }
 
 // ---------------------------------------------------------------------------
@@ -52,8 +97,8 @@ pub(super) fn backend_default_model(backend: &str) -> &'static str {
         "fireworks" => "accounts/fireworks/models/llama-v3p3-70b-instruct",
         // v0.8.0 #1709 §11.4.C — vLLM shares LMStudio's single-model
         // placeholder default (centralised in llm.rs).
-        "lmstudio" => crate::llm::LOCAL_SERVER_MODEL_PLACEHOLDER,
-        s if s == crate::llm::BACKEND_VLLM => crate::llm::LOCAL_SERVER_MODEL_PLACEHOLDER,
+        "lmstudio" => LOCAL_SERVER_MODEL_PLACEHOLDER,
+        s if s == BACKEND_VLLM => LOCAL_SERVER_MODEL_PLACEHOLDER,
         // ollama / openai-compatible / any unknown alias → legacy default.
         _ => "gemma3:4b",
     }
@@ -64,10 +109,10 @@ pub(super) fn backend_default_model(backend: &str) -> &'static str {
 /// Only Ollama defaults to the Ollama endpoint. Generic/unknown selectors
 /// have no default; construction and doctor report invalid configuration.
 pub(super) fn backend_default_base_url(backend: &str) -> &'static str {
-    if backend == crate::llm::BACKEND_OLLAMA {
-        crate::llm::DEFAULT_OLLAMA_URL
+    if backend == BACKEND_OLLAMA {
+        DEFAULT_OLLAMA_URL
     } else {
-        crate::llm::default_base_url_for_alias(backend).unwrap_or_default()
+        default_base_url_for_alias(backend).unwrap_or_default()
     }
 }
 
@@ -96,11 +141,11 @@ pub(crate) const RECOGNIZED_LLM_BACKENDS: &str = "ollama, openai-compatible, ope
 /// deleted there.
 #[must_use]
 pub(crate) fn is_recognized_llm_backend(backend: &str) -> bool {
-    backend == crate::llm::BACKEND_OLLAMA
+    backend == BACKEND_OLLAMA
         // The generic escape hatch has no alias-table row (the operator
         // supplies the base URL), so it is admitted explicitly.
-        || backend == crate::llm::BACKEND_OPENAI_COMPATIBLE
-        || crate::llm::default_base_url_for_alias(backend).is_some()
+        || backend == BACKEND_OPENAI_COMPATIBLE
+        || default_base_url_for_alias(backend).is_some()
 }
 
 /// #3627 — the ONE refusal for a selector no alias table recognises.
@@ -303,9 +348,7 @@ pub(super) fn resolve_embed_api_key(
 /// `backend_default_base_url` — the alias machinery it complements.
 #[must_use]
 pub fn is_api_embed_backend(backend: &str) -> bool {
-    !backend
-        .trim()
-        .eq_ignore_ascii_case(crate::llm::BACKEND_OLLAMA)
+    !backend.trim().eq_ignore_ascii_case(BACKEND_OLLAMA)
 }
 
 /// #3933 — does the embed lane for `(backend, tier_model)` open a network

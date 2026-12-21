@@ -361,7 +361,7 @@ fn main() -> Result<()> {
         daemon_runtime::Command::Doctor(a) if a.posture.is_some()
     );
     if !is_posture_doctor {
-        ai_memory::enterprise_federation_posture::enforce_at_boot_pre_runtime(&app_config)?;
+        ai_memory::daemon_runtime::enterprise_posture::enforce_at_boot_pre_runtime(&app_config)?;
     }
 
     // v0.7.0 K3 / #10646 — pin process-wide governance, swarm-guard, and

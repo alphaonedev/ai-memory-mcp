@@ -124,7 +124,7 @@ impl ConfidenceConfig {
     #[must_use]
     pub fn effective_shadow_retention_days(&self) -> i64 {
         self.shadow_retention_days
-            .unwrap_or(crate::confidence::shadow::DEFAULT_SHADOW_RETENTION_DAYS)
+            .unwrap_or(crate::models::config_defaults::DEFAULT_SHADOW_RETENTION_DAYS)
     }
 }
 

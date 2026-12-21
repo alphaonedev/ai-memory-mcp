@@ -231,8 +231,9 @@ mod hidden_char_list_ratchet_9636_tests {
     const ONE_LIST_FILE: &str = "src/yaml_frontmatter.rs";
 
     /// Lists that exist at base 6c67b17b and are tracked for removal; each
-    /// count may only fall. PRE-EXISTING: #9664 (the FTS sanitizer list).
-    const BASELINED_LISTS: &[(&str, usize)] = &[("src/storage/taxonomy_fts.rs", 16)];
+    /// count may only fall. PRE-EXISTING: #9664 (the FTS sanitizer list,
+    /// moved from `src/storage/taxonomy_fts.rs` (16) to `src/models/sal_pure.rs` (15)).
+    const BASELINED_LISTS: &[(&str, usize)] = &[("src/models/sal_pure.rs", 15)];
 
     /// The longest hex run of a `\u{..}` escape.
     const MAX_ESCAPE_HEX_DIGITS: usize = 6;

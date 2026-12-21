@@ -112,7 +112,7 @@ pub(super) fn derive_insert_metadata(
             crate::models::stamp_local_version_vector(
                 &mut m,
                 prior_meta.as_ref(),
-                crate::federation::identity::resolver::local_node_identity(),
+                crate::identity::node_id::local_node_identity(),
                 &mem.updated_at,
                 write_now,
             );
@@ -124,7 +124,7 @@ pub(super) fn derive_insert_metadata(
             crate::models::stamp_local_version_vector(
                 &mut m,
                 Some(prior),
-                crate::federation::identity::resolver::local_node_identity(),
+                crate::identity::node_id::local_node_identity(),
                 &mem.updated_at,
                 write_now,
             );
@@ -134,7 +134,7 @@ pub(super) fn derive_insert_metadata(
             let mut m = mem.metadata.clone();
             crate::models::stamp_version_vector(
                 &mut m,
-                crate::federation::identity::resolver::local_node_identity(),
+                crate::identity::node_id::local_node_identity(),
                 &mem.updated_at,
             );
             Ok(m)
@@ -153,7 +153,7 @@ pub(super) fn derive_insert_metadata(
             crate::models::stamp_local_version_vector(
                 &mut m,
                 None,
-                crate::federation::identity::resolver::local_node_identity(),
+                crate::identity::node_id::local_node_identity(),
                 &mem.updated_at,
                 write_now,
             );

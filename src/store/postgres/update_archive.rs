@@ -492,7 +492,7 @@ impl PostgresStore {
             ),
             None => None,
         };
-        let mentioned_entity_id = crate::storage::extract_mentioned_entity_id(&candidate);
+        let mentioned_entity_id = crate::models::sal_pure::extract_mentioned_entity_id(&candidate);
         // Tier-default expiry backfill (#1466 parity with the sqlite
         // `storage::insert` chokepoint the twin routes through).
         let new_expires_dt = parse_rfc3339_opt(candidate.effective_expires_at().as_deref());
@@ -562,7 +562,7 @@ impl PostgresStore {
         // superseded rewrite — the same cross-backend divergence class #2289
         // closed for `store_batch`. `candidate.metadata` inherits the old row's
         // metadata (or the patch's), so the carrier survives the supersede.
-        .bind(crate::storage::extract_kind_provenance(&candidate))
+        .bind(crate::models::sal_pure::extract_kind_provenance(&candidate))
         // #9949 — `created_at` / `updated_at` ($27): the instant `candidate`
         // carries and the version-vector stamp names.
         .bind(now_dt)

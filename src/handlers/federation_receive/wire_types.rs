@@ -254,4 +254,5 @@ pub struct SyncSinceQuery {
 /// `pub(crate)` (was `pub(super)`) since #2340 so the shared
 /// [`crate::federation::receive_auth::redact_inbound_before_attestation`]
 /// helper can WARN under the same target both receive twins use.
-pub(crate) const ATTESTATION_TRACE_TARGET: &str = "federation::attestation";
+pub(crate) const ATTESTATION_TRACE_TARGET: &str =
+    crate::federation::wire_consts::ATTESTATION_TRACE_TARGET;

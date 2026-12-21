@@ -385,31 +385,4 @@ pub fn validate_link_pre_create(
 /// the storage layer has no Ask channel; entry points that want
 /// interactive Ask handling (MCP) run `Permissions::evaluate`
 /// themselves BEFORE the storage write.
-pub(crate) fn evaluate_link_permission(
-    link_ns: &str,
-    source_id: &str,
-    target_id: &str,
-    relation: &str,
-    agent_id: &str,
-) -> std::result::Result<(), StorageError> {
-    use crate::permissions::{Decision, Op, PermissionContext, Permissions};
-    let ctx = PermissionContext {
-        op: Op::MemoryLink,
-        namespace: link_ns.to_string(),
-        agent_id: agent_id.to_string(),
-        payload: serde_json::json!({
-            "source_id": source_id,
-            "target_id": target_id,
-            "relation": relation,
-        }),
-    };
-    match Permissions::evaluate(&ctx, &[]) {
-        Decision::Allow | Decision::Modify(_) => Ok(()),
-        // #962 typed envelope. Display preserves
-        // `LINK_PERMISSION_DENIED_ERR_PREFIX`.
-        Decision::Deny(reason) => Err(StorageError::LinkPermissionDenied { reason }),
-        Decision::Ask(prompt) => Err(StorageError::LinkPermissionDenied {
-            reason: format!("ask deferred to storage layer ({prompt})"),
-        }),
-    }
-}
+pub(crate) use crate::store::sal_workflows::evaluate_link_permission;

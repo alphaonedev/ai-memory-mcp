@@ -225,7 +225,7 @@ impl PostgresStore {
     /// (#1036), same n15 per-namespace half-life CASE. Failures degrade
     /// to a WARN — decay is opportunistic, never a recall/fold failure.
     pub(super) async fn apply_confidence_decay_stamp(&self, ids: &[String]) {
-        if ids.is_empty() || !crate::confidence::decay::decay_enabled() {
+        if ids.is_empty() || !crate::store::sal_signals::decay_enabled() {
             return;
         }
         #[allow(clippy::cast_precision_loss)]
@@ -233,7 +233,7 @@ impl PostgresStore {
         // #10403 — write the canonical microsecond-floored clock so a decayed
         // row round-trips byte-for-byte through export/import on both backends.
         let now_stamp = WriteClock::now().map_or_else(
-            |_| crate::storage::truncate_to_microseconds(Utc::now()).to_rfc3339(),
+            |_| crate::models::sal_pure::truncate_to_microseconds(Utc::now()).to_rfc3339(),
             WriteClock::canonical,
         );
         let source = crate::models::ConfidenceSource::Decayed.as_str();
@@ -260,7 +260,7 @@ impl PostgresStore {
                     qb.push_bind(*hl);
                 }
                 qb.push(" ELSE ");
-                qb.push_bind(crate::confidence::DEFAULT_HALF_LIFE_DAYS);
+                qb.push_bind(crate::models::vocab::DEFAULT_HALF_LIFE_DAYS);
                 qb.push(" END))), 0.0), 1.0), confidence_source = ");
                 qb.push_bind(source);
                 qb.push(", confidence_decayed_at = ");
@@ -285,7 +285,7 @@ impl PostgresStore {
                 )
                 .bind(ids)
                 .bind(secs_per_day)
-                .bind(crate::confidence::DEFAULT_HALF_LIFE_DAYS)
+                .bind(crate::models::vocab::DEFAULT_HALF_LIFE_DAYS)
                 .bind(source)
                 .bind(now_stamp)
                 .execute(&self.pool)
@@ -338,7 +338,7 @@ impl PostgresStore {
         let limit_eff: i64 = if filter.limit == 0 {
             RECALL_FALLBACK_LIMIT_I64
         } else {
-            i64::try_from(filter.limit.min(crate::storage::LIST_MAX_LIMIT))
+            i64::try_from(filter.limit.min(crate::models::vocab::LIST_MAX_LIMIT))
                 .unwrap_or(RECALL_FALLBACK_LIMIT_I64)
         };
         // Pull a wider FTS candidate pool (3x limit) so the blend has
@@ -489,7 +489,7 @@ impl PostgresStore {
                 // #3927 — the G7 soft-loser down-weight on the FUSED score,
                 // the sqlite hybrid twin's placement (#2338): an FTS-pool-only
                 // SQL penalty would leave the loser fully ranked via cosine.
-                let penalty = crate::storage::soft_loser_penalty(&mem.metadata);
+                let penalty = crate::models::sal_pure::soft_loser_penalty(&mem.metadata);
                 (mem, blended * penalty)
             })
             .collect();
@@ -663,13 +663,13 @@ impl PostgresStore {
 
     pub(super) async fn list_recall_observations_inner(
         &self,
-        scope: crate::observations::ObservationScope<'_>,
+        scope: crate::store::sal_signals::ObservationScope<'_>,
         recall_id: Option<&str>,
         consumed: Option<bool>,
         since: Option<&str>,
         until: Option<&str>,
         limit: usize,
-    ) -> StoreResult<Vec<crate::observations::Observation>> {
+    ) -> StoreResult<Vec<crate::store::sal_signals::Observation>> {
         use sqlx::Row;
         // Postgres twin of `crate::observations::list_observations`.
         // Dynamic filters via QueryBuilder so each predicate is a bound
@@ -723,7 +723,7 @@ impl PostgresStore {
             let consumed_at: Option<chrono::DateTime<chrono::Utc>> = r
                 .try_get("consumed_at")
                 .map_err(|e| to_store_err("obs.consumed_at", e))?;
-            out.push(crate::observations::Observation {
+            out.push(crate::store::sal_signals::Observation {
                 recall_id: r
                     .try_get("recall_id")
                     .map_err(|e| to_store_err("obs.recall_id", e))?,
@@ -833,7 +833,8 @@ impl PostgresStore {
         // access cap 1M; mid→long promotion at access_count' >= 5
         // (expires NULL + updated_at bump); priority + decades crossed
         // capped at 10.
-        let chunk_limit = i64::try_from(crate::storage::FOLD_CHUNK_MEMORIES).unwrap_or(i64::MAX);
+        let chunk_limit =
+            i64::try_from(crate::models::vocab::FOLD_CHUNK_MEMORIES).unwrap_or(i64::MAX);
         let mut total = 0_usize;
         loop {
             let has_unfolded: Option<i32> =
@@ -867,7 +868,7 @@ impl PostgresStore {
             // re-introduce the postgres never-decays bug.
             self.apply_confidence_decay_stamp(&folded_ids).await;
             total += folded_ids.len();
-            if folded_ids.len() < crate::storage::FOLD_CHUNK_MEMORIES {
+            if folded_ids.len() < crate::models::vocab::FOLD_CHUNK_MEMORIES {
                 break; // drained
             }
         }

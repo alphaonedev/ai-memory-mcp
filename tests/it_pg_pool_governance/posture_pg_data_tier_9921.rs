@@ -14,9 +14,8 @@
 
 // consolidated: promoted inner attribute to parent module
 
-use ai_memory::enterprise_federation_posture::pg_data_tier::{
-    check_data_tier, probe_live_pg_data_tier,
-};
+use ai_memory::daemon_runtime::enterprise_posture::probe_live_pg_data_tier;
+use ai_memory::enterprise_federation_posture::pg_data_tier::check_data_tier;
 
 //
 #[allow(unused_imports)]

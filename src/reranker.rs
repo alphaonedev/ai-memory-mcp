@@ -211,6 +211,25 @@ pub fn apply_session_recency_boost(
     apply_session_recency_boost_with_min_score(results, session_id, tracker, None)
 }
 
+/// Filter scored recall candidates by an optional finite non-negative floor
+/// without depending upward on `cli::recall::filters::apply_min_score_filter`.
+/// Token-for-token parity with `src/cli/recall/filters.rs::apply_min_score_filter`.
+fn apply_min_score_filter(
+    results: Vec<(Memory, f64)>,
+    min_score: Option<f64>,
+) -> Vec<(Memory, f64)> {
+    let Some(threshold) = min_score else {
+        return results;
+    };
+    if !threshold.is_finite() || threshold.is_sign_negative() {
+        return Vec::new();
+    }
+    results
+        .into_iter()
+        .filter(|(_, score)| score.is_finite() && *score >= threshold)
+        .collect()
+}
+
 /// v1.0.1 #10741 — apply the #518 session-recency boost, filter by the
 /// optional `min_score` relevance floor, and record **only** the surviving
 /// candidates into the session ring so dropped low-score filler rows cannot
@@ -223,7 +242,7 @@ pub fn apply_session_recency_boost_with_min_score(
     min_score: Option<f64>,
 ) -> Vec<(Memory, f64)> {
     let Some(sid) = session_id.filter(|s| !s.is_empty() && s.len() <= MAX_SESSION_ID_BYTES) else {
-        return crate::cli::recall::apply_min_score_filter(results, min_score);
+        return apply_min_score_filter(results, min_score);
     };
     let mut boosted: Vec<(Memory, f64)> = tracker.with_recent_ids(sid, |is_recent| {
         results
@@ -239,7 +258,7 @@ pub fn apply_session_recency_boost_with_min_score(
             .collect()
     });
     boosted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let surviving = crate::cli::recall::apply_min_score_filter(boosted, min_score);
+    let surviving = apply_min_score_filter(boosted, min_score);
     tracker.record(sid, surviving.iter().map(|(m, _)| m.id.clone()));
     surviving
 }
@@ -368,7 +387,7 @@ pub(crate) const DEFAULT_RERANKER_MODEL: &str = "ms-marco-MiniLM-L-6-v2";
 /// Model-architecture ceiling on the cross-encoder input sequence.
 /// Per-consumer truncation (e.g. the #1604 rerank cap below) may go
 /// tighter, never looser — the resolver clamps against this value.
-pub const CROSS_ENCODER_MAX_SEQ: usize = 512;
+pub use crate::models::config_defaults::CROSS_ENCODER_MAX_SEQ;
 const CROSS_ENCODER_HIDDEN_DIM: usize = 384;
 
 /// #1604 — compiled default for the tokenized length of **rerank**
@@ -392,7 +411,7 @@ const CROSS_ENCODER_HIDDEN_DIM: usize = 384;
 /// `[reranker].max_seq_tokens` config > this compiled default. Values
 /// that are zero, unparseable, or above [`CROSS_ENCODER_MAX_SEQ`]
 /// fall through to the next ladder layer.
-pub const RERANK_MAX_SEQ_DEFAULT: usize = 256;
+pub use crate::models::config_defaults::RERANK_MAX_SEQ_DEFAULT;
 
 /// Process-wide resolved rerank sequence cap, seeded once at boot from
 /// `AppConfig::resolve_reranker()` (the `crate::storage::set_db_mmap_size`

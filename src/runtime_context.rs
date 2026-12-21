@@ -126,7 +126,7 @@ pub struct RuntimeContext {
     /// handle. A process that never spawns the checker leaves this at its
     /// `Default` (interval `0`), which renders `disabled`: honest about the
     /// absent control rather than presenting an unearned pass.
-    pub fts_integrity: Arc<crate::background::fts_integrity::IntegrityStatus>,
+    pub fts_integrity: Arc<crate::models::fts_integrity_status::IntegrityStatus>,
 
     /// v1.0.2 (#10749) — immutable boot-resolved [`EffectivePolicy`], installed
     /// once in the synchronous pre-runtime phase of `fn main()`. `None` when

@@ -434,13 +434,14 @@ pub fn run_daemon(
     archive_on_gc: bool,
 ) {
     let interval = cfg.interval_secs.clamp(60, crate::SECS_PER_DAY as u64);
-    tracing::info!(
+    let start_msg = format!(
         "curator daemon started (interval={}s, max_ops={}, dry_run={}, auto_persona={})",
         interval,
         cfg.max_ops_per_cycle,
         cfg.dry_run,
         active_keypair.is_some()
     );
+    tracing::info!("{start_msg}");
 
     while !shutdown.load(Ordering::Relaxed) {
         match crate::storage::open_armed(&db_path) {
@@ -451,10 +452,11 @@ pub fn run_daemon(
                 if let Err(e) =
                     crate::storage::assert_schema_not_ahead(&conn, &db_path.display().to_string())
                 {
-                    tracing::error!(
+                    let refused = format!(
                         "curator refused db {} (schema-ahead): {e}",
                         db_path.display()
                     );
+                    tracing::error!("{refused}");
                     // Fall through to the interval sleep; next cycle retries.
                 } else {
                     let llm_ref = llm.as_deref();
@@ -469,19 +471,22 @@ pub fn run_daemon(
                         // daemon log before, which is how the Pass-1 starvation
                         // this reserve fixes could have run unnoticed for the life
                         // of a deployment.
-                        Ok(report) => tracing::info!(
-                            "curator cycle: scanned={} eligible={} tagged={} contradictions={} personas={} deferred={} autonomy_budget={} errors={} ({}ms, dry_run={})",
-                            report.memories_scanned,
-                            report.memories_eligible,
-                            report.auto_tagged,
-                            report.contradictions_found,
-                            report.personas_generated,
-                            report.operations_skipped_cap,
-                            report.autonomy_ops_budget,
-                            report.errors.len(),
-                            report.cycle_duration_ms,
-                            report.dry_run
-                        ),
+                        Ok(report) => {
+                            let msg = format!(
+                                "curator cycle: scanned={} eligible={} tagged={} contradictions={} personas={} deferred={} autonomy_budget={} errors={} ({}ms, dry_run={})",
+                                report.memories_scanned,
+                                report.memories_eligible,
+                                report.auto_tagged,
+                                report.contradictions_found,
+                                report.personas_generated,
+                                report.operations_skipped_cap,
+                                report.autonomy_ops_budget,
+                                report.errors.len(),
+                                report.cycle_duration_ms,
+                                report.dry_run
+                            );
+                            tracing::info!("{msg}");
+                        }
                         Err(e) => tracing::error!("curator cycle errored: {e}"),
                     }
                     // v1.0.0 #3345 — THE MISSING REAPER. Expiry stamps are
@@ -494,9 +499,12 @@ pub fn run_daemon(
                     // so a store with nothing expired pays one read per cycle.
                     match crate::storage::gc_if_needed(&conn, archive_on_gc) {
                         Ok(0) => {}
-                        Ok(n) => tracing::info!(
-                            "curator gc: reaped {n} expired memories (archive={archive_on_gc})"
-                        ),
+                        Ok(n) => {
+                            let msg = format!(
+                                "curator gc: reaped {n} expired memories (archive={archive_on_gc})"
+                            );
+                            tracing::info!("{msg}");
+                        }
                         Err(e) => tracing::warn!("curator gc failed: {e}"),
                     }
                 }

@@ -114,7 +114,7 @@ const MSG_PROBE_SCHEMA_STAMP_CORROBORATION: &str =
 /// `0` disables memory-mapped I/O entirely (the stock SQLite
 /// semantics); negative / unparseable values fall through to the next
 /// ladder layer.
-pub const DEFAULT_DB_MMAP_SIZE_BYTES: i64 = 256 * 1024 * 1024;
+pub use crate::models::config_defaults::DEFAULT_DB_MMAP_SIZE_BYTES;
 
 /// Process-wide resolved `PRAGMA mmap_size`, seeded once at boot from
 /// `AppConfig::resolve_storage()` (the `crate::quotas::QuotaDefaults`

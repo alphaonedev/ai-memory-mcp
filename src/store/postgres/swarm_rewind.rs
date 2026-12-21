@@ -30,17 +30,18 @@ use super::{
     CallerContext, PgSignedEventInsert, PostgresStore, StoreError, StoreResult,
     pg_append_signed_event_with_chain_in_tx, to_store_err,
 };
+use crate::models::sal_pure::clamp_subtree_depth;
+use crate::models::vocab::{
+    AUTO_FREEZE_ELIGIBLE_STATES, CONTAMINATION_METADATA_KEY, SWARM_REWIND_MARKER_KEY,
+};
 use crate::models::{LifecycleState, RoutineState};
-use crate::storage::decontaminate::{
-    AUTO_FREEZE_ELIGIBLE_STATES, OperatorDecontaminateKey, ReleasePlan, SubtreeDecontaminateReport,
-    build_decontaminate_signed_event, clamp_subtree_depth, decontaminate_audit_payload_with_signer,
+use crate::store::sal_quarantine::{
+    OperatorDecontaminateKey, ReleasePlan, SubtreeDecontaminateReport,
+    build_decontaminate_signed_event, decontaminate_audit_payload_with_signer,
     decontaminate_subtree_audit_payload, plan_release, release_now, routine_references_any_memory,
     warn_released, warn_subtree_released,
 };
-use crate::storage::{
-    CONTAMINATION_METADATA_KEY, SWARM_REWIND_MARKER_KEY, StampAuthority, SwarmRewindCost,
-    SwarmRewindReport,
-};
+use crate::store::sal_types::{StampAuthority, SwarmRewindCost, SwarmRewindReport};
 
 /// The locked `(lifecycle_state, metadata)` read shared by the stamp, the
 /// rewind root-marker upgrade (f1-review F2) and the R2.5 release: the row
@@ -162,7 +163,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("operator_dequarantine commit", e))?;
         tracing::warn!(
-            target: crate::storage::decontaminate::QUARANTINE_TRACE_TARGET,
+            target: crate::models::vocab::QUARANTINE_TRACE_TARGET,
             memory_id = %id,
             operator = %ctx.agent_id,
             "quarantine.operator_release: an operator RELEASED a quarantined memory back to \
@@ -265,7 +266,7 @@ impl PostgresStore {
         )
         .bind(LifecycleState::Contaminated.as_str())
         .bind(CONTAMINATION_METADATA_KEY)
-        .bind(crate::storage::contamination_marker::CONTAMINATED_FROM_KEY)
+        .bind(crate::models::vocab::CONTAMINATED_FROM_KEY)
         .bind(root_id)
         .fetch_all(&self.pool)
         .await
@@ -357,7 +358,7 @@ impl PostgresStore {
         )
         .bind(LifecycleState::Contaminated.as_str())
         .bind(CONTAMINATION_METADATA_KEY)
-        .bind(crate::storage::contamination_marker::CONTAMINATED_FROM_KEY)
+        .bind(crate::models::vocab::CONTAMINATED_FROM_KEY)
         .bind(root_id)
         .fetch_all(&mut *tx)
         .await
@@ -648,8 +649,12 @@ impl PostgresStore {
         if cur.is_system_only() {
             return Ok(Stamp::SkippedSystemOnly);
         }
-        let marker =
-            crate::storage::contamination_marker::build(cur, contaminated_from, now, extra);
+        let marker = crate::store::sal_quarantine::build_contamination_marker(
+            cur,
+            contaminated_from,
+            now,
+            extra,
+        );
         let n = sqlx::query(
             "UPDATE memories SET lifecycle_state = $1, metadata = (CASE WHEN \
              jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) \
@@ -692,7 +697,7 @@ impl PostgresStore {
         &self,
         root_id: &str,
         max_depth: usize,
-    ) -> StoreResult<crate::storage::ContaminationStampReport> {
+    ) -> StoreResult<crate::store::sal_types::ContaminationStampReport> {
         self.stamp_contaminated_descendants_pg_as(root_id, max_depth, StampAuthority::Admin)
             .await
     }
@@ -705,7 +710,7 @@ impl PostgresStore {
         root_id: &str,
         max_depth: usize,
         authority: StampAuthority<'_>,
-    ) -> StoreResult<crate::storage::ContaminationStampReport> {
+    ) -> StoreResult<crate::store::sal_types::ContaminationStampReport> {
         self.gate_record_stop().await?;
         // #3946: a safety decision reads the relational source of truth;
         // healthy AGE may still be missing edges queued for projection.
@@ -713,9 +718,9 @@ impl PostgresStore {
         // CONCURRENCY-04: one global row-lock order (by id) across sweeps.
         descendants.sort_by(|a, b| a.id.cmp(&b.id));
         let now = chrono::Utc::now().to_rfc3339();
-        let mut report = crate::storage::ContaminationStampReport {
+        let mut report = crate::store::sal_types::ContaminationStampReport {
             root_id: root_id.to_string(),
-            ..crate::storage::ContaminationStampReport::default()
+            ..crate::store::sal_types::ContaminationStampReport::default()
         };
         let mut tx = self
             .pool
@@ -754,7 +759,7 @@ impl PostgresStore {
         ctx: &CallerContext,
         root_id: &str,
         max_depth: usize,
-    ) -> StoreResult<crate::storage::ContaminationStampReport> {
+    ) -> StoreResult<crate::store::sal_types::ContaminationStampReport> {
         let authority = if ctx.bypass_visibility
             || ctx.effective_principal() == crate::identity::sentinels::DAEMON_PRINCIPAL
         {
@@ -771,10 +776,10 @@ impl PostgresStore {
                 .await
                 .map_or(0, |d| d.len());
             crate::storage::contamination_marker::warn_skipped_unauthorized(root_id, skipped);
-            return Ok(crate::storage::ContaminationStampReport {
+            return Ok(crate::store::sal_types::ContaminationStampReport {
                 root_id: root_id.to_string(),
                 skipped_unauthorized: skipped,
-                ..crate::storage::ContaminationStampReport::default()
+                ..crate::store::sal_types::ContaminationStampReport::default()
             });
         }
         self.stamp_contaminated_descendants_pg_as(root_id, max_depth, authority)
@@ -807,8 +812,8 @@ impl PostgresStore {
         ) {
             return;
         }
-        let policy = crate::storage::contamination_marker::AutoContaminatePolicy::from_env();
-        if policy == crate::storage::contamination_marker::AutoContaminatePolicy::Off {
+        let policy = crate::store::sal_quarantine::AutoContaminatePolicy::from_env();
+        if policy == crate::store::sal_quarantine::AutoContaminatePolicy::Off {
             return;
         }
         let is_reflection = |m: Option<&crate::models::Memory>| {
@@ -841,7 +846,7 @@ impl PostgresStore {
         } else {
             StampAuthority::Caller(ctx.effective_principal())
         };
-        let max_depth = crate::storage::LINEAGE_MAX_DEPTH;
+        let max_depth = crate::models::vocab::LINEAGE_MAX_DEPTH;
         if tgt.is_some_and(|t| !authority.admits(&t.metadata, &t.id, STAMP_SITE)) {
             let skipped = self
                 .lineage_cte(&link.target_id, max_depth, false)
@@ -915,9 +920,9 @@ impl PostgresStore {
             target_kind,
             freeze_routine_ids,
             dry_run,
-            &crate::storage::SwarmRewindOptions {
+            &crate::store::sal_types::SwarmRewindOptions {
                 auto_freeze_routines,
-                ..crate::storage::SwarmRewindOptions::default()
+                ..crate::store::sal_types::SwarmRewindOptions::default()
             },
         )
         .await
@@ -935,7 +940,7 @@ impl PostgresStore {
         target_kind: &str,
         freeze_routine_ids: &[String],
         dry_run: bool,
-        options: &crate::storage::SwarmRewindOptions,
+        options: &crate::store::sal_types::SwarmRewindOptions,
     ) -> StoreResult<SwarmRewindReport> {
         let root: Option<(String, Option<serde_json::Value>)> =
             sqlx::query_as("SELECT lifecycle_state, metadata FROM memories WHERE id = $1")
@@ -945,7 +950,7 @@ impl PostgresStore {
                 .map_err(|e| to_store_err("swarm_rewind read root", e))?;
         let Some((root_state_str, root_meta)) = root else {
             return Err(StoreError::InvalidInput {
-                detail: crate::storage::contamination_marker::rewind_root_not_found(root_id),
+                detail: crate::models::sal_pure::rewind_root_not_found(root_id),
             });
         };
         let root_state = LifecycleState::from_str(&root_state_str).unwrap_or_default();
@@ -964,7 +969,7 @@ impl PostgresStore {
         let recall_consumers_found = walk
             .nodes
             .iter()
-            .filter(|n| n.provenance_kind == crate::storage::PROVENANCE_RECALL_CONSUMER)
+            .filter(|n| n.provenance_kind == crate::models::vocab::PROVENANCE_RECALL_CONSUMER)
             .count();
         let mut descendants = walk.nodes;
         // CONCURRENCY-04: one global row-lock order (by id) across sweeps.
@@ -1073,7 +1078,7 @@ impl PostgresStore {
                 .map_err(|e| to_store_err("swarm_rewind lock root", e))?;
         let Some((locked_state_str, locked_meta)) = locked else {
             return Err(StoreError::InvalidInput {
-                detail: crate::storage::contamination_marker::rewind_root_not_found(root_id),
+                detail: crate::models::sal_pure::rewind_root_not_found(root_id),
             });
         };
         let root_state = LifecycleState::from_str(&locked_state_str).unwrap_or_default();
@@ -1096,7 +1101,7 @@ impl PostgresStore {
             let desc_extra = [
                 ("via", via.clone()),
                 (
-                    crate::storage::deep_lineage_10646::PROVENANCE_KIND_KEY,
+                    crate::models::vocab::PROVENANCE_KIND_KEY,
                     serde_json::json!(node.provenance_kind),
                 ),
             ];
@@ -1129,7 +1134,7 @@ impl PostgresStore {
             let patch = serde_json::json!({
                 SWARM_REWIND_MARKER_KEY: true,
                 "via": via.clone(),
-                (crate::storage::contamination_marker::REWOUND_AT_KEY): now,
+                (crate::models::vocab::REWOUND_AT_KEY): now,
             });
             let n = sqlx::query(
                 "UPDATE memories SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' \
@@ -1202,7 +1207,7 @@ impl PostgresStore {
         report.auto_discovered_routine_ids = auto_ids;
 
         // 3. The signed `swarm.rewind` event, same canonical payload as sqlite.
-        let payload = crate::storage::swarm_rewind_audit_payload(
+        let payload = crate::store::sal_types::swarm_rewind_audit_payload(
             root_id,
             target_kind,
             report.descendants_stamped,
@@ -1265,7 +1270,7 @@ impl PostgresStore {
                 return Ok(Some(parent_id.clone()));
             }
             if let Ok(ancestors) = self
-                .lineage_cte(parent_id, crate::storage::LINEAGE_MAX_DEPTH, true)
+                .lineage_cte(parent_id, crate::models::vocab::LINEAGE_MAX_DEPTH, true)
                 .await
             {
                 for node in ancestors {
@@ -1276,7 +1281,7 @@ impl PostgresStore {
             }
         }
         if let Ok(ancestors) = self
-            .lineage_cte(memory_id, crate::storage::LINEAGE_MAX_DEPTH, true)
+            .lineage_cte(memory_id, crate::models::vocab::LINEAGE_MAX_DEPTH, true)
             .await
         {
             for node in ancestors {
@@ -1330,7 +1335,7 @@ impl PostgresStore {
             );
         }
         let _ = self
-            .stamp_contaminated_descendants_pg(memory_id, crate::storage::LINEAGE_MAX_DEPTH)
+            .stamp_contaminated_descendants_pg(memory_id, crate::models::vocab::LINEAGE_MAX_DEPTH)
             .await?;
         Ok(stamped)
     }

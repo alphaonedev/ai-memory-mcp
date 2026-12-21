@@ -15,7 +15,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 
 /// JSON contract major version; incompatible changes require a new version/path.
@@ -26,17 +26,7 @@ pub use super::routes::{MONITORING_METRICS as METRICS_PATH, MONITORING_STATUS as
 /// Prometheus text exposition media type.
 pub const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
-/// Operator-assigned health-only scope on existing identities. No secrets.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MonitoringConfig {
-    /// Ordinary enrolled agent principals restricted to health routes.
-    #[serde(default)]
-    pub agent_ids: Vec<String>,
-    /// Existing mTLS certificate peer bindings restricted to health routes.
-    #[serde(default)]
-    pub peer_ids: Vec<String>,
-}
+pub use crate::models::config_section_types::MonitoringConfig;
 
 /// Listener facts and identity registry used by the single outer gate.
 #[derive(Clone)]

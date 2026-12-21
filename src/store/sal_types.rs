@@ -116,6 +116,35 @@ impl InboundMergeOutcome {
             Self::Dropped { barrier, .. } => Some(*barrier),
         }
     }
+
+    /// A drop: trace it, increment the merge-barrier drop counter, and build
+    /// the outcome (#9147 C5).
+    #[must_use]
+    pub fn dropped(id: String, barrier: ReceiverMergeBarrier) -> Self {
+        trace_merge_barrier_drop(&id, barrier);
+        crate::metrics::inc_fed_merge_barrier_dropped(barrier.as_str());
+        Self::Dropped { id, barrier }
+    }
+}
+
+/// Log one merge-barrier drop (identity only, never content; #9147).
+pub fn trace_merge_barrier_drop(memory_id: &str, barrier: ReceiverMergeBarrier) {
+    tracing::debug!(
+        target: MERGE_BARRIER_TRACE_TARGET,
+        memory_id = %memory_id,
+        barrier = barrier.as_str(),
+        "dropped inbound federation write: the receiver holds this id at a terminal or \
+         hidden lifecycle state (#9147 merge barrier)"
+    );
+}
+
+/// Whether a receiver merge barrier yields to a receiver-verified release (#1948/#9147).
+#[must_use]
+pub fn barrier_yields_to_verified_release(
+    barrier: ReceiverMergeBarrier,
+    receiver_verified: bool,
+) -> bool {
+    receiver_verified && barrier == ReceiverMergeBarrier::Held(LifecycleState::Quarantined)
 }
 
 // ---- Lineage, contamination, and swarm-rewind DTOs -------------------------
@@ -561,4 +590,216 @@ pub fn approval_depth_level_state(class: &StandardMetadata) -> ApprovalDepthLeve
             },
         },
     }
+}
+
+// ---- Child submodules (kept <= 850 LOC each without touching store/mod.rs) -
+
+pub(crate) mod find_paths;
+pub(crate) mod governance_helpers;
+pub(crate) mod pubkey_helpers;
+pub(crate) mod storage_error;
+pub(crate) mod visibility_gates;
+
+pub use find_paths::{FindPathsTraversal, TraversalBudgetExceeded};
+pub use governance_helpers::{
+    classify_standard_metadata, classify_standard_metadata_text, classify_standard_metadata_value,
+    warn_corrupt_governance_standards,
+};
+pub(crate) use governance_helpers::{corrupt_standard_of, warn_corrupt_standard};
+#[cfg(feature = "sal-postgres")]
+pub(crate) use pubkey_helpers::downgrade_registration_attestation;
+pub(crate) use pubkey_helpers::{
+    select_agent_pubkey_version_at, select_agent_pubkey_versions_for_attestation,
+    strip_unproven_agent_pubkey_binding, validate_agent_pubkey_transition_time,
+};
+pub use storage_error::StorageError;
+#[cfg(test)]
+pub(crate) use visibility_gates::emit_why_trace_signal;
+pub use visibility_gates::{
+    consult_authorship_immutable_gate, consult_why_trace_gate, consult_why_trace_gate_inbound,
+    require_immutable_authorship_enabled, require_why_trace_enabled,
+};
+
+// ---- Remaining small pure SAL helpers (W3A-0b) -----------------------------
+
+/// Canonical signable bytes for a `substrate.crypto_erase` attestation (#1956).
+#[must_use]
+pub fn crypto_erase_signable_bytes(
+    memory_id: &str,
+    kind: ErasureKind,
+    actor: &str,
+    erased_at: &str,
+) -> Vec<u8> {
+    const DOMAIN: &[u8] = b"crypto-erase-v1\x00";
+    let kind_str = kind.as_str();
+    let mut bytes = Vec::with_capacity(
+        DOMAIN.len() + memory_id.len() + kind_str.len() + actor.len() + erased_at.len() + 3,
+    );
+    bytes.extend_from_slice(DOMAIN);
+    bytes.extend_from_slice(memory_id.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(kind_str.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(actor.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(erased_at.as_bytes());
+    bytes
+}
+
+/// Canonical signable bytes for a forget tombstone (domain tag + body; #10074).
+#[must_use]
+pub fn forget_tombstone_signable_bytes(
+    memory_id: &str,
+    namespace: &str,
+    forgotten_at: &str,
+) -> Vec<u8> {
+    crate::governance::daemon_signer::preimage(
+        crate::governance::daemon_signer::DaemonDomain::Tombstone,
+        &crate::models::sal_pure::forget_tombstone_signing_body(memory_id, namespace, forgotten_at),
+    )
+}
+
+/// Canonical audit payload for one non-dry-run reown (#3124).
+#[must_use]
+pub fn reown_audit_payload(
+    namespace: Option<&str>,
+    to_id: &str,
+    select: ReownSelect,
+    rewritten: usize,
+) -> String {
+    format!(
+        "{}|{}|{to_id}|{}|{rewritten}",
+        crate::signed_events::event_types::MEMORY_REOWNED,
+        namespace.unwrap_or(crate::models::vocab::REOWN_ALL_NAMESPACES_TOKEN),
+        select.as_str()
+    )
+}
+
+/// Canonical bytes committed by a `swarm.rewind` signed event (#3322/#3327).
+///
+/// # Errors
+///
+/// Propagates serialization failures instead of committing an empty digest.
+pub(crate) fn swarm_rewind_audit_payload(
+    root_id: &str,
+    target_kind: &str,
+    contaminated: usize,
+    routines_frozen: usize,
+    issued_by: &str,
+    timestamp: &str,
+) -> anyhow::Result<Vec<u8>> {
+    let canonical = serde_json::json!({
+        "action": crate::governance::action_labels::SWARM_REWIND,
+        "root_id": root_id,
+        (crate::models::vocab::SWARM_REWIND_TARGET_KIND_KEY): target_kind,
+        "contaminated_count": contaminated,
+        (crate::models::vocab::SWARM_REWIND_ROUTINES_FROZEN_KEY): routines_frozen,
+        "issued_by": issued_by,
+        "timestamp": timestamp,
+    });
+    Ok(serde_json::to_vec(&canonical)?)
+}
+
+/// Logical plaintext of a stored row (content or opened at-rest envelope; #4206).
+#[must_use]
+pub(crate) fn preimage_plaintext(
+    content: &str,
+    envelope: Option<&[u8]>,
+    owner_agent_id: &str,
+) -> Option<String> {
+    match envelope {
+        None => Some(content.to_owned()),
+        Some(bytes) => crate::encryption::open_content(bytes, owner_agent_id).ok(),
+    }
+}
+
+/// Typed error for an illegal lifecycle state transition.
+#[derive(Debug, Clone)]
+pub struct InvalidTransition {
+    pub id: String,
+    pub from: LifecycleState,
+    pub to: LifecycleState,
+}
+
+impl std::fmt::Display for InvalidTransition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "CONFLICT: illegal lifecycle transition for memory {}: {} -> {} is not permitted",
+            self.id, self.from, self.to
+        )
+    }
+}
+
+impl std::error::Error for InvalidTransition {}
+
+/// Canonical [`InvalidTransition`] when a consolidation source becomes hidden (#3691).
+#[must_use]
+pub fn consolidate_source_hidden(id: &str) -> InvalidTransition {
+    InvalidTransition {
+        id: id.to_string(),
+        from: LifecycleState::Quarantined,
+        to: LifecycleState::Tombstoned,
+    }
+}
+
+/// Compute the 4-tuple of visibility prefixes for an agent position.
+#[must_use]
+pub(crate) fn compute_visibility_prefixes(as_agent: Option<&str>) -> VisibilityPrefixes {
+    let Some(ns) = as_agent else {
+        return (None, None, None, None);
+    };
+    let ancestors = crate::models::namespace_ancestors(ns);
+    let p = ancestors.first().cloned();
+    let t = ancestors.get(1).cloned();
+    let u = ancestors.get(2).cloned();
+    let o = ancestors.get(3).cloned();
+    (p, t, u, o)
+}
+
+/// Build the parameterised SQL visibility `AND (...)` clause shared by both backends.
+#[must_use]
+pub(crate) fn visibility_clause(
+    style: crate::visibility::SqlParamStyle,
+    start: usize,
+    caller_ph: usize,
+    table_alias: &str,
+) -> String {
+    let private_ph = style.text_param(start);
+    let team_ph = style.text_param(start + 1);
+    let unit_ph = style.text_param(start + 2);
+    let org_ph = style.text_param(start + 3);
+    let caller_ph = style.text_param(caller_ph);
+    let ta = table_alias;
+    format!(
+        "AND (\
+            {private_ph} IS NULL \
+            OR {ta}.scope_idx = 'collective' \
+            OR ({ta}.scope_idx = 'private' AND {caller_ph} IS NOT NULL AND ({ta}.agent_id_idx = {caller_ph} OR {ta}.target_agent_id_idx = {caller_ph})) \
+            OR ({ta}.scope_idx = 'team' AND {team_ph} IS NOT NULL AND ({ta}.namespace = {team_ph} OR {ta}.namespace LIKE replace(replace({team_ph}, '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\')) \
+            OR ({ta}.scope_idx = 'unit' AND {unit_ph} IS NOT NULL AND ({ta}.namespace = {unit_ph} OR {ta}.namespace LIKE replace(replace({unit_ph}, '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\')) \
+            OR ({ta}.scope_idx = 'org'  AND {org_ph}  IS NOT NULL AND ({ta}.namespace = {org_ph}  OR {ta}.namespace LIKE replace(replace({org_ph}, '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\'))\
+        )"
+    )
+}
+
+/// `true` when `AI_MEMORY_STRICT_DECRYPT_READS` (or effective policy) forces
+/// uniform fail-closed decrypt handling (#2383).
+#[must_use]
+pub fn strict_decrypt_reads_enabled() -> bool {
+    if let Some(enabled) =
+        crate::effective_policy::EffectivePolicy::with_current(|p| p.strict_decrypt_reads)
+    {
+        return enabled;
+    }
+    use crate::models::vocab::ENV_STRICT_DECRYPT_READS;
+    std::env::var(ENV_STRICT_DECRYPT_READS)
+        .map(|v| {
+            let v = v.trim();
+            v == "1"
+                || v.eq_ignore_ascii_case("true")
+                || v.eq_ignore_ascii_case("yes")
+                || v.eq_ignore_ascii_case("on")
+        })
+        .unwrap_or(false)
 }

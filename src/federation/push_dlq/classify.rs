@@ -283,7 +283,7 @@ pub(super) fn classify_quarantine_cause_legacy(last_error: &str) -> &'static str
         // #2341 — a 2xx whose receiver report counted the push
         // `unsupported_on_postgres` is structurally un-appliable on that
         // peer (FED-RQ-01 subcollection gap), not a transient flap.
-        || last_error.contains(crate::handlers::UNSUPPORTED_ON_POSTGRES_FIELD)
+        || last_error.contains(crate::federation::wire_consts::UNSUPPORTED_ON_POSTGRES_FIELD)
     {
         CAUSE_PERMANENT
     } else {

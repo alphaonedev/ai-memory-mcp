@@ -642,3 +642,400 @@ fn restore_refuses_a_cross_backend_manifest_2444() {
         .to_string();
     assert!(err.contains("cross-backend"), "got: {err}");
 }
+
+#[test]
+fn types_and_restore_checks_cover_orphan_symlink_report_and_store_url_arms() {
+    use super::restore_checks::{
+        emit_backup_report, emit_restore_report, preflight_restore_confirmation,
+        read_and_verify_manifest,
+    };
+
+    assert_eq!(publish_dir(Path::new("relative.db")), Path::new("."));
+
+    // Store URL resolution arms (serialized with StoreUrlEnvGuard).
+    let store_url_outer_env =
+        crate::enterprise_federation_posture::hardened_env_fixture_tests::EnvLockGuard::acquire();
+    let _g = crate::store_url::StoreUrlEnvGuard::acquire(&store_url_outer_env);
+    let mut env = TestEnv::fresh();
+    let db_path = env.db_path.clone();
+    let base = db_path.parent().unwrap().to_path_buf();
+    let other_db = base.join("other-store.db");
+    let sqlite_url = format!("sqlite://{}", other_db.display());
+    {
+        let mut out = env.output();
+        let redirected = resolve_sqlite_store_inner(
+            &db_path,
+            Some(&sqlite_url),
+            VERB_BACKUP,
+            StoreDisagreement::RedirectWithNote,
+            None,
+            &mut out,
+        )
+        .expect("redirect with note");
+        assert_eq!(redirected, other_db);
+        assert!(
+            resolve_sqlite_store_inner(
+                &db_path,
+                Some(&sqlite_url),
+                "import",
+                StoreDisagreement::Refuse,
+                None,
+                &mut out,
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_sqlite_store_inner(
+                &db_path,
+                Some("sqlite://"),
+                VERB_BACKUP,
+                StoreDisagreement::RedirectWithNote,
+                None,
+                &mut out,
+            )
+            .is_err()
+        );
+        let pg_err = resolve_sqlite_store_inner(
+            &db_path,
+            Some("postgres://u:pw@127.0.0.1:1/db"),
+            "store",
+            StoreDisagreement::Refuse,
+            Some(PG_CLI_ALTERNATIVE),
+            &mut out,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(pg_err.contains("HTTP daemon"));
+        assert!(!pg_err.contains("pw"));
+    }
+
+    // Dangling symlink resolution error.
+    #[cfg(unix)]
+    {
+        let link = base.join("dangling-target.db");
+        std::os::unix::fs::symlink(base.join("does-not-exist.db"), &link).unwrap();
+        let mut out = env.output();
+        assert!(resolve_restore_target(link, &mut out, false).is_err());
+    }
+
+    // move_orphan_sidecars_aside: target appeared & kept already exists.
+    let target = base.join("orphan-tgt.db");
+    let aside = base.join("orphan-aside.db");
+    std::fs::write(sidecar_path(&target, "-wal"), b"wal").unwrap();
+    std::fs::write(&target, b"appeared").unwrap();
+    {
+        let mut out = env.output();
+        assert!(move_orphan_sidecars_aside(&target, &aside, &mut out, false).is_err());
+    }
+    std::fs::remove_file(&target).unwrap();
+    std::fs::write(sidecar_path(&aside, "-wal"), b"kept").unwrap();
+    {
+        let mut out = env.output();
+        assert!(move_orphan_sidecars_aside(&target, &aside, &mut out, false).is_err());
+    }
+    std::fs::remove_file(sidecar_path(&aside, "-wal")).unwrap();
+    {
+        let mut out = env.output();
+        move_orphan_sidecars_aside(&target, &aside, &mut out, false).unwrap();
+    }
+    assert!(sidecar_path(&aside, "-wal").exists());
+
+    // read_and_verify_manifest missing manifest.
+    assert!(
+        read_and_verify_manifest(
+            &base.join("no-such.manifest.json"),
+            &base.join("snap.db"),
+            None,
+            true,
+        )
+        .is_err()
+    );
+
+    // preflight_restore_confirmation --json requires --yes.
+    let no_yes = RestoreArgs {
+        from: base.join("snap.db"),
+        snapshot: None,
+        skip_verify: false,
+        latest: false,
+        allow_unsigned_manifest: false,
+        store_url: None,
+        yes: false,
+    };
+    assert!(preflight_restore_confirmation(&no_yes, true).is_err());
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        assert!(preflight_restore_confirmation(&no_yes, false).unwrap());
+    } else {
+        assert!(preflight_restore_confirmation(&no_yes, false).is_err());
+    }
+
+    // move_orphan_sidecars_aside rename failure (missing parent dir on aside).
+    let bad_aside = base.join("no-such-dir").join("aside.db");
+    let orphan_src = base.join("orphan-rename.db");
+    std::fs::write(sidecar_path(&orphan_src, "-wal"), b"wal").unwrap();
+    {
+        let mut out = env.output();
+        assert!(move_orphan_sidecars_aside(&orphan_src, &bad_aside, &mut out, false).is_err());
+    }
+
+    // checkpoint_before_sidecar_removal: busy when a second conn holds a read tx.
+    let ck_db = base.join("ck-busy.db");
+    let conn_w = db::open(&ck_db).unwrap();
+    conn_w
+        .execute_batch("CREATE TABLE IF NOT EXISTS ck_t (v INTEGER); INSERT INTO ck_t VALUES (1);")
+        .unwrap();
+    let conn_r = raw_connection(&ck_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY);
+    conn_r.execute_batch("BEGIN; SELECT * FROM ck_t;").unwrap();
+    assert!(checkpoint_before_sidecar_removal(&conn_w, &ck_db).is_err());
+    drop(conn_r);
+    drop(conn_w);
+
+    // emit_restore_report: human w/ and w/o rollback, reappeared, and !durable && asi_hard.
+    let std_pol = RestorePolicy {
+        asi_hard: false,
+        anchor: None,
+    };
+    let hard_pol = RestorePolicy {
+        asi_hard: true,
+        anchor: None,
+    };
+    let snap = base.join("snap.db");
+    let rb = base.join("rb.db");
+    {
+        let mut out = env.output();
+        emit_restore_report(
+            &mut out,
+            false,
+            &snap,
+            &target,
+            None,
+            true,
+            SnapshotSelection::Explicit,
+            ManifestVerification::Signed,
+            &[],
+            std_pol,
+        )
+        .unwrap();
+        emit_restore_report(
+            &mut out,
+            false,
+            &snap,
+            &target,
+            Some(&rb),
+            true,
+            SnapshotSelection::Latest,
+            ManifestVerification::UnsignedAllowed,
+            &[],
+            std_pol,
+        )
+        .unwrap();
+        assert!(
+            emit_restore_report(
+                &mut out,
+                true,
+                &snap,
+                &target,
+                Some(&rb),
+                true,
+                SnapshotSelection::Explicit,
+                ManifestVerification::Signed,
+                &[sidecar_path(&target, "-wal")],
+                std_pol,
+            )
+            .is_err()
+        );
+        assert!(
+            emit_restore_report(
+                &mut out,
+                true,
+                &snap,
+                &target,
+                None,
+                false,
+                SnapshotSelection::Explicit,
+                ManifestVerification::Skipped,
+                &[],
+                hard_pol,
+            )
+            .is_err()
+        );
+    }
+
+    // emit_backup_report: human signed/unsigned, non-durable, and asi-hard failure.
+    let manifest = BackupManifest {
+        snapshot: "ai-memory-test.db".into(),
+        sha256: "00".repeat(32),
+        bytes: 12,
+        source_db: target.display().to_string(),
+        version: "1.0.2".into(),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        backend: Some(BACKEND_SQLITE.into()),
+        schema_version: Some(1),
+        memory_count: Some(0),
+        manifest_version: None,
+        signed_payload: None,
+        signature: None,
+        signer: Some("test-signer".into()),
+    };
+    let unsigned_manifest = BackupManifest {
+        signer: None,
+        ..serde_json::from_str::<BackupManifest>(&serde_json::to_string(&manifest).unwrap())
+            .unwrap()
+    };
+    {
+        let mut out = env.output();
+        emit_backup_report(
+            &mut out,
+            false,
+            &target,
+            &snap,
+            &base.join("m.json"),
+            &manifest,
+            &manifest.sha256,
+            12,
+            0,
+            true,
+            None,
+            false,
+        )
+        .unwrap();
+        emit_backup_report(
+            &mut out,
+            false,
+            &target,
+            &snap,
+            &base.join("m.json"),
+            &unsigned_manifest,
+            &unsigned_manifest.sha256,
+            12,
+            1,
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(
+            emit_backup_report(
+                &mut out,
+                false,
+                &target,
+                &snap,
+                &base.join("m.json"),
+                &manifest,
+                &manifest.sha256,
+                12,
+                1,
+                false,
+                None,
+                true,
+            )
+            .is_err()
+        );
+    }
+
+    // signing_posture(true) N/A on non-PG build + signing_posture_of all arms.
+    if !PG_NATIVE_BACKUP_BUILD {
+        assert!(signing_posture(true).0);
+    }
+    let k1 = test_operator_key();
+    let k2 = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
+    let a1 = k1.verifying_key();
+    let miss_err = "no key".to_string();
+    assert!(!signing_posture_of(None, Ok(&k1)).0);
+    assert!(signing_posture_of(Some(&a1), Ok(&k1)).0);
+    assert!(!signing_posture_of(Some(&a1), Ok(&k2)).0);
+    assert!(signing_posture_of(Some(&a1), Err(&miss_err)).0);
+
+    // backup_with failing sync_dir reports not-durable warning (backup.rs:695).
+    let nondurable_pol = BackupPolicy {
+        asi_hard: false,
+        signer: Ok(test_operator_key()),
+        anchor: Some(test_operator_key().verifying_key()),
+        sync_dir: |_| Err(std::io::Error::other("sync failed")),
+        remove_file: |p| std::fs::remove_file(p),
+    };
+    let db_nd = base.join("nd-src.db");
+    seed_memory(&db_nd, "ns", "nd", "body");
+    let nd_args = BackupArgs {
+        to: base.join("backups-nd"),
+        keep: 0,
+        store_url: None,
+    };
+    {
+        let mut out = env.output();
+        run_backup_with(&db_nd, &nd_args, true, &mut out, &nondurable_pol).unwrap();
+    }
+
+    // poison_or_warn_replaced: linked file warning + !pre_sync_ok warning.
+    #[cfg(unix)]
+    {
+        use super::restore_checks::poison_or_warn_replaced;
+        let linked = base.join("linked.db");
+        std::fs::write(&linked, b"data").unwrap();
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&linked)
+            .unwrap();
+        let mut out = env.output();
+        poison_or_warn_replaced(&mut out, &f, &target, true).unwrap();
+        poison_or_warn_replaced(&mut out, &f, &target, false).unwrap();
+    }
+
+    // Cover production run_backup / run_restore wrappers (backup.rs:528-542, 768-779)
+    // and local_signing_key (selection.rs:58-62) cleanly without creating artifacts.
+    {
+        let _kg = crate::identity::keypair::key_dir_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let missing_src = base.join("wrapper-missing.db");
+        let wrapper_args = BackupArgs {
+            to: base.join("wrapper-bak-dir"),
+            keep: 0,
+            store_url: None,
+        };
+        let mut out = env.output();
+        assert!(super::super::run_backup(&missing_src, &wrapper_args, false, &mut out).is_err());
+
+        let wrapper_restore = RestoreArgs {
+            from: base.join("wrapper-missing-snap.db"),
+            snapshot: None,
+            skip_verify: true,
+            latest: false,
+            allow_unsigned_manifest: false,
+            store_url: None,
+            yes: true,
+        };
+        let _ = super::super::run_restore(&missing_src, &wrapper_restore, false, &mut out);
+    }
+
+    // Cover backup_signing_key when signer is Ok but anchor is None (selection.rs:165, 171).
+    let no_anchor_pol = BackupPolicy {
+        asi_hard: false,
+        signer: Ok(test_operator_key()),
+        anchor: None,
+        sync_dir,
+        remove_file: |p| std::fs::remove_file(p),
+    };
+    {
+        let mut out = env.output();
+        assert!(
+            backup_signing_key(&no_anchor_pol, &mut out)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    // Cover write_backup_pair_durably manifest-publish failure rollback (selection.rs:225-226).
+    let pair_dir = base.join("pair-rollback");
+    std::fs::create_dir_all(&pair_dir).unwrap();
+    let snap_dest = pair_dir.join("ai-memory-rb.db");
+    let mani_dest = pair_dir.join("ai-memory-rb.manifest.json");
+    std::fs::write(&mani_dest, b"occupied").unwrap();
+    let mut stage = crate::storage::snapshot_file::stage_beside(&snap_dest, "snapshot").unwrap();
+    stage.write_all(b"snapshot-bytes").unwrap();
+    assert!(write_backup_pair_durably(stage, &mani_dest, "{}", sync_dir).is_err());
+    assert!(!snap_dest.exists());
+
+    // Cover stage_snapshot missing source error (backup.rs:350-357).
+    assert!(stage_snapshot(&base.join("no-snap.db"), &base.join("no-stage.db")).is_err());
+}

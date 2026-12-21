@@ -214,7 +214,7 @@ impl Metrics {
             &["stage"],
             &mut err,
         );
-        for stage in crate::subscriptions::audit_status::AuditStage::ALL {
+        for stage in crate::models::audit_stage::AuditStage::ALL {
             webhook_audit_update_failed_total
                 .with_label_values(&[stage.as_str()])
                 .reset();

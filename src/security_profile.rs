@@ -367,7 +367,7 @@ pub(crate) const KNOBS: &[KnobSpec] = &[
         meets_floor: lax_perms_hatch_meets_floor,
     },
     KnobSpec {
-        env: crate::cli::agents::AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV,
+        env: crate::agent_key_file::AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV,
         hard_value: "",
         meets_floor: lax_perms_hatch_meets_floor,
     },

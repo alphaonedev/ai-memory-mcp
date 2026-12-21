@@ -46,7 +46,7 @@ pub const CODEC_ERROR_TEXT: &str = "encoding operation failed";
 
 /// The `tracing` target every foreign detail is logged under, so an operator
 /// can filter the OPERATOR-ONLY channel by name.
-pub const TRACE_TARGET: &str = "mcp.tool.error";
+pub use crate::models::layer_consts::MCP_TOOL_ERROR_TRACE_TARGET as TRACE_TARGET;
 
 /// Render a typed error as the text an MCP caller may see.
 ///

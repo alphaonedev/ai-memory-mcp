@@ -489,23 +489,7 @@ pub(crate) fn sever_namespace_standards(conn: &Connection, id: &str) -> Result<u
 /// canonical bytes as this sqlite funnel; a byte-for-byte identical payload is
 /// what lets a `SUBSTRATE_NAMESPACE_STANDARD_SEVERED` event verify the same way
 /// regardless of which backend emitted it.
-pub(crate) fn namespace_standard_severed_signable_bytes(
-    standard_id: &str,
-    namespaces: &[String],
-    severed_at: &str,
-) -> Vec<u8> {
-    let mut sorted: Vec<&str> = namespaces.iter().map(String::as_str).collect();
-    sorted.sort_unstable();
-    let mut out = Vec::new();
-    out.extend_from_slice(standard_id.as_bytes());
-    for ns in sorted {
-        out.push(0);
-        out.extend_from_slice(ns.as_bytes());
-    }
-    out.push(0);
-    out.extend_from_slice(severed_at.as_bytes());
-    out
-}
+pub(crate) use crate::models::sal_pure::namespace_standard_severed_signable_bytes;
 
 pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
     // #1955 R45 — record-stop fence for the delete funnel. Runs BEFORE the

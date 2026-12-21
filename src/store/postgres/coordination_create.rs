@@ -206,7 +206,7 @@ impl PostgresStore {
         let routine = super::pg_row_to_routine(&row)?;
         if routine.state != RoutineState::Frozen {
             return Err(StoreError::IntegrityFailed {
-                detail: crate::routines::ROUTINE_NOT_FROZEN.to_string(),
+                detail: crate::models::vocab::ROUTINE_NOT_FROZEN.to_string(),
             });
         }
         let now = Utc::now().timestamp();

@@ -326,8 +326,10 @@ impl PostgresStore {
                 None => std::borrow::Cow::Borrowed(m),
             };
             if ctx.bypass_visibility {
-                if cow.metadata.is_object() && !crate::storage::why_trace_present(&cow.metadata) {
-                    crate::storage::stamp_substrate_why_trace(&mut cow.to_mut().metadata);
+                if cow.metadata.is_object()
+                    && !crate::models::sal_pure::why_trace_present(&cow.metadata)
+                {
+                    crate::models::sal_pure::stamp_substrate_why_trace(&mut cow.to_mut().metadata);
                 }
             } else if !ctx.keep_server_principal
                 && crate::role_grounding::has_content_principal_claim(&cow.metadata)
@@ -465,7 +467,7 @@ impl PostgresStore {
                 same_id_hidden,
             };
             match crate::visibility::title_slot_disposition(
-                crate::storage::InsertConflictArm::Merge,
+                crate::store::sal_types::InsertConflictArm::Merge,
                 &memory.id,
                 &facts,
             ) {
@@ -559,7 +561,7 @@ impl PostgresStore {
                     })
                 })
                 .transpose()?;
-            let mentioned_entity_id = crate::storage::extract_mentioned_entity_id(memory);
+            let mentioned_entity_id = crate::models::sal_pure::extract_mentioned_entity_id(memory);
             // v0.9.0 G8 (#1825) — per-row genesis content-id from the
             // (plaintext) memory identity. OMITTED from the DO UPDATE SET
             // below so a surviving upsert-merge row keeps its own genesis cid.
@@ -607,7 +609,7 @@ impl PostgresStore {
             col_cid_genesis.push(batch_cid.genesis);
             // v1.0.0 (#1945 / #2289) — denormalised epistemic-typing
             // provenance derived from `metadata.kind_provenance`.
-            col_kind_provenance.push(crate::storage::extract_kind_provenance(memory));
+            col_kind_provenance.push(crate::models::sal_pure::extract_kind_provenance(memory));
             // v1.0.0 #1834 — claim-bitemporal VALID-TIME canonicalized to fixed UTC.
             col_valid_from.push(crate::validate::canonical_valid_time_opt(
                 memory.valid_from.as_deref(),
@@ -718,7 +720,8 @@ impl PostgresStore {
                     crate::revisions::RecordKind::Supersede,
                     Some(*prior_version),
                     &memory.namespace,
-                    Some(crate::storage::memory_agent_id(memory)).filter(|s| !s.is_empty()),
+                    Some(crate::models::sal_pure::memory_agent_id(memory))
+                        .filter(|s| !s.is_empty()),
                     &memory.updated_at,
                 )
                 .await

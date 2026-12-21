@@ -8,10 +8,16 @@
 //! `OperatorDecontaminateKey::load_from_path` remains in
 //! `crate::storage::decontaminate` so `store -> cli` is never introduced.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
+
+use crate::models::LifecycleState;
+use crate::models::vocab::{
+    CONTAMINATED_FROM_KEY, CONTAMINATION_METADATA_KEY, PRIOR_LIFECYCLE_STATE_KEY,
+    QUARANTINE_TRACE_TARGET, STAMPED_AT_KEY,
+};
 
 /// Domain separator for operator-key-attested `swarm.decontaminate` events (`G-13c`).
 pub const OPERATOR_DECONTAMINATE_DOMAIN: &[u8] = b"ai-memory:operator-decontaminate:v1\x00";
@@ -176,4 +182,349 @@ impl AutoContaminatePolicy {
             Self::All => relation == supersedes || relation == contradicts,
         }
     }
+}
+
+/// Build the `metadata.contamination` marker object with canonical key order (#3324).
+#[must_use]
+pub(crate) fn build_contamination_marker(
+    prior: LifecycleState,
+    contaminated_from: &str,
+    now: &str,
+    extra: &[(&str, serde_json::Value)],
+) -> serde_json::Value {
+    let mut marker = serde_json::Map::new();
+    marker.insert(
+        PRIOR_LIFECYCLE_STATE_KEY.to_string(),
+        serde_json::json!(prior.as_str()),
+    );
+    marker.insert(
+        CONTAMINATED_FROM_KEY.to_string(),
+        serde_json::json!(contaminated_from),
+    );
+    marker.insert(STAMPED_AT_KEY.to_string(), serde_json::json!(now));
+    for (k, v) in extra {
+        marker.insert((*k).to_string(), v.clone());
+    }
+    serde_json::Value::Object(marker)
+}
+
+/// Verify an operator-key-attested `swarm.decontaminate` signed event (`G-13c`).
+#[must_use]
+pub fn verify_operator_decontaminate_event(
+    event: &crate::signed_events::SignedEvent,
+    verifying_key: &ed25519_dalek::VerifyingKey,
+) -> bool {
+    if event.event_type != crate::signed_events::event_types::SWARM_DECONTAMINATE
+        || event.attest_level != crate::models::AttestLevel::SelfSigned.as_str()
+    {
+        return false;
+    }
+    let Some(sig_bytes) = event.signature.as_deref() else {
+        return false;
+    };
+    let Ok(sig_arr) = <[u8; ed25519_dalek::SIGNATURE_LENGTH]>::try_from(sig_bytes) else {
+        return false;
+    };
+    let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
+    let preimage =
+        operator_decontaminate_signing_preimage(&event.payload_hash, event.cause_hash.as_deref());
+    verifying_key.verify_strict(&preimage, &sig).is_ok()
+}
+
+/// Build a `swarm.decontaminate` signed event using an optional operator key or
+/// the daemon signing key fallback (`G-13c`).
+///
+/// # Errors
+///
+/// Fails closed if operator-key self-verification fails.
+pub(crate) fn build_decontaminate_signed_event(
+    payload_hash: Vec<u8>,
+    agent_id: String,
+    timestamp: String,
+    cause_hash: &[u8],
+    operator_key: Option<&OperatorDecontaminateKey>,
+) -> anyhow::Result<(crate::signed_events::SignedEvent, String, bool)> {
+    use crate::models::AttestLevel;
+    let kind = crate::signed_events::event_types::SWARM_DECONTAMINATE;
+    if let Some(op_key) = operator_key {
+        use ed25519_dalek::Signer as _;
+        let preimage = operator_decontaminate_signing_preimage(&payload_hash, Some(cause_hash));
+        let sig = op_key.signing_key().sign(&preimage);
+        let event = crate::signed_events::SignedEvent {
+            id: uuid::Uuid::new_v4().to_string(),
+            agent_id,
+            event_type: kind.to_string(),
+            payload_hash,
+            signature: Some(sig.to_bytes().to_vec()),
+            attest_level: AttestLevel::SelfSigned.as_str().to_string(),
+            timestamp,
+            cause_hash: Some(cause_hash.to_vec()),
+            ..crate::signed_events::SignedEvent::default()
+        };
+        if !verify_operator_decontaminate_event(&event, &op_key.verifying_key()) {
+            anyhow::bail!("decontaminate: operator Ed25519 self-verification failed");
+        }
+        return Ok((event, op_key.signer_key_id(), true));
+    }
+    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+        payload_hash,
+        agent_id,
+        kind.to_string(),
+        timestamp,
+        Some(cause_hash),
+    );
+    let (signer_key_id, verified) = if event.attest_level == AttestLevel::DaemonSigned.as_str() {
+        (DAEMON_SIGNER_KEY_ID.to_string(), true)
+    } else {
+        (UNSIGNED_SIGNER_KEY_ID.to_string(), false)
+    };
+    Ok((event, signer_key_id, verified))
+}
+
+/// What a release of one contaminated row restores and records in its event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReleasePlan {
+    pub(crate) target: LifecycleState,
+    pub(crate) prior: Option<String>,
+    pub(crate) contaminated_from: Option<String>,
+    pub(crate) stamped_at: Option<String>,
+}
+
+/// Microsecond-truncated UTC release instant for cross-backend round-trip parity.
+#[must_use]
+pub(crate) fn release_now() -> chrono::DateTime<chrono::Utc> {
+    chrono::SubsecRound::trunc_subsecs(chrono::Utc::now(), 6)
+}
+
+fn marker_str(marker: Option<&serde_json::Value>, key: &str) -> Option<String> {
+    marker
+        .and_then(|m| m.get(key))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
+/// Plan the release of a contaminated row from its stored `metadata`.
+#[must_use]
+pub(crate) fn plan_release(metadata: Option<&serde_json::Value>) -> ReleasePlan {
+    let marker = metadata
+        .filter(|m| m.is_object())
+        .and_then(|m| m.get(CONTAMINATION_METADATA_KEY))
+        .cloned();
+    let prior = marker_str(marker.as_ref(), PRIOR_LIFECYCLE_STATE_KEY);
+    let target = prior
+        .as_deref()
+        .and_then(LifecycleState::from_str)
+        .filter(|s| s.is_recall_visible())
+        .unwrap_or(LifecycleState::Open);
+    ReleasePlan {
+        target,
+        prior,
+        contaminated_from: marker_str(marker.as_ref(), CONTAMINATED_FROM_KEY),
+        stamped_at: marker_str(marker.as_ref(), STAMPED_AT_KEY),
+    }
+}
+
+/// Single-row `swarm.decontaminate` canonical audit payload (`G-13c`).
+///
+/// # Errors
+///
+/// Propagates serialization failures instead of committing an empty hash.
+pub(crate) fn decontaminate_audit_payload_with_signer(
+    id: &str,
+    plan: &ReleasePlan,
+    released_by: &str,
+    operator_key: Option<&OperatorDecontaminateKey>,
+    timestamp: &str,
+) -> anyhow::Result<Vec<u8>> {
+    let mut canonical = serde_json::json!({
+        "action": crate::signed_events::event_types::SWARM_DECONTAMINATE,
+        "memory_id": id,
+        "restored_to": plan.target.as_str(),
+        (PRIOR_LIFECYCLE_STATE_KEY): plan.prior,
+        (CONTAMINATED_FROM_KEY): plan.contaminated_from,
+        (STAMPED_AT_KEY): plan.stamped_at,
+        "released_by": released_by,
+        "timestamp": timestamp,
+    });
+    if let (Some(op_key), Some(obj)) = (operator_key, canonical.as_object_mut()) {
+        obj.insert(
+            SIGNER_KEY_ID_KEY.to_string(),
+            serde_json::json!(op_key.signer_key_id()),
+        );
+        obj.insert(
+            "signer_pubkey_b64".to_string(),
+            serde_json::json!(op_key.pubkey_b64()),
+        );
+    }
+    Ok(serde_json::to_vec(&canonical)?)
+}
+
+/// Canonical audit payload for an atomic subtree `swarm.decontaminate` event (`G-13b`/`G-13c`).
+///
+/// # Errors
+///
+/// Propagates serialization failures instead of committing an empty hash.
+pub(crate) fn decontaminate_subtree_audit_payload(
+    root_id: &str,
+    entries: &[(String, ReleasePlan)],
+    released_by: &str,
+    operator_key: Option<&OperatorDecontaminateKey>,
+    timestamp: &str,
+) -> anyhow::Result<Vec<u8>> {
+    let released_ids: Vec<&str> = entries.iter().map(|(id, _)| id.as_str()).collect();
+    let released_details: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|(id, plan)| {
+            serde_json::json!({
+                "memory_id": id,
+                "restored_to": plan.target.as_str(),
+                (PRIOR_LIFECYCLE_STATE_KEY): plan.prior,
+                (CONTAMINATED_FROM_KEY): plan.contaminated_from,
+                (STAMPED_AT_KEY): plan.stamped_at,
+            })
+        })
+        .collect();
+    let mut canonical = serde_json::json!({
+        "action": crate::signed_events::event_types::SWARM_DECONTAMINATE,
+        "mode": "subtree",
+        "root_id": root_id,
+        "released_count": entries.len(),
+        "released_ids": released_ids,
+        "released": released_details,
+        "released_by": released_by,
+        "timestamp": timestamp,
+    });
+    if let (Some(op_key), Some(obj)) = (operator_key, canonical.as_object_mut()) {
+        obj.insert(
+            SIGNER_KEY_ID_KEY.to_string(),
+            serde_json::json!(op_key.signer_key_id()),
+        );
+        obj.insert(
+            "signer_pubkey_b64".to_string(),
+            serde_json::json!(op_key.pubkey_b64()),
+        );
+    }
+    Ok(serde_json::to_vec(&canonical)?)
+}
+
+const MAX_JSON_WALK_DEPTH: usize = 64;
+
+#[inline]
+fn is_id_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+fn str_references_any_id(text: &str, targets: &HashSet<&str>) -> bool {
+    if text.is_empty() || targets.is_empty() {
+        return false;
+    }
+    if targets.contains(text) {
+        return true;
+    }
+    for token in text.split(|c: char| !is_id_token_char(c)) {
+        if !token.is_empty() && targets.contains(token) {
+            return true;
+        }
+    }
+    for token in text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '=' | '/' | '\\'
+            )
+    }) {
+        if !token.is_empty() && targets.contains(token) {
+            return true;
+        }
+    }
+    false
+}
+
+fn json_blob_references_any_id(raw_json: &str, targets: &HashSet<&str>) -> bool {
+    if raw_json.is_empty() || targets.is_empty() {
+        return false;
+    }
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(raw_json) else {
+        return str_references_any_id(raw_json, targets);
+    };
+    let mut stack: Vec<(&serde_json::Value, usize)> = vec![(&root, 0)];
+    while let Some((val, depth)) = stack.pop() {
+        if depth > MAX_JSON_WALK_DEPTH {
+            continue;
+        }
+        match val {
+            serde_json::Value::String(s) => {
+                if str_references_any_id(s, targets) {
+                    return true;
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    stack.push((item, depth + 1));
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (k, v) in map {
+                    if str_references_any_id(k, targets) {
+                        return true;
+                    }
+                    stack.push((v, depth + 1));
+                }
+            }
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            }
+        }
+    }
+    false
+}
+
+/// Return `true` when a routine's `template`, `parameters`, or `metadata`
+/// references any memory id in `contaminated_ids` (`G-17`).
+#[must_use]
+pub(crate) fn routine_references_any_memory(
+    template: &str,
+    parameters: &str,
+    metadata: &str,
+    contaminated_ids: &HashSet<&str>,
+) -> bool {
+    if contaminated_ids.is_empty() {
+        return false;
+    }
+    json_blob_references_any_id(template, contaminated_ids)
+        || json_blob_references_any_id(parameters, contaminated_ids)
+        || json_blob_references_any_id(metadata, contaminated_ids)
+}
+
+/// Fleet-watchable WARN for a single-row operator decontaminate (#3266 R2.5).
+pub(crate) fn warn_released(id: &str, agent_id: &str, target: LifecycleState) {
+    tracing::warn!(
+        target: QUARANTINE_TRACE_TARGET,
+        memory_id = %id,
+        operator = %agent_id,
+        restored_to = %target.as_str(),
+        "decontaminate.operator_release: an operator RELEASED a contaminated memory \
+         (metadata.contamination removed; a swarm.decontaminate signed-chain row was \
+         appended in the same transaction) (#3266 item 3 R2.5)"
+    );
+}
+
+/// Fleet-watchable WARN for an atomic subtree operator decontaminate (`G-13b`).
+pub(crate) fn warn_subtree_released(
+    root_id: &str,
+    agent_id: &str,
+    released_count: usize,
+    signer_key_id: &str,
+    attest_level: &str,
+) {
+    tracing::warn!(
+        target: QUARANTINE_TRACE_TARGET,
+        root_id = %root_id,
+        operator = %agent_id,
+        released_count = released_count,
+        signer_key_id = %signer_key_id,
+        attest_level = %attest_level,
+        "decontaminate.operator_release_subtree: an operator RELEASED a contaminated \
+         subtree atomically (metadata.contamination removed; one swarm.decontaminate \
+         signed-chain row was appended in the same transaction) (#10646 G-13b)"
+    );
 }

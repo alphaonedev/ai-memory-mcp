@@ -63,32 +63,12 @@ pub fn sanitize_bulk_row_error(raw: &str) -> &'static str {
 
 /// #10400 — Shared per-row admin-import diagnostic formatters (one SSOT across
 /// `handlers::admin`, `store::sqlite`, and `store::postgres::import_10400`).
-#[cfg(feature = "sal")]
-pub(crate) fn import_pubkey_stripped_warning(id: &str) -> String {
-    format!(
-        "{id}: warning — imported agent_pubkey binding stripped; admin role is not target-agent key possession"
-    )
-}
-
-#[cfg(feature = "sal")]
-pub(crate) fn import_key_history_unavailable_msg() -> String {
-    "import refused: destination key history unavailable".to_string()
-}
-
-#[cfg(feature = "sal")]
-pub(crate) fn import_attest_refused_msg(cause: &dyn std::fmt::Display) -> String {
-    format!("import refused: {cause}")
-}
-
-#[cfg(feature = "sal")]
-pub(crate) fn import_pre_governance_refusal_msg(id: &str, reason: &str) -> String {
-    format!("{id}: {reason}")
-}
-
-#[cfg(feature = "sal")]
-pub(crate) fn import_governance_error_msg(id: &str, err: &dyn std::fmt::Display) -> String {
-    format!("{id}: governance error: {err}")
-}
+/// Canonical definitions live in L0 `crate::errors::import_messages`.
+#[cfg(feature = "sal-postgres")]
+pub(crate) use crate::errors::import_messages::{
+    import_attest_refused_msg, import_governance_error_msg, import_key_history_unavailable_msg,
+    import_pre_governance_refusal_msg, import_pubkey_stripped_warning,
+};
 
 /// #2552 / #2588 — the typed classification of a per-row bulk failure.
 ///
@@ -300,14 +280,10 @@ pub(crate) const ACTION_GET_FAILED: &str = "action_get failed";
 pub(crate) const ACTION_TRANSITION_FAILED: &str = "action_transition failed";
 pub(crate) const ATTESTATION_FAILED_MSG: &str = "attestation failed";
 pub(crate) const CHECKPOINT_RESOLVE_FAILED: &str = "checkpoint resolve failed";
-/// The `error` of the transport-auth `401` (`api_key_auth`): no key, or a key
-/// that is neither the shared key nor an enrolled per-agent key. The MCP
-/// forwarder matches it to name a refused per-agent key (#9367 K-5).
-pub(crate) const API_KEY_REFUSED_ERROR: &str = "missing or invalid API key";
-/// The `error` of the per-agent key binding `403` (`api_key_auth`, #2044):
-/// the `X-Agent-Id` differs from the agent the key is bound to. Matched by the
-/// MCP forwarder alongside [`API_KEY_REFUSED_ERROR`] (#9367 K-5).
-pub(crate) const IDENTITY_BINDING_MISMATCH_ERROR: &str = "identity_binding_mismatch";
+/// Re-exported from L0 `crate::errors::auth_messages` (#9367 K-5).
+pub(crate) use crate::errors::auth_messages::{
+    API_KEY_REFUSED_ERROR, IDENTITY_BINDING_MISMATCH_ERROR,
+};
 
 pub(crate) fn quota_exceeded_response(qe: &crate::quotas::QuotaError) -> axum::response::Response {
     (

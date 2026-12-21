@@ -6,37 +6,8 @@
 use super::args::RecallArgs;
 use crate::{hnsw, models};
 
-/// v0.7.0 Form 4 (issue #757) — post-filter a recall result set by
-/// the Form 4 fact-provenance criteria. Composes with the existing
-/// substrate-level WHERE clauses (those run inside SQL); these
-/// filters run in Rust because both criteria are read-only checks
-/// on already-deserialised Memory rows and the alternative would
-/// be a substrate-wide signature change on `recall` / `recall_hybrid`.
-#[must_use]
-pub fn apply_form4_recall_filters(
-    results: Vec<(crate::models::Memory, f64)>,
-    has_citations: bool,
-    source_uri_prefix: Option<&str>,
-) -> Vec<(crate::models::Memory, f64)> {
-    if !has_citations && source_uri_prefix.is_none() {
-        return results;
-    }
-    results
-        .into_iter()
-        .filter(|(m, _)| {
-            if has_citations && m.citations.is_empty() {
-                return false;
-            }
-            if let Some(prefix) = source_uri_prefix {
-                match m.source_uri.as_deref() {
-                    Some(uri) if uri.starts_with(prefix) => {}
-                    _ => return false,
-                }
-            }
-            true
-        })
-        .collect()
-}
+/// Re-exported from L0 [`crate::models::recall_filters`] (#757).
+pub use crate::models::recall_filters::apply_form4_recall_filters;
 
 /// v1.0.1 #10741 — post-filter scored recall candidates by an optional
 /// minimum relevance score floor (`score >= min_score`, inclusive).

@@ -657,7 +657,7 @@ pub(super) async fn acquire_migration_advisory_lock(
         let elapsed = started.elapsed();
         if elapsed >= budget {
             return Err(StoreError::BackendUnavailable {
-                backend: crate::storage::schema_guard::BACKEND_POSTGRES.to_string(),
+                backend: crate::store::sal_schema::BACKEND_POSTGRES.to_string(),
                 sqlstate: None,
                 detail: format!(
                     "{site}: gave up after {}s waiting for migration advisory lock \

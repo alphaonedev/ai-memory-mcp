@@ -149,7 +149,7 @@ fn unconfigured_namespace_authorized(lane: &str, require_push_namespace_scope: b
         return true;
     }
     tracing::warn!(
-        target: crate::handlers::federation_receive::ATTESTATION_TRACE_TARGET,
+        target: crate::federation::wire_consts::ATTESTATION_TRACE_TARGET,
         "sync_push: refusing federated {lane} entry — namespace scope is required \
          but AI_MEMORY_FED_PEER_ATTESTATION has no allowlist (#3582). Configure \
          the peer's allowed_namespaces; legacy replication requires the explicit \
@@ -236,7 +236,7 @@ pub fn inbound_write_namespace_authorized(
     require_push_namespace_scope: bool,
 ) -> bool {
     use crate::federation::peer_attestation::namespace_allowed;
-    use crate::handlers::federation_receive::ATTESTATION_TRACE_TARGET;
+    use crate::federation::wire_consts::ATTESTATION_TRACE_TARGET;
 
     // #3582: absent authorization config must not bypass the scope requirement.
     if !attest_cfg.has_allowlist() {
@@ -307,7 +307,7 @@ fn layer2_unscoped_peer_authorized(
     peer_id: Option<&str>,
     require_push_namespace_scope: bool,
 ) -> bool {
-    use crate::handlers::federation_receive::ATTESTATION_TRACE_TARGET;
+    use crate::federation::wire_consts::ATTESTATION_TRACE_TARGET;
 
     // #2497 — the two shapes the knob must NEVER govern. Refuse UNCONDITIONALLY.
     // `peer_id` here is already the post-`extract_peer_id` value, so a
@@ -426,7 +426,7 @@ pub fn inbound_by_id_namespace_authorized(
         ),
         None if peer_declares_namespace_scope(peer_id, attest_cfg) => {
             tracing::warn!(
-                target: crate::handlers::federation_receive::ATTESTATION_TRACE_TARGET,
+                target: crate::federation::wire_consts::ATTESTATION_TRACE_TARGET,
                 memory_id = %memory_id,
                 peer_id = %peer_id.unwrap_or(""),
                 "sync_push: refusing federated {lane} entry — Layer 1 is armed for this \
@@ -537,7 +537,7 @@ pub fn inbound_namespace_meta_authorized(
     peer_id: Option<&str>,
     require_push_namespace_scope: bool,
 ) -> bool {
-    use crate::handlers::federation_receive::ATTESTATION_TRACE_TARGET;
+    use crate::federation::wire_consts::ATTESTATION_TRACE_TARGET;
 
     // Same absent-allowlist decision, including the global standard.
     if !attest_cfg.has_allowlist() {

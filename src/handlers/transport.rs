@@ -26,14 +26,12 @@ use serde_json::json;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::Mutex;
 
-use crate::config::ResolvedTtl;
 use crate::db;
 use crate::embeddings::Embedder;
 use crate::profile::Family;
 
-pub type Db = Arc<Mutex<(rusqlite::Connection, std::path::PathBuf, ResolvedTtl, bool)>>;
+pub use crate::federation::db_handle::Db;
 
 impl AppState {
     /// v0.7.0 B3 — embed `intent` and return the family-descriptor
@@ -89,7 +87,7 @@ impl FromRef<AppState> for Db {
 /// limit. Exposed `pub` so integration-test `AppState` scaffolds
 /// can seed `max_page_size` from the same named constant instead of
 /// a magic literal.
-pub const MAX_BULK_SIZE: usize = 1000;
+pub use crate::models::config_defaults::MAX_BULK_SIZE;
 
 /// v0.6.2 (S40): maximum number of per-row `broadcast_store_quorum` fanouts
 /// in flight at once during `bulk_create`. Replaces the prior sequential
@@ -674,6 +672,8 @@ async fn cold_prime_memories_gauge(app: &AppState) {
 #[cfg(test)]
 mod transport_helpers_tests {
     use super::*;
+    use crate::config::ResolvedTtl;
+    use tokio::sync::Mutex;
 
     // ---------------------------------------------------------------
     // v1.0.0 #3163 / #3164 — db_op writer-lane integrity

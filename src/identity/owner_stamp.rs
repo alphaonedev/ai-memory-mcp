@@ -55,7 +55,7 @@
 
 use serde_json::Value;
 
-use crate::storage::schema_guard::{BACKEND_POSTGRES, BACKEND_SQLITE};
+use crate::models::layer_consts::{BACKEND_POSTGRES, BACKEND_SQLITE};
 
 /// Env knob selecting the unstamped-row mutation posture.
 pub const ENV_UNSTAMPED_MUTATION: &str = "AI_MEMORY_UNSTAMPED_MUTATION";

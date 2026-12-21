@@ -136,6 +136,8 @@ pub mod sentinels;
 // OUTER address hash only — the inner content digest + the audit spine stay
 // on SHA-256.
 pub mod cid;
+// Pure L1 delegation-bundle DTO/path lifted from `cli::identity_delegate` (#3468).
+pub mod delegation_bundle;
 // v0.9.0 G13 (#1828) — identity lineage: signed key-succession chains
 // (single-node ROTATION-survival core). Opt-in/additive: no lineage
 // enrolled ⇒ byte-identical legacy resolution through the flat
@@ -150,6 +152,7 @@ pub mod lineage;
 // and no schema migration this stage. The v1 map-based `sign` path is
 // untouched and never cross-verifies with v2 (distinct domain tag).
 pub mod cbor_array;
+pub mod checkpoint_attest;
 pub mod hub_authority;
 pub mod hub_cache;
 /// v1.0.0 #3468 (EPIC #3466) — the scoped `a2a-hub/join/v1` delegation: a
@@ -194,6 +197,7 @@ pub mod owner_stamp;
 
 // #8771 / #8772 / #8774 / #8775 — the ONE owner gate for mutations of stored
 // non-memory objects (skill lineages, routines, agent roster entries).
+pub mod node_id;
 pub mod object_owner;
 
 /// Environment variable override for `agent_id` (used by CLI via clap's

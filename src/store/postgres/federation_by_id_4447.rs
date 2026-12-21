@@ -53,9 +53,9 @@ async fn pg_record_unheld_delete_in_tx(
     if archived {
         return Ok(());
     }
-    let ns = crate::storage::UNHELD_DELETE_TOMBSTONE_NAMESPACE;
+    let ns = crate::models::vocab::UNHELD_DELETE_TOMBSTONE_NAMESPACE;
     let now_str = chrono::Utc::now().to_rfc3339();
-    let signable = crate::storage::forget_tombstone_signing_body(id, ns, &now_str);
+    let signable = crate::models::sal_pure::forget_tombstone_signing_body(id, ns, &now_str);
     let signature: Option<Vec<u8>> = crate::governance::daemon_signer::sign(
         crate::governance::daemon_signer::DaemonDomain::Tombstone,
         &signable,
@@ -72,7 +72,7 @@ async fn pg_record_unheld_delete_in_tx(
         .rows_affected();
     if recorded > 0 {
         tracing::info!(
-            target: crate::storage::FORGET_TOMBSTONE_TRACE_TARGET,
+            target: crate::models::vocab::FORGET_TOMBSTONE_TRACE_TARGET,
             memory_id = %id,
             "federated delete for an id this node does not hold: recorded a \
              forget-tombstone so a later, older store body is refused (#8744)"
@@ -87,7 +87,7 @@ impl PostgresStore {
         _ctx: &CallerContext,
         link: &MemoryLink,
         attest_level: &str,
-        authorize_stored: Option<crate::storage::ByIdNamespaceAuthorizer<'_>>,
+        authorize_stored: Option<crate::store::sal_types::ByIdNamespaceAuthorizer<'_>>,
     ) -> StoreResult<()> {
         self.gate_record_stop().await?;
         // Mirrors sqlite db::create_link_inbound. The unique
@@ -143,7 +143,7 @@ impl PostgresStore {
                     return Err(StoreError::PermissionDenied {
                         action: crate::store::FEDERATION_APPLY_LINK.to_string(),
                         target: endpoint.to_string(),
-                        reason: crate::storage::inbound_by_id_namespace_refused(
+                        reason: crate::store::sal_types::inbound_by_id_namespace_refused(
                             crate::federation::receive_auth::LANE_LINKS,
                             endpoint,
                             &stored_ns,
@@ -239,7 +239,7 @@ impl PostgresStore {
     pub(super) async fn apply_remote_deletion_inner(
         &self,
         id: &str,
-        authorize_stored: Option<crate::storage::ByIdNamespaceAuthorizer<'_>>,
+        authorize_stored: Option<crate::store::sal_types::ByIdNamespaceAuthorizer<'_>>,
     ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
         // #2493 / #2503 / #3192 — this override still does NOT compose
@@ -286,7 +286,7 @@ impl PostgresStore {
                 return Err(StoreError::PermissionDenied {
                     action: crate::store::FEDERATION_APPLY_DELETION.to_string(),
                     target: (id).to_string(),
-                    reason: crate::storage::inbound_by_id_namespace_refused(
+                    reason: crate::store::sal_types::inbound_by_id_namespace_refused(
                         crate::federation::receive_auth::LANE_DELETIONS,
                         id,
                         &stored_ns,
@@ -311,7 +311,7 @@ impl PostgresStore {
             return Err(StoreError::PermissionDenied {
                 action: crate::store::FEDERATION_APPLY_DELETION.to_string(),
                 target: (id).to_string(),
-                reason: crate::storage::inbound_by_id_namespace_refused(
+                reason: crate::store::sal_types::inbound_by_id_namespace_refused(
                     crate::federation::receive_auth::LANE_DELETIONS,
                     id,
                     stored_ns,
@@ -348,7 +348,7 @@ impl PostgresStore {
         ctx: &CallerContext,
         ids: &[String],
         reason: Option<&str>,
-        authorize_stored: Option<crate::storage::ByIdNamespaceAuthorizer<'_>>,
+        authorize_stored: Option<crate::store::sal_types::ByIdNamespaceAuthorizer<'_>>,
     ) -> StoreResult<usize> {
         self.gate_record_stop().await?;
         if ids.is_empty() {
@@ -446,7 +446,7 @@ impl PostgresStore {
                             return Err(StoreError::PermissionDenied {
                                 action: crate::store::FEDERATION_APPLY_ARCHIVE.to_string(),
                                 target: (id).to_string(),
-                                reason: crate::storage::inbound_by_id_namespace_refused(
+                                reason: crate::store::sal_types::inbound_by_id_namespace_refused(
                                     crate::federation::receive_auth::LANE_ARCHIVES,
                                     id,
                                     &stored_ns,
@@ -610,7 +610,7 @@ impl PostgresStore {
         &self,
         ctx: &CallerContext,
         id: &str,
-        authorize_stored: Option<crate::storage::ByIdNamespaceAuthorizer<'_>>,
+        authorize_stored: Option<crate::store::sal_types::ByIdNamespaceAuthorizer<'_>>,
         federated: bool,
     ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
@@ -748,7 +748,7 @@ impl PostgresStore {
                         return Err(StoreError::PermissionDenied {
                             action: crate::store::FEDERATION_APPLY_RESTORE.to_string(),
                             target: (id).to_string(),
-                            reason: crate::storage::inbound_by_id_namespace_refused(
+                            reason: crate::store::sal_types::inbound_by_id_namespace_refused(
                                 crate::federation::receive_auth::LANE_RESTORES,
                                 id,
                                 &stored_ns,
@@ -800,7 +800,7 @@ impl PostgresStore {
                 // predates the covenant must stay restorable even under
                 // AI_MEMORY_REQUIRE_WHY_TRACE=1 (postgres parity with the sqlite
                 // `restore_archived` inbound gate).
-                crate::storage::consult_why_trace_gate_inbound(&candidate);
+                crate::store::sal_types::consult_why_trace_gate_inbound(&candidate);
 
                 // v0.9.0 G8 (#1825) — re-mint the row's genesis content-id from the
                 // archived row's ORIGINAL identity + PLAINTEXT content (decrypting the

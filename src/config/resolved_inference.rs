@@ -56,7 +56,7 @@ impl ResolvedLlm {
     /// substrate site.
     #[must_use]
     pub fn is_ollama_native(&self) -> bool {
-        self.backend == crate::llm::BACKEND_OLLAMA
+        self.backend == super::backend_models::BACKEND_OLLAMA
     }
 
     /// Display string for the boot banner: `<backend>:<model>`.
@@ -367,7 +367,7 @@ impl Default for ResolvedModels {
             reranker: ResolvedReranker {
                 enabled: false,
                 model: "ms-marco-MiniLM-L-6-v2".to_string(),
-                max_seq_tokens: crate::reranker::RERANK_MAX_SEQ_DEFAULT,
+                max_seq_tokens: crate::models::config_defaults::RERANK_MAX_SEQ_DEFAULT,
                 source: ConfigSource::CompiledDefault,
             },
         }

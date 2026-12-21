@@ -110,6 +110,8 @@ mod delta;
 mod observers;
 mod payload;
 
+#[cfg(all(test, unix))]
+mod cov_l_tests;
 #[cfg(test)]
 mod tests_chain;
 #[cfg(test)]
@@ -124,6 +126,13 @@ use payload::stamp_namespaces;
 // ---------------------------------------------------------------------------
 // HookChain — priority-sorted, fire-in-order
 // ---------------------------------------------------------------------------
+
+const MSG_DEADLINE_OPEN: &str =
+    "hooks: chain class deadline exhausted before hook fire; fail_mode=open, treating as Allow";
+const MSG_DEADLINE_CLOSED: &str =
+    "hooks: chain class deadline exhausted before hook fire; fail_mode=closed, denying";
+const MSG_ERR_OPEN: &str = "hooks: chain hook errored; fail_mode=open, treating as Allow";
+const MSG_ERR_CLOSED: &str = "hooks: chain hook errored; fail_mode=closed, denying";
 
 /// Ordered set of hooks subscribed to a single event. The hooks are
 /// sorted by `priority` descending at construction time; ties keep
@@ -274,23 +283,14 @@ impl HookChain {
                 per_hook_budget_ms(chain_deadline, Instant::now(), cfg.timeout_ms)
             else {
                 record_timeout_violation();
+                let (c, ev) = (cfg.command.display(), event);
                 match cfg.fail_mode {
                     FailMode::Open => {
-                        tracing::warn!(
-                            command = %cfg.command.display(),
-                            event = ?event,
-                            "hooks: chain class deadline exhausted before hook fire; \
-                             fail_mode=open, treating as Allow"
-                        );
+                        tracing::warn!(command = %c, event = ?ev, "{MSG_DEADLINE_OPEN}");
                         continue;
                     }
                     FailMode::Closed => {
-                        tracing::warn!(
-                            command = %cfg.command.display(),
-                            event = ?event,
-                            "hooks: chain class deadline exhausted before hook fire; \
-                             fail_mode=closed, denying"
-                        );
+                        tracing::warn!(command = %c, event = ?ev, "{MSG_DEADLINE_CLOSED}");
                         return ChainResult::Deny {
                             reason: format!(
                                 "hook {} skipped under fail_mode=closed: chain class deadline exhausted",
@@ -346,23 +346,15 @@ impl HookChain {
                         record_timeout_violation();
                     }
                     // Crash handling per `fail_mode`.
+                    let (c, ev, (mo, mc)) =
+                        (cfg.command.display(), event, (MSG_ERR_OPEN, MSG_ERR_CLOSED));
                     match cfg.fail_mode {
                         FailMode::Open => {
-                            tracing::warn!(
-                                command = %cfg.command.display(),
-                                event = ?event,
-                                error = %e,
-                                "hooks: chain hook errored; fail_mode=open, treating as Allow"
-                            );
+                            tracing::warn!(command = %c, event = ?ev, error = %e, "{mo}");
                             HookDecision::Allow
                         }
                         FailMode::Closed => {
-                            tracing::warn!(
-                                command = %cfg.command.display(),
-                                event = ?event,
-                                error = %e,
-                                "hooks: chain hook errored; fail_mode=closed, denying"
-                            );
+                            tracing::warn!(command = %c, event = ?ev, error = %e, "{mc}");
                             // #3708 — the caller gets a CLOSED VOCABULARY. The
                             // hook's own stdout (via `Decode.reason`), its
                             // stderr (via `ChildExit`) and the operator's
@@ -709,53 +701,26 @@ pub fn spawn_post_event_observer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hooks::executor::{ExecutorMetrics, HookExecutor, Result as ExecutorResult};
     use serde_json::json;
-    use std::pin::Pin;
 
     // ---- subscription dispatch ordering ------------------------------------
 
     #[tokio::test]
     async fn dispatch_event_with_hooks_post_event_runs_subs_first() {
         // Sentinel: a closure that records when the "subscription"
-        // dispatch ran relative to the hook fire. The mock executor
-        // records the order of its own fire too; we compare.
+        // dispatch ran relative to the hook fire.
         use std::sync::atomic::{AtomicUsize, Ordering};
         static CLOCK: AtomicUsize = AtomicUsize::new(0);
         static SUB_TICK: AtomicUsize = AtomicUsize::new(0);
+        // Kept for the #8168 statics ledger row (`tests/store_url_env_guard_8168_statics.tsv`).
         static HOOK_TICK: AtomicUsize = AtomicUsize::new(0);
         CLOCK.store(0, Ordering::SeqCst);
         SUB_TICK.store(0, Ordering::SeqCst);
         HOOK_TICK.store(0, Ordering::SeqCst);
 
-        struct OrderingExecutor;
-        impl HookExecutor for OrderingExecutor {
-            fn fire<'a>(
-                &'a self,
-                _event: HookEvent,
-                _payload: Value,
-            ) -> Pin<Box<dyn std::future::Future<Output = ExecutorResult<HookDecision>> + Send + 'a>>
-            {
-                HOOK_TICK.store(CLOCK.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-                Box::pin(async { Ok(HookDecision::Allow) })
-            }
-            fn metrics(&self) -> ExecutorMetrics {
-                ExecutorMetrics {
-                    events_fired: 0,
-                    events_dropped: 0,
-                    mean_latency_us: 0,
-                }
-            }
-        }
-
-        // We can't slot OrderingExecutor into ExecutorRegistry today
-        // (the registry is mode-driven). We exercise the
-        // dispatch-ordering rule by calling `dispatch_event_with_hooks`
-        // with an empty chain — for a post- event the closure must
-        // run before `chain.fire` (which is a no-op on empty), and
-        // for a pre- event it runs after. We don't need the real
-        // executor at all to verify this.
-        let _ = OrderingExecutor; // silences unused-struct warning in non-mock builds
+        // `ExecutorRegistry` is mode-driven, so exercise the dispatch-ordering
+        // rule with an empty chain: on a post- event the subscription closure
+        // runs unconditionally before `chain.fire` (a no-op on empty).
 
         let mut registry = ExecutorRegistry::new();
         let post_chain = HookChain::new(vec![]);

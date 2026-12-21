@@ -129,7 +129,7 @@ pub fn build_signed_reanchor_checkpoint(
         resolved_at: Some(now),
         metadata: serde_json::Value::Null,
     };
-    crate::checkpoints::sign_resolution_into(&mut cp, keypair)
+    crate::identity::checkpoint_attest::sign_resolution_into(&mut cp, keypair)
         .context("sign re-anchor ceremony resolution")?;
     Ok(cp)
 }
@@ -211,7 +211,7 @@ pub fn verify_reanchor_checkpoint(
     if cp.resolver_pubkey.as_slice() != enrolled_witness_vk.to_bytes().as_slice() {
         return Err(ReAnchorCheckpointError::PubkeyNotEnrolled);
     }
-    if !crate::checkpoints::verify(cp) {
+    if !crate::identity::checkpoint_attest::verify(cp) {
         return Err(ReAnchorCheckpointError::EnvelopeInvalid);
     }
     let res = cp

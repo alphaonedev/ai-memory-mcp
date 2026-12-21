@@ -25,12 +25,12 @@
 use super::{
     PgSignedEventInsert, PostgresStore, pg_append_signed_event_with_chain_in_tx, pg_commit_and_emit,
 };
-use crate::corroboration::{
+use crate::models::{AttestLevel, LifecycleState, MemoryLinkRelation};
+use crate::store::sal_signals::{
     CorroborateInput, CorroborationError, CorroborationOutcome, CorroborationRecord,
     ResolvedCorroborationConfig, corroboration_audit_payload, corroboration_now,
     lifecycle_allows_corroboration, validate_corroborate_input,
 };
-use crate::models::{AttestLevel, LifecycleState, MemoryLinkRelation};
 use serde_json::{Value, json};
 use sqlx::Row as _;
 
@@ -91,7 +91,7 @@ impl PostgresStore {
         // Enforce caller visibility BEFORE lifecycle or corroboration checks
         // so non-readable/private rows return 404 MemoryNotFound with zero
         // existence or lifecycle-state oracle.
-        if !crate::corroboration::caller_can_read_for_corroboration(
+        if !crate::store::sal_signals::caller_can_read_for_corroboration(
             &input.memory_id,
             &namespace,
             &meta_val,
@@ -122,7 +122,7 @@ impl PostgresStore {
                 .flatten()
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
-            if !crate::corroboration::caller_can_read_for_corroboration(
+            if !crate::store::sal_signals::caller_can_read_for_corroboration(
                 src_id,
                 &src_ns,
                 &src_meta,

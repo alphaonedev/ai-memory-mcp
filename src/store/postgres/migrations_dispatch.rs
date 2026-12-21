@@ -235,7 +235,7 @@ impl PostgresStore {
         // process applied the ladder see the up-to-date value and
         // early-return.
         let current_version: Option<i32> =
-            sqlx::query_scalar(crate::storage::migrations::SELECT_SCHEMA_VERSION_SQL)
+            sqlx::query_scalar(crate::store::sal_sql_consts::SELECT_SCHEMA_VERSION_SQL)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(|e| to_store_err(crate::errors::msg::READ_SCHEMA_VERSION, e))?;
@@ -255,9 +255,9 @@ impl PostgresStore {
                 schema_stamp_zero_is_impossible(&self.pool).await?
             };
             if impossible {
-                crate::storage::schema_guard::SchemaStamp::Zeroed(i64::from(current_version))
+                crate::store::sal_schema::SchemaStamp::Zeroed(i64::from(current_version))
                     .operable_version(
-                        crate::storage::schema_guard::BACKEND_POSTGRES,
+                        crate::store::sal_schema::BACKEND_POSTGRES,
                         POSTGRES_STORE_LABEL,
                     )?;
             }
@@ -268,10 +268,10 @@ impl PostgresStore {
         // writing a newer schema drops columns it does not know); `==` keeps
         // the historical no-op fast path byte-for-byte.
         if current_version > CURRENT_SCHEMA_VERSION {
-            crate::storage::schema_guard::evaluate(
+            crate::store::sal_schema::evaluate_schema_guard(
                 i64::from(current_version),
                 i64::from(CURRENT_SCHEMA_VERSION),
-                crate::storage::schema_guard::BACKEND_POSTGRES,
+                crate::store::sal_schema::BACKEND_POSTGRES,
                 POSTGRES_STORE_LABEL,
             )?;
             // Hatched: leave the database exactly as found (see `connect_*`).

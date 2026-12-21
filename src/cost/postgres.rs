@@ -50,7 +50,7 @@ const RECALL_UPSERT_SQL: &str = "INSERT INTO token_cost_counters \
 /// shared pool) so a metering failure can never roll the durable write
 /// back and never extends the write's lock window.
 pub async fn record_write_pg(pool: &PgPool, mem: &Memory, memory_id: &str) {
-    let tokens = clamp_tokens(crate::storage::count_memory_tokens(mem));
+    let tokens = clamp_tokens(crate::models::tokens::count_memory_tokens(mem));
     if let Err(e) = try_record_write(pool, &mem.namespace, memory_id, tokens).await {
         tracing::debug!(target: "cost", "token/cost write metering skipped (non-fatal, pg): {e}");
     }
@@ -100,7 +100,7 @@ async fn try_record_recall(pool: &PgPool, results: &[(Memory, f64)]) -> Result<(
     let mut agg: std::collections::BTreeMap<(&str, String), (i64, i64)> =
         std::collections::BTreeMap::new();
     for (mem, _score) in results {
-        let tokens = clamp_tokens(crate::storage::count_memory_tokens(mem));
+        let tokens = clamp_tokens(crate::models::tokens::count_memory_tokens(mem));
         accumulate(&mut agg, SCOPE_NAMESPACE, mem.namespace.clone(), tokens);
         accumulate(&mut agg, SCOPE_LINEAGE, mem.id.clone(), tokens);
     }
@@ -149,7 +149,9 @@ async fn derive_namespace_recall_pg(pool: &PgPool, namespace: &str) -> (i64, i64
         for (content,) in contents {
             acc.0 = acc
                 .0
-                .saturating_add(clamp_tokens(crate::storage::count_tokens_cl100k(&content)));
+                .saturating_add(clamp_tokens(crate::models::tokens::count_tokens_cl100k(
+                    &content,
+                )));
             acc.1 = acc.1.saturating_add(1);
         }
         Ok(acc)
@@ -177,9 +179,12 @@ async fn derive_all_namespace_recall_pg(
             std::collections::BTreeMap::new();
         for (ns, content) in rows {
             let entry = map.entry(ns).or_insert((0_i64, 0_i64));
-            entry.0 = entry
-                .0
-                .saturating_add(clamp_tokens(crate::storage::count_tokens_cl100k(&content)));
+            entry.0 =
+                entry
+                    .0
+                    .saturating_add(clamp_tokens(crate::models::tokens::count_tokens_cl100k(
+                        &content,
+                    )));
             entry.1 = entry.1.saturating_add(1);
         }
         Ok(map)
@@ -504,9 +509,11 @@ pub(crate) async fn lineage_nodes_rollup_pg(
         Ok(contents) => {
             let mut acc = (0_i64, 0_i64);
             for (content,) in contents {
-                acc.0 = acc
-                    .0
-                    .saturating_add(clamp_tokens(crate::storage::count_tokens_cl100k(&content)));
+                acc.0 =
+                    acc.0
+                        .saturating_add(clamp_tokens(crate::models::tokens::count_tokens_cl100k(
+                            &content,
+                        )));
                 acc.1 = acc.1.saturating_add(1);
             }
             acc

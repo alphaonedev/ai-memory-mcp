@@ -489,7 +489,10 @@ pub struct CuratorSection {
     /// [`crate::curator::reflection_pass::ReflectionPassConfig`].
     #[serde(default)]
     pub reflection_namespaces: Option<
-        std::collections::HashMap<String, crate::curator::reflection_pass::ReflectionPassConfig>,
+        std::collections::HashMap<
+            String,
+            crate::models::config_section_types::ReflectionPassConfig,
+        >,
     >,
 
     /// n15 — per-namespace confidence-decay half-life override (days),

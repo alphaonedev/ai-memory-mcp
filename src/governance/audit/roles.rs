@@ -511,7 +511,7 @@ fn build_signed_role_checkpoint(
         resolved_at: Some(now),
         metadata: serde_json::Value::Null,
     };
-    crate::checkpoints::sign_resolution_into(&mut cp, keypair)
+    crate::identity::checkpoint_attest::sign_resolution_into(&mut cp, keypair)
         .context("sign role-separation checkpoint resolution")?;
     Ok(cp)
 }
@@ -726,7 +726,7 @@ pub fn build_signed_witness_checkpoint(
         resolved_at: Some(now),
         metadata: serde_json::Value::Null,
     };
-    crate::checkpoints::sign_resolution_into(&mut cp, keypair)
+    crate::identity::checkpoint_attest::sign_resolution_into(&mut cp, keypair)
         .context("sign audit-head witness resolution")?;
     Ok(cp)
 }

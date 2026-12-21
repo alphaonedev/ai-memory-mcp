@@ -8,6 +8,7 @@ use crate::models::ConfidenceSource;
 use std::sync::Mutex;
 
 mod consolidation_tests;
+mod cov_topup_h_tests;
 mod passes_and_budget_tests;
 mod rollback_and_cycle_tests;
 

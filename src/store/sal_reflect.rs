@@ -153,3 +153,87 @@ pub struct ReflectInput {
     /// Caller-supplied metadata (caller keys win on collision).
     pub metadata: serde_json::Value,
 }
+
+/// Validate the author of a reflection write, exempting only the trusted
+/// `derived_principal` from the reserved-id check while preserving shape checks.
+///
+/// # Errors
+///
+/// [`ReflectError::Validation`] with the validator's message.
+pub fn validate_reflection_author(
+    agent_id: &str,
+    derived_principal: Option<&str>,
+) -> Result<(), ReflectError> {
+    let checked = if derived_principal == Some(agent_id) {
+        crate::validate::validate_agent_id_shape(agent_id)
+    } else {
+        crate::validate::validate_agent_id(agent_id)
+    };
+    checked.map_err(|e| ReflectError::Validation(e.to_string()))
+}
+
+/// Write-time check of a derived reflection across both backends (#9185).
+///
+/// # Errors
+///
+/// [`ReflectError::Validation`] prefixed with `DERIVED_REFUSAL_PREFIX`.
+pub fn verify_derived_sources(
+    principal: &str,
+    target_namespace: &str,
+    metadata: &serde_json::Value,
+    fresh: &[crate::models::Memory],
+) -> Result<(), ReflectError> {
+    let prefix = crate::models::vocab::DERIVED_REFUSAL_PREFIX;
+    for m in fresh {
+        if !m.lifecycle_state.is_recall_visible()
+            || !crate::visibility::is_readable_on_query(
+                m,
+                Some(principal),
+                Some(m.namespace.as_str()),
+            )
+        {
+            return Err(ReflectError::Validation(format!(
+                "{prefix}: source {} is not readable by {principal}",
+                m.id
+            )));
+        }
+        if m.namespace != target_namespace {
+            return Err(ReflectError::Validation(format!(
+                "{prefix}: source {} is in namespace '{}', not '{target_namespace}'",
+                m.id, m.namespace
+            )));
+        }
+    }
+    let narrowest = crate::visibility::narrowest_scope(fresh);
+    let stamped = metadata
+        .get(crate::META_KEY_SCOPE)
+        .and_then(serde_json::Value::as_str);
+    if stamped != Some(narrowest.as_str()) {
+        return Err(ReflectError::Validation(format!(
+            "{prefix}: the sources narrow to scope '{}', the reflection carries '{}'",
+            narrowest.as_str(),
+            stamped.unwrap_or("<none>")
+        )));
+    }
+    Ok(())
+}
+
+/// Extract the attested model-family candidate from row metadata before
+/// checking the backing `model_attestations` table.
+#[must_use]
+pub fn attested_family_candidate(metadata: &serde_json::Value) -> Option<String> {
+    let attest = metadata
+        .get(crate::identity::META_KEY_MODEL_FAMILY_ATTEST)
+        .and_then(serde_json::Value::as_str)?;
+    if attest != crate::identity::ATTEST_MODEL_LOADER_OBSERVED {
+        return None;
+    }
+    let family = metadata
+        .get(crate::identity::META_KEY_MODEL_FAMILY)
+        .and_then(serde_json::Value::as_str)?;
+    if family.is_empty() {
+        None
+    } else {
+        Some(family.to_string())
+    }
+}
