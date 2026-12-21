@@ -506,53 +506,13 @@ async fn enumerate_postgres(url: &str) -> Result<SchemaInitReport> {
 mod tests {
     use super::*;
 
-    // ----------------------------------------------------------------
-    // v0.7.0 L3 — Postgres in-place `vector(N)` conversion.
-    //
-    // This integration test requires a running Postgres with pgvector
-    // installed. Set `AI_MEMORY_TEST_POSTGRES_URL` to the connection
-    // string and run with `--features sal-postgres --ignored`:
-    //
-    //   docker compose -f packaging/docker-compose.postgres.yml up -d
-    //   AI_MEMORY_TEST_POSTGRES_URL=postgres://ai_memory:dev_password@localhost:5433/ai_memory \
-    //     AI_MEMORY_NO_CONFIG=1 cargo test \
-    //     --features sal-postgres \
-    //     schema_init_postgres_embedding_dim_conversion \
-    //     -- --ignored --nocapture
-    //
-    // The test (1) inits at 384, (2) verifies dim=384, (3) runs
-    // schema-init with embedding_dim=768, (4) verifies dim=768 and
-    // embedding_dim_migrated=true, (5) re-runs at 768 to confirm
-    // idempotence (embedding_dim_migrated=false), (6) restores the
-    // shared column back to 384 on the way out.
-    //
-    // #2295 — this test previously left the shared
-    // `AI_MEMORY_TEST_POSTGRES_URL` database's `memories.embedding`
-    // column at `vector(768)` on exit, which broke the
-    // `live_store_with_embedding_*` tests (hardcoded to a 384-dim
-    // vector via `PostgresStore::connect`) when both landed in the
-    // same `cargo test --features sal-postgres --lib --
-    // --include-ignored --test-threads=1` binary. `RestoreDimOnDrop`
-    // below is an RAII teardown guard (same shape as
-    // `tests/common/postgres_env.rs::SchemaCleanupGuard`) that
-    // restores the column to 384 even if an assertion panics
-    // mid-test, so the shared schema is left exactly as this test
-    // found it.
-    // ----------------------------------------------------------------
+    // Full recipe and #2295/#3888 rationale live in `schema_init_tests.rs`.
 
-    /// #3888 — the production teardown budget (see the `Drop` impl for the
-    /// full derivation: this must exceed a healthy restore yet stay well under
-    /// the ~2400s migration-lock budget that the store's own bootstrap can
-    /// inherit). The real teardown uses this; the RED-first tarpit test below
-    /// overrides it per-instance so it can drive the bound deterministically
-    /// and fast, without waiting out the production value.
+    /// #3888 — production teardown budget; see `schema_init_tests.rs`.
     #[cfg(feature = "sal-postgres")]
     pub(super) const RESTORE_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
-    /// Drop-time worker that restores the shared `public.memories`
-    /// embedding column back to the default 384 dim, regardless of
-    /// whether the owning test completed normally or panicked
-    /// mid-way. See the `#2295` note above.
+    /// Drop-time guard restoring `public.memories.embedding` to 384 (#2295).
     #[cfg(feature = "sal-postgres")]
     pub(super) struct RestoreDimOnDrop {
         pub(super) url: String,
@@ -566,47 +526,8 @@ mod tests {
         fn drop(&mut self) {
             let url = self.url.clone();
             let budget = self.budget;
-            // `drop` is sync; the restore needs an async connection +
-            // migration call. Spawn a thread with its own current-thread
-            // runtime and join it so the restore completes before the
-            // process moves on to the next test (mirrors
-            // `SchemaCleanupGuard::drop` in
-            // `tests/common/postgres_env.rs`).
-            //
-            // #3888 — the restore is bounded HERE, at the teardown. It was
-            // never "unbounded": the connect is already bounded by the pool
-            // `acquire_timeout` (30s), and an ordinary DDL lock wait is bounded
-            // by the `after_connect` envelope (`lock_timeout` 5s). The long
-            // wait is `migrate_embedding_dim_for`'s BOOTSTRAP taking the migration
-            // ADVISORY lock on a DEDICATED connection whose timeouts are
-            // CLEARED by `prepare_migration_lock_connection` (SQL_CLEAR_*),
-            // then polling `pg_try_advisory_lock` for up to
-            // `MIGRATION_LOCK_WAIT_TIMEOUT_MS` = 2 * `INDEX_BUILD_TIMEOUT_MS`
-            // = 1800s, with DDL statements under `DDL_STATEMENT_TIMEOUT_MS`
-            // = 600s. So a teardown whose bootstrap finds that lock held parks
-            // up to ~1800 + 600 = ~2400s — i.e. this test teardown INHERITS a
-            // 30-minute production index-build budget that EXCEEDS the #1492 CI
-            // watchdog (~2100s), which then reaps the whole binary AFTER every
-            // test already PASSED (no summary line, no process exit). The
-            // `join()` below blocks on that whole wait. Captured live on two
-            // independent runners: State S, this worker parked in `ep_poll`,
-            // the joiner in `futex_do_wait`, ZERO `anon_pipe_write` (a leaked
-            // runtime, not stdout backpressure). No PER-PHASE timeout can reach
-            // a budget that lives inside the store's own bootstrap, so the ONLY
-            // correct shape is a `tokio::time::timeout` around the WHOLE
-            // restore future — it bounds every phase (connect, TLS,
-            // `after_connect`, and the bootstrap advisory-lock poll + its DDL);
-            // the `enable_all()` current-thread runtime drives its own timer,
-            // so the bound fires even while the only pending future is parked
-            // on a socket or a lock. The restore is a best-effort tidy of the
-            // SHARED test schema — on timeout it is SKIPPED (a named,
-            // non-hanging failure), which can leave the column at 768 and red a
-            // later pg test that assumes 384; 30s trades that rare downstream
-            // red for the guarantee that matters (the join always returns, the
-            // binary always exits), and is generous headroom over a healthy
-            // restore while still ~70x under the migration-lock budget above.
-            // `budget` is `self.budget`, which the real teardown sets to
-            // `RESTORE_BUDGET` (30s) and the RED-first test overrides.
+            // Bounded via `tokio::time::timeout` around the whole restore future;
+            // see `schema_init_tests.rs` for the full #2295/#3888 derivation.
             let join = std::thread::spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -627,12 +548,7 @@ mod tests {
                                 return;
                             }
                         };
-                        // The argv order of `--embedding-dim 384
-                        // --force-reembed`: this is a shared TEST database and
-                        // the teardown's sole purpose is leaving the schema as
-                        // this test found it, so any 768-dim embeddings this
-                        // test itself produced are fine to NULL on the way
-                        // back down to 384.
+                        // Restore shared test DB back to 384.
                         if let Err(e) = store
                             .migrate_embedding_dim_for(
                                 EmbeddingDimIntent::Explicit(384),
@@ -662,7 +578,7 @@ mod tests {
 
     #[cfg(feature = "sal-postgres")]
     #[tokio::test]
-    #[ignore = "requires running postgres; see comment above for the recipe"]
+    #[ignore = "requires running postgres; see schema_init_tests.rs for the recipe"]
     async fn schema_init_postgres_embedding_dim_conversion() {
         use crate::store::{CallerContext, MemoryStoreIdentity, StoreError};
 
@@ -675,150 +591,9 @@ mod tests {
             budget: RESTORE_BUDGET,
         };
 
-        // Step 1 — init at the default 384 dim.
-        let mut stdout = Vec::<u8>::new();
-        let mut stderr = Vec::<u8>::new();
-        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
-        let args = SchemaInitArgs {
-            store_url: Some(url.clone()),
-            json: true,
-            embedding_dim: Some(384),
-            force_reembed: false,
-        };
-        run(&args, None, &mut out).await.expect("schema-init 384");
-        let raw = String::from_utf8(stdout).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&raw).expect("parseable JSON");
-        assert_eq!(v["embedding_dim"].as_i64(), Some(384), "initial dim: {v}");
-
-        let inspect = sqlx::PgPool::connect(&url)
-            .await
-            .expect("connect schema-init inspection pool");
-        let trigger_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_trigger t \
-             JOIN pg_class c ON c.oid = t.tgrelid \
-             JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'public' AND c.relname = 'memories' \
-             AND t.tgname = 'memories_embed_skip_clear' AND NOT t.tgisinternal",
-        )
-        .fetch_one(&inspect)
-        .await
-        .expect("inspect pre-conversion v96 trigger");
-        assert_eq!(trigger_count, 1, "current v96 trigger must be installed");
-
-        // Seed the derived cache behind a row with a live vector. The
-        // conversion's NULL update must fire v96 BEFORE the trigger is
-        // temporarily dropped, otherwise this marker would survive stale.
-        sqlx::query(
-            "INSERT INTO memories (id, tier, namespace, title, content, source, embedding) \
-             VALUES ('issue-3491-trigger', 'mid', 'issue-3491', 'trigger', 'before', 'test', \
-                     array_fill(0.25::real, ARRAY[384])::vector) \
-             ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, \
-                                            embedding = EXCLUDED.embedding",
-        )
-        .execute(&inspect)
-        .await
-        .expect("seed 384-dim memory");
-        sqlx::query(
-            "INSERT INTO embed_skip \
-             (memory_id, agent_id, key_fingerprint, reason) \
-             VALUES ('issue-3491-trigger', 'ai:3491', 'fp-before', 'oversize')",
-        )
-        .execute(&inspect)
-        .await
-        .expect("seed pre-conversion embed skip marker");
-
-        // Step 2 — re-run at 768; expect conversion + WARN.
-        let mut stdout = Vec::<u8>::new();
-        let mut stderr = Vec::<u8>::new();
-        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
-        let args = SchemaInitArgs {
-            store_url: Some(url.clone()),
-            json: true,
-            embedding_dim: Some(768),
-            force_reembed: true,
-        };
-        run(&args, None, &mut out).await.expect("schema-init 768");
-        let raw = String::from_utf8(stdout).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&raw).expect("parseable JSON");
-        assert_eq!(
-            v["embedding_dim"].as_i64(),
-            Some(768),
-            "post-conversion: {v}"
-        );
-        assert_eq!(
-            v["embedding_dim_migrated"], true,
-            "conversion should be flagged: {v}"
-        );
-        let marker_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM embed_skip WHERE memory_id = 'issue-3491-trigger'",
-        )
-        .fetch_one(&inspect)
-        .await
-        .expect("inspect marker invalidated by conversion");
-        assert_eq!(
-            marker_count, 0,
-            "conversion NULL update must retain v96 cache invalidation semantics"
-        );
-
-        let trigger_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_trigger t \
-             JOIN pg_class c ON c.oid = t.tgrelid \
-             JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'public' AND c.relname = 'memories' \
-             AND t.tgname = 'memories_embed_skip_clear' AND NOT t.tgisinternal",
-        )
-        .fetch_one(&inspect)
-        .await
-        .expect("inspect post-conversion v96 trigger");
-        assert_eq!(
-            trigger_count, 1,
-            "v96 trigger must be recreated exactly once"
-        );
-
-        // Prove the recreated trigger remains live after the type change.
-        sqlx::query(
-            "INSERT INTO embed_skip \
-             (memory_id, agent_id, key_fingerprint, reason) \
-             VALUES ('issue-3491-trigger', 'ai:3491', 'fp-after', 'oversize')",
-        )
-        .execute(&inspect)
-        .await
-        .expect("seed post-conversion embed skip marker");
-        sqlx::query("UPDATE memories SET content = 'after' WHERE id = 'issue-3491-trigger'")
-            .execute(&inspect)
-            .await
-            .expect("fire recreated v96 trigger");
-        let marker_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM embed_skip WHERE memory_id = 'issue-3491-trigger'",
-        )
-        .fetch_one(&inspect)
-        .await
-        .expect("inspect post-conversion trigger effect");
-        assert_eq!(
-            marker_count, 0,
-            "recreated v96 trigger must clear the marker"
-        );
-
-        // Step 3 — re-run at 768 again; expect idempotent no-op.
-        let mut stdout = Vec::<u8>::new();
-        let mut stderr = Vec::<u8>::new();
-        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
-        let args = SchemaInitArgs {
-            store_url: Some(url.clone()),
-            json: true,
-            embedding_dim: Some(768),
-            force_reembed: false,
-        };
-        run(&args, None, &mut out)
-            .await
-            .expect("schema-init 768 idempotent");
-        let raw = String::from_utf8(stdout).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&raw).expect("parseable JSON");
-        assert_eq!(v["embedding_dim"].as_i64(), Some(768));
-        assert_eq!(
-            v["embedding_dim_migrated"], false,
-            "second run at same dim must be no-op: {v}"
-        );
+        let inspect = super::schema_init_tests::run_step1_init_384_and_seed_marker(&url).await;
+        super::schema_init_tests::run_step2_convert_768_and_verify_trigger(&url, &inspect).await;
+        super::schema_init_tests::run_step3_idempotent_768(&url).await;
 
         // The trigger choreography must not bypass the existing record-stop
         // funnel. Engage it, attempt a real reverse conversion, release it
@@ -850,20 +625,11 @@ mod tests {
             Some(768),
             "record-stop refusal must leave the column untouched"
         );
-        let trigger_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_trigger t \
-             JOIN pg_class c ON c.oid = t.tgrelid \
-             JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'public' AND c.relname = 'memories' \
-             AND t.tgname = 'memories_embed_skip_clear' AND NOT t.tgisinternal",
+        super::schema_init_tests::assert_v96_trigger_once(
+            &inspect,
+            "record-stop refusal must not touch v96 DDL",
         )
-        .fetch_one(&inspect)
-        .await
-        .expect("inspect trigger after record-stop refusal");
-        assert_eq!(
-            trigger_count, 1,
-            "record-stop refusal must not touch v96 DDL"
-        );
+        .await;
     }
 
     #[cfg(feature = "sal-postgres")]
@@ -905,5 +671,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod schema_init_tests;
 #[cfg(test)]
 mod tests_unit;
