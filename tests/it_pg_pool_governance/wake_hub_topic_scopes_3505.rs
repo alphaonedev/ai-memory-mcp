@@ -330,7 +330,8 @@ fn sqlite_derivation_carries_the_proven_set_into_the_snapshot_3505() {
     let key = ai_memory::identity::keypair::generate(ALICE).expect("keygen");
     ai_memory::db::bind_agent_pubkey_with_keypair(&conn, ALICE, &key).expect("bind");
 
-    let snapshot = hub_cache::derive_sqlite(&conn, &[ALICE.to_owned()]).expect("derive");
+    let snapshot = ai_memory::storage::hub_cache_audit::derive_sqlite(&conn, &[ALICE.to_owned()])
+        .expect("derive");
     assert_eq!(snapshot.agents.len(), 1);
     assert_eq!(
         snapshot.agents[0].readable_prefixes,
@@ -353,7 +354,8 @@ fn sqlite_derivation_carries_the_proven_set_into_the_snapshot_3505() {
         )
         .expect("insert");
     }
-    let again = hub_cache::derive_sqlite(&conn, &[ALICE.to_owned()]).expect("derive");
+    let again = ai_memory::storage::hub_cache_audit::derive_sqlite(&conn, &[ALICE.to_owned()])
+        .expect("derive");
     assert_eq!(
         again.agents[0].readable_prefixes,
         expected_prefixes_for_alice(),

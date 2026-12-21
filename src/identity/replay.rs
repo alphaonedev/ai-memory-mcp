@@ -117,7 +117,7 @@ pub const FEDERATION_NONCE_CAPACITY_PER_PEER: usize = 10_000;
 pub const FEDERATION_NONCE_MAX_PEERS: usize = 1024;
 
 /// RAII guard draining `in_flight` on return, cancellation, or panic.
-struct InFlightGuard<'a> {
+pub(crate) struct InFlightGuard<'a> {
     cache: &'a FederationNonceCache,
     pair: ([u8; 32], [u8; 32]),
 }
@@ -186,25 +186,8 @@ impl FederationNonceCache {
         self.settle_with_flight(key, answer, guard.is_some())
     }
 
-    /// Decide `key` through the SAL store (the PostgreSQL federation paths).
-    /// Cancel-safe: the cache is touched only after the store answered.
-    #[cfg(feature = "sal")]
-    pub async fn check_store(
-        &self,
-        store: &dyn crate::store::MemoryStore,
-        key: &NonceClaimKey,
-    ) -> ReplayDecision {
-        let guard = self.enter_in_flight(key);
-        let answer = store
-            .federation_nonce_claim(key)
-            .await
-            .inspect_err(|e| log_store_unavailable(key, e))
-            .ok();
-        self.settle_with_flight(key, answer, guard.is_some())
-    }
-
     /// Track an active caller for `key` (`None` when caching is disabled).
-    fn enter_in_flight(&self, key: &NonceClaimKey) -> Option<InFlightGuard<'_>> {
+    pub(crate) fn enter_in_flight(&self, key: &NonceClaimKey) -> Option<InFlightGuard<'_>> {
         self.per_key_cap?;
         let pair = (*key.key_fp(), *key.nonce_fp());
         self.state
@@ -225,7 +208,7 @@ impl FederationNonceCache {
 
     /// Fold the store's answer (`None` = it could not answer) into a decision
     /// and, only on an answer, the cache.
-    fn settle_with_flight(
+    pub(crate) fn settle_with_flight(
         &self,
         key: &NonceClaimKey,
         answer: Option<NonceClaim>,
@@ -329,7 +312,7 @@ impl FederationNonceCache {
 }
 
 /// One WARN per claim the store could not decide (no nonce bytes logged).
-fn log_store_unavailable(key: &NonceClaimKey, err: &dyn std::fmt::Display) {
+pub(crate) fn log_store_unavailable(key: &NonceClaimKey, err: &dyn std::fmt::Display) {
     tracing::warn!(
         target: REPLAY_LOG_TARGET,
         peer_id = %key.legacy_peer_id(),

@@ -4860,6 +4860,13 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a schemars RootSchema: plain schema data built once",
     ),
     (
+        "src/durability/snapshot_fs.rs",
+        "HOOK",
+        "type=71d95840 src::durability::snapshot_fs::seam::Hook=8a434667 src::durability::snapshot_fs::seam::Point=3f4c9617",
+        "TraitObject",
+        "a thread-local boxed dyn FnMut test seam, set by one test on its own thread",
+    ),
+    (
         "src/enterprise_federation_posture/hardened_env_fixture_tests.rs",
         "POSTURE_AUDIT_DIR",
         "type=69062c13",
@@ -4970,13 +4977,6 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "type=cb90d06c src::models::memory::confidence::Citation=08fa7958 src::models::memory::confidence::ConfidenceSignals=0158db0c src::models::memory::confidence::ConfidenceSource=df4862e7 src::models::memory::lifecycle::LifecycleState=d4d75c03 src::models::memory::Memory=9c680e1a src::models::memory::kinds::MemoryKind=5c963448 src::models::memory::confidence::SourceSpan=299aecab src::models::memory::tier::Tier=7773f0eb",
         "TraitObject",
         "a boxed dyn Fn hook installed once by serve; the closures read config, they hold no lock",
-    ),
-    (
-        "src/storage/snapshot_file.rs",
-        "HOOK",
-        "type=71d95840 src::storage::snapshot_file::seam::Hook=8a434667 src::storage::snapshot_file::seam::Point=3f4c9617",
-        "TraitObject",
-        "a thread-local boxed dyn FnMut test seam, set by one test on its own thread",
     ),
     (
         "src/storage/txn_immediate_5084_tests.rs",

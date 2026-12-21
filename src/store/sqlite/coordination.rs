@@ -152,7 +152,7 @@ impl SqliteStore {
             let to_action = to_action.as_str();
             // #8790 — the caller must own both existing endpoints.
             let principal = crate::identity::object_owner::MutationPrincipal::from_context(ctx);
-            crate::identity::object_owner::authorize_action_edge(
+            crate::storage::object_owner::authorize_action_edge(
                 conn,
                 &principal,
                 from_action,

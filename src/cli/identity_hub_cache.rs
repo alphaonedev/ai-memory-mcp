@@ -191,11 +191,11 @@ pub fn derive_with_extra(
         ),
     };
     let conn = crate::db::open(path)?;
-    let mut snapshot = crate::identity::hub_cache::derive_sqlite(&conn, agents)?;
+    let mut snapshot = crate::storage::hub_cache_audit::derive_sqlite(&conn, agents)?;
     // Store-free rows join the snapshot BEFORE the audit (#3469).
     snapshot.agents.extend_from_slice(extra);
     if let Some(previous) = audit_previous {
-        crate::identity::hub_cache::audit_sqlite(&conn, previous, &snapshot)?;
+        crate::storage::hub_cache_audit::audit_sqlite(&conn, previous, &snapshot)?;
     }
     Ok(snapshot)
 }

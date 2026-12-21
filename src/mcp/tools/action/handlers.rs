@@ -186,7 +186,7 @@ pub(super) fn action_add_edge(
         .ok_or_else(|| "invalid edge_type".to_string())?;
 
     // #8790 — the process principal must own both existing endpoints.
-    crate::identity::object_owner::authorize_action_edge(
+    crate::storage::object_owner::authorize_action_edge(
         conn,
         &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         from_action,

@@ -320,11 +320,15 @@ pub(crate) mod snapshot_file;
 // v1.0.0 #2445 — the schema DOWNGRADE guard (an OLDER binary must not
 // silently open and WRITE a NEWER database). Its own module so the pure
 // verdict is shared verbatim by the sqlite and postgres funnels.
+pub mod attest_admission;
 /// #4492 — sqlite reader for the bind-time chain-depth refusal.
 pub mod bind_chain_depth;
+pub mod hub_cache_audit;
 pub mod link_raise_attest_10410;
 /// #4356 — sqlite reader for the ancestor-owner bind gate.
 pub mod ns_standard_ancestor;
+pub mod object_owner;
+pub mod session_signer;
 pub use link_raise_attest_10410::{
     RaiseLinkAttestError, RaiseLinkAttestOutcome, RaiseLinkAttestRequest, RaiseLinkTestFault,
     raise_link_attestation, raise_link_attestation_with_fault,

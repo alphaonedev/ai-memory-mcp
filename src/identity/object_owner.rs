@@ -108,19 +108,6 @@ impl MutationPrincipal {
         Self::from_resolved(crate::identity::resolve_read_visibility_caller().as_deref())
     }
 
-    /// The principal of a SAL call: [`Self::Granted`] for an operator
-    /// context that already bypasses visibility, else the context's
-    /// resolved caller (never an argument-supplied `agent_id`).
-    #[cfg(feature = "sal")]
-    #[must_use]
-    pub fn from_context(ctx: &crate::store::CallerContext) -> Self {
-        if ctx.bypass_visibility {
-            Self::Granted
-        } else {
-            Self::Agent(ctx.agent_id.clone())
-        }
-    }
-
     /// The principal for an already-resolved enforced caller (`None` = the
     /// unset-identity posture).
     #[must_use]
@@ -244,42 +231,6 @@ pub fn is_owner_refusal(e: &anyhow::Error) -> bool {
         e.downcast_ref::<crate::errors::OwnText>(),
         Some(crate::errors::OwnText::Refusal(m)) if m == crate::errors::msg::CALLER_DOES_NOT_OWN_OBJECT
     )
-}
-
-/// #8790 — the owner gate for a new dependency edge on the SQLite action
-/// DAG: the principal must own BOTH existing endpoints. A missing endpoint
-/// is left to `actions::add_edge`, which keeps its shipped answer.
-///
-/// decision: both endpoints over the `from` endpoint only, because every
-/// edge type changes the frontier of one end or the other.
-///
-/// # Errors
-/// The owner refusal (see [`is_owner_refusal`]) for a non-owned endpoint;
-/// the storage error when an endpoint read fails.
-pub fn authorize_action_edge(
-    conn: &rusqlite::Connection,
-    principal: &MutationPrincipal,
-    from_action: &str,
-    to_action: &str,
-) -> anyhow::Result<()> {
-    if matches!(
-        principal,
-        MutationPrincipal::Unbound | MutationPrincipal::Granted
-    ) {
-        return Ok(());
-    }
-    for id in [from_action, to_action] {
-        if let Some(action) = crate::actions::get(conn, id)? {
-            authorize_owner_mutation(
-                principal,
-                &optional_owner_metadata(action.agent_id.as_deref()),
-                id,
-                funnel::ACTION_ADD_EDGE,
-            )
-            .map_err(crate::errors::refusal)?;
-        }
-    }
-    Ok(())
 }
 
 /// Stamp `metadata.agent_id` with the creating principal's identity, the

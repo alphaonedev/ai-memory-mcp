@@ -58,6 +58,7 @@ pub mod tokens;
 pub mod tool_names;
 pub mod url_schemes;
 pub(crate) mod vocab;
+pub mod wake_hub_allowlist;
 pub mod write_clock;
 
 #[allow(unused_imports)]

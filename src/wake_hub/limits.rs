@@ -269,8 +269,7 @@ pub const HEALTH_PROBE_TIMEOUT_MS: u64 = 2_000;
 /// within the same one-second revalidation it always did.
 pub const ALLOWLIST_CACHE_TTL: Duration = Duration::from_secs(2);
 
-/// Maximum age of a public identity snapshot; refresh before this expires.
-pub const MAX_CACHE_AGE_SECS: i64 = 60;
+pub use crate::models::wake_hub_allowlist::MAX_CACHE_AGE_SECS;
 
 // ---------------------------------------------------------------------------
 // Offline (pending) state

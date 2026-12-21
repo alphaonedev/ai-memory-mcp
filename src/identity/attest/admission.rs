@@ -73,6 +73,35 @@ pub fn attested_write_fingerprint(agent_id: &str, created_at: &str, signature: &
     hasher.finalize().into()
 }
 
+/// L1 seam for synchronous attested-write replay ledger admission (#3419),
+/// implemented for `rusqlite::Connection` in L3
+/// `crate::storage::attest_admission`.
+pub trait SyncAttestedWriteLedger {
+    /// Record `fingerprint` if unseen (`Ok(true)` = fresh, `Ok(false)` = replay).
+    ///
+    /// # Errors
+    /// Propagates storage errors (fail-closed).
+    fn admit_attested_write_row(
+        &self,
+        fingerprint: &[u8; 32],
+        agent_id: &str,
+        created_at: &str,
+    ) -> anyhow::Result<bool>;
+}
+
+/// L1 seam for async attested-write replay ledger admission (#3419),
+/// implemented for `dyn MemoryStore` in L3 `crate::store::identity_sal`.
+#[cfg(feature = "sal")]
+pub trait AsyncAttestedWriteLedger: Sync {
+    /// Record `fingerprint` if unseen (`Ok(true)` = fresh, `Ok(false)` = replay).
+    fn admit_attested_write_row<'a>(
+        &'a self,
+        fingerprint: &'a [u8; 32],
+        agent_id: &'a str,
+        created_at: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<bool>> + Send + 'a>>;
+}
+
 /// #3419 — SQLite / direct-connection admit-once gate for an attested write.
 ///
 /// Consults (and, on a first sighting, extends) the durable
@@ -102,14 +131,14 @@ pub fn attested_write_fingerprint(agent_id: &str, created_at: &str, signature: &
 ///
 /// Returns [`ATTESTED_WRITE_LEDGER_UNAVAILABLE`] when the ledger cannot be
 /// consulted. Callers MUST refuse the write on this error.
-pub fn admit_attested_write_sync(
-    conn: &rusqlite::Connection,
+pub fn admit_attested_write_sync<C: SyncAttestedWriteLedger + ?Sized>(
+    conn: &C,
     agent_id: &str,
     created_at: &str,
     signature: &[u8],
 ) -> std::result::Result<AttestedWriteAdmission, String> {
     let fingerprint = attested_write_fingerprint(agent_id, created_at, signature);
-    match crate::storage::admit_attested_write(conn, &fingerprint, agent_id, created_at) {
+    match conn.admit_attested_write_row(&fingerprint, agent_id, created_at) {
         Ok(true) => Ok(AttestedWriteAdmission::Fresh),
         Ok(false) => Ok(AttestedWriteAdmission::Replay),
         Err(e) => {
@@ -128,10 +157,11 @@ pub fn admit_attested_write_sync(
 /// #3419 — SAL admit-once gate for an attested write, the async twin of
 /// [`admit_attested_write_sync`].
 ///
-/// Routes through [`crate::store::MemoryStoreIdentity::admit_attested_write`] so the
-/// ledger lives in the SAME backend as the memories it protects: a postgres
-/// deployment gets a postgres ledger, not a sqlite sidecar that would leave the
-/// SAL write surfaces unguarded.
+/// Routes through [`AsyncAttestedWriteLedger`] (implemented for
+/// `dyn crate::store::MemoryStore` in L3) so the ledger lives in the SAME
+/// backend as the memories it protects: a postgres deployment gets a postgres
+/// ledger, not a sqlite sidecar that would leave the SAL write surfaces
+/// unguarded.
 ///
 /// # Errors
 ///
@@ -139,15 +169,15 @@ pub fn admit_attested_write_sync(
 /// consulted — including a backend whose adapter does not implement it, whose
 /// trait default REFUSES rather than permitting. Callers MUST refuse the write.
 #[cfg(feature = "sal")]
-pub async fn admit_attested_write_async(
-    store: &dyn crate::store::MemoryStore,
+pub async fn admit_attested_write_async<S: AsyncAttestedWriteLedger + ?Sized>(
+    store: &S,
     agent_id: &str,
     created_at: &str,
     signature: &[u8],
 ) -> std::result::Result<AttestedWriteAdmission, String> {
     let fingerprint = attested_write_fingerprint(agent_id, created_at, signature);
     match store
-        .admit_attested_write(&fingerprint, agent_id, created_at)
+        .admit_attested_write_row(&fingerprint, agent_id, created_at)
         .await
     {
         Ok(true) => Ok(AttestedWriteAdmission::Fresh),

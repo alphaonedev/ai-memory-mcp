@@ -86,6 +86,12 @@ src/config/shape/detector.rs	PROMOTION_WARNED	atomic: atomic value; single atomi
 src/config/unknown_keys.rs	KEYS	once: value computed once; no lock is held after init (Every accepted dotted key path (leaves only), derived from the schema.)
 src/config/unknown_keys.rs	SCHEMA	once: value computed once; no lock is held after init (The parsed `AppConfig` schema, built once per process.)
 src/corroboration/config.rs	BOOT_CONFIG	lock: shared state behind a lock; guards data, not the process environment (Process-wide corroboration policy config seeded at daemon boot (#10646).)
+src/durability/snapshot_fs.rs	DIR_SYNCS	thread-local: thread-local state; orders nothing across threads
+src/durability/snapshot_fs.rs	HOOK	thread-local: thread-local state; orders nothing across threads
+src/durability/snapshot_fs.rs	LINK_CALLS	thread-local: thread-local state; orders nothing across threads
+src/durability/snapshot_fs.rs	LINK_ERRNO	thread-local: thread-local state; orders nothing across threads
+src/durability/snapshot_fs.rs	STEP_AT	thread-local: thread-local state; orders nothing across threads
+src/durability/snapshot_fs.rs	STEP_ERRNO	thread-local: thread-local state; orders nothing across threads
 src/effective_policy.rs	THREAD_POLICY_OVERRIDE	thread-local: thread-local state; orders nothing across threads (Test-only scoped EffectivePolicy override; restored on drop (#10749).)
 src/embeddings.rs	ACTIVE_EMBEDDING_SPACE	lock: shared state behind a lock; guards data, not the process environment (v1.0.0 #2167 (S8 restore/migrate heal) — the process-wide ACTIVE embedding-space fingerprint, seeded once at ...)
 src/embeddings.rs	CACHE_TEST_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialises query-embed-cache unit tests that mutate QUERY_EMBED_CACHE or capacity override (#10749).)
@@ -305,12 +311,6 @@ src/storage/row_attest/stream.rs	CEILINGS	thread-local: thread-local state; orde
 src/storage/row_attest/stream.rs	COUNTS	thread-local: thread-local state; orders nothing across threads
 src/storage/schema_guard.rs	LIVE_HATCH_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
 src/storage/schema_guard.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Shared serialisation for tests that mutate [`ENV_ALLOW_SCHEMA_AHEAD`] — process-wide state, so every in-crate ...)
-src/storage/snapshot_file.rs	DIR_SYNCS	thread-local: thread-local state; orders nothing across threads
-src/storage/snapshot_file.rs	HOOK	thread-local: thread-local state; orders nothing across threads
-src/storage/snapshot_file.rs	LINK_CALLS	thread-local: thread-local state; orders nothing across threads
-src/storage/snapshot_file.rs	LINK_ERRNO	thread-local: thread-local state; orders nothing across threads
-src/storage/snapshot_file.rs	STEP_AT	thread-local: thread-local state; orders nothing across threads
-src/storage/snapshot_file.rs	STEP_ERRNO	thread-local: thread-local state; orders nothing across threads
 src/storage/txn_immediate_5084_tests.rs	HOOK_5084	thread-local: thread-local state; orders nothing across threads
 src/storage/txn_immediate_5084_tests.rs	SKIP_INSERTS_5084	thread-local: thread-local state; orders nothing across threads (`None`:)
 src/store/delete_link_owner_9466_tests.rs	READ_FAULTS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
