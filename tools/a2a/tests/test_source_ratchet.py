@@ -28,8 +28,10 @@ module, and any import of the test or example tree from a module outside the tes
 import ast
 import io
 import json
+import py_compile
 import re
 import shutil
+import subprocess
 import tokenize
 import unittest
 from collections import Counter
@@ -52,6 +54,7 @@ NETWORK_MODULES = frozenset({"socket"})
 WEBHOOK_MODULE = "a2alib/transport.py"
 TEST_TREE = "tests"
 TEST_AND_EXAMPLE_TREES = frozenset({TEST_TREE, "examples"})
+GIT_TIMEOUT_SECS = 60
 
 
 def load_allowlist(path=ALLOWLIST_PATH):
@@ -237,11 +240,20 @@ class MutantTest(support.ScratchCase):
     def setUp(self):
         super().setUp()
         self.tree = self.root / "a2a"
-        allowlist = load_allowlist()
-        shutil.copytree(support.TOOLS_DIR, self.tree,
-                        ignore=shutil.ignore_patterns(*allowlist["bytecode_cache"]))
-        self.allowlist = allowlist
-        self.assertEqual(check_tree(self.tree, allowlist), [])
+        listed = self.git(support.TOOLS_DIR, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+        for rel in sorted(set(name for name in listed.split("\0") if name)):
+            target = self.tree / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(support.TOOLS_DIR / rel, target)
+        self.git(self.root, "init", "-q")
+        self.allowlist = load_allowlist()
+        self.assertEqual(check_tree(self.tree, self.allowlist), [])
+
+    @staticmethod
+    def git(where, *args):
+        done = subprocess.run(["git", "-C", str(where), *args], capture_output=True, timeout=GIT_TIMEOUT_SECS,
+                              check=True)
+        return done.stdout.decode("utf-8")
 
     def append(self, rel, text):
         path = self.tree / rel
@@ -501,6 +513,99 @@ class MutantTest(support.ScratchCase):
         self.red("deliver.py: import socket in <module> is allowed only in a2alib/transport.py",
                  "deliver.py: import socket.create_connection in <module> is allowed only in a2alib/transport.py",
                  "deliver.py: import <module> socket is not in the allowlist")
+
+    # A guarded name is refused in every reference form, not only a call: rebinding, annotation, del, attribute set,
+    # setattr, an alias import, and getattr or globals() by string. Every binding is a counted site besides.
+
+    def test_rebind_a_module_attribute_to_a_spawning_call(self):
+        self.append("a2alib/proc.py", "\nsubprocess.Popen = os.popen\n")
+        self.red("a2alib/proc.py: reference os.popen in <module> is never allowed",
+                 "a2alib/proc.py: bind <module> Assign.targets subprocess.Popen is not in the allowlist")
+
+    def test_rebind_the_no_redirect_handler(self):
+        self.append("a2alib/transport.py", "\n_NoRedirect = urllib.request.HTTPRedirectHandler\n")
+        self.red_site("a2alib/transport.py: bind <module> Assign.targets _NoRedirect",
+                      "a2alib/transport.py: ref <module> urllib.request.HTTPRedirectHandler")
+
+    def test_pass_the_redirecting_handler_in_place(self):
+        path = self.tree / "a2alib/transport.py"
+        source = path.read_text(encoding="utf-8")
+        self.assertEqual(source.count("_NoRedirect,"), 1)
+        path.write_text(source.replace("_NoRedirect,", "urllib.request.HTTPRedirectHandler,"), encoding="utf-8")
+        failures = self.red()
+        self.assertTrue(any(line.startswith("a2alib/transport.py: ref ")
+                            and " urllib.request.HTTPRedirectHandler " in line for line in failures), failures)
+
+    def test_redefine_the_no_redirect_handler(self):
+        self.append("a2alib/transport.py", "\nclass _NoRedirect(urllib.request.HTTPRedirectHandler):\n    pass\n")
+        self.red_site("a2alib/transport.py: def <module> ClassDef _NoRedirect")
+
+    def test_annotation_names_a_spawning_call(self):
+        self.append("a2alib/config.py", "\nX: os.system\n")
+        self.red("a2alib/config.py: reference os.system in <module> is never allowed",
+                 "a2alib/config.py: bind <module> AnnAssign.target X is not in the allowlist")
+
+    def test_delete_the_no_redirect_handler(self):
+        self.append("a2alib/transport.py", "\ndel _NoRedirect\n")
+        self.red("a2alib/transport.py: bind <module> Delete.targets _NoRedirect is not in the allowlist")
+
+    def test_setattr_form(self):
+        self.append("a2alib/proc.py", "\nsetattr(subprocess, 'Popen', os.popen)\n")
+        self.red("a2alib/proc.py: reference setattr in <module> is never allowed",
+                 "a2alib/proc.py: reference os.popen in <module> is never allowed")
+
+    def test_getattr_by_string(self):
+        self.append("a2alib/proc.py", "\nRUN = getattr(os, 'system')\n")
+        self.red("a2alib/proc.py: name 'system' by string in <module> is never allowed")
+
+    def test_globals_by_string(self):
+        self.append("a2alib/triage.py", "\nJUDGE = globals()['__builtins__']['eval']\n")
+        self.red("a2alib/triage.py: reference globals in <module> is never allowed",
+                 "a2alib/triage.py: name '__builtins__' by string in <module> is never allowed",
+                 "a2alib/triage.py: name 'eval' by string in <module> is never allowed")
+
+    def test_alias_import_of_os(self):
+        self.append("a2alib/proc.py", "\nimport os as o\n\ndef ring(cmd):\n    return o.popen(cmd)\n")
+        self.red("a2alib/proc.py: reference os.popen in ring is never allowed")
+
+    def test_from_import_of_a_spawning_call(self):
+        self.append("deliver.py", "\nfrom os import system as run\nfrom posix import execv\n")
+        self.red("deliver.py: import os.system in <module> is never allowed",
+                 "deliver.py: import os.execv in <module> is never allowed")
+
+    def test_builtins_module(self):
+        self.append("a2alib/busy.py", "\nimport builtins\nJUDGE = builtins.eval\n")
+        self.red("a2alib/busy.py: reference eval in <module> is never allowed")
+
+    def test_star_import(self):
+        self.append("deliver.py", "\nfrom os import *\n")
+        self.red("deliver.py: import * from os in <module> is never allowed")
+
+    def test_module_dict(self):
+        self.append("a2alib/proc.py", "\nRUN = os.__dict__\n")
+        self.red("a2alib/proc.py: reference os.__dict__ in <module> is never allowed")
+
+    # Files: the tracked set (git ls-files), never a path-shaped skip. Tracked bytecode or a native file is a finding
+    # even under an ignored cache directory, because a force-added file is still tracked, shipped and loaded.
+
+    def test_force_added_bytecode(self):
+        (self.root / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+        cached = self.tree / "a2alib/__pycache__/held.cpython-312.pyc"
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        py_compile.compile(str(self.tree / "a2alib/held.py"), cfile=str(cached), doraise=True,
+                           invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        self.git(self.root, "add", "-f", "--", str(cached))
+        self.assertIn("a2a/a2alib/__pycache__/held.cpython-312.pyc", self.git(self.root, "ls-files"))
+        self.red("a2alib/__pycache__/held.cpython-312.pyc: tracked bytecode, native or cache file is never allowed")
+
+    def test_native_module(self):
+        native = self.tree / "a2alib/_fast.cpython-312-x86_64-linux-gnu.so"
+        native.write_bytes(b"\x7fELF")
+        self.red("a2alib/_fast.cpython-312-x86_64-linux-gnu.so: tracked bytecode, native or cache file is never allowed")
+
+    def test_symbolic_link(self):
+        (self.tree / "a2alib/peers.toml").symlink_to(self.tree / "README.md")
+        self.red("a2alib/peers.toml: symbolic link is never allowed")
 
 
 if __name__ == "__main__":
