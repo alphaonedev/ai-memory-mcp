@@ -23,7 +23,7 @@
 3 src/handlers/tests/harness.rs
 1 src/identity/attest.rs
 1 src/identity/mod.rs
-73 src/log_paths.rs
+73 src/log_paths/tests.rs
 1 src/mcp/mod.rs
 3 src/mcp/tests/links_and_replay_tests.rs
 2 src/mcp/tests/namespace_and_tools_tests.rs
