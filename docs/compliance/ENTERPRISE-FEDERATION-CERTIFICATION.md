@@ -2484,3 +2484,10 @@ ruling, ratified under adversarial review.
 - path: src/handlers/federation_receive/attestation.rs
 - path: src/handlers/federation_receive/wire_types.rs
 - path: src/handlers/federation_signing_check/verify.rs
+
+### Amendment 2026-12-20
+
+- id: AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT
+- path: src/federation/peer_enrollment_policy.rs
+- path: src/federation/receive_auth/flags.rs
+- path: src/federation/signing.rs

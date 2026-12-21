@@ -4,7 +4,7 @@
 //! House truthy/falsy grammar and per-knob hard-floor predicates for
 //! `asi-hard` enforcement.
 
-use crate::storage::SynchronousLevel;
+use crate::models::security_floor_flags::SynchronousLevel;
 
 /// A truthy env token (the affirmative half of the substrate-wide
 /// `1`/`true`/`yes`/`on` convention).
@@ -56,7 +56,7 @@ pub(super) fn secret_screen_meets_floor(v: &str) -> bool {
 /// funnels and the `doctor` surfaces cannot disagree about what `FULL` means;
 /// an unrecognised token is below the floor.
 pub(super) fn synchronous_meets_floor(v: &str) -> bool {
-    crate::storage::SynchronousLevel::parse(v).is_some_and(SynchronousLevel::meets_certified_floor)
+    SynchronousLevel::parse(v).is_some_and(SynchronousLevel::meets_certified_floor)
 }
 
 /// v1.0.0 #2445 — `AI_MEMORY_ALLOW_SCHEMA_AHEAD` floor: it must be UNSET (or
@@ -107,14 +107,14 @@ pub(super) fn permissions_mode_meets_floor(v: &str) -> bool {
 /// that would not arm fail-OPEN (`yes`/`on`/`false`/`0`) cannot refuse
 /// boot (NB1). Inverse of [`crate::daemon_runtime::governance_fail_open_value_enabled`].
 pub(super) fn governance_fail_open_hatch_meets_floor(v: &str) -> bool {
-    !crate::daemon_runtime::governance_fail_open_value_enabled(v)
+    !crate::models::security_floor_flags::governance_fail_open_value_enabled(v)
 }
 
 /// #3201 — `AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS` floor: the hatch is
 /// NOT in force. Inverse of the live receive-path reader
 /// ([`crate::handlers::federation_signing_check::allow_unenrolled_peers_value_enabled`]).
 pub(super) fn unenrolled_peers_hatch_meets_floor(v: &str) -> bool {
-    !crate::handlers::federation_signing_check::allow_unenrolled_peers_value_enabled(v)
+    !crate::models::security_floor_flags::allow_unenrolled_peers_value_enabled(v)
 }
 
 /// #3201 / #3289 — `AI_MEMORY_FED_CERT_PEER_BINDING` floor: only the

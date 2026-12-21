@@ -721,3 +721,17 @@ impl EffectivePolicy {
         RuntimeContext::global().policy.get().cloned()
     }
 }
+
+/// #1730 (PE-2) / `#10749` Wave 4 — resolve whether governance outages fail
+/// open, checking [`EffectivePolicy::with_current`] first and falling back to
+/// `AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR`. Shared by read and write
+/// governance gates so their error posture stays identical cross-surface.
+#[must_use]
+pub fn governance_fail_open_on_error() -> bool {
+    if let Some(fail_open) = EffectivePolicy::with_current(|p| p.governance_fail_open_on_error) {
+        return fail_open;
+    }
+    std::env::var(crate::models::security_floor_flags::ENV_GOVERNANCE_FAIL_OPEN)
+        .map(|v| crate::models::security_floor_flags::governance_fail_open_value_enabled(&v))
+        .unwrap_or(false)
+}

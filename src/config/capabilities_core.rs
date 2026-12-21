@@ -499,8 +499,8 @@ impl Default for ReflectionBoostReport {
     }
 }
 
-impl From<&crate::reranker::ReflectionBoostConfig> for ReflectionBoostReport {
-    fn from(cfg: &crate::reranker::ReflectionBoostConfig) -> Self {
+impl From<&crate::models::reflection_boost::ReflectionBoostConfig> for ReflectionBoostReport {
+    fn from(cfg: &crate::models::reflection_boost::ReflectionBoostConfig) -> Self {
         Self {
             boost: cfg.boost,
             per_depth_increment: cfg.per_depth_increment,
@@ -757,7 +757,7 @@ fn default_webhook_events() -> Vec<String> {
     // three entries that ARE MCP tool names route through the
     // canonical `tool_names` consts; the remaining four are
     // subscription-event types (different namespace) and stay raw.
-    use crate::mcp::registry::tool_names as tn;
+    use crate::models::tool_names as tn;
     vec![
         tn::MEMORY_STORE.to_string(),
         tn::MEMORY_PROMOTE.to_string(),

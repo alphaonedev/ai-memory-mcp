@@ -180,34 +180,6 @@ pub fn refuse_scope(
     })
 }
 
-/// Classify a PostgreSQL row by its `encrypted_envelope` column, BEFORE the
-/// projection decrypts; `project` runs only for a row with no envelope.
-///
-/// # Errors
-///
-/// The column is missing from the row, or the projection fails.
-#[cfg(feature = "sal-postgres")]
-pub fn classify_pg_row<T>(
-    row: &sqlx::postgres::PgRow,
-    project: impl FnOnce(&sqlx::postgres::PgRow) -> crate::store::StoreResult<T>,
-) -> crate::store::StoreResult<ExportRow<T>> {
-    use sqlx::{Row as _, ValueRef as _};
-    let raw = row.try_get_raw(ENVELOPE_COLUMN).map_err(|e| {
-        crate::store::StoreError::Backend(crate::store::BoxBackendError::new(format!(
-            "export envelope column: {e}"
-        )))
-    })?;
-    if raw.is_null() {
-        return Ok(ExportRow::Plain(project(row)?));
-    }
-    let id: String = row.try_get("id").map_err(|e| {
-        crate::store::StoreError::Backend(crate::store::BoxBackendError::new(format!(
-            "export sealed row id: {e}"
-        )))
-    })?;
-    Ok(ExportRow::Sealed { id })
-}
-
 /// The HTTP body of the refusal on both backends: `409` with
 /// `{code: SEALED_EXPORT_REFUSED, error}`. The message names a table, a count
 /// and a row id, never content.

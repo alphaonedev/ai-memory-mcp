@@ -387,7 +387,7 @@ store. The table below is the declaration the certification standard's
 §0.2 durability class is `local-only` at every level (`quorum W-of-N`
 and `replicated+backup` are federation properties, tracked under #3555),
 and the level decides the fsync cadence INSIDE that class. SSOT:
-`src/storage/connection/synchronous.rs::SynchronousLevel`.
+`src/models/security_floor_flags.rs::SynchronousLevel`.
 
 | Level | Durability class | fsync cadence (WAL) | RPO on POWER LOSS (not a process crash) | Certified envelope (§0.1 / §5) |
 |---|---|---|---|---|
