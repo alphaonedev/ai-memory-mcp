@@ -305,7 +305,7 @@ pub(super) async fn run_curator_daemon_blocking(
             shutdown_flag,
             active_keypair,
             archive_on_gc,
-            Some(crate::mcp::pre_compaction_gate()),
+            Some(crate::mcp::governance_gates::pre_compaction_gate()),
         );
         #[cfg(not(feature = "sal"))]
         crate::curator::run_daemon(

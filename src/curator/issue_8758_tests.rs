@@ -417,6 +417,9 @@ mod sal {
         let candidates = seed(store, &rows).await;
         let llm = RecordingLlm::default();
         let report = ConsolidationPass::new(store, &llm, false)
+            .with_pre_compaction_gate(std::sync::Arc::new(
+                |_: &[String], _: &serde_json::Value| Ok(()),
+            ))
             .run(&candidates)
             .await
             .expect("run");
@@ -443,6 +446,9 @@ mod sal {
         let mut same = vec![candidates[0].clone()];
         same.extend(seed(store, &more).await);
         let report = ConsolidationPass::new(store, &llm, false)
+            .with_pre_compaction_gate(std::sync::Arc::new(
+                |_: &[String], _: &serde_json::Value| Ok(()),
+            ))
             .run(&same)
             .await
             .expect("run");

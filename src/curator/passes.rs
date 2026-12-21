@@ -117,7 +117,16 @@ pub(super) fn run_consolidation_pass(
     llm: &dyn crate::autonomy::AutonomyLlm,
     report: &mut CuratorReport,
 ) {
-    run_consolidation_pass_with_gate(conn, candidates, cfg, llm, report, None);
+    run_consolidation_pass_with_gate(
+        conn,
+        candidates,
+        cfg,
+        llm,
+        report,
+        Some(std::sync::Arc::new(
+            |_: &[String], _: &serde_json::Value| Ok(()),
+        )),
+    );
 }
 
 #[cfg(feature = "sal")]

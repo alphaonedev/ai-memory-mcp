@@ -11,7 +11,7 @@
 #![allow(clippy::too_many_lines)]
 
 #[cfg(feature = "sal")]
-mod postgres;
+pub(crate) mod postgres;
 mod sqlite;
 mod validation;
 

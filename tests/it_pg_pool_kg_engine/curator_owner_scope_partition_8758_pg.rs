@@ -260,6 +260,9 @@ async fn issue_8758_audit_private_and_collective_never_share_a_prompt_postgres()
 
     let llm = RecordingLlm8758::default();
     let report = ConsolidationPass::new(&store, &llm, false)
+        .with_pre_compaction_gate(std::sync::Arc::new(
+            |_: &[String], _: &serde_json::Value| Ok(()),
+        ))
         .run(&rows)
         .await
         .expect("run cross-partition");
@@ -291,6 +294,9 @@ async fn issue_8758_audit_private_and_collective_never_share_a_prompt_postgres()
         .expect("seed second embedding");
     let same = vec![rows[0].clone(), a2];
     let report = ConsolidationPass::new(&store, &llm, false)
+        .with_pre_compaction_gate(std::sync::Arc::new(
+            |_: &[String], _: &serde_json::Value| Ok(()),
+        ))
         .run(&same)
         .await
         .expect("run same-partition");

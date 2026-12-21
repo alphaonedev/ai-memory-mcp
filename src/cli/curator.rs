@@ -190,7 +190,7 @@ pub async fn run(
                     llm.as_ref(),
                     &cfg_owned,
                     keypair.as_ref(),
-                    Some(crate::mcp::pre_compaction_gate()),
+                    Some(crate::mcp::governance_gates::pre_compaction_gate()),
                 )
             }
             #[cfg(not(feature = "sal"))]

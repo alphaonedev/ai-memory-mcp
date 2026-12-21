@@ -779,21 +779,15 @@ async fn store_message(
             )
             .await
             .map_err(|e| store_failure(&e))?;
-        crate::write_events::agent_notified_webhook_postgres(
-            &crate::write_events::AgentNotified {
-                recipient_agent_id: agent,
-                sender_agent_id: agent,
-                inbox_row_id: &id,
-                namespace: &crate::inbox_namespace(agent),
-                content: text,
-            },
-            |event, memory_id, namespace, agent_id, details| {
-                crate::handlers::dispatch_event_postgres(
-                    app, event, memory_id, namespace, agent_id, details,
-                )
-            },
-        )
-        .await;
+        let ns = crate::inbox_namespace(agent);
+        let ev = crate::write_events::AgentNotified {
+            recipient_agent_id: agent,
+            sender_agent_id: agent,
+            inbox_row_id: &id,
+            namespace: &ns,
+            content: text,
+        };
+        crate::handlers::subscriptions::postgres::dispatch_agent_notified_postgres(app, &ev).await;
         let pending = match app.store.get(&ctx, &id).await {
             Ok(mem) => fan_out(app, &mem).await,
             Err(e) => {
