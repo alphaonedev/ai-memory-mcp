@@ -20,6 +20,7 @@ use std::collections::HashSet;
 /// or `cfg(all(..))` with `test` as a top-level member. `any(test, ..)` and
 /// `not(test)` are production. Erring here scans more, which can only
 /// false-red a gate, never hide production code.
+#[must_use]
 pub fn cfg_requires_test(attr: &str) -> bool {
     let Some(pred) = attr
         .strip_prefix("#[cfg(")
@@ -512,6 +513,10 @@ pub fn cfg_test_declared_files(files: &[(String, String)]) -> HashSet<String> {
 /// FAILS CLOSED (f2r, #4179 review). A module whose closing brace is never
 /// found panics instead of being stripped to end-of-file, because a strip to
 /// EOF would hide every production caller after it.
+///
+/// # Panics
+/// When the module declared at `decl_line` never closes before end of file.
+#[must_use]
 pub fn cfg_test_mod_close_offset(lines: &[&str], decl_line: usize) -> usize {
     let text = lines.join("\n");
     let c: Vec<char> = text.chars().collect();
@@ -642,6 +647,7 @@ pub fn cfg_test_mod_close_offset(lines: &[&str], decl_line: usize) -> usize {
 /// `cfg(test)` / `cfg(all(.., test, ..))` attribute, optionally followed by
 /// further attributes, then `mod NAME {`). Everything else is kept.
 /// FAILS CLOSED: an unclosed module panics ([`cfg_test_mod_close_offset`]).
+#[must_use]
 pub fn strip_cfg_test_inline_mods(text: &str) -> String {
     let mut out = String::new();
     for (line, kept) in text.lines().zip(cfg_test_inline_mod_kept_lines(text)) {
@@ -658,6 +664,7 @@ pub fn strip_cfg_test_inline_mods(text: &str) -> String {
 /// inline test-only module. A scanner that holds two line-aligned copies of
 /// one file (the original and a literal-masked copy) decides on one copy and
 /// filters both with the same flags. FAILS CLOSED like the strip.
+#[must_use]
 pub fn cfg_test_inline_mod_kept_lines(text: &str) -> Vec<bool> {
     let lines: Vec<&str> = text.lines().collect();
     let mut kept = vec![true; lines.len()];
@@ -695,12 +702,18 @@ pub fn cfg_test_inline_mod_kept_lines(text: &str) -> Vec<bool> {
 /// # Panics
 /// On an unreadable file, an empty tree (anti-vacuity), or an unclosed
 /// test-only module.
+#[must_use]
 pub fn production_sources(root: &std::path::Path) -> Vec<(String, String)> {
     production_sources_with_min(root, pathpin::SRC_RS_MIN)
 }
 
 /// Same as [`production_sources`] with a caller-supplied minimum `.rs` file
 /// floor (for synthetic workspace disk fixtures).
+///
+/// # Panics
+/// On a symlink, unreadable directory/file, fewer than `min_files` Rust files,
+/// an unclosed test-only module, or an unresolvable module declaration.
+#[must_use]
 pub fn production_sources_with_min(
     root: &std::path::Path,
     min_files: usize,

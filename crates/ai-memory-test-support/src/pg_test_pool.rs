@@ -641,6 +641,9 @@ static PROCESS_SLOT_URL: OnceLock<Option<String>> = OnceLock::new();
 ///
 /// Returns `None` when pool mode is inactive so callers fall straight back to
 /// `pg_isolate::isolated_url()` / raw `AI_MEMORY_TEST_POSTGRES_URL`.
+///
+/// # Panics
+/// When the pool configuration env vars are malformed or slot reset fails.
 #[must_use]
 pub fn resolve_slot_url() -> Option<String> {
     PROCESS_SLOT_URL
@@ -985,6 +988,10 @@ fn is_managed_ddl_db(name: &str) -> bool {
 
 /// Validate that `name` matches the exact managed template DB shape
 /// `^ai_memory_tpl_[a-z0-9_]{1,24}$` (refusing slot, ddl, dogfood, and live DBs).
+///
+/// # Errors
+/// Returns [`PgPoolError::UnsafeDatabaseName`] if `name` is not a valid managed
+/// template database identifier.
 pub fn validate_template_db_name(name: &str) -> Result<(), PgPoolError> {
     validate_managed_db_name(name, None)?;
     if !is_managed_template_db(name) {
@@ -999,6 +1006,10 @@ pub fn validate_template_db_name(name: &str) -> Result<(), PgPoolError> {
 /// (template, slot, or DDL clone). Refuses `ai_memory`, the legacy shared live
 /// store unconditionally on every port, and all non-matching `ai_memory_*` names
 /// such as dogfood/prod/live databases (#3883 F1).
+///
+/// # Errors
+/// Returns [`PgPoolError::UnsafeDatabaseName`] if `name` fails identifier
+/// bounds, character rules, or managed prefix checks.
 pub fn validate_managed_db_name(name: &str, _port: Option<u16>) -> Result<(), PgPoolError> {
     if name.is_empty() || name.len() > IDENT_MAX_BYTES {
         return Err(PgPoolError::UnsafeDatabaseName(format!(
@@ -1129,6 +1140,9 @@ pub fn redact_url(url: &str) -> String {
 
 /// Redact authority (`://user:pass@`, `://:pass@`) and query-string
 /// (`?password=...`, `&pwd=...`) credentials in arbitrary diagnostic text.
+///
+/// # Panics
+/// Never panics on valid UTF-8 (internal scan advances by decoded `char`).
 #[must_use]
 pub fn redact_text(input: &str) -> String {
     let mut auth_scrubbed = String::with_capacity(input.len());

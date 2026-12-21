@@ -2252,6 +2252,7 @@ NEXTEST_PINNED_OVERRIDES = (
         "test(~daemon_runtime::cov_boot_degrade_arms_3521::curator_store_handle_connects_postgres_without_an_embedder) | "
         "test(~failure_hook_tests) | "
         "test(~mcp::store::transport::forward_key_daemon_9367_tests::postgres_daemon_keyed_forward_9367) | "
+        "test(~pg_test_pool) | "
         "test(~test_support))'\n"
         "test-group = 'pg-lib-serial'"
     ),

@@ -368,10 +368,10 @@ if [ "$SCAN_ROOT" != "." ]; then
   while IFS= read -r raw_hit; do
     [ -z "$raw_hit" ] && continue
     raw_loc=${raw_hit%%  *}
-    raw_key=${raw_hit#*  }
+    raw_label=${raw_hit#*  }
     raw_loc="${raw_loc#"$prefix_strip"}"
-    raw_key="${raw_key#"$prefix_strip"}"
-    STRIPPED_OUT="${STRIPPED_OUT}${raw_loc}  ${raw_key}
+    raw_label="${raw_label#"$prefix_strip"}"
+    STRIPPED_OUT="${STRIPPED_OUT}${raw_loc}  ${raw_label}
 "
   done <<< "$SCAN_OUT"
   SCAN_OUT="$STRIPPED_OUT"

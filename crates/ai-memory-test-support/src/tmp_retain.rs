@@ -46,11 +46,17 @@ pub struct SidecarTempFile {
 
 impl SidecarTempFile {
     /// Create the file in the system temp directory.
+    ///
+    /// # Errors
+    /// Returns any I/O error from creating the temporary file.
     pub fn new() -> io::Result<Self> {
         NamedTempFile::new().map(Self::wrap)
     }
 
     /// Create the file inside `dir`.
+    ///
+    /// # Errors
+    /// Returns any I/O error from creating the temporary file in `dir`.
     pub fn new_in<P: AsRef<Path>>(dir: P) -> io::Result<Self> {
         NamedTempFile::new_in(dir).map(Self::wrap)
     }
@@ -209,6 +215,7 @@ extern "C" fn cleanup_at_exit() {
 
 /// [`retain`] a [`TempDir`] that a `static` would otherwise never drop, and
 /// hand back its path for the `static` to hold (#6122).
+#[must_use]
 pub fn retain_keep_path(dir: TempDir) -> PathBuf {
     let path = dir.path().to_path_buf();
     retain(dir);

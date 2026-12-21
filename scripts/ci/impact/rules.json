@@ -71,7 +71,7 @@
       "SECURITY.md",
       "**/README.md",
       "docs/ADMIN_GUIDE.md", "docs/API_REFERENCE.md", "docs/CLI_REFERENCE.md", "docs/SECURITY.md",
-      "docs/USER_GUIDE.md", "docs/forensic-export.md",
+      "docs/USER_GUIDE.md", "docs/forensic-export.md", "docs/postgres-age-guide.md",
       "docs/benchmarks/longmemeval-reflection.md",
       "docs/compliance/**", "docs/deploy/**",
       "docs/integrations/**", "docs/spec/PORTABILITY-V2.md",

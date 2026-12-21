@@ -1676,7 +1676,8 @@ class OptionBRegion(LedgerCase):
             + f"- path: {fed_dir}/push_lanes.rs\n"
             + "- path: src/federation/quorum.rs\n"
             + f"- path: {fed_dir}/rewind_intent.rs\n"
-            + "- path: src/federation/sync_daemon_push.rs\n",
+            + "- path: src/federation/sync_daemon_push.rs\n"
+            + "- path: src/models/peer_posture.rs\n",
             encoding="utf-8",
         )
         subprocess.run(["git", "-C", str(scratch), "add", CERT_REL], check=True)

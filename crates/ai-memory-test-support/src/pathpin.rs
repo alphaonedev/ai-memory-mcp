@@ -37,6 +37,9 @@ pub const RS_GLOB: &str = "*.rs";
 pub const SRC_RS_MIN: usize = 100;
 
 /// Resolve a pinned directory; panic when it is missing.
+///
+/// # Panics
+/// When `path` is not an existing directory.
 pub fn pin_dir(path: impl AsRef<Path>) -> PathBuf {
     let path = path.as_ref();
     assert!(
@@ -48,6 +51,9 @@ pub fn pin_dir(path: impl AsRef<Path>) -> PathBuf {
 }
 
 /// Resolve a pinned file; panic when it is missing.
+///
+/// # Panics
+/// When `path` is not an existing regular file.
 pub fn pin_file(path: impl AsRef<Path>) -> PathBuf {
     let path = path.as_ref();
     assert!(
@@ -60,6 +66,10 @@ pub fn pin_file(path: impl AsRef<Path>) -> PathBuf {
 
 /// Pin `path` and return the sorted files under it whose NAME matches `glob`;
 /// panic when the directory is missing or fewer than `min` files match.
+///
+/// # Panics
+/// When `min < MIN_PIN`, `path` is missing, directory traversal fails, or
+/// fewer than `min` files match `glob`.
 pub fn pin_files(path: impl AsRef<Path>, glob: &str, min: usize) -> Vec<PathBuf> {
     assert!(
         min >= MIN_PIN,
@@ -88,6 +98,9 @@ pub fn pin_rs_root(path: impl AsRef<Path>, min: usize) -> PathBuf {
 }
 
 /// Assert a count a test computed itself is at least `min`, naming `what`.
+///
+/// # Panics
+/// When `min < MIN_PIN` or `found < min`.
 pub fn pin_count(what: &str, found: usize, min: usize) {
     assert!(
         min >= MIN_PIN,
@@ -116,6 +129,7 @@ fn collect(dir: &Path, glob: &str, out: &mut Vec<PathBuf>) {
 }
 
 /// Wildcard match of `name` against `pattern` (`*` any run, `?` one char).
+#[must_use]
 pub fn glob_match(pattern: &str, name: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let n: Vec<char> = name.chars().collect();

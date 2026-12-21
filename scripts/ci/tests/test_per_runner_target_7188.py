@@ -196,7 +196,7 @@ def make_checkout(root, mark):
     (root / "src").mkdir(parents=True)
     (root / "tests").mkdir()
     (root / "Cargo.toml").write_text(
-        '[package]\nname = "toyrun"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\n',
+        '[package]\nname = "toyrun"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\n[workspace]\n',
         encoding="utf-8",
     )
     (root / "src" / "lib.rs").write_text("", encoding="utf-8")

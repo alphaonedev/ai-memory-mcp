@@ -126,11 +126,12 @@ EXPECTED_ROWS = (
     ("scripts/bench/README.md", 1, DOCS),
     ("scripts/ci/tests/data/certification_scope_8262_pins.json", 1, DATA),
     ("scripts/ci/tests/fixtures/red_cause_census_9709.txt", 1, DATA),
+    ("scripts/ci/tests/test_p3c_a8_harness_and_workflows_workspace.py", 2, TOOLING),
     ("scripts/ci/tests/test_recapture_cert_3607_5038.py", 7, TOOLING),
     ("sdk/python/README.md", 4, DOCS),
     ("sdk/typescript/README.md", 4, DOCS),
 )
-EXPECTED_ROW_COUNT = 39
+EXPECTED_ROW_COUNT = 40
 
 
 def is_judged(path: str) -> bool:

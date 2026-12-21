@@ -35,3 +35,5 @@ doc = false
 # entry or it resolves the registry paste 1.0.15 (RUSTSEC-2024-0436, #8478).
 [patch.crates-io]
 paste = { path = "../vendor/paste" }
+
+[workspace]
