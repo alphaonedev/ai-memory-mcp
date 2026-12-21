@@ -39,7 +39,7 @@ pub(super) use self::constants::{
 };
 use self::txn_arm::arm;
 pub(crate) use self::txn_arm::restore_post_recovery_funnel;
-pub use self::txn_arm::{BoundArmProof, TxnArmed, TxnCommitOutcome};
+pub use self::txn_arm::{BoundArmProof, TxnArmed, TxnCommitOutcome, reown_with_signing_key};
 use self::verify_and_snapshot::{ATT_COLS, register, stream_rows};
 pub use self::verify_and_snapshot::{
     SNAPSHOT_REFUSAL_PREFIX, SnapshotVerdict, check_pre_attestation_snapshot, check_snapshot,

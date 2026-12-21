@@ -113,6 +113,11 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("reown begin", e))?;
+        if self.pg_row_attestations_armed_on(&mut *tx).await? {
+            return Err(StoreError::UnsupportedCapability {
+                capability: crate::store::sal_attest::REFUSE_PG_REOWN_ARMED_UNSUPPORTED.to_string(),
+            });
+        }
         let planned = plan_q
             .fetch_all(&mut *tx)
             .await

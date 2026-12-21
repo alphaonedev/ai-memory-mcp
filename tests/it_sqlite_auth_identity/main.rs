@@ -186,6 +186,7 @@ mod qual_sdk_attestation_fixture_2455;
 mod re_anchor_golden;
 mod recall_purity_caller_guard_p01;
 mod recovery_rebind_10112;
+mod reown_signing_key_10801;
 #[cfg(feature = "sal")]
 #[allow(clippy::too_many_lines)]
 #[allow(clippy::await_holding_lock)]

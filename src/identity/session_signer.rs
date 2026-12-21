@@ -376,29 +376,7 @@ pub(crate) fn install_from_env_with<C: ?Sized>(
 
     let bound = lookup_bound(conn, agent_id)
         .map_err(|_| crate::errors::refusal(REFUSE_BOUND_UNREADABLE))?;
-    let Some(bound) = bound else {
-        return Err(crate::errors::refusal(REFUSE_UNBOUND));
-    };
-    let bound_canonical = canonical_public_base64(&bound)
-        .map_err(|_| crate::errors::refusal(REFUSE_BOUND_UNREADABLE))?;
-    if encode_public_base64(&public) != bound_canonical {
-        return Err(crate::errors::refusal(REFUSE_MISMATCH));
-    }
-    // #10171 (F2): admit the session key only when the out-of-database trust
-    // anchor is usable AND holds this key as the agent's current key (never
-    // admit a bound-but-unanchored key that would fail later as `Tampered`).
-    match crate::identity::row_attest_anchor::TrustAnchor::from_key_dir() {
-        crate::identity::row_attest_anchor::AnchorLoad::Anchored(anchor) => {
-            if !anchor.holds_current_key(agent_id, &public) {
-                return Err(crate::errors::refusal(REFUSE_KEY_NOT_ANCHORED));
-            }
-        }
-        crate::identity::row_attest_anchor::AnchorLoad::Unanchored(why) => {
-            return Err(crate::errors::refusal(format!(
-                "{REFUSE_ANCHOR_UNUSABLE}: {why}"
-            )));
-        }
-    }
+    verify_session_key_binding(agent_id, &signing, bound)?;
 
     let signer = SessionSigner {
         agent_id: agent_id.to_string(),
@@ -416,6 +394,39 @@ pub(crate) fn install_from_env_with<C: ?Sized>(
         "mcp session signer (#9926): installed; covered stdio writes are signed server-side"
     );
     arm_conn(conn)
+}
+
+/// Verify that `signing` matches the agent's bound public key `bound` and that
+/// the out-of-database trust anchor holds it as the agent's current key
+/// (`#9926`, `#10171`, `#10801`).
+pub(crate) fn verify_session_key_binding(
+    agent_id: &str,
+    signing: &ed25519_dalek::SigningKey,
+    bound: Option<String>,
+) -> Result<()> {
+    let public = signing.verifying_key();
+    let Some(bound) = bound else {
+        return Err(crate::errors::refusal(REFUSE_UNBOUND));
+    };
+    let bound_canonical = canonical_public_base64(&bound)
+        .map_err(|_| crate::errors::refusal(REFUSE_BOUND_UNREADABLE))?;
+    if encode_public_base64(&public) != bound_canonical {
+        return Err(crate::errors::refusal(REFUSE_MISMATCH));
+    }
+    // #10171 (F2): admit the session key only when the out-of-database trust
+    // anchor is usable AND holds this key as the agent's current key (never
+    // admit a bound-but-unanchored key that would fail later as `Tampered`).
+    match crate::identity::row_attest_anchor::TrustAnchor::from_key_dir() {
+        crate::identity::row_attest_anchor::AnchorLoad::Anchored(anchor) => {
+            if !anchor.holds_current_key(agent_id, &public) {
+                return Err(crate::errors::refusal(REFUSE_KEY_NOT_ANCHORED));
+            }
+            Ok(())
+        }
+        crate::identity::row_attest_anchor::AnchorLoad::Unanchored(why) => Err(
+            crate::errors::refusal(format!("{REFUSE_ANCHOR_UNUSABLE}: {why}")),
+        ),
+    }
 }
 
 /// The row-attestation funnel could not be armed on the boot connection
@@ -456,7 +467,7 @@ pub(crate) use funnel::{SessionAuthored, install_write_seal_funnel_with, verify_
 /// reallocation). Non-Unix targets fail closed with
 /// [`REFUSE_UNSUPPORTED_PLATFORM`] (#9953 F6). The error is one `REFUSE_*`
 /// reason; it never carries key bytes.
-fn read_session_key(
+pub(crate) fn read_session_key(
     path: &std::path::Path,
 ) -> std::result::Result<ed25519_dalek::SigningKey, &'static str> {
     #[cfg(not(unix))]
