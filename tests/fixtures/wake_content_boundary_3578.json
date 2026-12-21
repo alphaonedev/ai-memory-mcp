@@ -21,7 +21,7 @@
     "path": "src/wake_hub/conn.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "b19f4585f5887a43e1554835a256c930f6b3e8fd1b97575cb2d617d67986a203"
+    "sha256": "f1dbe3c46236a4a3b98cd5b7915dd2d53943222be110f2e152c3896a56735731"
   },
   {
     "path": "src/wake_hub/delegation_verifier.rs",
@@ -99,7 +99,7 @@
     "path": "src/wake_hub/server.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "e476357870df9136fd8bdbd5c1c49e17ad5aa5d40aac6e3f12e78599067c72c0"
+    "sha256": "04ce96a23d95acee6ad5a29522ece9cfd89d4e8cef496c6b145348ebb10d97ae"
   },
   {
     "path": "src/wake_hub/snapshot_publish.rs",

@@ -96,13 +96,7 @@ pub(super) async fn apply_memories(
             match env.stored_namespace(&mem.id).await {
                 Ok(ns) => ns,
                 Err(e) => {
-                    tracing::warn!(
-                        target: ATTESTATION_TRACE_TARGET,
-                        memory_id = %mem.id,
-                        "sync_push: namespace-scope pre-resolve failed for {}: {e}; \
-                         refusing the write (#2447 fail-closed)",
-                        mem.id
-                    );
+                    tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %mem.id, "sync_push: namespace-scope pre-resolve failed for {}: {e}; refusing the write (#2447 fail-closed)", mem.id);
                     counters.skipped += 1;
                     continue;
                 }
@@ -141,13 +135,7 @@ pub(super) async fn apply_memories(
         {
             Ok(policy) => policy.unwrap_or_default().effective_max_reflection_depth(),
             Err(e) => {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    memory_id = %mem.id,
-                    "sync_push: governance policy unreadable for {}: {e}; \
-                     refusing the write (#4043 fail-closed)",
-                    mem.namespace
-                );
+                tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %mem.id, "sync_push: governance policy unreadable for {}: {e}; refusing the write (#4043 fail-closed)", mem.namespace);
                 counters.skipped += 1;
                 continue;
             }
@@ -333,12 +321,8 @@ pub(super) async fn apply_memories(
         {
             Ok(root) => root,
             Err(e) => {
-                tracing::warn!(
-                    target: crate::federation::inbound_taint::TRACE_TARGET,
-                    memory_id = %to_insert.id,
-                    error = %e,
-                    "sync_push (postgres): ancestor taint check failed"
-                );
+                const M_SPM_03: &str = "sync_push (postgres): ancestor taint check failed";
+                tracing::warn!(target: crate::federation::inbound_taint::TRACE_TARGET, memory_id = %to_insert.id, error = %e, "{M_SPM_03}");
                 None
             }
         };
@@ -366,15 +350,8 @@ pub(super) async fn apply_memories(
             ) {
                 Ok(()) => {}
                 Err(crate::quotas::QuotaCheckError::Quota(q)) => {
-                    tracing::warn!(
-                        target: "federation::quota",
-                        peer = %env.body.sender_agent_id,
-                        attribute_agent = %attribute_agent,
-                        limit = q.limit.as_str(),
-                        current = q.current,
-                        max = q.max,
-                        "sync_push (postgres): per-agent quota exceeded"
-                    );
+                    const M_SPM_04: &str = "sync_push (postgres): per-agent quota exceeded";
+                    tracing::warn!(target: "federation::quota", peer = %env.body.sender_agent_id, attribute_agent = %attribute_agent, limit = q.limit.as_str(), current = q.current, max = q.max, "{M_SPM_04}");
                     // v0.7.0 #1099 (SR-1 #4, HIGH) — sign with daemon
                     // key on the postgres-path quota-refusal audit row.
                     let _ = crate::signed_events::append_signed_event(
@@ -406,10 +383,9 @@ pub(super) async fn apply_memories(
                     break;
                 }
                 Err(crate::quotas::QuotaCheckError::Sql(e)) => {
-                    tracing::warn!(
-                        "sync_push (postgres): quota substrate read failed for {}: {e}",
-                        attribute_agent
-                    );
+                    const M_SPM_QUOTA: &str =
+                        "sync_push (postgres): quota substrate read failed for";
+                    tracing::warn!("{M_SPM_QUOTA} {attribute_agent}: {e}");
                     counters.skipped += 1;
                     continue;
                 }
@@ -490,13 +466,9 @@ pub(super) async fn apply_memories(
                         )
                         .await
                 {
-                    tracing::warn!(
-                        target: crate::federation::inbound_taint::TRACE_TARGET,
-                        memory_id = %applied_id,
-                        contaminated_from = %root,
-                        error = %e,
-                        "sync_push (postgres): post-apply ancestor taint stamp failed"
-                    );
+                    const M_SPM_06: &str =
+                        "sync_push (postgres): post-apply ancestor taint stamp failed";
+                    tracing::warn!(target: crate::federation::inbound_taint::TRACE_TARGET, memory_id = %applied_id, contaminated_from = %root, error = %e, "{M_SPM_06}");
                 }
                 // v1.0.0 R19/A3 (#1948) — route-OUT dequarantine-on-attest
                 // (postgres twin). `PostgresStore::merge_inbound` reads the
@@ -524,13 +496,8 @@ pub(super) async fn apply_memories(
                 {
                     // The merge is committed; the row simply stays
                     // quarantined (fail closed) — surface it, never swallow.
-                    tracing::warn!(
-                        target: ATTESTATION_TRACE_TARGET,
-                        memory_id = %target,
-                        error = %e,
-                        "sync_push (postgres): route-OUT dequarantine-on-attest failed; \
-                         row stays quarantined (#1948/#3901)"
-                    );
+                    const M_SPM_07: &str = "sync_push (postgres): route-OUT dequarantine-on-attest failed; row stays quarantined (#1948/#3901)";
+                    tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %target, error = %e, "{M_SPM_07}");
                 }
                 // #3631 — wake the local recipient when this apply delivered
                 // an inbox message it has not seen (postgres twin).
@@ -575,15 +542,8 @@ pub(super) async fn apply_memories(
                     // never poisoned. Degrade, never corrupt.
                     let shipped_fp = crate::embeddings::embedding_space_fingerprint(&se.model);
                     if receiver_fp.as_deref() != Some(shipped_fp.as_str()) {
-                        tracing::warn!(
-                            target: ATTESTATION_TRACE_TARGET,
-                            memory_id = %applied_id,
-                            peer_id = %env.body.sender_agent_id,
-                            shipped_fingerprint = %shipped_fp,
-                            local_fingerprint = %receiver_fp.as_deref().unwrap_or("<none>"),
-                            "sync_push (postgres): refusing foreign-embedding-model shipped \
-                             vector (#2168) — deferring local re-embed under the local model"
-                        );
+                        const M_SPM_08: &str = "sync_push (postgres): refusing foreign-embedding-model shipped vector (#2168) — deferring local re-embed under the local model";
+                        tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %applied_id, peer_id = %env.body.sender_agent_id, shipped_fingerprint = %shipped_fp, local_fingerprint = %receiver_fp.as_deref().unwrap_or("<none>"), "{M_SPM_08}");
                         return None;
                     }
                     // #1584 (SEC) — finite + L2-norm the accepted
@@ -603,10 +563,12 @@ pub(super) async fn apply_memories(
                             .update_embedding(env.ctx, &applied_id, Some(&vector), &claimed_space)
                             .await
                         {
-                            tracing::warn!(
-                                "sync_push (postgres): storing shipped embedding failed \
-                                 for {applied_id} (model {model}): {e} — deferring local embed",
-                            );
+                            const M_SPM_EMB_A: &str =
+                                "sync_push (postgres): storing shipped embedding failed for";
+                            const M_SPM_EMB_B: &str = "— deferring local embed";
+                            let (a, m, b) = (M_SPM_EMB_A, model, M_SPM_EMB_B);
+                            let id = &applied_id;
+                            tracing::warn!("{a} {id} (model {m}): {e} {b}");
                             counters.deferred_embed.push((
                                 applied_id.clone(),
                                 crate::embeddings::embedding_document(&mem.title, &mem.content),

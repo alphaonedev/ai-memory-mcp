@@ -286,9 +286,6 @@ fn fan_out_unreadable(app: &AppState, id: &str) -> bool {
         return false;
     }
     a2a::note_replication_pending();
-    tracing::warn!(
-        target: "a2a",
-        "a2a message {id} stored locally; not fanned out, replication is pending"
-    );
+    tracing::warn!(target: "a2a", "a2a message {id} stored locally; not fanned out, replication is pending");
     true
 }

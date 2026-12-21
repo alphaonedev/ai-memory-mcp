@@ -61,10 +61,10 @@ pub(super) fn apply_inbound_coordination(
             continue;
         }
         if signal_wire_signature_forged(sig) {
-            tracing::warn!(
-                "sync_push: signal {} has an invalid signature — skipping (forged)",
-                sig.id
-            );
+            const M_PCO_SIG_A: &str = "sync_push: signal";
+            const M_PCO_SIG_B: &str = "has an invalid signature — skipping (forged)";
+            let id = &sig.id;
+            tracing::warn!("{M_PCO_SIG_A} {id} {M_PCO_SIG_B}");
             skipped += 1;
             continue;
         }
@@ -289,10 +289,9 @@ pub(super) fn apply_inbound_coordination(
                 }
             }
             verdict => {
-                tracing::warn!(
-                    "sync_push: action transition {} refused ({verdict:?})",
-                    op.action_id
-                );
+                const M_PCO_ACT: &str = "sync_push: action transition";
+                let id = &op.action_id;
+                tracing::warn!("{M_PCO_ACT} {id} refused ({verdict:?})");
                 skipped += 1;
             }
         }
@@ -355,13 +354,7 @@ pub(super) fn apply_inbound_coordination(
                     // Fail CLOSED: an unresolvable existence probe cannot be
                     // reported as "provably no local row" — that is exactly the
                     // input the stored-vs-claimed relocate bypass needs.
-                    tracing::warn!(
-                        target: ATTESTATION_TRACE_TARGET,
-                        checkpoint_id = %cp.id,
-                        "sync_push: checkpoint namespace-scope pre-resolve failed for {}: {e}; \
-                         refusing the resolution (#2708 fail-closed)",
-                        cp.id
-                    );
+                    tracing::warn!(target: ATTESTATION_TRACE_TARGET, checkpoint_id = %cp.id, "sync_push: checkpoint namespace-scope pre-resolve failed for {}: {e}; refusing the resolution (#2708 fail-closed)", cp.id);
                     skipped += 1;
                     continue;
                 }
@@ -422,12 +415,8 @@ pub(super) fn apply_inbound_coordination(
                     }
                     Ok(crate::checkpoints::InboundResolutionOutcome::Noop) => noop += 1,
                     Ok(crate::checkpoints::InboundResolutionOutcome::Conflict) => {
-                        tracing::warn!(
-                            target: ATTESTATION_TRACE_TARGET,
-                            checkpoint_id = %cp.id,
-                            "sync_push: inbound checkpoint resolution conflicts with a different \
-                             local resolution — first-resolution-wins, keeping local (#1936)"
-                        );
+                        const M_PCO_04: &str = "sync_push: inbound checkpoint resolution conflicts with a different local resolution — first-resolution-wins, keeping local (#1936)";
+                        tracing::warn!(target: ATTESTATION_TRACE_TARGET, checkpoint_id = %cp.id, "{M_PCO_04}");
                         checkpoints_conflicted += 1;
                         skipped += 1;
                     }
@@ -439,32 +428,20 @@ pub(super) fn apply_inbound_coordination(
                         // re-anchor). A wire-reachable `/sync/push` MUST NOT steer
                         // the substrate's own audit-signal spine — per-item skip,
                         // the batch survives.
-                        tracing::warn!(
-                            target: ATTESTATION_TRACE_TARGET,
-                            checkpoint_id = %cp.id,
-                            condition_type = %cp.condition_type.as_str(),
-                            namespace = %cp.namespace,
-                            "sync_push: refusing inbound resolution of a substrate-reserved \
-                             checkpoint anchor (L5 audit-signal poisoning, #2708-sibling); \
-                             skipping this entry, batch survives"
-                        );
+                        const M_PCO_05: &str = "sync_push: refusing inbound resolution of a substrate-reserved checkpoint anchor (L5 audit-signal poisoning, #2708-sibling); skipping this entry, batch survives";
+                        tracing::warn!(target: ATTESTATION_TRACE_TARGET, checkpoint_id = %cp.id, condition_type = %cp.condition_type.as_str(), namespace = %cp.namespace, "{M_PCO_05}");
                         skipped += 1;
                     }
                     Err(e) => {
-                        tracing::warn!(
-                            "sync_push: checkpoint resolution apply failed for {}: {e}",
-                            cp.id
-                        );
+                        const M_PCO_CP: &str = "sync_push: checkpoint resolution apply failed for";
+                        let id = &cp.id;
+                        tracing::warn!("{M_PCO_CP} {id}: {e}");
                         skipped += 1;
                     }
                 }
             }
             verdict => {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    checkpoint_id = %cp.id,
-                    "sync_push: inbound checkpoint resolution refused ({verdict:?}) (#1936)"
-                );
+                tracing::warn!(target: ATTESTATION_TRACE_TARGET, checkpoint_id = %cp.id, "sync_push: inbound checkpoint resolution refused ({verdict:?}) (#1936)");
                 skipped += 1;
             }
         }
@@ -561,19 +538,14 @@ pub(super) fn apply_inbound_coordination(
                     .downcast_ref::<crate::federation::ns_meta_ancestor_gate::FederatedBindRefused>()
                     .is_some() =>
             {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    "{}",
-                    crate::federation::ns_meta_ancestor_gate::ANCESTOR_GATE_SKIP_LOG
-                );
+                tracing::warn!(target: ATTESTATION_TRACE_TARGET, "{}", crate::federation::ns_meta_ancestor_gate::ANCESTOR_GATE_SKIP_LOG);
                 namespace_meta_refused += 1;
                 skipped += 1;
             }
             Err(e) => {
-                tracing::warn!(
-                    "sync_push: set_namespace_standard failed for {}: {e}",
-                    entry.namespace
-                );
+                const M_PCO_NS: &str = "sync_push: set_namespace_standard failed for";
+                let ns = &entry.namespace;
+                tracing::warn!("{M_PCO_NS} {ns}: {e}");
                 skipped += 1;
             }
         }

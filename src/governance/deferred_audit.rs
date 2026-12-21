@@ -200,33 +200,26 @@ pub fn recover_deferred_audit_with_opener(
                 if let Some(occurrence_id) = &ev.occurrence_id {
                     journal.acknowledge_locked(ev, occurrence_id, &mut usage)?;
                 }
-                tracing::warn!(
-                    occurrence_id = ?ev.occurrence_id,
-                    "recover_deferred_audit: event durably landed in DLQ"
-                );
+                const M_DAU_01: &str = "recover_deferred_audit: event durably landed in DLQ";
+                tracing::warn!(occurrence_id = ?ev.occurrence_id, "{M_DAU_01}");
             }
             Err(e) => {
                 unresolved = true;
-                tracing::warn!(
-                    occurrence_id = ?ev.occurrence_id,
-                    "recover_deferred_audit: sink append failed; retaining journal: {e:#}"
-                );
+                tracing::warn!(occurrence_id = ?ev.occurrence_id, "recover_deferred_audit: sink append failed; retaining journal: {e:#}");
                 break;
             }
         }
     }
     if unresolved {
-        tracing::warn!(
-            path = %shown(&journal_path),
-            "recover_deferred_audit: one or more records remain unresolved; journal retained"
-        );
+        const M_DAU_03: &str =
+            "recover_deferred_audit: one or more records remain unresolved; journal retained";
+        tracing::warn!(path = %shown(&journal_path), "{M_DAU_03}");
     } else {
         journal.truncate()?;
     }
     if recovered > 0 {
-        tracing::info!(
-            "recover_deferred_audit: replayed {recovered} pre-crash refusal(s) into signed_events"
-        );
+        const M_DAU_REC: &str = "recover_deferred_audit: replayed";
+        tracing::info!("{M_DAU_REC} {recovered} pre-crash refusal(s) into signed_events");
     }
     Ok(recovered)
 }
@@ -361,19 +354,19 @@ pub fn deferred_audit_journal_path(db_path: &Path) -> PathBuf {
 fn open_recovered_journal(db_path: &Path, opener: DbOpener) -> Option<Arc<DeferredAuditJournal>> {
     let journal_path = deferred_audit_journal_path(db_path);
     if let Err(e) = recover_deferred_audit_with_opener(&journal_path, db_path, opener) {
-        tracing::error!(
-            "deferred-audit boot recovery failed for {}; audit delivery is FAIL-CLOSED: {e:#}",
-            shown(&journal_path)
-        );
+        const M_DAU_FAIL_A: &str = "deferred-audit boot recovery failed for";
+        const M_DAU_FAIL_B: &str = "audit delivery is FAIL-CLOSED:";
+        let p = shown(&journal_path);
+        tracing::error!("{M_DAU_FAIL_A} {p}; {M_DAU_FAIL_B} {e:#}");
         return None;
     }
     match DeferredAuditJournal::open(&journal_path) {
         Ok(journal) => Some(Arc::new(journal)),
         Err(e) => {
-            tracing::error!(
-                "deferred-audit journal open failed for {}; audit delivery is FAIL-CLOSED: {e:#}",
-                shown(&journal_path)
-            );
+            const M_DAU_OPEN_A: &str = "deferred-audit journal open failed for";
+            const M_DAU_OPEN_B: &str = "audit delivery is FAIL-CLOSED:";
+            let p = shown(&journal_path);
+            tracing::error!("{M_DAU_OPEN_A} {p}; {M_DAU_OPEN_B} {e:#}");
             None
         }
     }

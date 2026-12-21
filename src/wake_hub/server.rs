@@ -106,20 +106,19 @@ impl WakeHub {
     /// listener with the reactor).
     pub fn bind(cfg: HubConfig, deps: HubDeps) -> Result<Self> {
         let probe = assert_peer_credentials_available()?;
-        tracing::info!(
-            uid = probe.uid,
-            pid = ?probe.pid,
-            "wake-hub: peer credentials (uid + pid) confirmed available on this platform"
-        );
+        const M_WHS_01: &str =
+            "wake-hub: peer credentials (uid + pid) confirmed available on this platform";
+        tracing::info!(uid = probe.uid, pid = ?probe.pid, "{M_WHS_01}");
 
         let fd_budget = configure_fd_limit(cfg.max_connections)?;
         if fd_budget.clamped {
-            tracing::warn!(
-                configured = cfg.max_connections,
-                ceiling = fd_budget.connection_ceiling,
-                soft = fd_budget.soft,
-                "wake-hub: connection ceiling LOWERED to fit RLIMIT_NOFILE"
+            const M_WHS_02: &str = "wake-hub: connection ceiling LOWERED to fit RLIMIT_NOFILE";
+            let (cfg_n, ceil, soft) = (
+                cfg.max_connections,
+                fd_budget.connection_ceiling,
+                fd_budget.soft,
             );
+            tracing::warn!(configured = cfg_n, ceiling = ceil, soft, "{M_WHS_02}");
         }
 
         let socket_path = cfg.socket_path.clone();
@@ -138,15 +137,8 @@ impl WakeHub {
         let permits = Arc::new(Semaphore::new(fd_budget.connection_ceiling));
         let (shutdown, _) = watch::channel(false);
         let state = Arc::new(HubState::new(cfg, deps));
-        tracing::info!(
-            socket = %socket_path.display(),
-            ceiling = fd_budget.connection_ceiling,
-            soft_nofile = fd_budget.soft,
-            hard_nofile = fd_budget.hard,
-            desired_nofile = fd_budget.desired,
-            drain_deadline_ms = DRAIN_DEADLINE_MS,
-            "wake-hub: listening"
-        );
+        const M_WHS_03: &str = "wake-hub: listening";
+        tracing::info!(socket = %socket_path.display(), ceiling = fd_budget.connection_ceiling, soft_nofile = fd_budget.soft, hard_nofile = fd_budget.hard, desired_nofile = fd_budget.desired, drain_deadline_ms = DRAIN_DEADLINE_MS, "{M_WHS_03}");
         Ok(Self {
             listener,
             state,
@@ -272,11 +264,9 @@ impl WakeHub {
 async fn drain(state: &Arc<HubState>, socket_path: &Path, shutdown_tx: &watch::Sender<bool>) {
     let _ = shutdown_tx.send(true);
     let asked = state.router().request_close_all();
-    tracing::info!(
-        sessions = asked,
-        deadline_ms = DRAIN_DEADLINE_MS,
-        "wake-hub: draining — no new connections, no content emitted"
-    );
+    const M_WHS_04: &str = "wake-hub: draining — no new connections, no content emitted";
+    let (s, d) = (asked, DRAIN_DEADLINE_MS);
+    tracing::info!(sessions = s, deadline_ms = d, "{M_WHS_04}");
 
     let deadline = tokio::time::Instant::now() + DRAIN_GRACE;
     while state.metrics.connections_current() > 0 && tokio::time::Instant::now() < deadline {
@@ -284,12 +274,8 @@ async fn drain(state: &Arc<HubState>, socket_path: &Path, shutdown_tx: &watch::S
     }
     let residual = state.metrics.connections_current();
     if residual > 0 {
-        tracing::warn!(
-            residual,
-            deadline_ms = DRAIN_DEADLINE_MS,
-            "wake-hub: drain deadline reached with connections still open; exiting anyway \
-             (a peer that stopped reading must not be able to hold the hub open forever)"
-        );
+        const M_WHS_05: &str = "wake-hub: drain deadline reached with connections still open; exiting anyway (a peer that stopped reading must not be able to hold the hub open forever)";
+        tracing::warn!(residual, deadline_ms = DRAIN_DEADLINE_MS, "{M_WHS_05}");
     }
     tracing::info!(socket = %socket_path.display(), residual, "wake-hub: stopped");
 }
@@ -340,12 +326,7 @@ async fn accept_loop(
             // Dropped in silence: no permit taken, no frame written, nothing
             // read. The peer learns only that the connection closed.
             state.metrics.denied_peer_cred();
-            tracing::warn!(
-                peer_uid = cred.uid,
-                peer_pid = ?cred.pid,
-                reason = deny.label(),
-                "wake-hub: peer DENIED — {deny}"
-            );
+            tracing::warn!(peer_uid = cred.uid, peer_pid = ?cred.pid, reason = deny.label(), "wake-hub: peer DENIED — {deny}");
             drop(stream);
             continue;
         }
@@ -447,10 +428,9 @@ fn remove_own_socket(path: &Path, ident: Option<SocketIdent>) {
         return;
     };
     if !meta.file_type().is_socket() {
-        tracing::warn!(
-            socket = %path.display(),
-            "wake-hub: the socket path no longer holds a socket; leaving it in place"
-        );
+        const M_WHS_07: &str =
+            "wake-hub: the socket path no longer holds a socket; leaving it in place";
+        tracing::warn!(socket = %path.display(), "{M_WHS_07}");
         return;
     }
     match (ident, socket_ident_of(path)) {
@@ -458,18 +438,12 @@ fn remove_own_socket(path: &Path, ident: Option<SocketIdent>) {
             let _ = std::fs::remove_file(path);
         }
         (Some(_), Some(_)) => {
-            tracing::warn!(
-                socket = %path.display(),
-                "wake-hub: the socket at this path is NOT the one this process created \
-                 (another hub has taken it over); leaving it in place"
-            );
+            const M_WHS_08: &str = "wake-hub: the socket at this path is NOT the one this process created (another hub has taken it over); leaving it in place";
+            tracing::warn!(socket = %path.display(), "{M_WHS_08}");
         }
         _ => {
-            tracing::warn!(
-                socket = %path.display(),
-                "wake-hub: could not establish socket ownership; leaving it in place for \
-                 the next start-up probe to clear"
-            );
+            const M_WHS_09: &str = "wake-hub: could not establish socket ownership; leaving it in place for the next start-up probe to clear";
+            tracing::warn!(socket = %path.display(), "{M_WHS_09}");
         }
     }
 }

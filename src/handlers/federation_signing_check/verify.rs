@@ -55,13 +55,8 @@ pub(super) async fn verify_push_signature_with_key(
                 fed_signing::verify_header(Some(sig), body_bytes, pk)
             };
             if let Err(e) = verify_result {
-                tracing::warn!(
-                    target: crate::federation::SIGNING_TRACE_TARGET,
-                    tag = e.tag(),
-                    peer_id = %peer_id.unwrap_or(""),
-                    remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG,
-                    "sync_push: X-Memory-Sig verification failed"
-                );
+                const M_VER_01: &str = "sync_push: X-Memory-Sig verification failed";
+                tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, tag = e.tag(), peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_01}");
                 return Some(
                     (
                         StatusCode::UNAUTHORIZED,
@@ -76,12 +71,9 @@ pub(super) async fn verify_push_signature_with_key(
             nonce::nonce_freshness_gate(route, nonce_header, pk, peer_id, nonce_authority).await
         }
         (Some(_), None) => {
-            tracing::warn!(
-                target: crate::federation::SIGNING_TRACE_TARGET,
-                peer_id = %peer_id.unwrap_or(""),
-                remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG,
-                "sync_push: X-Memory-Sig present but no enrolled public key for peer-id"
-            );
+            const M_VER_02: &str =
+                "sync_push: X-Memory-Sig present but no enrolled public key for peer-id";
+            tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_02}");
             Some(
                 (
                     StatusCode::UNAUTHORIZED,
@@ -94,12 +86,8 @@ pub(super) async fn verify_push_signature_with_key(
             )
         }
         (None, Some(_)) => {
-            tracing::warn!(
-                target: crate::federation::SIGNING_TRACE_TARGET,
-                peer_id = %peer_id.unwrap_or(""),
-                remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG,
-                "sync_push: enrolled peer omitted X-Memory-Sig header"
-            );
+            const M_VER_03: &str = "sync_push: enrolled peer omitted X-Memory-Sig header";
+            tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_03}");
             Some(
                 (
                     StatusCode::UNAUTHORIZED,
@@ -120,12 +108,8 @@ pub(super) async fn verify_push_signature_with_key(
             // window that accepts unenrolled peers on this SAME arm.
             // 5-agent vote (memory `4d3ea1c5`) fixed the flip.
             if require_peer_enrollment_enabled() && !allow_unenrolled_peers_enabled() {
-                tracing::warn!(
-                    target: crate::federation::SIGNING_TRACE_TARGET,
-                    peer_id = %peer_id.unwrap_or(""),
-                    remediation = crate::handlers::federation_wire_notes::remediation::PEER_ENROLLMENT,
-                    "sync_push: refusing unenrolled peer-id (peer enrollment required, v0.8 secure default #1789)"
-                );
+                const M_VER_04: &str = "sync_push: refusing unenrolled peer-id (peer enrollment required, v0.8 secure default #1789)";
+                tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::PEER_ENROLLMENT, "{M_VER_04}");
                 return Some(
                     (
                         StatusCode::UNAUTHORIZED,
@@ -137,11 +121,9 @@ pub(super) async fn verify_push_signature_with_key(
                         .into_response(),
                 );
             }
-            tracing::warn!(
-                target: crate::federation::SIGNING_TRACE_TARGET,
-                peer_id = %peer_id.unwrap_or(""),
-                "sync_push: unsigned (no enrolled key for peer-id) — strict enforcement skipped"
-            );
+            const M_VER_05: &str =
+                "sync_push: unsigned (no enrolled key for peer-id) — strict enforcement skipped";
+            tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), "{M_VER_05}");
             None
         }
     }
@@ -263,13 +245,8 @@ pub(super) async fn verify_get_signature_with_key(
                 fed_signing::verify_header(Some(sig), &canonical, pk)
             };
             if let Err(e) = verify_result {
-                tracing::warn!(
-                    target: crate::federation::SIGNING_TRACE_TARGET,
-                    tag = e.tag(),
-                    peer_id = %peer_id.unwrap_or(""),
-                    remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG,
-                    "sync_since: X-Memory-Sig verification failed"
-                );
+                const M_VER_06: &str = "sync_since: X-Memory-Sig verification failed";
+                tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, tag = e.tag(), peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_06}");
                 return Err((
                     StatusCode::UNAUTHORIZED,
                     Json(json!({
@@ -287,12 +264,9 @@ pub(super) async fn verify_get_signature_with_key(
             }
         }
         (Some(_), None) => {
-            tracing::warn!(
-                target: crate::federation::SIGNING_TRACE_TARGET,
-                peer_id = %peer_id.unwrap_or(""),
-                remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG,
-                "sync_since: X-Memory-Sig present but no enrolled public key for peer-id (#1031)"
-            );
+            const M_VER_07: &str =
+                "sync_since: X-Memory-Sig present but no enrolled public key for peer-id (#1031)";
+            tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_07}");
             Err((
                 StatusCode::UNAUTHORIZED,
                 Json(json!({
@@ -303,12 +277,8 @@ pub(super) async fn verify_get_signature_with_key(
                 .into_response())
         }
         (None, Some(_)) => {
-            tracing::warn!(
-                target: crate::federation::SIGNING_TRACE_TARGET,
-                peer_id = %peer_id.unwrap_or(""),
-                remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG,
-                "sync_since: enrolled peer omitted X-Memory-Sig header (#1031)"
-            );
+            const M_VER_08: &str = "sync_since: enrolled peer omitted X-Memory-Sig header (#1031)";
+            tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_08}");
             Err((
                 StatusCode::UNAUTHORIZED,
                 Json(json!({
@@ -327,12 +297,8 @@ pub(super) async fn verify_get_signature_with_key(
             // window that accepts unenrolled peers on this SAME arm.
             // 5-agent vote (memory `4d3ea1c5`) fixed the flip.
             if require_peer_enrollment_enabled() && !allow_unenrolled_peers_enabled() {
-                tracing::warn!(
-                    target: crate::federation::SIGNING_TRACE_TARGET,
-                    peer_id = %peer_id.unwrap_or(""),
-                    remediation = crate::handlers::federation_wire_notes::remediation::PEER_ENROLLMENT,
-                    "sync_since: refusing unenrolled peer-id (peer enrollment required, v0.8 secure default #1789)"
-                );
+                const M_VER_09: &str = "sync_since: refusing unenrolled peer-id (peer enrollment required, v0.8 secure default #1789)";
+                tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::PEER_ENROLLMENT, "{M_VER_09}");
                 return Err((
                     StatusCode::UNAUTHORIZED,
                     Json(json!({
@@ -342,11 +308,9 @@ pub(super) async fn verify_get_signature_with_key(
                 )
                     .into_response());
             }
-            tracing::warn!(
-                target: crate::federation::SIGNING_TRACE_TARGET,
-                peer_id = %peer_id.unwrap_or(""),
-                "sync_since: unsigned (no enrolled key for peer-id) — strict enforcement skipped"
-            );
+            const M_VER_10: &str =
+                "sync_since: unsigned (no enrolled key for peer-id) — strict enforcement skipped";
+            tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), "{M_VER_10}");
             Ok(GetSignatureOutcome::Unverified)
         }
     }
