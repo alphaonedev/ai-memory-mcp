@@ -2759,7 +2759,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "03226bb38ddffcc8eda3eb9bbe0dc353",
         "767f82032df6099c59b7657cd606c7c0",
         "e96d4508328d23dd598677ff1b779cd2",
-        "c6fd0a45af1ebfdc7d1a97e7e92e7239",
+        "a0d13d623881a1b8084b212d3a482597",
         "bda7f6f40f95bb16d6574d848090c105",
     ]),
     ("tests/it_sqlite_a2a_coord/signed_events_fresh_store_signs_3354.rs", &[

@@ -395,11 +395,13 @@ fn run_ai_memory(
     args: &[&str],
 ) -> std::process::Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
-    cmd.env("AI_MEMORY_NO_CONFIG", "1").envs(
-        home_sandbox::child_env(sandbox_dir)
-            .into_iter()
-            .map(|(k, v)| (k, v.into_os_string())),
-    );
+    cmd.env("AI_MEMORY_NO_CONFIG", "1")
+        .env_remove("AI_MEMORY_AUDIT_SIGNING_KEY_FILE")
+        .envs(
+            home_sandbox::child_env(sandbox_dir)
+                .into_iter()
+                .map(|(k, v)| (k, v.into_os_string())),
+        );
     for &(k, v) in extra_env {
         cmd.env(k, v);
     }

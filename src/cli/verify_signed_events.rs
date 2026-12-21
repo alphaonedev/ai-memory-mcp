@@ -355,21 +355,6 @@ pub fn run(
                     report.rows_checked,
                 )
                 .context(CTX_WRITE_CHAIN_REPORT)?;
-                for d in &report.signature_failure_details {
-                    let event_type = d.event_type.replace(['\r', '\n'], " ");
-                    let agent_id = d.agent_id.replace(['\r', '\n'], " ");
-                    writeln!(
-                        out.stdout,
-                        "verify-signed-events-chain DETAIL: sequence={} event_type={} \
-                         agent_id={} reason={} hint={}",
-                        d.sequence,
-                        event_type,
-                        agent_id,
-                        d.reason.reason(),
-                        signature_failure_remediation(d.reason),
-                    )
-                    .context(CTX_WRITE_CHAIN_REPORT)?;
-                }
             } else {
                 let where_ = report
                     .chain_break
@@ -379,6 +364,19 @@ pub fn run(
                     "verify-signed-events-chain FAIL: chain break at sequence={where_} \
                      ({} row(s) walked)",
                     report.rows_checked,
+                )
+                .context(CTX_WRITE_CHAIN_REPORT)?;
+            }
+            for d in &report.signature_failure_details {
+                writeln!(
+                    out.stdout,
+                    "verify-signed-events-chain DETAIL: sequence={} event_type={} \
+                     agent_id={} reason={} hint={}",
+                    d.sequence,
+                    crate::cli::verify::Printed::field(&d.event_type),
+                    crate::cli::verify::Printed::field(&d.agent_id),
+                    d.reason.reason(),
+                    signature_failure_remediation(d.reason),
                 )
                 .context(CTX_WRITE_CHAIN_REPORT)?;
             }
@@ -631,7 +629,7 @@ mod tests {
             let conn = crate::db::open(&path).expect("open");
             let mut ev = SignedEvent {
                 id: uuid::Uuid::new_v4().to_string(),
-                agent_id: "bot-a\nforged-line".to_string(),
+                agent_id: "bot-a\n\x1b[2K\u{2028}forged-line".to_string(),
                 event_type: crate::signed_events::event_types::SUBSTRATE_CRYPTO_ERASE.to_string(),
                 payload_hash: payload_hash(b"erase-1"),
                 signature: Some(vec![0u8; 64]),
@@ -666,7 +664,7 @@ mod tests {
         let detail = &wire["signature_failure_details"][0];
         assert_eq!(detail["sequence"], 1);
         assert_eq!(detail["event_type"], "substrate.crypto_erase");
-        assert_eq!(detail["agent_id"], "bot-a\nforged-line");
+        assert_eq!(detail["agent_id"], "bot-a\n\x1b[2K\u{2028}forged-line");
         assert_eq!(detail["reason"], "daemon_signature_invalid");
         assert!(
             detail["remediation"]
@@ -697,8 +695,16 @@ mod tests {
         );
         assert!(rendered.contains("--audit-pubkey"), "{rendered}");
         assert!(
-            !rendered.contains("\nforged-line"),
-            "newline must be sanitized in text output: {rendered}"
+            !rendered.contains("\nforged-line")
+                && !rendered.contains('\x1b')
+                && !rendered.contains('\u{2028}'),
+            "control/ANSI/hidden chars must be escaped in text output: {rendered}"
+        );
+        assert!(
+            rendered.contains("\\u{a}")
+                && rendered.contains("\\u{1b}")
+                && rendered.contains("\\u{2028}"),
+            "expected Printed::field escapes in text output: {rendered}"
         );
     }
 

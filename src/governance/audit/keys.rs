@@ -618,16 +618,12 @@ pub fn load_enrolled_witness_pubkey() -> Result<Option<VerifyingKey>> {
 mod shared_audit_key_10802_tests {
     use super::*;
 
+    #[cfg(unix)]
     fn write_key_file(path: &Path, bytes: &[u8], mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
         std::fs::write(path, bytes).expect("write key file");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-                .expect("set key file mode");
-        }
-        #[cfg(not(unix))]
-        let _ = mode;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("set key file mode");
     }
 
     #[test]
