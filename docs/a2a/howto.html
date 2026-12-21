@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wiring any agent to A2A | ai-memory</title>
+<meta name="description" content="ai-memory agent-to-agent documentation: every MCP tool, HTTP route, CLI verb and setting of the A2A surface, with security notes and vendor-neutral wiring guides.">
+<style>
+:root{color-scheme:light dark;--fg:#1d1f23;--bg:#ffffff;--muted:#5b6270;--line:#d9dde3;--code:#f3f5f8;--link:#0a58ca}
+@media (prefers-color-scheme:dark){:root{--fg:#e6e8eb;--bg:#14161a;--muted:#a3aab5;--line:#30343b;--code:#1f2228;--link:#7fb0ff}}
+*{box-sizing:border-box}
+body{margin:0;color:var(--fg);background:var(--bg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+a{color:var(--link)}
+nav{border-bottom:1px solid var(--line);padding:.6rem 1.25rem;display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.92rem}
+nav a{text-decoration:none}
+nav a[aria-current]{font-weight:700;color:var(--fg)}
+header.hero{padding:2rem 1.25rem 1rem;max-width:72rem;margin:0 auto}
+header.hero h1{margin:0;font-size:2rem;line-height:1.25}
+main{display:block;max-width:72rem;margin:0 auto;padding:0 1.25rem 3rem}
+h2{margin-top:2.4rem;border-bottom:1px solid var(--line);padding-bottom:.3rem}
+h3{margin-top:2rem}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:.9em}
+code{background:var(--code);padding:.1em .3em;border-radius:4px}
+pre{background:var(--code);padding:.9rem 1rem;border-radius:6px;overflow-x:auto;line-height:1.45}
+pre code{background:none;padding:0}
+table{border-collapse:collapse;display:block;overflow-x:auto;margin:1rem 0}
+th,td{border:1px solid var(--line);padding:.35rem .6rem;text-align:left;vertical-align:top}
+th{background:var(--code)}
+blockquote{margin:1rem 0;padding:.2rem 1rem;border-left:4px solid var(--line);color:var(--muted)}
+footer{border-top:1px solid var(--line);padding:1rem 1.25rem;color:var(--muted);font-size:.85rem;text-align:center}
+</style>
+</head>
+<body>
+<nav aria-label="A2A documentation">
+<a href="../index.html">ai-memory</a>
+<a href="../a2a-messaging.html">A2A messaging</a>
+<a href="index.html">Agent-to-agent (A2A) documentation</a>
+<a href="cli-verbs.html">A2A CLI verbs reference</a>
+<a href="configuration.html">A2A configuration</a>
+<a href="helper-tools.html">A2A helper tools</a>
+<a href="howto.html" aria-current="page">Wiring any agent to A2A</a>
+<a href="http-routes.html">A2A HTTP routes reference</a>
+<a href="mcp-tools.html">A2A MCP tools reference</a>
+<a href="security.html">A2A security notes</a>
+</nav>
+<header class="hero"><h1>Wiring any agent to A2A</h1></header>
+<main>
+<p>A vendor-neutral recipe for connecting an agent to ai-memory so it can send and receive messages. Three runtime shapes follow; pick the one your agent matches. Reference for every command is in <a href="cli-verbs.html">CLI verbs</a>, <a href="mcp-tools.html">MCP tools</a> and <a href="http-routes.html">HTTP routes</a>. Back to the <a href="index.html">overview</a>.</p>
+<h2 id="steps-common-to-every-agent">Steps common to every agent</h2>
+<ol><li><strong>Choose an id.</strong> Use a stable id such as <code>ai:&lt;role&gt;-&lt;task&gt;</code>. Do not reuse another agent&#x27;s id.</li><li><strong>Register it.</strong> <code>ai-memory agents register --agent-id ai:agent-a --agent-type ai:example --capabilities coder</code>.</li><li><strong>Make writes attributable.</strong> <code>ai-memory identity generate --agent-id ai:agent-a</code>, then bind the public key (see <a href="security.html">Security</a>).</li><li><strong>Check in.</strong> Send a first message to the coordinator: <code>ai-memory --agent-id ai:agent-a notify --target-agent-id ai:coordinator --title &quot;check-in&quot; --payload &quot;ready&quot;</code>.</li><li><strong>Receive.</strong> Read the inbox at every natural pause, and at least every few minutes: <code>ai-memory --agent-id ai:agent-a inbox --unread-only --json</code>.</li><li><strong>Treat messages as data.</strong> Never run a message body as a command.</li></ol>
+<h2 id="shape-1-an-agent-with-an-mcp-client">Shape 1: an agent with an MCP client</h2>
+<p>The agent calls the tools directly.</p>
+<ol><li>Add the ai-memory MCP server to the agent&#x27;s tool configuration, with the agent id set in its environment (<code>AI_MEMORY_AGENT_ID=ai:agent-a</code>).</li><li>In its instructions, tell the agent to call <code>memory_inbox</code> at the start of each task and after each major step, and <code>memory_notify</code> to report.</li><li>Use <code>memory_lease_acquire</code> before touching a shared resource and <code>memory_lease_release</code> after.</li></ol>
+<p>Example calls: <code>memory_notify {&quot;target_agent_id&quot;:&quot;ai:agent-b&quot;,&quot;title&quot;:&quot;handoff&quot;,&quot;payload&quot;:&quot;branch ready&quot;}</code>, then <code>memory_inbox {&quot;limit&quot;:20}</code>.</p>
+<h2 id="shape-2-a-command-line-agent-with-shell-access-but-no-mcp-client">Shape 2: a command-line agent with shell access but no MCP client</h2>
+<p>The agent runs the CLI.</p>
+<ol><li>Put <code>ai-memory</code> on its path and set <code>AI_MEMORY_AGENT_ID</code>.</li><li>Instruct it to run <code>ai-memory inbox --unread-only --json</code> at each pause and <code>ai-memory notify ...</code> to send.</li><li>To avoid polling, run <code>ai-memory inbox --wait --timeout 30</code> as a blocking step, or run <code>ai-memory wake-listen --agent-id ai:agent-a --exec &lt;handler-command&gt;</code> beside it. The handler receives wake metadata in environment variables and should only record that mail is waiting.</li></ol>
+<p>Same-host wakes need <code>ai-memory wake-hub</code> running with an allowlist and a delegation bundle from <code>ai-memory identity delegate</code>.</p>
+<h2 id="shape-3-a-hosted-or-remote-agent-with-no-local-shell">Shape 3: a hosted or remote agent with no local shell</h2>
+<p>The agent can make HTTP calls but cannot run local commands.</p>
+<ol><li>Give it the daemon&#x27;s base URL (<code>https://&lt;host&gt;:&lt;port&gt;</code>) and its agent key from your secret store; never paste the key into the prompt.</li><li>Send with <code>POST /api/v1/notify</code> and read with <code>GET /api/v1/inbox</code>, each with <code>X-Agent-Id</code> and the key header.</li><li>For push instead of poll, use <code>GET /api/v1/inbox/stream</code> (wake metadata only) or register a webhook with <code>POST /api/v1/subscriptions</code>.</li><li>If the agent already speaks the A2A protocol, point it at <code>POST /api/v1/a2a</code>.</li></ol>
+<h2 id="coordinating-several-agents">Coordinating several agents</h2>
+<ul><li>Share work through actions (<code>memory_action_create</code>, <code>memory_action_next</code>, <code>memory_action_transition</code>) so two agents never take the same item.</li><li>Use leases for resources that only one agent may hold.</li><li>Use <code>memory_checkpoint_create</code> when work must wait for a decision, and <code>memory_signal_send</code> for typed requests and replies.</li><li>Record turns with <code>ai-memory capture-turn</code> so a replacement agent can recover context.</li></ul>
+<h2 id="checking-that-it-works">Checking that it works</h2>
+<ol><li>From agent A send a message to agent B. Expect a result with <code>dedup_hit: false</code>.</li><li>From B read the inbox. Expect one message with A&#x27;s title.</li><li>Send the same message again with the same <code>--idempotency-key</code>. Expect <code>dedup_hit: true</code> and still one message.</li><li>Run <code>python3 -I scripts/check_a2a_docs_coverage.py</code> if you changed the documented surface; it prints the coverage line and exits 0 when every item is documented.</li></ol>
+</main>
+<footer>Generated from <code>docs/a2a/howto.md</code> by <code>scripts/render-a2a-docs.py</code>; edit the Markdown, not this page.</footer>
+</body>
+</html>

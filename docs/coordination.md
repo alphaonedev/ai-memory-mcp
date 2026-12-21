@@ -245,4 +245,7 @@ DAG above has a cognitive counterpart in the memory store itself.
 These fields are additive, permissive options on the existing
 `memory_store` / `memory_update` requests — no new tool is introduced for
 Pillar-2.
+
+See also the [A2A reference set](a2a/index.html): every coordination tool,
+route and CLI verb with parameters, examples and errors.
 {% endraw %}
