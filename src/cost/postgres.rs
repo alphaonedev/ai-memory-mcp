@@ -18,8 +18,10 @@ use super::{
 use crate::models::Memory;
 
 /// Embedded Postgres DDL doc twin, sourced by `migrate_v93`.
-pub const MIGRATION_V93_POSTGRES: &str =
-    include_str!("../../migrations/postgres/0050_v93_token_cost_counters.sql");
+pub const MIGRATION_V93_POSTGRES: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0050_v93_token_cost_counters.sql"
+));
 
 /// Upsert both the namespace and lineage WRITE deltas in one statement
 /// (#10733 `PERF-4B`). `SCOPE_NAMESPACE` (`'namespace'`) and `SCOPE_LINEAGE`

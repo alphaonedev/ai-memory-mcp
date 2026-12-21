@@ -42,8 +42,10 @@ pub const MIGRATION_V102_ONCE_MARKER: &str = "-- @@v102-once@@";
 pub(crate) const TABLE_ARCHIVED_MEMORY_LINKS: &str = "archived_memory_links";
 
 /// Embedded Postgres DDL doc twin, applied by `PostgresStore::migrate_v96`.
-pub const MIGRATION_V96_POSTGRES: &str =
-    include_str!("../../migrations/postgres/0053_v96_embed_skip.sql");
+pub const MIGRATION_V96_POSTGRES: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0053_v96_embed_skip.sql"
+));
 
 /// Transactional teardown for the Postgres v96 embedding-dependent trigger.
 #[cfg(any(test, feature = "sal-postgres"))]

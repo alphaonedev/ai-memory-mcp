@@ -4321,8 +4321,10 @@ const GUARDED_MODS: [(&str, &str); 2] = [
 /// The macros that paste a file into the current one.
 const INCLUDE_MACROS: [&str; 3] = ["include", "include_str", "include_bytes"];
 
-/// The one `env!` variable an include path may use: it names this crate.
-const MANIFEST_DIR_VAR: &str = "CARGO_MANIFEST_DIR";
+/// The `env!` variables an include path may use as its root anchor:
+/// `CARGO_MANIFEST_DIR` (crate root) and `AI_MEMORY_WORKSPACE_ROOT`
+/// (workspace root pinned in `.cargo/config.toml`, #10749 Phase 3C).
+const ROOT_ANCHOR_VARS: [&str; 2] = ["CARGO_MANIFEST_DIR", "AI_MEMORY_WORKSPACE_ROOT"];
 
 /// A finding of the inclusion census: the guard file may be compiled once.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4348,7 +4350,8 @@ enum IncludeFinding {
         value: String,
     },
     /// An include macro whose argument is not a literal, `concat!` of
-    /// literals, or `env!("CARGO_MANIFEST_DIR")`.
+    /// literals, or an allowed root anchor (`CARGO_MANIFEST_DIR` /
+    /// `AI_MEMORY_WORKSPACE_ROOT`).
     IncludeNotLiteral { file: String, line: usize },
     /// `mod NAME;` for a guarded module outside its one file.
     ModElsewhere {
@@ -4510,7 +4513,8 @@ fn close_of(t: &[Tok], open: usize) -> Option<usize> {
 enum Piece {
     /// A string literal, escapes decoded.
     Lit(String),
-    /// `env!("CARGO_MANIFEST_DIR")`: the crate root.
+    /// `env!("CARGO_MANIFEST_DIR")` or `env!("AI_MEMORY_WORKSPACE_ROOT")`:
+    /// the crate/workspace root anchor.
     ManifestDir,
 }
 
@@ -4526,7 +4530,7 @@ fn piece_value(t: &[Tok]) -> Result<Piece, ValueError> {
                 && close.text == ")"
                 && var.kind == TokKind::Str =>
         {
-            if decode_str(&var.text)? == MANIFEST_DIR_VAR {
+            if ROOT_ANCHOR_VARS.contains(&decode_str(&var.text)?.as_str()) {
                 Ok(Piece::ManifestDir)
             } else {
                 Err(ValueError::NotLiteral)
@@ -7890,6 +7894,18 @@ fn undecodable_and_not_literal_are_red_10204() {
         (
             "include_str!(\"readme.md\");\nlet path = 1;\nf(path = 2);\n",
             &[],
+        ),
+        (
+            "include_str!(concat!(env!(\"AI_MEMORY_WORKSPACE_ROOT\"), \"/migrations/sqlite/0010.sql\"));\n",
+            &[],
+        ),
+        (
+            "include_str!(concat!(env!(\"AI_MEMORY_WORKSPACE_ROOT\"), \"/env_guard.rs\"));\n",
+            &[IncludeFinding::Include {
+                file: String::new(),
+                line: 1,
+                value: String::new(),
+            }],
         ),
         (
             "#[doc = include_str!(\"../env_guard.rs\")]\nfn f() {}\n",
@@ -12140,5 +12156,41 @@ fn nested_attribute_inside_attribute_is_read_once_10352() {
             name: "FORM".into(),
             line: 3,
         }]
+    );
+}
+
+/// #10749 Phase 3C (Sec-L2): `.cargo/config.toml` must pin
+/// `[env].AI_MEMORY_WORKSPACE_ROOT` to `{ value = ".", relative = true, force = true }`
+/// so ambient shell variables cannot redirect compile-time workspace-root
+/// `include_str!` / `include_bytes!` paths away from this checkout.
+#[test]
+fn workspace_root_cargo_config_is_pinned_10749() {
+    let config_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(".cargo")
+        .join("config.toml");
+    let raw = fs::read_to_string(&config_path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", config_path.display()));
+    let doc: toml::Value =
+        toml::from_str(&raw).unwrap_or_else(|e| panic!("parse {}: {e}", config_path.display()));
+    let entry = doc
+        .get("env")
+        .and_then(toml::Value::as_table)
+        .and_then(|env_tbl| env_tbl.get("AI_MEMORY_WORKSPACE_ROOT"))
+        .and_then(toml::Value::as_table)
+        .expect(".cargo/config.toml must define [env].AI_MEMORY_WORKSPACE_ROOT as an inline table");
+    assert_eq!(
+        entry.get("value").and_then(toml::Value::as_str),
+        Some("."),
+        "AI_MEMORY_WORKSPACE_ROOT.value must pin the workspace root \".\""
+    );
+    assert_eq!(
+        entry.get("relative").and_then(toml::Value::as_bool),
+        Some(true),
+        "AI_MEMORY_WORKSPACE_ROOT.relative must be true"
+    );
+    assert_eq!(
+        entry.get("force").and_then(toml::Value::as_bool),
+        Some(true),
+        "AI_MEMORY_WORKSPACE_ROOT.force must be true so ambient env vars cannot override it"
     );
 }

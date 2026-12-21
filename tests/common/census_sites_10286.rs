@@ -1787,7 +1787,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("tests/it_pg_pool_core/store_url_env_guard_8168.rs", &[
         "316e9eac0e8ff889bf1a3715f917ffec",
         "316e9eac0e8ff889bf1a3715f917ffec",
-        "fe4018e733a9f111665029a946dd5a24",
+        "ff037c2d992b6521151f68469bb0eafa",
     ]),
     ("tests/it_pg_pool_core/store_url_fail_closed_2679.rs", &[
         "03226bb38ddffcc8eda3eb9bbe0dc353",

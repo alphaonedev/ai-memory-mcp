@@ -43,8 +43,10 @@ pub(super) fn register_valid_time_functions(conn: &Connection) -> rusqlite::Resu
 /// triggers and the surrounding bootstrap are idempotent — re-running
 /// `open` (which happens on every fresh `db::open` call) is a no-op
 /// after the first apply.
-pub(super) const CHECK_CONSTRAINT_TRIGGERS_SQLITE: &str =
-    include_str!("../../../migrations/sqlite/0023_v07_check_constraints.sql");
+pub(super) const CHECK_CONSTRAINT_TRIGGERS_SQLITE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/sqlite/0023_v07_check_constraints.sql"
+));
 
 /// #6106 — rusqlite appends the raw path to a `CannotOpen` failure message
 /// (`unable to open database file: <path>`), carries it in `InvalidPath`,

@@ -178,13 +178,76 @@ fn ident_pos(tokens: &[&str], mut i: usize) -> Option<usize> {
     tokens.get(i).map(|_| i)
 }
 
+/// Strip any trailing `//` comment outside string quotes from a single line.
+fn strip_line_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut in_str = false;
+    while i < bytes.len() {
+        if in_str {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            return &line[..i];
+        }
+        if bytes[i] == b'"' {
+            in_str = true;
+        }
+        i += 1;
+    }
+    line
+}
+
+/// Extract the repo-relative `migrations/...` path from string literals in a
+/// single comment-stripped line.
+fn migration_path_literal_in_line(line: &str) -> Option<String> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            i = start;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    let raw = &line[start..i];
+                    if let Some(idx) = raw.find("migrations/") {
+                        return Some(raw[idx..].to_string());
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
 /// `MIGRATION_* const name -> repo-relative migration .sql path`, read from the
 /// `include_str!` declarations at the top of the postgres adapter.
+///
+/// Handles single-line and multi-line `include_str!(...)` forms, including
+/// `concat!(env!("AI_MEMORY_WORKSPACE_ROOT"), "/migrations/postgres/...")`
+/// (#10749 Phase 3C) as well as legacy relative-path `include_str!("...")`.
 fn migration_const_files(src: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let mut pending: Option<String> = None;
+    let mut pending: Option<(String, bool)> = None;
     for line in src.lines() {
-        let t = line.trim();
+        let t = strip_line_comment(line).trim();
         let t_const = t
             .strip_prefix("pub(super) ")
             .or_else(|| t.strip_prefix("pub(crate) "))
@@ -193,16 +256,27 @@ fn migration_const_files(src: &str) -> BTreeMap<String, String> {
         if let Some(rest) = t_const.strip_prefix("const MIGRATION_")
             && let Some(colon) = rest.find(':')
         {
-            pending = Some(format!("MIGRATION_{}", rest[..colon].trim()));
+            pending = Some((format!("MIGRATION_{}", rest[..colon].trim()), false));
         }
-        if let (Some(name), Some(start)) = (pending.as_ref(), t.find("include_str!(\"")) {
-            let after = &t[start + "include_str!(\"".len()..];
-            if let Some(end) = after.find('"') {
-                let raw = &after[..end];
-                if let Some(idx) = raw.find("migrations/") {
-                    out.insert(name.clone(), raw[idx..].to_string());
-                }
-            }
+        let Some((name, seen_include)) = pending.as_mut() else {
+            continue;
+        };
+        let search_slice = if *seen_include {
+            Some(t)
+        } else if let Some(pos) = t.find("include_str!(") {
+            *seen_include = true;
+            Some(&t[pos + "include_str!(".len()..])
+        } else {
+            None
+        };
+        if let Some(slice) = search_slice
+            && let Some(rel) = migration_path_literal_in_line(slice)
+        {
+            out.insert(name.clone(), rel);
+            pending = None;
+            continue;
+        }
+        if t.ends_with(';') {
             pending = None;
         }
     }
@@ -302,9 +376,13 @@ fn scan_effects(text: &str, out: &mut ArmEffects) {
 /// executes. Deriving (rather than pinning) is what keeps the synthesised
 /// legacy shapes correct as new arms land: a v88 column is stripped from a v67
 /// synthesis automatically, with no list to update.
+/// Repo-relative root of the postgres store adapter (shared by the ladder
+/// scanner and its unit test so the path literal lives in one place).
+const PG_STORE_RS: &str = "src/store/postgres.rs";
+
 fn ladder_effects_by_version() -> BTreeMap<i32, ArmEffects> {
     const SUBMOD_ARM_MARKER: &str = "pub(super) async fn migrate_v";
-    let pg_rel = "src/store/postgres.rs";
+    let pg_rel = PG_STORE_RS;
     let src = read_repo(pg_rel);
 
     // Collect the main postgres store module plus any sibling child modules
@@ -1475,4 +1553,70 @@ fn scratch_plumbing_helpers_are_correct() {
     // A production-looking database must never parse as reapable.
     assert_eq!(scratch_created_at("ai_memory_test"), None);
     assert_eq!(scratch_created_at("ai_memory_ladder"), None);
+}
+
+/// #10749 Phase 3C: `migration_const_files` must resolve both legacy relative
+/// `include_str!("...")` forms and single-/multi-line
+/// `include_str!(concat!(env!("AI_MEMORY_WORKSPACE_ROOT"), "/migrations/..."))`
+/// forms, and discover every postgres migration constant from the live tree.
+#[test]
+fn migration_const_files_parses_workspace_root_and_legacy_forms() {
+    let fixture = [
+        "pub(super) const MIGRATION_V31_LEGACY: &str =",
+        "    include_str!(\"../../../migrations/postgres/0013_v0700_reflection_depth.sql\");",
+        "pub(super) const MIGRATION_V32_SINGLE: &str = include_str!(concat!(env!(\"AI_MEMORY_WORKSPACE_ROOT\"), \"/migrations/postgres/0014_v07_memory_links_relation_check.sql\"));",
+        "pub(super) const MIGRATION_V33_MULTI: &str = include_str!(concat!(",
+        "    env!(\"AI_MEMORY_WORKSPACE_ROOT\"),",
+        "    \"/migrations/postgres/0015_v07_signed_events_chain.sql\"",
+        "));",
+        "pub(super) const MIGRATION_NOT_AN_INCLUDE: &str = \"migrations/postgres/9999_ignored.sql\";",
+        "pub(super) const MIGRATION_COMMENTED: &str = \"x\"; // comment mentioning include_str!(",
+        "pub(super) const OTHER_NON_MIGRATION: &str = include_str!(concat!(env!(\"AI_MEMORY_WORKSPACE_ROOT\"), \"/migrations/postgres/0016_v07_offloaded_blobs.sql\"));",
+    ]
+    .join("\n");
+    let parsed = migration_const_files(&fixture);
+    let expected = BTreeMap::from([
+        (
+            "MIGRATION_V31_LEGACY".to_string(),
+            "migrations/postgres/0013_v0700_reflection_depth.sql".to_string(),
+        ),
+        (
+            "MIGRATION_V32_SINGLE".to_string(),
+            "migrations/postgres/0014_v07_memory_links_relation_check.sql".to_string(),
+        ),
+        (
+            "MIGRATION_V33_MULTI".to_string(),
+            "migrations/postgres/0015_v07_signed_events_chain.sql".to_string(),
+        ),
+    ]);
+    assert_eq!(parsed, expected);
+
+    // Live-tree check: every discovered postgres migration constant maps to an
+    // existing repo-relative `.sql` file under `migrations/postgres/`.
+    let pg_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(Path::new(PG_STORE_RS).with_extension(""));
+    let mut live_consts = BTreeMap::new();
+    for entry in std::fs::read_dir(&pg_dir).expect("read postgres module dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            let text = std::fs::read_to_string(&path).expect("read postgres submodule");
+            live_consts.extend(migration_const_files(&text));
+        }
+    }
+    assert!(
+        !live_consts.is_empty(),
+        "migration_const_files discovered zero postgres migration constants"
+    );
+    for (name, rel) in &live_consts {
+        assert!(
+            rel.starts_with("migrations/postgres/"),
+            "{name} resolved to unexpected path {rel}"
+        );
+        let full = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+        assert!(
+            full.is_file(),
+            "{name} points to missing file {}",
+            full.display()
+        );
+    }
 }
