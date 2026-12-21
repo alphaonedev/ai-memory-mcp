@@ -10304,7 +10304,7 @@ fn live_workspace_walk_and_crates_root_fail_closed_8168() {
                 base = Some(candidate);
                 break;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => panic!("create unique ws scratch dir {}: {e}", candidate.display()),
         }
     }
