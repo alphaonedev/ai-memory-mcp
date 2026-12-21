@@ -40,7 +40,23 @@ cd "$(dirname "$0")/.." || exit 2
 ALLOW=scripts/qc-allowlists/url-sink-redaction.txt
 FAIL=0
 SELF_TEST=0
-[ "${1:-}" = "--self-test" ] && SELF_TEST=1
+SCAN_ROOT="."
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --self-test) SELF_TEST=1; shift ;;
+    --root)
+      [ $# -ge 2 ] && [ -n "${2:-}" ] || { echo "url-sink-redaction: --root requires a directory" >&2; exit 2; }
+      if [ ! -d "$2" ] || ! SCAN_ROOT="$(cd "$2" 2>/dev/null && pwd)"; then
+        echo "url-sink-redaction: --root directory not accessible: $2" >&2
+        exit 2
+      fi
+      shift 2 ;;
+    --allowlist)
+      [ $# -ge 2 ] || { echo "url-sink-redaction: --allowlist requires a file" >&2; exit 2; }
+      ALLOW="$2"; shift 2 ;;
+    *) echo "url-sink-redaction: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
 
 # Sink call sites: the line opens a message-rendering macro, or a format! whose
 # statement is an error/context/note builder.
@@ -97,38 +113,134 @@ PYE
 }
 
 
-scan() { # $1 = root dir; prints "file:line  {binding}" per unredacted sink
+_check_tree_safe() {
+  local _dir="$1" _e
+  if [ -L "$_dir" ] || [ ! -d "$_dir" ] || [ ! -r "$_dir" ] || [ ! -x "$_dir" ]; then
+    return 1
+  fi
+  if ! find "$_dir" >/dev/null 2>&1; then
+    return 1
+  fi
+  while IFS= read -r -d '' _e; do
+    if [ -L "$_e" ]; then
+      return 1
+    elif [ -d "$_e" ]; then
+      if [ ! -r "$_e" ] || [ ! -x "$_e" ]; then
+        return 1
+      fi
+    elif [ -f "$_e" ]; then
+      if [ ! -r "$_e" ]; then
+        return 1
+      fi
+    else
+      return 1
+    fi
+  done < <(find "$_dir" -print0 2>/dev/null)
+  return 0
+}
+
+SCAN_ROOTS=()
+_discover_src_roots() {
+  local prefix="$1"
+  SCAN_ROOTS=()
+  local root_src="${prefix}src"
+  if ! _check_tree_safe "$root_src"; then
+    echo "url-sink-redaction: unreadable, symlinked, or missing source root at ${root_src}" >&2
+    return 2
+  fi
+  SCAN_ROOTS+=("$root_src")
+
+  local crates_dir="${prefix}crates"
+  if [ -L "$crates_dir" ]; then
+    echo "url-sink-redaction: symlink refused at ${crates_dir}" >&2
+    return 2
+  fi
+  if [ -e "$crates_dir" ]; then
+    if [ ! -d "$crates_dir" ] || [ ! -r "$crates_dir" ] || [ ! -x "$crates_dir" ]; then
+      echo "url-sink-redaction: ${crates_dir} is not a readable/searchable directory" >&2
+      return 2
+    fi
+    if ! find "$crates_dir" -mindepth 1 -maxdepth 1 >/dev/null 2>&1; then
+      echo "url-sink-redaction: cannot enumerate ${crates_dir}" >&2
+      return 2
+    fi
+    local member member_src
+    while IFS= read -r -d '' member; do
+      if [ -L "$member" ] || [ ! -d "$member" ] || [ ! -r "$member" ] || [ ! -x "$member" ]; then
+        echo "url-sink-redaction: invalid or unreadable crate entry ${member}" >&2
+        return 2
+      fi
+      member_src="${member}/src"
+      if [ -L "$member_src" ]; then
+        echo "url-sink-redaction: symlink refused at ${member_src}" >&2
+        return 2
+      fi
+      if [ -e "$member_src" ]; then
+        if ! _check_tree_safe "$member_src"; then
+          echo "url-sink-redaction: unreadable, symlinked, or non-directory crate source at ${member_src}" >&2
+          return 2
+        fi
+        SCAN_ROOTS+=("$member_src")
+      fi
+    done < <(find "$crates_dir" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+  fi
+  return 0
+}
+
+scan() { # $1 = root dir; prints "file:line  key" per unredacted sink
   local root=$1; [ "$root" = "." ] && root=""
-  grep -rnE "$SINK_RE" "${root:+$root/}src" --include=*.rs 2>/dev/null \
-    | grep -vE '^[^:]+:[0-9]+:\s*//' \
-    | while IFS= read -r hit; do
-        file=${hit%%:*}; rest=${hit#*:}; line=${rest%%:*}; text=${rest#*:}
-        # skip test modules: anything at/after `mod tests` in the file, and test paths
-        case "$file" in */tests/*|*/tests.rs|*_test.rs|*_tests.rs) continue;; esac
-        mt=$(grep -nE '^\s*(pub )?mod tests' "$file" | head -1 | cut -d: -f1)
-        [ -n "$mt" ] && [ "$line" -ge "$mt" ] && continue
-        # The template may sit on the sink line or on the next two continuation
-        # lines (a multi-line format!/anyhow! call). Take the first binding found.
-        tmpl=$(sed -n "${line},$((line+2))p" "$file")
-        bind=$(printf '%s' "$tmpl" | grep -oE "$BIND_RE" | head -1)
-        [ -z "$bind" ] && continue
-        # URL construction: placeholder immediately followed by a path/query char
-        printf '%s' "$tmpl" | grep -qE "$(printf '%s' "$bind" | sed 's/[][\.*^$?+(){}|\\]/\\&/g')[/?&]" && continue
-        # redaction on the same statement (line + 2 lines of context)
-        win=$(sed -n "$((line>2?line-2:1)),$((line+2))p" "$file")
-        printf '%s' "$win" | grep -qE "$SAFE_RE" && continue
-        # #3711 — spare a value rendered by crate::url_display (provenance, not name).
-        fnline=$(sed -n "1,${line}p" "$file" | grep -nE '^[[:space:]]*(pub(\([a-z]+\))? )?(async )?fn ' | tail -1 | cut -d: -f1)
-        ident=$(printf '%s' "$bind" | sed -E 's/^\{//; s/\}$//; s/:.*$//; s/\..*$//')
-        url_display_provenance "$file" "${fnline:-1}" "$line" "$ident" && continue
-        # Sink KIND: a log line (tracing / eprintln / println) versus an error or
-        # note string. Echo-direction validators return `error` text to the very
-        # caller that supplied the URL; a `log` line discloses it to everyone.
-        kind=error; printf '%s' "$text" | grep -qE '(trace|debug|info|warn|error)!\(|eprintln!\(|println!\(' && kind=log
-        # Enclosing fn: the nearest preceding `fn name(` — a stable key across line shifts.
-        fnname=$(sed -n "1,${line}p" "$file" | grep -oE '^\s*(pub(\([a-z]+\))? )?(async )?fn [A-Za-z_][A-Za-z0-9_]*' | tail -1 | grep -oE '[A-Za-z_][A-Za-z0-9_]*$')
-        echo "$file:$line  $file:${fnname:-?}:$kind:$bind"
-      done
+  local prefix="${root:+$root/}"
+  _discover_src_roots "$prefix" || return 2
+  local file rel_check grep_out grep_rc hit line text mt tmpl bind win fnline ident kind fnname
+  while IFS= read -r -d '' file; do
+    rel_check="$file"
+    [ -n "$prefix" ] && rel_check="${rel_check#"$prefix"}"
+    case "$rel_check" in
+      crates/*/src/*) rel_check="${rel_check#crates/*/src/}" ;;
+    esac
+    # skip test modules: anything at/after `mod tests` in the file, and test paths
+    case "$rel_check" in tests/*|*/tests/*|tests.rs|*/tests.rs|*_test.rs|*_tests.rs) continue;; esac
+    grep_out=""
+    grep_rc=0
+    grep_out=$(grep -nE -e "$SINK_RE" -- "$file" 2>/dev/null) || grep_rc=$?
+    if [ "$grep_rc" -ge 2 ]; then
+      echo "url-sink-redaction: grep failed on ${file} (rc=$grep_rc) — refusing to report clean" >&2
+      return 2
+    fi
+    [ "$grep_rc" -eq 1 ] && continue
+    mt=""
+    while IFS= read -r hit; do
+      [ -z "$hit" ] && continue
+      line=${hit%%:*}; text=${hit#*:}
+      printf '%s\n' "$text" | grep -qE '^[[:space:]]*//' && continue
+      if [ -z "$mt" ]; then
+        mt=$(grep -nE -e '^\s*(pub )?mod tests' -- "$file" | head -1 | cut -d: -f1)
+        [ -z "$mt" ] && mt=0
+      fi
+      [ "$mt" -gt 0 ] && [ "$line" -ge "$mt" ] && continue
+      # The template may sit on the sink line or on the next two continuation
+      # lines (a multi-line format!/anyhow! call). Take the first binding found.
+      tmpl=$(sed -n "${line},$((line+2))p" "$file")
+      bind=$(printf '%s' "$tmpl" | grep -oE "$BIND_RE" | head -1)
+      [ -z "$bind" ] && continue
+      # URL construction: placeholder immediately followed by a path/query char
+      printf '%s' "$tmpl" | grep -qE "$(printf '%s' "$bind" | sed 's/[][\.*^$?+(){}|\\]/\\&/g')[/?&]" && continue
+      # redaction on the same statement (line + 2 lines of context)
+      win=$(sed -n "$((line>2?line-2:1)),$((line+2))p" "$file")
+      printf '%s' "$win" | grep -qE "$SAFE_RE" && continue
+      # #3711 — spare a value rendered by crate::url_display (provenance, not name).
+      fnline=$(sed -n "1,${line}p" "$file" | grep -nE '^[[:space:]]*(pub(\([a-z]+\))? )?(async )?fn ' | tail -1 | cut -d: -f1)
+      ident=$(printf '%s' "$bind" | sed -E 's/^\{//; s/\}$//; s/:.*$//; s/\..*$//')
+      url_display_provenance "$file" "${fnline:-1}" "$line" "$ident" && continue
+      # Sink KIND: a log line (tracing / eprintln / println) versus an error or
+      # note string. Echo-direction validators return `error` text to the very
+      # caller that supplied the URL; a `log` line discloses it to everyone.
+      kind=error; printf '%s' "$text" | grep -qE '(trace|debug|info|warn|error)!\(|eprintln!\(|println!\(' && kind=log
+      # Enclosing fn: the nearest preceding `fn name(` — a stable key across line shifts.
+      fnname=$(sed -n "1,${line}p" "$file" | grep -oE '^\s*(pub(\([a-z]+\))? )?(async )?fn [A-Za-z_][A-Za-z0-9_]*' | tail -1 | grep -oE '[A-Za-z_][A-Za-z0-9_]*$')
+      echo "$file:$line  $file:${fnname:-?}:$kind:$bind"
+    done <<< "$grep_out"
+  done < <(find "${SCAN_ROOTS[@]}" -type f -name '*.rs' -print0 2>/dev/null)
 }
 
 judge() { # $1 = allowlist path; reads "file:line  key" lines on stdin; sets LIVE/PENDING/NOTICE/FAIL
@@ -139,6 +251,7 @@ judge() { # $1 = allowlist path; reads "file:line  key" lines on stdin; sets LIV
   # counted LIVE per issue, and an entry that no longer matches any live site is a NOTICE (stale) —
   # so the issue's acceptance test is "the specific key stops matching", not a count dropping.
   # A bare key line is still the ECHO allowlist (a `log` sink is never allowlistable that way).
+  mkdir -p "${TMPDIR:-.local-runs}"
   SEEN_PENDING=$(mktemp "${TMPDIR:-.local-runs}/url-sink-seen.XXXXXX")
   PER_ISSUE=""
   while IFS= read -r hit; do
@@ -215,14 +328,55 @@ RS
   spared_ctor=$(printf '%s' "$got" | grep -cE 'planted.rs:5 ')
   spared_redact=$(printf '%s' "$got" | grep -cE 'planted.rs:6 ')
   spared_render=$(printf '%s' "$got" | grep -cE 'planted.rs:9 .*\{url_display\}')
-  if [ "$rej_3667" -ge 1 ] && [ "$rej_alias" -ge 1 ] && [ "$spared_ctor" -eq 0 ] && [ "$spared_redact" -eq 0 ] && [ "$spared_render" -eq 0 ] && [ "$ledger_ok" -eq 1 ]; then
-    echo "url-sink-redaction self-test: PASS (rejects the #3667 raw-URL shape AND an aliased non-url_display leak; spares construction, the redacted alias, and a crate::url_display-rendered value via provenance; a pending ledger entry holds a live sink as INFO and a stale entry is a NOTICE)"; exit 0
+  # Workspace dual-root + fail-closed probe (crates/.hidden/src + chmod 444 dir)
+  T3=.local-runs/url-sink-selftest-ws; chmod -R u+rwx "$T3" 2>/dev/null || true; rm -rf "$T3"
+  mkdir -p "$T3/src" "$T3/crates/.hidden/src"
+  printf 'fn ok() {}\n' > "$T3/src/lib.rs"
+  cat > "$T3/crates/.hidden/src/leak.rs" <<'RS'
+fn ws_cycle(peer_url: &str) {
+    tracing::warn!("peer {peer_url} failed");
+}
+RS
+  ws_got=$(scan "$T3")
+  ws_ok=1
+  printf '%s' "$ws_got" | grep -q 'crates/.hidden/src/leak.rs:2 ' || ws_ok=0
+  mkdir -p "$T3/crates/.hidden/src/locked"
+  chmod 444 "$T3/crates/.hidden/src/locked"
+  ws_rc=0
+  scan "$T3" >/dev/null 2>&1 || ws_rc=$?
+  chmod -R u+rwx "$T3" 2>/dev/null || true
+  rm -rf "$T3"
+  [ "$ws_rc" -eq 2 ] || ws_ok=0
+
+  if [ "$rej_3667" -ge 1 ] && [ "$rej_alias" -ge 1 ] && [ "$spared_ctor" -eq 0 ] && [ "$spared_redact" -eq 0 ] && [ "$spared_render" -eq 0 ] && [ "$ledger_ok" -eq 1 ] && [ "$ws_ok" -eq 1 ]; then
+    echo "url-sink-redaction self-test: PASS (rejects the #3667 raw-URL shape, aliased leak, and crates/.hidden/src leak; fails closed on chmod 444; spares construction, redacted alias, and crate::url_display provenance; ledger holds pending as INFO and stale as NOTICE)"; exit 0
   fi
-  echo "url-sink-redaction self-test: FAIL — got: $got"; echo "ledger legs (ok=$ledger_ok): $ledger_out"; exit 1
+  echo "url-sink-redaction self-test: FAIL — got: $got"; echo "ledger legs (ok=$ledger_ok): $ledger_out"; echo "ws (ok=$ws_ok, rc=$ws_rc): $ws_got"; exit 1
 fi
 
 LIVE=0; PENDING=0; NOTICE=0
-judge "$ALLOW" < <(scan .)
+SCAN_OUT=""
+SCAN_RC=0
+SCAN_OUT=$(scan "$SCAN_ROOT") || SCAN_RC=$?
+if [ "$SCAN_RC" -ne 0 ]; then
+  echo "url-sink-redaction: scan failed closed (exit $SCAN_RC)" >&2
+  exit 2
+fi
+if [ "$SCAN_ROOT" != "." ]; then
+  STRIPPED_OUT=""
+  prefix_strip="${SCAN_ROOT%/}/"
+  while IFS= read -r raw_hit; do
+    [ -z "$raw_hit" ] && continue
+    raw_loc=${raw_hit%%  *}
+    raw_key=${raw_hit#*  }
+    raw_loc="${raw_loc#"$prefix_strip"}"
+    raw_key="${raw_key#"$prefix_strip"}"
+    STRIPPED_OUT="${STRIPPED_OUT}${raw_loc}  ${raw_key}
+"
+  done <<< "$SCAN_OUT"
+  SCAN_OUT="$STRIPPED_OUT"
+fi
+judge "$ALLOW" <<< "$SCAN_OUT"
 
 if [ "$FAIL" -ne 0 ]; then
   cat <<MSG

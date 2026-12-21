@@ -556,6 +556,32 @@ collect_bootstrap_indexes() {
 
 # --- The gate ---------------------------------------------------------------
 
+_ladder_check_tree_safe() {
+    local _dir="$1" _e
+    if [[ -L "$_dir" || ! -d "$_dir" || ! -r "$_dir" || ! -x "$_dir" ]]; then
+        return 1
+    fi
+    if ! find "$_dir" >/dev/null 2>&1; then
+        return 1
+    fi
+    while IFS= read -r -d '' _e; do
+        if [[ -L "$_e" ]]; then
+            return 1
+        elif [[ -d "$_e" ]]; then
+            if [[ ! -r "$_e" || ! -x "$_e" ]]; then
+                return 1
+            fi
+        elif [[ -f "$_e" ]]; then
+            if [[ ! -r "$_e" ]]; then
+                return 1
+            fi
+        else
+            return 1
+        fi
+    done < <(find "$_dir" -print0 2>/dev/null)
+    return 0
+}
+
 run_gate() {
     local mig_dir="${LADDER_MIGRATIONS_DIR:-$ROOT/migrations}"
     local mig_rs="${LADDER_MIGRATIONS_RS:-$ROOT/src/storage/migrations.rs}"
@@ -777,11 +803,57 @@ run_gate() {
     fi
 
     # ---- Rule (e): orphan / missing -----------------------------------------
-    # All migration path strings referenced ANYWHERE under src/ (include_str!
-    # or an inline-arm "canonical DDL" comment). One grep pass.
+    # All migration path strings referenced ANYWHERE under src/ or crates/*/src
+    # (include_str! or an inline-arm "canonical DDL" comment). Fail closed on
+    # symlinks, non-dirs, or chmod 000/444 dirs under either root.
     local referenced=""
-    if [[ -d "$src_dir" ]]; then
-        referenced="$(grep -rhoE 'migrations/(sqlite|postgres)/[0-9]{4}_[A-Za-z0-9_]+\.sql' "$src_dir" 2>/dev/null | LC_ALL=C sort -u || true)"
+    local -a rule_e_dirs=()
+    if [[ -L "$src_dir" || ! -d "$src_dir" ]] || ! _ladder_check_tree_safe "$src_dir"; then
+        echo "❌ migration-ladder: RULE (e) unreadable, symlinked, or missing source root: $src_dir" >&2
+        violations=$((violations + 1))
+    else
+        rule_e_dirs+=("$src_dir")
+    fi
+    local crates_dir="${LADDER_CRATES_DIR:-$(dirname "$src_dir")/crates}"
+    if [[ -L "$crates_dir" ]]; then
+        echo "❌ migration-ladder: RULE (e) symlink refused at $crates_dir" >&2
+        violations=$((violations + 1))
+    elif [[ -e "$crates_dir" ]]; then
+        if [[ ! -d "$crates_dir" || ! -r "$crates_dir" || ! -x "$crates_dir" ]] || ! find "$crates_dir" -mindepth 1 -maxdepth 1 >/dev/null 2>&1; then
+            echo "❌ migration-ladder: RULE (e) $crates_dir is not a readable/searchable directory" >&2
+            violations=$((violations + 1))
+        else
+            local _member _msrc
+            while IFS= read -r -d '' _member; do
+                if [[ -L "$_member" || ! -d "$_member" || ! -r "$_member" || ! -x "$_member" ]]; then
+                    echo "❌ migration-ladder: RULE (e) invalid or unreadable crate entry: $_member" >&2
+                    violations=$((violations + 1))
+                    continue
+                fi
+                _msrc="${_member}/src"
+                if [[ -L "$_msrc" ]]; then
+                    echo "❌ migration-ladder: RULE (e) symlink refused at $_msrc" >&2
+                    violations=$((violations + 1))
+                elif [[ -e "$_msrc" ]]; then
+                    if ! _ladder_check_tree_safe "$_msrc"; then
+                        echo "❌ migration-ladder: RULE (e) unreadable, symlinked, or non-directory crate source: $_msrc" >&2
+                        violations=$((violations + 1))
+                    else
+                        rule_e_dirs+=("$_msrc")
+                    fi
+                fi
+            done < <(find "$crates_dir" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+        fi
+    fi
+    if (( ${#rule_e_dirs[@]} > 0 )); then
+        local grep_out="" grep_rc=0
+        grep_out="$(grep -rhoE -e 'migrations/(sqlite|postgres)/[0-9]{4}_[A-Za-z0-9_]+\.sql' -- "${rule_e_dirs[@]}" 2>/dev/null)" || grep_rc=$?
+        if (( grep_rc >= 2 )); then
+            echo "❌ migration-ladder: RULE (e) grep failed (rc=$grep_rc) — refusing to report clean" >&2
+            violations=$((violations + 1))
+        elif (( grep_rc == 0 )); then
+            referenced="$(printf '%s\n' "$grep_out" | LC_ALL=C sort -u)"
+        fi
     fi
     # Pipe-free membership (#3608 / #2414): `printf | grep -qx` under
     # pipefail turns a first-line HIT into a miss when grep -q closes the
@@ -925,7 +997,10 @@ run_gate() {
         fi
     fi
 
-    return "$violations"
+    if (( violations > 0 )); then
+        return 1
+    fi
+    return 0
 }
 
 # --- Self-test --------------------------------------------------------------
