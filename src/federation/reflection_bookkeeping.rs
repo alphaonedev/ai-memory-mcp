@@ -52,40 +52,14 @@
 //! [`reflection_origin`] for read-side queries.
 
 use crate::models::field_names;
-use anyhow::{Context, Result};
-use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::models::Memory;
-
-pub use crate::models::reflection_cap::REFLECTION_ORIGIN_KEY;
-
-/// v0.7.0 L2-2 — structured record returned by [`reflection_origin`].
-/// Mirrors the wire shape of the `memory_reflection_origin` MCP tool.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReflectionOrigin {
-    /// The id of the memory the record describes.
-    pub memory_id: String,
-    /// `sender_agent_id` from the push envelope that delivered the row.
-    /// `None` for locally authored reflections (no peer_origin stamp).
-    pub peer_origin: Option<String>,
-    /// `metadata.agent_id` — the original signer (NHI). May differ from
-    /// `peer_origin` when an intermediate peer re-broadcasts a row it
-    /// itself received from upstream.
-    pub signing_agent: Option<String>,
-    /// `reflection_depth` the row carried in transit. Always populated
-    /// when the row is a reflection (depth > 0).
-    pub original_depth: i32,
-    /// Snapshot of the local `effective_max_reflection_depth` at the
-    /// moment this row was first imported. `None` when the row was
-    /// authored locally (no import event to anchor against).
-    pub local_depth_at_arrival: Option<u32>,
-    /// `true` if the row is a reflection (depth > 0) regardless of
-    /// import path; lets callers handle a non-reflection lookup with
-    /// a clean response shape rather than a 404.
-    pub is_reflection: bool,
-}
+pub use crate::models::federation_store_dto::{
+    LocalCapRefusal, REFLECTION_ORIGIN_KEY, ReflectionOrigin, enforce_local_cap_on_derived,
+    reflection_origin_from_memory,
+};
+pub use crate::storage::sqlite_federation_helpers::reflection_origin;
 
 /// v0.7.0 L2-2 — non-destructive metadata patch: stamps
 /// `metadata.reflection_origin = { peer_origin, original_depth,
@@ -133,59 +107,6 @@ pub fn stamp_reflection_origin(mem: &Memory, sender_agent_id: &str, local_cap: u
     out
 }
 
-/// v0.7.0 L2-2 — read-side lookup for the [`ReflectionOrigin`] record
-/// of a memory by id. Backs the MCP `memory_reflection_origin` tool.
-///
-/// Returns `Ok(None)` when the id does not exist; returns a populated
-/// record (with `is_reflection = false`) when the id exists but is not
-/// a reflection — callers can then surface a clean "this memory is not
-/// a reflection" response rather than a 404, which keeps the MCP tool's
-/// shape uniform across reflection / non-reflection inputs.
-///
-/// # Errors
-///
-/// Wrapped rusqlite/SQL errors from the underlying `db::get` call.
-pub fn reflection_origin(conn: &Connection, id: &str) -> Result<Option<ReflectionOrigin>> {
-    let mem = match crate::storage::get(conn, id).context("storage::get for reflection_origin")? {
-        Some(m) => m,
-        None => return Ok(None),
-    };
-    Ok(Some(reflection_origin_from_memory(&mem)))
-}
-
-/// Pure derivation of a [`ReflectionOrigin`] from an already-fetched
-/// [`Memory`] — the storage-agnostic half of [`reflection_origin`].
-/// Shared by the sqlite path (which fetches via `storage::get`) and the
-/// postgres SAL path (which fetches via the `MemoryStore` trait) so the
-/// origin-metadata derivation lives in exactly one place.
-#[must_use]
-pub fn reflection_origin_from_memory(mem: &Memory) -> ReflectionOrigin {
-    let is_reflection = mem.reflection_depth > 0;
-    let signing_agent = mem
-        .metadata
-        .get("agent_id")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let origin_obj = mem.metadata.get(REFLECTION_ORIGIN_KEY);
-    let peer_origin = origin_obj
-        .and_then(|v| v.get(field_names::PEER_ORIGIN))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let local_depth_at_arrival = origin_obj
-        .and_then(|v| v.get(field_names::LOCAL_DEPTH_AT_ARRIVAL))
-        .and_then(Value::as_u64)
-        .and_then(|n| u32::try_from(n).ok());
-    ReflectionOrigin {
-        memory_id: mem.id.clone(),
-        peer_origin,
-        signing_agent,
-        original_depth: mem.reflection_depth,
-        local_depth_at_arrival,
-        is_reflection,
-    }
-}
-
-pub use crate::models::reflection_cap::{LocalCapRefusal, enforce_local_cap_on_derived};
 
 #[cfg(test)]
 mod tests {

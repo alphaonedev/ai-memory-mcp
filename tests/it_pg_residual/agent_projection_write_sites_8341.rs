@@ -36,11 +36,6 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("confidence/decay.rs", "apply_decay_touch", 1),
     ("corroboration/mod.rs", "corroborate_sqlite", 1),
     (
-        "federation/inbound_taint.rs",
-        "stamp_inbound_contaminated_sqlite",
-        1,
-    ),
-    (
         "handlers/consolidate_federation.rs",
         "sqlite_finalize_and_disposition",
         1,
@@ -75,6 +70,11 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         1,
     ),
     ("storage/fold_accesses.rs", "fold_recall_accesses", 1),
+    (
+        "storage/sqlite_federation_helpers.rs",
+        "stamp_inbound_contaminated_sqlite",
+        1,
+    ),
     ("storage/lifecycle_write.rs", "set_lifecycle_state", 1),
     ("storage/merge_barrier_9147.rs", "dequarantine", 1),
     (

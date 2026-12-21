@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::federation::reflection_bookkeeping::{ReflectionOrigin, reflection_origin_from_memory};
+use crate::models::federation_store_dto::{ReflectionOrigin, reflection_origin_from_memory};
 
 impl PostgresStore {
     pub(super) async fn write_durability_inner(

@@ -131,7 +131,7 @@ pub(super) fn local_stamped_metadata(
     let mut stamped = metadata.clone();
     crate::models::stamp_version_vector(
         &mut stamped,
-        crate::federation::identity::resolver::local_node_identity(),
+        crate::identity::node_id::local_node_identity(),
         &updated_at.instant().to_rfc3339(),
     );
     stamped

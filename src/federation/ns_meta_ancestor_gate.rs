@@ -57,7 +57,13 @@
 //! `docs/governance.md`).
 
 use crate::federation::peer_attestation::PeerAttestationConfig;
-use crate::ns_standard_ancestor::{GoverningAncestor, SetRefusal, needs_ancestor, set_admission};
+#[cfg(test)]
+use crate::ns_standard_ancestor::GoverningAncestor;
+use crate::ns_standard_ancestor::SetRefusal;
+pub use crate::store::sal_reflect::fed_helpers::{
+    federated_bind_admission, federated_reparent_admission,
+};
+#[cfg(test)]
 use crate::visibility::NamespaceStandardBinding;
 
 /// The fixed, value-free WARN line for a refused entry (per-entry skip; the
@@ -98,64 +104,6 @@ pub fn federated_bind_actor(
     match bound_owner.map(str::trim).filter(|o| !o.is_empty()) {
         Some(owner) if acts_for(owner) => Some(owner.to_string()),
         _ => Some(sender.to_string()),
-    }
-}
-
-/// #4478 / #4495 — the shared #3758 + #4356 verdict for one inbound entry, in
-/// EVERY binding state: a first bind (or severed repair) needs the governing
-/// ancestor's owner, a rebind of a resolved standard needs its current owner
-/// (#3758 parity). An actor that cannot be established is refused wherever an
-/// owner is consulted, and admitted only where none is (an ungoverned first
-/// bind, an unowned standard or ancestor).
-///
-/// # Errors
-///
-/// [`SetRefusal`] — the caller skips the entry (fail closed).
-pub fn federated_bind_admission(
-    actor: Option<&str>,
-    namespace: &str,
-    binding: &NamespaceStandardBinding,
-    ancestor: &GoverningAncestor,
-) -> Result<(), SetRefusal> {
-    let Some(actor) = actor else {
-        if let NamespaceStandardBinding::Resolved(Some(owner)) = binding
-            && crate::ns_standard_ancestor::normalise_owner(Some(owner.clone())).is_some()
-        {
-            return Err(SetRefusal::NotOwner);
-        }
-        if needs_ancestor(binding) {
-            return match ancestor {
-                GoverningAncestor::Standard { owner: Some(_) } => Err(SetRefusal::NotOwner),
-                GoverningAncestor::Severed => Err(SetRefusal::AncestorUnresolvable),
-                GoverningAncestor::None | GoverningAncestor::Standard { owner: None } => Ok(()),
-            };
-        }
-        return Ok(());
-    };
-    set_admission(actor, false, namespace, binding, ancestor)
-}
-
-/// #4495 — a federated bind must not DETACH its target from a governing
-/// ancestor the actor does not own: the nearest governing ancestor after the
-/// write (`after`, read in the same transaction) must be the one before
-/// (`before`), unless there was none (or it was unowned) or the actor owns it.
-/// (#2542 per-hop entitlement plus #3758 owner parity already make such a
-/// detach unreachable in practice; this is the fail-closed post-condition.)
-///
-/// # Errors
-///
-/// [`SetRefusal`] — the write is rolled back and the entry skipped.
-pub fn federated_reparent_admission(
-    actor: Option<&str>,
-    before: &GoverningAncestor,
-    after: &GoverningAncestor,
-) -> Result<(), SetRefusal> {
-    match before {
-        GoverningAncestor::None | GoverningAncestor::Standard { owner: None } => Ok(()),
-        _ if after == before => Ok(()),
-        GoverningAncestor::Standard { owner: Some(o) } if actor == Some(o.as_str()) => Ok(()),
-        GoverningAncestor::Standard { .. } => Err(SetRefusal::NotOwner),
-        GoverningAncestor::Severed => Err(SetRefusal::AncestorUnresolvable),
     }
 }
 

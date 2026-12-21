@@ -18,6 +18,7 @@ pub mod crdt_primitives;
 pub mod decision_provider;
 pub mod dequarantine;
 pub mod eviction_event;
+pub(crate) mod federation_store_dto;
 pub mod field_names;
 pub mod fts_integrity_status;
 pub mod layer_consts;

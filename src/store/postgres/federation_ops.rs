@@ -742,7 +742,7 @@ impl PostgresStore {
         if applied_id != memory.id {
             crate::metrics::inc_fed_cross_id_title_merge();
             tracing::warn!(
-                target: crate::federation::CROSS_ID_TITLE_MERGE_TARGET,
+                target: crate::models::layer_consts::CROSS_ID_TITLE_MERGE_TARGET,
                 inbound_id = %memory.id,
                 local_id = %applied_id,
                 namespace = %memory.namespace,
