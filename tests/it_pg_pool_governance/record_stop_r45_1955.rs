@@ -569,7 +569,7 @@ async fn stop_persists_across_reopen() {
     // holds for a genuinely fresh process / daemon restart.
     let conn = ai_memory::db::open(f.path()).expect("reopen");
     let derived =
-        ai_memory::store::record_stop::read_state_sqlite(&conn).expect("derive state from chain");
+        ai_memory::storage::record_stop::read_state_sqlite(&conn).expect("derive state from chain");
     assert!(
         derived.stopped,
         "a stop persisted before reopen is derived as stopped"

@@ -186,10 +186,7 @@ impl PostgresStore {
         if self.gate_record_stop().await.is_err() {
             return false;
         }
-        crate::storage::embed_skip::postgres::record_best_effort(
-            &self.pool, memory_id, agent_id, reason,
-        )
-        .await
+        super::embed_skip::record_best_effort(&self.pool, memory_id, agent_id, reason).await
     }
 
     /// #3484 — same gate for the amortised stale-marker walk (DELETE).
@@ -197,8 +194,7 @@ impl PostgresStore {
         if self.gate_record_stop().await.is_err() {
             return;
         }
-        crate::storage::embed_skip::postgres::prepare_scan(&self.pool, &self.embed_skip_amort)
-            .await;
+        super::embed_skip::prepare_scan(&self.pool, &self.embed_skip_amort).await;
     }
 
     pub(super) async fn refresh_record_stop_if_stale(&self) {

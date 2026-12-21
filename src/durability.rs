@@ -35,6 +35,8 @@
 //! work; this enum's exhaustive matches stay the forcing function for that
 //! upgrade too.
 
+pub(crate) mod snapshot_file;
+
 /// The durability postures the substrate ACTUALLY provides today.
 ///
 /// `#[non_exhaustive]` so out-of-crate matchers must account for future

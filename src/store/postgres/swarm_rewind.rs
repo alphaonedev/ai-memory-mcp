@@ -742,7 +742,7 @@ impl PostgresStore {
         tx.commit()
             .await
             .map_err(|e| to_store_err("contaminated stamp commit", e))?;
-        crate::storage::contamination_marker::warn_skipped_unauthorized(
+        crate::store::sal_quarantine::warn_skipped_unauthorized(
             root_id,
             report.skipped_unauthorized,
         );
@@ -775,7 +775,7 @@ impl PostgresStore {
                 .lineage_cte(root_id, max_depth, false)
                 .await
                 .map_or(0, |d| d.len());
-            crate::storage::contamination_marker::warn_skipped_unauthorized(root_id, skipped);
+            crate::store::sal_quarantine::warn_skipped_unauthorized(root_id, skipped);
             return Ok(crate::store::sal_types::ContaminationStampReport {
                 root_id: root_id.to_string(),
                 skipped_unauthorized: skipped,
@@ -852,10 +852,7 @@ impl PostgresStore {
                 .lineage_cte(&link.target_id, max_depth, false)
                 .await
                 .map_or(0, |d| d.len());
-            crate::storage::contamination_marker::warn_skipped_unauthorized(
-                &link.target_id,
-                skipped,
-            );
+            crate::store::sal_quarantine::warn_skipped_unauthorized(&link.target_id, skipped);
             return;
         }
         if let Err(e) = self

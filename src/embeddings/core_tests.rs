@@ -590,3 +590,11 @@ fn test_fuse_is_l2_normalized() {
         "cos(raw_fuse, normalize(raw_fuse)) must be 1.0, got {sim}"
     );
 }
+
+#[test]
+fn mock_embedder_space_fingerprint_matches_l0_sentinel() {
+    assert_eq!(
+        crate::models::embedding_contract::MOCK_EMBEDDER_SPACE_FINGERPRINT,
+        embedding_space_fingerprint("mock-embedder")
+    );
+}

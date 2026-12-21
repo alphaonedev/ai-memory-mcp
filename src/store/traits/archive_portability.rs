@@ -326,10 +326,7 @@ pub trait MemoryStoreArchivePortability: Send + Sync {
     // ------------------------------------------------------------------
 
     /// Insert a new A2A Task row owned by `task.agent_id`.
-    async fn a2a_task_insert(
-        &self,
-        _task: &crate::storage::a2a_tasks::A2aTaskRow,
-    ) -> StoreResult<()> {
+    async fn a2a_task_insert(&self, _task: &crate::store::sal_a2a::A2aTaskRow) -> StoreResult<()> {
         Err(StoreError::UnsupportedCapability {
             capability: "A2A_TASK_INSERT".to_string(),
         })
@@ -341,7 +338,7 @@ pub trait MemoryStoreArchivePortability: Send + Sync {
         &self,
         _agent_id: &str,
         _id: &str,
-    ) -> StoreResult<Option<crate::storage::a2a_tasks::A2aTaskRow>> {
+    ) -> StoreResult<Option<crate::store::sal_a2a::A2aTaskRow>> {
         Err(StoreError::UnsupportedCapability {
             capability: "A2A_TASK_GET".to_string(),
         })
@@ -351,8 +348,8 @@ pub trait MemoryStoreArchivePortability: Send + Sync {
     async fn a2a_task_list(
         &self,
         _agent_id: &str,
-        _filter: &crate::storage::a2a_tasks::A2aTaskFilter,
-    ) -> StoreResult<crate::storage::a2a_tasks::A2aTaskPage> {
+        _filter: &crate::store::sal_a2a::A2aTaskFilter,
+    ) -> StoreResult<crate::store::sal_a2a::A2aTaskPage> {
         Err(StoreError::UnsupportedCapability {
             capability: "A2A_TASK_LIST".to_string(),
         })
@@ -365,7 +362,7 @@ pub trait MemoryStoreArchivePortability: Send + Sync {
         _id: &str,
         _from_states: &[&str],
         _to_state: &str,
-        _update: &crate::storage::a2a_tasks::A2aTaskUpdate,
+        _update: &crate::store::sal_a2a::A2aTaskUpdate,
     ) -> StoreResult<bool> {
         Err(StoreError::UnsupportedCapability {
             capability: "A2A_TASK_TRANSITION".to_string(),
@@ -377,7 +374,7 @@ pub trait MemoryStoreArchivePortability: Send + Sync {
     /// export surfaces.
     ///
     /// Default returns `UnsupportedCapability`.
-    async fn a2a_task_export(&self) -> StoreResult<Vec<crate::storage::a2a_tasks::A2aTaskRow>> {
+    async fn a2a_task_export(&self) -> StoreResult<Vec<crate::store::sal_a2a::A2aTaskRow>> {
         Err(StoreError::UnsupportedCapability {
             capability: "A2A_TASK_EXPORT".to_string(),
         })

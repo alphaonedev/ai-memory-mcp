@@ -375,6 +375,12 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/cli/wake_hub.rs", 1),
     ("src/config.rs", 2),
     ("src/daemon_runtime.rs", 8),
+    // #10749 Phase 3C: pure OS/fs no-follow staging + directory-fsync funnel
+    // moved from `src/storage/snapshot_file.rs` (2 sites: `open_new_private_io`
+    // + the READ-only `O_DIRECTORY` open of `sync_dir` (#10214, `.read(true)`,
+    // no create/truncate/write flag; guard:
+    // `storage::snapshot_dir_sync_10214_tests::sync_dir_opens_read_only_and_creates_nothing_10214`)).
+    ("src/durability/snapshot_file.rs", 2),
     ("src/embeddings.rs", 1),
     ("src/encryption/escrow.rs", 3),
     ("src/encryption/mod.rs", 8),
@@ -437,14 +443,11 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     // O_NOFOLLOW | O_CLOEXEC and mode 0o600 after enforce_key_path_chain_secure
     // (precedent: src/encryption/scope/store.rs).
     ("src/storage/row_attest/seal.rs", 1),
-    // r1 (X-1): the pre-migration VACUUM INTO moved into snapshot_file.rs
-    // (migrations.rs 1 -> 0); create_private_target and the by-name settle
-    // are gone (snapshot_file.rs 3 -> 2: open_new_private + the VACUUM).
-    // #10214 (2 -> 3): the third site is the READ-only `O_DIRECTORY` open of
-    // `sync_dir` (`.read(true)`, no create/truncate/write flag): it fsyncs a
-    // directory and creates or replaces nothing. Guard:
-    // `storage::snapshot_dir_sync_10214_tests::sync_dir_opens_read_only_and_creates_nothing_10214`.
-    ("src/storage/snapshot_file.rs", 3),
+    // r1 (X-1) + #10749 Phase 3C: `open_new_private_io` and `sync_dir` moved to
+    // `src/durability/snapshot_file.rs`; the 1 remaining site here is
+    // `settle_mode_to_source`'s handle-based `set_permissions` (`fchmod`) inside
+    // `vacuum_into_private`.
+    ("src/storage/snapshot_file.rs", 1),
     ("src/storage/sqlite_integrity.rs", 1),
     ("src/store_url.rs", 1),
     ("src/test_support.rs", 6),

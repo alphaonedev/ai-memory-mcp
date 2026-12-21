@@ -140,7 +140,9 @@ impl PostgresStore {
         for mut mem in memories {
             // #956 / #8443 — restamp before validate / governance / store.
             let original_claim = restamp_imported_agent_id(&mut mem, &caller);
-            if crate::storage::strip_unproven_agent_pubkey_binding(&mut mem) {
+            if crate::store::sal_types::pubkey_helpers::strip_unproven_agent_pubkey_binding(
+                &mut mem,
+            ) {
                 pubkey_bindings_stripped += 1;
                 errors.push(crate::handlers::errors::import_pubkey_stripped_warning(
                     &mem.id,
@@ -285,7 +287,7 @@ impl PostgresStore {
                             )
                             .await?;
                             Some((
-                                !crate::storage::imported_row_diverges(&existing, &mem),
+                                !crate::models::sal_pure::imported_row_diverges(&existing, &mem),
                                 all_null,
                             ))
                         }
@@ -307,9 +309,12 @@ impl PostgresStore {
                 let takes = if stored_id != mem.id {
                     false
                 } else if let Some((before_same, before_all_null)) = before {
-                    let after_same = pg_get_visible_in_tx(&mut *sp, &mem.id)
-                        .await?
-                        .is_some_and(|after| !crate::storage::imported_row_diverges(&after, &mem));
+                    let after_same =
+                        pg_get_visible_in_tx(&mut *sp, &mem.id)
+                            .await?
+                            .is_some_and(|after| {
+                                !crate::models::sal_pure::imported_row_diverges(&after, &mem)
+                            });
                     atom_columns::written_row_takes_entry(before_same, before_all_null, after_same)
                 } else {
                     true

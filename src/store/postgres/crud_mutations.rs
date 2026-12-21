@@ -481,7 +481,7 @@ impl PostgresStore {
             let content: String = r
                 .try_get("content")
                 .map_err(|e| to_store_err("read content", e))?;
-            let row_text = crate::embeddings::embedding_document(&title, &content);
+            let row_text = crate::models::embedding_contract::embedding_document(&title, &content);
             let mut row_hasher = Sha256::new();
             row_hasher.update(row_text.as_bytes());
             let row_hash = row_hasher.finalize();
@@ -528,7 +528,7 @@ impl PostgresStore {
         // (`embeddings::active_embedding_space`, the space of the embedder that
         // produced `query_embedding`). The nullable-safe `IS NULL OR =` form
         // preserves legacy dim-only behavior when no active space is seeded.
-        let active_space = crate::embeddings::active_embedding_space();
+        let active_space = crate::models::embedding_contract::active_embedding_space();
         let nearest_row = if let Some(ns) = namespace {
             sqlx::query(
                 "SELECT id, title, namespace,

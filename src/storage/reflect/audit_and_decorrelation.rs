@@ -3,97 +3,14 @@
 
 //! Reflection depth-exceeded / decorrelation-refused audit encoders and write gate.
 
-use crate::models::field_names;
-use anyhow::Context;
 use chrono::Utc;
 use rusqlite::Connection;
 
 use super::ReflectError;
 
-/// v0.7.0 recursive-learning Task 5/8 — canonical-CBOR encoding of the
-/// `reflection.depth_exceeded` audit payload.
-///
-/// Mirrors the deterministic encoding contract used by
-/// [`crate::identity::sign::canonical_cbor`] — map keys sorted
-/// lexicographically (`BTreeMap` iteration order), `Option::None`
-/// encoded as `Null`, integers in shortest-form. The same payload
-/// hashes to the same bytes on every host so a downstream auditor can
-/// re-derive the `payload_hash` from the four structured fields below.
-///
-/// Note that we deliberately do NOT include the rejected reflection's
-/// `content` body in the payload — that would balloon the audit row
-/// (and risk leaking PII into the chain). Title + source ids is the
-/// provenance hook; the body is not the audit's job.
-///
-/// v0.7.0 L2-2 — when `peer_origin` is `Some`, the encoded payload
-/// includes a `peer_origin` field naming the federation peer that
-/// delivered the imported source memory whose depth drove the cap
-/// breach. When `None` (purely local-source refusal) the field is
-/// omitted so existing-row payload hashes are unchanged on the
-/// pre-L2-2 codepath. The conditional-inclusion-vs-`Null` distinction
-/// matters: a presence-encoded `Null` would silently mutate every
-/// pre-L2-2 hash on every host the moment L2-2 ships, even where no
-/// federation is configured.
-///
-/// # Errors
-///
-/// Returns the underlying CBOR encoder error if encoding fails — in
-/// practice unreachable for the fixed-shape input above, surfaced as
-/// a `Result` so callers don't have to choose between panicking and
-/// silently logging an incomplete payload.
-pub fn canonical_cbor_reflection_depth_exceeded(
-    agent_id: &str,
-    attempted: u32,
-    cap: u32,
-    namespace: &str,
-    source_ids: &[String],
-    proposed_title: &str,
-    created_at: &str,
-    peer_origin: Option<&str>,
-) -> anyhow::Result<Vec<u8>> {
-    use std::collections::BTreeMap;
-    let mut map: BTreeMap<&str, ciborium::Value> = BTreeMap::new();
-    map.insert("agent_id", ciborium::Value::Text(agent_id.to_string()));
-    map.insert("attempted", ciborium::Value::Integer(attempted.into()));
-    map.insert("cap", ciborium::Value::Integer(cap.into()));
-    map.insert(
-        field_names::CREATED_AT,
-        ciborium::Value::Text(created_at.to_string()),
-    );
-    map.insert("namespace", ciborium::Value::Text(namespace.to_string()));
-    // v0.7.0 L2-2 — conditional inclusion preserves pre-L2-2 payload
-    // hashes on the purely-local refusal path (no `peer_origin` key
-    // present at all in the encoded map). Cross-peer refusals carry the
-    // peer claim as a tamper-evident structured field.
-    if let Some(peer) = peer_origin {
-        map.insert(
-            field_names::PEER_ORIGIN,
-            ciborium::Value::Text(peer.to_string()),
-        );
-    }
-    map.insert(
-        "proposed_title",
-        ciborium::Value::Text(proposed_title.to_string()),
-    );
-    map.insert(
-        field_names::SOURCE_IDS,
-        ciborium::Value::Array(
-            source_ids
-                .iter()
-                .map(|s| ciborium::Value::Text(s.clone()))
-                .collect(),
-        ),
-    );
-    let entries: Vec<(ciborium::Value, ciborium::Value)> = map
-        .into_iter()
-        .map(|(k, v)| (ciborium::Value::Text(k.to_string()), v))
-        .collect();
-    let value = ciborium::Value::Map(entries);
-    let mut out: Vec<u8> = Vec::with_capacity(256);
-    ciborium::ser::into_writer(&value, &mut out)
-        .context("CBOR encode reflection_depth_exceeded audit payload")?;
-    Ok(out)
-}
+pub use crate::store::sal_reflect::{
+    canonical_cbor_reflection_decorrelation_refused, canonical_cbor_reflection_depth_exceeded,
+};
 
 /// v0.7.0 recursive-learning Task 5/8 — append a
 /// `reflection.depth_exceeded` row to `signed_events` for an in-flight
@@ -333,66 +250,6 @@ pub(super) fn run_decorrelation_write_gate(
             })
         }
     }
-}
-
-/// v0.9.0 §25.3 S2 (D3-021, #1767) — canonical-CBOR encoding of the
-/// `reflection.decorrelation_refused` audit payload. Same deterministic
-/// `BTreeMap`-keyed discipline as
-/// [`canonical_cbor_reflection_depth_exceeded`], so an auditor can
-/// re-derive `payload_hash` from the structured fields. No content body
-/// (title + source ids are the provenance hook).
-///
-/// # Errors
-/// Returns the CBOR encoder error (unreachable for the fixed shape).
-pub fn canonical_cbor_reflection_decorrelation_refused(
-    agent_id: &str,
-    namespace: &str,
-    distinct_attested_families: u64,
-    attested_rows: u64,
-    quorum_n: u64,
-    source_ids: &[String],
-    proposed_title: &str,
-    created_at: &str,
-) -> anyhow::Result<Vec<u8>> {
-    use std::collections::BTreeMap;
-    let mut map: BTreeMap<&str, ciborium::Value> = BTreeMap::new();
-    map.insert("agent_id", ciborium::Value::Text(agent_id.to_string()));
-    map.insert(
-        "attested_rows",
-        ciborium::Value::Integer(attested_rows.into()),
-    );
-    map.insert(
-        field_names::CREATED_AT,
-        ciborium::Value::Text(created_at.to_string()),
-    );
-    map.insert(
-        "distinct_attested_families",
-        ciborium::Value::Integer(distinct_attested_families.into()),
-    );
-    map.insert("namespace", ciborium::Value::Text(namespace.to_string()));
-    map.insert(
-        "proposed_title",
-        ciborium::Value::Text(proposed_title.to_string()),
-    );
-    map.insert("quorum_n", ciborium::Value::Integer(quorum_n.into()));
-    map.insert(
-        field_names::SOURCE_IDS,
-        ciborium::Value::Array(
-            source_ids
-                .iter()
-                .map(|s| ciborium::Value::Text(s.clone()))
-                .collect(),
-        ),
-    );
-    let entries: Vec<(ciborium::Value, ciborium::Value)> = map
-        .into_iter()
-        .map(|(k, v)| (ciborium::Value::Text(k.to_string()), v))
-        .collect();
-    let value = ciborium::Value::Map(entries);
-    let mut out: Vec<u8> = Vec::with_capacity(256);
-    ciborium::ser::into_writer(&value, &mut out)
-        .context("CBOR encode reflection_decorrelation_refused audit payload")?;
-    Ok(out)
 }
 
 /// v0.9.0 §25.3 S2 (D3-021, #1767) — append a signed

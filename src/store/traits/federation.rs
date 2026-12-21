@@ -102,7 +102,7 @@ pub trait MemoryStoreFederation: MemoryStoreCore + MemoryStoreCoordination {
         &self,
         _after_seq: i64,
         _limit: usize,
-    ) -> StoreResult<crate::storage::sync_seq::SeqPage> {
+    ) -> StoreResult<crate::store::sal_sync_seq::SeqPage> {
         Err(StoreError::UnsupportedCapability {
             capability: "FEDERATION_LIST_AFTER_SEQ".to_string(),
         })
@@ -157,7 +157,7 @@ pub trait MemoryStoreFederation: MemoryStoreCore + MemoryStoreCoordination {
         &self,
         _ctx: &CallerContext,
         _memory: &Memory,
-    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
+    ) -> StoreResult<crate::store::sal_types::InboundMergeOutcome> {
         Err(StoreError::UnsupportedCapability {
             capability: "FEDERATION_APPLY_REMOTE".to_string(),
         })
@@ -246,8 +246,8 @@ pub trait MemoryStoreFederation: MemoryStoreCore + MemoryStoreCoordination {
         _ctx: &CallerContext,
         _inbound: &Memory,
         _receiver_verified: bool,
-        _authorize_stored: crate::storage::StoredNamespaceAuthorizer<'_>,
-    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
+        _authorize_stored: crate::store::sal_types::StoredNamespaceAuthorizer<'_>,
+    ) -> StoreResult<crate::store::sal_types::InboundMergeOutcome> {
         Err(StoreError::UnsupportedCapability {
             capability: "FEDERATION_MERGE_INBOUND_AUTHORIZED".to_string(),
         })
@@ -533,7 +533,7 @@ pub trait MemoryStoreFederation: MemoryStoreCore + MemoryStoreCoordination {
         &self,
         _ctx: &CallerContext,
         _id: &str,
-        _authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+        _authorize_stored: crate::store::sal_types::ByIdNamespaceAuthorizer<'_>,
     ) -> StoreResult<bool> {
         Err(StoreError::UnsupportedCapability {
             capability: "APPLY_REMOTE_DELETION_AUTHORIZED".to_string(),
@@ -553,7 +553,7 @@ pub trait MemoryStoreFederation: MemoryStoreCore + MemoryStoreCoordination {
         &self,
         _ctx: &CallerContext,
         _id: &str,
-        _authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+        _authorize_stored: crate::store::sal_types::ByIdNamespaceAuthorizer<'_>,
     ) -> StoreResult<bool> {
         Err(StoreError::UnsupportedCapability {
             capability: "APPLY_REMOTE_ARCHIVE_AUTHORIZED".to_string(),
@@ -574,7 +574,7 @@ pub trait MemoryStoreFederation: MemoryStoreCore + MemoryStoreCoordination {
         &self,
         _ctx: &CallerContext,
         _id: &str,
-        _authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+        _authorize_stored: crate::store::sal_types::ByIdNamespaceAuthorizer<'_>,
     ) -> StoreResult<bool> {
         Err(StoreError::UnsupportedCapability {
             capability: "APPLY_REMOTE_RESTORE_AUTHORIZED".to_string(),
@@ -595,7 +595,7 @@ pub trait MemoryStoreFederation: MemoryStoreCore + MemoryStoreCoordination {
         _ctx: &CallerContext,
         _link: &MemoryLink,
         _attest_level: &str,
-        _authorize_stored: crate::storage::ByIdNamespaceAuthorizer<'_>,
+        _authorize_stored: crate::store::sal_types::ByIdNamespaceAuthorizer<'_>,
     ) -> StoreResult<()> {
         Err(StoreError::UnsupportedCapability {
             capability: "APPLY_REMOTE_LINK_AUTHORIZED".to_string(),
@@ -689,7 +689,7 @@ pub trait MemoryStoreFederation: MemoryStoreCore + MemoryStoreCoordination {
         &self,
         _ctx: &CallerContext,
         _incoming: &crate::models::Checkpoint,
-    ) -> StoreResult<crate::checkpoints::InboundResolutionOutcome> {
+    ) -> StoreResult<crate::store::sal_workflows::InboundResolutionOutcome> {
         Err(StoreError::UnsupportedCapability {
             capability: "APPLY_REMOTE_CHECKPOINT_RESOLUTION".to_string(),
         })
@@ -741,7 +741,8 @@ pub trait MemoryStoreFederation: MemoryStoreCore + MemoryStoreCoordination {
         if self.signal_get(ctx, &signal.id).await?.is_some() {
             return Ok(RemoteSignalApply::AlreadyPresent);
         }
-        let signed_ok = !signal.signature.is_empty() && crate::signals::verify(signal);
+        let signed_ok = !signal.signature.is_empty()
+            && crate::store::sal_workflows::verify_signal_embedded(signal);
         if !signal.signature.is_empty() && !signed_ok {
             return Err(StoreError::InvalidInput {
                 detail: format!("signal {} has an invalid signature", signal.id),

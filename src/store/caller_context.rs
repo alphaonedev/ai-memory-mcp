@@ -126,11 +126,11 @@ impl CallerContext {
     /// identity.
     pub fn calibration_audience(
         &self,
-    ) -> Result<crate::confidence::calibrate::CalibrationAudience, String> {
+    ) -> Result<crate::store::sal_signals::CalibrationAudience, String> {
         if self.bypass_visibility {
-            return Ok(crate::confidence::calibrate::CalibrationAudience::admin());
+            return Ok(crate::store::sal_signals::CalibrationAudience::admin());
         }
-        crate::confidence::calibrate::CalibrationAudience::for_caller(self.effective_principal())
+        crate::store::sal_signals::CalibrationAudience::for_caller(self.effective_principal())
     }
 
     /// v0.7.0 #1062 (Agent-2 #9) — admin-context constructor that

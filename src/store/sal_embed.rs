@@ -152,3 +152,41 @@ pub(crate) fn resolve_embeddable_content(
         }
     }
 }
+
+/// Refuse to stamp an empty or whitespace-only `embedding_space` on a vector (#3085).
+///
+/// # Errors
+///
+/// Returns an error naming `op` when `space` is empty or whitespace-only.
+pub fn reject_unattributed_embedding_space(op: &str, space: &str) -> anyhow::Result<()> {
+    if space.trim().is_empty() {
+        anyhow::bail!(
+            "{op}: refusing to stamp an EMPTY embedding_space on a vector (#3085). \
+             An empty stamp is not a fingerprint and is not NULL, so the row would be \
+             excluded from recall AND from every re-embed/heal scan — permanent, silent \
+             semantic-recall loss. Pass the live embedder's space fingerprint, or leave \
+             the row unembedded so the backfill re-derives it from the durable text."
+        );
+    }
+    Ok(())
+}
+
+/// Skip-cache relation name (SSOT for the `embed_skip` table, #3344).
+pub const EMBED_SKIP_TABLE: &str = "embed_skip";
+
+/// Log the remembered-skip count ONCE per process (INFO, not per-row WARN).
+pub fn log_remembered_once(count: i64) {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if count <= 0 {
+        return;
+    }
+    if LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    tracing::info!(
+        skipped = count,
+        "embedding backfill: {count} row(s) remembered as unembeddable under \
+         current key material (#3344); skipped without re-scan. Restore the \
+         decryption key to heal."
+    );
+}

@@ -49,17 +49,7 @@ impl StampAuthority<'_> {
 
 /// The ONE structured WARN for rows a non-admin auto-stamp left untouched:
 /// a COUNT only — never ids or content, which the caller cannot see.
-pub(crate) fn warn_skipped_unauthorized(root_id: &str, skipped: usize) {
-    if skipped > 0 {
-        tracing::warn!(
-            target: crate::models::layer_consts::INVALIDATION_TRACE_TARGET,
-            invalidated_id = %root_id,
-            skipped_unauthorized = skipped,
-            "contaminated auto-stamp left rows outside the caller's authority untouched; \
-             cross-owner containment is the admin swarm_rewind route"
-        );
-    }
-}
+pub(crate) use crate::store::sal_quarantine::warn_skipped_unauthorized;
 
 /// The ONE refusal text for a rewind root that does not exist — both
 /// backends, both the preview read and the locked re-read.

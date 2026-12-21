@@ -135,18 +135,7 @@ pub use crate::store::sal_sql_consts::SQL_FRAGMENT_EMBEDDING_SPACE_UNATTRIBUTED;
 /// # Errors
 ///
 /// Returns an error naming `op` when `space` is empty or whitespace-only.
-pub fn reject_unattributed_embedding_space(op: &str, space: &str) -> Result<()> {
-    if space.trim().is_empty() {
-        anyhow::bail!(
-            "{op}: refusing to stamp an EMPTY embedding_space on a vector (#3085). \
-             An empty stamp is not a fingerprint and is not NULL, so the row would be \
-             excluded from recall AND from every re-embed/heal scan — permanent, silent \
-             semantic-recall loss. Pass the live embedder's space fingerprint, or leave \
-             the row unembedded so the backfill re-derives it from the durable text."
-        );
-    }
-    Ok(())
-}
+pub use crate::store::sal_embed::reject_unattributed_embedding_space;
 
 /// Store an embedding vector for a memory.
 ///

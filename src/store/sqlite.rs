@@ -145,7 +145,7 @@ impl SqliteStore {
         // #1955 R45 — seed the per-DB record-stop flag from the audit
         // chain so a stop persisted before this open survives a restart.
         // A read hiccup is non-fatal (leaves the plane RUNNING).
-        if let Err(e) = crate::store::record_stop::seed_from_conn(&conn) {
+        if let Err(e) = crate::storage::record_stop::seed_from_conn(&conn) {
             // #3877 — do not swallow the open-seed read failure silently. The
             // per-write gate re-probes FAIL-CLOSED (de-latch), so this is not fatal
             // to boot, but the operator must see that the persisted state could not
@@ -197,7 +197,7 @@ impl SqliteStore {
     pub fn open_existing_read_only(path: impl Into<PathBuf>) -> StoreResult<Self> {
         let path = path.into();
         let conn = db::open_existing_read_only(&path).map_err(box_err)?;
-        if let Err(e) = crate::store::record_stop::seed_from_conn(&conn) {
+        if let Err(e) = crate::storage::record_stop::seed_from_conn(&conn) {
             // #3877 — do not swallow the open-seed read failure silently. The
             // per-write gate re-probes FAIL-CLOSED (de-latch), so this is not fatal
             // to boot, but the operator must see that the persisted state could not

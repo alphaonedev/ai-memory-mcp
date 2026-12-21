@@ -174,10 +174,8 @@ pub fn schema_stamp_zeroed(err: &anyhow::Error) -> Option<&SchemaStampZeroed> {
     err.downcast_ref::<SchemaStampZeroed>()
 }
 
+pub(crate) use crate::store::sal_schema::render_schema_ahead as render;
 pub use crate::store::sal_schema::{assert_schema_not_poisoned, evaluate_schema_guard as evaluate};
-pub(crate) use crate::store::sal_schema::{
-    render_schema_ahead as render, render_schema_hatch_mismatch as render_hatch_mismatch,
-};
 
 /// v1.0.0 #2445 — recover the typed verdict from an `anyhow` chain.
 ///
@@ -198,86 +196,7 @@ pub fn schema_ahead_of(err: &anyhow::Error) -> Option<&SchemaAheadOfBinary> {
 /// the caller learns the condition and the remedy, never host layout).
 pub use crate::models::vocab::LIVE_TARGET_LABEL;
 
-/// v1.0.0 #5035 — the last observed version the hatch authorised for a
-/// LIFETIME write, so the "OVERRIDDEN" WARN fires once per version instead of
-/// once per write. `i64::MIN` is the never-warned sentinel (no stamp is ever
-/// that value: a stamp below 0 never reaches the hatch).
-static LIVE_HATCH_WARNED: std::sync::atomic::AtomicI64 =
-    std::sync::atomic::AtomicI64::new(i64::MIN);
-
-/// v1.0.0 #5035 — the QUIET lifetime twin of [`evaluate`], shared by both
-/// backends' write gates.
-///
-/// [`evaluate`] runs once per open and WARNs on every call; this runs on every
-/// gated WRITE of an already-open connection, so it is silent on the operable
-/// and refused paths (the caller logs the refusal with its own target) and
-/// WARNs once per authorised version on the hatch path.
-///
-/// The verdict is otherwise [`evaluate`]'s, plus the #2555 poison ceiling the
-/// open path checks first:
-///
-/// * `observed <= supported` → operable. A negative or zero stamp is left to
-///   the open-time guard, which owns that corroboration (#2564); the lifetime
-///   gate exists to catch the schema moving FORWARD under a live connection.
-/// * `observed > MAX_SCHEMA_VERSION` → refused, hatch ignored (a poisoned
-///   ledger is not a schema any binary can operate).
-/// * otherwise refused unless [`ENV_ALLOW_SCHEMA_AHEAD`] is the EXACT observed
-///   version (fail-closed on anything else, #131 FBL-14).
-///
-/// # Errors
-///
-/// [`SchemaAheadOfBinary`] rendered against [`LIVE_TARGET_LABEL`].
-pub fn live_write_verdict(
-    observed: i64,
-    supported: i64,
-    backend: &'static str,
-) -> Result<(), SchemaAheadOfBinary> {
-    use std::sync::atomic::Ordering;
-    if observed <= supported {
-        return Ok(());
-    }
-    let target = LIVE_TARGET_LABEL;
-    if observed > crate::storage::migrations::MAX_SCHEMA_VERSION {
-        return Err(SchemaAheadOfBinary {
-            observed,
-            supported,
-            backend,
-            target: target.to_string(),
-            detail: SchemaVersionPoisoned::new(observed, backend, target).detail,
-        });
-    }
-    let raw = crate::effective_policy::EffectivePolicy::with_current(|p| {
-        p.allow_schema_ahead.clone().unwrap_or_default()
-    })
-    .unwrap_or_else(|| std::env::var(ENV_ALLOW_SCHEMA_AHEAD).unwrap_or_default());
-    let trimmed = raw.trim();
-    if !trimmed.is_empty() && trimmed.parse::<i64>() == Ok(observed) {
-        if LIVE_HATCH_WARNED.swap(observed, Ordering::AcqRel) != observed {
-            tracing::warn!(
-                target: TRACE_TARGET,
-                observed,
-                supported,
-                backend,
-                "schema-downgrade guard OVERRIDDEN by operator hatch for writes on an \
-                 already-open connection — the schema moved ahead after open; any write \
-                 may corrupt rows the newer schema owns (warned once per version)"
-            );
-        }
-        return Ok(());
-    }
-    let detail = if trimmed.is_empty() {
-        render(observed, supported, backend, target)
-    } else {
-        render_hatch_mismatch(observed, supported, backend, target, trimmed)
-    };
-    Err(SchemaAheadOfBinary {
-        observed,
-        supported,
-        backend,
-        target: target.to_string(),
-        detail,
-    })
-}
+pub use crate::store::sal_schema::live_write_verdict;
 
 /// v1.0.0 #5035 — the SQLite lifetime write gate, called from
 /// [`crate::storage::record_stop::gate_storage_conn`] (the funnel every

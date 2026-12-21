@@ -64,16 +64,16 @@ impl PostgresStore {
         &self,
         pa: &crate::models::PendingAction,
     ) -> StoreResult<()> {
-        let Some((arm, mid)) = crate::storage::execute_owner_8577::execute_arm_target(pa) else {
+        let Some((arm, mid)) = crate::store::sal_workflows::execute_arm_target(pa) else {
             return Ok(());
         };
         let (action, unstamped_reason, allow_inbox) = match arm {
-            crate::storage::ExecuteArm::Delete => (
+            crate::store::sal_types::ExecuteArm::Delete => (
                 "delete",
                 REASON_UNSTAMPED_TENANT_DELETE,
                 crate::visibility::inbox_delete_retains(&pa.namespace),
             ),
-            crate::storage::ExecuteArm::TierBump => {
+            crate::store::sal_types::ExecuteArm::TierBump => {
                 ("update", REASON_UNSTAMPED_TENANT_WRITE, false)
             }
         };
@@ -93,7 +93,7 @@ impl PostgresStore {
                 if let Err(e) = self
                     .pg_emit_pending_action_event(
                         pa,
-                        crate::storage::execute_owner_8577::EVENT_REFUSED_OWNER_GATE,
+                        crate::models::vocab::EVENT_REFUSED_OWNER_GATE,
                         None,
                     )
                     .await
@@ -343,12 +343,13 @@ impl PostgresStore {
         // `get` returns `StoreError::NotFound` when the source is gone — the
         // twin of the sqlite `MemoryNotFound` bail.
         let source = self.get(ctx, source_id).await?;
-        crate::storage::validate_promotion_target(&source, to_namespace).map_err(|e| {
-            StoreError::InvalidInput {
+        crate::store::sal_workflows::validate_promotion_target(&source, to_namespace).map_err(
+            |e| StoreError::InvalidInput {
                 detail: e.to_string(),
-            }
-        })?;
-        let clone = crate::storage::build_promotion_clone(&source, to_namespace, promoted_by);
+            },
+        )?;
+        let clone =
+            crate::store::sal_workflows::build_promotion_clone(&source, to_namespace, promoted_by);
         self.gate_record_stop().await?;
         let (clone, binds) = pg_store_prepare(ctx, &clone)?;
         let clone: &Memory = &clone;
@@ -425,7 +426,7 @@ impl PostgresStore {
         // return 403. An audit-append failure does NOT convert the refusal
         // into an allow — it is logged and the refusal still stands
         // (fail closed).
-        if let Err(e) = crate::storage::verify_payload_agent_id(pa) {
+        if let Err(e) = crate::store::sal_workflows::verify_payload_agent_id(pa) {
             if let Err(audit_err) = self
                 .pg_emit_pending_action_event(pa, "pending_action.refused_agent_id_mismatch", None)
                 .await
@@ -498,7 +499,7 @@ impl PostgresStore {
                         }
                         _ => {
                             return Err(StoreError::InvalidInput {
-                                detail: crate::storage::MSG_VERTICAL_STORE_PAYLOAD_INCOMPLETE
+                                detail: crate::models::vocab::MSG_VERTICAL_STORE_PAYLOAD_INCOMPLETE
                                     .to_string(),
                             });
                         }
@@ -533,10 +534,13 @@ impl PostgresStore {
                     // payloads, and enforce `gate_unsigned_surface_attestation`
                     // on unsigned rows (SQLite parity).
                     let has_signed_attestation =
-                        crate::storage::prepare_pending_store_memory(&mut mem, &pa.requested_by)
-                            .map_err(|e| StoreError::IntegrityFailed {
-                                detail: e.to_string(),
-                            })?;
+                        crate::store::sal_workflows::prepare_pending_store_memory(
+                            &mut mem,
+                            &pa.requested_by,
+                        )
+                        .map_err(|e| StoreError::IntegrityFailed {
+                            detail: e.to_string(),
+                        })?;
                     let actual_id = if has_signed_attestation {
                         self.store_with_embedding_no_overwrite(ctx, &mem, None, None)
                             .await?
@@ -628,11 +632,12 @@ impl PostgresStore {
             // #4357 + #4419 — replay approved reflect as the REQUESTER's tenant
             // after re-checking current write admission for the target namespace.
             "reflect" => {
-                let input = crate::storage::reflect_input_from_pending(pa).map_err(|e| {
-                    StoreError::InvalidInput {
-                        detail: e.to_string(),
-                    }
-                })?;
+                let input =
+                    crate::store::sal_workflows::reflect_input_from_pending(pa).map_err(|e| {
+                        StoreError::InvalidInput {
+                            detail: e.to_string(),
+                        }
+                    })?;
                 let target_ns = input.namespace.as_deref().unwrap_or(&pa.namespace);
                 self.pg_recheck_pending_replay_admission(
                     pa,
@@ -646,7 +651,7 @@ impl PostgresStore {
                 let outcome = MemoryStoreCognition::reflect(self, &requester, &input, None)
                     .await
                     .map_err(|e| match e {
-                        crate::storage::reflect::ReflectError::SourceNotFound(id) => {
+                        crate::store::sal_reflect::ReflectError::SourceNotFound(id) => {
                             StoreError::NotFound { id }
                         }
                         other => StoreError::InvalidInput {
@@ -677,7 +682,7 @@ impl PostgresStore {
     ) -> StoreResult<Vec<serde_json::Value>> {
         use sqlx::Row;
         let limit_i: i64 = limit
-            .clamp(1, crate::storage::LIST_MAX_LIMIT)
+            .clamp(1, crate::models::vocab::LIST_MAX_LIMIT)
             .try_into()
             .unwrap_or(LIST_FALLBACK_LIMIT_I64);
         let rows = sqlx::query(
@@ -717,24 +722,22 @@ impl PostgresStore {
                 .unwrap_or(serde_json::Value::Array(Vec::new()));
             let parsed_approvals: Vec<crate::models::Approval> =
                 serde_json::from_value(approvals.clone()).unwrap_or_default();
-            let decided_at_str =
-                decided_at.map(crate::storage::pending_decision_sig_8542::format_utc_micros);
+            let decided_at_str = decided_at.map(crate::models::sal_pure::format_utc_micros);
             let decision_sig: Option<Vec<u8>> = r
-                .try_get(crate::storage::pending_decision_sig_8542::COL_DECISION_SIG)
+                .try_get(crate::models::vocab::COL_DECISION_SIG)
                 .unwrap_or(None);
             let decision_sig_version: Option<i32> = r
-                .try_get(crate::storage::pending_decision_sig_8542::COL_DECISION_SIG_VERSION)
+                .try_get(crate::models::vocab::COL_DECISION_SIG_VERSION)
                 .unwrap_or(None);
-            let decision_attestation =
-                crate::storage::pending_decision_sig_8542::attest_decision_row(
-                    &id,
-                    &status_v,
-                    decided_by.as_deref(),
-                    decided_at_str.as_deref(),
-                    &parsed_approvals,
-                    decision_sig.as_deref(),
-                    decision_sig_version,
-                );
+            let decision_attestation = crate::store::sal_signing::attest_decision_row(
+                &id,
+                &status_v,
+                decided_by.as_deref(),
+                decided_at_str.as_deref(),
+                &parsed_approvals,
+                decision_sig.as_deref(),
+                decision_sig_version,
+            );
             let default_timeout_seconds: Option<i64> =
                 r.try_get(field_names::DEFAULT_TIMEOUT_SECONDS).ok();
             let expired_at: Option<chrono::DateTime<chrono::Utc>> =

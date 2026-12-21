@@ -26,7 +26,7 @@ impl PostgresStore {
     ) {
         let created_at_dt = Utc::now();
         let created_at = created_at_dt.to_rfc3339();
-        let cbor = match crate::db::canonical_cbor_reflection_depth_exceeded(
+        let cbor = match crate::store::sal_reflect::canonical_cbor_reflection_depth_exceeded(
             agent_id,
             attempted,
             cap,
@@ -244,7 +244,7 @@ impl PostgresStore {
     ) {
         let created_at_dt = Utc::now();
         let created_at = created_at_dt.to_rfc3339();
-        let cbor = match crate::db::canonical_cbor_reflection_decorrelation_refused(
+        let cbor = match crate::store::sal_reflect::canonical_cbor_reflection_decorrelation_refused(
             agent_id,
             namespace,
             distinct_attested_families as u64,

@@ -65,7 +65,7 @@ impl PostgresStore {
                     // every existing caller would have to ignore.
                     signature: None,
                     valid_from: valid_from.map(|t| t.to_rfc3339()),
-                    valid_until: valid_until.map(crate::storage::render_valid_until_stamp),
+                    valid_until: valid_until.map(crate::models::sal_pure::render_valid_until_stamp),
                     observed_by,
                     attest_level: Some(attest_level),
                     source_cid: None,
@@ -261,7 +261,7 @@ impl PostgresStore {
                     return Err(StoreError::LinkRefused {
                         // Byte-identical wire body to the sqlite guard (the
                         // LINK_CYCLE_ERR_PREFIX envelope, HTTP 409).
-                        detail: crate::storage::StorageError::LinkReflectionCycle {
+                        detail: crate::store::sal_types::storage_error::StorageError::LinkReflectionCycle {
                             source_id: link.source_id.clone(),
                             target_id: link.target_id.clone(),
                         }
@@ -316,18 +316,19 @@ impl PostgresStore {
                 return Err(StoreError::LinkRefused {
                     // Reuse the sqlite typed envelope's Display so the
                     // wire body is byte-identical across backends.
-                    detail: crate::storage::StorageError::LinkReflectionCycle {
-                        source_id: link.source_id.clone(),
-                        target_id: link.target_id.clone(),
-                    }
-                    .to_string(),
+                    detail:
+                        crate::store::sal_types::storage_error::StorageError::LinkReflectionCycle {
+                            source_id: link.source_id.clone(),
+                            target_id: link.target_id.clone(),
+                        }
+                        .to_string(),
                 });
             }
         }
 
         // Pass 2: K9 governance gate (shared free fn — see
         // `crate::storage::evaluate_link_permission`).
-        crate::storage::evaluate_link_permission(
+        crate::store::sal_workflows::evaluate_link_permission(
             &link_ns,
             &link.source_id,
             &link.target_id,

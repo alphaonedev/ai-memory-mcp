@@ -555,7 +555,7 @@ impl PostgresStore {
         // (batched by `AI_MEMORY_EMBED_BACKFILL_BATCH`), not a silent boot
         // cost / thundering-herd. Gated on a KNOWN active fingerprint so an
         // unseeded (keyword-only) process never widens the scan.
-        let active_space = crate::embeddings::active_embedding_space();
+        let active_space = crate::models::embedding_contract::active_embedding_space();
         // #2317 — also SELECT `encrypted_envelope` + `metadata` so
         // at-rest-encrypted rows (whose `content` column stores the empty
         // seal placeholder per #2288/#2292 — the plaintext lives ONLY in
@@ -633,8 +633,10 @@ impl PostgresStore {
                 &metadata_json,
             ) {
                 Some(plaintext) => {
-                    let doc = crate::embeddings::embedding_document(&title, &plaintext);
-                    if crate::embeddings::oversize_embed_reason(doc.len()).is_some() {
+                    let doc =
+                        crate::models::embedding_contract::embedding_document(&title, &plaintext);
+                    if crate::models::embedding_contract::oversize_embed_reason(doc.len()).is_some()
+                    {
                         self.embed_skip_record_best_effort(
                             &id,
                             &agent_id,

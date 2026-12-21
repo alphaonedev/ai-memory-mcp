@@ -396,7 +396,7 @@ pub(super) async fn seal_content_for_upsert(
 pub(super) const ACTION_MEMORY_WRITE: &str = "memory_write";
 
 pub(super) fn consult_governance_pre_write_pg(memory: &Memory) -> StoreResult<()> {
-    match crate::storage::consult_governance_pre_write(memory) {
+    match crate::store::sal_types::governance_helpers::consult_governance_pre_write(memory) {
         Ok(()) => Ok(()),
         Err(e) => {
             // The substrate helper wraps the refusal in

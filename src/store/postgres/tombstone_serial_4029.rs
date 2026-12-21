@@ -162,7 +162,7 @@ pub(crate) async fn admit_or_tombstoned(tx: &mut PgTx<'_>, id: &str) -> Result<b
         crate::models::sal_pure::log_forget_tombstone_drop(id);
         return Ok(true);
     }
-    crate::storage::admission_hook::checkpoint(id);
+    crate::store::sal_admission_hook::checkpoint(id);
     Ok(false)
 }
 

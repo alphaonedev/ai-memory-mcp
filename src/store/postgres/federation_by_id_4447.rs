@@ -944,7 +944,7 @@ impl PostgresStore {
                 .bind(&restored_cid.genesis)
                 // v1.0.0 #2167 (S8) — $5: the process-wide active-space fp (NULL when
                 // this process resolved no embedder) driving the restore heal above.
-                .bind(crate::embeddings::active_embedding_space())
+                .bind(crate::models::embedding_contract::active_embedding_space())
                 .bind(ctx.bypass_visibility)
                 .bind(ctx.effective_principal())
                 // #3124 — $8: the probe's unstamped-row verdict.

@@ -100,7 +100,7 @@ impl PostgresStore {
         &self,
         ctx: &CallerContext,
         id: &str,
-        authorize_stored: Option<crate::storage::ByIdNamespaceAuthorizer<'_>>,
+        authorize_stored: Option<crate::store::sal_types::ByIdNamespaceAuthorizer<'_>>,
     ) -> StoreResult<bool> {
         let mut op_ctx = ctx.clone();
         op_ctx.bypass_visibility = true;
@@ -142,7 +142,7 @@ impl PostgresStore {
         &self,
         ctx: &CallerContext,
         id: &str,
-        authorize_stored: Option<crate::storage::ByIdNamespaceAuthorizer<'_>>,
+        authorize_stored: Option<crate::store::sal_types::ByIdNamespaceAuthorizer<'_>>,
     ) -> StoreResult<bool> {
         let mut op_ctx = ctx.clone();
         op_ctx.bypass_visibility = true;
@@ -194,8 +194,8 @@ impl PostgresStore {
         &self,
         ctx: &CallerContext,
         incoming: &crate::models::Checkpoint,
-    ) -> StoreResult<crate::checkpoints::InboundResolutionOutcome> {
-        use crate::checkpoints::InboundResolutionOutcome;
+    ) -> StoreResult<crate::store::sal_workflows::InboundResolutionOutcome> {
+        use crate::store::sal_workflows::InboundResolutionOutcome;
 
         self.gate_record_stop().await?;
 
@@ -240,16 +240,18 @@ impl PostgresStore {
                 // against whatever is now committed; never overwrite.
                 Err(e) if is_unique_violation(&e) => {
                     match self.checkpoint_row_by_id_pg(&incoming.id).await? {
-                        Some(local) => {
-                            Ok(crate::checkpoints::classify_against_local(&local, incoming))
-                        }
+                        Some(local) => Ok(crate::store::sal_workflows::classify_against_local(
+                            &local, incoming,
+                        )),
                         None => Err(e),
                     }
                 }
                 Err(e) => Err(e),
             };
         };
-        Ok(crate::checkpoints::classify_against_local(&local, incoming))
+        Ok(crate::store::sal_workflows::classify_against_local(
+            &local, incoming,
+        ))
     }
 
     /// The STORED `(condition_type, namespace)` probe. FAIL-CLOSED: an
@@ -363,7 +365,7 @@ const SQL_UPSERT_REMOTE_PENDING_ACTION: &str = concat!(
         memory_id    = EXCLUDED.memory_id, \
         namespace    = EXCLUDED.namespace, \
         payload      = CASE WHEN ",
-    crate::storage::marker_present_pg!("pending_actions.payload"),
+    crate::store::sal_sql_consts::marker_present_pg!("pending_actions.payload"),
     " \
             THEN jsonb_set(EXCLUDED.payload, '{__effect_applied_at}', \
                            pending_actions.payload -> '__effect_applied_at') \
@@ -399,7 +401,7 @@ impl PostgresStore {
             })?;
         // #4416 — the wire never carries the server-only execution marker.
         let mut payload = pa.payload.clone();
-        crate::storage::strip_reserved_payload_keys(&mut payload);
+        crate::models::sal_pure::strip_reserved_payload_keys(&mut payload);
         sqlx::query(SQL_UPSERT_REMOTE_PENDING_ACTION)
             .bind(&pa.id)
             .bind(&pa.action_type)

@@ -16,13 +16,12 @@
 
 use std::path::Path;
 
-// Re-export the shared, non-gated surface so existing
-// `crate::store::record_stop::*` call sites (the sqlite/postgres adapters,
-// the CLI `stop` verb, the #1955 integration test) keep resolving here.
-pub use crate::storage::record_stop::{
+// Re-export the backend-agnostic SAL record-stop primitives so existing
+// `crate::store::record_stop::*` call sites keep resolving here without
+// depending on `crate::storage`.
+pub use super::sal_record_stop::{
     RecordStopFlag, RecordStopStatus, SCOPE_RECORD_AND_READ_PLANE, SCOPE_RECORD_PLANE,
-    actuate_sqlite, build_attestation, read_state_sqlite, scope_freezes_reads, seed_from_conn,
-    status_sqlite,
+    build_attestation, scope_freezes_reads,
 };
 
 /// SAL write-funnel gate keyed by the store's DB path — the sqlite
@@ -34,7 +33,7 @@ pub use crate::storage::record_stop::{
 ///
 /// [`super::StoreError::Stopped`] when the record plane is stopped.
 pub fn gate_sqlite_path(path: &Path) -> Result<(), super::StoreError> {
-    gate_flag(&crate::storage::record_stop::flag_for_key(path))
+    gate_flag(&super::sal_record_stop::flag_for_key(path))
 }
 
 /// SAL write-funnel gate over a shared [`RecordStopFlag`] — the postgres

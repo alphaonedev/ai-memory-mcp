@@ -226,7 +226,7 @@ bypass-prevention property — see §4.2.
 
 | Surface | Call site | AgentAction constructed | Refusal mapping |
 |---|---|---|---|
-| **Substrate write path** (HTTP `POST /api/v1/memories`, MCP `memory_store`, federation inbound, CLI `ai-memory mine`) | `src/storage/mod.rs::consult_governance_pre_write` (OnceLock-installed closure in `src/daemon_runtime.rs::install_governance_pre_write_hook`, installed by both daemon `serve` AND `ai-memory mcp` since #1583; CLI one-shot ops do NOT install it by design) | `AgentAction::Custom { custom_kind: "memory_write", payload: {namespace, tier, memory_kind, title} }` evaluated by `check_agent_action_no_audit` | HTTP `403 FORBIDDEN` + `GOVERNANCE_REFUSED` code; MCP `GOVERNANCE_REFUSED` error data; typed `MemoryError::RefusedByGovernance` |
+| **Substrate write path** (HTTP `POST /api/v1/memories`, MCP `memory_store`, federation inbound, CLI `ai-memory mine`) | `src/store/sal_types/governance_helpers.rs::consult_governance_pre_write` (re-exported via `src/storage/mod.rs`; OnceLock-installed closure in `src/daemon_runtime.rs::install_governance_pre_write_hook`, installed by both daemon `serve` AND `ai-memory mcp` since #1583; CLI one-shot ops do NOT install it by design) | `AgentAction::Custom { custom_kind: "memory_write", payload: {namespace, tier, memory_kind, title} }` evaluated by `check_agent_action_no_audit` | HTTP `403 FORBIDDEN` + `GOVERNANCE_REFUSED` code; MCP `GOVERNANCE_REFUSED` error data; typed `MemoryError::RefusedByGovernance` |
 | **MCP** `memory_check_agent_action` (Power family) | `src/mcp/tools/check_agent_action.rs::handle_check_agent_action` → `check_agent_action` (audited) | Caller-supplied — `{kind, ...}` per §2.3 | MCP tool returns `{"decision":"refuse", "rule_id": "...", "reason": "..."}` for programmatic callers; the BLOCKING Claude Code PreToolUse hook is a `type: command` wrapper (`ai-memory governance check-action --from-pretool-stdin`, #1811) — a `type: mcp_tool` hook cannot block |
 | **CLI** `ai-memory rules check` | `src/cli/rules.rs::run` (`RulesAction::Check` variant) → `check_agent_action` (audited) | Caller-supplied via `--kind` + `--command`/`--path`/`--host`/`--binary` | Non-zero exit code on refuse; JSON output via `--json` |
 
@@ -324,7 +324,7 @@ File: `tests/governance_storage_insert_hook.rs`. Six tests:
    `403` with body `{"code":"GOVERNANCE_REFUSED","reason": "..."}`.
 
 The hook itself is a process-wide `OnceLock<Box<dyn Fn>>` in
-`src/storage/mod.rs::GOVERNANCE_PRE_WRITE`. **Plain language:
+`src/store/sal_types/governance_helpers.rs::GOVERNANCE_PRE_WRITE` (re-exported at `crate::storage::GOVERNANCE_PRE_WRITE`). **Plain language:
 installation is one-shot at the type level — no reset, no override,
 no test-only escape hatch reachable from production. The hook
 closure is consulted by every substrate write path; it cannot be

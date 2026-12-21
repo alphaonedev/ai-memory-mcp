@@ -742,6 +742,23 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/daemon_runtime_10292_tests.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
     ]),
+    ("src/durability/snapshot_file.rs", &[
+        "11457fa537c1555fb41dc524b5c3b099",
+        "11457fa537c1555fb41dc524b5c3b099",
+        "7470e7c12badb90448568930f2f0136a",
+        "4bc6f366570168cbdf29e91813c27fe4",
+        "6b79bd268752784fca98840811523119",
+        "6b79bd268752784fca98840811523119",
+        "6b79bd268752784fca98840811523119",
+        "52b0b2d8977e23e9f8bae9df626627bb",
+        "52b0b2d8977e23e9f8bae9df626627bb",
+        "52b0b2d8977e23e9f8bae9df626627bb",
+        "52b0b2d8977e23e9f8bae9df626627bb",
+        "f99797a55da09a0a94cb5d4acb6d93f8",
+        "f99797a55da09a0a94cb5d4acb6d93f8",
+        "0a63a026782f9f27215261fb4d6648ec",
+        "29e20245f33036553a5bc7ba7bab40da",
+    ]),
     ("src/embeddings.rs", &[
         "4841b47f2ad5c2249e6508c91f98d959",
         "674acfab181c37667143d69af4092519",
@@ -918,9 +935,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "ca8f7feb62772c5c0b731e188602cf8d",
         "5f7e99f76302dac6358a94aefbb48707",
         "275084ba3c0f37c3f918b3032a5207ec",
-    ]),
-    ("src/hnsw/config.rs", &[
-        "f04968adc603a99417d3daeb10bfc257",
     ]),
     ("src/hooks/config.rs", &[
         "67cfb8ecd7994c6f381a72535c5afbf4",
@@ -1255,6 +1269,9 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/mcp/tools/store/forward_key_daemon_9367_tests.rs", &[
         "29cf5f88aa9b100dbc760a3813bcfab1",
     ]),
+    ("src/models/embedding_contract.rs", &[
+        "f04968adc603a99417d3daeb10bfc257",
+    ]),
     ("src/recover/durability.rs", &[
         "b56a25524f25de5591d2212ef4f4baa0",
     ]),
@@ -1341,7 +1358,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "8a9647c44c7260001795a62b34e0f00d",
     ]),
     ("src/storage/schema_guard.rs", &[
-        "ceabe664c43fefbf899ffa4843d0d68f",
         "2a1623f748fa98057d854d9296c93d2c",
         "2a1623f748fa98057d854d9296c93d2c",
         "56f1504e5da97bba74c9837114eb1501",
@@ -1357,23 +1373,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "a8c47d4257bbb61d44bf7645fe0d0e45",
         "15391f51b0ba7e0ac495d5124aded50a",
         "15391f51b0ba7e0ac495d5124aded50a",
-    ]),
-    ("src/storage/snapshot_file.rs", &[
-        "11457fa537c1555fb41dc524b5c3b099",
-        "11457fa537c1555fb41dc524b5c3b099",
-        "7470e7c12badb90448568930f2f0136a",
-        "4bc6f366570168cbdf29e91813c27fe4",
-        "6b79bd268752784fca98840811523119",
-        "6b79bd268752784fca98840811523119",
-        "6b79bd268752784fca98840811523119",
-        "52b0b2d8977e23e9f8bae9df626627bb",
-        "52b0b2d8977e23e9f8bae9df626627bb",
-        "52b0b2d8977e23e9f8bae9df626627bb",
-        "52b0b2d8977e23e9f8bae9df626627bb",
-        "f99797a55da09a0a94cb5d4acb6d93f8",
-        "f99797a55da09a0a94cb5d4acb6d93f8",
-        "0a63a026782f9f27215261fb4d6648ec",
-        "29e20245f33036553a5bc7ba7bab40da",
     ]),
     ("src/storage/snapshot_nofollow_8950_r1_tests.rs", &[
         "7a1c9aec7a567fdf3135da6bac458ca6",
