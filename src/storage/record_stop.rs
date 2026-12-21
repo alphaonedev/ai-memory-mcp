@@ -86,7 +86,6 @@ pub use l1_gate::{
 };
 pub(crate) use l1_gate::{conn_key, flag_for_key};
 
-
 fn write_gate_err_to_storage(e: WriteGateError) -> crate::storage::StorageError {
     match e {
         WriteGateError::RecordStopped { issued_by, scope } => {

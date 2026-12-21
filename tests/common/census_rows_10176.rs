@@ -105,7 +105,6 @@ pub(crate) const TOKEN_ROWS: &[(&str, usize, &str)] = &[
     ("src/daemon_runtime/security_posture_tests.rs", 8, R_TOK_NAME),
     ("src/daemon_runtime/store_binding.rs", 2, R_TOK_NAME),
     ("src/daemon_runtime_10292_tests.rs", 1, R_TOK_LIBC),
-    ("src/durability/snapshot_file.rs", 15, R_TOK_LIBC),
     ("src/embeddings.rs", 1, R_TOK_NAME),
     ("src/encryption/escrow.rs", 5, R_TOK_LIBC),
     ("src/encryption/mod.rs", 5, R_TOK_START),

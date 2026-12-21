@@ -742,23 +742,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/daemon_runtime_10292_tests.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
     ]),
-    ("src/durability/snapshot_file.rs", &[
-        "11457fa537c1555fb41dc524b5c3b099",
-        "11457fa537c1555fb41dc524b5c3b099",
-        "7470e7c12badb90448568930f2f0136a",
-        "4bc6f366570168cbdf29e91813c27fe4",
-        "6b79bd268752784fca98840811523119",
-        "6b79bd268752784fca98840811523119",
-        "6b79bd268752784fca98840811523119",
-        "52b0b2d8977e23e9f8bae9df626627bb",
-        "52b0b2d8977e23e9f8bae9df626627bb",
-        "52b0b2d8977e23e9f8bae9df626627bb",
-        "52b0b2d8977e23e9f8bae9df626627bb",
-        "f99797a55da09a0a94cb5d4acb6d93f8",
-        "f99797a55da09a0a94cb5d4acb6d93f8",
-        "0a63a026782f9f27215261fb4d6648ec",
-        "29e20245f33036553a5bc7ba7bab40da",
-    ]),
     ("src/embeddings.rs", &[
         "4841b47f2ad5c2249e6508c91f98d959",
         "674acfab181c37667143d69af4092519",
