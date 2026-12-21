@@ -27,6 +27,7 @@ SECRET_VALUE = "s3cr3t-value-for-tests-0123456789"
 SECRET_ENV = "A2A_TEST_WEBHOOK_TOKEN"
 SSH_SEPARATOR = "--"
 WEBHOOK_URL = "https://hooks.example.invalid/a2a"
+LOOPBACK_HOST = "127.0.0.1"  # the IPv4 loopback address: test servers listen on this host only, never on a network
 PROFILE = {
     "busy_patterns": ["esc to interrupt"],
     "prompt_patterns": ["^\u276f ?(?P<typed>.*)$"],

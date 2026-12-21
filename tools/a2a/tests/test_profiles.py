@@ -22,6 +22,18 @@ TABLE = (
     ("claude-code", "\u2733 Thinking (esc to interrupt)\n\u276f \n", BUSY),
     ("claude-code", "\u2502 Do you want to proceed?\n\u276f 1. Yes\n", BUSY),
     ("claude-code", "  Allow command? (y/n)\n", BUSY),
+    ("claude-code", "\u2733 Thinking (esc to interrupt)\n\n\u256d\u2500\u2500\u256e\n\u2502 > \u2502\n\u2570\u2500\u2500\u256f\n",
+     BUSY),
+    ("claude-code", "output\n\u276f \n  esc to interrupt\n", BUSY),
+    # Quoted markers: a message that names a busy marker is echoed in the transcript, it is not the agent's status.
+    ("claude-code", "> notice: please esc to interrupt the build\n\u276f \n", IDLE),
+    ("claude-code", "> esc to interrupt\nreply text\n\u276f \n", IDLE),
+    ("claude-code", "> Do you want to merge it?\n\u276f \n", IDLE),
+    ("claude-code", "message: esc to interrupt\none\ntwo\nthree\nfour\n\u276f \n", IDLE),
+    ("claude-code", "> Allow command? said the doc\n\u2502 > half typed \u2502\n", TYPED),
+    ("codex", "\u203a esc to interrupt\n\u203a \n", IDLE),
+    ("codex", "\u203a esc to interrupt\nreply\n\u203a \n", IDLE),
+    ("codex", "output\n\u203a \n  esc to interrupt\n", BUSY),
     ("claude-code", "plain log line\nanother\n", NO_PROMPT),
     ("claude-code", "", EMPTY),
     ("claude-code", "\n\n   \n", EMPTY),
@@ -69,10 +81,53 @@ class ProfileTableTest(unittest.TestCase):
         self.assertIs(busy.classify_pane("x\n>> \n", config.profile, LIMIT), IDLE)
         self.assertIs(busy.classify_pane("x\n\u203a \n", config.profile, LIMIT), NO_PROMPT)
 
-    def test_busy_only_in_tail(self):
+    def test_busy_only_in_the_footer(self):
+        """The status region is the lines below the prompt and at most footer_lines text lines above it; blank and
+        border lines do not count, and an echoed or earlier prompt line ends it."""
         profile = load_profile(self, "claude-code")
-        self.assertIs(busy.classify_pane("(esc to interrupt)\n" + "line\n" * 50 + "\u276f \n", profile, LIMIT), IDLE)
-        self.assertIs(busy.classify_pane("(esc to interrupt)\n" + "line\n" * 30 + "\u276f \n", profile, LIMIT), BUSY)
+        cases = (
+            ("(esc to interrupt)\n" + "line\n" * 2 + "\u276f \n", BUSY),
+            ("(esc to interrupt)\n" + "line\n" * 3 + "\u276f \n", IDLE),
+            ("(esc to interrupt)\n" + "line\n" * 30 + "\u276f \n", IDLE),
+            ("(esc to interrupt)\n" + "\n" * 10 + "\u2500" * 20 + "\n\u276f \n", BUSY),
+            ("(esc to interrupt)\n\u276f old\nline\n\u276f \n", IDLE),
+        )
+        for screen, expected in cases:
+            with self.subTest(screen=screen):
+                self.assertIs(busy.classify_pane(screen, profile, LIMIT), expected)
+
+    def test_footer_lines_and_echo_patterns_are_configurable(self):
+        root = support.scratch(self)
+        inline = {"prompt_patterns": ["^>> ?(?P<typed>.*)$"], "busy_patterns": ["working"],
+                  "echo_patterns": ["^said: "], "footer_lines": 1}
+        try:
+            config = support.make_config(root, profile={"name": "p"}, profiles={"p": inline})
+        except cfgmod.ConfigError as exc:
+            self.fail("footer_lines and echo_patterns are refused: %s" % exc)
+        self.assertEqual((config.profile.footer_lines, len(config.profile.echo)), (1, 1))
+        self.assertIs(busy.classify_pane("working\n>> \n", config.profile, LIMIT), BUSY)
+        self.assertIs(busy.classify_pane("working\nline\n>> \n", config.profile, LIMIT), IDLE)
+        self.assertIs(busy.classify_pane("said: working\n>> \n", config.profile, LIMIT), IDLE)
+
+    def test_footer_and_echo_config_errors(self):
+        root = support.scratch(self)
+        cases = (
+            ("profiles.p.footer_lines must be a whole number between 0 and 50", {"footer_lines": 51}),
+            ("profiles.p.footer_lines must be a whole number between 0 and 50", {"footer_lines": -1}),
+            ("profiles.p.footer_lines must be a whole number between 0 and 50", {"footer_lines": True}),
+            ("profiles.p.echo_patterns[0] is not a valid regular expression", {"echo_patterns": ["("]}),
+            ("profiles.p.echo_patterns must be a list of strings", {"echo_patterns": "^> "}),
+        )
+        for message, extra in cases:
+            with self.subTest(message=message):
+                path = support.write_config(root, support.document(
+                    root, profile={"name": "p"}, profiles={"p": {"prompt_patterns": ["x"], **extra}}))
+                try:
+                    cfgmod.load_config(path)
+                except cfgmod.ConfigError as exc:
+                    self.assertEqual(str(exc), "config error: " + message)
+                else:
+                    self.fail("accepted %r" % (extra,))
 
 
 if __name__ == "__main__":
