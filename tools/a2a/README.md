@@ -139,17 +139,42 @@ hold one is kept away from every place it could leak instead.
   no option turns body logging on. To read a message, use `inbox_read.py --id <id>`; the hash lets an operator match
   a log line to a message without the log holding its text.
 - **A suspicious message is withheld from triage.** Before a triage hook runs, the title and body pass a credential
-  detector (`a2alib/suspicion.py`). It works on text normalised with NFKD, with combining and format characters
-  dropped, NFKC and case folding, and flags credential words (also spelled with separators between single letters),
-  key armour, command-line credential flags, URL userinfo, any run of 20 or more token characters, letters or
-  digits outside ASCII that survive normalisation (look-alikes) and text that cannot be encoded. A flagged message,
-  or one the detector fails on, is not sent to the hook: it is delivered at once with the reason `triage: withheld (suspicion)`. It is never dropped.
+  detector (`a2alib/suspicion.py`). It normalises first, then matches. Normalising runs six steps in order: decode
+  (NFKC, percent escapes and HTML character references, repeated at most 4 times), remove invisible characters
+  (zero-width, soft hyphen, bidirectional and other format or control characters), remove combining marks, map
+  look-alike letters to Latin ones, join a word split by a line break or a hyphen and a line break, and join a word
+  spaced out letter by letter. Matching then looks for an indicator word (password, secret, token and key words in
+  English and in the other languages of the `VOCABULARY` table in `a2alib/suspicion.py`; PIN, OTP, MFA, passcode
+  and login next to a value; mnemonic and seed phrase words), key armour, a command-line credential flag (`-p<value>`, `-u`, `-H`, `--password` and the like),
+  URL userinfo, a known key prefix, and a generated-looking value (20 or more token characters mixing digits,
+  upper-case and lower-case letters, or 10 or more of all three that change class, on average, at least once
+  every second character). A flagged message,
+  or one the detector fails on, is not sent to the hook: it is delivered at once with the reason
+  `triage: withheld (suspicion)`. It is never dropped.
+- **Fail closed.** A body that is not valid Unicode, longer than 262,144 characters, longer than four times that once
+  decoded, still changing after the last decode pass, or not checked within 5 seconds is withheld, and so is a body
+  the detector raises on.
 - **Why withhold rather than mask.** The hook is an external program whose input may be logged or kept by someone
-  else, and masking has to find every form a secret can take. The detector only has to suspect one, and is broad on
-  purpose: in the test corpus of ordinary messages about one in three is withheld, which costs nothing but a triage
-  decision, since a withheld message is delivered.
-- **Bounds.** The detector is linear in its input (a 200,000-character input is checked well inside the test
-  ceiling), and the triage state is cut to `TRIAGE_STATE_CHARS` before it is written.
+  else, and masking has to find every form a secret can take. The detector only has to suspect one. Over-withholding
+  costs only a triage decision, since a withheld message is delivered: in the test corpus of 70 ordinary status
+  messages 4 are withheld (5.7 percent), each for a credential word used as a word ("password policy", "bearer",
+  "max_tokens") or the flag `-p`.
+- **Bounds.** Every step is one linear pass and the module uses no regular expression (a test forbids importing
+  one). Every pair of 16 character classes repeated to 200,000 characters is checked inside the test ceiling, and
+  the triage state is cut to `TRIAGE_STATE_CHARS` before it is written.
+
+#### What the detector cannot catch
+
+Each of these is let through, with one test row apiece (`LIMIT_ROWS` in `tests/test_suspicion.py`).
+
+- A bare value with no indicator word, flag or armour beside it: a short password ("use Hx7q2 for it"), a value in
+  one letter case or in hex, or a generated value shorter than 10 characters.
+- A short indicator word followed by a value with no digit and no case change ("pass hunter").
+- A seed or recovery phrase with no phrase word beside it.
+- A message encoded or encrypted as a whole by anything other than percent escapes and HTML references: base64 of a
+  short message, rot13, a cipher.
+- An indicator word in a language or script the vocabulary table does not hold, or written with a look-alike letter
+  the table does not map and no Latin letter beside it.
 - **Transport is unchanged.** The notice a transport delivers carries the message as before; only triage and the
   logs are kept from it.
 

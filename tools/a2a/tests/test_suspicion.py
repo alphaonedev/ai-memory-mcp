@@ -160,6 +160,24 @@ REASON_ROWS = (
     ("", None),
 )
 
+# The documented limits (README, "What the detector cannot catch"), one row each: every one is let through. A change
+# that catches one of them updates the README with it.
+LIMIT_ROWS = (
+    ("bare-short-value", "use Hx7q2 for it"),
+    ("bare-one-case-value", "use zq7wv3kp9lm2xr8tn4yb for it"),
+    ("bare-hex-value", "use 6b239a11653f6c04ece55d3210aa365 for it"),
+    ("bare-generated-under-ten", "use Hx7q2Lm9P for it"),
+    ("short-word-plain-value", "pass hunter"),
+    ("seed-phrase-no-word", "abandon ability able about above absent"),
+    ("rot13-whole-message", "cnffjbeq uhagre"),
+    ("language-not-in-table", "nenosiri hunter"),
+    ("unmapped-look-alikes", "\u13e2\u13aa\u13da\u13da\u13d4\u13be\u13d2\u13a0 hunter"),  # Cherokee letters
+)
+# Once a documented limit (round-4 self-review): a short word spaced two letters at a time is joined and caught.
+TWO_LETTER_ROWS = ("p w: hunter", "p w = hunter", "p.w: hunter", "p-w: Hx7q2", "use p w 4821 now", "s i d=Hx7q2")
+# Found with the rows above: a short word, then ':' or '=' as its own token, then a plain value.
+SPACED_MARK_ROWS = ("pw = hunter", "pass : hunter", "pin =hunter", "key = hunter", "otp := hunter")
+
 # Hand-written indicator phrases, each with the word the step transforms written apart: (word, rest). Each phrase
 # is suspicious as written; each transform below must leave it suspicious for the word, with the exact reason word.
 STEP_PHRASES = (
@@ -309,6 +327,16 @@ class ReasonTableTest(unittest.TestCase):
     def test_every_reason_but_oversize_and_timeout_has_a_row(self):
         covered = {expected for _text, expected in REASON_ROWS}
         self.assertEqual(set(EXPECTED_REASONS) - covered, {"oversize", "timeout"})
+
+    def test_the_documented_limits_are_let_through(self):
+        for name, text in LIMIT_ROWS:
+            with self.subTest(name=name):
+                self.assertIsNone(suspicion.reason(text))
+
+    def test_a_word_spaced_two_letters_at_a_time_is_caught(self):
+        for text in TWO_LETTER_ROWS + SPACED_MARK_ROWS:
+            with self.subTest(text=text):
+                self.assertEqual(suspicion.reason(text), "word")
 
 
 class TableTest(unittest.TestCase):
