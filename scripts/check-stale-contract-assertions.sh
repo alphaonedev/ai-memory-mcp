@@ -171,12 +171,30 @@ def read_at(path):
     if len(hdr) < 3 or hdr[1] == 'missing': return ''
     n = int(hdr[2]); body = _batch.stdout.read(n); _batch.stdout.read(1)
     return body.decode('utf-8', errors='replace')
+def is_crate_subpath(p, sub):
+    if not p.startswith('crates/'): return False
+    parts = p.split('/')
+    return len(parts) >= 4 and bool(parts[1]) and parts[1] not in ('.', '..') and parts[2] == sub
+def is_src_tree(p):
+    return p.startswith('src/') or is_crate_subpath(p, 'src')
+def is_test_path(p):
+    intra = '/'.join(p.split('/')[2:]) if p.startswith('crates/') else p
+    return (
+        p.startswith('tests/')
+        or is_crate_subpath(p, 'tests')
+        or '/tests/' in intra
+        or p.endswith(('/tests.rs', '_test.rs', '_tests.rs'))
+    )
+def is_prod_source_path(p):
+    return p.endswith('.rs') and is_src_tree(p) and not is_test_path(p)
+def is_eligible_path(p):
+    return p.endswith('.rs') and (is_src_tree(p) or p.startswith('tests/') or is_crate_subpath(p, 'tests'))
 def listing():
     if endrev == 'WORKTREE':
-        return subprocess.run(['git','ls-files','tests','src'], capture_output=True, text=True).stdout.split()
-    return subprocess.run(['git','ls-tree','-r','--name-only',endrev,'--','tests','src'], capture_output=True, text=True).stdout.split()
-def is_test_path(p):
-    return p.startswith('tests/') or '/tests/' in p or p.endswith(('/tests.rs','_test.rs','_tests.rs'))
+        raw = subprocess.run(['git','ls-files','--','tests','src','crates'], capture_output=True, text=True).stdout.splitlines()
+    else:
+        raw = subprocess.run(['git','ls-tree','-r','--name-only',endrev,'--','tests','src','crates'], capture_output=True, text=True).stdout.splitlines()
+    return [p for p in raw if is_eligible_path(p)]
 def split_regions(path, text):
     """(production_text, test_text) for a file at endrev."""
     if is_test_path(path): return '', text
@@ -213,9 +231,9 @@ def in_ranges(line_no, ranges):
 cur = None; old_path = None; removed = {}; oldno = 0; test_ranges = []
 HUNK = re.compile(r'^@@ -(\d+)(?:,\d+)? ')
 for ln in diff.splitlines():
-    if ln.startswith('--- a/'): old_path = ln[6:]; continue
+    if ln.startswith('--- a/'): old_path = ln[6:].rstrip('\t'); continue
     if ln.startswith('--- /dev/null'): old_path = None; continue
-    if ln.startswith('+++ b/'): cur = ln[6:]; test_ranges = old_test_ranges(old_path or cur); continue
+    if ln.startswith('+++ b/'): cur = ln[6:].rstrip('\t'); test_ranges = old_test_ranges(old_path or cur); continue
     if ln.startswith('+++ /dev/null'): cur = old_path; test_ranges = old_test_ranges(old_path) if old_path else []; continue
     m = HUNK.match(ln)
     if m: oldno = int(m.group(1)); continue
@@ -231,7 +249,7 @@ for ln in diff.splitlines():
         oldno += 1
 frags = {}
 for f, lines in removed.items():
-    if not (f.startswith('src/') and f.endswith('.rs')) or is_test_path(f): continue
+    if not is_prod_source_path(f): continue
     keep = [ln for ln in lines if not (ln.strip().startswith('//') or ln.strip().startswith('#[') or 'assert' in ln)]
     # A `\`-continued string literal spans several physical lines; glue ONLY
     # those continuations back together so the literal is seen whole (the
@@ -411,6 +429,72 @@ if [ "$SELF_TEST" -eq 1 ]; then
     echo "stale-contract-assertions self-test: FAIL — pub(crate) mod bar_tests without #[cfg(test)] was treated as test code (rc=$crc): $pubc"; rm -rf "$T"; exit 1
   fi
   rm -rf "$T"
+
+  # Workspace crates/<crate>/{src,tests}/**/*.rs probes (#10749):
+  #   (1) removed prod contract string in crates/ai-memory-core/src/err.rs still asserted in
+  #       root tests/p.rs, crates/ai-memory-core/tests/p.rs, and crates/ai-memory-core/src/err_tests.rs -> CAUGHT
+  #   (2) lockstep update of all asserting tests -> PASSES
+  #   (3) dot-prefixed crate crates/.hidden/src/err.rs -> CAUGHT
+  T2=.local-runs/stale-selftest-crates.$$; rm -rf "$T2"; mkdir -p "$T2" || { echo "self-test: cannot create $T2"; exit 1; }
+  (
+    cd "$T2" || exit 1
+    git init -q . && git config user.name g && git config user.email g@x && git config commit.gpgsign false
+    mkdir -p tests crates/ai-memory-core/src crates/ai-memory-core/tests crates/.hidden/src crates/.hidden/tests \
+             crates/tests/src "crates/my crate/src" "crates/my crate/tests"
+    printf 'pub fn e() -> String { "workspace core contract failure".into() }\n' > crates/ai-memory-core/src/err.rs
+    printf 'fn t_root() { assert!(e().contains("workspace core contract failure")); }\n' > tests/p.rs
+    printf 'fn t_crate() { assert!(e().contains("workspace core contract failure")); }\n' > crates/ai-memory-core/tests/p.rs
+    printf 'fn t_inline_sibling() { assert!(e().contains("workspace core contract failure")); }\n' > crates/ai-memory-core/src/err_tests.rs
+    printf 'pub fn h() -> String { "hidden crate contract failure".into() }\n' > crates/.hidden/src/err.rs
+    printf 'fn t_hidden() { assert!(h().contains("hidden crate contract failure")); }\n' > crates/.hidden/tests/p.rs
+    printf 'pub fn nt() -> String { "crate literally named tests contract".into() }\n' > crates/tests/src/err.rs
+    printf 'fn t_named_tests() { assert!(nt().contains("crate literally named tests contract")); }\n' > tests/named_tests.rs
+    printf 'pub fn sp() -> String { "space path crate contract failure".into() }\n' > "crates/my crate/src/err.rs"
+    printf 'fn t_space() { assert!(sp().contains("space path crate contract failure")); }\n' > "crates/my crate/tests/p.rs"
+    git add -A && git commit -q -m "base workspace"
+    # Commit 1: change crates/ai-memory-core/src/err.rs without updating tests -> MUST catch all 3 tests
+    printf 'pub fn e() -> String { "workspace core bounded error".into() }\n' > crates/ai-memory-core/src/err.rs
+    git commit -q -am "change crate err without updating tests"
+    # Commit 2: update all 3 tests in lockstep with a second wording change -> MUST pass
+    printf 'pub fn e() -> String { "workspace core v2 bounded error".into() }\n' > crates/ai-memory-core/src/err.rs
+    printf 'fn t_root() { assert!(e().contains("workspace core v2 bounded error")); }\n' > tests/p.rs
+    printf 'fn t_crate() { assert!(e().contains("workspace core v2 bounded error")); }\n' > crates/ai-memory-core/tests/p.rs
+    printf 'fn t_inline_sibling() { assert!(e().contains("workspace core v2 bounded error")); }\n' > crates/ai-memory-core/src/err_tests.rs
+    git commit -q -am "update crate err and all asserting tests in lockstep"
+    # Commit 3: change dot-prefixed crates/.hidden/src/err.rs without updating its test -> MUST catch
+    printf 'pub fn h() -> String { "hidden crate renamed error".into() }\n' > crates/.hidden/src/err.rs
+    git commit -q -am "change hidden crate err without updating test"
+    # Commit 4: change crate literally named 'tests' (crates/tests/src/err.rs) -> MUST catch
+    printf 'pub fn nt() -> String { "crate named tests renamed error".into() }\n' > crates/tests/src/err.rs
+    git commit -q -am "change crates/tests/src/err.rs without updating test"
+    # Commit 5: change space-containing path (git diff appends trailing tab) -> MUST catch
+    printf 'pub fn sp() -> String { "space path crate renamed error".into() }\n' > "crates/my crate/src/err.rs"
+    git commit -q -am "change spaced crate err without updating test"
+  ) || { echo "stale-contract-assertions self-test: FAIL — crates fixture setup"; rm -rf "$T2"; exit 1; }
+  cneg=$( cd "$T2" && git diff HEAD~5..HEAD~4 | run_check HEAD~4 HEAD~5 ); cnrc=$?
+  if [ $cnrc -ne 1 ] \
+     || ! printf '%s' "$cneg" | grep -q 'tests/p.rs' \
+     || ! printf '%s' "$cneg" | grep -q 'crates/ai-memory-core/tests/p.rs' \
+     || ! printf '%s' "$cneg" | grep -q 'crates/ai-memory-core/src/err_tests.rs'; then
+    echo "stale-contract-assertions self-test: FAIL — did not flag all workspace stale pins (rc=$cnrc): $cneg"; rm -rf "$T2"; exit 1
+  fi
+  cpos=$( cd "$T2" && git diff HEAD~4..HEAD~3 | run_check HEAD~3 HEAD~4 ); cprc=$?
+  if [ $cprc -ne 0 ]; then
+    echo "stale-contract-assertions self-test: FAIL — flagged workspace lockstep repair (rc=$cprc): $cpos"; rm -rf "$T2"; exit 1
+  fi
+  chidden=$( cd "$T2" && git diff HEAD~3..HEAD~2 | run_check HEAD~2 HEAD~3 ); chrc=$?
+  if [ $chrc -ne 1 ] || ! printf '%s' "$chidden" | grep -q 'crates/.hidden/tests/p.rs'; then
+    echo "stale-contract-assertions self-test: FAIL — did not flag dot-prefixed crate stale pin (rc=$chrc): $chidden"; rm -rf "$T2"; exit 1
+  fi
+  cnamed=$( cd "$T2" && git diff HEAD~2..HEAD~1 | run_check HEAD~1 HEAD~2 ); cnamerc=$?
+  if [ $cnamerc -ne 1 ] || ! printf '%s' "$cnamed" | grep -q 'tests/named_tests.rs'; then
+    echo "stale-contract-assertions self-test: FAIL — crates/tests/src/err.rs was misclassified as test (rc=$cnamerc): $cnamed"; rm -rf "$T2"; exit 1
+  fi
+  cspace=$( cd "$T2" && git diff HEAD~1..HEAD | run_check HEAD HEAD~1 ); cspacerc=$?
+  if [ $cspacerc -ne 1 ] || ! printf '%s' "$cspace" | grep -q 'crates/my crate/tests/p.rs'; then
+    echo "stale-contract-assertions self-test: FAIL — space-containing path diff header trailing tab broke stale pin detection (rc=$cspacerc): $cspace"; rm -rf "$T2"; exit 1
+  fi
+  rm -rf "$T2"
   # REFUSAL LEGS (Conductor ruling, #3688 c5660422072): "clean" must mean examined-and-found-nothing,
   # never could-not-look. Re-invoke this script with (a) a range whose start does not resolve and
   # (b) GIT_DIR pointed at a non-repository (the git-less-export shape): both must REFUSE, exit 2,

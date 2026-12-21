@@ -64,6 +64,7 @@ import argparse
 import codecs
 import os
 import re
+import stat
 import sys
 from pathlib import Path, PurePosixPath
 from typing import Callable, Dict, List, Optional, Set, Tuple
@@ -111,8 +112,9 @@ DB = 'ai_memory' + '_test'
 NAME_CHAR = r'[A-Za-z0-9_]'
 NOT_NAME_CONT = r'(?!' + NAME_CHAR + r')'
 DEFAULT_PATHS = ['.github', 'tests', 'scripts', 'infra', 'src', 'packaging', 'docs',
-                 'benches', 'clients', 'conformance', 'deploy', 'examples', 'hooks', 'loadtest',
-                 'ops', 'plugins', 'sdk', 'tools']
+                 'benches', 'clients', 'conformance', 'crates', 'deploy', 'examples', 'hooks',
+                 'loadtest', 'ops', 'plugins', 'sdk', 'tools']
+OPTIONAL_DEFAULT_PATHS = frozenset({'crates'})
 DEFAULT_ALLOWLIST = 'scripts/qc-allowlists/shared-test-db-allow.txt'
 SKIP_TOP = frozenset({'target', '.git', '.local-runs', 'changelog.d', 'vendor', 'node_modules'})
 SKIP_ANY = {'node_modules', '__pycache__'}
@@ -289,6 +291,64 @@ def scan_text(text: str, suffix: str) -> Dict[int, List[str]]:
     return out
 
 
+def _validate_crates_prefix(top: Path, rel: str) -> Path:
+    """Validate crates/ path components without following symlinks; fail closed on symlinks or non-dir crates."""
+    pure = PurePosixPath(rel)
+    if pure.is_absolute() or '..' in pure.parts:
+        raise ValueError('path escapes --root: %s' % rel)
+    cur = top
+    for idx, part in enumerate(pure.parts):
+        if part in ('', '.'):
+            continue
+        cur = cur / part
+        cur_rel = cur.relative_to(top).as_posix()
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            raise ValueError('path does not exist: %s' % rel)
+        except OSError as exc:
+            raise ValueError('cannot stat %s: %s' % (cur_rel, exc))
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError('symlink refused: %s' % cur_rel)
+        if idx == 0 and part == 'crates' and not stat.S_ISDIR(st.st_mode):
+            raise ValueError('crates is not a directory')
+    return cur
+
+
+def _walk_crates_fail_closed(top: Path, start: Path, unreadable: List[str]) -> List[Path]:
+    """Walk crates/ or a subtree under it, failing closed on symlinks and unreadable/non-searchable dirs."""
+    out = []  # type: List[Path]
+    stack = [start]
+    while stack:
+        current = stack.pop()
+        cur_rel = current.relative_to(top).as_posix()
+        try:
+            os.stat(os.path.join(str(current), '.'))
+            entries = sorted(current.iterdir())
+        except OSError:
+            unreadable.append(cur_rel)
+            continue
+        for entry in entries:
+            rel = entry.relative_to(top)
+            rel_posix = rel.as_posix()
+            try:
+                mode = os.lstat(entry).st_mode
+            except OSError:
+                unreadable.append(rel_posix)
+                continue
+            if stat.S_ISLNK(mode):
+                raise ValueError('symlink refused: %s' % rel_posix)
+            if skipped(rel):
+                continue
+            if stat.S_ISDIR(mode):
+                stack.append(entry)
+            elif stat.S_ISREG(mode):
+                out.append(entry)
+            else:
+                raise ValueError('non-regular entry refused: %s' % rel_posix)
+    return sorted(out)
+
+
 def iter_files(root: Path, paths: List[str], unreadable: List[str]) -> List[Path]:
     top = root.resolve()
     out = []  # type: List[Path]
@@ -298,15 +358,47 @@ def iter_files(root: Path, paths: List[str], unreadable: List[str]) -> List[Path
         unreadable.append(failed.relative_to(top).as_posix() if failed != top else '.')
 
     for rel in paths:
+        pure = PurePosixPath(rel)
+        if '..' in pure.parts:
+            raise ValueError('path must not contain .. segments: %s' % rel)
+        parts = pure.parts
+        if parts and parts[0] == 'crates':
+            target = _validate_crates_prefix(top, rel)
+            mode = os.lstat(target).st_mode
+            if stat.S_ISREG(mode):
+                out.append(target)
+            elif stat.S_ISDIR(mode):
+                out.extend(_walk_crates_fail_closed(top, target, unreadable))
+            else:
+                raise ValueError('path is not a file or directory: %s' % rel)
+            continue
         base = (root / rel).resolve()
         base.relative_to(top)  # ValueError when outside --root
         if base.is_file():
             out.append(base)
         elif base.is_dir():
             for here, dirs, files in os.walk(str(base), onerror=walk_error):
-                here_rel = Path(here).relative_to(top)
+                here_path = Path(here)
+                here_rel = here_path.relative_to(top)
+                try:
+                    os.stat(os.path.join(str(here_path), '.'))
+                except OSError:
+                    unreadable.append(here_rel.as_posix() if here_rel != Path('.') else '.')
+                    dirs[:] = []
+                    continue
+                if here_rel == Path('.'):
+                    try:
+                        os.lstat(top / 'crates')
+                        has_crates = True
+                    except FileNotFoundError:
+                        has_crates = False
+                    if has_crates:
+                        dirs[:] = [d for d in dirs if d != 'crates']
+                        files = [f for f in files if f != 'crates']
+                        crates_target = _validate_crates_prefix(top, 'crates')
+                        out.extend(_walk_crates_fail_closed(top, crates_target, unreadable))
                 dirs[:] = sorted(d for d in dirs if not skipped(here_rel / d))
-                out.extend(Path(here) / f for f in sorted(files) if not skipped(here_rel / f))
+                out.extend(here_path / f for f in sorted(files) if not skipped(here_rel / f))
         else:
             raise ValueError('path does not exist: %s' % rel)
     return out
@@ -318,8 +410,23 @@ def root_files(root: Path) -> List[str]:
 
 def default_scan_paths(root: Path) -> List[str]:
     """Deny-list scope: every top-level directory except SKIP_TOP, plus DEFAULT_PATHS and the root files."""
+    present_optional = set()  # type: Set[str]
+    for name in OPTIONAL_DEFAULT_PATHS:
+        candidate = root / name
+        try:
+            st = os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise ValueError('cannot stat %s: %s' % (name, exc))
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError('symlink refused: %s' % name)
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError('%s is not a directory' % name)
+        present_optional.add(name)
+    required_defaults = set(DEFAULT_PATHS) - OPTIONAL_DEFAULT_PATHS
     tops = sorted(p.name for p in root.iterdir() if p.is_dir() and not p.is_symlink() and p.name not in SKIP_TOP)
-    return sorted(set(DEFAULT_PATHS) | set(tops)) + root_files(root)
+    return sorted(required_defaults | present_optional | set(tops)) + root_files(root)
 
 
 def scan(root: Path, paths: List[str]) -> Tuple[List[Hit], Set[str], List[str]]:
@@ -403,8 +510,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     except AllowlistError as exc:
         print(wa.log_line('usage: %s: %s' % (allow_path, exc)), file=sys.stderr)
         return 2
-    paths = args.paths if args.paths else default_scan_paths(root)
     try:
+        paths = args.paths if args.paths else default_scan_paths(root)
         hits, scanned, unreadable = scan(root, paths)
     except (OSError, ValueError) as exc:
         print(wa.log_line('usage: bad --paths entry: %s' % exc), file=sys.stderr)

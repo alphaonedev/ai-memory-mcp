@@ -139,9 +139,24 @@ emit_literals () {
             if (s ~ /^static / || s ~ /^pub[ ]+static /) next
             # extract simple double-quoted string literals (no embedded quote)
             rest = line
+            offset = 0
             while (match(rest, /"[^"]*"/)) {
+                before = substr(line, 1, offset + RSTART - 1)
                 lit = substr(rest, RSTART + 1, RLENGTH - 2)
-                rest = substr(rest, RSTART + RLENGTH)
+                after = substr(rest, RSTART + RLENGTH)
+                offset += RSTART + RLENGTH - 1
+                rest = after
+                # Narrow exemption (#10749): exact compile-time workspace-root
+                # macro env!("AI_MEMORY_WORKSPACE_ROOT") /
+                # option_env!("AI_MEMORY_WORKSPACE_ROOT") (optionally qualified
+                # with std:: / core:: / ::std:: / ::core::) only. Bare literals,
+                # arbitrary module prefixes (foo::env!), other macros (my_env!),
+                # and other env! keys stay gated.
+                if (lit == "AI_MEMORY_WORKSPACE_ROOT" \
+                    && before ~ /(^|[^A-Za-z0-9_.:])((::)?(std|core)::)?(option_)?env![[:space:]]*\([[:space:]]*$/ \
+                    && after ~ /^[[:space:]]*\)/) {
+                    continue
+                }
                 # BYTE length: LC_ALL=C above makes length() byte length on
                 # gawk, mawk, one-true-awk and BSD awk alike (#3537).
                 if (length(lit) < minlen) continue
@@ -513,12 +528,90 @@ EOF
     else
         echo "  probe I (non-dir root tools fail-closed): refused — OK"
     fi
+
+    # Probes J-N (#10749): verify narrow env!/option_env!("AI_MEMORY_WORKSPACE_ROOT")
+    # exemption across every awk on this host.
+    for awk_bin in "${awk_bins[@]}"; do
+        cat > "$crate_work/crates/ai-memory-core/src/probe.rs" <<'EOF'
+pub fn w1() -> &'static str { env!("AI_MEMORY_WORKSPACE_ROOT") }
+pub fn w2() -> &'static str { env!( "AI_MEMORY_WORKSPACE_ROOT" ) }
+pub fn w3() -> &'static str { concat!(std::env!("AI_MEMORY_WORKSPACE_ROOT"), "/a") }
+pub fn w4() -> Option<&'static str> { option_env!("AI_MEMORY_WORKSPACE_ROOT") }
+pub fn w5() -> Option<&'static str> { core::option_env!("AI_MEMORY_WORKSPACE_ROOT") }
+pub fn w6() -> &'static str { ::core::env!("AI_MEMORY_WORKSPACE_ROOT") }
+EOF
+        crate_rc=0
+        crate_out="$(AWK_BIN="$awk_bin" "${BASH:-bash}" "$crate_work/scripts/check-hardcoded-literals.sh" 2>&1)" || crate_rc=$?
+        if (( crate_rc != 0 )); then
+            echo "  probe J (env!/option_env! AI_MEMORY_WORKSPACE_ROOT exempt on ${awk_bin}): FAIL (rc=${crate_rc}): ${crate_out}" >&2
+            st_status=1
+        else
+            echo "  probe J (env!/option_env! AI_MEMORY_WORKSPACE_ROOT exempt on ${awk_bin}): passed — OK"
+        fi
+
+        cat > "$crate_work/crates/ai-memory-core/src/probe.rs" <<'EOF'
+pub fn b1() -> &'static str { "AI_MEMORY_WORKSPACE_ROOT" }
+pub fn b2() -> &'static str { "AI_MEMORY_WORKSPACE_ROOT" }
+pub fn b3() -> &'static str { "AI_MEMORY_WORKSPACE_ROOT" }
+EOF
+        crate_rc=0
+        crate_out="$(AWK_BIN="$awk_bin" "${BASH:-bash}" "$crate_work/scripts/check-hardcoded-literals.sh" 2>&1)" || crate_rc=$?
+        if (( crate_rc == 0 )) || ! printf '%s' "$crate_out" | grep -qF '"AI_MEMORY_WORKSPACE_ROOT"'; then
+            echo "  probe K (bare AI_MEMORY_WORKSPACE_ROOT fails on ${awk_bin}): FAIL (rc=${crate_rc})" >&2
+            st_status=1
+        else
+            echo "  probe K (bare AI_MEMORY_WORKSPACE_ROOT fails on ${awk_bin}): reported — OK"
+        fi
+
+        cat > "$crate_work/crates/ai-memory-core/src/probe.rs" <<'EOF'
+pub fn m1() -> &'static str { my_env!("AI_MEMORY_WORKSPACE_ROOT") }
+pub fn m2() -> &'static str { my_env!("AI_MEMORY_WORKSPACE_ROOT") }
+pub fn m3() -> &'static str { my_env!("AI_MEMORY_WORKSPACE_ROOT") }
+EOF
+        crate_rc=0
+        crate_out="$(AWK_BIN="$awk_bin" "${BASH:-bash}" "$crate_work/scripts/check-hardcoded-literals.sh" 2>&1)" || crate_rc=$?
+        if (( crate_rc == 0 )) || ! printf '%s' "$crate_out" | grep -qF '"AI_MEMORY_WORKSPACE_ROOT"'; then
+            echo "  probe L (my_env! AI_MEMORY_WORKSPACE_ROOT fails on ${awk_bin}): FAIL (rc=${crate_rc})" >&2
+            st_status=1
+        else
+            echo "  probe L (my_env! AI_MEMORY_WORKSPACE_ROOT fails on ${awk_bin}): reported — OK"
+        fi
+
+        cat > "$crate_work/crates/ai-memory-core/src/probe.rs" <<'EOF'
+pub fn o1() -> &'static str { env!("OTHER_FAKE_DUP_LITERAL_XYZ") }
+pub fn o2() -> &'static str { env!("OTHER_FAKE_DUP_LITERAL_XYZ") }
+pub fn o3() -> &'static str { env!("OTHER_FAKE_DUP_LITERAL_XYZ") }
+EOF
+        crate_rc=0
+        crate_out="$(AWK_BIN="$awk_bin" "${BASH:-bash}" "$crate_work/scripts/check-hardcoded-literals.sh" 2>&1)" || crate_rc=$?
+        if (( crate_rc == 0 )) || ! printf '%s' "$crate_out" | grep -qF '"OTHER_FAKE_DUP_LITERAL_XYZ"'; then
+            echo "  probe M (other env! dup literal still fails on ${awk_bin}): FAIL (rc=${crate_rc})" >&2
+            st_status=1
+        else
+            echo "  probe M (other env! dup literal still fails on ${awk_bin}): reported — OK"
+        fi
+
+        cat > "$crate_work/crates/ai-memory-core/src/probe.rs" <<'EOF'
+pub fn f1() -> &'static str { foo::env!("AI_MEMORY_WORKSPACE_ROOT") }
+pub fn f2() -> &'static str { foo::env!("AI_MEMORY_WORKSPACE_ROOT") }
+pub fn f3() -> &'static str { foo::std::env!("AI_MEMORY_WORKSPACE_ROOT") }
+EOF
+        crate_rc=0
+        crate_out="$(AWK_BIN="$awk_bin" "${BASH:-bash}" "$crate_work/scripts/check-hardcoded-literals.sh" 2>&1)" || crate_rc=$?
+        if (( crate_rc == 0 )) || ! printf '%s' "$crate_out" | grep -qF '"AI_MEMORY_WORKSPACE_ROOT"'; then
+            echo "  probe N (foo::env! AI_MEMORY_WORKSPACE_ROOT fails on ${awk_bin}): FAIL (rc=${crate_rc})" >&2
+            st_status=1
+        else
+            echo "  probe N (foo::env! AI_MEMORY_WORKSPACE_ROOT fails on ${awk_bin}): reported — OK"
+        fi
+    done
+
     rm -rf "$crate_work"
     trap - EXIT
 
     echo ""
     if (( st_status == 0 )); then
-        echo "Hardcoded-literal gate self-test: PASS (probes A/B/C correct and byte-identical across ${#awk_bins[@]} awk(s), plus Stage-A crates probes D-I)"
+        echo "Hardcoded-literal gate self-test: PASS (probes A/B/C correct and byte-identical across ${#awk_bins[@]} awk(s), plus Stage-A crates probes D-N)"
         exit 0
     fi
     echo "Hardcoded-literal gate self-test: FAIL" >&2

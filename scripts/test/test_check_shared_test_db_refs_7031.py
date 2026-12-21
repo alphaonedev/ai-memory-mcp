@@ -495,6 +495,158 @@ class SharedTestDbRefs7031(unittest.TestCase):
         done = self.mutant('clean')
         self.assertEqual(done.returncode, EXIT_CLEAN, done.stdout + done.stderr)
 
+    # --- Phase 3C workspace crates/ support (#10749) ---
+    def test_10749_single_crate_repo_without_crates_dir_passes(self) -> None:
+        self.make_default_tree()
+        self.assertFalse((self.dir / 'crates').exists())
+        done = gate(self.dir)
+        self.assertEqual(done.returncode, EXIT_CLEAN, done.stdout + done.stderr)
+
+    def test_10749_crates_member_src_tests_and_dot_hidden_caught(self) -> None:
+        for rel in (
+            'crates/ai-memory-store/src/lib.rs',
+            'crates/ai-memory-store/tests/t.rs',
+            'crates/.hidden/src/lib.rs',
+        ):
+            self.make_default_tree()
+            target = self.dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text('const URL: &str = "postgres://h/%s";\n' % NAME, encoding='utf-8')
+            done = gate(self.dir)
+            self.assertEqual(done.returncode, EXIT_VIOLATION, rel + '\n' + done.stdout + done.stderr)
+            self.assertIn('file=' + rel, done.stdout)
+            target.unlink()
+
+    def test_10749_crates_symlinks_and_non_dir_fail_closed(self) -> None:
+        # Non-dir crates entry at root fails closed (exit 2).
+        self.make_default_tree()
+        crates_file = self.dir / 'crates'
+        crates_file.write_text('not a dir\n', encoding='utf-8')
+        done = gate(self.dir)
+        self.assertEqual(done.returncode, EXIT_USAGE, done.stdout + done.stderr)
+        crates_file.unlink()
+
+        # Symlinked crates root fails closed (exit 2).
+        real_dir = self.dir / 'crates_real'
+        (real_dir / 'ai-memory-store' / 'src').mkdir(parents=True)
+        (self.dir / 'crates').symlink_to(real_dir)
+        done = gate(self.dir)
+        self.assertEqual(done.returncode, EXIT_USAGE, done.stdout + done.stderr)
+        self.assertIn('symlink', done.stderr.lower())
+        (self.dir / 'crates').unlink()
+
+        # Symlinked member (crates/.sym) and nested symlink fail closed (exit 2).
+        (self.dir / 'crates' / 'ai-memory-store' / 'src').mkdir(parents=True)
+        (self.dir / 'crates' / 'ai-memory-store' / 'src' / 'lib.rs').write_text('pub fn ok() {}\n', encoding='utf-8')
+        sym_member = self.dir / 'crates' / '.sym'
+        sym_member.symlink_to('ai-memory-store')
+        done = gate(self.dir)
+        self.assertEqual(done.returncode, EXIT_USAGE, done.stdout + done.stderr)
+        self.assertIn('symlink', done.stderr.lower())
+        sym_member.unlink()
+
+        nested_sym = self.dir / 'crates' / 'ai-memory-store' / 'src' / 'link.rs'
+        nested_sym.symlink_to('lib.rs')
+        done = gate(self.dir)
+        self.assertEqual(done.returncode, EXIT_USAGE, done.stdout + done.stderr)
+        self.assertIn('symlink', done.stderr.lower())
+        nested_sym.unlink()
+
+    def test_10749_crates_unreadable_and_non_searchable_dirs_fail_closed(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest('running as root ignores directory modes')
+        for mode in (0o000, 0o444):
+            self.make_default_tree()
+            locked = self.dir / 'crates' / 'ai-memory-store' / 'src' / ('locked_%o' % mode)
+            locked.mkdir(parents=True, exist_ok=True)
+            (locked / 'p.rs').write_text('const X: &str = "%s";\n' % NAME, encoding='utf-8')
+            locked.chmod(mode)
+            self.addCleanup(lambda p=locked: p.chmod(0o700) if p.exists() else None)
+            done = gate(self.dir)
+            locked.chmod(0o700)
+            self.assertEqual(done.returncode, EXIT_USAGE, 'mode=%o\n%s%s' % (mode, done.stdout, done.stderr))
+            self.assertIn('unreadable', done.stdout.lower())
+
+        # Also test non-searchable (0o444) crates root itself (assert exact file=crates::).
+        crates_dir = self.dir / 'crates'
+        crates_dir.chmod(0o444)
+        self.addCleanup(lambda p=crates_dir: p.chmod(0o700) if p.exists() else None)
+        try:
+            done = gate(self.dir)
+        finally:
+            crates_dir.chmod(0o700)
+        self.assertEqual(done.returncode, EXIT_USAGE, done.stdout + done.stderr)
+        self.assertIn('file=crates::', done.stdout)
+
+    def test_10749_empty_chmod_444_dirs_fail_closed(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest('running as root ignores directory modes')
+        # Empty chmod 0o444 crates/ root
+        self.make_default_tree()
+        empty_crates = self.dir / 'crates'
+        empty_crates.mkdir()
+        self.addCleanup(lambda p=empty_crates: p.chmod(0o700) if p.exists() else None)
+        empty_crates.chmod(0o444)
+        try:
+            done = gate(self.dir)
+        finally:
+            empty_crates.chmod(0o700)
+        self.assertEqual(done.returncode, EXIT_USAGE, done.stdout + done.stderr)
+        self.assertIn('file=crates::', done.stdout)
+
+        # Empty chmod 0o444 subdir under crates/
+        empty_sub = empty_crates / 'empty444'
+        empty_sub.mkdir()
+        self.addCleanup(lambda p=empty_sub: p.chmod(0o700) if p.exists() else None)
+        empty_sub.chmod(0o444)
+        try:
+            done = gate(self.dir)
+        finally:
+            empty_sub.chmod(0o700)
+        self.assertEqual(done.returncode, EXIT_USAGE, done.stdout + done.stderr)
+        self.assertIn('file=crates/empty444::', done.stdout)
+        empty_sub.rmdir()
+        empty_crates.rmdir()
+
+        # Empty chmod 0o444 subdir under root source dir
+        src_empty = self.dir / 'src' / 'empty444'
+        src_empty.mkdir()
+        self.addCleanup(lambda p=src_empty: p.chmod(0o700) if p.exists() else None)
+        src_empty.chmod(0o444)
+        try:
+            done = gate(self.dir)
+        finally:
+            src_empty.chmod(0o700)
+        self.assertEqual(done.returncode, EXIT_USAGE, done.stdout + done.stderr)
+        self.assertIn('empty444::', done.stdout)
+        src_empty.rmdir()
+
+    def test_10749_explicit_paths_traversal_and_dot_respect_crates_fail_closed(self) -> None:
+        self.make_default_tree()
+        real_dir = self.dir / 'crates_real'
+        (real_dir / 'ai-memory-store' / 'src').mkdir(parents=True)
+        (real_dir / 'ai-memory-store' / 'src' / 'lib.rs').write_text('const X: &str = "%s";\n' % NAME, encoding='utf-8')
+        (self.dir / 'a').mkdir()
+        (self.dir / 'crates').symlink_to(real_dir)
+
+        # --paths a/../crates must reject '..' segments and fail closed (exit 2).
+        done = gate(self.dir, '--paths', 'a/../crates', '--allowlist', str(self.dir / 'allow.txt'))
+        self.assertEqual(done.returncode, EXIT_USAGE, done.stdout + done.stderr)
+        self.assertIn('..', done.stderr)
+
+        # --paths . with symlinked crates/ must delegate to fail-closed crates check (exit 2).
+        done = gate(self.dir, '--paths', '.', '--allowlist', str(self.dir / 'allow.txt'))
+        self.assertEqual(done.returncode, EXIT_USAGE, done.stdout + done.stderr)
+        self.assertIn('symlink', done.stderr.lower())
+
+        # --paths . with symlinked member crates/.sym must also fail closed (exit 2).
+        (self.dir / 'crates').unlink()
+        (self.dir / 'crates' / 'ai-memory-store' / 'src').mkdir(parents=True)
+        (self.dir / 'crates' / '.sym').symlink_to('ai-memory-store')
+        done = gate(self.dir, '--paths', '.', '--allowlist', str(self.dir / 'allow.txt'))
+        self.assertEqual(done.returncode, EXIT_USAGE, done.stdout + done.stderr)
+        self.assertIn('symlink', done.stderr.lower())
+
 
 if __name__ == '__main__':
     unittest.main()
