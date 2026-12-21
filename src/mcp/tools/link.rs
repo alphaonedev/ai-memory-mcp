@@ -38,6 +38,20 @@ pub struct LinkRequest {
     /// posture (`AI_MEMORY_AGENT_ID` set) it is BOUND to the caller.
     #[serde(default)]
     pub agent_id: Option<String>,
+
+    // #10803 — recall-consumption feedback loop (`observations::parse_cite_batch`).
+    // Plain `//` (not `///`) so schemars emits only the concise description.
+    #[serde(default)]
+    #[schemars(
+        description = "#10803 Prior memory_recall recall_id (alias: consumed_from_recall_id); pair with cited_memory_ids."
+    )]
+    pub recall_id: Option<String>,
+
+    #[serde(default)]
+    #[schemars(
+        description = "#10803 Memory IDs from recall_id used by this link; marks matching recall_observations consumed."
+    )]
+    pub cited_memory_ids: Option<Vec<String>>,
 }
 
 /// v0.7.0 #972 D1.4 (#985) — `McpTool` impl for `memory_link`.
@@ -52,7 +66,7 @@ impl McpTool for LinkTool {
         "Create a typed link between two memories."
     }
     fn docs() -> &'static str {
-        "Directional link. 9 relations: related_to | supersedes | contradicts | derived_from | reflects_on | derives_from | decomposes_into | depends_on | advances. Note derived_from (N->1 consolidation-merge) and derives_from (1->N atomisation-split) point in OPPOSITE directions. Unknown values are rejected. H-track signs with active Ed25519 (verify via memory_verify)."
+        "Directional link. 9 relations: related_to | supersedes | contradicts | derived_from | reflects_on | derives_from | decomposes_into | depends_on | advances. Note derived_from (N->1 consolidation-merge) and derives_from (1->N atomisation-split) point in OPPOSITE directions. Unknown values are rejected. H-track signs with active Ed25519 (verify via memory_verify). Pass recall_id (alias consumed_from_recall_id) + cited_memory_ids (#10803) to mark recall_observations consumed for the server-resolved caller."
     }
     fn input_schema() -> Value {
         crate::mcp::tool_schema::input_schema_for::<LinkRequest>()
@@ -184,13 +198,14 @@ pub(super) fn handle_link(
         || crate::quotas::GLOBAL_NAMESPACE.to_string(),
         |mem| mem.namespace.clone(),
     );
-    if let Some(caller) = crate::identity::resolve_read_visibility_caller() {
+    let consuming_caller = crate::identity::resolve_read_visibility_caller();
+    if let Some(ref caller) = consuming_caller {
         let _ = helpers::check_link_owner_and_target_gates(
             conn,
             target_id,
             relation,
             link_owner.as_ref(),
-            &caller,
+            caller,
         )?;
     }
     // H12 (#628 blocker): combine the link quota check + counter
@@ -274,7 +289,12 @@ pub(super) fn handle_link(
     // (the link's owner memory). Best-effort; substrate errors do
     // NOT roll back the link write — the audit ledger is
     // subordinate to the underlying graph mutation.
-    crate::observations::try_mark_consumed_from_params(conn, params, source_id);
+    crate::observations::try_mark_consumed_from_params(
+        conn,
+        params,
+        source_id,
+        consuming_caller.as_deref(),
+    );
 
     Ok(json!({
         "linked": true,

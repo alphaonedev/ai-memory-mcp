@@ -429,7 +429,7 @@ mod d1_6_987_tests {
     /// (`tests/budget_tokens.rs`) and must be re-blessed into the five
     /// `tests/snapshots/tools_list_*.json` profiles.
     const PROPERTY_ADDITIONS: &[(&str, &[&str])] = &[
-        // #2258, #3171/#9554 — bitemporal validity + v2 write attestation envelope on the write schema.
+        // #2258, #3171/#9554, #10803 — bitemporal validity, v2 write attestation envelope, and recall-consumption cite batch on the write schema.
         (
             "memory_store",
             &[
@@ -438,6 +438,8 @@ mod d1_6_987_tests {
                 "citations",
                 "source_span",
                 "write_v2",
+                "recall_id",
+                "cited_memory_ids",
             ],
         ),
         // #3011 — optional signal TTL, wiring `signals.expires_at`.
@@ -462,7 +464,11 @@ mod d1_6_987_tests {
         ("memory_get", &["agent_id"]),
         ("memory_kg_invalidate", &["agent_id", "cascade"]),
         ("memory_kg_query", &["as_agent"]),
-        ("memory_link", &["agent_id"]),
+        // #3171, #10803 — caller binding + recall-consumption cite batch.
+        (
+            "memory_link",
+            &["agent_id", "recall_id", "cited_memory_ids"],
+        ),
         ("memory_namespace_clear_standard", &["agent_id"]),
         ("memory_namespace_set_standard", &["agent_id"]),
         ("memory_offload", &["agent_id"]),
@@ -580,6 +586,8 @@ mod d1_6_987_tests {
         "memory_kg_invalidate",
         "memory_lease_release",
         "memory_lease_renew",
+        // #10803 — docs now document recall_id (alias consumed_from_recall_id) + cited_memory_ids.
+        "memory_link",
         "memory_list",
         "memory_pending_list",
         "memory_promote",

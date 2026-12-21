@@ -17,6 +17,15 @@
             ]
           },
           "citations": {},
+          "cited_memory_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "confidence": {
             "format": "double",
             "type": [
@@ -74,6 +83,12 @@
             "format": "int64",
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "recall_id": {
+            "type": [
+              "string",
               "null"
             ]
           },

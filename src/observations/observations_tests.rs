@@ -390,3 +390,117 @@ fn guarded_consume_rejects_cross_agent_replay() {
     let unbound = mark_consumed_guarded(&conn, "r2", &["m1"], "consumer", Some("anyone")).unwrap();
     assert_eq!(unbound, 1, "NULL-agent (unbound) row flips for any caller");
 }
+
+#[test]
+fn try_mark_consumed_from_params_uses_explicit_caller_not_raw_params_10803() {
+    let conn = fresh();
+    seed_memory(&conn, "m1");
+    record_recall_with_identity(
+        &conn,
+        "r1",
+        &[Candidate {
+            memory_id: "m1",
+            retriever: "hybrid",
+            rank: 1,
+            score: 0.9,
+        }],
+        Some("ai:alice"),
+        Some("ns/a"),
+    )
+    .unwrap();
+
+    // Unauthenticated (None) caller spoofing params["agent_id"] = "ai:alice" must NOT flip.
+    let spoof = serde_json::json!({
+        "recall_id": "r1",
+        "cited_memory_ids": ["m1"],
+        "agent_id": "ai:alice",
+    });
+    try_mark_consumed_from_params(&conn, &spoof, "c-none", None);
+    assert!(
+        list_observations(
+            &conn,
+            ObservationScope::All,
+            Some("r1"),
+            Some(true),
+            None,
+            None,
+            10,
+        )
+        .unwrap()
+        .is_empty(),
+        "None caller spoofing params.agent_id must not flip alice's row (#10803/#1705)"
+    );
+
+    // Different resolved caller spoofing params["agent_id"] = "ai:alice" must NOT flip.
+    try_mark_consumed_from_params(&conn, &spoof, "c-bob", Some("ai:bob"));
+    assert!(
+        list_observations(
+            &conn,
+            ObservationScope::All,
+            Some("r1"),
+            Some(true),
+            None,
+            None,
+            10,
+        )
+        .unwrap()
+        .is_empty(),
+        "bob spoofing params.agent_id must not flip alice's row (#10803/#1705)"
+    );
+
+    // Resolved caller ai:alice with NO params["agent_id"] flips the row.
+    seed_memory(&conn, "c-alice");
+    seed_memory(&conn, "c-legacy");
+    let no_agent = serde_json::json!({
+        "recall_id": "r1",
+        "cited_memory_ids": ["m1"],
+    });
+    try_mark_consumed_from_params(&conn, &no_agent, "c-alice", Some("ai:alice"));
+    let flipped = list_observations(
+        &conn,
+        ObservationScope::All,
+        Some("r1"),
+        Some(true),
+        None,
+        None,
+        10,
+    )
+    .unwrap();
+    assert_eq!(flipped.len(), 1);
+    assert_eq!(flipped[0].consumed_by_memory_id.as_deref(), Some("c-alice"));
+
+    // Unbound (NULL agent_id) row still flips via consumed_from_recall_id alias with None caller.
+    record_recall_with_identity(
+        &conn,
+        "r2",
+        &[Candidate {
+            memory_id: "m1",
+            retriever: "keyword",
+            rank: 1,
+            score: 0.5,
+        }],
+        None,
+        None,
+    )
+    .unwrap();
+    let alias_params = serde_json::json!({
+        "consumed_from_recall_id": "r2",
+        "cited_memory_ids": ["m1"],
+    });
+    try_mark_consumed_from_params(&conn, &alias_params, "c-legacy", None);
+    let flipped_r2 = list_observations(
+        &conn,
+        ObservationScope::All,
+        Some("r2"),
+        Some(true),
+        None,
+        None,
+        10,
+    )
+    .unwrap();
+    assert_eq!(flipped_r2.len(), 1);
+    assert_eq!(
+        flipped_r2[0].consumed_by_memory_id.as_deref(),
+        Some("c-legacy")
+    );
+}
