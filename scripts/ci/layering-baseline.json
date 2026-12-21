@@ -2,16 +2,13 @@
   "version": 1,
   "target_upward_edges": 0,
   "mapped_modules": 117,
-  "total_cross_module_refs": 13885,
-  "downward_refs": 11910,
-  "same_layer_refs": 1957,
-  "total_upward_refs": 18,
-  "upward_pair_count": 5,
+  "total_cross_module_refs": 13871,
+  "downward_refs": 11909,
+  "same_layer_refs": 1960,
+  "total_upward_refs": 2,
+  "upward_pair_count": 2,
   "upward_edges": {
-    "identity->storage": 14,
     "store->wake_hub": 1,
-    "tls->federation": 1,
-    "toon->role_grounding": 1,
     "validate->identity": 1
   }
 }

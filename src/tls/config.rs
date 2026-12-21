@@ -46,11 +46,9 @@ pub(crate) fn parse_validated_ca_certificate(pem: &[u8]) -> Result<reqwest::Cert
 /// Uses the house default-ON federation-knob grammar: disabled only by an
 /// explicit falsy token (`0`/`false`/`no`/`off`, trimmed); every other value —
 /// including unset, the empty string, or an unknown word — keeps it enabled.
-/// Delegates to [`crate::federation::receive_auth::env_flag_default_on`], the
-/// ONE grammar SSOT for default-ON federation knobs (#3033). `receive_auth`
-/// has been in the default build since it landed (#1718, no `cfg`); an
-/// earlier doc claimed it was `--features sal`-gated and justified a local
-/// copy of the grammar on that false premise (#3987).
+/// Delegates to [`crate::models::security_floor_flags::flag_value_default_on`],
+/// the ONE grammar SSOT for default-ON federation knobs (#3033, shared with
+/// `federation::receive_auth::env_flag_default_on`).
 #[must_use]
 pub fn server_verify_required() -> bool {
     if let Some(v) =
@@ -58,7 +56,9 @@ pub fn server_verify_required() -> bool {
     {
         return v;
     }
-    crate::federation::receive_auth::env_flag_default_on(FED_REQUIRE_SERVER_VERIFY_ENV)
+    std::env::var(FED_REQUIRE_SERVER_VERIFY_ENV)
+        .ok()
+        .is_none_or(|v| crate::models::security_floor_flags::flag_value_default_on(&v))
 }
 
 /// #2477 → #3705 — the plaintext-peer acknowledgement is a REMOVED downgrade

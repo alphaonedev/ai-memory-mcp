@@ -7,6 +7,7 @@
 //! `qual_10` module-size ceiling.
 
 use super::*;
+use crate::identity::row_attest_anchor::{AnchorLoad, SpanKeyRefusal, TrustAnchor, Unanchored};
 
 /// The write-seal funnel could not be installed on the boot connection right
 /// after the signer was (#10012); boot refuses rather than run unsealed.
@@ -64,7 +65,7 @@ enum PriorSeal {
     Unsigned,
     /// #10173 (S1): the trust anchor could not be loaded; never misclassify as
     /// `SignatureBroken` (`Tampered`).
-    AnchorFault(crate::storage::row_attest::anchor::Unanchored),
+    AnchorFault(Unanchored),
 }
 
 /// Per-connection state shared by the funnel's SQL functions (#10012).
@@ -73,10 +74,7 @@ struct FunnelLedger {
     /// Prior seal state AND the single anchor snapshot loaded at BEFORE UPDATE
     /// per row id (#10172 F3: one anchor load per write, reused by PEEK and
     /// AFTER UPDATE with no TOCTOU re-scan).
-    prior: std::collections::HashMap<
-        String,
-        Vec<(PriorSeal, crate::storage::row_attest::anchor::AnchorLoad)>,
-    >,
+    prior: std::collections::HashMap<String, Vec<(PriorSeal, AnchorLoad)>>,
     /// Rows this session's own AFTER INSERT is restamping right now.
     fresh: std::collections::HashSet<String>,
 }
@@ -225,7 +223,7 @@ enum SealDecision {
     Refuse(RowRefusal),
     /// #10173 (S1): refuse in both postures with the exact named `Unanchored`
     /// reason (never collapsed to `RowRefusal::Tampered`).
-    AnchorFault(crate::storage::row_attest::anchor::Unanchored),
+    AnchorFault(Unanchored),
 }
 
 /// The owner (`metadata.agent_id`) of `row`.
@@ -262,11 +260,7 @@ fn read_row(
 
 /// Classify the seal of `row` as it is now against the already-loaded `anchor`
 /// (#10172, #10173: never drops `SealDefect::Unanchored` into `SignatureBroken`).
-fn classify_seal(
-    signer: &SessionSigner,
-    row: &Memory,
-    anchor: &crate::storage::row_attest::anchor::AnchorLoad,
-) -> PriorSeal {
+fn classify_seal(signer: &SessionSigner, row: &Memory, anchor: &AnchorLoad) -> PriorSeal {
     let owner = row_owner(row);
     match verify_stored_seal_with(row, owner, anchor) {
         StoredSealCheck::Verified { .. } => {
@@ -300,7 +294,7 @@ fn record_prior_seal(
         return Ok(None);
     };
     let fresh = with_ledger(ledger, |state| state.fresh.contains(id))?;
-    let anchor = crate::storage::row_attest::anchor::TrustAnchor::from_key_dir();
+    let anchor = TrustAnchor::from_key_dir();
     let prior = if fresh {
         PriorSeal::Fresh
     } else {
@@ -384,10 +378,7 @@ fn seal_stored_row(
         }
         // #10172 (F3): load the anchor ONCE for the whole insert (reused by
         // `decide_insert` and any `created_at` restamp re-check).
-        RowWrite::Inserted => (
-            None,
-            crate::storage::row_attest::anchor::TrustAnchor::from_key_dir(),
-        ),
+        RowWrite::Inserted => (None, TrustAnchor::from_key_dir()),
     };
     let row = read_row(conn, id, read_memory)?;
     let strict = attest::require_agent_attestation_for(attest::WriteSurface::Mcp);
@@ -452,7 +443,7 @@ fn decide_update(
     signer: &SessionSigner,
     row: &Memory,
     prior: &PriorSeal,
-    anchor: &crate::storage::row_attest::anchor::AnchorLoad,
+    anchor: &AnchorLoad,
 ) -> SealDecision {
     match verify_stored_seal_with(row, row_owner(row), anchor) {
         StoredSealCheck::Verified { .. } => return SealDecision::AlreadySealed,
@@ -478,7 +469,7 @@ fn decide_insert(
     conn: &rusqlite::Connection,
     signer: &SessionSigner,
     row: &Memory,
-    anchor: &crate::storage::row_attest::anchor::AnchorLoad,
+    anchor: &AnchorLoad,
     read_memory: ReadMemoryFn,
 ) -> std::result::Result<SealDecision, String> {
     use crate::identity::attest::ReownKind;
@@ -489,7 +480,7 @@ fn decide_insert(
         }
         StoredSealCheck::Unsealed | StoredSealCheck::Defect(_) => {}
     }
-    if let crate::storage::row_attest::anchor::AnchorLoad::Unanchored(why) = anchor {
+    if let AnchorLoad::Unanchored(why) = anchor {
         return Ok(SealDecision::AnchorFault(why.clone()));
     }
     if !row_owner(row).is_some_and(|agent| signer.covers(agent)) {
@@ -547,7 +538,7 @@ fn decide_insert(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SealDefect {
     /// No usable out-of-database trust anchor was loaded.
-    Unanchored(crate::storage::row_attest::anchor::Unanchored),
+    Unanchored(Unanchored),
     /// The row claims `agent_attested` but its `write_signature` is missing,
     /// not valid standard base64, or not 64 bytes.
     MalformedSignature,
@@ -656,10 +647,7 @@ impl StoredSealCheck {
 /// Verify the in-row write seal of `row` against an explicit out-of-database
 /// trust anchor (#10111). Takes no database handle: no verifying key can ever
 /// be read from the store (#10086).
-pub fn verify_row_seal_with(
-    row: &Memory,
-    anchor: &crate::storage::row_attest::anchor::AnchorLoad,
-) -> StoredSealCheck {
+pub fn verify_row_seal_with(row: &Memory, anchor: &AnchorLoad) -> StoredSealCheck {
     verify_stored_seal_with(row, row_owner(row), anchor)
 }
 
@@ -667,19 +655,18 @@ pub fn verify_row_seal_with(
 /// trust anchor ([`crate::storage::row_attest::anchor::TrustAnchor::from_key_dir`], #10111).
 /// Narrowed to `pub(crate)` (F6).
 pub(crate) fn verify_row_seal(row: &Memory) -> StoredSealCheck {
-    let anchor = crate::storage::row_attest::anchor::TrustAnchor::from_key_dir();
+    let anchor = TrustAnchor::from_key_dir();
     verify_row_seal_with(row, &anchor)
 }
 
 pub(super) fn verify_stored_seal_with(
     row: &Memory,
     owner: Option<&str>,
-    anchor: &crate::storage::row_attest::anchor::AnchorLoad,
+    anchor: &AnchorLoad,
 ) -> StoredSealCheck {
     use crate::identity::attest::content_sha256;
     use crate::identity::sign::SignableWrite;
     use crate::identity::verify::{AttestLevel, SIGNATURE_LEN, verify_write};
-    use crate::storage::row_attest::anchor::{AnchorLoad, SpanKeyRefusal};
     use base64::Engine as _;
 
     let Some(owner) = owner else {

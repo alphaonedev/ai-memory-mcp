@@ -66,15 +66,11 @@ pub fn fill_role_grounding(template: &str, owner: Option<&str>) -> String {
 /// existing-wins on update and merge (it is in the reserved upsert key set).
 pub use crate::models::sentinels::META_CONTENT_PRINCIPAL;
 
-/// The owner's own direct statement. Never stored as a value and refused as an
-/// agent id; the owner is expressed by the key being absent.
-pub const PRINCIPAL_OWNER: &str = "owner";
-
-/// Foreign content whose publisher could not be determined.
-pub const PRINCIPAL_UNKNOWN: &str = "unknown";
-
-/// A formed memory whose sources carry different principals.
-pub const PRINCIPAL_MIXED: &str = "mixed";
+pub use crate::models::role_grounding_core::{
+    ContentPrincipal, PRINCIPAL_MIXED, PRINCIPAL_OWNER, PRINCIPAL_UNKNOWN, PrincipalError,
+    content_principal, is_reserved_principal_word, same_principal, stored_principal,
+};
+pub(crate) use crate::models::role_grounding_core::{author_of, imitates_principal};
 
 /// Placeholder in [`ROLE_GROUNDING_BLOCK`] replaced by the owner principal.
 pub const OWNER_PLACEHOLDER: &str = "{owner}";
@@ -113,121 +109,6 @@ pub fn render_role_grounding(owner: Option<&str>) -> String {
         cleaned
     };
     ROLE_GROUNDING_BLOCK.replace(OWNER_PLACEHOLDER, owner_text)
-}
-
-/// Why a string cannot be a content principal.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PrincipalError {
-    /// The agent id is empty.
-    Empty,
-    /// The agent id spells a reserved principal word (`owner`, `unknown`,
-    /// `mixed`), in any letter case.
-    Reserved,
-    /// The agent id fails the agent-id shape check.
-    Malformed,
-}
-
-impl std::fmt::Display for PrincipalError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Empty => "content principal is empty",
-            Self::Reserved => "content principal spells a reserved word (owner, unknown, mixed)",
-            Self::Malformed => "content principal is not a valid agent id",
-        })
-    }
-}
-
-impl std::error::Error for PrincipalError {}
-
-/// `true` when `s` spells one of the reserved principal words, ignoring case.
-#[must_use]
-pub fn is_reserved_principal_word(s: &str) -> bool {
-    [PRINCIPAL_OWNER, PRINCIPAL_UNKNOWN, PRINCIPAL_MIXED]
-        .iter()
-        .any(|w| s.eq_ignore_ascii_case(w))
-}
-
-/// A validated, FOREIGN content principal: a real agent id, or the two system
-/// words `unknown` and `mixed`. The owner has no value (it is the key being
-/// absent), so a `ContentPrincipal` can never claim to be the owner. The only
-/// public constructors derive it from a caller identity or re-read a value the
-/// server stored; none accepts an arbitrary caller string (issue #8443).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ContentPrincipal(String);
-
-impl ContentPrincipal {
-    /// Principal for content published by the authenticated agent `agent_id`.
-    ///
-    /// # Errors
-    /// [`PrincipalError`] for an empty id, a reserved word or a malformed id.
-    pub fn from_caller(agent_id: &str) -> Result<Self, PrincipalError> {
-        if agent_id.is_empty() {
-            return Err(PrincipalError::Empty);
-        }
-        if is_reserved_principal_word(agent_id) {
-            return Err(PrincipalError::Reserved);
-        }
-        crate::validate::validate_agent_id_shape(agent_id)
-            .map_err(|_| PrincipalError::Malformed)?;
-        Ok(Self(agent_id.to_string()))
-    }
-
-    /// Principal for an agent id read out of stored data (a row author, a
-    /// share or import marker). An id that cannot be a principal degrades to
-    /// [`ContentPrincipal::unknown`], never to the owner (fail closed).
-    #[must_use]
-    pub fn from_agent_id_or_unknown(agent_id: &str) -> Self {
-        Self::from_caller(agent_id).unwrap_or_else(|_| Self::unknown())
-    }
-
-    /// Foreign content whose publisher is unknown.
-    #[must_use]
-    pub fn unknown() -> Self {
-        Self(PRINCIPAL_UNKNOWN.to_string())
-    }
-
-    /// Content folded from sources with different principals.
-    #[must_use]
-    pub fn mixed() -> Self {
-        Self(PRINCIPAL_MIXED.to_string())
-    }
-
-    /// Re-read a value the server stored under [`META_CONTENT_PRINCIPAL`].
-    /// `None` for anything that is not a valid foreign principal, including a
-    /// stored `owner`, so a forged owner claim reads as no marker at all.
-    #[must_use]
-    pub fn from_stored(value: &str) -> Option<Self> {
-        match value {
-            PRINCIPAL_UNKNOWN => Some(Self::unknown()),
-            PRINCIPAL_MIXED => Some(Self::mixed()),
-            other => Self::from_caller(other).ok(),
-        }
-    }
-
-    /// The principal text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for ContentPrincipal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Read `content_principal` from a metadata value, unvalidated. For display
-/// and tests; logic uses [`stored_principal`].
-#[must_use]
-pub fn content_principal(metadata: &Value) -> Option<&str> {
-    metadata.get(META_CONTENT_PRINCIPAL).and_then(Value::as_str)
-}
-
-/// The valid foreign principal stored in `metadata`, if any.
-#[must_use]
-pub fn stored_principal(metadata: &Value) -> Option<ContentPrincipal> {
-    content_principal(metadata).and_then(ContentPrincipal::from_stored)
 }
 
 /// Deepest nesting level below the top-level metadata object that
@@ -325,24 +206,6 @@ fn strip_claims(value: &mut Value, depth: usize, keep_exact_top: bool) -> bool {
 /// reads only the exact top-level key.
 pub fn strip_content_principal(metadata: &mut Value) -> bool {
     strip_claims(metadata, 0, false)
-}
-
-/// Whether two agent ids name the same principal: byte-equal, no case
-/// folding (issue #8443, sec M1). The store and every authz gate compare
-/// `agent_id` exactly, so `AI:Owner` is a different agent from `ai:owner` and
-/// never owns its rows. Every ownership or author decision uses this compare.
-#[must_use]
-pub fn same_principal(a: &str, b: &str) -> bool {
-    a == b
-}
-
-/// Whether a stored or claimed principal `claim` imitates `principal` (equal
-/// without regard to ASCII case; precedent [`is_reserved_principal_word`]).
-/// Used ONLY where a match DEMOTES content (a claim naming its own receiver or
-/// owner is replaced by `unknown` or the publisher), never to grant
-/// ownership, so a case-variant spelling can only lose standing (fail closed).
-fn imitates_principal(claim: &str, principal: &str) -> bool {
-    claim.eq_ignore_ascii_case(principal)
 }
 
 /// Sanitise a `content_principal` on an inbound row from a trusted peer, where
@@ -609,7 +472,6 @@ pub fn bind_frame_label(labelled: &str, boundary: &FrameBoundary) -> String {
 }
 
 mod prompt;
-pub(crate) use prompt::author_of;
 pub use prompt::*;
 
 #[cfg(test)]

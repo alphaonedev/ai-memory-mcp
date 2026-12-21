@@ -280,7 +280,8 @@ pub fn memories_to_toon_for(response: &Value, compact: bool, reader: Option<&str
 fn principal_cell(metadata: Option<&Value>, reader: Option<&str>) -> String {
     let empty = Value::Object(serde_json::Map::new());
     let meta = metadata.filter(|m| m.is_object()).unwrap_or(&empty);
-    let (_, principals) = crate::role_grounding::effective_principals_with(&[meta], reader, None);
+    let (_, principals) =
+        crate::models::role_grounding_core::effective_principals_with(&[meta], reader, None);
     principals
         .into_iter()
         .next()
