@@ -727,7 +727,8 @@ fn shell_delete_hard_removes_row_and_reports_hard() {
 #[test]
 fn shell_db_error_paths_report_errors() {
     let _guard = crate::identity::agent_id_env_test_lock();
-    let bare = Connection::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let bare = crate::storage::open_unmigrated(&dir.path().join("bare.db")).unwrap();
     for args in [
         &["recall", "q"][..],
         &["search", "q"][..],

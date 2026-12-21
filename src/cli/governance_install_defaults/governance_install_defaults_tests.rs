@@ -358,7 +358,7 @@ fn install_defaults_reports_load_seed_rule_error_on_empty_db() {
     let _no_pubkey = crate::governance::rules_store::force_no_operator_pubkey_for_test();
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("empty.db");
-    let _conn = rusqlite::Connection::open(&db_path).unwrap();
+    let _conn = crate::storage::open_unmigrated(&db_path).unwrap();
     drop(_conn);
     let mut so = Vec::<u8>::new();
     let mut se = Vec::<u8>::new();
@@ -376,7 +376,7 @@ fn install_defaults_reports_enable_error_context_when_update_blocked() {
     let _no_pubkey = crate::governance::rules_store::force_no_operator_pubkey_for_test();
     let (_dir, db_path) = fresh_db();
     {
-        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let conn = crate::storage::open_unmigrated(&db_path).unwrap();
         conn.execute_batch(
             "CREATE TRIGGER block_rule_upd BEFORE UPDATE ON governance_rules \
              BEGIN SELECT RAISE(ABORT, 'rule update blocked'); END;",

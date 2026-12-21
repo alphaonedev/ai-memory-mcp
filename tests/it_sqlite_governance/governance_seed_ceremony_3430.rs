@@ -481,7 +481,7 @@ fn install_defaults_human_mode_repairs_enabled_inert_row_and_propagates_signed_e
     keygen(&db2, &key_dir2);
     sign_seed(&db2, &key_dir2);
     {
-        let conn = rusqlite::Connection::open(&db2).expect("open db2");
+        let conn = ai_memory::storage::open_unmigrated(&db2).expect("open db2");
         conn.execute_batch(
             "CREATE TRIGGER block_signed_upd BEFORE UPDATE ON governance_rules \
              BEGIN SELECT RAISE(ABORT, 'signed blocked'); END;",
