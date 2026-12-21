@@ -339,6 +339,10 @@ use version_vector_10397::VersionVectorStampMode as VvMode;
 pub use version_vector_10397::{
     insert_with_conflict, insert_with_conflict_source_clock, insert_with_source_clock,
 };
+/// L3 SQLite wiring for deferred governance-audit draining (#10749 Wave 5-2).
+pub mod deferred_audit;
+/// L3 SQLite helper for recording forensic-sink outages (#4199, #10749 Wave 5-2).
+pub mod governance_audit_tail;
 pub mod schema_guard;
 /// v1.0.0 (#3113) — core-relation integrity for the migration ladder.
 /// The existence-probe arms in [`migrations::migrate`] skip when a
@@ -357,6 +361,7 @@ pub mod sync_seq;
 /// v1.0.0 #3675 — moves a `sync_state` row keyed by a RAW (credential-bearing)
 /// peer URL onto its allowlist-rendered key, cursors preserved, raw row deleted.
 pub mod sync_state_rekey;
+pub use governance_audit_tail::record_forensic_sink_unavailable;
 
 // #1802 S1 — itemized re-export shim for the extracted doctor module
 // (M-NO-GLOB-REEXPORTS: explicit list, so any accidental visibility

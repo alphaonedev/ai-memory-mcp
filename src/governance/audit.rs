@@ -144,8 +144,7 @@ pub use self::tail::{
     boot_refusal_message, defer_forensic_outage, degraded_boot_message,
     emit_forensic_sink_unavailable, forensic_outage_day, forensic_outage_key,
     future_dated_forensic_files, future_dated_outage, inspect_forensic_tail,
-    is_duplicate_forensic_outage, record_forensic_sink_unavailable, require_forensic_sink_enabled,
-    take_deferred_forensic_outages,
+    is_duplicate_forensic_outage, require_forensic_sink_enabled, take_deferred_forensic_outages,
 };
 pub use self::verify::{VerifyFailure, VerifyFailureKind, VerifyReport, verify_since};
 pub use self::writer::{

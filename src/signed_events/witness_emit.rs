@@ -89,7 +89,7 @@ fn try_emit_audit_head_witness(
     // rows always has a genesis, so emission from this chokepoint carries it.
     let db_id = genesis_db_id(conn).context("witness: read genesis db-id")?;
     let cp = witness::build_signed_witness_checkpoint(&dual, rollback, db_id, now, &keypair)?;
-    crate::checkpoints::insert(conn, &cp).context("witness: insert checkpoint")?;
+    super::checkpoint_sql::insert_l1_gated(conn, &cp).context("witness: insert checkpoint")?;
     // v1.0.0 #1946 B — mirror the signed anchor OFF-TABLE so a whole-DB-file
     // rollback is detectable at the next `db::open`. #7241 - the append path
     // hands the checkpoint back for a post-commit, fire-and-forget mirror.

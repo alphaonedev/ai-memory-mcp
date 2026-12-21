@@ -185,6 +185,9 @@ pub trait DeferredAuditSink: Send + 'static {
     }
 }
 
+/// Callback opening a fresh SQLite connection for deferred-audit persistence.
+pub type DbOpener = fn(&std::path::Path) -> Result<rusqlite::Connection>;
+
 /// Production sink: opens a fresh SQLite `Connection` against the
 /// daemon's database path and appends a `governance.refusal` row to
 /// `signed_events` for each event.
@@ -207,52 +210,44 @@ pub struct SqliteSignedEventsSink {
     pub(super) conn: Option<rusqlite::Connection>,
     pub(super) metrics: Option<DeferredAuditMetrics>,
     pub(super) journal: Option<Arc<DeferredAuditJournal>>,
+    pub(super) opener: DbOpener,
 }
 
 impl SqliteSignedEventsSink {
-    /// Construct without opening — the connection is opened lazily
-    /// on first `append`. This pattern lets the supervisor restart
-    /// the sink across drainer respawns without holding a closed
-    /// `Connection` handle.
-    ///
-    /// Built without a metrics handle; race-retry + DLQ-land events
-    /// will not increment any external counters. Use
-    /// [`Self::with_metrics`] (or [`spawn_supervised_drainer`] which
-    /// threads the metrics handle automatically) for full
-    /// observability.
+    /// Construct without opening; lazily opens on first `append` via `opener`.
     #[must_use]
-    pub fn new(db_path: impl Into<PathBuf>) -> Self {
+    pub fn new_with_opener(db_path: impl Into<PathBuf>, opener: DbOpener) -> Self {
         Self {
             db_path: db_path.into(),
             conn: None,
             metrics: None,
             journal: None,
+            opener,
         }
     }
 
-    /// Construct a sink wired to a metrics handle. `dlq_landed` increments
-    /// only when this sink freshly inserts a DLQ row; `unique_race_retries`
-    /// increments for each classified chain-sequence retry.
+    /// Construct a sink wired to a metrics handle and explicit SQLite opener.
     #[must_use]
-    pub fn with_metrics(db_path: impl Into<PathBuf>, metrics: DeferredAuditMetrics) -> Self {
-        Self {
-            db_path: db_path.into(),
-            conn: None,
-            metrics: Some(metrics),
-            journal: None,
-        }
+    pub fn with_metrics_and_opener(
+        db_path: impl Into<PathBuf>,
+        metrics: DeferredAuditMetrics,
+        opener: DbOpener,
+    ) -> Self {
+        Self::with_metrics_journal_and_opener(db_path, metrics, None, opener)
     }
 
-    pub(super) fn with_metrics_and_journal(
+    pub(crate) fn with_metrics_journal_and_opener(
         db_path: impl Into<PathBuf>,
         metrics: DeferredAuditMetrics,
         journal: Option<Arc<DeferredAuditJournal>>,
+        opener: DbOpener,
     ) -> Self {
         Self {
             db_path: db_path.into(),
             conn: None,
             metrics: Some(metrics),
             journal,
+            opener,
         }
     }
 
@@ -265,7 +260,7 @@ impl SqliteSignedEventsSink {
 
     fn ensure_conn(&mut self) -> Result<&rusqlite::Connection> {
         if self.conn.is_none() {
-            let conn = crate::db::open(&self.db_path).with_context(|| {
+            let conn = (self.opener)(&self.db_path).with_context(|| {
                 format!(
                     "SqliteSignedEventsSink: open {} for deferred-audit drainer",
                     shown(&self.db_path)

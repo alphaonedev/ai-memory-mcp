@@ -654,7 +654,7 @@ pub(super) fn compute_identity_lineage_verdict(
         .into_iter()
         .map(|agent| {
             use crate::identity::lineage::{CustodyClass, LineageWalkOutcome};
-            match crate::storage::verify_agent_lineage(conn, &agent) {
+            match super::lineage_sql::verify_agent_lineage(conn, &agent) {
                 Ok(Ok(verified)) => LineageWalkOutcome {
                     agent_id: agent,
                     failure: None,
@@ -704,7 +704,7 @@ pub(super) fn read_latest_role_checkpoint(
     conn.query_row(
         &sql,
         params![namespace, condition_type.as_str()],
-        crate::checkpoints::row_to_checkpoint,
+        super::checkpoint_sql::row_to_checkpoint,
     )
     .optional()
     .context("read latest role-separation checkpoint")
@@ -732,7 +732,7 @@ pub(super) fn read_latest_witness_checkpoint(
             crate::governance::audit::WITNESS_CHECKPOINT_NAMESPACE,
             crate::models::ConditionType::AuditHeadWitness.as_str(),
         ],
-        crate::checkpoints::row_to_checkpoint,
+        super::checkpoint_sql::row_to_checkpoint,
     )
     .optional()
     .context("read latest audit-head witness checkpoint")

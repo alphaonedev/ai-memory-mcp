@@ -68,13 +68,9 @@
 //! takes effect on the *next* write (the ≤100 ms effect-latency target
 //! is measured as: stop issued → next write refused).
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
-
 use anyhow::{Context, Result};
 
+use crate::signed_events::record_stop_gate::{self as l1_gate, WriteGateError};
 use crate::signed_events::{self, SignedEvent, event_types, payload_hash};
 
 /// The single scope this actuator governs: the substrate's whole
@@ -84,21 +80,11 @@ use crate::signed_events::{self, SignedEvent, event_types, payload_hash};
 /// still commits to it via [`attestation_payload`].
 pub use crate::models::record_stop_consts::SCOPE_RECORD_PLANE;
 
-/// #10646 (`G-02` Wave 2A) — extended stop scope that freezes BOTH the
-/// mutating record plane AND the caller read plane (`get`/`list`/`search`/
-/// `recall`), while keeping admin/operator rewind & record-stop control
-/// routes accessible.
-pub const SCOPE_RECORD_AND_READ_PLANE: &str = "record-and-read-plane";
-
-/// Wire JSON field name for the optional read-freeze flag (#10646 `G-02`).
-pub const FREEZE_READS_FIELD: &str = "freeze_reads";
-
-/// Returns `true` when `scope` requests read-plane freeze in addition to
-/// the write-plane stop.
-#[must_use]
-pub fn scope_freezes_reads(scope: &str) -> bool {
-    scope == SCOPE_RECORD_AND_READ_PLANE
-}
+pub use l1_gate::{
+    FREEZE_READS_FIELD, RecordStopFlag, RecordStopStatus, SCOPE_RECORD_AND_READ_PLANE,
+    read_state_sqlite, scope_freezes_reads, seed_from_conn,
+};
+pub(crate) use l1_gate::{conn_key, flag_for_key};
 
 /// The `action` field committed inside a `substrate.record_stop`
 /// attestation payload.
@@ -107,222 +93,52 @@ const ACTION_STOP: &str = "record_stop";
 /// attestation payload.
 const ACTION_RESUME: &str = "record_resume";
 
-/// Metadata backing a live refusal — who engaged the stop and over what
-/// scope. Read only on the (cold) refusal path.
-#[derive(Debug, Clone, Default)]
-struct StopMeta {
-    issued_by: String,
-    scope: String,
-}
-
-/// Shared, cheap-to-clone cache of the record-stop state. The
-/// [`AtomicBool`] is the hot-path read; the [`Mutex`] is consulted only
-/// when building a refusal.
-#[derive(Debug, Clone, Default)]
-pub struct RecordStopFlag(Arc<RecordStopInner>);
-
-#[derive(Debug, Default)]
-struct RecordStopInner {
-    stopped: AtomicBool,
-    reads_frozen: AtomicBool,
-    meta: Mutex<StopMeta>,
-}
-
-/// A point-in-time view of the record-stop state, for the CLI/status
-/// surface.
-#[derive(Debug, Clone)]
-pub struct RecordStopStatus {
-    /// `true` when the record plane is stopped (mutations refuse).
-    pub stopped: bool,
-    /// `true` when caller reads (`get`/`list`/`search`/`recall`) are also
-    /// frozen (#10646 `G-02`). Always `false` when `stopped` is `false`.
-    pub freeze_reads: bool,
-    /// The principal that engaged the current stop (empty when running).
-    pub issued_by: String,
-    /// The governed scope ([`SCOPE_RECORD_PLANE`] or
-    /// [`SCOPE_RECORD_AND_READ_PLANE`]).
-    pub scope: String,
-}
-
-impl RecordStopFlag {
-    /// `true` when the record plane is currently stopped.
-    #[must_use]
-    pub fn is_stopped(&self) -> bool {
-        self.0.stopped.load(Ordering::Acquire)
-    }
-
-    /// `true` when caller reads are currently frozen (#10646 `G-02`).
-    #[must_use]
-    pub fn is_reads_frozen(&self) -> bool {
-        self.0.reads_frozen.load(Ordering::Acquire)
-    }
-
-    /// Flip the cache to STOPPED and record who/scope for the refusal
-    /// message. Does NOT persist — the caller emits the signed
-    /// attestation. Sets `reads_frozen` when `scope` is
-    /// [`SCOPE_RECORD_AND_READ_PLANE`].
-    pub fn engage(&self, issued_by: &str, scope: &str) {
-        self.engage_with_freeze(issued_by, scope, scope_freezes_reads(scope));
-    }
-
-    /// Flip the cache to STOPPED with an explicit `freeze_reads` flag.
-    pub fn engage_with_freeze(&self, issued_by: &str, scope: &str, freeze_reads: bool) {
-        {
-            let mut meta = self.lock_meta();
-            meta.issued_by = issued_by.to_string();
-            meta.scope = if freeze_reads && scope == SCOPE_RECORD_PLANE {
-                SCOPE_RECORD_AND_READ_PLANE.to_string()
-            } else {
-                scope.to_string()
-            };
+fn write_gate_err_to_storage(e: WriteGateError) -> crate::storage::StorageError {
+    match e {
+        WriteGateError::RecordStopped { issued_by, scope } => {
+            crate::storage::StorageError::RecordStopped { issued_by, scope }
         }
-        self.0.reads_frozen.store(freeze_reads, Ordering::Release);
-        self.0.stopped.store(true, Ordering::Release);
-    }
-
-    /// Flip the cache back to RUNNING (also clears any read-freeze).
-    pub fn release(&self) {
-        self.0.stopped.store(false, Ordering::Release);
-        self.0.reads_frozen.store(false, Ordering::Release);
-        self.lock_meta().issued_by.clear();
-    }
-
-    /// Apply a derived [`RecordStopStatus`] to the cache (used when
-    /// seeding from the audit chain on open).
-    fn apply(&self, status: &RecordStopStatus) {
-        if status.stopped {
-            self.engage_with_freeze(&status.issued_by, &status.scope, status.freeze_reads);
-        } else {
-            self.release();
+        WriteGateError::RecordStopIndeterminate { reason } => {
+            crate::storage::StorageError::RecordStopIndeterminate { reason }
         }
-    }
-
-    fn lock_meta(&self) -> std::sync::MutexGuard<'_, StopMeta> {
-        self.0
-            .meta
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// The refusal descriptor `(issued_by, scope)` when the plane is
-    /// stopped, else `None`. This is the single stop-state read that
-    /// each layer maps to its OWN error type — the storage funnel to
-    /// [`crate::storage::StorageError::RecordStopped`]
-    /// ([`gate_storage_conn`]) and the sal wrapper to
-    /// `StoreError::Stopped` — so there is exactly one source of truth
-    /// and no cross-error conversion. An empty stored scope surfaces as
-    /// [`SCOPE_RECORD_PLANE`].
-    #[must_use]
-    pub(crate) fn stop_refusal(&self) -> Option<(String, String)> {
-        if self.is_stopped() {
-            let meta = self.lock_meta();
-            let scope = if meta.scope.is_empty() {
-                SCOPE_RECORD_PLANE.to_string()
-            } else {
-                meta.scope.clone()
-            };
-            Some((meta.issued_by.clone(), scope))
-        } else {
-            None
+        WriteGateError::SchemaAheadOfBinary { detail } => {
+            crate::storage::StorageError::SchemaAheadOfBinary { detail }
         }
-    }
-
-    /// The refusal descriptor `(issued_by, scope)` when caller reads are
-    /// frozen (#10646 `G-02`), else `None`.
-    #[must_use]
-    pub(crate) fn read_freeze_refusal(&self) -> Option<(String, String)> {
-        if self.is_stopped() && self.is_reads_frozen() {
-            let meta = self.lock_meta();
-            let scope = if meta.scope.is_empty() {
-                SCOPE_RECORD_AND_READ_PLANE.to_string()
-            } else {
-                meta.scope.clone()
-            };
-            Some((meta.issued_by.clone(), scope))
-        } else {
-            None
-        }
-    }
-
-    /// A [`RecordStopStatus`] snapshot of the cache.
-    #[must_use]
-    pub fn status(&self) -> RecordStopStatus {
-        let stopped = self.is_stopped();
-        let freeze_reads = stopped && self.is_reads_frozen();
-        let meta = self.lock_meta();
-        RecordStopStatus {
-            stopped,
-            freeze_reads,
-            issued_by: meta.issued_by.clone(),
-            scope: if meta.scope.is_empty() {
-                SCOPE_RECORD_PLANE.to_string()
-            } else {
-                meta.scope.clone()
-            },
+        WriteGateError::AuditTrailUnavailable { reason } => {
+            crate::storage::StorageError::AuditTrailUnavailable { reason }
         }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Sqlite: process-global per-DB-path flag registry.
-// ---------------------------------------------------------------------------
-
-/// Per-DB-path record-stop flags for the sqlite funnel. Keyed by the DB
-/// file path so the SAL adapter, the MCP-direct `db::` path, and the CLI
-/// share one truth for a given DB while distinct DBs (distinct test temp
-/// files) never cross-contaminate.
-static SQLITE_FLAGS: LazyLock<Mutex<HashMap<PathBuf, RecordStopFlag>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Resolve a stable registry key for a `Connection`: the DB file path
-/// when it has one, else a per-`Connection` sentinel (in-memory DBs) so
-/// two in-memory connections in one process do not collide.
-///
-/// `conn.path()` is the pathname SQLite's VFS actually resolved — which on
-/// some platforms is NOT byte-identical to the path handed to
-/// [`crate::db::open`]. SQLite's `unixFullPathname` follows symlinks, so on
-/// macOS (where the temp dir `/var/folders/…` sits under the `/var ->
-/// /private/var` symlink) the resolved path gains the `/private` prefix. This
-/// is the SINGLE source of the registry key for EVERY sqlite record-stop
-/// touchpoint — the actuator ([`actuate_sqlite`]), the `db::` funnel gate
-/// ([`gate_storage_conn`]), the status read ([`status_sqlite`]), the open-time
-/// seed ([`seed_from_conn`]), AND the SAL adapter's write-funnel gate (which
-/// caches this value at open; see `SqliteStore::open`). Keying any one of them
-/// off the raw open path instead would split the map and let a gate read a
-/// stale RUNNING entry while the stop is engaged under the resolved key.
-pub(crate) fn conn_key(conn: &rusqlite::Connection) -> PathBuf {
-    match conn.path() {
-        Some(p) if !p.is_empty() && p != ":memory:" => PathBuf::from(p),
-        _ => PathBuf::from(format!("mem:{:p}", std::ptr::from_ref(conn))),
-    }
+/// Register the L3 `#5035` live schema-ahead check into L1
+/// [`crate::signed_events::record_stop_gate`] (idempotent).
+pub(crate) fn ensure_live_schema_gate_registered() {
+    l1_gate::register_live_schema_gate(gate_live_sqlite_write_l1);
 }
 
-fn flag_registry() -> std::sync::MutexGuard<'static, HashMap<PathBuf, RecordStopFlag>> {
-    SQLITE_FLAGS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// Map an L1 [`WriteGateError`] into a `rusqlite::Error` carrying
+/// [`crate::storage::StorageError`] inside `ToSqlConversionFailure` (ERRORS-09).
+pub(crate) fn write_gate_err_to_rusqlite(e: WriteGateError) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(write_gate_err_to_storage(e)))
 }
 
-/// Fetch (get-or-create) the flag for a DB path without seeding it from
-/// the audit chain — a never-touched DB defaults to RUNNING. The sal
-/// adapter's SAL-surface gate keys off this same registry so both
-/// layers share one truth for a given DB.
-pub(crate) fn flag_for_key(key: &Path) -> RecordStopFlag {
-    let mut reg = flag_registry();
-    reg.entry(key.to_path_buf()).or_default().clone()
-}
-
-/// Seed (or re-seed) the flag for `conn`'s DB from the audit chain. Call
-/// on store open / db open so the persisted stop survives restart.
-///
-/// # Errors
-///
-/// Propagates the `signed_events` read error.
-pub fn seed_from_conn(conn: &rusqlite::Connection) -> Result<()> {
-    let status = read_state_sqlite(conn)?;
-    let key = conn_key(conn);
-    flag_for_key(&key).apply(&status);
-    Ok(())
+/// L3 adapter registered into [`crate::signed_events::record_stop_gate`] so
+/// L1 write gates enforce `#5035` live schema-ahead parity without importing
+/// upward into `crate::storage::schema_guard`.
+pub(crate) fn gate_live_sqlite_write_l1(
+    conn: &rusqlite::Connection,
+) -> std::result::Result<(), WriteGateError> {
+    crate::storage::schema_guard::gate_live_sqlite_write(conn).map_err(|e| match e {
+        crate::storage::StorageError::SchemaAheadOfBinary { detail } => {
+            WriteGateError::SchemaAheadOfBinary { detail }
+        }
+        crate::storage::StorageError::RecordStopIndeterminate { reason } => {
+            WriteGateError::RecordStopIndeterminate { reason }
+        }
+        other => WriteGateError::RecordStopIndeterminate {
+            reason: other.to_string(),
+        },
+    })
 }
 
 /// #3707 — the caller-facing text for each record-stop gate refusal, shared
@@ -364,53 +180,14 @@ pub fn caller_message(e: &crate::storage::StorageError) -> String {
 /// operator's stop is checked first: it outranks a health condition of this
 /// process's sink.
 pub fn gate_storage_conn(conn: &rusqlite::Connection) -> Result<(), crate::storage::StorageError> {
-    gate_record_stop(conn)?;
+    l1_gate::register_live_schema_gate(gate_live_sqlite_write_l1);
+    l1_gate::gate_record_stop(conn).map_err(write_gate_err_to_storage)?;
     // #5035 (5-agent vote 4d3ea1c5 = A) — hold the #2445 schema-ahead refusal
     // for the connection's LIFETIME, not only at open: a newer binary may have
     // migrated this file under a long-lived daemon since `db::open` ran.
     crate::storage::schema_guard::gate_live_sqlite_write(conn)?;
     crate::audit::audit_trail_gate()
         .map_err(|e| crate::storage::StorageError::AuditTrailUnavailable { reason: e.reason })
-}
-
-/// The record-stop half of [`gate_storage_conn`].
-fn gate_record_stop(conn: &rusqlite::Connection) -> Result<(), crate::storage::StorageError> {
-    let key = conn_key(conn);
-    // #3877 (5-agent vote 4d3ea1c5 = B, fail-closed + de-latch). DE-LATCH: probe
-    // the registry WITHOUT inserting, and cache ONLY after a SUCCESSFUL read. The
-    // pre-#3877 `entry(key).or_default()` inserted a RUNNING entry BEFORE the read,
-    // so a single failed read left the entry present, `freshly_created` false for
-    // the rest of the process, and — with no sqlite TTL refresh — disabled
-    // record-stop for the life of the process, not merely the first touch.
-    if let Some(flag) = flag_registry().get(&key).cloned() {
-        return stop_refusal_result(&flag);
-    }
-    // First touch: derive the persisted state from the chain. FAIL-CLOSED (B) — a
-    // read we cannot complete may be hiding an engaged stop, so refuse this mutating
-    // write rather than proceed (reads stay live: the fence gates only mutating
-    // tools). The error path caches NOTHING, so the very next gated write re-probes:
-    // a caller-paced, self-healing retry with no loop and no TTL. (WEDGE: the
-    // sibling `actuate_sqlite` fix keeps a `--resume` over a persisted stop from
-    // silently no-opping under the same unreadable-chain condition.)
-    match read_state_sqlite(conn) {
-        Ok(status) => {
-            let flag = flag_registry().entry(key).or_default().clone();
-            flag.apply(&status);
-            stop_refusal_result(&flag)
-        }
-        Err(e) => {
-            crate::metrics::inc_record_stop_gate_indeterminate();
-            tracing::warn!(
-                target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                "record-stop gate could not read the audit chain; FAIL-CLOSED — \
-                 refusing this mutating write and re-probing on the next (no state \
-                 cached): {e}"
-            );
-            Err(crate::storage::StorageError::RecordStopIndeterminate {
-                reason: e.to_string(),
-            })
-        }
-    }
 }
 
 /// #10646 (`G-02` Wave 2A) — read-plane freeze gate for caller read
@@ -426,43 +203,7 @@ fn gate_record_stop(conn: &rusqlite::Connection) -> Result<(), crate::storage::S
 /// [`crate::storage::StorageError::RecordStopIndeterminate`] when the audit
 /// chain cannot be read on first touch.
 pub fn gate_read_conn(conn: &rusqlite::Connection) -> Result<(), crate::storage::StorageError> {
-    let key = conn_key(conn);
-    if let Some(flag) = flag_registry().get(&key).cloned() {
-        return read_freeze_refusal_result(&flag);
-    }
-    match read_state_sqlite(conn) {
-        Ok(status) => {
-            let flag = flag_registry().entry(key).or_default().clone();
-            flag.apply(&status);
-            read_freeze_refusal_result(&flag)
-        }
-        Err(e) => {
-            crate::metrics::inc_record_stop_gate_indeterminate();
-            Err(crate::storage::StorageError::RecordStopIndeterminate {
-                reason: e.to_string(),
-            })
-        }
-    }
-}
-
-fn read_freeze_refusal_result(flag: &RecordStopFlag) -> Result<(), crate::storage::StorageError> {
-    match flag.read_freeze_refusal() {
-        Some((issued_by, scope)) => {
-            Err(crate::storage::StorageError::RecordStopped { issued_by, scope })
-        }
-        None => Ok(()),
-    }
-}
-
-/// Shared stop-refusal mapping: a cached STOPPED flag → typed
-/// [`crate::storage::StorageError::RecordStopped`], else `Ok`.
-fn stop_refusal_result(flag: &RecordStopFlag) -> Result<(), crate::storage::StorageError> {
-    match flag.stop_refusal() {
-        Some((issued_by, scope)) => {
-            Err(crate::storage::StorageError::RecordStopped { issued_by, scope })
-        }
-        None => Ok(()),
-    }
+    l1_gate::gate_read_conn_l1(conn).map_err(write_gate_err_to_storage)
 }
 
 /// Wave-2 B6 — rusqlite-shaped twin of [`gate_storage_conn`] for the
@@ -520,8 +261,7 @@ pub fn actuate_sqlite(
 /// Propagates the `signed_events` read error.
 pub fn status_sqlite(conn: &rusqlite::Connection) -> Result<RecordStopStatus> {
     let key = conn_key(conn);
-    let seeded = flag_registry().contains_key(&key);
-    if !seeded {
+    if !l1_gate::is_key_seeded(&key) {
         seed_from_conn(conn)?;
     }
     Ok(flag_for_key(&key).status())
@@ -581,59 +321,6 @@ pub fn build_attestation(
         None,
     );
     (event, now)
-}
-
-/// Derive the current record-stop state from the sqlite `signed_events`
-/// chain: the latest (highest-`sequence`) stop/resume event wins.
-///
-/// # Errors
-///
-/// Propagates the underlying `rusqlite` error if the query fails.
-pub fn read_state_sqlite(conn: &rusqlite::Connection) -> Result<RecordStopStatus> {
-    let row: Option<(String, String)> = conn
-        .query_row(
-            "SELECT event_type, agent_id FROM signed_events \
-             WHERE event_type IN (?1, ?2, ?3) \
-             ORDER BY sequence DESC, rowid DESC LIMIT 1",
-            rusqlite::params![
-                event_types::SUBSTRATE_RECORD_STOP,
-                event_types::SUBSTRATE_RECORD_STOP_FREEZE_READS,
-                event_types::SUBSTRATE_RECORD_RESUME
-            ],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map(Some)
-        .or_else(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(other),
-        })
-        .context("record_stop::read_state_sqlite")?;
-    Ok(match row {
-        Some((event_type, issued_by))
-            if event_type == event_types::SUBSTRATE_RECORD_STOP_FREEZE_READS =>
-        {
-            RecordStopStatus {
-                stopped: true,
-                freeze_reads: true,
-                issued_by,
-                scope: SCOPE_RECORD_AND_READ_PLANE.to_string(),
-            }
-        }
-        Some((event_type, issued_by)) if event_type == event_types::SUBSTRATE_RECORD_STOP => {
-            RecordStopStatus {
-                stopped: true,
-                freeze_reads: false,
-                issued_by,
-                scope: SCOPE_RECORD_PLANE.to_string(),
-            }
-        }
-        _ => RecordStopStatus {
-            stopped: false,
-            freeze_reads: false,
-            issued_by: String::new(),
-            scope: SCOPE_RECORD_PLANE.to_string(),
-        },
-    })
 }
 
 /// Append the signed record-stop attestation event to the sqlite chain.
