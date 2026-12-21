@@ -8,7 +8,7 @@
 //! without creating an upward import cycle to `governance/mod.rs`. All items
 //! are re-exported from `crate::governance`.
 
-pub(super) use crate::hooks::events::MemoryDelta;
+pub(super) use crate::models::memory_delta::MemoryDelta;
 
 /// Tracing target for governance-gate log lines (#1558 tracing-target
 /// SSOT). Distinct from the `governance` Family taxonomy name and the

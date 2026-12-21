@@ -47,14 +47,7 @@ pub fn record_cap_refusal(peer_id: &str) {
     *total = total.saturating_add(1);
 }
 
-/// One peer's refusal count as stats and doctor show it.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CapRefusals {
-    /// The DLQ peer id (stable, hashed); never a URL.
-    pub peer_id: String,
-    /// Enqueues refused by the per-peer cap since process start.
-    pub count: u64,
-}
+pub use crate::models::peer_posture::CapRefusals;
 
 /// Snapshot of the refusal counter, in peer-label order.
 #[must_use]

@@ -2491,3 +2491,9 @@ ruling, ratified under adversarial review.
 - path: src/federation/peer_enrollment_policy.rs
 - path: src/federation/receive_auth/flags.rs
 - path: src/federation/signing.rs
+
+### Amendment 2026-12-20
+
+- path: src/federation/outbound_scope/policy.rs
+- path: src/federation/peer_posture.rs
+- path: src/federation/push_dlq_cap.rs

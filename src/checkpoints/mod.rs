@@ -80,12 +80,7 @@ pub fn store_resolution_attestation(
 /// the certified posture the daemon signs as before (advisory single-node dev).
 pub use crate::store::sal_workflows::withhold_daemon_signature;
 
-/// SELECT column list for the `checkpoints` table, in the canonical order
-/// [`row_to_checkpoint`] expects. One definition shared by every checkpoint
-/// read.
-pub const CHECKPOINT_SELECT_SQL: &str = "SELECT id, namespace, title, condition_type, condition, \
-     state, created_by, resolved_by, resolution, resolution_note, signature, resolver_pubkey, \
-     created_at, deadline_at, resolved_at, metadata FROM checkpoints";
+pub use crate::models::checkpoint::CHECKPOINT_SELECT_SQL;
 
 pub use crate::store::sal_sql_consts::{SQL_AND_STATE_EQ, SQL_ORDER_BY_CREATED_DESC_LIMIT};
 

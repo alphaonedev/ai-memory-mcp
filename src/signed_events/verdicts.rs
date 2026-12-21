@@ -699,7 +699,7 @@ pub(super) fn read_latest_role_checkpoint(
     let sql = format!(
         "{} WHERE namespace = ?1 AND condition_type = ?2 \
          ORDER BY resolved_at DESC, created_at DESC LIMIT 1",
-        crate::checkpoints::CHECKPOINT_SELECT_SQL
+        crate::models::checkpoint::CHECKPOINT_SELECT_SQL
     );
     conn.query_row(
         &sql,
@@ -724,7 +724,7 @@ pub(super) fn read_latest_witness_checkpoint(
     let sql = format!(
         "{} WHERE namespace = ?1 AND condition_type = ?2 \
          ORDER BY resolved_at DESC, created_at DESC LIMIT 1",
-        crate::checkpoints::CHECKPOINT_SELECT_SQL
+        crate::models::checkpoint::CHECKPOINT_SELECT_SQL
     );
     conn.query_row(
         &sql,

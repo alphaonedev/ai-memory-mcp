@@ -10,6 +10,13 @@
 
 use serde::{Deserialize, Serialize};
 
+/// SELECT column list for the `checkpoints` table, in the canonical order
+/// `crate::checkpoints::row_to_checkpoint` expects. One definition shared by
+/// every checkpoint read.
+pub const CHECKPOINT_SELECT_SQL: &str = "SELECT id, namespace, title, condition_type, condition, \
+     state, created_by, resolved_by, resolution, resolution_note, signature, resolver_pubkey, \
+     created_at, deadline_at, resolved_at, metadata FROM checkpoints";
+
 /// Condition type of a [`Checkpoint`] (the `checkpoints.condition_type`
 /// column).
 ///
