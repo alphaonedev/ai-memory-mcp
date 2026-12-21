@@ -816,11 +816,12 @@ mod tests {
     /// hook-connection-reuse pin.
     #[test]
     fn handle_check_agent_action_uses_uncached_path_1114() {
-        let body = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/mcp/tools/check_agent_action.rs"
-        ))
-        .expect("read self");
+        let self_path = crate::workspace_paths::find_workspace_src_file(
+            &crate::workspace_paths::workspace_root(),
+            "mcp/tools/check_agent_action.rs",
+        )
+        .expect("locate mcp/tools/check_agent_action.rs");
+        let body = std::fs::read_to_string(&self_path).expect("read self");
 
         // Structural pin 1: the handler must NOT have switched to
         // `check_agent_action_cached` without a documented cache

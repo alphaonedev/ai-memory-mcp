@@ -13,21 +13,24 @@ pub(super) fn fresh_db() -> Connection {
     // reads `signed_events` via `read_state_sqlite`, so a bare fixture must
     // ship that table or the gate refuses with RecordStopIndeterminate.
     // Self-sufficient under a filtered run (no reliance on cross-test cache).
-    conn.execute_batch(include_str!(
-        "../../migrations/sqlite/0020_v07_signed_events.sql"
-    ))
+    conn.execute_batch(include_str!(concat!(
+        env!("AI_MEMORY_WORKSPACE_ROOT"),
+        "/migrations/sqlite/0020_v07_signed_events.sql"
+    )))
     .expect("apply v20 signed_events migration");
     // Apply the K8 substrate via the production migration ladder:
     // v28 creates the legacy single-PK table; v50 migrates it to
     // the compound `(agent_id, namespace)` PK shape #1156 ships.
     // Hand-apply both so unit tests see the v50 shape.
-    conn.execute_batch(include_str!(
-        "../../migrations/sqlite/0022_v07_agent_quotas.sql"
-    ))
+    conn.execute_batch(include_str!(concat!(
+        env!("AI_MEMORY_WORKSPACE_ROOT"),
+        "/migrations/sqlite/0022_v07_agent_quotas.sql"
+    )))
     .expect("apply v28 K8 migration");
-    conn.execute_batch(include_str!(
-        "../../migrations/sqlite/0042_v50_per_namespace_quota.sql"
-    ))
+    conn.execute_batch(include_str!(concat!(
+        env!("AI_MEMORY_WORKSPACE_ROOT"),
+        "/migrations/sqlite/0042_v50_per_namespace_quota.sql"
+    )))
     .expect("apply v50 per-namespace migration");
     conn
 }

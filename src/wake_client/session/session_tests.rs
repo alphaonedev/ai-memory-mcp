@@ -46,9 +46,11 @@ async fn received_event_3578(body: Bytes) -> Result<SessionEvent> {
 
 #[tokio::test]
 async fn valid_binary_hints_reach_the_renderable_event_boundary_3578() {
-    let vectors: serde_json::Value =
-        serde_json::from_str(include_str!("../../../sdk/fixtures/wake_meta_3578.json"))
-            .expect("shared vectors");
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("AI_MEMORY_WORKSPACE_ROOT"),
+        "/sdk/fixtures/wake_meta_3578.json"
+    )))
+    .expect("shared vectors");
     for case in vectors["allowed"].as_array().expect("allowed cases") {
         let raw = hex::decode(case["hex"].as_str().expect("hex")).expect("bytes");
         let expected = WakeMeta::decode(&raw).expect("allowed hint");
@@ -70,9 +72,11 @@ async fn valid_binary_hints_reach_the_renderable_event_boundary_3578() {
 /// cases fail `Frame::decode` and are the fatal class asserted below.
 #[tokio::test]
 async fn wake_frames_with_bad_metadata_are_skipped_and_the_next_wake_arrives_3578_3642() {
-    let vectors: serde_json::Value =
-        serde_json::from_str(include_str!("../../../sdk/fixtures/wake_meta_3578.json"))
-            .expect("shared vectors");
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("AI_MEMORY_WORKSPACE_ROOT"),
+        "/sdk/fixtures/wake_meta_3578.json"
+    )))
+    .expect("shared vectors");
     let good_raw = hex::decode(vectors["allowed"][1]["hex"].as_str().expect("hex")).expect("bytes");
     let good_meta = WakeMeta::decode(&good_raw).expect("allowed hint");
     let valid = Frame::new(
@@ -162,9 +166,11 @@ async fn wake_frames_with_bad_metadata_are_skipped_and_the_next_wake_arrives_357
 /// counter never moves.
 #[tokio::test]
 async fn frame_decode_and_framing_errors_close_the_session_3578() {
-    let vectors: serde_json::Value =
-        serde_json::from_str(include_str!("../../../sdk/fixtures/wake_meta_3578.json"))
-            .expect("shared vectors");
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("AI_MEMORY_WORKSPACE_ROOT"),
+        "/sdk/fixtures/wake_meta_3578.json"
+    )))
+    .expect("shared vectors");
     let raw = hex::decode(vectors["allowed"][1]["hex"].as_str().expect("hex")).expect("bytes");
     let valid = Frame::new(
         Kind::Wake,

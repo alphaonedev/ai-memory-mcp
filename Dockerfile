@@ -15,6 +15,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libs
 
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
+# #10749 Phase 3C — copy .cargo/config.toml so `AI_MEMORY_WORKSPACE_ROOT` is
+# defined for compile-time `include_str!`/`include_bytes!` workspace assets.
+COPY .cargo/config.toml .cargo/config.toml
 COPY src/ src/
 COPY benches/ benches/
 # Cargo validates every manifest-declared target before it builds the selected

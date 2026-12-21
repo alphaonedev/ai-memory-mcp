@@ -170,6 +170,104 @@ class Repo(unittest.TestCase):
         self.assertEqual(run.returncode, EXIT_VIOLATION)
         self.assertEqual((self.root / BASELINE_REL).read_text(), before)
 
+    def test_crates_tests_literal_fails_closed(self):
+        self.seed_baseline()
+        bad = self.root / 'crates' / 'ai-memory-surface' / 'tests' / 'example.rs'
+        bad.parent.mkdir(parents=True)
+        lit = 's' + 'rc/lib.rs'
+        bad.write_text(f'fn t() {{ let _ = "{lit}"; }}\n')
+        run = self.run_cli()
+        self.assertEqual(run.returncode, EXIT_VIOLATION, run.stdout + run.stderr)
+        self.assertIn('crates/ai-memory-surface/tests/example.rs', run.stderr)
+
+    def test_crates_benches_examples_build_rs_scanned_and_crate_src_skipped(self):
+        self.seed_baseline()
+        crate = self.root / 'crates' / 'ai-memory-core'
+        lit = 's' + 'rc/mod.rs'
+        (crate / 'src').mkdir(parents=True)
+        (crate / 'src' / 'lib.rs').write_text(f'const X: &str = "{lit}";\n')
+        # Crate production source mirrors root source and is not scanned.
+        self.assertEqual(self.run_cli().returncode, 0)
+        for rel in ('benches/b.rs', 'examples/e.rs', 'build.rs'):
+            with self.subTest(rel=rel):
+                target = crate / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(f'const P: &str = "{lit}";\n')
+                run = self.run_cli()
+                target.unlink()
+                self.assertEqual(run.returncode, EXIT_VIOLATION, run.stdout + run.stderr)
+                self.assertIn(f'crates/ai-memory-core/{rel}', run.stderr)
+
+    def test_crates_dot_prefixed_member_is_scanned(self):
+        self.seed_baseline()
+        hidden = self.root / 'crates' / '.hidden' / 'tests' / 'h.rs'
+        hidden.parent.mkdir(parents=True)
+        lit = 's' + 'rc/hidden.rs'
+        hidden.write_text(f'const H: &str = "{lit}";\n')
+        run = self.run_cli()
+        self.assertEqual(run.returncode, EXIT_VIOLATION, run.stdout + run.stderr)
+        self.assertIn('crates/.hidden/tests/h.rs', run.stderr)
+
+    def test_crates_symlinks_and_nondir_fail_closed(self):
+        self.seed_baseline()
+        # Non-dir crates entry.
+        (self.root / 'crates').write_text('not a dir\n')
+        self.assertEqual(self.run_cli().returncode, EXIT_RED)
+        (self.root / 'crates').unlink()
+        # Symlinked crates root.
+        aside = self.root / 'crates_aside'
+        aside.mkdir()
+        (self.root / 'crates').symlink_to(aside)
+        self.assertEqual(self.run_cli().returncode, EXIT_RED)
+        (self.root / 'crates').unlink()
+        # Symlinked dot-prefixed member.
+        (self.root / 'crates' / 'ai-memory-core' / 'tests').mkdir(parents=True)
+        (self.root / 'crates' / '.sym').symlink_to('ai-memory-core')
+        self.assertEqual(self.run_cli().returncode, EXIT_RED)
+        (self.root / 'crates' / '.sym').unlink()
+        # Symlinked crate src dir.
+        (self.root / 'crates' / 'ai-memory-core' / 'src').symlink_to(aside)
+        self.assertEqual(self.run_cli().returncode, EXIT_RED)
+        (self.root / 'crates' / 'ai-memory-core' / 'src').unlink()
+        # Symlinked test file inside crate tests dir.
+        outside = self.root / 'outside.rs'
+        outside.write_text('fn ok() {}\n')
+        (self.root / 'crates' / 'ai-memory-core' / 'tests' / 'link.rs').symlink_to(outside)
+        self.assertEqual(self.run_cli().returncode, EXIT_RED)
+
+    def test_crates_unreadable_file_exits_red(self):
+        import os
+        if os.getuid() == 0:
+            self.skipTest('root ignores chmod 000')
+        self.seed_baseline()
+        unreadable = self.root / 'crates' / 'ai-memory-surface' / 'tests' / 'unreadable.rs'
+        unreadable.parent.mkdir(parents=True)
+        unreadable.write_text('fn hidden() {}\n')
+        unreadable.chmod(0)
+        try:
+            run = self.run_cli()
+            self.assertEqual(run.returncode, EXIT_RED, run.stdout + run.stderr)
+            self.assertIn('cannot read', run.stderr)
+            self.assertNotIn('Traceback', run.stderr)
+        finally:
+            unreadable.chmod(0o600)
+
+    def test_crates_non_searchable_444_subdir_exits_red(self):
+        import os
+        if os.getuid() == 0:
+            self.skipTest('root ignores chmod 444')
+        self.seed_baseline()
+        sub = self.root / 'crates' / 'ai-memory-surface' / 'tests' / 'nonexec'
+        sub.mkdir(parents=True)
+        (sub / 'hidden.rs').write_text('fn hidden() {}\n')
+        sub.chmod(0o444)
+        try:
+            run = self.run_cli()
+            self.assertEqual(run.returncode, EXIT_RED, run.stdout + run.stderr)
+            self.assertNotIn('Traceback', run.stderr)
+        finally:
+            sub.chmod(0o700)
+
 
 if __name__ == '__main__':
     unittest.main()

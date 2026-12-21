@@ -1058,7 +1058,7 @@ async fn tracked_blocking_child_survives_outer_abort_until_work_finishes() {
 
 #[test]
 fn shipped_systemd_units_preserve_graceful_shutdown_budget() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = crate::workspace_paths::workspace_root();
     let unit = std::fs::read_to_string(root.join("packaging/systemd/ai-memory.service"))
         .expect("read packaged systemd unit");
     assert!(unit.contains("KillSignal=SIGINT"));

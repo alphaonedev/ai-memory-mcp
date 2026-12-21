@@ -139,6 +139,8 @@ INCLUDE_RE = re.compile(r"include_(?:str|bytes)!\s*\(")
 LITERAL_RE = re.compile(r'^"([^"\\]*)"$')
 MANIFEST_CONCAT_RE = re.compile(
     r'^concat!\(\s*env!\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"([^"\\]*)"\s*,?\s*\)$')
+WORKSPACE_CONCAT_RE = re.compile(
+    r'^concat!\(\s*env!\(\s*"AI_MEMORY_WORKSPACE_ROOT"\s*\)\s*,\s*"(/[^"\\]*)"\s*,?\s*\)$')
 CARGO_TIMEOUT_S = 300
 MAX_JUNIT_BYTES = 64 * 1024 * 1024
 CODEGRAPH_DB_NAME = "codegraph.db"
@@ -818,9 +820,13 @@ def scan_includes_with_owners(
                     arg = balanced_argument(text, match.end())
                     literal = LITERAL_RE.match(arg)
                     manifest = MANIFEST_CONCAT_RE.match(arg)
+                    workspace = WORKSPACE_CONCAT_RE.match(arg)
                     if manifest is not None:
                         raw_target = manifest.group(1)
                         target = (manifest_dir / raw_target.lstrip("/")).resolve()
+                    elif workspace is not None:
+                        raw_target = workspace.group(1)
+                        target = (root / raw_target[1:]).resolve()
                     elif literal is not None:
                         raw_target = literal.group(1)
                         target = (resolved_source.parent / raw_target).resolve()

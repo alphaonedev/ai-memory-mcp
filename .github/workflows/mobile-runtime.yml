@@ -49,6 +49,7 @@ on:
       - ".github/workflows/mobile-runtime.yml"
       - "tests/mobile/**"
       - "src/lib.rs"
+      - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
   workflow_dispatch:

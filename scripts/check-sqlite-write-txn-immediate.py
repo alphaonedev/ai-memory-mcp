@@ -96,7 +96,9 @@ Python 3.9 stdlib only.  Exit 0 = clean, 1 = violation, 2 = usage error.
 """
 import argparse
 import bisect
+import os
 import re
+import stat
 import sys
 from collections import namedtuple
 from pathlib import Path
@@ -576,7 +578,7 @@ def scan(files, srcs=None):
                 note(src.line_of(mm.start()), prio, rule)
         # SQL-text rules (R3 literal, R6 literal) apply to SQLite code only;
         # the Postgres adapter (sqlx) has its own transaction model.
-        if "postgres" not in rel:
+        if not _is_postgres_adapter(rel):
             for lit in src.lits:
                 if lit.line in skip or message_sink(src.masked, lit.pos):
                     continue
@@ -802,10 +804,87 @@ def evaluate(files, allowlist, qo_allowlist=None, guarded=frozenset()):
     return bad, stale, len(hits)
 
 
+def _src_rel(rel):
+    parts = rel.split("/")
+    if len(parts) >= 2 and parts[0] == "src":
+        return "/".join(parts[1:])
+    if len(parts) >= 4 and parts[0] == "crates" and parts[2] == "src":
+        return "/".join(parts[3:])
+    return rel
+
+
+def _is_postgres_adapter(rel):
+    rel_in_src = _src_rel(rel)
+    return (
+        rel_in_src == "store/postgres.rs"
+        or rel_in_src.startswith("store/postgres/")
+        or rel_in_src.startswith("store/postgres_")
+    )
+
+
+def _probe_dir(path):
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise ValueError("cannot stat %s: %s" % (path, exc))
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError("symlink refused: %s" % path)
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError("%s is not a directory" % path)
+    try:
+        os.stat(os.path.join(str(path), "."))
+        entries = sorted(os.listdir(path))
+    except OSError as exc:
+        raise ValueError("unreadable or non-searchable directory %s: %s" % (path, exc))
+    return entries
+
+
+def _walk_rs_tree(scan_dir):
+    out = []
+    stack = [Path(scan_dir)]
+    while stack:
+        cur = stack.pop()
+        entries = _probe_dir(cur)
+        sub_dirs = []
+        for name in entries:
+            full = cur / name
+            try:
+                st = os.lstat(full)
+            except OSError as exc:
+                raise ValueError("cannot stat %s: %s" % (full, exc))
+            if stat.S_ISLNK(st.st_mode):
+                raise ValueError("symlink refused: %s" % full)
+            if stat.S_ISDIR(st.st_mode):
+                sub_dirs.append(full)
+            elif stat.S_ISREG(st.st_mode):
+                try:
+                    with open(full, "rb"):
+                        pass
+                except OSError as exc:
+                    raise ValueError("unreadable file %s: %s" % (full, exc))
+                if name.endswith(".rs"):
+                    out.append(full)
+            else:
+                raise ValueError("non-regular entry refused: %s" % full)
+        for sd in reversed(sub_dirs):
+            stack.append(sd)
+    return sorted(out)
+
+
 def load_tree(root):
+    root_path = Path(root)
     files = {}
-    for p in sorted((root / "src").rglob("*.rs")):
-        files[p.relative_to(root).as_posix()] = p.read_text(encoding="utf-8")
+    rs_paths = list(_walk_rs_tree(root_path / "src"))
+    crates_dir = root_path / "crates"
+    if os.path.lexists(crates_dir):
+        for member in _probe_dir(crates_dir):
+            member_path = crates_dir / member
+            _probe_dir(member_path)
+            member_src = member_path / "src"
+            if os.path.lexists(member_src):
+                rs_paths.extend(_walk_rs_tree(member_src))
+    for p in sorted(rs_paths):
+        files[p.relative_to(root_path).as_posix()] = p.read_text(encoding="utf-8")
     return files
 
 
@@ -1455,10 +1534,12 @@ def main(argv=None):
     if args.self_test:
         return self_test()
     root = Path(args.root)
-    if not (root / "src").is_dir():
-        print("check-sqlite-write-txn-immediate: no src/ under %s" % root, file=sys.stderr)
+    try:
+        tree_files = load_tree(root)
+    except (OSError, ValueError) as exc:
+        print("check-sqlite-write-txn-immediate: %s" % exc, file=sys.stderr)
         return 2
-    bad, stale, total = evaluate(load_tree(root), ALLOWLIST, QUERY_ONLY_ALLOWLIST, REQUIRES_AUTOCOMMIT_GUARD)
+    bad, stale, total = evaluate(tree_files, ALLOWLIST, QUERY_ONLY_ALLOWLIST, REQUIRES_AUTOCOMMIT_GUARD)
     for rel, n, fn, rule, text in bad:
         if rule == "R0":
             print("%s:%d: [R0] layout or lexing cannot be resolved with certainty: %s" % (rel, n, text))

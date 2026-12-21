@@ -267,12 +267,14 @@ import collections
 import os
 import pathlib
 import re
+import stat
 import sys
 
 BASELINE_REL = "scripts/qc-allowlists/test-env-mutation-unlocked-baseline.txt"
 TESTS_REL = "tests"
 COMMON_REL = "tests/common"
 SRC_REL = "src"
+CRATES_REL = "crates"
 # #7384: matched only at the start of a real `//` line comment, and a reason after `--` is required.
 ISOLATED_MARKER = re.compile(r"//[ \t]*env-mutation-gate:[ \t]*process-isolated[ \t]*--[ \t]*\S")
 # #7383: a raw string, raw byte string (`br`) or raw C string (`cr`) opener.
@@ -2189,7 +2191,7 @@ def alias_closure(texts, mods):
 SHADOW_NAMES = STD_ROOTS | INLINE_ROOTS  # r27: the roots a binding of a test file must never take
 
 
-def shadowed_names(scrubbed, names, nested, crate_name=None):
+def shadowed_names(scrubbed, names, nested, crate_name=None, extra_crates=()):
     """[(offset, name)] of every item of a scrubbed text that rebinds a name of `names` (std, core, alloc and the extern
     crates the gate recognises) to something else (r27, R26-1, R26-2): a `use` leaf that binds the name to another path
     (`use m as ai_memory;`, `use m::{self as std};`, `use a::core;`) at any depth, and a `mod <name>` below the crate
@@ -2197,13 +2199,18 @@ def shadowed_names(scrubbed, names, nested, crate_name=None):
     is a block the gate does not track, so the whole file is untrusted rather than guessed. An `extern crate X as N;`
     that binds a name of `names` (r28, R27-2), and an `extern crate self as N;` below the crate root, rebinds the
     root the same way; the one trusted form is the root-level `extern crate self as <crate_name>;`."""
+    if isinstance(crate_name, (set, frozenset, tuple, list)):
+        extra = frozenset(crate_name) | frozenset(extra_crates)
+        crate_name = None
+    else:
+        extra = frozenset(extra_crates)
     out = []
     for item in EXTERN_CRATE.finditer(scrubbed):
         crate, alias = item.group(1), item.group(2)
         if alias is None or alias == crate:
             continue
         below = nested or scrubbed.count("{", 0, item.start()) > scrubbed.count("}", 0, item.start())
-        if alias in names and not (crate == EXTERN_SELF and alias == crate_name):
+        if alias in names and not (crate == EXTERN_SELF and alias == crate_name) and not (crate == EXTERN_SELF and alias in extra):
             out.append((item.start(), alias))
         elif crate == EXTERN_SELF and below:
             out.append((item.start(), alias))
@@ -2211,6 +2218,8 @@ def shadowed_names(scrubbed, names, nested, crate_name=None):
         for path, name in use_leaves(item.group(0)):
             # r29, r30: only `use N;` and `use N::N;` are no rebinding; the crate under test may be a module of its own
             exempt = ((name,),) if name == crate_name else ((name,), (name, name))
+            if name in extra:
+                exempt = ((name,),)
             if name in names and tuple(path) not in exempt:
                 out.append((item.start(), name))
     for token in MOD_TOKEN.finditer(scrubbed):
@@ -2309,46 +2318,238 @@ class ModuleWalk:
         return [(children / (it.name + ".rs"), children / it.name), (children / it.name / "mod.rs", children / it.name)]
 
 
+def _validate_safe_dir_entries(path, problems):
+    """Return sorted entry names of real searchable dir ``path``, or None after appending a problem."""
+    try:
+        st = os.lstat(str(path))
+    except OSError:
+        problems.append((path, REASONS["file_unreadable"]))
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        problems.append((path, "symlink in workspace tree is refused"))
+        return None
+    if not stat.S_ISDIR(st.st_mode):
+        problems.append((path, "non-directory in workspace tree is refused"))
+        return None
+    try:
+        os.stat(os.path.join(str(path), "."))
+        return sorted(os.listdir(str(path)))
+    except OSError:
+        problems.append((path, REASONS["file_unreadable"]))
+        return None
+
+
+def _discover_workspace_crates(root, problems):
+    """Return validated workspace crate dirs under ``root/crates`` (including dot-prefixed entries)."""
+    if root is None:
+        return []
+    crates_dir = pathlib.Path(root) / CRATES_REL
+    if not os.path.lexists(str(crates_dir)):
+        return []
+    entries = _validate_safe_dir_entries(crates_dir, problems)
+    if entries is None:
+        return []
+    members = []
+    for name in entries:
+        member = crates_dir / name
+        if _validate_safe_dir_entries(member, problems) is not None:
+            members.append(member)
+    return members
+
+
+def _walk_safe_rs_tree(base_dir, problems):
+    """Fail-closed recursive walk of ``base_dir`` returning readable regular ``.rs`` files."""
+    if not os.path.lexists(str(base_dir)):
+        return []
+    out = []
+    stack = [pathlib.Path(base_dir)]
+    while stack:
+        cur = stack.pop()
+        entries = _validate_safe_dir_entries(cur, problems)
+        if entries is None:
+            continue
+        for name in entries:
+            child = cur / name
+            try:
+                st = os.lstat(str(child))
+            except OSError:
+                problems.append((child, REASONS["file_unreadable"]))
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                problems.append((child, "symlink in workspace tree is refused"))
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                if name.endswith(".rs"):
+                    problems.append((child, REASONS["file_unreadable"]))
+                stack.append(child)
+            elif stat.S_ISREG(st.st_mode):
+                if name.endswith(".rs"):
+                    try:
+                        with open(str(child), "rb"):
+                            pass  # Readability probe for workspace source/test file.
+                    except OSError:
+                        problems.append((child, REASONS["file_unreadable"]))
+                        continue
+                    out.append(child)
+            else:
+                problems.append((child, "non-regular file in workspace tree is refused"))
+    return sorted(out)
+
+
+def _read_safe_manifest(manifest, problems=None):
+    """Read a regular, non-symlink Cargo.toml without hanging on FIFOs; record problem on unsafe/unreadable."""
+    if not os.path.lexists(str(manifest)):
+        return None
+    try:
+        st = os.lstat(str(manifest))
+    except OSError:
+        if problems is not None:
+            problems.append((manifest, REASONS["file_unreadable"]))
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        if problems is not None:
+            problems.append((manifest, REASONS["file_unreadable"]))
+        return None
+    try:
+        return pathlib.Path(manifest).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        if problems is not None:
+            problems.append((manifest, REASONS["file_unreadable"]))
+        return None
+
+
+def _parse_manifest_deps(manifest, seen):
+    """Merge dependency entries of one Cargo.toml into ``seen`` (ignoring missing/unsafe manifests safely)."""
+    text = _read_safe_manifest(manifest)
+    if text is None:
+        return
+    table, entry = False, None  # in a dependency table; in [dependencies.name]
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            m = DEP_HEADER.match(line)
+            table = bool(m) and not m.group(1)
+            entry = m.group(1).strip(DEP_QUOTES).replace("-", "_") if m and m.group(1) else None
+            if entry:
+                seen.setdefault(entry, set()).add(entry)
+            continue
+        if entry:
+            m = DEP_PACKAGE.match(line)
+            if m:
+                seen[entry].discard(entry)
+                seen[entry].add(m.group(1).replace("-", "_"))
+        elif table:
+            dotted = DEP_DOTTED_PACKAGE.match(line)
+            if dotted:
+                name = dotted.group(1).replace("-", "_")
+                seen.setdefault(name, set()).add(dotted.group(2).replace("-", "_"))
+                continue
+            m = DEP_ENTRY.match(line)
+            if m:
+                name = m.group(1).replace("-", "_")
+                pkg = DEP_PACKAGE.search(m.group(2))
+                seen.setdefault(name, set()).add(pkg.group(1).replace("-", "_") if pkg else name)
+
+
 class CommonModel:
     """tests/common census: free fns that reach a strong reader, and the vars each helper writes."""
 
-    def __init__(self, root=None):
-        self.root = root
-        self.diagnostics = set()  # r23: "<file>: <reason>" for each module / include! target the gate could not resolve
-        self._reads = {}  # path -> text (None: unreadable)
-        self.src_open = False  # r23: some module / include! target of src/ could not be resolved or parsed
+    def __init__(self, root=None, *, _shared=None, _common_base=None):
         self.fns = {}
         self.sources = {}
         self.detachers = {}  # #8052: key -> (parameter indices handed to a spawn, has_self) for EVERY tests/common fn
         self.mod_names = set()  # #8060: module names of tests/common (files, directories, inline mods)
         self.items = set()  # r11: every item name tests/common declares (a glob import of it binds them all)
         self._mods = {}
-        self._strong, self._vars = {}, {}
-        self.src_consts = self._src_consts(root)
+        self._strong, self._vars, self._writes = {}, {}, {}
         self.macro_names = set()  # r13 (#8154): every macro_rules! name tests/common defines
+        if _shared is not None:
+            self.root = _shared.root
+            self.diagnostics = _shared.diagnostics
+            self._reads = _shared._reads
+            self.src_open = _shared.src_open
+            self._workspace_crates = _shared._workspace_crates
+            self.workspace_crate_names = _shared.workspace_crate_names
+            self.src_consts = _shared.src_consts
+            self.crate_name = _shared.crate_name
+            self.crate_names = _shared.crate_names
+            self.src_traits = _shared.src_traits
+            self.src_types = _shared.src_types
+            self.dep_names = _shared.dep_names
+            self.dep_roots = _shared.dep_roots
+            self._member_commons = _shared._member_commons
+            self._load_common(_common_base)
+            return
+        self.root = root
+        self.diagnostics = set()  # r23: "<file>: <reason>" for each module / include! target the gate could not resolve
+        self._reads = {}  # path -> text (None: unreadable)
+        self.src_open = False  # r23: some module / include! target of src/ could not be resolved or parsed
+        ws_problems = []
+        self._workspace_crates = _discover_workspace_crates(root, ws_problems)
+        if ws_problems:
+            self.src_open = True
+            self._diagnose(ws_problems)
+        self.workspace_crate_names = set()
+        self.src_consts = self._src_consts(root, self._workspace_crates)
         # r13 (#8155, #8157): the crate the tests import (its [package] name), and per src/ trait name the methods it
         # declares; src_types holds the struct / enum / union / type names, which never supply a method
         self.crate_name, self.src_traits, self.src_types = self._src_items(root)
-        self.dep_names = self._dep_names(root)  # r28 (R27-1): every dependency key of Cargo.toml, renamed or not
-        self.dep_roots = self._dep_roots(root)  # r14 (G2): Cargo.toml `package =` renames: dependency name -> crate
+        self.crate_names = ({self.crate_name} if self.crate_name else set()) | self.workspace_crate_names
+        self.dep_names = self._dep_names(root, self._workspace_crates)  # r28 (R27-1): every dependency key of Cargo.toml, renamed or not
+        self.dep_roots = self._dep_roots(root, self._workspace_crates)  # r14 (G2): Cargo.toml `package =` renames: dependency name -> crate
+        self._member_commons = {}
         base = pathlib.Path(root) / COMMON_REL if root is not None else None
-        if base is None or not base.is_dir():
+        self._load_common(base)
+        for member in self._workspace_crates:
+            self._member_commons[member] = CommonModel(
+                root, _shared=self, _common_base=member / TESTS_REL / "common",
+            )
+
+    def _load_common(self, base):
+        if base is None:
+            return
+        common_file = base.parent / "common.rs"
+        if os.path.lexists(str(base)):
+            common_problems = []
+            rs_files = _walk_safe_rs_tree(base, common_problems)
+            rel_root = base
+        elif os.path.lexists(str(common_file)):
+            common_problems = []
+            try:
+                st = os.lstat(str(common_file))
+                if not stat.S_ISREG(st.st_mode):
+                    common_problems.append((common_file, "non-regular file in workspace tree is refused"))
+                    rs_files = []
+                else:
+                    with open(str(common_file), "rb"):
+                        pass  # Readability probe for single-file common.rs.
+                    rs_files = [common_file]
+            except OSError:
+                common_problems.append((common_file, REASONS["file_unreadable"]))
+                rs_files = []
+            rel_root = base.parent
+        else:
             return
         texts = []
-        for path in sorted(base.rglob("*.rs")):
-            src = Source(path.read_text(encoding="utf-8", errors="replace"), self.src_consts)
+        for path in rs_files:
+            raw = self._read(path)
+            if raw is None:
+                common_problems.append((path, REASONS["file_unreadable"]))
+                continue
+            src = Source(raw, self.src_consts)
             for f in parse_fns(src.scrubbed):
                 self.mod_names.update(f.mods)
                 if not f.is_test:
                     self.fns.setdefault(f.key, f)
                     self.sources[id(f)] = src
-            parts = list(path.relative_to(base).with_suffix("").parts)
+            parts = list(path.relative_to(rel_root).with_suffix("").parts)
             self.mod_names.update(parts)
             text = src.scrubbed
             self.items.update(m.group(1) or m.group(2) for m in ITEM_NAME.finditer(text))
             self.macro_names.update(MACRO_RULES_NAME.findall(text))
-            for part in reversed(parts[:-1] if parts[-1] == "mod" else parts):
-                text = "mod %s {\n%s\n}" % (part, text)
+            if rel_root == base:
+                for part in reversed(parts[:-1] if parts[-1] == "mod" else parts):
+                    text = "mod %s {\n%s\n}" % (part, text)
             texts.append(text)
         # #8060: one fixpoint over every tests/common file, each file wrapped in its module path, so a helper
         # that calls a detaching helper of another common file (`super::spawn::bg(f)`) detaches too.
@@ -2356,17 +2557,23 @@ class CommonModel:
         # r23: the module and include! targets of tests/common are walked too; one that cannot be resolved opens the
         # macro scope of every test file (a macro_rules! of the unread file could shadow any name)
         walk = ModuleWalk(self._read)
-        for path in sorted(base.rglob("*.rs")):
+        for path in rs_files:
             walk.visit(path, path.parent if path.name == "mod.rs" else path.parent / path.stem)
+        if common_problems:
+            walk.problems.extend(common_problems)
         if walk.problems:
             self.macro_names.add(MACRO_OPEN)
             self._diagnose(walk.problems)
 
     def _read(self, path):
-        """The text of path, or None when it cannot be read (cached)."""
+        """The text of path, or None when it cannot be read or is not a regular file (cached)."""
         if path not in self._reads:
             try:
-                self._reads[path] = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
+                st = os.lstat(str(path))
+                if not stat.S_ISREG(st.st_mode):
+                    self._reads[path] = None
+                else:
+                    self._reads[path] = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 self._reads[path] = None
         return self._reads[path]
@@ -2381,13 +2588,21 @@ class CommonModel:
             self.diagnostics.add("%s: %s" % (shown, reason))
 
     @staticmethod
-    def _src_consts(root):
-        """`const NAME: &str = "..."` across src/ (a name with two different values stays unknown)."""
+    def _src_consts(root, workspace_crates=None):
+        """`const NAME: &str = "..."` across src/ and crates/*/src (a name with two different values stays unknown)."""
         values = {}
-        base = pathlib.Path(root) / SRC_REL if root is not None else None
-        if base is None or not base.is_dir():
+        if root is None:
             return {}
-        for path in sorted(base.rglob("*.rs")):
+        rs_paths = []
+        base = pathlib.Path(root) / SRC_REL
+        if os.path.lexists(str(base)):
+            rs_paths.extend(_walk_safe_rs_tree(base, []))
+        ws_crates = workspace_crates if workspace_crates is not None else _discover_workspace_crates(root, [])
+        for member in ws_crates:
+            member_src = member / SRC_REL
+            if os.path.lexists(str(member_src)):
+                rs_paths.extend(_walk_safe_rs_tree(member_src, []))
+        for path in rs_paths:
             try:
                 src = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -2405,24 +2620,55 @@ class CommonModel:
         if root is None:
             return None, {}, set()
         root = pathlib.Path(root)
-        crate_name = None
-        try:
-            m = PACKAGE_NAME.search((root / CARGO_MANIFEST).read_text(encoding="utf-8", errors="replace"))
-            crate_name = m.group(1).replace("-", "_") if m else None
-        except OSError:
-            crate_name = None
-        base = root / SRC_REL
-        if not base.is_dir():
-            return crate_name, {}, set()
         walk = ModuleWalk(self._read)
-        roots = [base / "lib.rs", base / "main.rs"] + sorted(base.glob("bin/*.rs")) + sorted(base.glob("bin/*/main.rs"))
-        for path in roots:  # a crate root first, so the files it reaches are read with the right module directory
-            walk.visit(path, path.parent)
-        for path in sorted(base.rglob("*.rs")):
-            if not walk.visit(path, path.parent if path.name in ("mod.rs", "lib.rs", "main.rs") else path.parent / path.stem):
-                walk.problems.append((path, REASONS["file_unreadable"]))
-        self.src_open = bool(walk.problems)
+        crate_name = None
+        root_manifest_text = _read_safe_manifest(root / CARGO_MANIFEST, walk.problems)
+        if root_manifest_text is not None:
+            m = PACKAGE_NAME.search(root_manifest_text)
+            crate_name = m.group(1).replace("-", "_") if m else None
+        base = root / SRC_REL
+        has_root_src = os.path.lexists(str(base))
+        if has_root_src:
+            root_rs = _walk_safe_rs_tree(base, walk.problems)
+            root_rs_set = set(root_rs)
+            roots = [
+                p for p in (
+                    [base / "lib.rs", base / "main.rs"]
+                    + [p for p in root_rs if len(p.relative_to(base).parts) == 2 and p.parent.name == "bin"]
+                    + [p for p in root_rs if len(p.relative_to(base).parts) == 3 and p.relative_to(base).parts[0] == "bin" and p.name == "main.rs"]
+                ) if p in root_rs_set
+            ]
+            for path in roots:  # a crate root first, so the files it reaches are read with the right module directory
+                walk.visit(path, path.parent)
+            for path in root_rs:
+                if not walk.visit(path, path.parent if path.name in ("mod.rs", "lib.rs", "main.rs") else path.parent / path.stem):
+                    walk.problems.append((path, REASONS["file_unreadable"]))
+        for member in self._workspace_crates:
+            manifest_text = _read_safe_manifest(member / CARGO_MANIFEST, walk.problems)
+            if manifest_text is not None:
+                m = PACKAGE_NAME.search(manifest_text)
+                if m:
+                    self.workspace_crate_names.add(m.group(1).replace("-", "_"))
+            member_src = member / SRC_REL
+            if os.path.lexists(str(member_src)):
+                ws_rs = _walk_safe_rs_tree(member_src, walk.problems)
+                ws_rs_set = set(ws_rs)
+                ws_roots = [
+                    p for p in (
+                        [member_src / "lib.rs", member_src / "main.rs"]
+                        + [p for p in ws_rs if len(p.relative_to(member_src).parts) == 2 and p.parent.name == "bin"]
+                        + [p for p in ws_rs if len(p.relative_to(member_src).parts) == 3 and p.relative_to(member_src).parts[0] == "bin" and p.name == "main.rs"]
+                    ) if p in ws_rs_set
+                ]
+                for path in ws_roots:
+                    walk.visit(path, path.parent)
+                for path in ws_rs:
+                    if not walk.visit(path, path.parent if path.name in ("mod.rs", "lib.rs", "main.rs") else path.parent / path.stem):
+                        walk.problems.append((path, REASONS["file_unreadable"]))
+        self.src_open = self.src_open or bool(walk.problems)
         self._diagnose(walk.problems)
+        if not walk.files:
+            return crate_name, {}, set()
         generators = set()  # first pass: every macro_rules! of the crate that declares a trait
         for _path, raw in walk.files:
             if "macro_rules" in raw and "trait" in raw:
@@ -2434,19 +2680,19 @@ class CommonModel:
         return crate_name, dict(index.traits), index.types
 
     @staticmethod
-    def _dep_names(root):
+    def _dep_names(root, workspace_crates=None):
         """Every dependency key of Cargo.toml (r28, R27-1), `-` read as `_`: the same tables as _dep_roots, renamed or
         not, so a plain `serde = "1"` is a protected name like a `package =` rename."""
-        return set(CommonModel._dep_seen(root))
+        return set(CommonModel._dep_seen(root, workspace_crates))
 
     @staticmethod
-    def _dep_roots(root):
-        seen = CommonModel._dep_seen(root)
+    def _dep_roots(root, workspace_crates=None):
+        seen = CommonModel._dep_seen(root, workspace_crates)
         return {name: (next(iter(real)) if len(real) == 1 else DEP_AMBIGUOUS)
                 for name, real in seen.items() if real != {name}}
 
     @staticmethod
-    def _dep_seen(root):
+    def _dep_seen(root, workspace_crates=None):
         """{dependency name: the crate it really is} for the renamed dependencies of Cargo.toml (r14, G2). Stdlib
         `tomllib` is not in Python 3.9, so this reads the manifest line by line: a `[dependencies]`,
         `[dev-dependencies]`, `[build-dependencies]`, `[workspace.dependencies]` or `[target.<cfg>.dependencies]` table
@@ -2455,36 +2701,11 @@ class CommonModel:
         which no trust table lists; a name that every entry leaves as itself is not renamed and is left out."""
         if root is None:
             return {}
-        try:
-            lines = (pathlib.Path(root) / CARGO_MANIFEST).read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            return {}
-        seen, table, entry = {}, False, None  # name -> set of real crates; in a dependency table; in [dependencies.name]
-        for line in lines:
-            line = line.strip()
-            if line.startswith("["):
-                m = DEP_HEADER.match(line)
-                table = bool(m) and not m.group(1)
-                entry = m.group(1).strip(DEP_QUOTES).replace("-", "_") if m and m.group(1) else None
-                if entry:
-                    seen.setdefault(entry, set()).add(entry)
-                continue
-            if entry:
-                m = DEP_PACKAGE.match(line)
-                if m:
-                    seen[entry].discard(entry)
-                    seen[entry].add(m.group(1).replace("-", "_"))
-            elif table:
-                dotted = DEP_DOTTED_PACKAGE.match(line)
-                if dotted:
-                    name = dotted.group(1).replace("-", "_")
-                    seen.setdefault(name, set()).add(dotted.group(2).replace("-", "_"))
-                    continue
-                m = DEP_ENTRY.match(line)
-                if m:
-                    name = m.group(1).replace("-", "_")
-                    pkg = DEP_PACKAGE.search(m.group(2))
-                    seen.setdefault(name, set()).add(pkg.group(1).replace("-", "_") if pkg else name)
+        seen = {}
+        _parse_manifest_deps(pathlib.Path(root) / CARGO_MANIFEST, seen)
+        ws_crates = workspace_crates if workspace_crates is not None else _discover_workspace_crates(root, [])
+        for member in ws_crates:
+            _parse_manifest_deps(member / CARGO_MANIFEST, seen)
         return seen
 
     def module_macros(self, path, raw):
@@ -2502,10 +2723,13 @@ class CommonModel:
         for text in out.texts:
             out.update(MACRO_RULES_NAME.findall(text))
         names = self.extern_names()
+        extra_ws = self.workspace_crate_names - ({self.crate_name} if self.crate_name else set())
         shadowed = []  # r27: a diagnostic of its own; the verdict of the file's reader is not widened by it
         for index, (file, text) in enumerate(walk.files):
             scrubbed = scrub(text)
-            for at, name in shadowed_names(scrubbed, names, index > 0, self.crate_name):  # r27: a module file is below the crate root
+            hits = (shadowed_names(scrubbed, names, index > 0, self.crate_name, extra_ws)
+                    if extra_ws else shadowed_names(scrubbed, names, index > 0, self.crate_name))
+            for at, name in hits:  # r27: a module file is below the crate root
                 shadowed.append((file, REASONS["extern_shadow"] % (text.count("\n", 0, at) + 1, name)))
         self._diagnose(shadowed)
         if walk.problems:
@@ -2520,6 +2744,7 @@ class CommonModel:
         names |= {real for real in self.dep_roots.values() if real != DEP_AMBIGUOUS}
         if self.crate_name:
             names.add(self.crate_name)
+        names |= self.workspace_crate_names - ({self.crate_name} if self.crate_name else set())
         return names
 
     def path_modules(self, path, raw):
@@ -2561,6 +2786,23 @@ class CommonModel:
             hit = hit or any(self.strong(c.key, stack + (id(fn),)) for _, c in self._callees(fn))
             self._strong[id(fn)] = hit
         return self._strong[id(fn)]
+
+    def writes_env(self, name, stack=()):
+        """True when a tests/common helper directly mutates the process environment (excluding Once/guarded setters)."""
+        if name in ONCE_SETTERS or name in COMMON_GUARD_FNS or name in (PG_ISOLATE_ONCE, PG_ISOLATE_WRITER):
+            return False
+        fn = self.fns.get(name)
+        if fn is None or id(fn) in stack:
+            return False
+        if id(fn) not in self._writes:
+            src = self.sources[id(fn)]
+            hit = bool(src.dm.search(fn.body))
+            hit = hit or any(
+                callee.owner is None and self.writes_env(callee.key, stack + (id(fn),))
+                for _, callee in self._callees(fn)
+            )
+            self._writes[id(fn)] = hit
+        return self._writes[id(fn)]
 
     def written_vars(self, name, stack=()):
         """Vars a tests/common helper writes (literal or const), ANY_VAR when unknown."""
@@ -2847,9 +3089,18 @@ class FileModel:
                 out.append((m.start(), "writer", PG_ISOLATE_LOCK, open_idx, name))
             elif not segs and is_lock_fn_name(name) or segs and is_lock_fn_name(name) and "common" in segs:
                 out.append((m.start(), "lock", name, open_idx, name))
+            elif self._is_common_writer(segs, name):
+                out.append((m.start(), "common-writer", None, open_idx, name))
             elif self._is_common_reader(segs, name):
                 out.append((m.start(), "reader", None, open_idx, name))
         return out
+
+    def _is_common_writer(self, segs, name):
+        if name not in self.common.fns or self.common.fns[name].owner is not None:
+            return False
+        if not ("common" in segs or (not segs and (name in self.imports or self.glob))):
+            return False
+        return self.common.writes_env(name)
 
     def _is_common_reader(self, segs, name):
         if name not in self.common.fns or self.common.fns[name].owner is not None:
@@ -3484,7 +3735,7 @@ class FileModel:
         unread = False  # r23: the tree this path points into has a module / include! target the gate could not read
         if path[0] in FILE_ROOTS or path[0] in self.local_mods:  # an item of the test crate: a trait of the file supplies the fns it declares
             own, unread = self.local_index(), self.module_open
-        elif common.crate_name is not None and path[0] == common.crate_name:
+        elif (common.crate_name is not None and path[0] == common.crate_name) or path[0] in common.workspace_crate_names:
             own, unread = None, common.src_open
             if leaf in common.src_traits:
                 return common.src_traits[leaf]
@@ -4309,6 +4560,8 @@ class FileModel:
                 elif kind == "once-writer":
                     # isolated_url: get_or_init-gated AND published under ENV_LOCK (publish_env_within)
                     add(fn, pos, frozenset({token, PG_ISOLATE_LOCK}), self.common.written_vars(name))
+                elif kind == "common-writer":
+                    add(fn, pos, EMPTY, self.common.written_vars(name))
                 elif kind in ("once", "writer"):
                     add(fn, pos, frozenset({token}), self.common.written_vars(name))
         return sites
@@ -4327,7 +4580,7 @@ class FileModel:
         for pos, _, _ in self.macro_writes(fn):
             out.append((pos, self.site_at.get((id(fn), pos))))
         for pos, kind, _, _, _ in self.external(fn):
-            if kind in ("guard", "once-writer", "writer"):
+            if kind in ("guard", "once-writer", "writer", "common-writer"):
                 out.append((pos, self.site_at.get((id(fn), pos))))
             elif kind == "reader":
                 out.append((pos, None))
@@ -4478,13 +4731,33 @@ def scan_tree(root, diagnostics=None):
     root = pathlib.Path(root)
     common = CommonModel(root)
     found = set()
+    candidates = []
     tests_root = root / TESTS_REL
-    candidates = sorted(tests_root.glob("*.rs")) + sorted(
-        p for p in tests_root.glob("it_*/*.rs") if p.name != "main.rs"
-    )
-    for path in candidates:
+    if os.path.lexists(str(tests_root)):
+        root_test_problems = []
+        root_rs = _walk_safe_rs_tree(tests_root, root_test_problems)
+        common._diagnose(root_test_problems)
+        for p in root_rs:
+            parts = p.relative_to(tests_root).parts
+            if len(parts) == 1 or (len(parts) == 2 and parts[0].startswith("it_") and p.name != "main.rs"):
+                candidates.append((p, common))
+    for member in common._workspace_crates:
+        member_tests = member / TESTS_REL
+        member_common = common._member_commons.get(member, common)
+        if os.path.lexists(str(member_tests)):
+            ws_test_problems = []
+            ws_rs = _walk_safe_rs_tree(member_tests, ws_test_problems)
+            common._diagnose(ws_test_problems)
+            for p in ws_rs:
+                parts = p.relative_to(member_tests).parts
+                if parts[0] == "common":
+                    continue
+                if len(parts) == 2 and parts[0].startswith("it_") and p.name == "main.rs":
+                    continue
+                candidates.append((p, member_common))
+    for path, model_common in candidates:
         rel = path.relative_to(root).as_posix()
-        found.update("%s::%s" % (rel, name) for name in scan_file(path, common))
+        found.update("%s::%s" % (rel, name) for name in scan_file(path, model_common))
     if diagnostics is not None:
         diagnostics.extend(sorted(common.diagnostics))
     return found

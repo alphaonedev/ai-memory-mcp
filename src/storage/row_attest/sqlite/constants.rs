@@ -4,8 +4,10 @@
 //! SQL queries and refusal message constants for the SQLite row-attestation funnel.
 
 /// The v103 DDL (additive: one new table and its indexes).
-pub const MIGRATION_V103_SQLITE: &str =
-    include_str!("../../../../migrations/sqlite/0087_v104_row_attestations.sql");
+pub const MIGRATION_V103_SQLITE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/sqlite/0087_v104_row_attestations.sql"
+));
 
 // L-3 (PR 10083): every statement that filters `row_attestations` on `op`.
 // Each one must be an index search, never a table scan: the Supersede

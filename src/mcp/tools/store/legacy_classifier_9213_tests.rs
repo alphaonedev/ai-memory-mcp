@@ -620,21 +620,23 @@ fn degraded_9213_store_handler_marker_and_skip_reason() {
 /// the same `handle_session_start`) cannot drift apart.
 #[test]
 fn degraded_9213_keys_have_one_spelling() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = vec![root.clone()];
+    let ws_root = crate::workspace_paths::workspace_root();
     let mut hits: Vec<String> = Vec::new();
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).expect("read_dir") {
-            let path = entry.expect("entry").path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                let text = std::fs::read_to_string(&path).expect("read");
-                if text.contains("\"autonomy_hook_degraded\"")
-                    || text.contains("\"summary_degraded\"")
-                {
-                    let rel = path.strip_prefix(&root).expect("under src");
-                    hits.push(rel.to_string_lossy().into_owned());
+    for src_root in crate::workspace_paths::workspace_source_roots(&ws_root) {
+        let mut stack = vec![src_root.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read_dir") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).expect("read");
+                    if text.contains("\"autonomy_hook_degraded\"")
+                        || text.contains("\"summary_degraded\"")
+                    {
+                        let rel = path.strip_prefix(&src_root).expect("under src");
+                        hits.push(rel.to_string_lossy().replace('\\', "/"));
+                    }
                 }
             }
         }

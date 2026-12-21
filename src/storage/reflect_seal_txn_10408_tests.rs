@@ -888,9 +888,25 @@ fn check_txn_enclosure_in_write_txn(
 #[test]
 fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     let _agent_id_env_guard = crate::identity::agent_id_env_test_lock();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    walk_rs(&root.join("src"), &mut files);
+    let root = crate::workspace_paths::workspace_root();
+    let src_roots = crate::workspace_paths::workspace_source_roots(&root);
+    assert!(
+        !src_roots.is_empty(),
+        "#10408: workspace_source_roots must not be empty"
+    );
+    let mut files: Vec<(&Path, PathBuf)> = Vec::new();
+    for src_root in &src_roots {
+        let mut root_files = Vec::new();
+        walk_rs(src_root, &mut root_files);
+        for path in root_files {
+            files.push((src_root.as_path(), path));
+        }
+    }
+    assert!(
+        files.len() > 100,
+        "#10408: expected >100 scanned .rs files, got {}",
+        files.len()
+    );
 
     let mut seal_counts: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
@@ -899,12 +915,14 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     let mut reseal_wrapper_counts: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
 
-    for path in &files {
-        let rel = path
-            .strip_prefix(root)
+    for (src_root, path) in &files {
+        let repo_rel = path
+            .strip_prefix(&root)
             .unwrap_or(path)
-            .display()
-            .to_string();
+            .to_string_lossy()
+            .replace('\\', "/");
+        let rel = crate::workspace_paths::logical_src_rel(src_root, path)
+            .expect("walked path under src_root");
         if rel == "src/identity/session_signer.rs" || rel.ends_with("_tests.rs") {
             continue;
         }
@@ -913,20 +931,31 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
         for sym in ["seal_sync", "reseal_row_sync", "reseal_merged_row"] {
             assert!(
                 disallowed_ident_refs(&prod, sym).is_empty(),
-                "#10408: {rel} has aliased or non-call reference to `{sym}`"
+                "#10408: {repo_rel} has aliased or non-call reference to `{sym}`"
             );
         }
         let n_seal = call_offsets(&prod, "seal_sync(").len();
         let n_reseal_raw = call_offsets(&prod, "reseal_row_sync(").len();
         let n_reseal_wrap = call_offsets(&prod, "reseal_merged_row(").len();
         if n_seal > 0 {
-            seal_counts.insert(rel.clone(), n_seal);
+            assert!(
+                seal_counts.insert(rel.clone(), n_seal).is_none(),
+                "#10408: duplicate logical seal_sync file `{rel}` ({repo_rel})"
+            );
         }
         if n_reseal_raw > 0 {
-            reseal_raw_counts.insert(rel.clone(), n_reseal_raw);
+            assert!(
+                reseal_raw_counts
+                    .insert(rel.clone(), n_reseal_raw)
+                    .is_none(),
+                "#10408: duplicate logical reseal_row_sync file `{rel}` ({repo_rel})"
+            );
         }
         if n_reseal_wrap > 0 {
-            reseal_wrapper_counts.insert(rel, n_reseal_wrap);
+            assert!(
+                reseal_wrapper_counts.insert(rel, n_reseal_wrap).is_none(),
+                "#10408: duplicate logical reseal_merged_row file ({repo_rel})"
+            );
         }
     }
 
@@ -967,35 +996,35 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     );
 
     // Brace-balanced transaction-enclosure checks on comment/string-stripped production code:
-    let reflect_prod = prod_code_only(
-        &fs::read_to_string(root.join("src/storage/reflect.rs")).expect("reflect.rs"),
-    );
+    let read_prod = |rel_under_src: &str| -> String {
+        let matches = crate::workspace_paths::find_all_workspace_src_files(&root, rel_under_src);
+        assert_eq!(
+            matches.len(),
+            1,
+            "#10408: expected exactly one `{rel_under_src}` across workspace source roots, got {matches:?}"
+        );
+        prod_code_only(&fs::read_to_string(&matches[0]).expect(rel_under_src))
+    };
+    let reflect_prod = read_prod("storage/reflect.rs");
     let reflect_fn = extract_fn_body(&reflect_prod, "reflect_with_source_read");
     assert!(
         check_txn_enclosure_write_txn(reflect_fn, "seal_sync(", 1),
         "#10408: reflect_with_source_read must call seal_sync inside WriteTxn::begin"
     );
 
-    let consolidate_prod = prod_code_only(
-        &fs::read_to_string(root.join("src/storage/consolidate.rs")).expect("consolidate.rs"),
-    );
+    let consolidate_prod = read_prod("storage/consolidate.rs");
     let consolidate_fn = extract_fn_body(&consolidate_prod, "consolidate_with_expected_versions");
     assert!(
         check_txn_enclosure_write_txn(consolidate_fn, "seal_sync(", 1),
         "#10408: consolidate_with_expected_versions must call seal_sync inside WriteTxn::begin"
     );
-    let entities_prod = prod_code_only(
-        &fs::read_to_string(root.join("src/storage/entities.rs")).expect("entities.rs"),
-    );
+    let entities_prod = read_prod("storage/entities.rs");
     let entity_fn = extract_fn_body(&entities_prod, "entity_register_as");
     assert!(
         check_txn_enclosure_in_write_txn(entity_fn, "seal_sync(", 1),
         "#10408: entity_register_as must call seal_sync inside in_write_txn"
     );
-    let pending_prod = prod_code_only(
-        &fs::read_to_string(root.join("src/storage/pending_execute.rs"))
-            .expect("pending_execute.rs"),
-    );
+    let pending_prod = read_prod("storage/pending_execute.rs");
     let pending_fn = extract_fn_body(&pending_prod, "execute_pending_effect");
     assert!(
         check_txn_enclosure_in_write_txn(pending_fn, "seal_sync(", 1),
@@ -1006,9 +1035,7 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
         "#10408: execute_pending_effect store arm must call reseal_row_sync inside in_write_txn"
     );
 
-    let store_types_prod = prod_code_only(
-        &fs::read_to_string(root.join("src/mcp/tools/store/types.rs")).expect("store/types.rs"),
-    );
+    let store_types_prod = read_prod("mcp/tools/store/types.rs");
     let reseal_wrapper_fn = extract_fn_body(&store_types_prod, "reseal_merged_row");
     assert!(
         matches!(
@@ -1017,9 +1044,7 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
         ),
         "#10408: store/types.rs's single reseal_row_sync( call must live inside reseal_merged_row"
     );
-    let store_prod = prod_code_only(
-        &fs::read_to_string(root.join("src/mcp/tools/store/mod.rs")).expect("store/mod.rs"),
-    );
+    let store_prod = read_prod("mcp/tools/store/mod.rs");
     let exact_dup_fn = extract_fn_body(&store_prod, "apply_exact_dup_merge");
     assert!(
         check_txn_enclosure_in_write_txn(exact_dup_fn, "reseal_merged_row(", 1),

@@ -199,12 +199,10 @@ mod tests {
     /// A fresh directory under `.local-runs` (no-/tmp HARD RULE) that holds
     /// only the database the test names.
     fn audit_open_scratch(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".local-runs")
-            .join(format!(
-                "egress-audit-open-9175-{tag}-{}",
-                uuid::Uuid::new_v4()
-            ));
+        let dir = crate::workspace_paths::workspace_local_runs().join(format!(
+            "egress-audit-open-9175-{tag}-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&dir).expect("mkdir scratch");
         let db = dir.join("audit.db");
         (dir, db)

@@ -374,7 +374,7 @@ pub(crate) fn no_lineage_dag_guard() -> LineageDagIsolation {
 /// `ServeArgs` in `bootstrap_serve`-based tests, which only need both paths
 /// PRESENT to pass the #3705 bind guard and never bind a socket.
 pub(crate) fn tls_fixture_paths() -> (PathBuf, PathBuf) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tls");
+    let dir = crate::workspace_paths::workspace_root().join("tests/fixtures/tls");
     (dir.join("valid_cert.pem"), dir.join("valid_key_pkcs8.pem"))
 }
 

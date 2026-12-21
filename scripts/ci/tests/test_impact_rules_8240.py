@@ -133,6 +133,26 @@ class IncludedMarkdown(ImpactCase):
         self.assertIn("docs/WIRE.md", files)
         self.assertEqual(unresolved, [])
 
+    def test_workspace_root_concat_is_resolved(self):
+        fx.write_files(self.repo, {
+            "crates/sub/tests/wire.rs":
+                'let s = include_str!(concat!(\n    env!("AI_MEMORY_WORKSPACE_ROOT"),\n'
+                '    "/migrations/sqlite/0010.sql"\n));\n',
+            "migrations/sqlite/0010.sql": "SELECT 1;\n"})
+        files, unresolved = build_index.scan_includes(self.repo, {"sub": "crates/sub"})
+        self.assertIn("migrations/sqlite/0010.sql", files)
+        self.assertEqual(unresolved, [])
+
+    def test_workspace_root_concat_requires_leading_slash(self):
+        fx.write_files(self.repo, {
+            "crates/sub/tests/wire.rs":
+                'let s = include_str!(concat!(\n    env!("AI_MEMORY_WORKSPACE_ROOT"),\n'
+                '    "migrations/sqlite/0010.sql"\n));\n',
+            "migrations/sqlite/0010.sql": "SELECT 1;\n"})
+        files, unresolved = build_index.scan_includes(self.repo, {"sub": "crates/sub"})
+        self.assertNotIn("migrations/sqlite/0010.sql", files)
+        self.assertEqual(len(unresolved), 1)
+
     def test_mention_inside_a_string_literal_is_ignored(self):
         fx.write_files(self.repo, {
             "tests/scan.rs": 'let a = t.find("include_str!(\\"");\n'})

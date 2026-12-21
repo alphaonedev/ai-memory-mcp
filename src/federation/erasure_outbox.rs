@@ -481,9 +481,11 @@ mod tests {
     /// is a sidecar beside the db file, so a memoryless connection is by
     /// design never drainable.
     fn db() -> (tempfile::TempDir, Connection) {
+        let local_runs = crate::workspace_paths::workspace_local_runs();
+        std::fs::create_dir_all(&local_runs).expect("create .local-runs");
         let tmp = tempfile::Builder::new()
             .prefix("erasure-outbox-2446-")
-            .tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/.local-runs"))
+            .tempdir_in(&local_runs)
             .expect("create .local-runs tempdir");
         let conn = Connection::open(tmp.path().join("m.db")).expect("open file-backed db");
         conn.execute_batch(

@@ -87,12 +87,13 @@ fn check_arming_allowlist_10141(files: &[(String, String)]) -> Vec<String> {
         {
             continue;
         }
-        let is_sqlite_impl = rel_path == "src/storage/row_attest/sqlite.rs"
-            || rel_path == "src/storage/row_attest/sqlite/verify_and_snapshot.rs";
-        let is_test_only_file = rel_path.starts_with("tests/")
-            || rel_path.ends_with("_tests.rs")
-            || rel_path.ends_with("/tests.rs");
-        let allowed_in_prod = RATCHET_ALLOWED_ARMING_FILES.contains(&rel_path.as_str());
+        let logical = crate::workspace_paths::normalize_workspace_src_rel(rel_path);
+        let is_sqlite_impl = logical == "src/storage/row_attest/sqlite.rs"
+            || logical == "src/storage/row_attest/sqlite/verify_and_snapshot.rs";
+        let is_test_only_file = logical.starts_with("tests/")
+            || logical.ends_with("_tests.rs")
+            || logical.ends_with("/tests.rs");
+        let allowed_in_prod = RATCHET_ALLOWED_ARMING_FILES.contains(&logical);
 
         let lines: Vec<&str> = content.lines().collect();
         let mut pending_cfg_test = false;
@@ -196,10 +197,10 @@ fn check_arming_allowlist_10141(files: &[(String, String)]) -> Vec<String> {
     reason = "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)"
 )]
 fn source_ratchet_no_unwrapped_arming_calls_10141() {
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest_dir = crate::workspace_paths::workspace_root();
     let out = std::process::Command::new("git")
         .args(["ls-files", "*.rs"])
-        .current_dir(manifest_dir)
+        .current_dir(&manifest_dir)
         .output()
         .expect("git ls-files *.rs");
     assert!(out.status.success(), "git ls-files *.rs failed");

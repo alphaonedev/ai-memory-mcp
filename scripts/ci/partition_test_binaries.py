@@ -51,6 +51,7 @@ import bisect
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -391,7 +392,11 @@ def _read(path, cache):
     key = str(path)
     if key not in cache:
         try:
-            cache[key] = RustFile(path, Path(path).read_text(errors='replace'))
+            st = os.lstat(key)
+            if not stat.S_ISREG(st.st_mode):
+                cache[key] = None
+            else:
+                cache[key] = RustFile(path, Path(path).read_text(errors='replace'))
         except OSError:
             cache[key] = None
     return cache[key]
@@ -1284,6 +1289,111 @@ def uncovered_lib_pg_modules(src_root, prefixes):
     return sorted(missing)
 
 
+def _validate_safe_dir(path, label):
+    """Validate ``path`` is a real, searchable, listable directory (not symlink/non-dir/000/444)."""
+    try:
+        st = os.lstat(str(path))
+    except OSError as exc:
+        raise PartitionError('%s cannot be stat\'d: %s' % (label, exc))
+    if stat.S_ISLNK(st.st_mode):
+        raise PartitionError('%s must not be a symlink: %s' % (label, path))
+    if not stat.S_ISDIR(st.st_mode):
+        raise PartitionError('%s must be a directory: %s' % (label, path))
+    try:
+        os.stat(os.path.join(str(path), '.'))
+        return sorted(os.listdir(str(path)))
+    except OSError as exc:
+        raise PartitionError('%s is not searchable or listable: %s' % (label, exc))
+
+
+def _validate_safe_manifest(manifest, label):
+    """Fail closed when ``manifest`` exists and is not a readable regular file (symlink/FIFO/000)."""
+    if not os.path.lexists(str(manifest)):
+        return
+    try:
+        mst = os.lstat(str(manifest))
+    except OSError as exc:
+        raise PartitionError('%s cannot be stat\'d: %s' % (label, exc))
+    if not stat.S_ISREG(mst.st_mode):
+        raise PartitionError('%s must be a regular file: %s' % (label, manifest))
+    try:
+        with open(str(manifest), 'rb'):
+            pass  # Readability probe for crate manifest.
+    except OSError as exc:
+        raise PartitionError('%s is unreadable: %s' % (label, exc))
+
+
+def _validate_safe_src_tree(src_dir, label):
+    """Fail-closed walk of a source root: refuse symlinks, non-regular files, 000/444 dirs, unreadable files."""
+    stack = [Path(src_dir)]
+    base = Path(src_dir)
+    while stack:
+        cur = stack.pop()
+        cur_label = label if cur == base else '%s/%s' % (label, cur.relative_to(base).as_posix())
+        for name in _validate_safe_dir(cur, cur_label):
+            child = cur / name
+            try:
+                st = os.lstat(str(child))
+            except OSError as exc:
+                raise PartitionError('%s entry cannot be stat\'d: %s' % (cur_label, exc))
+            if stat.S_ISLNK(st.st_mode):
+                raise PartitionError('symlink in %s refused: %s' % (cur_label, child))
+            if stat.S_ISDIR(st.st_mode):
+                stack.append(child)
+            elif stat.S_ISREG(st.st_mode):
+                try:
+                    with open(str(child), 'rb'):
+                        pass  # Readability probe for every source/include file.
+                except OSError as exc:
+                    raise PartitionError('unreadable file in %s: %s (%s)' % (cur_label, child, exc))
+            else:
+                raise PartitionError('non-regular file in %s refused: %s' % (cur_label, child))
+
+
+def discover_workspace_src_roots(repo_root):
+    """Return validated ``[src_root, ...]`` across root ``src`` and ``crates/*/src`` (including dot-prefixed crates)."""
+    repo = Path(repo_root)
+    _validate_safe_manifest(repo / 'Cargo.toml', 'Cargo.toml')
+    roots = []
+    root_src = repo / 'src'
+    if os.path.lexists(str(root_src)):
+        _validate_safe_src_tree(root_src, 'src')
+        roots.append(root_src)
+    crates_dir = repo / 'crates'
+    if os.path.lexists(str(crates_dir)):
+        for entry in _validate_safe_dir(crates_dir, 'crates'):
+            member = crates_dir / entry
+            _validate_safe_dir(member, 'crates/%s' % entry)
+            _validate_safe_manifest(member / 'Cargo.toml', 'crates/%s/Cargo.toml' % entry)
+            member_src = member / 'src'
+            if os.path.lexists(str(member_src)):
+                _validate_safe_src_tree(member_src, 'crates/%s/src' % entry)
+                roots.append(member_src)
+    return roots
+
+
+def uncovered_workspace_lib_pg_modules(repo_root, prefixes):
+    """Uncovered Postgres lib test paths across root ``src`` and every workspace crate ``crates/*/src``."""
+    repo = Path(repo_root)
+    root_src = repo / 'src'
+    missing = set()
+    for src_root in discover_workspace_src_roots(repo):
+        lib_rs = src_root / 'lib.rs'
+        if os.path.lexists(str(lib_rs)):
+            _units, unresolved = walk_crate(lib_rs)
+            bad = [u for u in unresolved if os.path.lexists(u)]
+            if bad:
+                raise PartitionError('unreadable or unsafe include/mod target in %s: %s' % (src_root, ', '.join(sorted(bad))))
+        uncovered = uncovered_lib_pg_modules(src_root, prefixes)
+        if src_root == root_src:
+            missing.update(uncovered)
+        else:
+            crate_dir = src_root.parent.name
+            for mod_path in uncovered:
+                missing.add('crates/%s: %s' % (crate_dir, mod_path))
+    return sorted(missing)
+
+
 def load_prefixes(path):
     out = []
     for line in Path(path).read_text().splitlines():
@@ -1413,7 +1523,7 @@ def run(args):
     if has_lib:
         if not prefixes:
             raise PartitionError('lib_pg_prefixes is empty: the whole lib would run in the serial shard unfiltered')
-        missing = uncovered_lib_pg_modules(repo / 'src', prefixes)
+        missing = uncovered_workspace_lib_pg_modules(repo, prefixes)
         if missing:
             raise PartitionError('lib modules read AI_MEMORY_TEST_POSTGRES_URL but no prefix in %s covers them: %s'
                                  % (args.lib_pg_prefixes, ', '.join(missing)))

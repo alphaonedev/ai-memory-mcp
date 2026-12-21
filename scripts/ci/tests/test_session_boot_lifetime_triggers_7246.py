@@ -20,7 +20,14 @@ PR_TYPES = ['opened', 'synchronize', 'reopened']
 TYPES_LINE = '    types: [opened, synchronize, reopened]'
 CONCURRENCY_CANCEL = "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
 BOOT_MOD = 'src/cli/boot'
-REQUIRED_PATHS = ('.github/workflows/session-boot-lifetime.yml', f'{BOOT_MOD}.rs', f'{BOOT_MOD}/**')
+WORKSPACE_BOOT_MOD = 'crates/*/src/cli/boot'
+REQUIRED_PATHS = (
+    '.github/workflows/session-boot-lifetime.yml',
+    f'{BOOT_MOD}.rs',
+    f'{BOOT_MOD}/**',
+    f'{WORKSPACE_BOOT_MOD}.rs',
+    f'{WORKSPACE_BOOT_MOD}/**',
+)
 VERSIONED_RELEASE = 'release/v'
 OLD_PUSH_LINE = '    branches: [release/v0.6.3.1, main]'
 
@@ -168,6 +175,9 @@ class SessionBootLifetimeTriggers7246(unittest.TestCase):
         self.assertTrue(glob_match('release/**', 'release/v1.0.0'))
         self.assertTrue(glob_match('chain/**', 'chain/promo6-ssh-r2'))
         self.assertFalse(glob_match('release/**', 'main'))
+        self.assertTrue(glob_match(f'{WORKSPACE_BOOT_MOD}.rs', 'crates/ai-memory-cli/src/cli/boot.rs'))
+        self.assertTrue(glob_match(f'{WORKSPACE_BOOT_MOD}/**', 'crates/ai-memory-cli/src/cli/boot/recipe.rs'))
+        self.assertFalse(glob_match(f'{WORKSPACE_BOOT_MOD}.rs', 'crates/a/b/src/cli/boot.rs'))
 
     def test_e_mutation_old_push_list_is_rejected(self):
         self.assertEqual(check_triggers(self.text), [])

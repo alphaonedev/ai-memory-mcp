@@ -61,6 +61,8 @@ pub mod tool_names;
 pub mod url_schemes;
 pub(crate) mod vocab;
 pub mod wake_hub_allowlist;
+#[cfg(any(test, feature = "test-support"))]
+pub mod workspace_paths;
 pub mod write_clock;
 
 #[allow(unused_imports)]

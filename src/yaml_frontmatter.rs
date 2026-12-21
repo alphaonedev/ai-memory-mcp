@@ -332,31 +332,49 @@ mod hidden_char_list_ratchet_9636_tests {
 
     #[test]
     fn hidden_char_list_ratchet_9636() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut files = Vec::new();
-        rust_files(&root.join("src"), &mut files);
-        files.sort();
+        let root = crate::workspace_paths::workspace_root();
+        let src_roots = crate::workspace_paths::workspace_source_roots(&root);
+        assert!(
+            !src_roots.is_empty(),
+            "workspace_source_roots must not be empty"
+        );
+        let mut files: Vec<(&Path, PathBuf)> = Vec::new();
+        for src_root in &src_roots {
+            let mut root_files = Vec::new();
+            rust_files(src_root, &mut root_files);
+            root_files.sort();
+            for path in root_files {
+                files.push((src_root.as_path(), path));
+            }
+        }
+        assert!(
+            files.len() > 100,
+            "expected >100 scanned .rs files, got {}",
+            files.len()
+        );
         let mut one_list_members = 0;
         let mut extra = Vec::new();
-        for path in &files {
-            let rel = path
-                .strip_prefix(root)
-                .expect("under the crate root")
+        for (src_root, path) in &files {
+            let repo_rel = path
+                .strip_prefix(&root)
+                .expect("under the workspace root")
                 .to_string_lossy()
                 .replace('\\', "/");
-            let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{rel}: {e}"));
+            let logical =
+                crate::workspace_paths::logical_src_rel(src_root, path).expect("under src_root");
+            let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{repo_rel}: {e}"));
             let got = list_members(&text);
-            if rel == ONE_LIST_FILE {
+            if logical == ONE_LIST_FILE {
                 one_list_members = got;
                 continue;
             }
             let allowed = BASELINED_LISTS
                 .iter()
-                .find(|(file, _)| *file == rel)
+                .find(|(file, _)| *file == logical)
                 .map_or(0, |&(_, count)| count);
             if got > allowed {
                 extra.push(format!(
-                    "{rel}: {got} hidden-char list members (allowed {allowed})"
+                    "{repo_rel}: {got} hidden-char list members (allowed {allowed})"
                 ));
             }
         }

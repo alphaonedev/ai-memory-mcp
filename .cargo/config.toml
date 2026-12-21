@@ -1,0 +1,8 @@
+# Copyright 2026 AlphaOne LLC
+# SPDX-License-Identifier: Apache-2.0
+
+[env]
+# Stable workspace-root anchor for compile-time `include_str!` / `include_bytes!`
+# assets (migrations/, sdk/, PERFORMANCE.md) across both single-crate and
+# multi-crate workspace layouts (#10749 Phase 3C).
+AI_MEMORY_WORKSPACE_ROOT = { value = ".", relative = true, force = true }

@@ -369,7 +369,10 @@ mod tests {
     /// declared without an apply/enforcement site.
     #[test]
     fn gate1_every_lane_is_handled_by_the_receive_funnel() {
-        const RECEIVE_FUNNEL_SRC: &str = include_str!("../handlers/federation_receive.rs");
+        const RECEIVE_FUNNEL_SRC: &str = include_str!(concat!(
+            env!("AI_MEMORY_WORKSPACE_ROOT"),
+            "/src/handlers/federation_receive.rs"
+        ));
         for lane in ALL_SYNC_PUSH_WRITE_LANES {
             let field = lane.wire_field();
             let access = format!("body.{field}");

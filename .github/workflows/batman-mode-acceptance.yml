@@ -55,6 +55,7 @@ on:
       - 'src/daemon_runtime/**'
       - 'src/mcp/tools/namespace.rs'
       - 'src/mcp/tools/persona.rs'
+      - 'crates/**'
       - 'scripts/install-batman-active.sh'
       - 'scripts/batman-mode-acceptance.sh'
       - 'scripts/batman-warmup.sh'
@@ -302,7 +303,7 @@ jobs:
           missing=0
           check() {
               local pat="$1" desc="$2"
-              if ! grep -qE "$pat" $(git ls-files 'src/**/*.rs'); then
+              if ! git grep -qE -e "$pat" -- ':(glob)src/**/*.rs' ':(glob)crates/*/src/**/*.rs'; then
                   echo "::error::missing symbol: $desc (regex: $pat)"
                   missing=$((missing + 1))
               else

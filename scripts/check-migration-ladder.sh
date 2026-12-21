@@ -262,6 +262,96 @@ collect_arm_versions() {
         | grep -oE 'version < [0-9]+' | grep -oE '[0-9]+' || true
 }
 
+# extract_include_migration_paths <rust-file...> — extract repo-relative
+# `migrations/(sqlite|postgres)/NNNN_*.sql` paths from both legacy single-line
+# `include_str!("...migrations/...")` and single-/multi-line Phase 3C
+# `include_str!(concat!(env!("AI_MEMORY_WORKSPACE_ROOT"), "/migrations/..."))`
+# forms, ignoring `//` comments outside string literals (#10749 Phase 3C).
+extract_include_migration_paths() {
+    (( $# == 0 )) && return 0
+    awk '
+        function strip_comment(s,    i, n, ch, in_s, esc, out) {
+            in_s = 0; esc = 0; out = ""; n = length(s)
+            for (i = 1; i <= n; i++) {
+                ch = substr(s, i, 1)
+                if (in_s) {
+                    out = out ch
+                    if (esc) { esc = 0 }
+                    else if (ch == "\\") { esc = 1 }
+                    else if (ch == "\"") { in_s = 0 }
+                } else {
+                    if (ch == "/" && substr(s, i + 1, 1) == "/") { break }
+                    if (ch == "\"") { in_s = 1 }
+                    out = out ch
+                }
+            }
+            return out
+        }
+        function emit_if_migration(raw,    compact) {
+            compact = raw
+            gsub(/[[:space:]]+/, "", compact)
+            if (compact ~ /^include_str!\("[^"]*migrations\/(sqlite|postgres)\/[0-9][0-9][0-9][0-9]_[A-Za-z0-9_]+\.sql"\)$/ ||
+                compact ~ /^include_str!\(concat!\(env!\("AI_MEMORY_WORKSPACE_ROOT"\),"\/migrations\/(sqlite|postgres)\/[0-9][0-9][0-9][0-9]_[A-Za-z0-9_]+\.sql",?\)\)$/) {
+                if (match(compact, /migrations\/(sqlite|postgres)\/[0-9][0-9][0-9][0-9]_[A-Za-z0-9_]+\.sql/)) {
+                    print substr(compact, RSTART, RLENGTH)
+                }
+            }
+        }
+        {
+            line = strip_comment($0)
+            i = 1
+            n = length(line)
+            while (i <= n) {
+                if (!in_inc) {
+                    # Skip string literals outside include_str!(...) so a literal
+                    # mentioning include_str!( does not start a capture.
+                    ch = substr(line, i, 1)
+                    if (ch == "\"") {
+                        i++
+                        while (i <= n) {
+                            c2 = substr(line, i, 1)
+                            if (c2 == "\\") { i += 2; continue }
+                            if (c2 == "\"") { i++; break }
+                            i++
+                        }
+                        continue
+                    }
+                    if (substr(line, i, 13) == "include_str!(") {
+                        in_inc = 1
+                        depth = 1
+                        in_str = 0
+                        esc = 0
+                        buf = "include_str!("
+                        i += 13
+                        continue
+                    }
+                    i++
+                } else {
+                    ch = substr(line, i, 1)
+                    buf = buf ch
+                    if (in_str) {
+                        if (esc) { esc = 0 }
+                        else if (ch == "\\") { esc = 1 }
+                        else if (ch == "\"") { in_str = 0 }
+                    } else {
+                        if (ch == "\"") { in_str = 1 }
+                        else if (ch == "(") { depth++ }
+                        else if (ch == ")") {
+                            depth--
+                            if (depth == 0) {
+                                emit_if_migration(buf)
+                                in_inc = 0
+                                buf = ""
+                            }
+                        }
+                    }
+                    i++
+                }
+            }
+        }
+    ' "$@" 2>/dev/null | LC_ALL=C sort -u || true
+}
+
 # collect_rust_ladder_files <root-rust-file> — emits the root file plus any
 # decomposed sibling `<stem>/migrations_*.rs` submodules (#10749 Phase 3B).
 collect_rust_ladder_files() {
@@ -465,6 +555,32 @@ collect_bootstrap_indexes() {
 }
 
 # --- The gate ---------------------------------------------------------------
+
+_ladder_check_tree_safe() {
+    local _dir="$1" _e
+    if [[ -L "$_dir" || ! -d "$_dir" || ! -r "$_dir" || ! -x "$_dir" ]]; then
+        return 1
+    fi
+    if ! find "$_dir" >/dev/null 2>&1; then
+        return 1
+    fi
+    while IFS= read -r -d '' _e; do
+        if [[ -L "$_e" ]]; then
+            return 1
+        elif [[ -d "$_e" ]]; then
+            if [[ ! -r "$_e" || ! -x "$_e" ]]; then
+                return 1
+            fi
+        elif [[ -f "$_e" ]]; then
+            if [[ ! -r "$_e" ]]; then
+                return 1
+            fi
+        else
+            return 1
+        fi
+    done < <(find "$_dir" -print0 2>/dev/null)
+    return 0
+}
 
 run_gate() {
     local mig_dir="${LADDER_MIGRATIONS_DIR:-$ROOT/migrations}"
@@ -687,11 +803,57 @@ run_gate() {
     fi
 
     # ---- Rule (e): orphan / missing -----------------------------------------
-    # All migration path strings referenced ANYWHERE under src/ (include_str!
-    # or an inline-arm "canonical DDL" comment). One grep pass.
+    # All migration path strings referenced ANYWHERE under src/ or crates/*/src
+    # (include_str! or an inline-arm "canonical DDL" comment). Fail closed on
+    # symlinks, non-dirs, or chmod 000/444 dirs under either root.
     local referenced=""
-    if [[ -d "$src_dir" ]]; then
-        referenced="$(grep -rhoE 'migrations/(sqlite|postgres)/[0-9]{4}_[A-Za-z0-9_]+\.sql' "$src_dir" 2>/dev/null | LC_ALL=C sort -u || true)"
+    local -a rule_e_dirs=()
+    if [[ -L "$src_dir" || ! -d "$src_dir" ]] || ! _ladder_check_tree_safe "$src_dir"; then
+        echo "❌ migration-ladder: RULE (e) unreadable, symlinked, or missing source root: $src_dir" >&2
+        violations=$((violations + 1))
+    else
+        rule_e_dirs+=("$src_dir")
+    fi
+    local crates_dir="${LADDER_CRATES_DIR:-$(dirname "$src_dir")/crates}"
+    if [[ -L "$crates_dir" ]]; then
+        echo "❌ migration-ladder: RULE (e) symlink refused at $crates_dir" >&2
+        violations=$((violations + 1))
+    elif [[ -e "$crates_dir" ]]; then
+        if [[ ! -d "$crates_dir" || ! -r "$crates_dir" || ! -x "$crates_dir" ]] || ! find "$crates_dir" -mindepth 1 -maxdepth 1 >/dev/null 2>&1; then
+            echo "❌ migration-ladder: RULE (e) $crates_dir is not a readable/searchable directory" >&2
+            violations=$((violations + 1))
+        else
+            local _member _msrc
+            while IFS= read -r -d '' _member; do
+                if [[ -L "$_member" || ! -d "$_member" || ! -r "$_member" || ! -x "$_member" ]]; then
+                    echo "❌ migration-ladder: RULE (e) invalid or unreadable crate entry: $_member" >&2
+                    violations=$((violations + 1))
+                    continue
+                fi
+                _msrc="${_member}/src"
+                if [[ -L "$_msrc" ]]; then
+                    echo "❌ migration-ladder: RULE (e) symlink refused at $_msrc" >&2
+                    violations=$((violations + 1))
+                elif [[ -e "$_msrc" ]]; then
+                    if ! _ladder_check_tree_safe "$_msrc"; then
+                        echo "❌ migration-ladder: RULE (e) unreadable, symlinked, or non-directory crate source: $_msrc" >&2
+                        violations=$((violations + 1))
+                    else
+                        rule_e_dirs+=("$_msrc")
+                    fi
+                fi
+            done < <(find "$crates_dir" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+        fi
+    fi
+    if (( ${#rule_e_dirs[@]} > 0 )); then
+        local grep_out="" grep_rc=0
+        grep_out="$(grep -rhoE -e 'migrations/(sqlite|postgres)/[0-9]{4}_[A-Za-z0-9_]+\.sql' -- "${rule_e_dirs[@]}" 2>/dev/null)" || grep_rc=$?
+        if (( grep_rc >= 2 )); then
+            echo "❌ migration-ladder: RULE (e) grep failed (rc=$grep_rc) — refusing to report clean" >&2
+            violations=$((violations + 1))
+        elif (( grep_rc == 0 )); then
+            referenced="$(printf '%s\n' "$grep_out" | LC_ALL=C sort -u)"
+        fi
     fi
     # Pipe-free membership (#3608 / #2414): `printf | grep -qx` under
     # pipefail turns a first-line HIT into a miss when grep -q closes the
@@ -720,14 +882,19 @@ run_gate() {
     local -a inc_files=()
     while IFS= read -r _rf; do [[ -n "$_rf" ]] && inc_files+=("$_rf"); done < <(collect_rust_ladder_files "$mig_rs")
     while IFS= read -r _rf; do [[ -n "$_rf" ]] && inc_files+=("$_rf"); done < <(collect_rust_ladder_files "$pg_rs")
+    local inc_ref_count=0
     while IFS= read -r ref_path; do
         [[ -z "$ref_path" ]] && continue
+        inc_ref_count=$((inc_ref_count + 1))
         if [[ ! -f "$mig_dir/${ref_path#migrations/}" ]]; then
             echo "❌ migration-ladder: RULE (e) include_str! references a missing file: $ref_path" >&2
             violations=$((violations + 1))
         fi
-    done < <(grep -rhoE 'include_str!\("[^"]*migrations/(sqlite|postgres)/[0-9]{4}_[A-Za-z0-9_]+\.sql"\)' "${inc_files[@]}" 2>/dev/null \
-                | grep -oE 'migrations/(sqlite|postgres)/[0-9]{4}_[A-Za-z0-9_]+\.sql' | LC_ALL=C sort -u || true)
+    done < <(extract_include_migration_paths "${inc_files[@]}")
+    if (( inc_ref_count == 0 )); then
+        echo "❌ migration-ladder: RULE (e) extracted ZERO include_str! migration paths — parser failed closed" >&2
+        violations=$((violations + 1))
+    fi
 
     # ---- Rule (f): BOOTSTRAP↔LADDER forward reference (#2424) ---------------
     # The bootstrap replays over LEGACY databases BEFORE the ladder runs, so an
@@ -830,7 +997,10 @@ run_gate() {
         fi
     fi
 
-    return "$violations"
+    if (( violations > 0 )); then
+        return 1
+    fi
+    return 0
 }
 
 # --- Self-test --------------------------------------------------------------
@@ -843,10 +1013,11 @@ run_self_test() {
     trap 'rm -rf "$scratch"' RETURN
 
     local fail=0
+    local mig_rs_orig="$ROOT/src/storage/migrations.rs"
     # CURRENT_SCHEMA_VERSION of the real tree — the #2198 escapes are phrased
     # against it, so resolve it dynamically (never hard-code the tip version).
     local csv
-    csv="$(read_current_schema_version "$ROOT/src/storage/migrations.rs")"
+    csv="$(read_current_schema_version "$mig_rs_orig")"
 
     # (0) Clean control — the real tree must PASS.
     if run_gate >/dev/null 2>&1; then
@@ -879,7 +1050,7 @@ run_self_test() {
     # (b) Same-version-two-arms: copy migrations.rs, inject a DUPLICATE
     #     `if version < 84 {` arm so two arms declare version 84.
     local duprs="$scratch/migrations_dup.rs"
-    cp "$ROOT/src/storage/migrations.rs" "$duprs"
+    cp "$mig_rs_orig" "$duprs"
     printf '\n// self-test injected duplicate arm\n        if version < 84 {\n            // duplicate v84 arm\n        }\n' >> "$duprs"
     local out_b
     if out_b="$(LADDER_MIGRATIONS_RS="$duprs" run_gate 2>&1)"; then
@@ -903,7 +1074,7 @@ run_self_test() {
     #     to migrations.rs. Invisible to the literal scan; caught by the
     #     const-cohort COUNT pin (b2).
     local duprs_c="$scratch/migrations_d1a.rs"
-    cp "$ROOT/src/storage/migrations.rs" "$duprs_c"
+    cp "$mig_rs_orig" "$duprs_c"
     printf '\n// self-test injected 2nd const-phrased arm (D1a)\n        if version < CURRENT_SCHEMA_VERSION {\n            // duplicate const-phrased tip arm\n        }\n' >> "$duprs_c"
     local out_c
     if out_c="$(LADDER_MIGRATIONS_RS="$duprs_c" run_gate 2>&1)"; then
@@ -927,7 +1098,7 @@ run_self_test() {
     #     const-phrased tip. Monotonic scan reads it as "increasing" (csv > 84);
     #     caught by the normalization tip-cohort ceiling (b1).
     local duprs_d="$scratch/migrations_d1b.rs"
-    cp "$ROOT/src/storage/migrations.rs" "$duprs_d"
+    cp "$mig_rs_orig" "$duprs_d"
     printf '\n// self-test injected literal-at-ceiling arm (D1b)\n        if version < %s {\n            // literal duplicate of the const-phrased tip\n        }\n' "$csv" >> "$duprs_d"
     local out_d
     if out_d="$(LADDER_MIGRATIONS_RS="$duprs_d" run_gate 2>&1)"; then
@@ -1088,6 +1259,26 @@ run_self_test() {
         echo "  [h] #3608 SIGPIPE false-miss reproduced (forced writer-after-close exit=$st_forced, unforced printf|grep -qx exit=$st_old); array_contains hits first+last of 8001-line list: CAUGHT"
     else
         echo "  [h] #3608 array_contains hits first+last of 8001-line list (forced pipeline did not SIGPIPE this run; helper is still pipe-free): CAUGHT"
+    fi
+
+    # ---- #10749 Phase 3C rule-(e) missing workspace-root migration include ---
+    #
+    # Re-plant a missing migration referenced via multiline
+    # `include_str!(concat!(env!("AI_MEMORY_WORKSPACE_ROOT"), "/migrations/..."))`
+    # and prove RULE (e) catches it rather than silently matching 0 sites.
+    local duprs_i="$scratch/migrations_missing_p3c.rs"
+    cp "$mig_rs_orig" "$duprs_i"
+    printf '\n// self-test injected missing Phase 3C workspace-root migration include\nconst SELFTEST_MISSING_P3C: &str = include_str!(concat!(\n    env!("AI_MEMORY_WORKSPACE_ROOT"),\n    "/migrations/sqlite/9999_v999_selftest_missing.sql"\n));\n' >> "$duprs_i"
+    local out_i
+    if out_i="$(LADDER_MIGRATIONS_RS="$duprs_i" run_gate 2>&1)"; then
+        echo "  [i] #10749 Phase 3C missing workspace-root migration include: NOT CAUGHT (gate passed) — FAIL" >&2
+        fail=1
+    elif grep -q 'RULE (e) include_str! references a missing file: migrations/sqlite/9999_v999_selftest_missing.sql' <<<"$out_i"; then
+        echo "  [i] #10749 Phase 3C missing workspace-root migration include: CAUGHT"
+    else
+        echo "  [i] #10749 Phase 3C missing workspace-root migration include: gate failed but without the rule-(e) message — FAIL" >&2
+        printf '%s\n' "$out_i" >&2
+        fail=1
     fi
 
     if (( fail == 0 )); then

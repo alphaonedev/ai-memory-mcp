@@ -2540,3 +2540,15 @@ ruling, ratified under adversarial review.
 ### Amendment 2026-12-21
 
 - path: src/checkpoints/reserved_kind.rs
+
+### Amendment 2026-12-21
+
+- path: src/federation/identity/renewal.rs
+
+### Amendment 2026-12-21
+
+- path: src/federation/erasure_outbox.rs
+- path: src/federation/identity/chain.rs
+- path: src/federation/identity/credential.rs
+- path: src/federation/push_lanes.rs
+- path: src/federation/tests/config_and_mtls.rs

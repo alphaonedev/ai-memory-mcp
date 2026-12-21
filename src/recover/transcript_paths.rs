@@ -317,9 +317,7 @@ mod tests {
     #[test]
     fn resolve_finds_nested_transcript_for_underscore_dot_cwd() {
         let _g = crate::config::test_env_lock();
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".local-runs")
-            .join("transcript-paths-2999");
+        let root = crate::workspace_paths::workspace_local_runs().join("transcript-paths-2999");
         std::fs::create_dir_all(&root).expect("scratch root");
         let home = tempfile::tempdir_in(&root).expect("tempdir under .local-runs");
 

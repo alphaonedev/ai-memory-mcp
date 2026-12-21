@@ -163,14 +163,88 @@ restore_mutations() {
   fi
 }
 
+_check_tree_safe() {
+  local _dir="$1" _e
+  if [[ -L "$_dir" || ! -d "$_dir" || ! -r "$_dir" || ! -x "$_dir" ]]; then
+    return 1
+  fi
+  if ! find "$_dir" >/dev/null 2>&1; then
+    return 1
+  fi
+  while IFS= read -r -d '' _e; do
+    if [[ -L "$_e" ]]; then
+      return 1
+    elif [[ -d "$_e" ]]; then
+      if [[ ! -r "$_e" || ! -x "$_e" ]]; then
+        return 1
+      fi
+    elif [[ -f "$_e" ]]; then
+      if [[ ! -r "$_e" ]]; then
+        return 1
+      fi
+    else
+      return 1
+    fi
+  done < <(find "$_dir" -print0 2>/dev/null)
+  return 0
+}
+
+_validate_crates_for_scan() {
+  local crates_dir="$REPO_ROOT/crates"
+  if [[ -L "$crates_dir" ]]; then
+    return 1
+  fi
+  if [[ ! -e "$crates_dir" ]]; then
+    return 0
+  fi
+  if [[ ! -d "$crates_dir" || ! -r "$crates_dir" || ! -x "$crates_dir" ]]; then
+    return 1
+  fi
+  if ! find "$crates_dir" -mindepth 1 -maxdepth 1 >/dev/null 2>&1; then
+    return 1
+  fi
+  local member member_src
+  while IFS= read -r -d '' member; do
+    if [[ -L "$member" || ! -d "$member" || ! -r "$member" || ! -x "$member" ]]; then
+      return 1
+    fi
+    member_src="${member}/src"
+    if [[ -L "$member_src" ]]; then
+      return 1
+    fi
+    if [[ -e "$member_src" && ( ! -d "$member_src" || ! -r "$member_src" || ! -x "$member_src" ) ]]; then
+      return 1
+    fi
+  done < <(find "$crates_dir" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+  _check_tree_safe "$crates_dir"
+}
+
 # Files under src/ currently carrying the marker. Prints nothing when clean.
 # Exit 0 = scan succeeded (list on stdout), 2 = COULD NOT SCAN (fail closed —
 # an unscannable tree is never reported as clean).
 marked_src_files() {
+  if ! _check_tree_safe "$REPO_ROOT/src"; then
+    return 2
+  fi
+  if ! _validate_crates_for_scan; then
+    return 2
+  fi
+  local _other
+  for _other in tests conformance examples sdk; do
+    if [[ -L "$REPO_ROOT/$_other" ]]; then
+      return 2
+    fi
+    if [[ -e "$REPO_ROOT/$_other" ]]; then
+      if ! _check_tree_safe "$REPO_ROOT/$_other"; then
+        return 2
+      fi
+    fi
+  done
   local files rc=0
-  # --untracked: an aborted run that never `git add`ed the rewrite is still
-  # a live disabled control (#3119 Fable gate). rc>1 → could not scan.
-  files="$(git grep -l --untracked -e "$MUT_MARK" -- src tests conformance examples sdk 2>/dev/null)" || rc=$?
+  # --untracked --no-exclude-standard: an aborted run that never `git add`ed
+  # the rewrite (even under a .gitignore rule) is still a live disabled control (#3119).
+  # rc>1 → could not scan.
+  files="$(git grep -l --untracked --no-exclude-standard -e "$MUT_MARK" -- src crates tests conformance examples sdk 2>/dev/null)" || rc=$?
   if (( rc > 1 )); then
     return 2
   fi
@@ -595,13 +669,13 @@ RS
       return 1
     fi
     local porcelain
-    porcelain="$(git status --porcelain -- src)"
+    porcelain="$(git status --porcelain -- src crates)"
     if [[ -n "$porcelain" ]]; then
       echo "  [FAIL] $leg: src/ left DIRTY after the interrupt:"
       printf '%s\n' "$porcelain" | sed 's/^/           /'
       ok=1
     fi
-    if git grep -q -e "$MUT_MARK" -- src 2>/dev/null; then
+    if git grep -q --untracked --no-exclude-standard -e "$MUT_MARK" -- src crates 2>/dev/null; then
       echo "  [FAIL] $leg: SECURITY — mutation marker still present in src/ after the interrupt"
       ok=1
     fi

@@ -218,6 +218,44 @@ class DebtDocAnchors8599(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines(), [f"{PREFIX}: problems=0 anchors={2 * LARGE_REGISTER_LINES} document={REGISTER}"])
         self.assertLess(elapsed, LARGE_RUN_CEILING_SECONDS)
 
+    def test_workspace_crate_anchors_pass_and_stale_fail_closed_10749(self):
+        crate_rel = Path("crates/ai-memory-store/src/store_fixture.rs")
+        crate_file = self.root / crate_rel
+        crate_file.parent.mkdir(parents=True)
+        crate_file.write_text("pub struct StoreAnchor;\npub fn store_fn() {}\n", encoding="utf-8")
+        # Valid PATH, LINE, QUAL (plain + brace list), and MDLINK forms pass.
+        self.document.write_text(
+            f"See `{crate_rel}` and `{crate_rel}:1-2`.\n"
+            f"See `{crate_rel}::store_fn` and `{crate_rel}::{{StoreAnchor, store_fn}}`.\n"
+            f"See [`store_fn`](../../{crate_rel}).\n",
+            encoding="utf-8",
+        )
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # Missing crate source file fails closed.
+        missing_rel = "crates/ai-memory-store/src/absent_store.rs"
+        self.document.write_text(f"See `{missing_rel}`.\n", encoding="utf-8")
+        self.assert_rejected(missing_rel, "expected a regular file")
+        # Renamed symbol fails closed.
+        self.document.write_text(f"See `{crate_rel}::missing_sym`.\n", encoding="utf-8")
+        self.assert_rejected(f"{crate_rel}::missing_sym", f"symbol missing_sym is not defined in {crate_rel}")
+        # Line past EOF fails closed.
+        self.document.write_text(f"See `{crate_rel}:99`.\n", encoding="utf-8")
+        self.assert_rejected(f"{crate_rel}:99", "line is outside 1..2")
+        # Broken MDLINK fails closed.
+        self.document.write_text(f"See [`missing_sym`](../../{crate_rel}).\n", encoding="utf-8")
+        self.assert_rejected(f"{crate_rel}::missing_sym", f"symbol missing_sym is not defined in {crate_rel}")
+        # Traversal / dot crate names are rejected as unclassified.
+        for bad_span in ("crates/../" + "s" + "rc/anchor_fixture.rs", "crates/./" + "s" + "rc/anchor_fixture.rs", "crates/ai-memory-store/src/"):
+            with self.subTest(bad_span=bad_span):
+                self.reject_second_line(f"See `{bad_span}`.", bad_span, UNCLASSIFIED)
+        # Symlinked crate file fails closed naming the symlink.
+        other = self.root / "crate-copy.rs"
+        crate_file.rename(other)
+        crate_file.symlink_to(other)
+        self.document.write_text(f"See `{crate_rel}::store_fn`.\n", encoding="utf-8")
+        self.assert_rejected(f"{crate_rel}::store_fn", f"symlink at {crate_rel}")
+
 
 if __name__ == "__main__":
     unittest.main()

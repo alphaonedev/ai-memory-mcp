@@ -1107,6 +1107,8 @@ def tree_rs(root: pathlib.Path, found: list[str] | None = None) -> list[tuple[st
                 continue
             if p.is_symlink():
                 errors.append(f"{rel}: {LINK_FINDING}")
+            elif rel == "crates" and not p.is_dir():
+                errors.append(f"{rel}: expected a directory (non-directory crates entry refused)")
             elif p.is_dir():
                 stack.append(p)
             elif p.is_file() and p.suffix.lower() == ".rs":
@@ -1253,6 +1255,8 @@ def tree_configs(root: pathlib.Path, found: list[str] | None = None) -> list[tup
                 continue
             if p.is_symlink():
                 errors.append(f"{rel}: {LINK_FINDING}")
+            elif rel == "crates" and not p.is_dir():
+                errors.append(f"{rel}: expected a directory (non-directory crates entry refused)")
             elif p.is_dir():
                 stack.append(p)
             elif p.is_file() and is_config(rel):

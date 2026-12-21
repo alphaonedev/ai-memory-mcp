@@ -14,7 +14,9 @@ cleared files, and refuses an increase or a new file.
 Run: python3 scripts/ci/check_src_path_literals.py [--root DIR] [--baseline FILE] [--update-baseline]
 """
 import argparse
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -151,11 +153,108 @@ def lowered_baseline(current: Dict[str, int], baseline: Dict[str, int]) -> Dict[
     return {path: have for path, have in current.items() if have > 0}
 
 
+CRATE_SCAN_SUBDIRS = ('tests', 'benches', 'examples')
+CRATE_BUILD_SCRIPT = 'build.rs'
+
+
 def _scan_files(root: Path, rel: str) -> List[Path]:
     base = root / rel
     return sorted(p for p in base.rglob('*')
                   if p.is_file() and p.suffix in SCAN_SUFFIXES
                   and not SKIPPED_PARTS.intersection(p.relative_to(root).parts))
+
+
+def _walk_crate_subdir(root: Path, subdir: Path) -> List[Path]:
+    """Walk a crate test/bench/example directory, failing closed on symlinks or unreadable/non-searchable dirs."""
+    out = []  # type: List[Path]
+    stack = [subdir]
+    while stack:
+        current = stack.pop()
+        cur_rel = current.relative_to(root).as_posix()
+        try:
+            os.stat(current / '.')
+            entries = sorted(current.iterdir())
+        except OSError as err:
+            raise RatchetError(f'cannot read {cur_rel}: {err}') from err
+        for entry in entries:
+            rel = entry.relative_to(root).as_posix()
+            try:
+                mode = os.lstat(entry).st_mode
+            except OSError as err:
+                raise RatchetError(f'cannot stat {rel}: {err}') from err
+            if stat.S_ISLNK(mode):
+                raise RatchetError(f'symlink refused at {rel}')
+            if stat.S_ISDIR(mode):
+                if entry.name not in SKIPPED_PARTS:
+                    stack.append(entry)
+            elif stat.S_ISREG(mode) and entry.suffix in SCAN_SUFFIXES:
+                out.append(entry)
+    return out
+
+
+def _scan_crates_files(root: Path) -> List[Path]:
+    """Scan non-source test/bench/example/build files inside workspace crates when crates/ exists.
+
+    Fail-closed on symlinked, non-directory, or unreadable/non-searchable crates/ or crate entries;
+    dot-prefixed crate directories are never skipped.
+    """
+    crates_dir = root / 'crates'
+    if crates_dir.is_symlink():
+        raise RatchetError('symlink refused at crates')
+    if not crates_dir.exists():
+        return []
+    if not crates_dir.is_dir():
+        raise RatchetError('crates is not a directory')
+    try:
+        os.stat(crates_dir / '.')
+        members = sorted(crates_dir.iterdir())
+    except OSError as err:
+        raise RatchetError(f'cannot read crates: {err}') from err
+    out = []  # type: List[Path]
+    for member in members:
+        member_rel = member.relative_to(root).as_posix()
+        try:
+            member_mode = os.lstat(member).st_mode
+        except OSError as err:
+            raise RatchetError(f'cannot stat {member_rel}: {err}') from err
+        if stat.S_ISLNK(member_mode):
+            raise RatchetError(f'symlink refused at {member_rel}')
+        if not stat.S_ISDIR(member_mode):
+            raise RatchetError(f'non-directory entry under crates: {member_rel}')
+        try:
+            os.stat(member / '.')
+            list(member.iterdir())
+        except OSError as err:
+            raise RatchetError(f'cannot read {member_rel}: {err}') from err
+        member_src = member / 'src'
+        if member_src.is_symlink():
+            raise RatchetError(f'symlink refused at {member_src.relative_to(root).as_posix()}')
+        if member_src.exists() and not member_src.is_dir():
+            raise RatchetError(f'{member_src.relative_to(root).as_posix()} is not a directory')
+        build_rs = member / CRATE_BUILD_SCRIPT
+        if build_rs.is_symlink():
+            raise RatchetError(f'symlink refused at {build_rs.relative_to(root).as_posix()}')
+        if build_rs.exists():
+            if not build_rs.is_file():
+                raise RatchetError(f'{build_rs.relative_to(root).as_posix()} is not a regular file')
+            out.append(build_rs)
+        for subdir_name in CRATE_SCAN_SUBDIRS:
+            subdir = member / subdir_name
+            if subdir.is_symlink():
+                raise RatchetError(f'symlink refused at {subdir.relative_to(root).as_posix()}')
+            if not subdir.exists():
+                continue
+            if not subdir.is_dir():
+                raise RatchetError(f'{subdir.relative_to(root).as_posix()} is not a directory')
+            out.extend(_walk_crate_subdir(root, subdir))
+    return sorted(out)
+
+
+def _read_text_fail_closed(root: Path, path: Path) -> str:
+    try:
+        return path.read_bytes().decode('utf-8', errors='replace')
+    except OSError as err:
+        raise RatchetError(f'cannot read {path.relative_to(root).as_posix()}: {err}') from err
 
 
 def scan(root: Path) -> Dict[str, int]:
@@ -169,9 +268,13 @@ def scan(root: Path) -> Dict[str, int]:
     counts = {}  # type: Dict[str, int]
     for rel, _ in SCAN_ROOTS:
         for path in _scan_files(root, rel):
-            hits = count_literals(path.read_bytes().decode('utf-8', errors='replace'))
+            hits = count_literals(_read_text_fail_closed(root, path))
             if hits:
                 counts[path.relative_to(root).as_posix()] = hits
+    for path in _scan_crates_files(root):
+        hits = count_literals(_read_text_fail_closed(root, path))
+        if hits:
+            counts[path.relative_to(root).as_posix()] = hits
     return counts
 
 

@@ -154,7 +154,14 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
 /// Fails closed if `doctor.rs`, `src/cli/doctor/`, any entry is a symlink or
 /// wrong file type, any file read fails, or UTF-8 decode fails.
 fn scan_doctor_tree(repo_root: &Path) -> Result<Vec<(String, Violation)>, String> {
-    let root_file = repo_root.join("src/cli/doctor.rs");
+    let src_root = crate::workspace_paths::workspace_source_roots(repo_root)
+        .into_iter()
+        .find(|s| {
+            std::fs::symlink_metadata(s.join("cli/doctor.rs")).is_ok()
+                || std::fs::symlink_metadata(s.join("cli/doctor")).is_ok()
+        })
+        .unwrap_or_else(|| repo_root.join("src"));
+    let root_file = src_root.join("cli/doctor.rs");
     let root_meta = std::fs::symlink_metadata(&root_file)
         .map_err(|e| format!("stat {}: {e}", root_file.display()))?;
     if root_meta.file_type().is_symlink() {
@@ -171,12 +178,17 @@ fn scan_doctor_tree(repo_root: &Path) -> Result<Vec<(String, Violation)>, String
     }
     let root_src = std::fs::read_to_string(&root_file)
         .map_err(|e| format!("read {}: {e}", root_file.display()))?;
+    let root_rel = root_file
+        .strip_prefix(repo_root)
+        .unwrap_or(&root_file)
+        .to_string_lossy()
+        .replace('\\', "/");
     let mut findings: Vec<(String, Violation)> = scan(&root_src)
         .into_iter()
-        .map(|v| ("src/cli/doctor.rs".to_owned(), v))
+        .map(|v| (root_rel.clone(), v))
         .collect();
 
-    let sub_dir = repo_root.join("src/cli/doctor");
+    let sub_dir = src_root.join("cli/doctor");
     let sub_meta = std::fs::symlink_metadata(&sub_dir)
         .map_err(|e| format!("stat {}: {e}", sub_dir.display()))?;
     if sub_meta.file_type().is_symlink() {
@@ -212,8 +224,8 @@ fn scan_doctor_tree(repo_root: &Path) -> Result<Vec<(String, Violation)>, String
 /// The ratchet over `src/cli/doctor.rs` and all `src/cli/doctor/**/*.rs` submodules.
 #[test]
 fn doctor_holds_no_hand_rolled_posture_env() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let violations = scan_doctor_tree(root).expect("scan doctor tree (fail closed)");
+    let root = crate::workspace_paths::workspace_root();
+    let violations = scan_doctor_tree(&root).expect("scan doctor tree (fail closed)");
     assert!(
         violations.is_empty(),
         "doctor module tree builds a posture environment by hand; use {FIXTURE} \

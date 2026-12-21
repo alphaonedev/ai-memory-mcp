@@ -629,7 +629,7 @@ fn load_from_file_returns_io_error_for_missing_path() {
 
 /// #9637 — a scratch directory under the repo's `.local-runs/`.
 fn door_scratch() -> tempfile::TempDir {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs/hooks-door-9637");
+    let root = crate::workspace_paths::workspace_local_runs().join("hooks-door-9637");
     std::fs::create_dir_all(&root).expect("create scratch root");
     tempfile::Builder::new()
         .prefix("door-")
