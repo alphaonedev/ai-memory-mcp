@@ -1,14 +1,24 @@
-"""Tests for scripts/check_a2a_docs_coverage.py (issue #10784).
+"""Tests for scripts/check_a2a_docs_coverage.py (issue #10784, PR #10794 round 2).
 
-Every expected set below is written out by hand. None is computed from the
-gate's own parser. Mutant tests build a small fixture tree, break one thing
-and assert the exact failure line.
+Every expected set and line below is written out by hand; none is computed
+from the gate's own parser. Each mutant test builds a small fixture tree,
+breaks one thing and asserts the exact failure line, so a gate that drops
+the check goes red here.
+
+Classes covered:
+  A  every source item (tool, route, CLI verb at every depth, env var, env
+     prefix, config key) is in the manifest or in a reasoned exclusion;
+  B  a section counts only when a reader sees it (rendered heading, labelled
+     non-empty body, resolvable src reference, HTML anchor), in linear time;
+  C  the MCP parameter tables match the request structs.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -19,342 +29,652 @@ GATE_PATH = ROOT / "scripts" / "check_a2a_docs_coverage.py"
 spec = importlib.util.spec_from_file_location("check_a2a_docs_coverage", GATE_PATH)
 assert spec is not None and spec.loader is not None
 gate = importlib.util.module_from_spec(spec)
-# The gate defines dataclasses, which need the module registered by name.
-import sys  # noqa: E402
-
 sys.modules["check_a2a_docs_coverage"] = gate
 spec.loader.exec_module(gate)
 
-REAL_TOOLS = {
-    "memory_action_add_edge", "memory_action_create", "memory_action_edges",
-    "memory_action_frontier", "memory_action_get", "memory_action_list",
-    "memory_action_next", "memory_action_transition", "memory_agent_list",
-    "memory_agent_register", "memory_capture_turn", "memory_check_agent_action",
-    "memory_checkpoint_create", "memory_checkpoint_query",
-    "memory_checkpoint_resolve", "memory_checkpoint_verify", "memory_inbox",
-    "memory_lease_acquire", "memory_lease_get", "memory_lease_release",
-    "memory_lease_renew", "memory_list_subscriptions", "memory_notify",
-    "memory_pending_approve", "memory_pending_list", "memory_pending_reject",
-    "memory_quota_status", "memory_routine_create", "memory_routine_freeze",
-    "memory_routine_list", "memory_routine_run", "memory_routine_status",
-    "memory_share", "memory_signal_ack", "memory_signal_inbox",
-    "memory_signal_read", "memory_signal_send", "memory_signal_thread",
-    "memory_subscribe", "memory_subscription_dlq_list",
-    "memory_subscription_replay", "memory_swarm_rewind", "memory_unsubscribe",
-}
-REAL_ROUTES = {
-    "DELETE /api/v1/subscriptions",
-    "GET /.well-known/agent-card.json",
-    "GET /api/v1/agents",
-    "GET /api/v1/approvals/stream",
-    "GET /api/v1/inbox",
-    "GET /api/v1/inbox/stream",
-    "GET /api/v1/pending",
-    "GET /api/v1/subscriptions",
-    "GET /api/v1/sync/since",
-    "POST /api/v1/a2a",
-    "POST /api/v1/actions/{id}/transition",
-    "POST /api/v1/agents",
-    "POST /api/v1/agents/{id}/api-key",
-    "POST /api/v1/agents/{id}/api-key/revoke",
-    "POST /api/v1/agents/{id}/pubkey/challenge",
-    "POST /api/v1/approvals/{pending_id}",
-    "POST /api/v1/capture_turn",
-    "POST /api/v1/checkpoints/{id}/resolve",
-    "POST /api/v1/memory_check_agent_action",
-    "POST /api/v1/memory_subscription_dlq_list",
-    "POST /api/v1/memory_subscription_replay",
-    "POST /api/v1/memory_swarm_rewind",
-    "POST /api/v1/notify",
-    "POST /api/v1/pending/{id}/approve",
-    "POST /api/v1/pending/{id}/reject",
-    "POST /api/v1/quota/status",
-    "POST /api/v1/share",
-    "POST /api/v1/signals",
-    "POST /api/v1/subscriptions",
-    "POST /api/v1/sync/push",
-    "PUT /api/v1/agents/{id}/pubkey",
-}
-REAL_VERBS = {
-    "agents", "capture-turn", "identity", "inbox", "keys", "list-subscriptions",
-    "notify", "pending", "quota-status", "share", "subscribe",
-    "subscription-dlq-list", "subscription-replay", "swarm-rewind", "sync",
-    "sync-daemon", "unsubscribe", "wake-hub", "wake-listen", "watch",
-}
+# Wall-clock ceilings for the scale tests. The linear gate takes well under a
+# second on these inputs; the quadratic round-1 gate took 4.8 s at 40K headings.
+SCALE_CEILING_SECS = 3.0
+BIG_DOC_LINES = 100_000
+BIG_DOC_HEADINGS = 40_000
+LONG_SPACE_RUN = 32_000
 
-REGISTRY_SRC = """\
+FIXTURE_SRC = {
+    "src/mcp/registry.rs": """\
 pub mod tool_names {
     pub const MEMORY_NOTIFY: &str = "memory_notify";
-    pub const MEMORY_LEASE_GET: &str = "memory_lease_get";
-    pub const MEMORY_STORE: &str = "memory_store";
 }
-"""
-ROUTES_SRC = """\
+""",
+    "src/mcp/tools/notify.rs": """\
+use crate::mcp::registry::McpTool;
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct NotifyRequest {
+    pub target_agent_id: String,
+    #[serde(default)]
+    pub tier: Option<String>,
+    pub namespace: Option<String>,
+}
+
+pub fn handle_notify(params: &Value) -> Result<Value, String> {
+    let ns = crate::mcp::param_guard::require_str(params, param_names::NAMESPACE)?;
+    Ok(ns)
+}
+
+pub struct NotifyTool;
+
+impl McpTool for NotifyTool {
+    fn name() -> &'static str {
+        crate::mcp::registry::tool_names::MEMORY_NOTIFY
+    }
+    fn input_schema() -> Value {
+        crate::mcp::registry::input_schema_for::<NotifyRequest>()
+    }
+}
+""",
+    "src/handlers/routes.rs": """\
 pub const NOTIFY: &str = "/api/v1/notify";
-pub const SUBSCRIPTIONS: &str = "/api/v1/subscriptions";
-pub const MEMORIES: &str = "/api/v1/memories";
-pub const AGENT_CARD: &str = "/.well-known/agent-card.json";
-"""
-ROUTER_SRC = """\
-// .route(handlers::routes::GHOST, post(handlers::ghost)) in a comment is ignored
-fn router() {
+""",
+    "src/lib.rs": """\
+pub fn router() -> Router {
     Router::new()
-        .route(handlers::routes::NOTIFY, post(handlers::notify))
-        .route(
-            handlers::routes::SUBSCRIPTIONS,
-            get(handlers::list_subscriptions).delete(handlers::unsubscribe),
-        )
-        .route(handlers::routes::MEMORIES, post(handlers::create_memory))
-        .route(handlers::routes::AGENT_CARD, get(handlers::agent_card))
+        .route(routes::NOTIFY, post(handlers::notify))
 }
-"""
-COMMAND_SRC = """\
+""",
+    "src/daemon_runtime.rs": """\
+#[derive(Subcommand)]
 pub enum Command {
-    /// Doc mentioning {braces} and (parens.
+    /// Send a message.
     Notify(NotifyArgs),
-    /// Wake hub.
-    WakeHub {
-        #[arg(long)]
-        socket: String,
-    },
-    #[command(name = "inbox")]
-    InboxCmd(InboxArgs),
-    Store(StoreArgs),
+    Agents(AgentsArgs),
 }
-"""
-DOC_TEMPLATE = """\
-## Section
-
-### `{key}`
-
-<!-- src: src/x.rs:1 -->
-
-**Purpose** text.
-**Parameters** text.
-**Request** text.
-**Response** text.
-**Errors** text.
-**Auth** text.
-"""
-FIXTURE_ITEMS = {
-    ("mcp_tool", "memory_notify"): "memory_notify",
-    ("mcp_tool", "memory_lease_get"): "memory_lease_get",
-    ("http_route", "POST /api/v1/notify"): "POST /api/v1/notify",
-    ("http_route", "GET /api/v1/subscriptions"): "GET /api/v1/subscriptions",
-    ("http_route", "DELETE /api/v1/subscriptions"): "DELETE /api/v1/subscriptions",
-    ("http_route", "GET /.well-known/agent-card.json"): "GET /.well-known/agent-card.json",
-    ("cli_verb", "notify"): "ai-memory notify",
-    ("cli_verb", "wake-hub"): "ai-memory wake-hub",
-    ("cli_verb", "inbox"): "ai-memory inbox",
+""",
+    "src/cli/agents.rs": """\
+#[derive(Args)]
+pub struct NotifyArgs {
+    #[arg(long, env = "AI_MEMORY_AGENT_ID")]
+    pub agent_id: Option<String>,
 }
 
+#[derive(Args)]
+pub struct AgentsArgs {
+    #[command(subcommand)]
+    pub action: Option<AgentsAction>,
+}
 
-def write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+#[derive(Subcommand)]
+pub enum AgentsAction {
+    Register(RegisterArgs),
+    List,
+}
+
+#[derive(Args)]
+pub struct RegisterArgs {
+    #[arg(long)]
+    pub agent_id: String,
+}
+""",
+    "src/config.rs": """\
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AppConfig {
+    pub tier: Option<String>,
+    pub webhook: Option<WebhookConfig>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WebhookConfig {
+    pub secret_file: Option<String>,
+}
+""",
+}
+
+FIXTURE_MANIFEST = """\
+mcp_tool memory_notify
+http_route POST /api/v1/notify
+cli_verb notify
+cli_verb agents
+cli_verb agents register
+env_var AI_MEMORY_AGENT_ID
+config_key webhook.secret_file
+"""
+
+FIXTURE_EXCLUSIONS = """\
+cli_verb agents list -- not-a2a: listing is covered by the registry page of the main CLI reference
+config_key tier -- not-a2a: storage tier default for a single agent's own writes
+"""
 
 
-def build_fixture(root: Path) -> None:
-    write(root / gate.REGISTRY_REL, REGISTRY_SRC)
-    write(root / gate.ROUTES_REL, ROUTES_SRC)
-    write(root / gate.ROUTER_REL, ROUTER_SRC)
-    write(root / gate.COMMAND_REL, COMMAND_SRC)
-    manifest = "# fixture\n" + "".join(f"{k} {n}\n" for (k, n) in FIXTURE_ITEMS)
-    write(root / gate.MANIFEST_REL, manifest)
-    docs = "\n".join(DOC_TEMPLATE.format(key=key) for key in FIXTURE_ITEMS.values())
-    write(root / "docs/a2a/reference.md", "# Reference\n\n" + docs)
+def section(key: str, labels: tuple[str, ...], body: str = "text") -> str:
+    parts = [f"### `{key}`", "", "<!-- src: src/lib.rs:2 -->", ""]
+    for label in labels:
+        parts += [f"**{label}**: {body}", ""]
+    return "\n".join(parts) + "\n"
+
+
+OP = gate.OPERATION_LABELS
+SETTING = gate.SETTING_LABELS
+
+TOOL_SECTION = """\
+### `memory_notify`
+
+<!-- src: src/mcp/tools/notify.rs:4 -->
+
+**Purpose**: send a message.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `target_agent_id` | string | yes | Recipient. |
+| `tier` | string | no | Tier. |
+| `namespace` | string | yes (handler) | Namespace. |
+
+**Request**: see below.
+
+**Response**: the row.
+
+**Errors**: refusals.
+
+**Auth**: agent key.
+
+"""
+
+FIXTURE_DOC = (
+    "# Reference\n\n"
+    + TOOL_SECTION
+    + section("POST /api/v1/notify", OP)
+    + section("ai-memory notify", OP)
+    + section("ai-memory agents", OP)
+    + section("ai-memory agents register", OP)
+    + section("AI_MEMORY_AGENT_ID", SETTING)
+    + section("webhook.secret_file", SETTING)
+)
+
+# Anchors written by hand from the slug rule (lower case, every run of
+# characters outside [a-z0-9_] becomes one hyphen, ends trimmed).
+FIXTURE_ANCHORS = (
+    "memory_notify",
+    "post-api-v1-notify",
+    "ai-memory-notify",
+    "ai-memory-agents",
+    "ai-memory-agents-register",
+    "ai_memory_agent_id",
+    "webhook-secret_file",
+)
+
+
+def fixture_html(anchors: tuple[str, ...] = FIXTURE_ANCHORS) -> str:
+    return "<html><body>" + "".join(f'<h3 id="{a}">x</h3>' for a in anchors) + "</body></html>\n"
+
+
+class Tree:
+    """A throwaway fixture repository under .local-runs (never tmpfs)."""
+
+    def __init__(self) -> None:
+        SCRATCH.mkdir(exist_ok=True)
+        self._tmp = tempfile.TemporaryDirectory(dir=SCRATCH, prefix="a2a-gate-")
+        self.root = Path(self._tmp.name)
+        for rel, text in FIXTURE_SRC.items():
+            self.write(rel, text)
+        self.write("docs/a2a/MANIFEST.txt", FIXTURE_MANIFEST)
+        self.write("docs/a2a/EXCLUSIONS.txt", FIXTURE_EXCLUSIONS)
+        self.write("docs/a2a/ref.md", FIXTURE_DOC)
+        self.write("docs/a2a/ref.html", fixture_html())
+
+    def write(self, rel: str, text: str) -> None:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def read(self, rel: str) -> str:
+        return (self.root / rel).read_text(encoding="utf-8")
+
+    def append(self, rel: str, text: str) -> None:
+        self.write(rel, self.read(rel) + text)
+
+    def replace(self, rel: str, old: str, new: str) -> None:
+        text = self.read(rel)
+        assert old in text, (rel, old)
+        self.write(rel, text.replace(old, new, 1))
+
+    def run(self) -> tuple[int, list[str], str]:
+        return gate.run(self.root)
+
+    def close(self) -> None:
+        self._tmp.cleanup()
 
 
 class FixtureCase(unittest.TestCase):
     def setUp(self) -> None:
-        SCRATCH.mkdir(parents=True, exist_ok=True)
-        self._tmp = tempfile.TemporaryDirectory(prefix="a2a-docs-10784-", dir=SCRATCH)
-        self.root = Path(self._tmp.name)
-        build_fixture(self.root)
+        self.tree = Tree()
 
     def tearDown(self) -> None:
-        self._tmp.cleanup()
+        self.tree.close()
 
-    def run_gate(self) -> tuple[int, list[str], str]:
-        return gate.run(self.root)
+    def assert_fails_with(self, line: str) -> None:
+        code, failures, _summary = self.tree.run()
+        self.assertEqual(code, gate.EXIT_FAIL, failures)
+        self.assertIn(line, failures)
+
+    def assert_usage_error(self, fragment: str) -> None:
+        with self.assertRaises(gate.GateError) as ctx:
+            self.tree.run()
+        self.assertIn(fragment, str(ctx.exception))
 
 
-class DerivationTests(FixtureCase):
-    def test_tools_are_exactly_the_registry_constants(self) -> None:
-        names = {i.name for i in gate.derive_tools(self.root)}
-        self.assertEqual(names, {"memory_notify", "memory_lease_get", "memory_store"})
-
-    def test_routes_join_constants_to_methods_including_chained(self) -> None:
-        names = {i.name for i in gate.derive_routes(self.root)}
+class BaselineTest(FixtureCase):
+    def test_fixture_passes_with_true_counts(self) -> None:
+        code, failures, summary = self.tree.run()
+        self.assertEqual(failures, [])
+        self.assertEqual(code, gate.EXIT_OK)
         self.assertEqual(
-            names,
+            summary,
+            "a2a-docs-coverage: source_items=9 manifest=7 documented=7 excluded=2 unclassified=0",
+        )
+
+    def test_derived_source_set(self) -> None:
+        items = {item.label() for item in gate.derive_source(self.tree.root)}
+        self.assertEqual(
+            items,
             {
-                "POST /api/v1/notify",
-                "GET /api/v1/subscriptions",
-                "DELETE /api/v1/subscriptions",
-                "POST /api/v1/memories",
-                "GET /.well-known/agent-card.json",
+                "mcp_tool memory_notify",
+                "http_route POST /api/v1/notify",
+                "cli_verb notify",
+                "cli_verb agents",
+                "cli_verb agents register",
+                "cli_verb agents list",
+                "env_var AI_MEMORY_AGENT_ID",
+                "config_key tier",
+                "config_key webhook.secret_file",
             },
         )
 
-    def test_cli_verbs_are_kebab_variants_with_name_override(self) -> None:
-        names = {i.name for i in gate.derive_cli(self.root)}
-        self.assertEqual(names, {"notify", "wake-hub", "inbox", "store"})
 
-    def test_family_filter_drops_non_a2a_items(self) -> None:
-        fam = {(i.kind, i.name) for i in gate.family_items(gate.derive_source(self.root))}
-        self.assertEqual(fam, set(FIXTURE_ITEMS))
+class ClassAMutants(FixtureCase):
+    """Class A: every source item is classified; mutants from the review."""
+
+    def test_new_tool_const_outside_any_name_pattern(self) -> None:
+        self.tree.replace(
+            "src/mcp/registry.rs",
+            "}\n",
+            '    pub const HANDOFF: &str = "handoff_to_peer";\n}\n',
+        )
+        self.assert_fails_with("source item not in manifest or exclusions: mcp_tool handoff_to_peer")
+
+    def test_tool_impl_with_literal_name(self) -> None:
+        self.tree.append(
+            "src/mcp/tools/notify.rs",
+            "impl McpTool for HandoffTool {\n    fn name() -> &'static str {\n        \"memory_handoff\"\n    }\n}\n",
+        )
+        self.assert_fails_with("source item not in manifest or exclusions: mcp_tool memory_handoff")
+
+    def test_tool_impl_with_unclassifiable_name_is_usage_error(self) -> None:
+        self.tree.append(
+            "src/mcp/tools/notify.rs",
+            "impl McpTool for OddTool {\n    fn name() -> &'static str {\n        pick_name()\n    }\n}\n",
+        )
+        self.assert_usage_error("cannot classify the tool name expression `pick_name()`")
+
+    def test_route_in_another_file(self) -> None:
+        self.tree.append("src/handlers/routes.rs", 'pub const NOTIFY_BULK: &str = "/api/v1/notify/bulk";\n')
+        self.tree.write(
+            "src/handlers/extra.rs",
+            "pub fn extra(r: Router) -> Router {\n    r.route(crate::handlers::routes::NOTIFY_BULK, post(h))\n}\n",
+        )
+        self.assert_fails_with("source item not in manifest or exclusions: http_route POST /api/v1/notify/bulk")
+
+    def test_written_out_route_path(self) -> None:
+        self.tree.replace(
+            "src/lib.rs",
+            "post(handlers::notify))",
+            'post(handlers::notify))\n        .route("/api/v1/notify/literal", get(h).delete(h2))',
+        )
+        code, failures, _ = self.tree.run()
+        self.assertEqual(code, gate.EXIT_FAIL)
+        self.assertIn("source item not in manifest or exclusions: http_route GET /api/v1/notify/literal", failures)
+        self.assertIn("source item not in manifest or exclusions: http_route DELETE /api/v1/notify/literal", failures)
+
+    def test_unclassifiable_route_forms_are_usage_errors(self) -> None:
+        forms = {
+            '.route(&format!("/api/{}", v), get(h))': "route path form is not classifiable",
+            ".route(routes::NO_SUCH, get(h))": "route path constant NO_SUCH is not defined",
+            '.route("/api/v1/x", on(MethodFilter::GET, h))': "route method form is not classifiable",
+            '.nest("/api", inner)': "router registration form `.nest(` is not classifiable",
+        }
+        for form, fragment in forms.items():
+            with self.subTest(form=form):
+                tree = Tree()
+                try:
+                    tree.replace("src/lib.rs", "post(handlers::notify))", f"post(handlers::notify))\n        {form}")
+                    with self.assertRaises(gate.GateError) as ctx:
+                        tree.run()
+                    self.assertIn(fragment, str(ctx.exception))
+                finally:
+                    tree.close()
+
+    def test_routes_in_comments_and_test_code_are_not_source(self) -> None:
+        self.tree.replace(
+            "src/lib.rs",
+            "post(handlers::notify))",
+            'post(handlers::notify))\n        // .route("/api/v1/commented", get(h))\n'
+            '        /* .route("/api/v1/blocked", get(h)) */',
+        )
+        self.tree.append(
+            "src/lib.rs",
+            '#[cfg(test)]\nmod tests {\n    fn t() { Router::new().route("/api/v1/mock", post(m)); }\n}\n',
+        )
+        self.tree.write("src/handlers/tests.rs", 'fn t() { Router::new().route("/api/v1/mock2", post(m)); }\n')
+        code, failures, _ = self.tree.run()
+        self.assertEqual(failures, [])
+        self.assertEqual(code, gate.EXIT_OK)
+
+    def test_nested_subcommand(self) -> None:
+        self.tree.replace("src/cli/agents.rs", "    List,\n", "    List,\n    Remove(RegisterArgs),\n")
+        self.assert_fails_with("source item not in manifest or exclusions: cli_verb agents remove")
+
+    def test_subcommand_at_third_depth(self) -> None:
+        self.tree.replace("src/cli/agents.rs", "    List,\n", "    List,\n    Keys(KeysArgs),\n")
+        self.tree.append(
+            "src/cli/agents.rs",
+            "pub struct KeysArgs {\n    #[command(subcommand)]\n    pub action: KeysAction,\n}\n"
+            "pub enum KeysAction {\n    Rotate { #[arg(long)] force: bool },\n}\n",
+        )
+        code, failures, _ = self.tree.run()
+        self.assertIn("source item not in manifest or exclusions: cli_verb agents keys", failures)
+        self.assertIn("source item not in manifest or exclusions: cli_verb agents keys rotate", failures)
+
+    def test_command_name_override_and_comment_lookalike(self) -> None:
+        self.tree.replace(
+            "src/daemon_runtime.rs",
+            "    Agents(AgentsArgs),\n",
+            '    Agents(AgentsArgs),\n    // #[command(name = "bogus")]\n    /* #[command(name = "bogus2")] */\n'
+            '    HTTPServer(RegisterArgs),\n    #[command(name = "wake-listen")]\n    WakeListener(RegisterArgs),\n'
+            "    ImportV2(RegisterArgs),\n",
+        )
+        code, failures, _ = self.tree.run()
+        self.assertIn("source item not in manifest or exclusions: cli_verb http-server", failures)
+        self.assertIn("source item not in manifest or exclusions: cli_verb wake-listen", failures)
+        self.assertIn("source item not in manifest or exclusions: cli_verb import-v2", failures)
+        self.assertFalse([f for f in failures if "bogus" in f], failures)
+
+    def test_kebab_matches_clap_rename_rules(self) -> None:
+        cases = {
+            "Notify": "notify",
+            "WakeListen": "wake-listen",
+            "HTTPServer": "http-server",
+            "ImportV2": "import-v2",
+            "V2Import": "v2-import",
+            "A2aSend": "a2a-send",
+            "Reembed": "reembed",
+        }
+        for variant, expected in cases.items():
+            with self.subTest(variant=variant):
+                self.assertEqual(gate.kebab(variant), expected)
+
+    def test_new_env_var(self) -> None:
+        self.tree.replace("src/lib.rs", "pub fn router", 'const K: &str = "AI_MEMORY_NEW_KNOB";\npub fn router')
+        self.assert_fails_with("source item not in manifest or exclusions: env_var AI_MEMORY_NEW_KNOB")
+
+    def test_env_prefix_literal(self) -> None:
+        self.tree.replace("src/lib.rs", "pub fn router", 'const P: &str = "AI_MEMORY_WAKE_";\npub fn router')
+        self.assert_fails_with("source item not in manifest or exclusions: env_prefix AI_MEMORY_WAKE_")
+
+    def test_dynamic_env_name_is_usage_error(self) -> None:
+        self.tree.replace("src/lib.rs", "pub fn router", 'fn k(v: &str) -> String { format!("AI_MEMORY_{v}") }\npub fn router')
+        self.assert_usage_error("environment name literal `AI_MEMORY_{v}` is not classifiable")
+
+    def test_env_in_comment_or_test_is_not_source(self) -> None:
+        self.tree.replace("src/lib.rs", "pub fn router", '// "AI_MEMORY_COMMENTED"\npub fn router')
+        self.tree.append("src/lib.rs", '#[cfg(test)]\nfn t() { let _ = "AI_MEMORY_TEST_ONLY"; }\n')
+        code, failures, _ = self.tree.run()
+        self.assertEqual(failures, [])
+
+    def test_new_config_key_nested(self) -> None:
+        self.tree.replace(
+            "src/config.rs", "    pub secret_file: Option<String>,\n",
+            "    pub secret_file: Option<String>,\n    #[serde(rename = \"max-retries\")]\n    pub max_retries: u32,\n"
+            "    #[serde(skip)]\n    pub cached: u32,\n",
+        )
+        self.assert_fails_with("source item not in manifest or exclusions: config_key webhook.max-retries")
+        code, failures, _ = self.tree.run()
+        self.assertFalse([f for f in failures if "cached" in f], failures)
+
+    def test_stale_exclusion(self) -> None:
+        self.tree.append(
+            "docs/a2a/EXCLUSIONS.txt",
+            "cli_verb no-such-verb -- not-a2a: this verb was removed from the command enum long ago\n",
+        )
+        self.assert_fails_with("exclusion names an item not in source: cli_verb no-such-verb")
+
+    def test_stale_manifest_item(self) -> None:
+        self.tree.append("docs/a2a/MANIFEST.txt", "mcp_tool memory_gone\n")
+        self.assert_fails_with("manifest item not in source: mcp_tool memory_gone")
+
+    def test_exclusion_reason_forms(self) -> None:
+        cases = {
+            "cli_verb agents list -- x": "exclusion for cli_verb agents list: reason must be `<class>: <text>`",
+            "cli_verb agents list -- because: listing is covered elsewhere in the reference":
+                "exclusion for cli_verb agents list: unknown reason class `because`",
+            "cli_verb agents list -- not-a2a: short": "exclusion for cli_verb agents list: reason text under 24 characters",
+            "cli_verb agents list": "exclusion line lacks ` -- <class>: <text>`: cli_verb agents list",
+        }
+        for line, expected in cases.items():
+            with self.subTest(line=line):
+                tree = Tree()
+                try:
+                    tree.replace(
+                        "docs/a2a/EXCLUSIONS.txt",
+                        "cli_verb agents list -- not-a2a: listing is covered by the registry page of the main CLI reference",
+                        line,
+                    )
+                    code, failures, _ = tree.run()
+                    self.assertEqual(code, gate.EXIT_FAIL)
+                    self.assertIn(expected, failures)
+                finally:
+                    tree.close()
+
+    def test_item_both_listed_and_excluded(self) -> None:
+        self.tree.append("docs/a2a/MANIFEST.txt", "cli_verb agents list\n")
+        self.assert_fails_with("item both in manifest and exclusions: cli_verb agents list")
+
+    def test_duplicate_manifest_line(self) -> None:
+        self.tree.append("docs/a2a/MANIFEST.txt", "cli_verb notify\n")
+        self.assert_fails_with("duplicate manifest line: cli_verb notify")
+
+    def test_unknown_kind(self) -> None:
+        self.tree.append("docs/a2a/MANIFEST.txt", "widget frob\n")
+        self.assert_fails_with("manifest line has unknown kind `widget`: widget frob")
 
 
-class GateBehaviourTests(FixtureCase):
-    def test_clean_fixture_passes_with_equal_counts(self) -> None:
-        code, failures, summary = self.run_gate()
-        self.assertEqual((code, failures), (0, []))
-        self.assertIn("manifest=9 documented=9", summary)
+class ClassBVisibility(FixtureCase):
+    """Class B: only what a reader sees counts as documented."""
 
-    def test_mutant_tool_removed_from_docs(self) -> None:
-        doc = self.root / "docs/a2a/reference.md"
-        text = doc.read_text()
-        doc.write_text(text.replace("### `memory_lease_get`", "### lease get"))
-        code, failures, _ = self.run_gate()
-        self.assertEqual(code, 1)
-        self.assertEqual(
-            failures,
-            ["no documented section for mcp_tool memory_lease_get (heading with `memory_lease_get`)"],
+    def mutate_doc(self, old: str, new: str) -> None:
+        self.tree.replace("docs/a2a/ref.md", old, new)
+
+    def test_broken_section_forms(self) -> None:
+        notify = section("ai-memory notify", OP)
+        cases = {
+            "backtick fence": ("```text\n" + notify + "```\n", "cli_verb notify: no rendered section"),
+            "tilde fence": ("~~~\n" + notify + "~~~\n", "cli_verb notify: no rendered section"),
+            "long fence": ("````md\n```\n" + notify + "````\n", "cli_verb notify: no rendered section"),
+            "html comment": ("<!--\n" + notify + "-->\n", "cli_verb notify: no rendered section"),
+            "two keys in one heading": (
+                notify.replace("### `ai-memory notify`", "### `ai-memory notify` and `ai-memory inbox`"),
+                "cli_verb notify: no rendered section",
+            ),
+            "indented heading": (notify.replace("### ", "    ### ", 1), "cli_verb notify: no rendered section"),
+            "empty label body": (
+                notify.replace("**Errors**: text", "**Errors**:\n\n<!-- src: src/lib.rs:1 -->\n"),
+                "cli_verb notify: label Errors has no text",
+            ),
+            "missing label": (notify.replace("**Auth**: text\n", ""), "cli_verb notify: section lacks label Auth"),
+            "no src reference": (
+                notify.replace("<!-- src: src/lib.rs:2 -->", ""),
+                "cli_verb notify: section lacks a <!-- src: file:line --> reference",
+            ),
+            "src file missing": (
+                notify.replace("src/lib.rs:2", "src/does/not/exist.rs:9"),
+                "cli_verb notify: src reference src/does/not/exist.rs:9 names a missing file",
+            ),
+            "src line past end": (
+                notify.replace("src/lib.rs:2", "src/lib.rs:999999"),
+                "cli_verb notify: src reference src/lib.rs:999999 is outside the file (4 lines)",
+            ),
+            "src line zero": (
+                notify.replace("src/lib.rs:2", "src/lib.rs:0"),
+                "cli_verb notify: src reference src/lib.rs:0 is outside the file (4 lines)",
+            ),
+            "src path escapes root": (
+                notify.replace("src/lib.rs:2", "../outside.rs:1"),
+                "cli_verb notify: src reference ../outside.rs:1 leaves the repository",
+            ),
+        }
+        for name, (replacement, expected) in cases.items():
+            with self.subTest(form=name):
+                tree = Tree()
+                try:
+                    tree.replace("docs/a2a/ref.md", notify, replacement)
+                    code, failures, _ = tree.run()
+                    self.assertEqual(code, gate.EXIT_FAIL, failures)
+                    self.assertIn(expected, failures)
+                finally:
+                    tree.close()
+
+    def test_duplicate_heading_is_refused(self) -> None:
+        self.tree.append("docs/a2a/ref.md", section("ai-memory notify", OP))
+        code, failures, _summary = self.tree.run()
+        self.assertEqual(code, gate.EXIT_FAIL, failures)
+        twice = [f for f in failures if f.startswith("cli_verb notify: documented twice (ref.md:")]
+        self.assertEqual(len(twice), 1, failures)
+        self.assertRegex(twice[0], r"^cli_verb notify: documented twice \(ref\.md:\d+ and ref\.md:\d+\)$")
+
+    def test_missing_html_anchor(self) -> None:
+        self.tree.write("docs/a2a/ref.html", fixture_html(FIXTURE_ANCHORS[1:]))
+        self.assert_fails_with("mcp_tool memory_notify: ref.html has no anchor id=\"memory_notify\"")
+
+    def test_missing_html_page(self) -> None:
+        (self.tree.root / "docs/a2a/ref.html").unlink()
+        self.assert_fails_with("ref.md: rendered page ref.html is missing")
+
+    def test_front_matter_is_not_content(self) -> None:
+        self.tree.write("docs/a2a/ref.md", "---\npublished: false\n---\n" + FIXTURE_DOC)
+        code, failures, _ = self.tree.run()
+        self.assertEqual(failures, [])
+
+    def test_markdown_link_targets(self) -> None:
+        self.tree.append("docs/a2a/ref.md", "See [x](missing.md) and [y](ref.md#no-such-anchor) and [z](#memory_notify).\n")
+        code, failures, _ = self.tree.run()
+        self.assertIn("ref.md: link target missing.md does not exist", failures)
+        self.assertIn("ref.md: link ref.md#no-such-anchor names no heading in ref.md", failures)
+        self.assertEqual(len([f for f in failures if "link" in f]), 2, failures)
+
+    def test_html_link_targets(self) -> None:
+        self.tree.write(
+            "docs/a2a/ref.html",
+            fixture_html().replace("</body>", '<a href="gone.html">g</a><a href="ref.html#nope">n</a></body>'),
+        )
+        code, failures, _ = self.tree.run()
+        self.assertIn("ref.html: link target gone.html does not exist", failures)
+        self.assertIn("ref.html: link ref.html#nope names no id in ref.html", failures)
+
+    def test_hundred_thousand_line_doc_is_linear(self) -> None:
+        filler = "plain prose line\n" * BIG_DOC_LINES
+        self.tree.append("docs/a2a/ref.md", filler)
+        started = time.monotonic()
+        code, failures, _ = self.tree.run()
+        elapsed = time.monotonic() - started
+        self.assertEqual(failures, [])
+        self.assertLess(elapsed, SCALE_CEILING_SECS)
+
+    def test_forty_thousand_heading_doc_is_linear(self) -> None:
+        headings = "".join(f"### `filler_{n}`\n\ntext\n\n" for n in range(BIG_DOC_HEADINGS))
+        self.tree.append("docs/a2a/ref.md", headings)
+        started = time.monotonic()
+        code, failures, _ = self.tree.run()
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, SCALE_CEILING_SECS)
+
+    def test_long_whitespace_exclusion_line_is_linear(self) -> None:
+        self.tree.append("docs/a2a/EXCLUSIONS.txt", "cli_verb x" + " " * LONG_SPACE_RUN + "y\n")
+        started = time.monotonic()
+        code, failures, _ = self.tree.run()
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, SCALE_CEILING_SECS)
+        self.assertEqual(code, gate.EXIT_FAIL)
+
+
+class ClassCParameterTables(FixtureCase):
+    """Class C: MCP parameter tables match the request struct."""
+
+    def test_missing_parameter_row(self) -> None:
+        self.tree.replace("docs/a2a/ref.md", "| `tier` | string | no | Tier. |\n", "")
+        self.assert_fails_with("mcp_tool memory_notify: parameter table lacks source fields tier")
+
+    def test_extra_parameter_row(self) -> None:
+        self.tree.replace(
+            "docs/a2a/ref.md", "| `tier` | string | no | Tier. |\n",
+            "| `tier` | string | no | Tier. |\n| `ghost` | string | no | Not real. |\n",
+        )
+        self.assert_fails_with("mcp_tool memory_notify: parameter table names fields not in source: ghost")
+
+    def test_required_field_documented_optional(self) -> None:
+        self.tree.replace("docs/a2a/ref.md", "| `target_agent_id` | string | yes |", "| `target_agent_id` | string | no |")
+        self.assert_fails_with("mcp_tool memory_notify.target_agent_id: the schema requires it but the table says `no`")
+
+    def test_optional_field_documented_required(self) -> None:
+        self.tree.replace("docs/a2a/ref.md", "| `tier` | string | no |", "| `tier` | string | yes |")
+        self.assert_fails_with("mcp_tool memory_notify.tier: the schema makes it optional but the table says `yes`")
+
+    def test_handler_required_needs_a_source_check(self) -> None:
+        self.tree.replace("docs/a2a/ref.md", "| `tier` | string | no |", "| `tier` | string | yes (handler) |")
+        self.assert_fails_with(
+            "mcp_tool memory_notify.tier: the table says `yes (handler)` but the tool source has no required check for it"
         )
 
-    def test_mutant_new_tool_constant_in_registry(self) -> None:
-        reg = self.root / gate.REGISTRY_REL
-        reg.write_text(
-            reg.read_text().replace(
-                "}\n", '    pub const MEMORY_SIGNAL_SEND: &str = "memory_signal_send";\n}\n'
-            )
-        )
-        code, failures, _ = self.run_gate()
-        self.assertEqual(code, 1)
-        self.assertEqual(
-            failures, ["source item not in manifest or exclusions: mcp_tool memory_signal_send"]
+    def test_handler_required_field_documented_optional(self) -> None:
+        self.tree.replace("docs/a2a/ref.md", "| `namespace` | string | yes (handler) |", "| `namespace` | string | no |")
+        self.assert_fails_with(
+            "mcp_tool memory_notify.namespace: the handler refuses a missing value but the table says `no`"
         )
 
-    def test_mutant_route_renamed(self) -> None:
-        routes = self.root / gate.ROUTES_REL
-        routes.write_text(routes.read_text().replace("/api/v1/notify", "/api/v1/notify2"))
-        code, failures, _ = self.run_gate()
-        self.assertEqual(code, 1)
-        self.assertEqual(
-            failures,
-            [
-                "source item not in manifest or exclusions: http_route POST /api/v1/notify2",
-                "manifest item not in source: http_route POST /api/v1/notify",
-            ],
-        )
 
-    def test_exclusion_with_reason_clears_a_new_item(self) -> None:
-        reg = self.root / gate.REGISTRY_REL
-        reg.write_text(
-            reg.read_text().replace(
-                "}\n", '    pub const MEMORY_SIGNAL_SEND: &str = "memory_signal_send";\n}\n'
-            )
-        )
-        man = self.root / gate.MANIFEST_REL
-        man.write_text(man.read_text() + "exclude mcp_tool memory_signal_send -- internal only\n")
-        code, failures, summary = self.run_gate()
-        self.assertEqual((code, failures), (0, []))
-        self.assertIn("excluded=1", summary)
-
-    def test_exclusion_without_reason_is_a_usage_error(self) -> None:
-        man = self.root / gate.MANIFEST_REL
-        man.write_text(man.read_text() + "exclude mcp_tool memory_signal_send\n")
-        with self.assertRaises(gate.GateError):
-            self.run_gate()
-
-    def test_item_in_manifest_and_exclusions_fails(self) -> None:
-        man = self.root / gate.MANIFEST_REL
-        man.write_text(man.read_text() + "exclude mcp_tool memory_notify -- both\n")
-        code, failures, _ = self.run_gate()
-        self.assertEqual(code, 1)
-        self.assertEqual(failures, ["item both in manifest and exclusions: mcp_tool memory_notify"])
-
-    def test_section_missing_a_label_fails(self) -> None:
-        doc = self.root / "docs/a2a/reference.md"
-        text = doc.read_text()
-        head, _, tail = text.partition("### `memory_notify`")
-        tail = tail.replace("**Errors** text.\n", "", 1)
-        doc.write_text(head + "### `memory_notify`" + tail)
-        code, failures, _ = self.run_gate()
-        self.assertEqual(code, 1)
-        self.assertEqual(failures, ["mcp_tool memory_notify: section lacks labels Errors"])
-
-    def test_section_missing_src_comment_fails(self) -> None:
-        doc = self.root / "docs/a2a/reference.md"
-        head, _, tail = doc.read_text().partition("### `ai-memory inbox`")
-        doc.write_text(head + "### `ai-memory inbox`" + tail.replace("<!-- src: src/x.rs:1 -->", "", 1))
-        code, failures, _ = self.run_gate()
-        self.assertEqual(code, 1)
-        self.assertEqual(
-            failures, ["cli_verb inbox: section lacks a <!-- src: file:line --> comment"]
-        )
-
-    def test_heading_inside_code_fence_does_not_count(self) -> None:
-        write(
-            self.root / "docs/a2a/reference.md",
-            "# Ref\n\n```\n### `memory_notify`\n```\n",
-        )
-        code, failures, _ = self.run_gate()
-        self.assertEqual(code, 1)
-        self.assertEqual(len(failures), 9)
-
-    def test_helper_dir_absent_passes_and_present_is_covered(self) -> None:
-        self.assertEqual(self.run_gate()[0], 0)
-        write(self.root / "tools/a2a/a2a_send.py", '"""x"""\n')
-        write(self.root / "tools/a2a/_private.py", '"""x"""\n')
-        write(self.root / "tools/a2a/test_a2a_send.py", '"""x"""\n')
-        code, failures, _ = self.run_gate()
-        self.assertEqual(code, 1)
-        self.assertEqual(
-            failures, ["source item not in manifest or exclusions: helper_tool a2a_send"]
-        )
-
-    def test_helper_documented_via_manifest_passes(self) -> None:
-        write(self.root / "tools/a2a/a2a_send.py", '"""x"""\n')
-        man = self.root / gate.MANIFEST_REL
-        man.write_text(man.read_text() + "helper_tool a2a_send\n")
-        doc = self.root / "docs/a2a/helpers.md"
-        write(doc, "# H\n\n" + DOC_TEMPLATE.format(key="a2a_send"))
-        code, failures, summary = self.run_gate()
-        self.assertEqual((code, failures), (0, []))
-        self.assertIn("manifest=10 documented=10", summary)
-
-    def test_unreadable_source_is_a_usage_error(self) -> None:
-        (self.root / gate.REGISTRY_REL).unlink()
-        self.assertEqual(gate.main(["--root", str(self.root)]), gate.EXIT_USAGE)
-
-    def test_empty_registry_fails_closed(self) -> None:
-        write(self.root / gate.REGISTRY_REL, "pub mod tool_names {}\n")
-        self.assertEqual(gate.main(["--root", str(self.root)]), gate.EXIT_USAGE)
-
-
-class RealTreeTests(unittest.TestCase):
-    def test_real_tree_surface_matches_hand_written_sets(self) -> None:
-        fam = gate.family_items(gate.derive_source(ROOT))
-        self.assertEqual({i.name for i in fam if i.kind == "mcp_tool"}, REAL_TOOLS)
-        self.assertEqual({i.name for i in fam if i.kind == "http_route"}, REAL_ROUTES)
-        self.assertEqual({i.name for i in fam if i.kind == "cli_verb"}, REAL_VERBS)
-
-    def test_real_manifest_lists_the_hand_written_sets(self) -> None:
-        manifest, _ = gate.parse_manifest(ROOT / gate.MANIFEST_REL)
-        expected = (
-            {("mcp_tool", n) for n in REAL_TOOLS}
-            | {("http_route", n) for n in REAL_ROUTES}
-            | {("cli_verb", n) for n in REAL_VERBS}
-        )
-        got = {(i.kind, i.name) for i in manifest if i.kind != "helper_tool"}
-        self.assertEqual(got, expected)
-
-    def test_real_tree_gate_passes(self) -> None:
+class RealTreeTest(unittest.TestCase):
+    def test_real_tree_passes(self) -> None:
         code, failures, summary = gate.run(ROOT)
-        self.assertEqual(failures[:5], [])
-        self.assertEqual(code, 0, summary)
+        self.assertEqual(failures, [])
+        self.assertEqual(code, gate.EXIT_OK)
+        self.assertRegex(summary, r"unclassified=0$")
+
+    def test_real_tree_holds_the_items_reviewers_found_missing(self) -> None:
+        manifest = {item.label() for item in gate.parse_manifest(ROOT / gate.MANIFEST_REL)}
+        expected = {
+            "mcp_tool memory_session_start",
+            "http_route POST /api/v1/session/start",
+            "cli_verb recover-previous-session",
+            "cli_verb boot",
+            "cli_verb wrap",
+            "cli_verb agents register",
+            "cli_verb agents list",
+            "cli_verb identity",
+            "cli_verb keys",
+            "env_var AI_MEMORY_WAKE_AGENT_ID",
+            "env_var AI_MEMORY_WAKE_DIGEST",
+            "env_var AI_MEMORY_WAKE_HUB_ID",
+            "env_var AI_MEMORY_WAKE_INBOX_COUNT",
+            "env_var AI_MEMORY_WAKE_INBOX_ROW_ID",
+            "env_var AI_MEMORY_WAKE_MISSED",
+            "env_var AI_MEMORY_WAKE_NAMESPACE",
+            "env_var AI_MEMORY_WAKE_PENDING",
+            "env_var AI_MEMORY_WAKE_REASON",
+            "env_var AI_MEMORY_WAKE_SENDER",
+            "env_var AI_MEMORY_WAKE_SEQ",
+        }
+        self.assertEqual(expected - manifest, set())
+
+    def test_real_tree_has_configuration_page(self) -> None:
+        self.assertTrue((ROOT / "docs/a2a/configuration.md").is_file())
+        self.assertTrue((ROOT / "docs/a2a/configuration.html").is_file())
 
 
 if __name__ == "__main__":
