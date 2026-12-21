@@ -934,6 +934,7 @@ CENSUS_FORMS = (
 CENSUS_ALLOWLIST = {
     'bench/wake_latency.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
     'check-npm-audit-sdk.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'check_a2a_docs_coverage.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),  # #10784, #9365 WA loader
     'check_external_pr_approval.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci-sweep-target.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/build_lock.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
@@ -992,6 +993,7 @@ CENSUS_ALLOWLIST = {
     'evidence/prep.py': (('__import__(non-constant)', 'spec_from_file_location'), REASON_LEFT_TO_9857),
     'evidence/run_cert.py': (('__import__(non-constant)',), REASON_POSIX_REEXEC),
     'regen-cloud-init-token-allow.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
+    'render-a2a-docs.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),  # #10784, #9365 WA loader
     'test/failure_injection.py': (('spec_from_file_location',), REASON_TEST_MODULE),
     'test/mutation_sweep_release_features.py': (
         ('import check_release_features', 'spec_from_file_location', 'sys.path.insert'), REASON_TEST_MODULE),

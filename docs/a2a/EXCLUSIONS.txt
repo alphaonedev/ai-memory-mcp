@@ -1,0 +1,689 @@
+# A2A documentation exclusions (issue #10784).
+#
+# One line per derived source item that is NOT part of the A2A documentation:
+#   <kind> <name> -- <class>: <text>
+# class is one of not-a2a | internal | test-harness | deprecated; the text is at
+# least 24 characters. A line that names no source item fails the gate (stale).
+
+
+# mcp_tool (62)
+mcp_tool memory_archive_list -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_archive_purge -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_archive_restore -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_archive_stats -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_atomise -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_auto_tag -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_calibrate_confidence -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_capabilities -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_check_duplicate -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_consolidate -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_corroborate -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_cost -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_delete -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_dependents_of_invalidated -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_deref -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_detect_contradiction -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_entity_get_by_alias -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_entity_register -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_expand_query -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_export_reflection -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_find_paths -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_forget -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_gc -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_get -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_get_links -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_get_taxonomy -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_ingest_multistep -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_kg_invalidate -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_kg_query -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_kg_timeline -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_lineage -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_link -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_list -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_load_family -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_namespace_clear_standard -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_namespace_get_standard -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_namespace_set_standard -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_offload -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_persona -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_persona_generate -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_promote -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_recall -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_recall_observations -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_reflect -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_reflection_origin -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_replay -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_rule_list -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_search -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_skill_compositional_context -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_skill_delete -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_skill_export -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_skill_get -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_skill_list -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_skill_promote_from_reflection -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_skill_register -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_skill_resource -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_skill_retire -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_smart_load -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_stats -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_store -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_update -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+mcp_tool memory_verify -- not-a2a: single-agent memory, graph, skill or introspection tool with no agent-to-agent role; see docs/API_REFERENCE.md
+
+# http_route (81)
+http_route DELETE /api/v1/archive -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route DELETE /api/v1/links -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route DELETE /api/v1/memories/{id} -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route DELETE /api/v1/namespaces -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route DELETE /api/v1/namespaces/{ns}/standard -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route DELETE /api/v1/skill/{id} -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/admin/quarantine -- not-a2a: operator administration, export or observability route, not agent messaging; see docs/ADMIN_GUIDE.md
+http_route GET /api/v1/admin/record-stop -- not-a2a: operator administration, export or observability route, not agent messaging; see docs/ADMIN_GUIDE.md
+http_route GET /api/v1/archive -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/archive/stats -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/capabilities -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/contradictions -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/cost -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/entities/by_alias -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/export -- not-a2a: operator administration, export or observability route, not agent messaging; see docs/ADMIN_GUIDE.md
+http_route GET /api/v1/health -- not-a2a: operator administration, export or observability route, not agent messaging; see docs/ADMIN_GUIDE.md
+http_route GET /api/v1/kg/timeline -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/links/{id} -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/memories -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/memories/{id} -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/memories/{id}/lineage -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/metrics -- not-a2a: operator administration, export or observability route, not agent messaging; see docs/ADMIN_GUIDE.md
+http_route GET /api/v1/monitoring/metrics -- not-a2a: operator administration, export or observability route, not agent messaging; see docs/ADMIN_GUIDE.md
+http_route GET /api/v1/monitoring/status -- not-a2a: operator administration, export or observability route, not agent messaging; see docs/ADMIN_GUIDE.md
+http_route GET /api/v1/namespaces -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/namespaces/{ns}/standard -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/recall -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/search -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/skill/list -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/skill/{id} -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/skill/{id}/resource -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/stats -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/taxonomy -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /api/v1/tools/list -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route GET /metrics -- not-a2a: operator administration, export or observability route, not agent messaging; see docs/ADMIN_GUIDE.md
+http_route POST /api/v1/admin/quarantine/{id}/release -- not-a2a: operator administration, export or observability route, not agent messaging; see docs/ADMIN_GUIDE.md
+http_route POST /api/v1/admin/quarantine/{id}/release-subtree -- not-a2a: operator administration, export or observability route, not agent messaging; see docs/ADMIN_GUIDE.md
+http_route POST /api/v1/admin/record-stop -- not-a2a: operator administration, export or observability route, not agent messaging; see docs/ADMIN_GUIDE.md
+http_route POST /api/v1/archive -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/archive/{id}/restore -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/auto_tag -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/check_duplicate -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/consolidate -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/entities -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/expand_query -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/find_paths -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/forget -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/gc -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/import -- not-a2a: operator administration, export or observability route, not agent messaging; see docs/ADMIN_GUIDE.md
+http_route POST /api/v1/kg/find_paths -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/kg/invalidate -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/kg/query -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/links -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/links/raise-attest -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/links/verify -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memories -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memories/bulk -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memories/detect-contradiction -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memories/{id}/corroborate -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memories/{id}/promote -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memory_atomise -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memory_calibrate_confidence -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memory_dependents_of_invalidated -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memory_export_reflection -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memory_load_family -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memory_recall_observations -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memory_reflect -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memory_reflection_origin -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memory_replay -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memory_rule_list -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memory_smart_load -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/memory_verify -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/namespaces -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/namespaces/{ns}/standard -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/recall -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/skill/register -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/skill/{id}/compose -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/skill/{id}/export -- not-a2a: operator administration, export or observability route, not agent messaging; see docs/ADMIN_GUIDE.md
+http_route POST /api/v1/skill/{id}/promote -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route POST /api/v1/skill/{id}/retire -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+http_route PUT /api/v1/memories/{id} -- not-a2a: single-agent memory, graph or skill route with no agent-to-agent role; see docs/API_REFERENCE.md
+
+# cli_verb (146)
+cli_verb archive -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb archive list -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb archive purge -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb archive restore -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb archive stats -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb atomise -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb audit -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb audit bootstrap-node -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb audit path -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb audit re-anchor -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb audit restore-attest -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb audit show -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb audit tail -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb audit verify -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb audit verify-rows -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb auto-consolidate -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb backup -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb bench -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb calibrate -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb calibrate confidence -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb capability -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb capability attenuate -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb capability init -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb capability inspect -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb capability keygen -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb capability mint -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb capability verify -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb check-duplicate -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb completions -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb config -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb config check -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb config migrate -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb config show -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb consolidate -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb cost -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb curator -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb delete -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb dependents-of-invalidated -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb deref -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb doctor -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb entity-get-by-alias -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb entity-register -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb epoch-apply -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb expand -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb export -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb export-forensic-bundle -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb export-reflections -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb features -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb find-paths -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb forget -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb gc -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb get -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb governance -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb governance check-action -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb governance install-defaults -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb governance migrate-to-permissions -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb import -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb ingest-multistep -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb install -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb install claude-code -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb install claude-desktop -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb install cline -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb install codex -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb install continue -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb install cursor -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb install gemini-cli -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb install grok-cli -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb install openclaw -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb install windsurf -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb kg-invalidate -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb kg-query -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb kg-timeline -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb lineage -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb link -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb links -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb links raise-attest -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb list -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb logs -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb logs archive -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb logs cat -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb logs purge -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb logs tail -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb man -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb mcp -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb migrate -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb mine -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb model-attest -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb model-attest enroll -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb model-attest list -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb namespace -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb namespace batman-policy -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb namespace clear-standard -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb namespace get-standard -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb namespace set-standard -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb namespaces -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb offload -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb persona -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb promote -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb quarantine -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb quarantine list -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb quarantine release -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb recall -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb recall-observations -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb reembed -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb reflect -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb reflection-origin -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb reown -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb replay -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb resolve -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb restore -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb rules -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb rules add -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb rules check -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb rules disable -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb rules enable -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb rules keygen -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb rules list -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb rules remove -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb rules sign-seed -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb schema-init -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb search -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb serve -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb shell -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb skill -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb skill compose -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb skill delete -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb skill export -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb skill get -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb skill list -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb skill promote -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb skill register -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb skill resource -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb skill retire -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb stats -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb stop -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb store -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb tls -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb tls import -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb tls init -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb tls status -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb undo-edit -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb update -- not-a2a: single-agent memory, graph or skill command with no agent-to-agent role; see docs/CLI_REFERENCE.md
+cli_verb verify-audit-trail -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb verify-forensic-bundle -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb verify-reflection-chain -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+cli_verb verify-signed-events-chain -- not-a2a: setup, maintenance, audit or daemon-launch command, not agent messaging; see docs/CLI_REFERENCE.md
+
+# env_var (202)
+env_var AI_MEMORY_ACCESS_FOLD_INTERVAL_SECS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_ADMIN_HEADER_TRUST -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_AGE_PROJECTION_MODE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_ALLOW_LINEAGE_REGRESSION -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_ALLOW_SCHEMA_AHEAD -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_ANONYMIZE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_APPEND_ONLY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_ATOMISE_QUEUE_CAPACITY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_AUDIT_DIR -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_AUDIT_PUBKEY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_AUTONOMOUS_HOOKS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_AUTOTAG_QUEUE_CAPACITY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_AUTO_CONFIDENCE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_AUTO_CONTAMINATE_LINKS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_BACKUP_POSTURE_ATTESTATION -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_BOOT_ENABLED -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_CAPABILITIES -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_CAPABILITY_FILE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_CAPABILITY_FILE_ALLOW_LAX_PERMS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_CAPTURE_NAG_ESCALATE_THRESHOLD -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_CAPTURE_NAG_THRESHOLD -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_CAP_NON_OPERATOR_WRITES -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_CID_ENFORCE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_COMPACTION_COSINE_THRESHOLD -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_COMPACTION_ENABLED -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_CONFIDENCE_DECAY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_CONFIDENCE_SHADOW -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_CONFIDENCE_SHADOW_SAMPLE_RATE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_CONSOLIDATE_TOMBSTONE_SOURCES -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_CORROBORATION_SAME_MODEL_DISCOUNT -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_COST_MICRO_USD_PER_1K_TOKENS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_DB -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_DB_MMAP_SIZE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_DB_PASSPHRASE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_DB_SYNCHRONOUS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_DECISION_ABSTAIN_THRESHOLD -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_DECISION_ENDPOINT -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_DECISION_MODEL -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_DECISION_PROVIDER -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_DECISION_TIMEOUT_MS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_EMBED_API_KEY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_EMBED_BACKEND -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_EMBED_BACKFILL_BATCH -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_EMBED_BACKFILL_ON_BOOT -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_EMBED_BASE_URL -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_EMBED_DIM -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_EMBED_MODEL -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_EMBED_OFFLINE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_ENCRYPT_AT_REST -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_ERASURE_COLD_TIER -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_ERASURE_DATA_SHARDS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_ERASURE_DIR -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_ERASURE_PARITY_SHARDS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_ERASURE_RECOVER_QUARANTINE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_FED_ALLOW_PLAINTEXT_PEERS -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_CERT_PEER_BINDING -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_CERT_PEER_BINDING_MAP -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_CRED_CHAIN_PATH -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_CRED_PATH -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_DISABLE_AUTO_DEQUARANTINE -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_DLQ_DEPTH_WARN_THRESHOLD -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_DLQ_REPLAY_MAX_BATCH -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_IDENTITY -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_INVENTORY_PATH -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_PEER_ATTESTATION -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_PEER_FINGERPRINTS -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_PEER_OUTBOUND_SCOPE -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_PEER_QUARANTINE_THRESHOLD -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_PEER_REPUTATION_WINDOW_SECS -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_PERMISSIONS_MODE -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_QUORUM_PEERS -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_REQUIRE_NONCE -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_REQUIRE_POLICY_CURRENT -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_REQUIRE_SERVER_VERIFY -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_REQUIRE_SIG -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_REQUIRE_TRANSITION_SIG -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_REQUIRE_WRITE_SIG -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_SKIP_PRIVATE_PUSH -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_SYNC_TRUST_PEER -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_TRUST_BODY_AGENT_ID -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_TRUST_BUNDLE_DIR -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FED_TRUST_DOMAIN -- not-a2a: node-to-node federation setting, not agent-to-agent messaging; see docs/federation.md
+env_var AI_MEMORY_FTS_INTEGRITY_INTERVAL_SECS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_HOOKS_ENFORCE_MODE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_INFERENCE_EGRESS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_JUDGE_KEY_DIR -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_JUDGE_PUBKEY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_L4_HOST_PUBKEY_ALLOWLIST -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_LINEAGE_DAG -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_LLM_API_KEY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_LLM_BACKEND -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_LLM_BASE_URL -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_LLM_MODEL -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_LOG_DIR -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_LOG_SINK -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_LOG_SYSLOG_ADDRESS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_LOG_SYSLOG_TLS_CA_FILE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_LOG_SYSLOG_TRANSPORT -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_MAX_INFLIGHT_REQUESTS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_MAX_LINKS_PER_DAY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_MAX_MEMORIES_PER_DAY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_MAX_PAGE_SIZE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_MAX_STORAGE_BYTES -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_MCP_SIGNING_KEY_FILE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_METRICS_GAUGE_REFRESH_SECS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_MIGRATION_REQUIRE_CORE_TABLES -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_NON_OPERATOR_MAX_CONFIDENCE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_NON_OPERATOR_MAX_PRIORITY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_NO_CONFIG -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_OBSERVATIONS_TTL_DAYS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_PERMISSIONS_MODE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_PERMISSIONS_REQUIRE_GOVERNED_NAMESPACE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_PG_ACQUIRE_TIMEOUT_SECS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_PG_AT_REST_ATTESTED -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_PG_HEAL_FOREIGN_SPACE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_PG_POOL_MAX -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_PG_POOL_MIN -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_PRECOMPUTE_FAMILY_EMBEDDINGS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_PROFILE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_QUERY_EMBED_CACHE_ENTRIES -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_RECALL_EMBED_BUDGET_MS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_RECORDER_KEY_DIR -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_RECORDER_PUBKEY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_RECOVERY_GUARDIAN_PUBKEYS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_RECOVERY_THRESHOLD -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REFLECT_DECORRELATION_DOMINANCE_THRESHOLD -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REFLECT_DECORRELATION_MODE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REFLECT_DECORRELATION_QUORUM_N -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_AUDIT_TRAIL -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_CAUSE_BINDING -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_CORROBORATION -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_DIM_MATCH -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_EMBED_MODEL_MATCH -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_FORENSIC_SINK -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_IDENTITY_LINEAGE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_IMMUTABLE_AUTHORSHIP -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_OWNED_ROWS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_ROLE_SEPARATION -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_ROLLBACK_CHECK -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_TLS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_REQUIRE_WITNESS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_RERANK_BUDGET_MS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_RERANK_MAX_SEQ -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_RERANK_POOL_SIZE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_RERANK_SCORE_FLOOR -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SECRET_SCREEN_MODE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SECURITY_PROFILE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SKILLS_EXPORT_ROOT -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SKILLS_IMPORT_ROOT -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_STOPPER_KEY_DIR -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_STOPPER_PUBKEY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_STORE_URL -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_STORE_URL_FILE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_STRICT_DECRYPT_READS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SWARM_GUARD_AUTO_RECORD_STOP -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SWARM_GUARD_COOLDOWN_SECS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SWARM_GUARD_ENABLED -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SWARM_GUARD_MAX_CONTRADICTIONS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SWARM_GUARD_MAX_DISTINCT_READERS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SWARM_GUARD_MAX_RECALLS_PER_MEMORY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SWARM_GUARD_MAX_TOKENS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SWARM_GUARD_MAX_WRITES -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SWARM_GUARD_WINDOW_SECS -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_SYSTEM_PROMPT_DIR -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_TAXONOMY_LEGACY_PG -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_TEST_ABORT_AFTER_COMMIT -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
+env_var AI_MEMORY_TEST_ACK_BARRIER_DEADLINE_MS -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
+env_var AI_MEMORY_TEST_CLOCK_OFFSET_SECS -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
+env_var AI_MEMORY_TEST_FAIL_BEFORE_SIGNED_COMMIT -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
+env_var AI_MEMORY_TEST_FAIL_STOP_SIGNAL_INSTALL -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
+env_var AI_MEMORY_TEST_FORENSIC_WRITER_DELAY_MS -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
+env_var AI_MEMORY_TEST_FORENSIC_WRITER_HOLD_DIR -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
+env_var AI_MEMORY_TEST_HOLD_IN_FLIGHT -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
+env_var AI_MEMORY_TEST_IN_FLIGHT_BUDGET_MS -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
+env_var AI_MEMORY_TEST_POSTGRES_URL -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
+env_var AI_MEMORY_TEST_RECALL_COST_10144_CHILD -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
+env_var AI_MEMORY_TOOLS_VERBOSE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_TRANSCRIPT_CLASSIFY_ENABLED -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_UNSTAMPED_MUTATION -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_VECTORLITE_EXTENSION -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_VECTOR_INDEX_CAPACITY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_VECTOR_INDEX_HARD_FAIL -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_VECTOR_NAMESPACE_ALLOWLIST -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_WITNESS_KEY_DIR -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var AI_MEMORY_WITNESS_PUBKEY -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
+env_var HF_HOME -- not-a2a: operating-system or third-party variable read for paths or service discovery, not an ai-memory setting
+env_var HOME -- not-a2a: operating-system or third-party variable read for paths or service discovery, not an ai-memory setting
+env_var INVOCATION_ID -- not-a2a: operating-system or third-party variable read for paths or service discovery, not an ai-memory setting
+env_var OLLAMA_BASE_URL -- not-a2a: operating-system or third-party variable read for paths or service discovery, not an ai-memory setting
+env_var PATH -- not-a2a: operating-system or third-party variable read for paths or service discovery, not an ai-memory setting
+env_var USERPROFILE -- not-a2a: operating-system or third-party variable read for paths or service discovery, not an ai-memory setting
+env_var XDG_STATE_HOME -- not-a2a: operating-system or third-party variable read for paths or service discovery, not an ai-memory setting
+
+# env_prefix (2)
+env_prefix AI_MEMORY_ -- not-a2a: name prefix matched by a generic environment scan; every full name under it is classified one by one
+env_prefix AI_MEMORY_EMBED_ -- not-a2a: name prefix matched by a generic environment scan; every full name under it is classified one by one
+
+# config_key (177)
+config_key agents.defaults.recall_scope.limit -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key agents.defaults.recall_scope.namespaces -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key agents.defaults.recall_scope.since -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key agents.defaults.recall_scope.tier -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key archive_max_days -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key archive_on_gc -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.append_only -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.attestation_cadence_minutes -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.fedramp.applied -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.fedramp.attestation_cadence_minutes -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.fedramp.encrypt_at_rest -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.fedramp.pseudonymize_actors -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.fedramp.redact_content -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.fedramp.retention_days -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.gdpr.applied -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.gdpr.attestation_cadence_minutes -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.gdpr.encrypt_at_rest -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.gdpr.pseudonymize_actors -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.gdpr.redact_content -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.gdpr.retention_days -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.hipaa.applied -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.hipaa.attestation_cadence_minutes -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.hipaa.encrypt_at_rest -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.hipaa.pseudonymize_actors -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.hipaa.redact_content -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.hipaa.retention_days -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.soc2.applied -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.soc2.attestation_cadence_minutes -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.soc2.encrypt_at_rest -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.soc2.pseudonymize_actors -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.soc2.redact_content -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.compliance.soc2.retention_days -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.enabled -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.hash_chain -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.path -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.redact_content -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.retention_days -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key audit.schema_version -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key auto_tag_model -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key autonomous_hooks -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key boot.enabled -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key boot.redact_titles -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key capabilities.enabled -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key capabilities.issuers.*.max_op -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key capabilities.issuers.*.namespace_prefix -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key confidence.shadow_retention_days -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key corroboration.cap_non_operator_writes -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key corroboration.non_operator_max_confidence -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key corroboration.non_operator_max_priority -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key corroboration.require_corroboration -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key corroboration.same_model_family_discount -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key cross_encoder -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key curator.compaction.cosine_threshold -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key curator.compaction.enabled -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key curator.confidence_decay_half_life_days -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key curator.reflection_namespaces -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key curator.transcript_classify_enabled -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key db -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key decision.abstain_threshold -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key decision.endpoint -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key decision.model -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key decision.provider -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key decision.timeout_ms -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key default_namespace -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key deployment.shape -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key embed_url -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key embedding_model -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key embeddings.api_key -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key embeddings.api_key_env -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key embeddings.api_key_file -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key embeddings.backend -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key embeddings.backfill_batch -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key embeddings.backfill_on_boot -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key embeddings.base_url -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key embeddings.dim -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key embeddings.model -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key embeddings.url -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key encryption.at_rest -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key governance.require_operator_pubkey -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key hooks.enforce_mode -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key hooks.required_events -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key identity.anonymize_default -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key limits.max_inflight_requests -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key limits.max_links_per_day -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key limits.max_memories_per_day -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key limits.max_page_size -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key limits.max_storage_bytes -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key limits.vector_index_capacity -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key limits.vector_index_hard_fail_at_cap -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key llm.api_key -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key llm.api_key_env -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key llm.api_key_file -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key llm.auto_tag.api_key_env -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key llm.auto_tag.api_key_file -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key llm.auto_tag.backend -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key llm.auto_tag.base_url -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key llm.auto_tag.model -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key llm.backend -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key llm.base_url -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key llm.model -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key llm_call_timeout_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key llm_model -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.enabled -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.filename_prefix -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.level -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.max_files -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.max_size_mb -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.path -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.retention_days -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.rotation -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.sink -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.structured -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.syslog_address -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.syslog_app_name -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.syslog_tls_ca_file -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key logging.syslog_transport -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key max_memory_mb -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key mcp.allowlist -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key mcp.profile -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key mcp.profile_hint_in_errors -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key mcp.single_tenant_trust_all -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key mcp_federation_forward_url -- not-a2a: federation forwarding of MCP writes to a peer node, not agent messaging; see docs/federation.md
+config_key monitoring.agent_ids -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key monitoring.peer_ids -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key ollama_url -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key permissions.mode -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key permissions.rules[].agent_pattern -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key permissions.rules[].decision -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key permissions.rules[].namespace_pattern -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key permissions.rules[].op -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key permissions.rules[].reason -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key postgres_acquire_timeout_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key postgres_pool_max_connections -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key postgres_pool_min_connections -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key postgres_statement_timeout_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key request_timeout_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key reranker.enabled -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key reranker.max_seq_tokens -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key reranker.model -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key reranker.score_floor -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key schema_version -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key scoring.half_life_days_long -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key scoring.half_life_days_mid -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key scoring.half_life_days_short -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key scoring.legacy_scoring -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key security.secret_screen_mode -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key storage.age_projection_mode -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key storage.append_only -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key storage.archive_max_days -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key storage.archive_on_gc -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key storage.consolidate_tombstone_sources -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key storage.db_mmap_size_bytes -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key storage.default_namespace -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key storage.lineage_dag -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key storage.max_memory_mb -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key swarm_guard.auto_record_stop -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key swarm_guard.cooldown_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key swarm_guard.enabled -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key swarm_guard.max_contradictions_per_window -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key swarm_guard.max_distinct_readers_burst -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key swarm_guard.max_recalls_per_memory_window -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key swarm_guard.max_tokens_per_window -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key swarm_guard.max_writes_per_window -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key swarm_guard.window_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key tier -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key transcripts.archive_grace_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key transcripts.default_ttl_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key transcripts.max_decompressed_bytes -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key transcripts.namespaces.*.archive_grace_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key transcripts.namespaces.*.auto_extract -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key transcripts.namespaces.*.default_ttl_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key ttl.long_ttl_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key ttl.mid_extend_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key ttl.mid_ttl_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key ttl.short_extend_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key ttl.short_ttl_secs -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
+config_key verify.require_nonce -- not-a2a: general daemon configuration key with no agent-to-agent role; see docs/CONFIGURATION.md
