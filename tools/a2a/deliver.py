@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""The A2A deliverer: read this agent's inbox and hand each new message to the agent through one transport.
+
+One program for every target: transport.kind (or --transport) picks tmux on this host, tmux on a peer over ssh, a
+file channel, stdout or a webhook. Per message: an optional triage hook ([triage]) decides deliver now, fold into the
+status digest, or log as noise; any triage failure or doubt means deliver. Authority senders (attested only), title
+leads and high priorities skip triage. A notice is typed only into an idle agent; otherwise the message waits for the
+next round. A message is marked seen only after it is delivered, queued in the digest or logged as noise, so nothing
+is lost when the process stops. Only one deliverer runs per state directory (a lock file).
+
+Notice: "[A2A] from <sender> p<priority> id <id>: <title> | <content>", cut to timing.pane_limit_chars with a pointer
+to inbox_read.py --id for the whole message.
+
+Exit codes: 0 done (--once) or stopped by SIGTERM, 1 runtime failure or another deliverer holds the lock, 2 config or
+usage error.
+"""
+
+import fcntl
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from a2alib import cli, config as cfgmod, memory, pidfile, state, text as textmod, transport as tmod  # noqa: E402
+from a2alib import triage  # noqa: E402
+
+READS = ("agent.id", "agent.id_pattern", "memory.bin", "memory.db", "memory.key_dir", "memory.db_passphrase_file",
+         "paths.state_dir", "paths.tmp_dir", "transport.kind", "transport.target", "transport.tmux_bin",
+         "transport.ssh_bin", "transport.ssh_host", "transport.ssh_options", "transport.file_dir",
+         "transport.file_max_pending", "transport.webhook_url", "transport.webhook_token_file",
+         "transport.webhook_token_env", "transport.webhook_allow_http", "profile.name", "profile.file",
+         "profiles.<name>", "triage.kind", "triage.command", "triage.confidence_floor", "triage.noise_floor",
+         "authority.senders", "authority.bypass_leads", "authority.bypass_priority", "timing.pane_limit_chars",
+         "timing.capture_limit_chars", "timing.digest_max_items", "timing.digest_flush_secs",
+         "timing.poll_sleep_secs", "timing.settle_secs", "timing.command_timeout_secs",
+         "timing.triage_timeout_secs", "timing.inbox_limit", "timing.seen_max_ids")
+SEEN_FILE = "seen.json"
+DIGEST_FILE = "digest.json"
+NOISE_LOG = "noise.log"
+DELIVER_LOG = "deliver.log"
+LOCK_FILE = "deliver.lock"
+NOTICE_PREFIX = "[A2A] "
+DIGEST_PREFIX = "[A2A digest] "
+CUT_MARK = " [CUT; read it whole: inbox_read.py --id %s]"
+DIGEST_ITEM_MAX_CHARS = 600
+LOG_FIELD_MAX_CHARS = 300
+
+
+class LockHeld(Exception):
+    """Another deliverer owns this state directory."""
+
+
+def notice(message, limit):
+    """The one line typed for a message."""
+    line = textmod.one_line("%sfrom %s p%d id %s: %s | %s" % (NOTICE_PREFIX, memory.format_sender(message),
+                                                              message.priority, message.id, message.title,
+                                                              message.content))
+    return textmod.cut(line, limit, CUT_MARK % textmod.one_line(message.id))
+
+
+def digest_line(items, limit):
+    """One line for queued status items."""
+    parts = [textmod.cut(textmod.one_line("%s from %s: %s" % (i["id"], i["sender"], i["title"])),
+                         DIGEST_ITEM_MAX_CHARS, "...") for i in items]
+    return textmod.cut("%s%d status: %s" % (DIGEST_PREFIX, len(items), "; ".join(parts)), limit, " [CUT]")
+
+
+def log_field(value):
+    return textmod.cut(textmod.scrub(textmod.one_line(value)), LOG_FIELD_MAX_CHARS, "...")
+
+
+class Deliverer:
+    """One deliverer bound to a config, a runner, a transport and a clock."""
+
+    def __init__(self, config, runner, target, now=time.time):
+        config.require("agent.id", "paths.state_dir")
+        self.config, self.runner, self.target, self.now = config, runner, target, now
+        self.state_dir = state.private_dir(config.state_dir)
+        self.triage = triage.Triage(config, runner)
+        self.timing = config.timing
+        self.decisions = {}  # id -> (action, reason): a deferred message is not triaged again
+
+    def path(self, name):
+        return self.state_dir / name
+
+    def log(self, event, message=None, reason=""):
+        fields = [time.strftime("%Y-%m-%dT%H:%M:%S"), event]
+        if message is not None:
+            fields += ["id=" + log_field(message.id), "from=" + log_field(memory.format_sender(message)),
+                       "title=" + log_field(message.title)]
+        if reason:
+            fields.append("reason=" + log_field(reason))
+        state.append_line(self.path(DELIVER_LOG), " ".join(fields))
+
+    def load_seen(self):
+        seen = state.read_json(self.path(SEEN_FILE), [])
+        if not isinstance(seen, list) or not all(isinstance(s, str) for s in seen):
+            raise state.StateError("state error: %s is not a list of ids" % self.path(SEEN_FILE))
+        return seen
+
+    def save_seen(self, seen):
+        state.write_json(self.path(SEEN_FILE), seen[-self.timing["seen_max_ids"]:])
+
+    def load_digest(self):
+        digest = state.read_json(self.path(DIGEST_FILE), {"since": None, "items": []})
+        if not isinstance(digest, dict) or not isinstance(digest.get("items"), list):
+            raise state.StateError("state error: %s is not a digest queue" % self.path(DIGEST_FILE))
+        return digest
+
+    def flush_digest(self, digest, force=False):
+        """Send the digest when it is full or old and the agent is idle; True when the queue is empty afterwards."""
+        items = digest["items"]
+        if not items:
+            return True
+        age = self.now() - (digest.get("since") or self.now())
+        due = force or len(items) >= self.timing["digest_max_items"] or age >= self.timing["digest_flush_secs"]
+        if not due or not self.target.is_idle():
+            return False
+        self.target.send(digest_line(items, self.timing["pane_limit_chars"]))
+        state.write_json(self.path(DIGEST_FILE), {"since": None, "items": []})
+        self.log("digest-sent", reason="%d items" % len(items))
+        return True
+
+    def handle(self, message, digest):
+        """Deliver, queue or log one message; True when it is handled (safe to mark seen)."""
+        if message.id not in self.decisions:
+            if len(self.decisions) >= self.timing["seen_max_ids"]:
+                self.decisions.clear()
+            verdict = self.triage.classify(message.title, message.content)
+            self.decisions[message.id] = triage.decide(message, verdict, self.config)
+        action, reason = self.decisions[message.id]
+        if action == triage.NOISE:
+            state.append_line(self.path(NOISE_LOG), "%s id=%s from=%s title=%s %s" % (
+                time.strftime("%Y-%m-%dT%H:%M:%S"), log_field(message.id), log_field(memory.format_sender(message)),
+                log_field(message.title), reason))
+            self.log("noise", message, reason)
+            return True
+        if action == triage.DIGEST:
+            if not digest["items"]:
+                digest["since"] = self.now()
+            digest["items"].append({"id": message.id, "sender": memory.format_sender(message),
+                                    "title": textmod.one_line(message.title)[:DIGEST_ITEM_MAX_CHARS]})
+            state.write_json(self.path(DIGEST_FILE), digest)
+            self.log("digest-queued", message, reason)
+            return True
+        if not self.target.is_idle():
+            self.log("deferred", message, "agent not idle")
+            return False
+        self.target.send(notice(message, self.timing["pane_limit_chars"]))
+        self.log("delivered", message, reason)
+        return True
+
+    def round(self):
+        """One pass over the inbox; the number of messages handled."""
+        seen = self.load_seen()
+        seen_set = set(seen)
+        digest = self.load_digest()
+        handled = 0
+        messages = memory.read_inbox(self.runner, self.config, unread_only=True)
+        for message in sorted(messages, key=lambda m: (m.created_at, m.id)):
+            if message.id in seen_set:
+                continue
+            try:
+                done = self.handle(message, digest)
+            except tmod.TransportError as exc:
+                self.log("send-failed", message, str(exc))
+                break
+            if done:
+                self.decisions.pop(message.id, None)
+                seen.append(message.id)
+                seen_set.add(message.id)
+                self.save_seen(seen)
+                handled += 1
+        try:
+            self.flush_digest(digest)
+        except tmod.TransportError as exc:
+            self.log("send-failed", reason=str(exc))
+        return handled
+
+
+def acquire_lock(state_dir):
+    """An open, exclusively locked file in state_dir; LockHeld when another deliverer has it."""
+    fd = os.open(Path(state_dir) / LOCK_FILE, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), state.FILE_MODE)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise LockHeld("another deliverer holds %s" % (Path(state_dir) / LOCK_FILE)) from None
+    return fd
+
+
+def build_parser():
+    parser = cli.make_parser(__doc__, READS)
+    parser.add_argument("--once", action="store_true", help="run one round and exit")
+    parser.add_argument("--transport", choices=cfgmod.TRANSPORT_KINDS, help="override transport.kind")
+    return parser
+
+
+def main(argv=None, stderr=None):
+    stderr = stderr or sys.stderr
+    args = build_parser().parse_args(argv)
+    stopping = []
+
+    def body(_argv):
+        config = cli.load(args)
+        config.require("agent.id", "paths.state_dir")
+        runner = cli.runner_for(config)
+        target = tmod.build_transport(config, kind=args.transport, runner=runner)
+        deliverer = Deliverer(config, runner, target)
+        try:
+            lock_fd = acquire_lock(deliverer.state_dir)
+        except LockHeld as exc:
+            stderr.write(cli.ERROR_PREFIX + "%s\n" % exc)
+            return cli.EXIT_RUNTIME
+        try:
+            if args.once:
+                deliverer.round()
+                return cli.EXIT_OK
+            pidfile.write(deliverer.state_dir, os.getpid(), pidfile.start_token(os.getpid(), runner) or "")
+            signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
+            deliverer.log("started", reason="transport %s" % target.kind)
+            while not stopping:
+                try:
+                    deliverer.round()
+                except (memory.MemoryError_, state.StateError, tmod.TransportError) as exc:
+                    deliverer.log("round-failed", reason=str(exc))
+                time.sleep(deliverer.timing["poll_sleep_secs"])
+            deliverer.log("stopped")
+            pidfile.remove(deliverer.state_dir)
+            return cli.EXIT_OK
+        finally:
+            os.close(lock_fd)
+
+    return cli.run_main(body, argv, stderr)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

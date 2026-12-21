@@ -1,0 +1,31 @@
+# Agent profiles: how to read one agent's terminal pane. Point profile.file at a copy of this file (or paste a
+# [profiles.<name>] table into the config) and pick one with profile.name. Patterns are Python regular expressions,
+# searched on each of the last tail_lines lines (a no-break space reads as a plain space). A prompt pattern may hold
+# a (?P<typed>...) group: an empty group or a placeholder match means the composer is empty (idle); other text means
+# someone has typed there and the tools never touch it. A busy pattern anywhere in the tail means the agent is working.
+
+[profiles.claude-code]
+busy_patterns = [
+  'esc to interrupt',
+  '^[│▌ ]{0,8}(?:Do you want to |Would you like to |Allow command\?|Approve )',
+]
+prompt_patterns = [
+  '^[│ ]{0,2}❯ ?(?P<typed>.*?)[ │]*$',
+  '^│ > ?(?P<typed>.*?)[ │]*$',
+]
+# A folded paste ("[Pasted text ...]") is someone's input, so it is not listed as a placeholder: it reads typed.
+placeholder_patterns = []
+tail_lines = 40
+
+[profiles.codex]
+busy_patterns = ['esc to interrupt']
+prompt_patterns = ['^› ?(?P<typed>.*)$']
+placeholder_patterns = ['Ask Codex to do anything']
+tail_lines = 40
+
+[profiles.generic-shell]
+# A plain shell: the prompt is the last line ending in "$ " or "# ". No busy marker: a running command shows no prompt.
+busy_patterns = []
+prompt_patterns = ['[$#] ?(?P<typed>.*)$']
+placeholder_patterns = []
+tail_lines = 5

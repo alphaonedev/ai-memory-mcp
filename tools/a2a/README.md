@@ -1,0 +1,191 @@
+# A2A helper tools
+
+Small Python programs that let any AI agent (any vendor, any terminal or none) send and receive ai-memory A2A
+messages. They need Python 3.12 or newer and nothing outside the standard library. Each program reads one config
+file, named by `--config` or the `A2A_CONFIG` environment variable. No host name, path, agent id, address, port, key
+or token is written in the source: every deployment value comes from that file or from the environment.
+
+| Program | What it does |
+|---|---|
+| `a2a_lane.py register` | register this agent (`ai-memory agents register`) |
+| `a2a_lane.py send` | send one message (`ai-memory notify`) |
+| `a2a_lane.py inbox` | list this agent's inbox, as text or JSON |
+| `send_file.py` | send a UTF-8 file as one message |
+| `inbox_read.py` | print one inbox message whole, by id |
+| `send_verified.py` | type one line into an idle agent and check that it was submitted |
+| `deliver.py` | the deliverer: hand each new inbox message to the agent through one transport |
+| `restart.py` | stop the running deliverer (pid plus start-time check) and start it again |
+
+Every program has `--help`, which lists each config key it reads. The exit codes are the same everywhere:
+0 is success, 1 is a runtime failure and 2 is a config or usage error. `send_file.py` and `inbox_read.py` add
+3 (unreadable file, unknown id). `send_verified.py` uses its own codes, listed in its `--help`.
+
+## Config schema
+
+TOML. A path ending in `.json` is read as JSON instead, with the same tables. An unknown section or key is an error.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `agent.id` | string | none | this agent's id; it must fully match `agent.id_pattern` |
+| `agent.type` | string | `agent` | passed to `agents register` |
+| `agent.capabilities` | list of strings | `[]` | passed to `agents register` |
+| `agent.id_pattern` | regex | `[A-Za-z0-9][A-Za-z0-9:._@-]{0,127}` | every agent id (own and target) must match it |
+| `memory.bin` | string | `ai-memory` | the ai-memory binary |
+| `memory.db` | absolute path | none | passed as `--db` |
+| `memory.key_dir` | absolute path | none | exported as `AI_MEMORY_KEY_DIR` |
+| `memory.db_passphrase_file` | absolute path | none | passed as `--db-passphrase-file` (the path, never the value) |
+| `paths.state_dir` | absolute path | none | seen ids, digest queue, pid file, logs (mode 0700) |
+| `paths.tmp_dir` | absolute path | none | triage scratch files and the children's `TMPDIR` |
+| `transport.kind` | string | `stdout` | `file`, `stdout`, `tmux`, `tmux-ssh` or `webhook` |
+| `transport.target` | string | none | tmux pane target |
+| `transport.tmux_bin` | string | `tmux` | tmux binary |
+| `transport.ssh_bin` | string | `ssh` | ssh binary |
+| `transport.ssh_host` | string | none | ssh destination for `tmux-ssh`; may not start with `-` |
+| `transport.ssh_options` | list of strings | `[]` | extra ssh arguments, one per item |
+| `transport.file_dir` | absolute path | none | directory for the `file` transport |
+| `transport.file_max_pending` | integer | 100 | the file channel reads busy at this many unread files |
+| `transport.webhook_url` | string | none | https URL; credentials in the URL are refused |
+| `transport.webhook_token_file` | absolute path | none | file holding the bearer token |
+| `transport.webhook_token_env` | string | none | name of the variable holding the bearer token |
+| `transport.webhook_allow_http` | bool | false | allow a plain `http` URL |
+| `profile.name` | string | none | the agent profile that reads the pane (`tmux`, `tmux-ssh`) |
+| `profile.file` | absolute path | none | a file of `[profiles.<name>]` tables (see `examples/profiles.toml`) |
+| `profiles.<name>` | table | none | an inline profile: `busy_patterns`, `prompt_patterns`, `placeholder_patterns`, `tail_lines` |
+| `triage.kind` | string | `none` | `none`, `jev` or `command` |
+| `triage.command` | list of strings | `[]` | the triage program's argv |
+| `triage.confidence_floor` | number 0..1 | 0.8 | a status answer below it is delivered at once |
+| `triage.noise_floor` | number 0..1 | 0.85 | a noise answer at or above it is logged, not typed |
+| `authority.senders` | list of strings | `[]` | attested senders that skip triage |
+| `authority.bypass_leads` | list of strings | `[]` | title leads (whole words, any case) that skip triage |
+| `authority.bypass_priority` | integer 1..10 | none | priorities at or above it skip triage |
+| `notify.priority` | integer 1..10 | 5 | default send priority |
+| `notify.tier` | string | `mid` | default send tier: `short`, `mid` or `long` |
+| `timing.*` | number | see `--help` | bounds and waits; each has a fixed lower and upper limit |
+
+`paths.state_dir`, `paths.tmp_dir` and `transport.file_dir` are refused under `/tmp`, `/var/tmp`, `/private/tmp`,
+`/dev/shm` and `/run`, before and after symlinks are followed.
+
+### Secrets
+
+A secret is only ever named by the file or the variable that holds it: `memory.db_passphrase_file`,
+`transport.webhook_token_file` or `transport.webhook_token_env`. The tools read it at the point of use. They never
+log it, print it, put it in an error message or pass it on a command line.
+
+### Triage
+
+Triage is optional and advisory. With `triage.kind = "none"` every message is delivered. With `jev` the deliverer
+runs `triage.command` with `--state-file`, `--questions` and `--format json` (scratch files in `paths.tmp_dir`,
+removed afterwards). With `command` it writes `{"state": ..., "question": ...}` to the program's stdin and reads
+`{"choice": "action"|"status"|"noise", "confidence": 0..1}`. A triage program that is missing, fails, times out,
+answers badly or is unsure always means "deliver". Status answers are folded into one digest line; noise answers are
+written (scrubbed) to `noise.log` in the state directory.
+
+### Sender trust
+
+The sender shown in a notice is the inbox row's `from` field. It is marked ` (claimed)` unless the row says the
+sender was attested. Only an attested sender in `authority.senders` skips triage.
+
+## Transports, one worked example each
+
+The common part of each example:
+
+```toml
+[agent]
+id = "builder-1"
+
+[memory]
+db = "/srv/agents/a2a.db"
+
+[paths]
+state_dir = "/srv/agents/builder-1/state"
+tmp_dir = "/srv/agents/builder-1/tmp"
+```
+
+### `tmux`: an agent in a tmux pane on this host
+
+```toml
+[transport]
+kind = "tmux"
+target = "work:0.1"
+
+[profile]
+name = "claude-code"
+file = "/srv/agents/profiles.toml"
+```
+
+`python3 -I deliver.py --config builder-1.toml` types `[A2A] from <sender> p<prio> id <id>: <title> | <content>`
+into pane `work:0.1` when the pane reads idle. The text goes in through a tmux paste buffer on stdin, never as a
+command argument, and is pasted only into an empty composer.
+
+### `tmux-ssh`: an agent in a tmux pane on another host
+
+```toml
+[transport]
+kind = "tmux-ssh"
+target = "work:0.1"
+ssh_host = "build-peer"               # a Host alias from your ssh config
+ssh_options = ["-o", "BatchMode=yes"]
+
+[profile]
+name = "codex"
+file = "/srv/agents/profiles.toml"
+```
+
+The local command is `ssh <options> -- build-peer '<quoted tmux command>'`. Every value in the remote command is
+quoted with `shlex`, and message text only travels on stdin.
+
+### `file`: an agent that reads a directory
+
+```toml
+[transport]
+kind = "file"
+file_dir = "/srv/agents/builder-1/inbox"
+file_max_pending = 50
+```
+
+Each notice is one `*.msg` file (mode 0600, written atomically). The agent deletes a file once it has read it. When
+50 files are waiting, the channel reads busy and the deliverer holds back.
+
+### `stdout`: a supervisor that reads a pipe
+
+```toml
+[transport]
+kind = "stdout"
+```
+
+`python3 -I deliver.py --config builder-1.toml --once` prints one notice per line and exits; without `--once` it
+keeps polling. Useful for a process supervisor, a log or a test.
+
+### `webhook`: a chat or HTTP endpoint
+
+```toml
+[transport]
+kind = "webhook"
+webhook_url = "https://hooks.example.net/a2a/builder-1"
+webhook_token_env = "BUILDER1_WEBHOOK_TOKEN"
+```
+
+Each notice is POSTed as `{"text": "..."}` with `Authorization: Bearer <token>` when a token is configured.
+Redirects are not followed (the token never goes to a host the config did not name). The URL comes only from the
+config file, never from a message.
+
+## Sending
+
+```sh
+python3 -I a2a_lane.py --config builder-1.toml send --to reviewer-2 --title "READY 1234" --payload "head abc123"
+python3 -I send_file.py --config builder-1.toml --to reviewer-2 --title "report" --file /srv/agents/report.md
+python3 -I a2a_lane.py --config builder-1.toml inbox --format json
+python3 -I inbox_read.py --config builder-1.toml --id <message id>
+```
+
+Sending runs `ai-memory notify` with the sender from `agent.id`. Every value is a separate argument; nothing is run
+through a shell.
+
+## Tests
+
+```sh
+python3 -I -m unittest discover -s tools/a2a/tests -t tools/a2a
+```
+
+The suite includes a source ratchet (`tests/literal_allowlist.json`): every literal in the tracked source must be
+listed there, so a host, a path or a token cannot slip in unnoticed.
