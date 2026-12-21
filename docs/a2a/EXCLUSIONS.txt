@@ -488,6 +488,7 @@ env_var AI_MEMORY_TEST_HOLD_IN_FLIGHT -- test-harness: read only by the test sui
 env_var AI_MEMORY_TEST_IN_FLIGHT_BUDGET_MS -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
 env_var AI_MEMORY_TEST_POSTGRES_URL -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
 env_var AI_MEMORY_TEST_RECALL_COST_10144_CHILD -- test-harness: read only by the test suite to inject faults or fixtures; never set in a deployment
+env_var AI_MEMORY_TEST_TIMING_BUDGET_MULT -- test-harness: read only in test and debug builds to widen hook timing budgets on slow runners; a release build never reads it
 env_var AI_MEMORY_TOOLS_VERBOSE -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
 env_var AI_MEMORY_TRANSCRIPT_CLASSIFY_ENABLED -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md
 env_var AI_MEMORY_UNSTAMPED_MUTATION -- not-a2a: general daemon setting with no agent-to-agent role; see docs/CONFIGURATION.md

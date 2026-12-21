@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import itertools
 import re
 import sys
 from dataclasses import dataclass, field
@@ -143,8 +144,15 @@ TOKEN_RE = re.compile(r"//|/\*|\b(?:br|r)(#*)\"|\bb\"|\"|'")
 STRING_BODY_RE = re.compile(r'(?:[^"\\]|\\.)*"', re.S)
 CHAR_RE = re.compile(r"'(?:[^'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.))'")
 CFG_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\(")
-NOT_GROUP_RE = re.compile(r"\bnot\s*\([^()]*\)")
-TEST_WORD_RE = re.compile(r"\btest\b")
+# One cfg token: an identifier, a plain string literal, or punctuation. Any
+# other text (a path, a number, a raw string, a macro variable) is unreadable.
+CFG_TOKEN_RE = re.compile(r"\s*(?:([A-Za-z_][A-Za-z0-9_]*)|\"((?:[^\"\\]|\\.)*)\"|([(),=]))")
+CFG_TEST = "test"
+CFG_COMBINATORS = frozenset({"all", "any", "not"})
+CFG_LITERALS = {"true": True, "false": False}
+MAX_CFG_TOKENS = 512
+MAX_CFG_DEPTH = 32
+MAX_CFG_ATOMS = 8  # free predicates besides `test`; 2**8 assignments at most
 PATH_ATTR_RE = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]')
 BODY_START_RE = re.compile(r"[{;(]")
 ITEM_TOKEN_RE = re.compile(r"[()\[\]{};]")
@@ -395,21 +403,156 @@ def skip_attributes(skel: str, pos: int) -> int:
         return pos
 
 
-def is_test_cfg(attr: str) -> bool:
-    return TEST_WORD_RE.search(NOT_GROUP_RE.sub(" ", attr)) is not None
+class CfgUnreadable(Exception):
+    """A cfg condition the evaluator cannot read fully; the item counts as production."""
+
+
+# A parsed cfg condition: ("atom", key) | ("const", bool) | ("all" | "any", [nodes]) | ("not", [node]).
+CfgNode = tuple[str, object]
+
+
+def cfg_tokens(text: str) -> list[tuple[str, str]]:
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    size = len(text)
+    while pos < size:
+        found = CFG_TOKEN_RE.match(text, pos)
+        if found is None:
+            if text[pos:].strip():
+                raise CfgUnreadable("unreadable text")
+            break
+        if found.group(1) is not None:
+            tokens.append(("ident", found.group(1)))
+        elif found.group(2) is not None:
+            tokens.append(("str", found.group(2)))
+        else:
+            tokens.append(("punct", found.group(3)))
+        if len(tokens) > MAX_CFG_TOKENS:
+            raise CfgUnreadable("too many tokens")
+        pos = found.end()
+    return tokens
+
+
+def cfg_parse(tokens: list[tuple[str, str]]) -> CfgNode:
+    cursor = 0
+
+    def peek() -> tuple[str, str] | None:
+        return tokens[cursor] if cursor < len(tokens) else None
+
+    def take() -> tuple[str, str]:
+        nonlocal cursor
+        token = peek()
+        if token is None:
+            raise CfgUnreadable("unexpected end")
+        cursor += 1
+        return token
+
+    def predicate(depth: int) -> CfgNode:
+        if depth > MAX_CFG_DEPTH:
+            raise CfgUnreadable("nesting too deep")
+        kind, value = take()
+        if kind != "ident":
+            raise CfgUnreadable("predicate is not a name")
+        following = peek()
+        if following == ("punct", "="):
+            take()
+            kind_value, text = take()
+            if kind_value != "str":
+                raise CfgUnreadable("key value is not a string")
+            return ("atom", f'{value}="{text}"')
+        if following == ("punct", "("):
+            if value not in CFG_COMBINATORS:
+                raise CfgUnreadable("unknown predicate function")
+            take()
+            children: list[CfgNode] = []
+            while peek() != ("punct", ")"):
+                children.append(predicate(depth + 1))
+                if peek() == ("punct", ","):
+                    take()
+                elif peek() != ("punct", ")"):
+                    raise CfgUnreadable("list item not followed by `,` or `)`")
+            take()
+            if value == "not" and len(children) != 1:
+                raise CfgUnreadable("not() takes one predicate")
+            return (value, children)
+        if value in CFG_COMBINATORS:
+            raise CfgUnreadable("combinator without a list")
+        if value in CFG_LITERALS:
+            return ("const", CFG_LITERALS[value])
+        return ("atom", value)
+
+    node = predicate(0)
+    if cursor != len(tokens):
+        raise CfgUnreadable("text after the predicate")
+    return node
+
+
+def cfg_atoms(node: CfgNode, into: set[str]) -> None:
+    kind, value = node
+    if kind == "atom":
+        into.add(str(value))
+    elif kind in CFG_COMBINATORS:
+        for child in value:  # type: ignore[union-attr]
+            cfg_atoms(child, into)
+
+
+def cfg_eval(node: CfgNode, truth: dict[str, bool]) -> bool:
+    kind, value = node
+    if kind == "atom":
+        return truth[str(value)]
+    if kind == "const":
+        return bool(value)
+    children: list[CfgNode] = value  # type: ignore[assignment]
+    if kind == "all":
+        return all(cfg_eval(child, truth) for child in children)
+    if kind == "any":
+        return any(cfg_eval(child, truth) for child in children)
+    return not cfg_eval(children[0], truth)
+
+
+def cfg_is_test_only(condition: str) -> bool:
+    """True only when ``condition`` holds for some values with ``test`` true and never with it false.
+
+    decision: evaluate the cfg expression tree with unknown-means-production over
+    pattern-matching `not(...)`, because the pattern mis-read 22 production
+    attributes and hid a shipped env var. Every other predicate is treated as a
+    free boolean (a superset of what the compiler can set), so a condition the
+    real targets could reach without `test` is never read as test-only.
+    """
+    try:
+        node = cfg_parse(cfg_tokens(condition))
+    except CfgUnreadable:
+        return False
+    atoms: set[str] = set()
+    cfg_atoms(node, atoms)
+    if CFG_TEST not in atoms:
+        return False
+    others = sorted(atoms - {CFG_TEST})
+    if len(others) > MAX_CFG_ATOMS:
+        return False
+    reachable_with_test = False
+    for values in itertools.product((False, True), repeat=len(others)):
+        truth = dict(zip(others, values))
+        truth[CFG_TEST] = False
+        if cfg_eval(node, truth):
+            return False
+        truth[CFG_TEST] = True
+        reachable_with_test = reachable_with_test or cfg_eval(node, truth)
+    return reachable_with_test
 
 
 def strip_test_regions(rust: RustFile) -> list[str]:
-    """Blank every ``#[cfg(test)]`` item; return names of test-only ``mod x;`` declarations."""
+    """Blank every test-only ``#[cfg(...)]`` item; return names of test-only ``mod x;`` declarations."""
     ranges: list[tuple[int, int]] = []
     declared: list[str] = []
     for attr in CFG_ATTR_RE.finditer(rust.skel):
         open_paren = attr.end() - 1
         close_paren = match_close(rust.skel, open_paren)
-        if not is_test_cfg(rust.skel[open_paren : close_paren + 1]):
-            continue
         bracket_close = rust.skel.find("]", close_paren)
-        if bracket_close < 0:
+        if bracket_close < 0 or rust.skel[close_paren + 1 : bracket_close].strip():
+            continue
+        # Read the condition from the code text: literal contents (feature names) matter.
+        if not cfg_is_test_only(rust.code[open_paren + 1 : close_paren]):
             continue
         body_start = skip_attributes(rust.skel, bracket_close + 1)
         end = item_end(rust.skel, body_start)
