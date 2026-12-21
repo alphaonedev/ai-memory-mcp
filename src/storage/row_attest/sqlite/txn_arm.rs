@@ -606,3 +606,65 @@ pub(super) fn arm(conn: &Connection, who: &Signer, source: SignerSource) -> Resu
 pub(crate) fn restore_post_recovery_funnel(conn: &Connection) -> Result<()> {
     disarm_and_reconcile_funnel(conn)
 }
+
+/// #10801 — execute `ai-memory reown` on a SQLite connection with a
+/// transaction-scoped `#10040` session signer verified against `_agents.pubkey`
+/// and the out-of-database trust anchor (never mutating the process-global
+/// `SESSION_SIGNER` `OnceLock`).
+///
+/// On `dry_run`, the signing key, bound-key match, and anchor consistency are
+/// still verified, then the read transaction rolls back without arming or
+/// writing. On a live run, `UPDATE memories`, trigger-emitted
+/// `row_attestations` rows, and the `memory.reowned` `signed_events` row all
+/// commit atomically inside one [`TxnArmed`] transaction; any error or panic
+/// rolls back everything and reconciles the connection funnel.
+///
+/// # Errors
+///
+/// Invalid `--to` agent id, record-stop refusal, bound-key/anchor refusal,
+/// cutover/trigger error, or storage failure.
+pub fn reown_with_signing_key(
+    conn: &Connection,
+    namespace: Option<&str>,
+    to_id: &str,
+    select: crate::storage::ReownSelect,
+    dry_run: bool,
+    actor: &str,
+    signing_key: &ed25519_dalek::SigningKey,
+) -> Result<crate::storage::ReownReport> {
+    crate::storage::embeddings_space::validate_reown_to_id(to_id)?;
+    if !dry_run {
+        crate::storage::record_stop::gate_storage_conn(conn)?;
+    }
+
+    let (owner_filter, mut report) =
+        crate::storage::embeddings_space::reown_plan(conn, namespace, select, dry_run)?;
+    let txn = crate::storage::connection::WriteTxn::begin(conn)?;
+    let proof = match BoundArmProof::verify_in_tx(&txn, actor, signing_key) {
+        Ok(p) => p,
+        Err(err) => {
+            txn.rollback();
+            return Err(err);
+        }
+    };
+    if dry_run {
+        txn.rollback();
+        return Ok(report);
+    }
+
+    let armed = TxnArmed::arm_with_bound_proof(txn, proof)?;
+    let rewritten = crate::storage::embeddings_space::reown_in_tx(
+        armed.conn(),
+        namespace,
+        to_id,
+        select,
+        &owner_filter,
+        actor,
+    )?;
+    armed.commit()?.into_result()?;
+    crate::storage::embeddings_space::log_reown_completed(
+        namespace, to_id, select, rewritten, actor,
+    );
+    report.rewritten = rewritten;
+    Ok(report)
+}

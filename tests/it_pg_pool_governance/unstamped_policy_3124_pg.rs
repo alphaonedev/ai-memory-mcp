@@ -418,6 +418,7 @@ async fn pg_reown_bare_default_adopts_unowned_and_never_touches_owned_3694_body(
         yes: false,
         store_url: None,
         json,
+        signing_key_file: None,
     };
     let run = |args: ai_memory::cli::reown::ReownArgs| {
         let store = &store;

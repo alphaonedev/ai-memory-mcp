@@ -74,6 +74,7 @@ fn bare_args(ns: &str, to: &str) -> ReownArgs {
         yes: false,
         store_url: None,
         json: false,
+        signing_key_file: None,
     }
 }
 
@@ -374,4 +375,33 @@ fn cli_reown_dry_run_human_text() {
         "bare default leaves the owned row: {s}"
     );
     assert!(s.contains("select: only_unowned"), "got: {s}");
+}
+
+#[test]
+fn cli_reown_parses_signing_key_file_flag_10801() {
+    use clap::Parser as _;
+    #[derive(clap::Parser)]
+    struct Wrap {
+        #[command(flatten)]
+        args: ReownArgs,
+    }
+    let bare = Wrap::try_parse_from(["x", "--namespace", "n", "--to", "b"])
+        .expect("parses bare")
+        .args;
+    assert_eq!(bare.signing_key_file, None);
+    let with_key = Wrap::try_parse_from([
+        "x",
+        "--namespace",
+        "n",
+        "--to",
+        "b",
+        "--signing-key-file",
+        "/var/empty/reown.key",
+    ])
+    .expect("parses with signing key file")
+    .args;
+    assert_eq!(
+        with_key.signing_key_file,
+        Some(std::path::PathBuf::from("/var/empty/reown.key"))
+    );
 }
