@@ -131,7 +131,7 @@ fn authorize_namespace_standard_owner(
         || recorded_owner == sentinels::SYSTEM_PRINCIPAL;
     if !is_unowned && recorded_owner != caller {
         tracing::warn!(
-            target: crate::handlers::AUTHZ_TRACE_TARGET,
+            target: crate::models::layer_consts::AUTHZ_TRACE_TARGET,
             standard = %mem.id,
             "namespace-standard owner-gate refusal: {refusal}: caller {caller} != owner {recorded_owner}"
         );
@@ -225,7 +225,7 @@ pub(super) fn check_clear_standard_owner_gate(
                     // refusal the caller reads is the bare SSOT const (the
                     // same one the SAL adapters put in `PermissionDenied`).
                     tracing::warn!(
-                        target: crate::handlers::AUTHZ_TRACE_TARGET,
+                        target: crate::models::layer_consts::AUTHZ_TRACE_TARGET,
                         "namespace-standard owner-gate refusal: {} on {namespace}: caller {caller} != owner {recorded_owner}",
                         crate::OP_CLEAR_NAMESPACE_STANDARD
                     );

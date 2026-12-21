@@ -34,6 +34,7 @@ pub mod memory;
 pub mod memory_delta;
 pub mod namespace;
 pub mod owner_stamp;
+pub mod page_limits;
 pub mod peer_posture;
 pub(crate) mod protocol_names;
 pub mod pubkey_history;

@@ -25,9 +25,9 @@
 use crate::mcp::param_names;
 use serde_json::{Value, json};
 
-use crate::cli::commands::export_reflections::{self, ExportFormat};
 #[cfg(test)]
 use crate::db;
+use crate::hooks::post_reflect::export_helpers::{self as export_reflections, ExportFormat};
 use crate::models::MemoryKind;
 #[cfg(test)]
 pub(crate) use crate::storage::sqlite_reflection_export::row_identity_mismatch_msg;

@@ -39,7 +39,7 @@ use crate::storage::decontaminate::{
 /// Default page size for `quarantine list`. A quarantine backlog under a
 /// federation storm can be large, and an unbounded operator read is its own
 /// availability hazard; the operator raises it with `--limit` when needed.
-pub const DEFAULT_LIST_LIMIT: i64 = 100;
+pub use crate::models::vocab::QUARANTINE_DEFAULT_LIST_LIMIT as DEFAULT_LIST_LIMIT;
 
 /// `ai-memory quarantine` — operator inspection + release of quarantined and
 /// contaminated rows.

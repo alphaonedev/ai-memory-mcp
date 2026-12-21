@@ -9,10 +9,7 @@ pub const MIGRATE_COPIED_TABLES: &[&str] = &["memories", "memory_links", "archiv
 /// Shared reason text for SQLite FTS5 internal shadow tables in
 /// [`MIGRATE_OMITTED_TABLES_ALLOWLIST`].
 pub(super) const FTS5_SHADOW_REASON: &str = "SQLite FTS5 internal shadow table";
-/// Table name for `attested_write_ledger` (shared across migrate allowlist and schema checks).
-pub(crate) const TABLE_ATTESTED_WRITE_LEDGER: &str = "attested_write_ledger";
-/// Table name for `pending_actions` (shared across migrate allowlist and schema checks).
-pub(crate) const TABLE_PENDING_ACTIONS: &str = "pending_actions";
+pub(crate) use crate::store::sal_sql_consts::{TABLE_ATTESTED_WRITE_LEDGER, TABLE_PENDING_ACTIONS};
 
 /// #9946 — Explicit allowlist of store tables NOT copied by [`migrate`], each
 /// with its architectural reason or open tracking issue. Every table present in

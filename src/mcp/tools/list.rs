@@ -85,7 +85,12 @@ pub(super) fn handle_list(
     // return more rows than the operator's OOM guard permits. Unseeded
     // raw-library reads yield the compiled `MAX_BULK_SIZE`, so the historical
     // 200-row default is unchanged.
-    handle_list_capped(conn, params, caller, crate::max_page_size())
+    handle_list_capped(
+        conn,
+        params,
+        caller,
+        crate::models::page_limits::max_page_size(),
+    )
 }
 
 /// #3040 — inner list handler with the operator's page-size cap threaded in

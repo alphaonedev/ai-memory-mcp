@@ -137,7 +137,7 @@ pub(super) async fn execute_postgres_recall(
             // the FILTERED set so a memory the caller filtered out by
             // provenance does not leak through to the access_count
             // ladder.
-            let scored_pairs = crate::cli::recall::apply_form4_recall_filters(
+            let scored_pairs = crate::models::recall_filters::apply_form4_recall_filters(
                 scored_pairs,
                 has_citations,
                 source_uri_prefix,
