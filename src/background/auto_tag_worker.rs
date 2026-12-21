@@ -187,7 +187,7 @@ async fn apply_auto_tag_job(app: &AppState, job: AutoTagJob) {
     {
         Ok(Ok(tags)) => tags
             .into_iter()
-            .take(crate::handlers::http::AUTO_TAG_MAX_TAGS)
+            .take(crate::models::runtime_types::AUTO_TAG_MAX_TAGS)
             .collect::<Vec<String>>(),
         Ok(Err(e)) => {
             // #9213 — one structured WARN (memory id, hook, reason code; never
@@ -213,7 +213,9 @@ async fn apply_auto_tag_job(app: &AppState, job: AutoTagJob) {
 
     let applied = match app.storage_backend {
         #[cfg(feature = "sal")]
-        crate::handlers::StorageBackend::Postgres => apply_tags_postgres(app, &job, &tags).await,
+        crate::models::runtime_types::StorageBackend::Postgres => {
+            apply_tags_postgres(app, &job, &tags).await
+        }
         _ => apply_tags_sqlite(app, &job, &tags).await,
     };
     if applied {
