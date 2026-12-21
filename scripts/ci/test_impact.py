@@ -189,6 +189,9 @@ FOUNDATIONAL_PATTERNS = (
         f"{SRC_DIR}/models/{name}"
         for name in ("mcp_names.rs", "tool_names.rs", "subsystem_consts.rs")
     ),
+    f"{SRC_DIR}/models/security_floor_flags.rs",
+    f"{SRC_DIR}/models/reflection_cap.rs",
+    f"{SRC_DIR}/models/dequarantine.rs",
     # HTTP topology (every handler depends on transport)
     "src/handlers/transport.rs", f"{SRC_DIR}/handlers/transport/*", "src/handlers/mod.rs",
     "src/handlers/http.rs",

@@ -52,7 +52,12 @@ CERT_DOC = "docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md"
 FLOOR_BUILD_GIB = 120
 FLOOR_ROOT_GIB = 60
 
-# Batch-6 baseline (cert-385da3a05/test-results.txt). A difference is logged as COUNT_DIFF, never silently accepted.
+# Current tree count (#4630 LOW L1 split): `enterprise_federation_posture` (13)
+# matches 10 in that module + 1 in effective_policy.rs + 2 substring-matching
+# fns in daemon_runtime::enterprise_posture::tests_pg_and_gate;
+# `daemon_runtime::enterprise_posture` holds 49 default / 52 sal-postgres tests
+# (all 3 sal-postgres-gated tests: pg_probe + 2 in tests_pg_and_gate).
+# Union: 13+49-2 = 60 default, 13+52-2 = 63 sal-postgres.
 BINS = {
     "boot_fail_closed_config_3166": 15,
     "doctor_posture_exit_code_3003": 2,
@@ -63,9 +68,14 @@ BINS = {
     "federation_write_ns_scope_2447": 6,
     "posture_control15_pg_resolution_3106": 3,
 }
-LIBS = {"enterprise_federation_posture": 37, "federation::peer_posture": 5, "cli::backup::tests": 81}
+LIBS = {
+    "enterprise_federation_posture": 13,
+    "daemon_runtime::enterprise_posture": 49,
+    "federation::peer_posture": 5,
+    "cli::backup::tests": 81,
+}
 PG_BIN = ("posture_control15_pg_resolution_3106", 4)
-PG_LIB = ("enterprise_federation_posture", 39)
+PG_LIB = ("daemon_runtime::enterprise_posture", 52)
 RESULT_RE = re.compile(r"^test result: (\w+)\. (\d+) passed; (\d+) failed", re.M)
 
 
