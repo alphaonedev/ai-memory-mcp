@@ -129,7 +129,13 @@
     "path": "src/wake_client/mod.rs",
     "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
     "mode": "rust-production-tokens",
-    "sha256": "5ebacec88ffa48cc4c8200a9bbac56f25f98d1313a3f4e89b62958e2f49dc03c"
+    "sha256": "013f98288c7033e5e9cfff090e12587950cdafad5bdea8ad77211c06328da69f"
+  },
+  {
+    "path": "src/wake_client/mod_tests.rs",
+    "role": "Unit tests extracted verbatim from src/wake_client/mod.rs (#![cfg(test)]); exercises client config, SeqTracker, coalescing, and no-hub backstop; never writes memory.",
+    "mode": "rust-production-tokens",
+    "sha256": "eb74ed1ba719fae61723fc6850a1697f044297f22c17663382415aef517058b4"
   },
   {
     "path": "src/wake_client/session.rs",
