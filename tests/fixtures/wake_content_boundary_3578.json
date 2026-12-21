@@ -135,7 +135,13 @@
     "path": "src/wake_client/session.rs",
     "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
     "mode": "rust-production-tokens",
-    "sha256": "448e67401b9a98a2c9acd7de8c1ef3b56d801b2730fc3b1306cc2e640fd919eb"
+    "sha256": "afd92a09e0bc494fa728b53abeb28cbc494c50baa9c96216e2b39a1eaa5b15dd"
+  },
+  {
+    "path": "src/wake_client/session/session_tests.rs",
+    "role": "Unit tests split verbatim from src/wake_client/session.rs (#3578/#3641/#3470); cfg(test)-only, no production code.",
+    "mode": "rust-production-tokens",
+    "sha256": "a660881b0fc3e8a265400a5d612a29eb04e76ff56c7a79b20f5ab38092162557"
   },
   {
     "path": "src/wake_sink/boot.rs",
