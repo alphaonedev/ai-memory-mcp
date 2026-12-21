@@ -95,9 +95,9 @@ impl SynchronousLevel {
     #[must_use]
     pub const fn fsync_cadence(self) -> &'static str {
         match self {
-            Self::Off => "never (OS write-back only)",
+            Self::Off => crate::write_receipt::FSYNC_CADENCE_OFF,
             Self::Normal => "per-checkpoint",
-            Self::Full | Self::Extra => "per-commit",
+            Self::Full | Self::Extra => crate::write_receipt::FSYNC_CADENCE_PER_COMMIT,
         }
     }
 

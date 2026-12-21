@@ -543,6 +543,10 @@ enum CidResolution {
     Mismatch(&'static str),
 }
 
+pub(super) fn read_endpoint_cid_ctx(label: &str, end_name: &str) -> String {
+    format!("import {label}: read {end_name} cid")
+}
+
 /// Resolve one endpoint's lineage-mirror CID (#2215 / #10386 / #9487):
 /// - If the bundle carries a CID: probe `memories.cid` then `archived_memories.cid`
 ///   (for an `archived_memories` row with `cid IS NULL` per `#2385`,
@@ -581,7 +585,7 @@ fn resolve_cid(
     };
     if let Some(cid) = carried {
         let presence = crate::storage::read_memory_cid_presence(conn, endpoint)
-            .with_context(|| format!("import {}: read {end_name} cid", row.label(table)))?;
+            .with_context(|| read_endpoint_cid_ctx(&row.label(table), end_name))?;
         return Ok(match presence {
             crate::storage::StoredMemoryCid::Absent => CidResolution::Value(Some(cid.to_string())),
             crate::storage::StoredMemoryCid::Present(Some(stored)) if stored == cid => {
@@ -594,7 +598,7 @@ fn resolve_cid(
         return Ok(CidResolution::Value(None));
     }
     let cid = match crate::storage::read_memory_cid_presence(conn, endpoint)
-        .with_context(|| format!("import {}: read {end_name} cid", row.label(table)))?
+        .with_context(|| read_endpoint_cid_ctx(&row.label(table), end_name))?
     {
         crate::storage::StoredMemoryCid::Present(cid) => cid,
         crate::storage::StoredMemoryCid::Absent => None,

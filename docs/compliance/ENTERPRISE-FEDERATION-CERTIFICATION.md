@@ -2511,3 +2511,22 @@ ruling, ratified under adversarial review.
 - path: src/models/federation_store_dto.rs
 - path: src/storage/sqlite_federation_helpers.rs
 - path: src/store/sal_reflect/fed_helpers.rs
+
+### Amendment 2026-12-21
+
+- id: AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS
+- id: AI_MEMORY_FED_CERT_PEER_BINDING
+- id: AI_MEMORY_FED_REQUIRE_POLICY_CURRENT
+- path: src/federation/erasure_outbox.rs
+- path: src/federation/pull_cursor.rs
+- path: src/federation/sync/broadcast_control.rs
+- path: src/federation/sync/broadcast_memory.rs
+- path: src/handlers/federation_receive/auth_gates.rs
+- path: src/handlers/federation_receive/pending_scope.rs
+- path: src/handlers/federation_receive/push_coordination.rs
+- path: src/handlers/federation_receive/push_memories.rs
+- path: src/handlers/federation_signing_check/push_graph.rs
+- path: src/handlers/federation_signing_check/push_memories.rs
+- path: src/handlers/federation_signing_check/verify.rs
+- path: src/models/reflection_cap.rs
+- path: src/models/security_floor_flags.rs

@@ -25,6 +25,12 @@ pub const QUORUM_N_FIELD: &str = "quorum_n";
 /// (#3555).
 pub const QUORUM_REQUIRED_FIELD: &str = "quorum_required";
 
+/// Canonical `fsync_cadence` label when fsync is disabled (pm-v3.1 literal gate).
+pub(crate) const FSYNC_CADENCE_OFF: &str = "never (OS write-back only)";
+
+/// Canonical `fsync_cadence` label for per-commit fsync (pm-v3.1 literal gate).
+pub(crate) const FSYNC_CADENCE_PER_COMMIT: &str = "per-commit";
+
 /// Evidence declared in a write response. Never persisted on a memory row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WriteDurability {
@@ -82,9 +88,9 @@ impl WriteDurability {
             bail!("unrecognised PostgreSQL synchronous_commit setting");
         }
         let cadence = match (fsync, synchronous_commit) {
-            ("off", _) => "never (OS write-back only)",
+            ("off", _) => FSYNC_CADENCE_OFF,
             ("on", "off") => "asynchronous WAL flush",
-            ("on", "local" | "on" | "remote_write" | "remote_apply") => "per-commit",
+            ("on", "local" | "on" | "remote_write" | "remote_apply") => FSYNC_CADENCE_PER_COMMIT,
             _ => bail!("unrecognised PostgreSQL commit durability settings"),
         };
         Ok(Self::local(cadence))

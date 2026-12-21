@@ -219,7 +219,9 @@ fn resolve_cid(
     };
     if let Some(cid) = carried {
         let presence = crate::storage::read_memory_cid_presence(conn, endpoint)
-            .with_context(|| format!("import {}: read {end_name} cid", row.label(table)))?;
+            .with_context(|| {
+                super::sqlite_link_restore::read_endpoint_cid_ctx(&row.label(table), end_name)
+            })?;
         return Ok(match presence {
             crate::storage::StoredMemoryCid::Absent => CidResolution::Value(Some(cid.to_string())),
             crate::storage::StoredMemoryCid::Present(Some(stored)) if stored == cid => {
@@ -231,9 +233,9 @@ fn resolve_cid(
     if matches!(table, LinkTable::Archived { .. }) || !crate::config::lineage_dag_enabled() {
         return Ok(CidResolution::Value(None));
     }
-    let cid = match crate::storage::read_memory_cid_presence(conn, endpoint)
-        .with_context(|| format!("import {}: read {end_name} cid", row.label(table)))?
-    {
+    let cid = match crate::storage::read_memory_cid_presence(conn, endpoint).with_context(|| {
+        super::sqlite_link_restore::read_endpoint_cid_ctx(&row.label(table), end_name)
+    })? {
         crate::storage::StoredMemoryCid::Present(cid) => cid,
         crate::storage::StoredMemoryCid::Absent => None,
     };

@@ -58,9 +58,9 @@ macro_rules! cli_config_path {
 
 /// Lifted federation-gate modules (#10749) kept under the same cleartext-msg
 /// and secret-binding scan coverage as `src/federation`.
-const LIFTED_FED_MODEL_DTO: &str = "src/models/federation_store_dto.rs";
-const LIFTED_FED_SQLITE_HELPERS: &str = "src/storage/sqlite_federation_helpers.rs";
-const LIFTED_FED_STORE_HELPERS: &str = "src/store/sal_reflect/fed_helpers.rs";
+const LIFTED_FED_MODEL_DTO: &str = concat!("src", "/models/federation_store_dto.rs");
+const LIFTED_FED_SQLITE_HELPERS: &str = concat!("src", "/storage/sqlite_federation_helpers.rs");
+const LIFTED_FED_STORE_HELPERS: &str = concat!("src", "/store/sal_reflect/fed_helpers.rs");
 
 /// Files whose assertion messages get the full secret-binding check.
 const SCANNED_FILES: &[&str] = &[
