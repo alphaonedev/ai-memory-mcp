@@ -299,3 +299,214 @@ fn run_propagates_open_error_for_non_existent_db_with_unwritable_parent() {
         "expected context, got: {chain}"
     );
 }
+
+struct FailAfterWriter {
+    remaining: usize,
+}
+
+impl std::io::Write for FailAfterWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.remaining == 0 {
+            return Err(std::io::Error::other("injected stdout failure"));
+        }
+        self.remaining -= 1;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn render_preview_flags_unsigned_enabled_row_as_inert_unsigned_3430() {
+    let signing = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+    let pk = signing.verifying_key();
+    let row = preview_rule("R001", r#"{"glob":"/tmp/**"}"#, true);
+    let mut so = Vec::<u8>::new();
+    let mut se = Vec::<u8>::new();
+    let mut out = CliOutput::from_std(&mut so, &mut se);
+    render_preview(&mut out, std::slice::from_ref(&row), &[], Some(&pk)).unwrap();
+    drop(out);
+    let stdout = String::from_utf8(so).unwrap();
+    assert!(
+        stdout.contains("inert-unsigned/will-repair"),
+        "got: {stdout}"
+    );
+}
+
+#[test]
+fn render_preview_propagates_stdout_write_errors() {
+    let preview = vec![preview_rule("R001", r#"{"glob":"/tmp/**"}"#, false)];
+    let missing = vec!["R002".to_string()];
+    for remaining in 0..4 {
+        let mut fw = FailAfterWriter { remaining };
+        let mut se = Vec::<u8>::new();
+        let mut out = CliOutput::from_std(&mut fw, &mut se);
+        let err = render_preview(&mut out, &preview, &missing, None)
+            .expect_err("expected stdout write error");
+        assert!(
+            err.to_string().contains("injected stdout failure"),
+            "remaining={remaining} err={err}"
+        );
+    }
+}
+
+#[test]
+fn install_defaults_reports_load_seed_rule_error_on_empty_db() {
+    let _g = env_lock();
+    let _no_pubkey = crate::governance::rules_store::force_no_operator_pubkey_for_test();
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("empty.db");
+    let _conn = rusqlite::Connection::open(&db_path).unwrap();
+    drop(_conn);
+    let mut so = Vec::<u8>::new();
+    let mut se = Vec::<u8>::new();
+    let mut out = CliOutput::from_std(&mut so, &mut se);
+    let err = run(&db_path, yes_args(), &mut out).expect_err("missing table must fail");
+    assert!(
+        format!("{err:#}").contains("install-defaults: load seed rule R001"),
+        "{err:#}"
+    );
+}
+
+#[test]
+fn install_defaults_reports_enable_error_context_when_update_blocked() {
+    let _g = env_lock();
+    let _no_pubkey = crate::governance::rules_store::force_no_operator_pubkey_for_test();
+    let (_dir, db_path) = fresh_db();
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER block_rule_upd BEFORE UPDATE ON governance_rules \
+             BEGIN SELECT RAISE(ABORT, 'rule update blocked'); END;",
+        )
+        .unwrap();
+    }
+    let mut so = Vec::<u8>::new();
+    let mut se = Vec::<u8>::new();
+    let mut out = CliOutput::from_std(&mut so, &mut se);
+    let err = run(&db_path, yes_args(), &mut out).expect_err("blocked update must fail");
+    assert!(
+        format!("{err:#}").contains("install-defaults: enable R001"),
+        "{err:#}"
+    );
+}
+
+fn setup_signed_seed_db(
+    key_dir: &std::path::Path,
+    db_path: &std::path::Path,
+    flip_r001_enabled_inert: bool,
+) -> String {
+    use base64::Engine;
+    use ed25519_dalek::{Signer, SigningKey};
+    use std::os::unix::fs::PermissionsExt;
+
+    let sk = SigningKey::from_bytes(&[0x42u8; 32]);
+    let pk = sk.verifying_key();
+    let key_path = key_dir.join("operator.key");
+    std::fs::write(&key_path, sk.to_bytes()).unwrap();
+    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let conn = crate::db::open(db_path).unwrap();
+    for id in SEED_RULE_IDS {
+        if let Some(mut row) = rules_store::get(&conn, id).unwrap() {
+            row.enabled = false;
+            row.attest_level = rules_store::OPERATOR_SIGNED_ATTEST_LEVEL.to_string();
+            let canonical = rules_store::canonical_bytes_for_signing(&row).unwrap();
+            let sig = sk.sign(&canonical).to_bytes().to_vec();
+            conn.execute(
+                "UPDATE governance_rules SET enabled = 0, attest_level = ?1, signature = ?2 WHERE id = ?3",
+                params![rules_store::OPERATOR_SIGNED_ATTEST_LEVEL, sig, id],
+            )
+            .unwrap();
+        }
+    }
+    if flip_r001_enabled_inert {
+        conn.execute(
+            "UPDATE governance_rules SET enabled = 1 WHERE id = 'R001'",
+            [],
+        )
+        .unwrap();
+    }
+    base64::engine::general_purpose::STANDARD.encode(pk.to_bytes())
+}
+
+#[test]
+fn install_defaults_human_mode_repairs_enabled_inert_row_and_propagates_signed_error() {
+    let _g = env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let key_dir = dir.path().join("keys");
+    std::fs::create_dir_all(&key_dir).unwrap();
+    let db_path = dir.path().join("signed.db");
+    let pub_b64 = setup_signed_seed_db(&key_dir, &db_path, true);
+    // SAFETY: serialized under env_lock().
+    unsafe { std::env::set_var("AI_MEMORY_OPERATOR_PUBKEY", &pub_b64) };
+    struct ClearGuard;
+    impl Drop for ClearGuard {
+        fn drop(&mut self) {
+            unsafe { std::env::remove_var("AI_MEMORY_OPERATOR_PUBKEY") };
+        }
+    }
+    let _clear = ClearGuard;
+
+    let args = InstallDefaultsArgs {
+        yes: true,
+        json: false,
+        key_dir: Some(key_dir.clone()),
+    };
+    let mut so = Vec::<u8>::new();
+    let mut se = Vec::<u8>::new();
+    let mut out = CliOutput::from_std(&mut so, &mut se);
+    run(&db_path, args.clone(), &mut out).unwrap();
+    drop(out);
+    let stdout = String::from_utf8(so).unwrap();
+    assert!(stdout.contains("re-signed:"), "got: {stdout}");
+    assert!(stdout.contains("repaired:"), "got: {stdout}");
+    assert!(stdout.contains("R001"), "got: {stdout}");
+
+    // Blocked UPDATE on signed path surfaces the signed-enable context.
+    let db2 = dir.path().join("signed_blocked.db");
+    let _ = setup_signed_seed_db(&key_dir, &db2, false);
+    {
+        let conn = rusqlite::Connection::open(&db2).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER block_signed_upd BEFORE UPDATE ON governance_rules \
+             BEGIN SELECT RAISE(ABORT, 'signed blocked'); END;",
+        )
+        .unwrap();
+    }
+    let mut so2 = Vec::<u8>::new();
+    let mut se2 = Vec::<u8>::new();
+    let mut out2 = CliOutput::from_std(&mut so2, &mut se2);
+    let err = run(&db2, args, &mut out2).expect_err("blocked signed enable must fail");
+    assert!(
+        format!("{err:#}").contains("signed enable for R001"),
+        "{err:#}"
+    );
+}
+
+#[test]
+fn install_defaults_propagates_stdout_write_errors() {
+    let _g = env_lock();
+    let _no_pubkey = crate::governance::rules_store::force_no_operator_pubkey_for_test();
+    for (json, remaining) in [(true, 0), (false, 0), (false, 2)] {
+        let (_dir, db_path) = fresh_db();
+        let mut fw = FailAfterWriter { remaining };
+        let mut se = Vec::<u8>::new();
+        let mut out = CliOutput::from_std(&mut fw, &mut se);
+        let err = run(
+            &db_path,
+            InstallDefaultsArgs {
+                yes: true,
+                json,
+                key_dir: None,
+            },
+            &mut out,
+        )
+        .expect_err("expected stdout write error");
+        assert!(
+            err.to_string().contains("injected stdout failure"),
+            "json={json} rem={remaining} err={err}"
+        );
+    }
+}
