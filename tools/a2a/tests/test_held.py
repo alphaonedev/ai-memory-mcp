@@ -75,6 +75,8 @@ class HeldTest(support.ScratchCase):
              "state error: held copy %s is not a message" % path),
             ("priority text", json.dumps(dict(json.loads(path.read_bytes()), priority="7")).encode(),
              "state error: held copy %s is not a message" % path),
+            ("claims attestation", json.dumps(dict(json.loads(path.read_bytes()), attested=True)).encode(),
+             "state error: held copy %s is not a message" % path),
             ("missing field", json.dumps({"id": "m1"}).encode(), "state error: held copy %s is not a message" % path),
         )
         good = path.read_bytes()

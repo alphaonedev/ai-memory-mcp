@@ -8,6 +8,11 @@ triage; no sender does, because the store attests no sender yet (issue #9345) an
 next round. A message is marked seen only after it is delivered, queued in the digest or logged as noise, so nothing
 is lost when the process stops. Only one deliverer runs per state directory (a lock file).
 
+The inbox lists priority first, then newest first, at most timing.inbox_limit rows, with no offset, so each handled
+message is acknowledged: a private copy is held under <state_dir>/held (inbox_read.py --id reads it), then the row
+is deleted, which archives it. A refused delete is retried each round; the id stays seen, so it is never sent twice,
+and seen ids the inbox still lists are never trimmed (config refuses timing.seen_max_ids < timing.inbox_limit).
+
 Notice: "[A2A] from <sender> p<priority> id <id>: <title> | <content>", cut to timing.pane_limit_chars with a pointer
 to inbox_read.py --id for the whole message.
 
@@ -25,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from a2alib import cli, config as cfgmod, memory, pidfile, state, text as textmod, transport as tmod  # noqa: E402
-from a2alib import triage  # noqa: E402
+from a2alib import held, triage  # noqa: E402
 
 READS = ("agent.id", "agent.id_pattern", "memory.bin", "memory.db", "memory.key_dir", "memory.db_passphrase_file",
          "paths.state_dir", "paths.tmp_dir", "transport.kind", "transport.target", "transport.tmux_bin",
@@ -82,6 +87,8 @@ class Deliverer:
         self.triage = triage.Triage(config, runner)
         self.timing = config.timing
         self.decisions = {}  # id -> (action, reason): a deferred message is not triaged again
+        self.ack_failed = set()  # ids whose refused delete is already logged
+        self.listing_full = False  # logged once per stretch of full, all-handled listings
 
     def path(self, name):
         return self.state_dir / name
@@ -101,8 +108,41 @@ class Deliverer:
             raise state.StateError("state error: %s is not a list of ids" % self.path(SEEN_FILE))
         return seen
 
-    def save_seen(self, seen):
-        state.write_json(self.path(SEEN_FILE), seen[-self.timing["seen_max_ids"]:])
+    def save_seen(self, seen, listed):
+        """Write `seen`, bounded by timing.seen_max_ids, dropping the oldest ids the inbox no longer lists first.
+
+        An id the inbox still lists is never forgotten while another can go: forgetting it would send it again.
+        Config guarantees seen_max_ids >= inbox_limit >= len(listed), so every listed id always fits."""
+        cap = self.timing["seen_max_ids"]
+        excess = len(seen) - cap
+        if excess > 0:
+            kept = []
+            for row_id in seen:
+                if excess > 0 and row_id not in listed:
+                    excess -= 1
+                    continue
+                kept.append(row_id)
+            seen[:] = kept[-cap:]
+        state.write_json(self.path(SEEN_FILE), seen)
+
+    def acknowledge(self, message):
+        """Hold a private copy of a handled message, then delete (archive) its inbox row so newer rows are listed.
+
+        No delete without a held copy: a hold failure raises StateError. A refused delete is logged once per id
+        and retried next round (the id stays seen, so the message is never sent twice)."""
+        if not held.is_held(self.state_dir, message.id):
+            held.hold(self.state_dir, message)
+        try:
+            memory.acknowledge(self.runner, self.config, message.id)
+        except memory.MemoryError_ as exc:
+            if message.id not in self.ack_failed:
+                if len(self.ack_failed) >= self.timing["seen_max_ids"]:
+                    self.ack_failed.clear()
+                self.ack_failed.add(message.id)
+                self.log("ack-failed", message, str(exc))
+            return False
+        self.ack_failed.discard(message.id)
+        return True
 
     def load_digest(self):
         digest = state.read_json(self.path(DIGEST_FILE), {"since": None, "items": []})
@@ -160,8 +200,10 @@ class Deliverer:
         digest = self.load_digest()
         handled = 0
         messages = memory.read_inbox(self.runner, self.config)
+        listed = {m.id for m in messages}
         for message in sorted(messages, key=lambda m: (m.created_at, m.id)):
             if message.id in seen_set:
+                self.acknowledge(message)  # handled before; its delete failed then
                 continue
             try:
                 done = self.handle(message, digest)
@@ -172,8 +214,13 @@ class Deliverer:
                 self.decisions.pop(message.id, None)
                 seen.append(message.id)
                 seen_set.add(message.id)
-                self.save_seen(seen)
+                self.save_seen(seen, listed)
                 handled += 1
+                self.acknowledge(message)
+        full = len(messages) >= self.timing["inbox_limit"] and listed <= seen_set
+        if full and not self.listing_full:
+            self.log("listing-full", reason="every listed row is handled but not yet deleted")
+        self.listing_full = full
         try:
             self.flush_digest(digest)
         except tmod.TransportError as exc:

@@ -5,10 +5,12 @@ Scratch lives under <repo>/.local-runs/a2a-tests (never /tmp or another tmpfs) a
 
 import io
 import json
+import os
 import shlex
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path  # noqa: F401 - re-exported for the tests
 
 from a2alib import config as cfgmod, proc  # noqa: F401 - cfgmod is re-exported for the tests
@@ -240,6 +242,14 @@ class Stdin:
 
     def __init__(self, data):
         self.buffer = io.BytesIO(data)
+
+
+def skip_fsync(case):
+    """Make os.fsync a no-op for one test: send-count tests write state thousands of times and test counts, not
+    durability (state.write_private's fsync is exercised by every other test)."""
+    patcher = mock.patch.object(os, "fsync", lambda _fd: None)
+    patcher.start()
+    case.addCleanup(patcher.stop)
 
 
 class ScratchCase(unittest.TestCase):

@@ -49,6 +49,10 @@ def sent_ids(sent):
 
 
 class Harness(support.ScratchCase):
+    def setUp(self):
+        super().setUp()
+        support.skip_fsync(self)
+
     def make(self, rows, inbox_limit, seen_max_ids, **sections):
         sections.setdefault("timing", {"pane_limit_chars": LIMIT, "poll_sleep_secs": 0, "inbox_limit": inbox_limit,
                                        "seen_max_ids": seen_max_ids})
@@ -206,8 +210,10 @@ class HeldCopyTest(Harness):
     def test_no_delete_without_a_held_copy(self):
         self.make([support.row("m1")], 500, 500)
         (self.root / "state" / "held").write_text("not a directory", encoding="utf-8")
-        with self.assertRaises(state.StateError):
+        with self.assertRaises(state.StateError) as caught:
             self.deliverer.round()
+        self.assertEqual(str(caught.exception), "state error: cannot hold copies in %s: FileExistsError"
+                         % (self.root / "state" / "held"))
         self.assertEqual(self.store.deleted, [])
         self.assertEqual(sent_ids(self.target.sent), ["m1"])
         (self.root / "state" / "held").unlink()

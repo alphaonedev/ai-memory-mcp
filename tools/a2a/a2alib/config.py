@@ -444,6 +444,10 @@ def parse_config(data, source):
     timing_reader.known(tuple(TIMING))
     timing = {name: timing_reader.number(name, spec[0], spec[1], spec[2], name not in FRACTIONAL_TIMING)
               for name, spec in TIMING.items()}
+    if timing["seen_max_ids"] < timing["inbox_limit"]:
+        # A seen set smaller than one listing forgets ids the inbox still lists, and they are sent again.
+        raise ConfigError("config error: timing.seen_max_ids (%d) must be at least timing.inbox_limit (%d)"
+                          % (timing["seen_max_ids"], timing["inbox_limit"]))
     notify = _Reader(data, "notify")
     notify.known(("priority", "tier"))
     return Config(

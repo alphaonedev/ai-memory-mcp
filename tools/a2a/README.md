@@ -34,7 +34,7 @@ TOML. A path ending in `.json` is read as JSON instead, with the same tables. An
 | `memory.db` | absolute path | none | passed as `--db` |
 | `memory.key_dir` | absolute path | none | exported as `AI_MEMORY_KEY_DIR` |
 | `memory.db_passphrase_file` | absolute path | none | passed as `--db-passphrase-file` (the path, never the value) |
-| `paths.state_dir` | absolute path | none | seen ids, digest queue, pid file, logs (mode 0700) |
+| `paths.state_dir` | absolute path | none | seen ids, held copies, digest queue, pid file, logs (mode 0700) |
 | `paths.tmp_dir` | absolute path | none | triage scratch files and the children's `TMPDIR` |
 | `transport.kind` | string | `stdout` | `file`, `stdout`, `tmux`, `tmux-ssh` or `webhook` |
 | `transport.target` | string | none | tmux pane target |
@@ -89,6 +89,22 @@ every sender is shown with ` (claimed)` and authority fails closed: no sender sk
 `metadata.agent_id` or `from_agent_id` is shown with sender `?`. Title leads and priorities still skip triage
 (`authority.bypass_leads`, `authority.bypass_priority`); a sender can set both, so they only make delivery louder,
 never quieter.
+
+### Delivery state
+
+Each message is sent at most once, and handled messages never hide newer ones:
+
+- `ai-memory inbox` lists priority first, then newest first, at most `timing.inbox_limit` rows, with no offset and
+  no read marker (`--unread-only` narrows nothing, so the tools do not pass it). A handled row would stay listed
+  for ever, so the deliverer acknowledges it: it holds a private copy under `<paths.state_dir>/held` (mode 0600,
+  the newest 200 kept, file names are a digest of the id), then runs `ai-memory delete <id>`, which archives the
+  row (it stays restorable). No row is deleted without a held copy.
+- The id goes into `seen.json` before the delete. A refused delete is logged once (`ack-failed`) and retried each
+  round; the id stays seen, so the message is never sent twice.
+- `seen.json` keeps at most `timing.seen_max_ids` ids and drops the oldest ids the inbox no longer lists first.
+  `timing.seen_max_ids` below `timing.inbox_limit` is refused at load, so every listed id always fits.
+- `inbox_read.py --id <id>` reads the held copy when the inbox no longer lists the row, so the pointer in a cut
+  notice still answers.
 
 ## Transports, one worked example each
 

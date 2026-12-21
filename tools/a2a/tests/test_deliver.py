@@ -131,6 +131,7 @@ class RoundTest(DelivererCase):
         self.assertNotIn("id=m2", self.log_text())
 
     def test_seen_is_bounded_and_drops_unlisted_ids_first(self):
+        support.skip_fsync(self)
         timing = {"seen_max_ids": 100, "inbox_limit": 100, "pane_limit_chars": LIMIT}
         d = self.make([support.row("r%04d" % n) for n in range(120)], timing=timing)
         # The listing holds the 100 newest rows (r0020..r0119); each is acknowledged, so the rest follow next round.
