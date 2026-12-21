@@ -1,0 +1,2873 @@
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+  A2A Messaging atlas — notify/inbox + subscribe/webhooks + federation propagation.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
+<title>A2A MCP tools reference | ai-memory</title>
+<meta name="description" content="ai-memory agent-to-agent documentation: every MCP tool, HTTP route and CLI verb, with security notes and vendor-neutral wiring guides.">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/a2a-messaging.html">
+<style>
+:root{--bg:#f4f0e8;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:var(--accent);--p2:#ffb86b;--p3:var(--teal);--good:var(--accent);--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:5rem}
+body{font-family:var(--font-sans);background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+a{color:var(--text);text-decoration:none}a:hover{color:var(--p1)}
+code{font-family:var(--font-mono);font-size:.85rem;background:var(--bg-code);padding:.1em .35em;border-radius:4px}
+.container{max-width:var(--max-w);margin:0 auto;padding:0 1.5rem}
+h1,h2,h3{font-weight:700;letter-spacing:-0.02em}h2{font-size:1.6rem;margin-bottom:.5rem;font-family:var(--font-mono)}h3{font-size:1.05rem}
+p{color:var(--text-muted)}
+.topnav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topnav .inner{display:flex;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
+.topnav a{color:var(--text-muted);margin-right:1.25rem}.topnav a:hover{color:var(--text)}
+.topnav .home-link{color:var(--text);font-weight:600}
+.topnav .right{display:flex;gap:1.25rem;flex-wrap:wrap}@media(max-width:800px){.topnav .right{display:none}}
+.hero{padding:4rem 1.5rem 2.5rem;text-align:center;background:radial-gradient(ellipse at center,rgba(176,125,16,0.08),transparent 60%);border-bottom:1px solid var(--border)}
+.hero h1{font-size:clamp(2rem,4.5vw,3.25rem);line-height:1.1;letter-spacing:-0.03em;margin-bottom:1rem}
+.hero .tagline{color:var(--text-muted);font-size:1.05rem;max-width:780px;margin:0 auto 1rem}
+.hero .pills{display:flex;justify-content:center;gap:.5rem;flex-wrap:wrap;margin-top:1.25rem}
+.hero .pill{padding:.4rem 1rem;border:1px solid var(--border-hl);border-radius:999px;font-family:var(--font-mono);font-size:.78rem;color:var(--text-muted)}
+
+section{padding:3.5rem 0;border-bottom:1px solid var(--border)}
+.eyebrow{display:inline-block;font-size:.72rem;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--text-muted);margin-bottom:.5rem;padding:.2rem .6rem;border:1px solid var(--border-hl);border-radius:999px}
+.lede{color:var(--text-muted);font-size:.95rem;max-width:820px;margin-bottom:2rem}
+
+.flow-svg{width:100%;background:var(--bg-card);border:1px solid var(--border);border-radius:14px;padding:1.5rem;margin-bottom:1.5rem}
+
+.tool{background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:1.5rem;margin-bottom:1.25rem;position:relative;overflow:hidden}
+.tool::before{content:"";position:absolute;top:0;left:0;right:0;height:3px;background:var(--p1)}
+.tool.notify::before{background:var(--p2)}
+.tool.subscribe::before{background:var(--p3)}
+.tool.fed::before{background:var(--good)}
+.tool-head{display:flex;align-items:baseline;gap:1rem;flex-wrap:wrap;margin-bottom:.5rem}
+.tool-name{font-family:var(--font-mono);font-size:1.15rem;font-weight:700;color:var(--text)}
+.tool-tag{font-family:var(--font-mono);font-size:.7rem;letter-spacing:.1em;text-transform:uppercase;color:var(--text-muted);padding:.15em .55em;border:1px solid var(--border-hl);border-radius:4px}
+.tool-desc{color:var(--text-muted);font-size:.92rem;margin-bottom:1rem}
+
+.snip{font-family:var(--font-mono);font-size:.78rem;color:var(--text-muted);margin-top:.85rem;padding:.7rem .85rem;background:var(--bg-code);border-radius:6px;line-height:1.55;white-space:pre;overflow-x:auto}
+.snip .ok{color:var(--good)}
+.snip .err{color:var(--bad)}
+.snip .warn{color:var(--gold)}
+.snip .cm{color:var(--text-dim)}
+.snip .key{color:var(--p3)}
+.snip .val{color:var(--p2)}
+.snip .num{color:var(--p1)}
+
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin:1.5rem 0}
+@media(max-width:760px){.compare{grid-template-columns:1fr}}
+.compare-col{background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:1.25rem 1.5rem}
+.compare-col h3{font-family:var(--font-mono);margin-bottom:.85rem}
+.compare-col h3.in{color:var(--p2)}
+.compare-col h3.out{color:var(--p3)}
+.compare-col p{color:var(--text-muted);font-size:.88rem;line-height:1.5}
+
+footer{padding:3rem 1.5rem;text-align:center;font-size:.85rem;color:var(--text-dim);border-top:1px solid var(--border)}
+footer a{color:var(--text-muted)}
+
+/* Grouped dropdown menu (atlas v2) */
+.topnav .menu{position:relative;display:inline-block}
+.topnav .menu-btn{background:none;border:none;color:var(--text-muted);font-family:inherit;font-size:inherit;cursor:pointer;padding:.2rem 0;line-height:1;letter-spacing:0}
+.topnav .menu-btn:hover,.topnav .menu:focus-within .menu-btn{color:var(--text)}
+.topnav .menu-btn.active{color:var(--text)}
+.topnav .menu-btn .caret{opacity:.5;font-size:.7em;margin-left:.2em}
+.topnav .menu-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--bg-card);border:1px solid var(--border-hl);border-radius:8px;padding:.4rem 0;min-width:240px;box-shadow:0 10px 28px rgba(0,0,0,0.5);z-index:60;visibility:hidden;opacity:0;transition:opacity .12s ease,visibility 0s .12s}
+.topnav .menu:focus-within .menu-pane,.topnav .menu:hover .menu-pane{visibility:visible;opacity:1;transition:opacity .12s ease}
+.topnav .menu-pane a{display:block;padding:.5rem 1rem;color:var(--text-muted);font-size:.85rem;margin-right:0;white-space:nowrap;text-decoration:none}
+.topnav .menu-pane a:hover{background:var(--bg-elev);color:var(--text)}
+.topnav .menu-pane a.current{color:var(--p1);background:var(--bg-elev)}
+
+/* Zero-JS mobile nav fallback — visible only when .right collapses */
+.topnav .mnav{display:none;position:relative}
+.topnav .mnav summary{list-style:none;cursor:pointer;color:var(--text-muted);border:1px solid var(--border-hl);border-radius:6px;padding:.3rem .8rem;font-size:.85rem;user-select:none}
+.topnav .mnav summary::-webkit-details-marker{display:none}
+.topnav .mnav[open] summary{color:var(--text);border-color:var(--text-muted)}
+.topnav .mnav-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--bg-card);border:1px solid var(--border-hl);border-radius:8px;padding:.4rem 0;min-width:250px;max-height:72vh;overflow-y:auto;box-shadow:0 10px 28px rgba(0,0,0,0.5);z-index:60}
+.topnav .mnav-pane a{display:block;padding:.45rem 1rem;color:var(--text-muted);font-size:.85rem;margin:0;white-space:nowrap}
+.topnav .mnav-pane a:hover{background:var(--bg-elev);color:var(--text)}
+.topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--font-mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
+@media(max-width:800px){.topnav .mnav{display:block}}
+main{max-width:860px;margin:0 auto;padding:3.2rem 1.5rem 6rem}
+main>h1:first-child{margin-top:0}
+main h1{font-family:var(--disp);font-size:2.15rem;line-height:1.15;letter-spacing:-.025em;margin:1.4em 0 .55em;color:var(--ink);font-weight:800}
+main h2{font-family:var(--disp);font-size:1.5rem;margin:2.3em 0 .75em;padding-bottom:.32em;border-bottom:1px solid var(--line);color:var(--ink);letter-spacing:-.015em;font-weight:700}
+main h3{font-family:var(--disp);font-size:1.22rem;margin:1.9em 0 .55em;color:var(--ink);font-weight:700}
+main h4{font-family:var(--disp);font-size:1.02rem;margin:1.6em 0 .45em;color:var(--ink)}
+main h5,main h6{font-family:var(--mono);font-size:.86rem;margin:1.4em 0 .4em;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.06em}
+main p{margin:.95em 0;color:var(--ink-mid)}
+main ul,main ol{padding-left:1.45em;margin:.95em 0;color:var(--ink-mid)}
+main li{margin:.38em 0}
+main li>ul,main li>ol{margin:.38em 0}
+main strong{color:var(--ink);font-weight:600}
+main code{font-family:var(--mono);font-size:.85em;background:var(--bg2);border:1px solid var(--line-soft);border-radius:5px;padding:.1em .4em;color:var(--ink)}
+main pre{background:var(--bg2);border:1px solid var(--line);border-radius:11px;padding:1.05rem 1.2rem;overflow:auto;margin:1.25em 0;line-height:1.55}
+main pre code{background:none;border:none;padding:0;font-size:.835rem;color:var(--ink)}
+main blockquote{margin:1.3em 0;padding:.7em 1.15em;border-left:3px solid var(--accent);background:var(--panel);border-radius:0 9px 9px 0;color:var(--ink-mid)}
+main blockquote p{margin:.35em 0}
+main blockquote strong{color:var(--accent-ink)}
+main table{border-collapse:collapse;width:100%;margin:1.4em 0;font-size:.91rem;display:block;overflow-x:auto}
+main th,main td{border:1px solid var(--line);padding:.56em .85em;text-align:left;vertical-align:top}
+main th{background:var(--raise);color:var(--ink);font-family:var(--mono);font-size:.78rem;text-transform:uppercase;letter-spacing:.05em;font-weight:600;white-space:nowrap}
+main td{color:var(--ink-mid)}
+main tbody tr:nth-child(2n) td{background:var(--panel)}
+main td code{white-space:nowrap}
+main hr{border:none;border-top:1px solid var(--line);margin:2.4em 0}
+main img{max-width:100%;border-radius:8px}
+main h1,main h2,main h3,main h4{scroll-margin-top:5rem}
+main kbd{font-family:var(--mono);font-size:.8em;background:var(--panel);border:1px solid var(--line-strong);border-radius:5px;padding:.1em .4em;box-shadow:0 1px 0 var(--line-strong)}
+</style>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="../assets/site-theme.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="inner">
+    <a class="home-link" href="../">ai-memory <span style="opacity:.5">▸ A2A Messaging</span></a>
+    <div class="right">
+      <a href="../at-a-glance.html" style="color:var(--accent)">Atlas</a>
+      <a href="../whats-new-v10.html" style="color:var(--accent-ink);font-weight:600">What's new</a>
+      <div class="menu">
+        <button class="menu-btn">Audiences<span class="caret">▾</span></button>
+        <div class="menu-pane">
+          <a href="../for-everyone.html">For Everyone</a>
+          <a href="../audience/decision-maker.html">Decision Maker</a>
+          <a href="../audience/developer.html">Developer</a>
+          <a href="../audience/operator.html">Operator</a>
+          <a href="../feature-matrix.html">Feature Matrix</a>
+          <a href="../data-flow.html">Data Flow</a>
+          <a href="../integrations.html">Integrations</a>
+          <a href="../import-history.html">Import History</a>
+          <a href="../release-pipeline.html">Release Pipeline</a>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn active">Features<span class="caret">▾</span></button>
+        <div class="menu-pane">
+          <a href="../memory-tiers.html">Memory Tiers</a>
+          <a href="../memory-rules.html">Memory Rules</a>
+          <a href="../ttl-controls.html">TTL Controls</a>
+          <a href="../archival.html">Archival</a>
+          <a href="../encryption.html">Encryption</a>
+          <a href="../crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
+          <a href="../hierarchies.html">Hierarchies</a>
+          <a href="../knowledge-graph.html">Knowledge Graph</a>
+          <a href="../autonomous.html">Autonomous</a>
+          <a href="../a2a-messaging.html" class="current">A2A Messaging</a>
+          <a href="../a2a-integration.html">Integrate an Agent</a>
+          <a href="../lifecycle.html">Lifecycle</a>
+          <a href="../performance.html">Performance</a>
+          <a href="../agent-identity.html">Agent Identity (NHI)</a>
+          <a href="../zero-touch-trust.html">Zero-Touch Trust</a>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn">Architectures<span class="caret">▾</span></button>
+        <div class="menu-pane">
+          <a href="../architectures.html">Overview</a>
+          <a href="../singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="../enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
+          <a href="../architectures-t1.html">T1 — Single Agent</a>
+          <a href="../architectures-t2.html">T2 — Many Agents</a>
+          <a href="../architectures-t3.html">T3 — Multi-Node Cluster</a>
+          <a href="../architectures-t4.html">T4 — Data-Center Swarm</a>
+          <a href="../architectures-t5.html">T5 — Global Hive</a>
+          <a href="../reference-architecture/">Grand Slam — 3-Region Hive</a>
+          <a href="../reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
+          <a href="../reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn">Internals<span class="caret">▾</span></button>
+        <div class="menu-pane">
+          <a href="../configuration.html">Configuration (config.toml)</a>
+          <a href="../schema.html">Schema</a>
+          <a href="../types.html">Types</a>
+          <a href="../validators.html">Validators</a>
+          <a href="../governance.html">Governance</a>
+          <a href="../batman-active-mode.html">Batman Mode</a>
+          <a href="../batman-mode.html">Batman Mode Security Guide</a>
+          <a href="../tracing.html">Tracing</a>
+          <a href="../spec/v1.html">Portability Spec v1</a>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-btn">Evidence<span class="caret">▾</span></button>
+        <div class="menu-pane">
+          <a href="../evidence.html">Frozen Claims</a>
+          <a href="../evidence/">Evidence Hub (campaigns)</a>
+          <a href="../performance.html">Performance budgets</a>
+          <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
+        </div>
+      </div>
+      <a href="../credits.html">Credits</a>
+      <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub →</a>
+    </div>
+    <details class="mnav">
+      <summary>Menu</summary>
+      <div class="mnav-pane">
+        <a href="../">Home</a>
+        <a href="../at-a-glance.html">Atlas</a>
+        <a href="../whats-new-v10.html">What's new</a>
+        <div class="mnav-group">Audiences</div>
+        <a href="../for-everyone.html">For Everyone</a>
+        <a href="../audience/decision-maker.html">Decision Maker</a>
+        <a href="../audience/developer.html">Developer</a>
+        <a href="../audience/operator.html">Operator</a>
+        <a href="../feature-matrix.html">Feature Matrix</a>
+        <a href="../data-flow.html">Data Flow</a>
+        <a href="../integrations.html">Integrations</a>
+        <a href="../import-history.html">Import History</a>
+        <a href="../release-pipeline.html">Release Pipeline</a>
+        <div class="mnav-group">Features</div>
+        <a href="../memory-tiers.html">Memory Tiers</a>
+        <a href="../memory-rules.html">Memory Rules</a>
+        <a href="../ttl-controls.html">TTL Controls</a>
+        <a href="../archival.html">Archival</a>
+        <a href="../encryption.html">Encryption</a>
+        <a href="../crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
+        <a href="../hierarchies.html">Hierarchies</a>
+        <a href="../knowledge-graph.html">Knowledge Graph</a>
+        <a href="../autonomous.html">Autonomous</a>
+        <a href="../a2a-messaging.html">A2A Messaging</a>
+          <a href="../a2a-integration.html">Integrate an Agent</a>
+        <a href="../lifecycle.html">Lifecycle</a>
+        <a href="../performance.html">Performance</a>
+        <a href="../agent-identity.html">Agent Identity (NHI)</a>
+        <a href="../zero-touch-trust.html">Zero-Touch Trust</a>
+        <div class="mnav-group">Architectures</div>
+        <a href="../architectures.html">Overview</a>
+        <a href="../singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+        <a href="../enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
+        <a href="../architectures-t1.html">T1 — Single Agent</a>
+        <a href="../architectures-t2.html">T2 — Many Agents</a>
+        <a href="../architectures-t3.html">T3 — Multi-Node Cluster</a>
+        <a href="../architectures-t4.html">T4 — Data-Center Swarm</a>
+        <a href="../architectures-t5.html">T5 — Global Hive</a>
+        <a href="../reference-architecture/">Grand Slam — 3-Region Hive</a>
+        <a href="../reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
+        <a href="../reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
+        <div class="mnav-group">Internals</div>
+        <a href="../configuration.html">Configuration (config.toml)</a>
+        <a href="../schema.html">Schema</a>
+        <a href="../types.html">Types</a>
+        <a href="../validators.html">Validators</a>
+        <a href="../governance.html">Governance</a>
+        <a href="../batman-active-mode.html">Batman Mode</a>
+        <a href="../batman-mode.html">Batman Mode Security Guide</a>
+        <a href="../tracing.html">Tracing</a>
+        <a href="../spec/v1.html">Portability Spec v1</a>
+        <div class="mnav-group">Evidence</div>
+        <a href="../evidence.html">Frozen Claims</a>
+        <a href="../evidence/">Evidence Hub (campaigns)</a>
+        <a href="../performance.html">Performance budgets</a>
+        <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
+        <div class="mnav-group">More</div>
+        <a href="../credits.html">Credits</a>
+        <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub →</a>
+      </div>
+    </details>
+  </div>
+</nav>
+<header class="hero"><h1>A2A MCP tools reference</h1></header>
+<main>
+
+<p>Every MCP tool of the agent-to-agent family at this release. Each entry gives the purpose, parameters, a request and response example, errors, and the authentication and signing requirements. Source line cites sit in HTML comments beside each entry. See also the <a href="index.html">overview</a>, the <a href="http-routes.html">HTTP routes</a> and the <a href="cli-verbs.html">CLI verbs</a>.</p>
+<h3 id="memory_notify"><code>memory_notify</code></h3>
+<!-- src: src/mcp/tools/notify.rs:636 (impl), src/mcp/tools/notify.rs:602 (request struct) -->
+
+<p><strong>Purpose</strong>: Deliver a message to another agent. The message is stored as a memory in the recipient's inbox namespace <code>_messages/&lt;target&gt;</code>; the sender is the caller.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>target_agent_id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Recipient agent id.</td>
+</tr>
+<tr>
+<td><code>title</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Subject line, at most 200 characters.</td>
+</tr>
+<tr>
+<td><code>payload</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Message body.</td>
+</tr>
+<tr>
+<td><code>priority</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Default 5; clamped to 1..=10.</td>
+</tr>
+<tr>
+<td><code>tier</code></td>
+<td>string</td>
+<td>no</td>
+<td><code>short</code> (expires after 6 hours), <code>mid</code> (7 days) or <code>long</code> (no expiry).</td>
+</tr>
+<tr>
+<td><code>why_trace</code></td>
+<td>string</td>
+<td>conditional</td>
+<td>Required when <code>AI_MEMORY_REQUIRE_WHY_TRACE=1</code>.</td>
+</tr>
+<tr>
+<td><code>idempotency_key</code></td>
+<td>string</td>
+<td>no</td>
+<td>1 to 128 characters from <code>A-Za-z0-9._:-</code>. A repeat returns the first delivery's id with <code>dedup_hit: true</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;target_agent_id&quot;: &quot;ai:agent-b&quot;,
+  &quot;title&quot;: &quot;build finished&quot;,
+  &quot;payload&quot;: &quot;branch green, ready for review&quot;,
+  &quot;priority&quot;: 5,
+  &quot;idempotency_key&quot;: &quot;build-123&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;memory-id&gt;&quot;,
+  &quot;from&quot;: &quot;ai:agent-a&quot;,
+  &quot;to&quot;: &quot;ai:agent-b&quot;,
+  &quot;namespace&quot;: &quot;_messages/ai:agent-b&quot;,
+  &quot;tier&quot;: &quot;mid&quot;,
+  &quot;delivered_at&quot;: &quot;&lt;rfc3339&gt;&quot;,
+  &quot;title&quot;: &quot;build finished&quot;,
+  &quot;dedup_hit&quot;: false
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul>
+<li><code>target_agent_id is required</code>, <code>payload is required</code>, a missing title (<code>TITLE_REQUIRED</code>).</li>
+<li><code>QUOTA_EXCEEDED</code> when the sender is over quota (see <code>memory_quota_status</code>).</li>
+<li>An invalid <code>idempotency_key</code> or <code>tier</code> is refused before any write.</li>
+</ul>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>.</p>
+<h3 id="memory_inbox"><code>memory_inbox</code></h3>
+<!-- src: src/mcp/tools/notify.rs:676 (impl), src/mcp/tools/notify.rs:657 (request struct) -->
+
+<p><strong>Purpose</strong>: List messages addressed to an agent, newest first, from <code>_messages/&lt;agent_id&gt;</code>. There is no read flag: a message is handled by <code>memory_delete</code> (never with <code>--hard</code>).</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>agent_id</code></td>
+<td>string</td>
+<td>no</td>
+<td>Defaults to the caller. Reading another agent's inbox is refused under the multi-tenant posture.</td>
+</tr>
+<tr>
+<td><code>unread_only</code></td>
+<td>boolean</td>
+<td>no</td>
+<td>Accepted and echoed but narrows nothing (issue #3730); every message is returned.</td>
+</tr>
+<tr>
+<td><code>limit</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Default 50, capped at 500.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;limit&quot;: 20
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;agent_id&quot;: &quot;ai:agent-b&quot;,
+  &quot;namespace&quot;: &quot;_messages/ai:agent-b&quot;,
+  &quot;count&quot;: 1,
+  &quot;unread_count&quot;: 1,
+  &quot;unread_only&quot;: false,
+  &quot;messages&quot;: [
+    {
+      &quot;id&quot;: &quot;&lt;memory-id&gt;&quot;,
+      &quot;from&quot;: &quot;ai:agent-a&quot;,
+      &quot;title&quot;: &quot;build finished&quot;,
+      &quot;payload&quot;: &quot;branch green, ready for review&quot;,
+      &quot;priority&quot;: 5,
+      &quot;tier&quot;: &quot;mid&quot;,
+      &quot;created_at&quot;: &quot;&lt;rfc3339&gt;&quot;,
+      &quot;from_agent_id&quot;: &quot;ai:agent-a&quot;,
+      &quot;target_agent_id&quot;: &quot;ai:agent-b&quot;
+    }
+  ]
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul>
+<li>A caller reading an inbox it does not own is refused.</li>
+<li>Storage errors are returned as the tool error text.</li>
+</ul>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>.</p>
+<p>Each message also carries <code>subject-key</code>, <code>content</code>, <code>namespace</code>, <code>metadata</code>, <code>updated_at</code>, <code>access_count</code> and <code>agent_id</code>.</p>
+<h3 id="memory_agent_register"><code>memory_agent_register</code></h3>
+<!-- src: src/mcp/tools/agent.rs:198 (impl), src/mcp/tools/agent.rs:168 (request struct) -->
+
+<p><strong>Purpose</strong>: Register an agent identity in the roster. The <code>agent_id</code> is claimed, not attested: it proves nothing until a key is bound (see the <code>agents</code> CLI verb).</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>agent_id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Identity to register.</td>
+</tr>
+<tr>
+<td><code>agent_type</code></td>
+<td>string</td>
+<td>yes</td>
+<td><code>human</code>, <code>system</code> or <code>ai:&lt;name&gt;</code>.</td>
+</tr>
+<tr>
+<td><code>capabilities</code></td>
+<td>array of string</td>
+<td>no</td>
+<td>Free-form capability tags.</td>
+</tr>
+<tr>
+<td><code>caller_agent_id</code></td>
+<td>string</td>
+<td>no</td>
+<td>Bound to the session identity under the multi-tenant posture (#3363).</td>
+</tr>
+<tr>
+<td><code>update</code></td>
+<td>boolean</td>
+<td>no</td>
+<td>Must be a boolean. Without it a re-registration that changes the type or capabilities is refused (#3372).</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;agent_id&quot;: &quot;ai:agent-a&quot;,
+  &quot;agent_type&quot;: &quot;ai:example&quot;,
+  &quot;capabilities&quot;: [
+    &quot;coder&quot;
+  ]
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;registered&quot;: true,
+  &quot;id&quot;: &quot;&lt;memory-id&gt;&quot;,
+  &quot;agent_id&quot;: &quot;ai:agent-a&quot;,
+  &quot;agent_type&quot;: &quot;ai:example&quot;,
+  &quot;capabilities&quot;: [
+    &quot;coder&quot;
+  ]
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul>
+<li><code>update must be a boolean</code>.</li>
+<li>A re-registration that would change an existing record without <code>update: true</code> is refused.</li>
+<li>Invalid <code>agent_id</code> or <code>agent_type</code> shapes are refused.</li>
+</ul>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>.</p>
+<h3 id="memory_agent_list"><code>memory_agent_list</code></h3>
+<!-- src: src/mcp/tools/agent.rs:226 -->
+
+<p><strong>Purpose</strong>: List every registered agent, ordered by <code>registered_at</code>.</p>
+<p><strong>Parameters</strong></p>
+<p>None.</p>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;count&quot;: 1,
+  &quot;agents&quot;: [
+    {
+      &quot;agent_id&quot;: &quot;ai:agent-a&quot;,
+      &quot;agent_type&quot;: &quot;ai:example&quot;,
+      &quot;capabilities&quot;: [
+        &quot;coder&quot;
+      ],
+      &quot;registered_at&quot;: &quot;&lt;rfc3339&gt;&quot;
+    }
+  ]
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Storage errors are returned as the tool error text.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>.</p>
+<h3 id="memory_subscribe"><code>memory_subscribe</code></h3>
+<!-- src: src/mcp/tools/subscribe.rs:49 (impl), src/mcp/tools/subscribe.rs:20 (request struct) -->
+
+<p><strong>Purpose</strong>: Register a webhook that receives memory events. Deliveries are signed with HMAC-SHA256 in the <code>X-Ai-Memory-Signature</code> header. The secret is stored hashed only.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>url</code></td>
+<td>string</td>
+<td>yes</td>
+<td><code>https</code> URL; <code>http</code> is accepted for loopback only. The SSRF guard rejects private addresses.</td>
+</tr>
+<tr>
+<td><code>events</code></td>
+<td>string</td>
+<td>no</td>
+<td>Comma list or <code>*</code>: <code>memory_store</code>, <code>memory_delete</code>, <code>memory_promote</code>.</td>
+</tr>
+<tr>
+<td><code>secret</code></td>
+<td>string</td>
+<td>conditional</td>
+<td>HMAC key. Required when no server-wide <code>[hooks.subscription] hmac_secret</code> is configured.</td>
+</tr>
+<tr>
+<td><code>namespace_filter</code></td>
+<td>string</td>
+<td>no</td>
+<td>Only events in this namespace.</td>
+</tr>
+<tr>
+<td><code>agent_filter</code></td>
+<td>string</td>
+<td>no</td>
+<td>Only events from this agent.</td>
+</tr>
+<tr>
+<td><code>event_types</code></td>
+<td>array of string</td>
+<td>no</td>
+<td>Finer event type filter.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;url&quot;: &quot;https://hooks.example.invalid/ai-memory&quot;,
+  &quot;events&quot;: &quot;*&quot;,
+  &quot;secret&quot;: &quot;&lt;hmac-secret&gt;&quot;,
+  &quot;namespace_filter&quot;: &quot;team/alpha&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;subscription-id&gt;&quot;,
+  &quot;url&quot;: &quot;https://hooks.example.invalid/ai-memory&quot;,
+  &quot;events&quot;: &quot;*&quot;,
+  &quot;namespace_filter&quot;: &quot;team/alpha&quot;,
+  &quot;agent_filter&quot;: null,
+  &quot;created_by&quot;: &quot;ai:agent-a&quot;
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul>
+<li>URL rejected by the SSRF guard or scheme check.</li>
+<li>No <code>secret</code> and no server-wide HMAC secret.</li>
+<li>Invalid <code>events</code> token.</li>
+</ul>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>. The subscription is owned by the caller; only the owner can list or remove it.</p>
+<h3 id="memory_unsubscribe"><code>memory_unsubscribe</code></h3>
+<!-- src: src/mcp/tools/subscribe.rs:78 -->
+
+<p><strong>Purpose</strong>: Remove a subscription owned by the caller. Dead-letter rows are retained.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Subscription id.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;subscription-id&gt;&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;subscription-id&gt;&quot;,
+  &quot;removed&quot;: true
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p><code>removed: false</code> when no such subscription exists for the caller.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>.</p>
+<h3 id="memory_list_subscriptions"><code>memory_list_subscriptions</code></h3>
+<!-- src: src/mcp/tools/subscribe.rs:325 -->
+
+<p><strong>Purpose</strong>: List the caller's subscriptions. Secrets are never returned.</p>
+<p><strong>Parameters</strong></p>
+<p>None.</p>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;count&quot;: 1,
+  &quot;subscriptions&quot;: [
+    {
+      &quot;id&quot;: &quot;&lt;subscription-id&gt;&quot;,
+      &quot;url&quot;: &quot;https://hooks.example.invalid/ai-memory&quot;,
+      &quot;events&quot;: &quot;*&quot;,
+      &quot;created_by&quot;: &quot;ai:agent-a&quot;
+    }
+  ]
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Storage errors are returned as the tool error text.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>.</p>
+<h3 id="memory_subscription_replay"><code>memory_subscription_replay</code></h3>
+<!-- src: src/mcp/tools/subscribe.rs:358 (impl), src/mcp/tools/subscribe.rs:346 (request struct) -->
+
+<p><strong>Purpose</strong>: List the deliveries of one subscription since a point in time, so a consumer can find what it missed. <code>ack</code> and <code>failed</code> are terminal; <code>pending</code> older than the 60 second settle window means a lost terminal write (#3659, #3735).</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>subscription_id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Subscription id.</td>
+</tr>
+<tr>
+<td><code>since</code></td>
+<td>string</td>
+<td>yes</td>
+<td>RFC 3339 timestamp; inclusive lower bound on <code>delivered_at</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;subscription_id&quot;: &quot;&lt;subscription-id&gt;&quot;,
+  &quot;since&quot;: &quot;2026-01-01T00:00:00Z&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;subscription_id&quot;: &quot;&lt;subscription-id&gt;&quot;,
+  &quot;since&quot;: &quot;2026-01-01T00:00:00Z&quot;,
+  &quot;count&quot;: 0,
+  &quot;events&quot;: []
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul>
+<li>Missing or malformed <code>since</code>.</li>
+<li>A subscription the caller does not own is refused (owner only, #1115).</li>
+</ul>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>.</p>
+<h3 id="memory_subscription_dlq_list"><code>memory_subscription_dlq_list</code></h3>
+<!-- src: src/mcp/tools/pending.rs:612 (tool), src/mcp/tools/pending.rs:599 (request struct), src/mcp/tools/pending.rs:182 (handler) -->
+
+<p><strong>Purpose</strong>: List dead-lettered webhook deliveries: deliveries that exhausted their retries.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>subscription_id</code></td>
+<td>string</td>
+<td>no</td>
+<td>Restrict to one subscription.</td>
+</tr>
+<tr>
+<td><code>limit</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Maximum rows.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;subscription_id&quot;: &quot;&lt;subscription-id&gt;&quot;,
+  &quot;limit&quot;: 50
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;count&quot;: 0,
+  &quot;subscription_id&quot;: &quot;&lt;subscription-id&gt;&quot;,
+  &quot;limit&quot;: 50,
+  &quot;entries&quot;: []
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Non-admin callers see only their own rows (#1118).</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>.</p>
+<h3 id="memory_signal_send"><code>memory_signal_send</code></h3>
+<!-- src: src/mcp/tools/signal.rs:691 (impl), src/mcp/tools/signal.rs:598 (request struct) -->
+
+<p><strong>Purpose</strong>: Send a structured, signed signal to one agent or broadcast it to a namespace. Signals form threads through <code>correlation_id</code> and <code>in_reply_to</code>.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>namespace</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Namespace the signal lives in.</td>
+</tr>
+<tr>
+<td><code>from_agent</code></td>
+<td>string</td>
+<td>yes (schema)</td>
+<td>Required by the schema but IGNORED: authorship is bound to the signing key (#3171, #2996).</td>
+</tr>
+<tr>
+<td><code>subject</code></td>
+<td>string</td>
+<td>no</td>
+<td>Short subject.</td>
+</tr>
+<tr>
+<td><code>to_agent</code></td>
+<td>string</td>
+<td>no</td>
+<td>Recipient. Omit for a namespace broadcast. A blank recipient is refused (#4408).</td>
+</tr>
+<tr>
+<td><code>body</code></td>
+<td>object</td>
+<td>no</td>
+<td>JSON body.</td>
+</tr>
+<tr>
+<td><code>signal_type</code></td>
+<td>string</td>
+<td>no</td>
+<td>One of <code>authorize</code>, <code>notify</code>, <code>request</code>, <code>response</code>, <code>broadcast</code> (default <code>notify</code>). An invalid value is refused.</td>
+</tr>
+<tr>
+<td><code>in_reply_to</code></td>
+<td>string</td>
+<td>no</td>
+<td>Id of the signal being answered.</td>
+</tr>
+<tr>
+<td><code>correlation_id</code></td>
+<td>string</td>
+<td>no</td>
+<td>Thread id.</td>
+</tr>
+<tr>
+<td><code>reference_ids</code></td>
+<td>array of string</td>
+<td>no</td>
+<td>Related ids.</td>
+</tr>
+<tr>
+<td><code>ttl_secs</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Time to live in seconds.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;namespace&quot;: &quot;team/alpha&quot;,
+  &quot;from_agent&quot;: &quot;ai:agent-a&quot;,
+  &quot;to_agent&quot;: &quot;ai:agent-b&quot;,
+  &quot;signal_type&quot;: &quot;request&quot;,
+  &quot;subject&quot;: &quot;review please&quot;,
+  &quot;body&quot;: {
+    &quot;pr&quot;: &quot;&lt;ref&gt;&quot;
+  },
+  &quot;correlation_id&quot;: &quot;thread-1&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;signal-id&gt;&quot;,
+  &quot;attest_level&quot;: &quot;&lt;level&gt;&quot;,
+  &quot;signal&quot;: {
+    &quot;id&quot;: &quot;&lt;signal-id&gt;&quot;,
+    &quot;namespace&quot;: &quot;team/alpha&quot;,
+    &quot;to_agent&quot;: &quot;ai:agent-b&quot;,
+    &quot;signal_type&quot;: &quot;request&quot;,
+    &quot;correlation_id&quot;: &quot;thread-1&quot;
+  }
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul>
+<li>Invalid <code>signal_type</code>.</li>
+<li>Blank <code>to_agent</code>.</li>
+<li>Missing <code>namespace</code>.</li>
+</ul>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>. The signal is signed before insert.</p>
+<h3 id="memory_signal_read"><code>memory_signal_read</code></h3>
+<!-- src: src/mcp/tools/signal.rs:713 -->
+
+<p><strong>Purpose</strong>: Fetch one signal by id and stamp its <code>read_at</code>.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Signal id.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;signal-id&gt;&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;signal&quot;: {
+    &quot;id&quot;: &quot;&lt;signal-id&gt;&quot;,
+    &quot;subject&quot;: &quot;review please&quot;
+  },
+  &quot;verified&quot;: true
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>An unknown id returns <code>{ "signal": null }</code>.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>.</p>
+<h3 id="memory_signal_inbox"><code>memory_signal_inbox</code></h3>
+<!-- src: src/mcp/tools/signal.rs:735 -->
+
+<p><strong>Purpose</strong>: List unacknowledged signals addressed to an agent, newest first.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>namespace</code></td>
+<td>string</td>
+<td>no</td>
+<td>Restrict to a namespace.</td>
+</tr>
+<tr>
+<td><code>to_agent</code></td>
+<td>string</td>
+<td>no</td>
+<td>Defaults to the caller.</td>
+</tr>
+<tr>
+<td><code>limit</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Maximum rows.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;namespace&quot;: &quot;team/alpha&quot;,
+  &quot;limit&quot;: 20
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;signals&quot;: [
+    {
+      &quot;id&quot;: &quot;&lt;signal-id&gt;&quot;,
+      &quot;subject&quot;: &quot;review please&quot;
+    }
+  ]
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Storage errors are returned as the tool error text.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>.</p>
+<h3 id="memory_signal_thread"><code>memory_signal_thread</code></h3>
+<!-- src: src/mcp/tools/signal.rs:759 -->
+
+<p><strong>Purpose</strong>: List every signal that shares a <code>correlation_id</code>, oldest first.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>correlation_id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Thread id. A blank or non-string value is an error.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;correlation_id&quot;: &quot;thread-1&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;signals&quot;: [
+    {
+      &quot;id&quot;: &quot;&lt;signal-id&gt;&quot;,
+      &quot;correlation_id&quot;: &quot;thread-1&quot;
+    }
+  ]
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Blank or non-string <code>correlation_id</code>.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>.</p>
+<h3 id="memory_signal_ack"><code>memory_signal_ack</code></h3>
+<!-- src: src/mcp/tools/signal.rs:781 -->
+
+<p><strong>Purpose</strong>: Acknowledge a signal so it leaves the inbox. Only the addressee may acknowledge.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Signal id.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;signal-id&gt;&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;acknowledged&quot;: true
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul>
+<li><code>id is required</code> for a missing or blank id.</li>
+<li>A non-addressee is refused.</li>
+<li>A namespace broadcast cannot be acknowledged (<code>a namespace broadcast has no addressee</code>).</li>
+<li>The first ack returns <code>true</code>; a repeat ack or an absent id returns <code>false</code>.</li>
+</ul>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>.</p>
+<h3 id="memory_share"><code>memory_share</code></h3>
+<!-- src: src/mcp/tools/share.rs:296 (impl), src/mcp/tools/share.rs:276 (request struct) -->
+
+<p><strong>Purpose</strong>: Copy one of your memories to another agent. The copy lands in <code>_shared/&lt;from&gt;→&lt;to&gt;/</code> with provenance.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>source_memory_id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Memory to copy.</td>
+</tr>
+<tr>
+<td><code>target_agent_id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Recipient.</td>
+</tr>
+<tr>
+<td><code>why_trace</code></td>
+<td>string</td>
+<td>conditional</td>
+<td>Required when <code>AI_MEMORY_REQUIRE_WHY_TRACE=1</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;source_memory_id&quot;: &quot;&lt;memory-id&gt;&quot;,
+  &quot;target_agent_id&quot;: &quot;ai:agent-b&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;shared_memory_id&quot;: &quot;&lt;memory-id&gt;&quot;,
+  &quot;source_memory_id&quot;: &quot;&lt;memory-id&gt;&quot;,
+  &quot;target_namespace&quot;: &quot;_shared/ai:agent-a\u2192ai:agent-b&quot;,
+  &quot;target_agent_id&quot;: &quot;ai:agent-b&quot;,
+  &quot;from_agent_id&quot;: &quot;ai:agent-a&quot;
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p><code>source memory &lt;id&gt; not found</code>; the same text is returned for memories in substrate namespaces, so their existence is not disclosed.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>.</p>
+<h3 id="memory_quota_status"><code>memory_quota_status</code></h3>
+<!-- src: src/mcp/tools/quota_status.rs:124 (impl), src/mcp/tools/quota_status.rs:106 (request struct) -->
+
+<p><strong>Purpose</strong>: Read quota usage. The response shape depends on which parameters are given.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>agent_id</code></td>
+<td>string</td>
+<td>no</td>
+<td>Restrict to one agent.</td>
+</tr>
+<tr>
+<td><code>namespace</code></td>
+<td>string</td>
+<td>no</td>
+<td>Restrict to one namespace.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;agent_id&quot;: &quot;ai:agent-a&quot;,
+  &quot;namespace&quot;: &quot;team/alpha&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;agent_id&quot;: &quot;ai:agent-a&quot;,
+  &quot;namespace&quot;: &quot;team/alpha&quot;,
+  &quot;quota&quot;: {
+    &quot;used&quot;: 0,
+    &quot;limit&quot;: 0
+  }
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Storage errors are returned as the tool error text.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. Not separately signed by the caller; see <a href="security.html">Security</a>. This is a pure read and is not access-gated on the MCP path.</p>
+<p>Shapes: both parameters give <code>{agent_id, namespace, quota}</code>; <code>agent_id</code> alone gives <code>{agent_id, namespace: "global", quota}</code>; <code>namespace</code> alone gives <code>{count, namespace, quotas}</code>; neither gives <code>{count, quotas}</code>. The field names inside <code>quota</code> are not pinned here because the code builds them from the storage row.</p>
+<h3 id="memory_action_create"><code>memory_action_create</code></h3>
+<!-- src: src/mcp/tools/action.rs:817 (tool), src/mcp/tools/action.rs:44 (handler) -->
+
+<p><strong>Purpose</strong>: Create a unit of work (an action) in a namespace. Actions form a dependency graph and move through a state machine; agents claim them with leases.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>namespace</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Namespace of the action.</td>
+</tr>
+<tr>
+<td><code>kind</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Free-form kind label.</td>
+</tr>
+<tr>
+<td><code>title</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Short title.</td>
+</tr>
+<tr>
+<td><code>payload</code></td>
+<td>object</td>
+<td>no</td>
+<td>Work description.</td>
+</tr>
+<tr>
+<td><code>priority</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Ordering hint.</td>
+</tr>
+<tr>
+<td><code>agent_id</code></td>
+<td>string</td>
+<td>no</td>
+<td>Creating agent; bound to the caller under multi-tenant.</td>
+</tr>
+<tr>
+<td><code>metadata</code></td>
+<td>object</td>
+<td>no</td>
+<td>Free-form metadata.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;namespace&quot;: &quot;team/alpha&quot;,
+  &quot;kind&quot;: &quot;review&quot;,
+  &quot;title&quot;: &quot;review change&quot;,
+  &quot;payload&quot;: {
+    &quot;ref&quot;: &quot;&lt;ref&gt;&quot;
+  },
+  &quot;priority&quot;: 5
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;action-id&gt;&quot;,
+  &quot;action&quot;: {
+    &quot;id&quot;: &quot;&lt;action-id&gt;&quot;,
+    &quot;namespace&quot;: &quot;team/alpha&quot;,
+    &quot;state&quot;: &quot;pending&quot;,
+    &quot;title&quot;: &quot;review change&quot;
+  }
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Missing required fields and storage errors are returned as the tool error text.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_action_get"><code>memory_action_get</code></h3>
+<!-- src: src/mcp/tools/action.rs:839 (tool), src/mcp/tools/action.rs:126 (handler) -->
+
+<p><strong>Purpose</strong>: Fetch one action by id.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Action id.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;action-id&gt;&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;action&quot;: {
+    &quot;id&quot;: &quot;&lt;action-id&gt;&quot;,
+    &quot;state&quot;: &quot;pending&quot;
+  }
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>An unknown id returns <code>{ "action": null }</code>.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_action_transition"><code>memory_action_transition</code></h3>
+<!-- src: src/mcp/tools/action.rs:861 (tool), src/mcp/tools/action.rs:152 (handler) -->
+
+<p><strong>Purpose</strong>: Move an action to a new state. States: <code>pending</code>, <code>claimed</code>, <code>in_progress</code>, <code>done</code>, <code>failed</code>, <code>abandoned</code>.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Action id.</td>
+</tr>
+<tr>
+<td><code>to</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Target state.</td>
+</tr>
+<tr>
+<td><code>claimed_by</code></td>
+<td>string</td>
+<td>no</td>
+<td>Agent claiming the action when moving to <code>claimed</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;action-id&gt;&quot;,
+  &quot;to&quot;: &quot;claimed&quot;,
+  &quot;claimed_by&quot;: &quot;ai:agent-a&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;action&quot;: {
+    &quot;id&quot;: &quot;&lt;action-id&gt;&quot;,
+    &quot;state&quot;: &quot;claimed&quot;
+  }
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul>
+<li><code>action not found: &lt;id&gt;</code>.</li>
+<li>An invalid target state or a disallowed transition is refused.</li>
+</ul>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_action_list"><code>memory_action_list</code></h3>
+<!-- src: src/mcp/tools/action.rs:883 (tool), src/mcp/tools/action.rs:251 (handler) -->
+
+<p><strong>Purpose</strong>: List actions, optionally filtered by namespace and state.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>namespace</code></td>
+<td>string</td>
+<td>no</td>
+<td>Namespace filter.</td>
+</tr>
+<tr>
+<td><code>state</code></td>
+<td>string</td>
+<td>no</td>
+<td>State filter.</td>
+</tr>
+<tr>
+<td><code>limit</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Maximum rows.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;namespace&quot;: &quot;team/alpha&quot;,
+  &quot;state&quot;: &quot;pending&quot;,
+  &quot;limit&quot;: 20
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;actions&quot;: [
+    {
+      &quot;id&quot;: &quot;&lt;action-id&gt;&quot;,
+      &quot;state&quot;: &quot;pending&quot;
+    }
+  ]
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Storage errors are returned as the tool error text.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_action_add_edge"><code>memory_action_add_edge</code></h3>
+<!-- src: src/mcp/tools/action.rs:905 (tool), src/mcp/tools/action.rs:285 (handler) -->
+
+<p><strong>Purpose</strong>: Add a typed dependency edge between two actions. Types: <code>requires</code>, <code>unlocks</code>, <code>blocks</code>, <code>gated_by</code>, <code>sibling</code>.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>from_action</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Source action id.</td>
+</tr>
+<tr>
+<td><code>to_action</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Target action id.</td>
+</tr>
+<tr>
+<td><code>edge_type</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Edge type.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;from_action&quot;: &quot;&lt;action-id-1&gt;&quot;,
+  &quot;to_action&quot;: &quot;&lt;action-id-2&gt;&quot;,
+  &quot;edge_type&quot;: &quot;requires&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;ok&quot;: true
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>An invalid edge type returns <code>invalid edge_type</code>. A self-edge returns <code>refused self-edge ...: an action cannot depend on itself</code>. An edge that would close a cycle in the ordering graph returns <code>refused edge ...: it would close a cycle in the action ordering DAG (mutual deadlock)</code>. A caller that does not own both endpoints is refused by the object-owner check.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_action_edges"><code>memory_action_edges</code></h3>
+<!-- src: src/mcp/tools/action.rs:927 (tool), src/mcp/tools/action.rs:354 (handler) -->
+
+<p><strong>Purpose</strong>: List the edges of one action.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Action id.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;action-id&gt;&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;edges&quot;: [
+    {
+      &quot;from_action&quot;: &quot;&lt;action-id-1&gt;&quot;,
+      &quot;to_action&quot;: &quot;&lt;action-id-2&gt;&quot;,
+      &quot;edge_type&quot;: &quot;requires&quot;
+    }
+  ]
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Storage errors are returned as the tool error text.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_action_frontier"><code>memory_action_frontier</code></h3>
+<!-- src: src/mcp/tools/action.rs:949 (tool), src/mcp/tools/action.rs:388 (handler) -->
+
+<p><strong>Purpose</strong>: List the actions that are ready to start: pending actions that no unfinished action blocks.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>namespace</code></td>
+<td>string</td>
+<td>no</td>
+<td>Namespace filter.</td>
+</tr>
+<tr>
+<td><code>limit</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Default 20.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;namespace&quot;: &quot;team/alpha&quot;,
+  &quot;limit&quot;: 20
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;actions&quot;: [
+    {
+      &quot;id&quot;: &quot;&lt;action-id&gt;&quot;,
+      &quot;state&quot;: &quot;pending&quot;
+    }
+  ]
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Storage errors are returned as the tool error text.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_action_next"><code>memory_action_next</code></h3>
+<!-- src: src/mcp/tools/action.rs:976 (tool), src/mcp/tools/action.rs:422 (handler) -->
+
+<p><strong>Purpose</strong>: Pick the next ready action for an agent.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>namespace</code></td>
+<td>string</td>
+<td>no</td>
+<td>Namespace filter.</td>
+</tr>
+<tr>
+<td><code>agent_id</code></td>
+<td>string</td>
+<td>no</td>
+<td>Agent the pick is for.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;namespace&quot;: &quot;team/alpha&quot;,
+  &quot;agent_id&quot;: &quot;ai:agent-a&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;action&quot;: {
+    &quot;id&quot;: &quot;&lt;action-id&gt;&quot;,
+    &quot;state&quot;: &quot;pending&quot;
+  }
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>When nothing is ready the action is <code>null</code>.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_lease_acquire"><code>memory_lease_acquire</code></h3>
+<!-- src: src/mcp/tools/action.rs:998 (tool), src/mcp/tools/action.rs:504 (handler) -->
+
+<p><strong>Purpose</strong>: Take the single-holder lease on an action for a time-to-live. A lapsed lease is swept, and an action still in <code>claimed</code> returns to <code>pending</code> (#2419).</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>action_id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Action to lease.</td>
+</tr>
+<tr>
+<td><code>holder</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Agent taking the lease.</td>
+</tr>
+<tr>
+<td><code>ttl_secs</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Default 60.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;action_id&quot;: &quot;&lt;action-id&gt;&quot;,
+  &quot;holder&quot;: &quot;ai:agent-a&quot;,
+  &quot;ttl_secs&quot;: 60
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;lease&quot;: {
+    &quot;action_id&quot;: &quot;&lt;action-id&gt;&quot;,
+    &quot;holder&quot;: &quot;ai:agent-a&quot;,
+    &quot;expires_at&quot;: &quot;&lt;rfc3339&gt;&quot;
+  }
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul>
+<li><code>action not found: &lt;id&gt;</code>.</li>
+<li>The lease is refused while another holder has an unexpired lease.</li>
+</ul>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_lease_renew"><code>memory_lease_renew</code></h3>
+<!-- src: src/mcp/tools/action.rs:1022 (tool), src/mcp/tools/action.rs:573 (handler) -->
+
+<p><strong>Purpose</strong>: Extend a lease the caller holds. The holder is bound to the caller under multi-tenant (#3361).</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>action_id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Leased action.</td>
+</tr>
+<tr>
+<td><code>holder</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Current holder.</td>
+</tr>
+<tr>
+<td><code>ttl_secs</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Default 60.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;action_id&quot;: &quot;&lt;action-id&gt;&quot;,
+  &quot;holder&quot;: &quot;ai:agent-a&quot;,
+  &quot;ttl_secs&quot;: 60
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;lease&quot;: {
+    &quot;action_id&quot;: &quot;&lt;action-id&gt;&quot;,
+    &quot;holder&quot;: &quot;ai:agent-a&quot;,
+    &quot;expires_at&quot;: &quot;&lt;rfc3339&gt;&quot;
+  }
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p><code>no lease held by &lt;holder&gt; on &lt;action_id&gt;</code>.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_lease_release"><code>memory_lease_release</code></h3>
+<!-- src: src/mcp/tools/action.rs:1049 (tool), src/mcp/tools/action.rs:614 (handler) -->
+
+<p><strong>Purpose</strong>: Release a lease early.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>action_id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Leased action.</td>
+</tr>
+<tr>
+<td><code>holder</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Current holder.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;action_id&quot;: &quot;&lt;action-id&gt;&quot;,
+  &quot;holder&quot;: &quot;ai:agent-a&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;released&quot;: true
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p><code>released: false</code> when the caller held no lease.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_lease_get"><code>memory_lease_get</code></h3>
+<!-- src: src/mcp/tools/action.rs:1074 (tool), src/mcp/tools/action.rs:638 (handler) -->
+
+<p><strong>Purpose</strong>: Read the current lease on an action.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>action_id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Action id.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;action_id&quot;: &quot;&lt;action-id&gt;&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;lease&quot;: {
+    &quot;action_id&quot;: &quot;&lt;action-id&gt;&quot;,
+    &quot;holder&quot;: &quot;ai:agent-a&quot;,
+    &quot;expires_at&quot;: &quot;&lt;rfc3339&gt;&quot;
+  }
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p><code>lease</code> is <code>null</code> when no lease is held.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_checkpoint_create"><code>memory_checkpoint_create</code></h3>
+<!-- src: src/mcp/tools/checkpoint.rs:586 (tool), src/mcp/tools/checkpoint.rs:34 (handler) -->
+
+<p><strong>Purpose</strong>: Create a checkpoint: a gate that holds a workflow until it is resolved by an approval, an external signal, a predicate or a deadline.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>namespace</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Namespace.</td>
+</tr>
+<tr>
+<td><code>title</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Short title.</td>
+</tr>
+<tr>
+<td><code>condition_type</code></td>
+<td>string</td>
+<td>no</td>
+<td><code>approval</code> (default), <code>external_signal</code>, <code>condition_predicate</code> or <code>deadline</code>.</td>
+</tr>
+<tr>
+<td><code>condition</code></td>
+<td>object</td>
+<td>no</td>
+<td>Condition body for the type.</td>
+</tr>
+<tr>
+<td><code>created_by</code></td>
+<td>string</td>
+<td>no</td>
+<td>Creating agent.</td>
+</tr>
+<tr>
+<td><code>deadline_at</code></td>
+<td>string</td>
+<td>no</td>
+<td>RFC 3339 deadline.</td>
+</tr>
+<tr>
+<td><code>metadata</code></td>
+<td>object</td>
+<td>no</td>
+<td>Free-form metadata.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;namespace&quot;: &quot;team/alpha&quot;,
+  &quot;title&quot;: &quot;release gate&quot;,
+  &quot;condition_type&quot;: &quot;approval&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;checkpoint-id&gt;&quot;,
+  &quot;checkpoint&quot;: {
+    &quot;id&quot;: &quot;&lt;checkpoint-id&gt;&quot;,
+    &quot;state&quot;: &quot;pending&quot;,
+    &quot;condition_type&quot;: &quot;approval&quot;
+  }
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Missing required fields and storage errors are returned as the tool error text.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_checkpoint_resolve"><code>memory_checkpoint_resolve</code></h3>
+<!-- src: src/mcp/tools/checkpoint.rs:608 (tool), src/mcp/tools/checkpoint.rs:189 (handler) -->
+
+<p><strong>Purpose</strong>: Resolve or reject a checkpoint. The resolution is signed with the node keypair when one is available, and the response reports the attestation level.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Checkpoint id.</td>
+</tr>
+<tr>
+<td><code>state</code></td>
+<td>string</td>
+<td>yes</td>
+<td><code>resolved</code> or <code>rejected</code>.</td>
+</tr>
+<tr>
+<td><code>resolved_by</code></td>
+<td>string</td>
+<td>no</td>
+<td>Resolver claim.</td>
+</tr>
+<tr>
+<td><code>resolution</code></td>
+<td>object</td>
+<td>no</td>
+<td>Resolution body.</td>
+</tr>
+<tr>
+<td><code>resolution_note</code></td>
+<td>string</td>
+<td>no</td>
+<td>Free-text note.</td>
+</tr>
+<tr>
+<td><code>signature</code></td>
+<td>string</td>
+<td>no</td>
+<td>Detached Ed25519 signature, URL-safe base64 (epoch-advance lane).</td>
+</tr>
+<tr>
+<td><code>resolved_at</code></td>
+<td>string</td>
+<td>no</td>
+<td>RFC 3339 resolution time.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;checkpoint-id&gt;&quot;,
+  &quot;state&quot;: &quot;resolved&quot;,
+  &quot;resolution_note&quot;: &quot;approved after review&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;checkpoint&quot;: {
+    &quot;id&quot;: &quot;&lt;checkpoint-id&gt;&quot;,
+    &quot;state&quot;: &quot;resolved&quot;
+  },
+  &quot;attest_level&quot;: &quot;&lt;level&gt;&quot;
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul>
+<li><code>checkpoint not found: &lt;id&gt;</code>.</li>
+<li>An invalid <code>state</code> is refused.</li>
+</ul>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_checkpoint_query"><code>memory_checkpoint_query</code></h3>
+<!-- src: src/mcp/tools/checkpoint.rs:630 (tool), src/mcp/tools/checkpoint.rs:416 (handler) -->
+
+<p><strong>Purpose</strong>: List checkpoints, optionally filtered.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>namespace</code></td>
+<td>string</td>
+<td>no</td>
+<td>Namespace filter.</td>
+</tr>
+<tr>
+<td><code>condition_type</code></td>
+<td>string</td>
+<td>no</td>
+<td>Condition type filter.</td>
+</tr>
+<tr>
+<td><code>state</code></td>
+<td>string</td>
+<td>no</td>
+<td>State filter.</td>
+</tr>
+<tr>
+<td><code>limit</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Maximum rows.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;namespace&quot;: &quot;team/alpha&quot;,
+  &quot;state&quot;: &quot;pending&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;checkpoints&quot;: [
+    {
+      &quot;id&quot;: &quot;&lt;checkpoint-id&gt;&quot;,
+      &quot;state&quot;: &quot;pending&quot;
+    }
+  ]
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Storage errors are returned as the tool error text.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_checkpoint_verify"><code>memory_checkpoint_verify</code></h3>
+<!-- src: src/mcp/tools/checkpoint.rs:652 (tool), src/mcp/tools/checkpoint.rs:460 (handler) -->
+
+<p><strong>Purpose</strong>: Verify the signature on a resolved checkpoint.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Checkpoint id.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;checkpoint-id&gt;&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;checkpoint&quot;: {
+    &quot;id&quot;: &quot;&lt;checkpoint-id&gt;&quot;,
+    &quot;state&quot;: &quot;resolved&quot;
+  },
+  &quot;verified&quot;: true
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>An unknown id returns <code>checkpoint: null</code> and <code>verified: false</code>.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_routine_create"><code>memory_routine_create</code></h3>
+<!-- src: src/mcp/tools/routine.rs:438 (tool), src/mcp/tools/routine.rs:46 (handler) -->
+
+<p><strong>Purpose</strong>: Create a routine: a reusable template that expands into a set of actions when run. Placeholders use <code>{{param}}</code>.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>namespace</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Namespace.</td>
+</tr>
+<tr>
+<td><code>name</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Routine name.</td>
+</tr>
+<tr>
+<td><code>template</code></td>
+<td>object</td>
+<td>yes</td>
+<td>Template with <code>{{param}}</code> placeholders.</td>
+</tr>
+<tr>
+<td><code>parameters</code></td>
+<td>object</td>
+<td>no</td>
+<td>Parameter declarations.</td>
+</tr>
+<tr>
+<td><code>created_by</code></td>
+<td>string</td>
+<td>no</td>
+<td>Creating agent.</td>
+</tr>
+<tr>
+<td><code>metadata</code></td>
+<td>object</td>
+<td>no</td>
+<td>Free-form metadata.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;namespace&quot;: &quot;team/alpha&quot;,
+  &quot;name&quot;: &quot;release-prep&quot;,
+  &quot;template&quot;: {
+    &quot;title&quot;: &quot;prepare {{version}}&quot;
+  },
+  &quot;parameters&quot;: {
+    &quot;version&quot;: &quot;string&quot;
+  }
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;routine-id&gt;&quot;,
+  &quot;routine&quot;: {
+    &quot;id&quot;: &quot;&lt;routine-id&gt;&quot;,
+    &quot;state&quot;: &quot;draft&quot;,
+    &quot;name&quot;: &quot;release-prep&quot;
+  }
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Missing required fields and storage errors are returned as the tool error text.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_routine_freeze"><code>memory_routine_freeze</code></h3>
+<!-- src: src/mcp/tools/routine.rs:460 (tool), src/mcp/tools/routine.rs:140 (handler) -->
+
+<p><strong>Purpose</strong>: Freeze a routine so its template can no longer change, and attest it.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Routine id.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;routine-id&gt;&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;routine&quot;: {
+    &quot;id&quot;: &quot;&lt;routine-id&gt;&quot;,
+    &quot;state&quot;: &quot;frozen&quot;
+  },
+  &quot;attest_level&quot;: &quot;&lt;level&gt;&quot;
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p><code>routine not found: &lt;id&gt;</code>.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_routine_run"><code>memory_routine_run</code></h3>
+<!-- src: src/mcp/tools/routine.rs:482 (tool), src/mcp/tools/routine.rs:208 (handler) -->
+
+<p><strong>Purpose</strong>: Run a frozen routine with arguments, creating the actions its template describes.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>routine_id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Routine id (the legacy alias <code>id</code> is accepted).</td>
+</tr>
+<tr>
+<td><code>arguments</code></td>
+<td>object</td>
+<td>no</td>
+<td>Values for the template parameters.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;routine_id&quot;: &quot;&lt;routine-id&gt;&quot;,
+  &quot;arguments&quot;: {
+    &quot;version&quot;: &quot;1.2.3&quot;
+  }
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;run&quot;: {
+    &quot;id&quot;: &quot;&lt;run-id&gt;&quot;,
+    &quot;state&quot;: &quot;completed&quot;
+  },
+  &quot;created_action_ids&quot;: [
+    &quot;&lt;action-id&gt;&quot;
+  ]
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>A failed run returns <code>{ "run": {...}, "error": "&lt;text&gt;" }</code>. An unknown routine is refused.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_routine_status"><code>memory_routine_status</code></h3>
+<!-- src: src/mcp/tools/routine.rs:504 (tool), src/mcp/tools/routine.rs:305 (handler) -->
+
+<p><strong>Purpose</strong>: Read one routine run.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>run_id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Run id (the alias <code>id</code> is accepted).</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;run_id&quot;: &quot;&lt;run-id&gt;&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;run&quot;: {
+    &quot;id&quot;: &quot;&lt;run-id&gt;&quot;,
+    &quot;state&quot;: &quot;completed&quot;
+  }
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p><code>run</code> is <code>null</code> when nothing matches.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_routine_list"><code>memory_routine_list</code></h3>
+<!-- src: src/mcp/tools/routine.rs:526 (tool), src/mcp/tools/routine.rs:330 (handler) -->
+
+<p><strong>Purpose</strong>: List routines.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>namespace</code></td>
+<td>string</td>
+<td>no</td>
+<td>Namespace filter.</td>
+</tr>
+<tr>
+<td><code>state</code></td>
+<td>string</td>
+<td>no</td>
+<td><code>draft</code> or <code>frozen</code>.</td>
+</tr>
+<tr>
+<td><code>limit</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Maximum rows.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;namespace&quot;: &quot;team/alpha&quot;,
+  &quot;state&quot;: &quot;frozen&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;routines&quot;: [
+    {
+      &quot;id&quot;: &quot;&lt;routine-id&gt;&quot;,
+      &quot;state&quot;: &quot;frozen&quot;
+    }
+  ]
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Storage errors are returned as the tool error text.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_check_agent_action"><code>memory_check_agent_action</code></h3>
+<!-- src: src/mcp/tools/check_agent_action.rs:333 (tool), :280 (request struct), :50 (handler) -->
+
+<p><strong>Purpose</strong>: Ask the governance rules whether an action would be allowed, without performing it. Read-only. Rule mutation is not available over MCP; use <code>ai-memory rules --sign</code> or the signed HTTP admin endpoints. The CLI form is <code>ai-memory governance check-action</code>.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kind</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Action kind.</td>
+</tr>
+<tr>
+<td><code>command</code></td>
+<td>string</td>
+<td>no</td>
+<td>Command line for a command kind.</td>
+</tr>
+<tr>
+<td><code>cwd</code></td>
+<td>string</td>
+<td>no</td>
+<td>Working directory.</td>
+</tr>
+<tr>
+<td><code>path</code></td>
+<td>string</td>
+<td>no</td>
+<td>Path for a file kind.</td>
+</tr>
+<tr>
+<td><code>byte_estimate</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Size estimate for a write kind.</td>
+</tr>
+<tr>
+<td><code>host</code></td>
+<td>string</td>
+<td>no</td>
+<td>Host for a network kind.</td>
+</tr>
+<tr>
+<td><code>scheme</code></td>
+<td>string</td>
+<td>no</td>
+<td>URL scheme.</td>
+</tr>
+<tr>
+<td><code>binary</code></td>
+<td>string</td>
+<td>no</td>
+<td>Binary name.</td>
+</tr>
+<tr>
+<td><code>args</code></td>
+<td>array of string</td>
+<td>no</td>
+<td>Binary arguments.</td>
+</tr>
+<tr>
+<td><code>custom_kind</code></td>
+<td>string</td>
+<td>no</td>
+<td>Custom kind name (alias <code>kind_inner</code>).</td>
+</tr>
+<tr>
+<td><code>agent_id</code></td>
+<td>string</td>
+<td>no</td>
+<td>Agent the check is evaluated for.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;kind&quot;: &quot;command&quot;,
+  &quot;command&quot;: &quot;ls&quot;,
+  &quot;cwd&quot;: &quot;/work&quot;,
+  &quot;agent_id&quot;: &quot;ai:agent-a&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;decision&quot;: &quot;Allow&quot;,
+  &quot;kind&quot;: &quot;command&quot;,
+  &quot;agent_id&quot;: &quot;ai:agent-a&quot;
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p><code>unknown kind &lt;kind&gt;</code> for a kind the rules do not know. The decision is <code>Allow</code>, <code>Refuse</code> or <code>Warn</code>.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_pending_list"><code>memory_pending_list</code></h3>
+<!-- src: src/mcp/tools/pending.rs:33 (tool), src/mcp/tools/pending.rs:286 (handler) -->
+
+<p><strong>Purpose</strong>: List governance actions waiting for approval.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>status</code></td>
+<td>string</td>
+<td>no</td>
+<td>Omit to list rows of ALL statuses.</td>
+</tr>
+<tr>
+<td><code>limit</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Capped at 1000.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;status&quot;: &quot;pending&quot;,
+  &quot;limit&quot;: 50
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;count&quot;: 1,
+  &quot;pending&quot;: [
+    {
+      &quot;id&quot;: &quot;&lt;pending-id&gt;&quot;,
+      &quot;status&quot;: &quot;pending&quot;
+    }
+  ]
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p>Storage errors are returned as the tool error text.</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_pending_approve"><code>memory_pending_approve</code></h3>
+<!-- src: src/mcp/tools/pending.rs:96 (tool), src/mcp/tools/pending.rs:71 (request struct), src/mcp/tools/pending.rs:411 (handler) -->
+
+<p><strong>Purpose</strong>: Approve a pending governance action. The approver is bound to the session identity under multi-tenant; a self-approval or an unregistered approver is refused and written to the audit chain.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Pending id.</td>
+</tr>
+<tr>
+<td><code>remember</code></td>
+<td>string</td>
+<td>no</td>
+<td><code>once</code> or <code>session</code>. <code>forever</code> is refused (#3394).</td>
+</tr>
+<tr>
+<td><code>approvals</code></td>
+<td>array of object</td>
+<td>no</td>
+<td>m-of-n approval signatures <code>{pubkey, signature}</code> (R40).</td>
+</tr>
+<tr>
+<td><code>agent_id</code></td>
+<td>string</td>
+<td>no</td>
+<td>Approver; bound to the caller under multi-tenant.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;pending-id&gt;&quot;,
+  &quot;remember&quot;: &quot;once&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;approved&quot;: true,
+  &quot;id&quot;: &quot;&lt;pending-id&gt;&quot;,
+  &quot;decided_by&quot;: &quot;ai:agent-a&quot;,
+  &quot;executed&quot;: true,
+  &quot;memory_id&quot;: &quot;&lt;memory-id&gt;&quot;,
+  &quot;remember&quot;: &quot;once&quot;
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul>
+<li><code>approved: false, status: "pending"</code> with the signed votes and quorum while a signed quorum is unmet.</li>
+<li><code>approved: false</code> with <code>reason: CONSENSUS_NOT_REACHED</code>, <code>votes</code> and <code>quorum</code> while a consensus approver rule is unmet.</li>
+<li><code>forever</code> for <code>remember</code> is refused.</li>
+</ul>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_pending_reject"><code>memory_pending_reject</code></h3>
+<!-- src: src/mcp/tools/pending.rs:135 (tool), src/mcp/tools/pending.rs:117 (request struct) -->
+
+<p><strong>Purpose</strong>: Reject a pending governance action. The response carries <code>rejected: true</code>.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Pending id.</td>
+</tr>
+<tr>
+<td><code>remember</code></td>
+<td>string</td>
+<td>no</td>
+<td><code>once</code>, <code>session</code> or <code>forever</code> (parsed by <code>parse_remember_param</code>).</td>
+</tr>
+<tr>
+<td><code>agent_id</code></td>
+<td>string</td>
+<td>no</td>
+<td>Rejecting agent; bound to the caller under multi-tenant.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;&lt;pending-id&gt;&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;rejected&quot;: true,
+  &quot;id&quot;: &quot;&lt;pending-id&gt;&quot;,
+  &quot;decided_by&quot;: &quot;&lt;agent-id&gt;&quot;,
+  &quot;remember&quot;: &quot;once&quot;
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<p><code>pending action not found or already decided: &lt;id&gt;</code> for an absent or already decided id. A caller that is not an eligible approver is refused with the reject-refused text and the action stays pending. A missing <code>id</code> returns the id-required error. (<code>src/mcp/tools/pending.rs:1194-1269</code>.)</p>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>.</p>
+<h3 id="memory_capture_turn"><code>memory_capture_turn</code></h3>
+<!-- src: src/mcp/tools/capture_turn.rs:219 (tool), :107 (request struct) -->
+
+<p><strong>Purpose</strong>: Record one conversation turn from an agent host as a memory. Idempotent on <code>(host_session_id, host_turn_index)</code>. The signed form lets a host vouch for its own turns.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>host_session_id</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Host session id.</td>
+</tr>
+<tr>
+<td><code>host_turn_index</code></td>
+<td>integer</td>
+<td>yes</td>
+<td>Turn index within the session.</td>
+</tr>
+<tr>
+<td><code>role</code></td>
+<td>string</td>
+<td>yes</td>
+<td><code>user</code>, <code>assistant</code>, <code>tool_use</code>, <code>tool_result</code>, <code>system</code> or <code>other</code>.</td>
+</tr>
+<tr>
+<td><code>content</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Turn text.</td>
+</tr>
+<tr>
+<td><code>host_kind</code></td>
+<td>string</td>
+<td>no</td>
+<td>Default <code>unknown</code>.</td>
+</tr>
+<tr>
+<td><code>host_version</code></td>
+<td>string</td>
+<td>no</td>
+<td>Host version.</td>
+</tr>
+<tr>
+<td><code>tool_calls</code></td>
+<td>array</td>
+<td>no</td>
+<td>Accepted but IGNORED (#3171).</td>
+</tr>
+<tr>
+<td><code>timestamp_iso</code></td>
+<td>string</td>
+<td>no</td>
+<td>RFC 3339 turn time.</td>
+</tr>
+<tr>
+<td><code>host_signature_b64</code></td>
+<td>string</td>
+<td>no</td>
+<td>Signature over <code>host_session_id</code>, 0x00, <code>host_turn_index</code>, 0x00, <code>role</code>, 0x00, <code>content</code>. Give it together with <code>host_pubkey_b64</code>.</td>
+</tr>
+<tr>
+<td><code>host_pubkey_b64</code></td>
+<td>string</td>
+<td>no</td>
+<td>Host public key; it must be enrolled first.</td>
+</tr>
+<tr>
+<td><code>namespace</code></td>
+<td>string</td>
+<td>no</td>
+<td>Target namespace.</td>
+</tr>
+<tr>
+<td><code>metadata</code></td>
+<td>object</td>
+<td>no</td>
+<td>A <code>metadata.agent_id</code> must agree with the caller.</td>
+</tr>
+<tr>
+<td><code>capability</code></td>
+<td>string</td>
+<td>no</td>
+<td><code>cap1:</code> capability token (#1827).</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;host_session_id&quot;: &quot;&lt;session-id&gt;&quot;,
+  &quot;host_turn_index&quot;: 3,
+  &quot;role&quot;: &quot;assistant&quot;,
+  &quot;content&quot;: &quot;done&quot;,
+  &quot;host_kind&quot;: &quot;example-host&quot;
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;memory_id&quot;: &quot;&lt;memory-id&gt;&quot;,
+  &quot;dedup_hit&quot;: false,
+  &quot;layer&quot;: &quot;L4&quot;,
+  &quot;agent_id&quot;: &quot;ai:agent-a&quot;,
+  &quot;attest_level&quot;: &quot;self_signed&quot;,
+  &quot;elapsed_ms&quot;: 4
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul>
+<li><code>HOST_PUBKEY_NOT_ENROLLED: &lt;pubkey&gt;</code> for an unenrolled key.</li>
+<li>Supplying only one of signature and public key is an error.</li>
+<li>A repeat returns <code>dedup_hit: true</code> without <code>attest_level</code>.</li>
+<li>Governance may return <code>{status: "ask", reason, action, namespace}</code> or <code>{status: "pending", pending_id, ...}</code> instead of storing.</li>
+</ul>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>. <code>attest_level</code> is <code>signed_by_peer</code> when the host signature verified, otherwise <code>self_signed</code>.</p>
+<h3 id="memory_swarm_rewind"><code>memory_swarm_rewind</code></h3>
+<!-- src: src/mcp/tools/swarm_rewind.rs:72 (tool), :30 (request struct), :212 (handler) -->
+
+<p><strong>Purpose</strong>: Mark everything derived from a bad root or checkpoint as contaminated, reversibly, and append ONE signed <code>swarm.rewind</code> event. Idempotent. Refused while the record plane is stopped or when the root is already tombstoned or quarantined.</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>to</code></td>
+<td>string</td>
+<td>yes</td>
+<td>Root memory id or checkpoint id.</td>
+</tr>
+<tr>
+<td><code>max_depth</code></td>
+<td>integer</td>
+<td>no</td>
+<td>Traversal depth limit.</td>
+</tr>
+<tr>
+<td><code>freeze_routines</code></td>
+<td>array of string</td>
+<td>no</td>
+<td>Routine ids to freeze.</td>
+</tr>
+<tr>
+<td><code>dry_run</code></td>
+<td>boolean</td>
+<td>no</td>
+<td>Report only; write nothing.</td>
+</tr>
+<tr>
+<td><code>include_recall_consumers</code></td>
+<td>boolean</td>
+<td>no</td>
+<td>Also stamp memories that recalled the root.</td>
+</tr>
+<tr>
+<td><code>agent_id</code></td>
+<td>string</td>
+<td>no</td>
+<td>Issuer; bound to the caller under multi-tenant.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Request</strong></p>
+<pre><code class="language-json">{
+  &quot;to&quot;: &quot;&lt;root-memory-id&gt;&quot;,
+  &quot;dry_run&quot;: true
+}
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{
+  &quot;root_id&quot;: &quot;&lt;root-memory-id&gt;&quot;,
+  &quot;target_kind&quot;: &quot;memory&quot;,
+  &quot;dry_run&quot;: true,
+  &quot;already_rewound&quot;: false,
+  &quot;descendants_total&quot;: 0,
+  &quot;truncated&quot;: false,
+  &quot;signed_event_id&quot;: null,
+  &quot;cost&quot;: {
+    &quot;tokens_total&quot;: 0,
+    &quot;usd&quot;: 0
+  }
+}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul>
+<li>A governance decision of ask returns <code>{status: "ask", reason, action, root_id}</code>.</li>
+<li>A tombstoned or quarantined root, or a stopped record plane, is refused.</li>
+</ul>
+<p><strong>Auth</strong></p>
+<p>Runs as the MCP session's agent identity. Under the multi-tenant posture (<code>AI_MEMORY_AGENT_ID</code>) identity-bearing parameters are bound to the session identity. See <a href="security.html">Security</a>. The <code>swarm.rewind</code> event is signed.</p>
+<p>Full response keys: <code>root_id, target_kind, dry_run, already_rewound, root_contaminated, descendants_stamped, descendants_already_contaminated, descendants_skipped_system_only, descendants_total, truncated, max_depth_reached, include_recall_consumers, recall_consumers_found, routines_requested, routines_frozen, frozen_routine_ids, auto_discovered_routine_ids, signed_event_id</code> and <code>cost{scope_key, tokens_written, tokens_recalled, tokens_total, micro_usd, usd, write_events, recall_events}</code>.</p>
+</main>
+<footer>
+  <p>ai-memory v1.0.0 · Apache 2.0 · A2A flows in <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/handlers/">src/handlers/</a> (notify/inbox) + <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/subscriptions.rs">subscriptions.rs</a> (webhooks)</p>
+  <p style="margin-top:.5rem"><a href="../">← Back to ai-memory</a> · <a href="../at-a-glance.html">Atlas</a> · <a href="../data-flow.html">Data flow</a> · <a href="../encryption.html">Encryption</a></p>
+</footer>
+
+
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability, Data Loss/Destruction, Lawful Use &amp; Indemnification (Apache-2.0 &sect;&sect;8&ndash;9)</h5>
+      <p>To the maximum extent permitted by applicable law, in no event and under no legal theory (whether in tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, goodwill, business interruption, system failure, security breach, or any <strong>data loss, data corruption, data erasure, or data destruction</strong> — arising out of or relating to the use, inability to use, or reliance on the software, automated AI agent actions, or documentation, even if advised of the possibility of such damages. By downloading, deploying, or using ai-memory, you assume <strong>sole and full responsibility</strong> for testing, validating, securing, backing up, operating, and ensuring the strictly <strong>lawful use</strong> of every deployment in compliance with all applicable laws and regulations, and — to the fullest extent permitted by applicable law — you agree to <strong>indemnify, defend, and hold harmless</strong> AlphaOne LLC, its officers, affiliates, contributors, and maintainers from and against any claims, damages, liabilities, losses, and expenses arising out of your use, misuse, deployment, data loss or destruction, or violation of applicable law.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+
+<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
+<script>
+(function(){
+  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+  var b=document.getElementById('am-themetog');
+  if(!b)return;
+  b.addEventListener('click',function(){
+    var c=document.documentElement.getAttribute('data-theme');
+    var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+    document.documentElement.setAttribute('data-theme',n);
+    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+  });
+})();
+</script>
+</body>
+</html>
