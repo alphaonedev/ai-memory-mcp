@@ -187,7 +187,7 @@ fn unescape(text: &str) -> String {
 /// The screen: one pass, then the re-screen of the redacted copy and of its
 /// decoded views. Returns the sorted, deduplicated kinds and the redacted
 /// copy; any residual makes the whole copy the placeholder (ruling (e)).
-pub(super) fn screen_with_views(content: &str, pass: Pass) -> (Vec<&'static str>, String) {
+pub(crate) fn screen_with_views(content: &str, pass: Pass) -> (Vec<&'static str>, String) {
     let (mut kinds, redacted) = pass(content);
     let mut residual: Vec<&'static str> = Vec::new();
     // (e) the redacted copy itself is screened again.

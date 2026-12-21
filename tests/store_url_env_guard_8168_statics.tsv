@@ -270,9 +270,6 @@ src/reranker.rs	BUDGET_LOCK	lock: lib test lock in a file whose tests write env 
 src/reranker.rs	RERANK_BUDGET_MS	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_RERANK_BUDGET_MS`].)
 src/reranker.rs	RERANK_MAX_SEQ	once: value computed once; no lock is held after init (Process-wide resolved rerank sequence cap, seeded once at boot from `AppConfig::resolve_reranker()` (the ...)
 src/runtime_context.rs	GLOBAL	lock: value computed once that holds a lock; guards data, not the process environment (Process-wide [`RuntimeContext`] handle.)
-src/secret_screen.rs	BUDGET	thread-local: thread-local state; orders nothing across threads
-src/secret_screen.rs	COST	thread-local: thread-local state; orders nothing across threads
-src/secret_screen.rs	SCREEN_MODE	once: value computed once; no lock is held after init (The process-wide resolved [`SecretScreenMode`], seeded once at boot from ...)
 src/security_profile.rs	BOOT_ENFORCEMENT	once: value computed once; no lock is held after init (The boot enforcement outcome stashed by [`enforce_at_boot_pre_runtime`] so the async dispatch body can LOG it ...)
 src/signed_events.rs	ROLLBACK_AFTER_GENESIS_ERROR	thread-local: thread-local state; orders nothing across threads
 src/spawn_audit.rs	SPAWN_AUDIT_DB_PATH	once: value computed once; no lock is held after init (Process-wide audit DB path, seeded once at boot by [`seed_spawn_audit_db_path`].)
@@ -350,6 +347,9 @@ src/test_support.rs	PRISTINE	once: value computed once; no lock is held after in
 src/test_support.rs	REGISTERED	once: value computed once; no lock is held after init (Copy `governance::audit::register_exit_drain` without adding a dependency.)
 src/test_support.rs	TLS_TEST_PKI	once: value computed once; no lock is held after init
 src/tls.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Shared serialization lock for any test that mutates the process-wide `AI_MEMORY_FED_PEER_FINGERPRINTS` env ...)
+src/validate/screen.rs	METER	thread-local: thread-local state; orders nothing across threads
+src/validate/screen.rs	SCREEN_MODE	atomic: atomic value; single atomic operations, not a lock over the environment (Packed write-once screen-mode slots for policy mirror and legacy set_screen_mode.)
+src/validate/screen.rs	THREAD_SCREEN_MODE_OVERRIDE	thread-local: thread-local state; orders nothing across threads
 src/visibility.rs	SQL_AND_NOT_SUBSTRATE	once: value computed once; no lock is held after init (v1.0.0 #3345 — the SQL form of [`is_substrate_namespace`], as a trailing ` AND NOT (...)` fragment over an ...)
 src/visibility.rs	SQL_IS_SUBSTRATE	once: value computed once; no lock is held after init (v1.0.0 #3345 — the POSITIVE SQL twin of [`is_substrate_namespace`]:)
 tests/common/home_sandbox.rs	REAL_HOME	once: value computed once; no lock is held after init

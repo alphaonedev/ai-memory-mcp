@@ -958,8 +958,17 @@ pub fn tripped_http_error_body(snap: &TripSnapshot) -> serde_json::Value {
 }
 
 /// Append a signed `swarm.circuit_breaker.tripped` audit event to SQLite
-/// `signed_events` (best-effort; never leaks memory content or secrets).
-pub fn emit_trip_audit_sqlite(conn: &rusqlite::Connection, snap: &TripSnapshot) {
+/// `signed_events`, invoking `actuate_stop` when `snap.auto_record_stop` is
+/// armed (best-effort; never leaks memory content or secrets).
+///
+/// Production SQLite callers use
+/// [`crate::storage::swarm_guard_stop::emit_trip_audit_sqlite`], which wires
+/// `crate::storage::record_stop::actuate_sqlite` at L3.
+pub(crate) fn emit_trip_audit_sqlite_with<E: std::fmt::Display>(
+    conn: &rusqlite::Connection,
+    snap: &TripSnapshot,
+    actuate_stop: impl FnOnce(&rusqlite::Connection) -> Result<(), E>,
+) {
     let payload = serde_json::json!({
         "action": "swarm_circuit_breaker_tripped",
         "namespace": snap.namespace,
@@ -987,12 +996,7 @@ pub fn emit_trip_audit_sqlite(conn: &rusqlite::Connection, snap: &TripSnapshot) 
         );
     }
     if snap.auto_record_stop
-        && let Err(e) = crate::storage::record_stop::actuate_sqlite(
-            conn,
-            true,
-            "system:swarm-guard",
-            crate::models::record_stop_consts::SCOPE_RECORD_PLANE,
-        )
+        && let Err(e) = actuate_stop(conn)
     {
         tracing::warn!(
             target: TRACE_TARGET,
@@ -1027,6 +1031,7 @@ fn now_unix_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::swarm_guard_stop::emit_trip_audit_sqlite;
 
     fn active_cfg() -> SwarmGuardConfig {
         SwarmGuardConfig {

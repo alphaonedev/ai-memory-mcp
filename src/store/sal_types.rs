@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::{GovernancePolicy, LifecycleState, Memory};
+use crate::models::{LifecycleState, Memory};
 
 // ---- Trait inversion for `federation::applied_wake -> write_events` --------
 
@@ -465,92 +465,7 @@ pub fn approval_depth_level_decision(state: ApprovalDepthLevelState) -> Approval
     }
 }
 
-/// One namespace whose bound standard has corrupt `metadata.governance` (#4285).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CorruptStandard {
-    pub namespace: String,
-    pub standard_id: String,
-    pub error: String,
-}
-
-/// Value-free reason why a bound standard's metadata is corrupt (#4285).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CorruptReason {
-    MetadataNotJson {
-        category: &'static str,
-        line: usize,
-        column: usize,
-    },
-    MetadataNotObject,
-    GovernanceShape {
-        category: &'static str,
-        line: usize,
-        column: usize,
-    },
-}
-
-fn serde_category(e: &serde_json::Error) -> &'static str {
-    use serde_json::error::Category;
-    match e.classify() {
-        Category::Io => "io",
-        Category::Syntax => "syntax",
-        Category::Data => "data",
-        Category::Eof => "eof",
-    }
-}
-
-impl CorruptReason {
-    #[must_use]
-    pub fn from_governance_error(e: &serde_json::Error) -> Self {
-        Self::GovernanceShape {
-            category: serde_category(e),
-            line: e.line(),
-            column: e.column(),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn from_metadata_error(e: &serde_json::Error) -> Self {
-        Self::MetadataNotJson {
-            category: serde_category(e),
-            line: e.line(),
-            column: e.column(),
-        }
-    }
-}
-
-impl std::fmt::Display for CorruptReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::MetadataNotJson {
-                category,
-                line,
-                column,
-            } => write!(
-                f,
-                "metadata is not valid JSON ({category} error, line {line}, column {column})"
-            ),
-            Self::MetadataNotObject => f.write_str("metadata is not a JSON object"),
-            Self::GovernanceShape {
-                category,
-                line,
-                column,
-            } => write!(
-                f,
-                "metadata.governance does not deserialize ({category} error, line {line}, \
-                 column {column})"
-            ),
-        }
-    }
-}
-
-/// Classification of a bound standard's metadata (#4285).
-#[derive(Debug, Clone, PartialEq)]
-pub enum StandardMetadata {
-    NoGovernance,
-    Policy(Box<GovernancePolicy>, serde_json::Value),
-    Corrupt(CorruptReason),
-}
+pub use crate::models::standard_metadata::{CorruptReason, CorruptStandard, StandardMetadata};
 
 /// Classify one level's approval-depth threshold from [`StandardMetadata`] (#4357).
 #[must_use]

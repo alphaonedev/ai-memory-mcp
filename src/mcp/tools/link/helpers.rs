@@ -217,7 +217,7 @@ pub(super) fn run_post_link_hooks(
         if let Some(snap) =
             crate::swarm_guard::global_guard().record_contradiction(ns, Some(source_id))
         {
-            crate::swarm_guard::emit_trip_audit_sqlite(conn, &snap);
+            crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(conn, &snap);
         }
     }
     let source_is_reflection = matches!(

@@ -24,7 +24,7 @@
 //! degrades to `reranker_used = "degraded_lexical"` rather than making a
 //! futile or silent network attempt.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -43,8 +43,11 @@ use crate::models::Memory;
 mod batched;
 mod cross_encoder;
 mod scoring;
-mod session_tracker;
 
+pub use crate::runtime_context::recall_tracker::{
+    DEFAULT_MAX_TRACKED_SESSIONS, DEFAULT_SESSION_TTL, MAX_SESSION_ID_BYTES, SESSION_RECENCY_BOOST,
+    SESSION_RECENT_CAP, SessionRecallTracker,
+};
 pub use batched::{
     BATCHED_RERANK_MIN_CONCURRENCY, BatchedReranker, DEFAULT_MAX_BATCH, DEFAULT_MAX_WAIT_MS,
     RerankerScoreFloor, use_batched_rerank_path,
@@ -58,114 +61,23 @@ use scoring::{bigrams, tfidf_score, tokenize};
 use scoring::{
     build_batch_tokenizer, degrade_to_hybrid_ordering, lexical_score, rerank_pairs_core,
 };
-pub use session_tracker::{
-    DEFAULT_MAX_TRACKED_SESSIONS, DEFAULT_SESSION_TTL, MAX_SESSION_ID_BYTES, SESSION_RECENCY_BOOST,
-    SESSION_RECENT_CAP,
-};
-use session_tracker::{TrackerState, is_session_expired, session_key};
 
-/// v0.7.0 (issue #518) / v1.0.2 (#10749) — process-global bounded LRU + TTL
-/// tracker mapping `session_id` to its FIFO ring buffer of recently-accessed
-/// memory ids.
-///
-/// The tracker is consulted by [`apply_session_recency_boost`] after
-/// the rerank stage of `handle_recall` (MCP) and `recall_response`
-/// (HTTP). Each call:
-///
-/// 1. Reads the per-session set BEFORE assembling the boost so the
-///    candidates already touched in this session lift in rank.
-/// 2. Appends every recall hit's id INTO the per-session ring (FIFO
-///    eviction past [`SESSION_RECENT_CAP`]) so subsequent recalls in
-///    the same session reuse the new context.
-///
-/// Both the number of tracked sessions (`max_sessions`, defaulting to
-/// [`DEFAULT_MAX_TRACKED_SESSIONS`]) and idle session lifetime (`ttl`,
-/// defaulting to [`DEFAULT_SESSION_TTL`]) are hard-bounded with O(1)
-/// LRU + TTL eviction so ephemeral agent sessions cannot leak daemon RSS.
-/// Session identifiers longer than [`MAX_SESSION_ID_BYTES`] (or empty) are
-/// rejected as untracked no-ops in O(1) before locking, and accepted keys are
-/// stored as fixed 32-byte SHA-256 digests computed outside the lock.
-///
-/// The tracker uses a single `Mutex` because contention is dominated
-/// by the per-recall work itself (FTS + semantic + rerank), making
-/// the lock-acquire/-release cost noise; the implementation can swap
-/// to per-shard locking if a future profile shows otherwise.
-#[derive(Debug)]
-pub struct SessionRecallTracker {
-    inner: Mutex<TrackerState>,
-    max_sessions: usize,
-    ttl: Duration,
-}
-
-impl SessionRecallTracker {
-    /// v0.7.0 #1091 — allocation-free per-id membership lookup against
-    /// the per-session ring. Used by [`apply_session_recency_boost`]
-    /// to apply the +0.05 boost without cloning the 50-deep ring into
-    /// a fresh `HashSet<String>` on every recall.
-    ///
-    /// The callback is invoked once with a membership predicate that
-    /// owns the inner mutex guard for its lifetime on a live hit (on a
-    /// miss, expired entry, or invalid `session_id` exceeding
-    /// [`MAX_SESSION_ID_BYTES`], the lock is not held when invoking `f`).
-    /// A live hit refreshes the session's LRU recency and TTL timestamp.
-    pub fn with_recent_ids<R>(
-        &self,
-        session_id: &str,
-        f: impl FnOnce(&dyn Fn(&str) -> bool) -> R,
-    ) -> R {
-        self.with_recent_ids_with_clock(session_id, Instant::now, f)
+impl crate::runtime_context::RuntimeContext {
+    /// #1691 — install the process-global cross-encoder reranker. First
+    /// writer wins (`OnceLock` semantics); subsequent installs are
+    /// silently ignored.
+    pub fn install_reranker(&self, reranker: Arc<BatchedReranker>) {
+        let _ = self.reranker_slot.set(Box::new(reranker));
     }
 
-    #[cfg(test)]
-    fn with_recent_ids_at<R>(
-        &self,
-        session_id: &str,
-        now: Instant,
-        f: impl FnOnce(&dyn Fn(&str) -> bool) -> R,
-    ) -> R {
-        self.with_recent_ids_with_clock(session_id, || now, f)
-    }
-
-    fn with_recent_ids_with_clock<R>(
-        &self,
-        session_id: &str,
-        now_fn: impl FnOnce() -> Instant,
-        f: impl FnOnce(&dyn Fn(&str) -> bool) -> R,
-    ) -> R {
-        if self.max_sessions == 0 || self.ttl.is_zero() {
-            return f(&|_id: &str| false);
-        }
-        let Some(key) = session_key(session_id) else {
-            return f(&|_id: &str| false);
-        };
-        let Ok(mut guard) = self.inner.lock() else {
-            // Poisoned mutex: every id misses the boost. Same
-            // posture as the empty-set fallback above.
-            return f(&|_id: &str| false);
-        };
-        let now = now_fn();
-        let Some(&idx) = guard.index.get(&key) else {
-            drop(guard);
-            return f(&|_id: &str| false);
-        };
-        let expired = guard
-            .slots
-            .get(idx)
-            .and_then(Option::as_ref)
-            .is_some_and(|slot| is_session_expired(slot.last_touched, now, self.ttl));
-        if expired {
-            guard.remove_slot(idx);
-            drop(guard);
-            return f(&|_id: &str| false);
-        }
-        guard.touch(idx, now);
-        match guard.slots.get(idx).and_then(Option::as_ref) {
-            None => {
-                drop(guard);
-                f(&|_id: &str| false)
-            }
-            Some(slot) => f(&|id: &str| slot.ring.iter().any(|existing| existing == id)),
-        }
+    /// #1691 — borrow the installed cross-encoder reranker, if any.
+    /// `None` on non-autonomous tiers and in tests, where HTTP recall
+    /// runs without the neural rerank stage.
+    #[must_use]
+    pub fn reranker(&self) -> Option<&Arc<BatchedReranker>> {
+        self.reranker_slot
+            .get()?
+            .downcast_ref::<Arc<BatchedReranker>>()
     }
 }
 

@@ -355,7 +355,7 @@ pub(super) fn jwt_shape(start: usize, end: usize, dots: &[usize]) -> bool {
 /// pass stays linear. `from` is the last position served: a call at a
 /// smaller position rescans instead of reading a cursor already past it.
 #[derive(Debug, Default)]
-pub(super) struct DottedRun {
+pub(crate) struct DottedRun {
     /// The last position served (the cursor is valid for any `pos >= from`).
     from: usize,
     end: usize,
@@ -366,7 +366,7 @@ pub(super) struct DottedRun {
 
 impl DottedRun {
     /// `(end, dots in [pos, end))` of the token run starting at `pos`.
-    pub(super) fn at(&mut self, content: &str, pos: usize) -> (usize, &[usize]) {
+    pub(crate) fn at(&mut self, content: &str, pos: usize) -> (usize, &[usize]) {
         if !(self.valid && self.from <= pos && pos <= self.end) {
             let bytes = content.as_bytes();
             self.dots.clear();
@@ -407,7 +407,7 @@ impl DottedRun {
 /// the run end and its dot offsets are memoised per run and the dot lookup
 /// is a forward-only cursor ([`DottedRun`]), so the pass is linear in the
 /// input (pinned by `jwt_dotted_run_cost_is_linear_9599`).
-pub(super) fn redact_jwts(content: &str, kinds: &mut Vec<&'static str>) -> Option<String> {
+pub(crate) fn redact_jwts(content: &str, kinds: &mut Vec<&'static str>) -> Option<String> {
     let mut out = String::with_capacity(content.len());
     let mut search_from = 0usize;
     let mut hit = false;

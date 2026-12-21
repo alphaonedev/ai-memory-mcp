@@ -140,7 +140,7 @@ async fn g01_http_sqlite_write_burst_trips_429_emits_audit_and_resets() {
         .expect("3rd write exceeds max_writes=2");
     {
         let lock = db.lock().await;
-        ai_memory::swarm_guard::emit_trip_audit_sqlite(&lock.0, &snap);
+        ai_memory::storage::swarm_guard_stop::emit_trip_audit_sqlite(&lock.0, &snap);
     }
 
     // Write 4 MUST be rejected fail-closed with 429 SWARM_GUARD_TRIPPED.

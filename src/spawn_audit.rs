@@ -62,8 +62,8 @@
 //!   audit DB path. [`emit_spawn_audit_best_effort`] then SKIPS with a trace
 //!   line and the spawn proceeds unaudited. The boot path
 //!   ([`crate::daemon_runtime::run`]) seeds the resolved DB path via
-//!   [`seed_spawn_audit_db_path`] so every serve / mcp / CLI subcommand
-//!   dispatch has a live audit target.
+//!   [`crate::storage::spawn_audit::seed_spawn_audit_db_path`] so every serve /
+//!   mcp / CLI subcommand dispatch has a live audit target.
 //!
 //! # sqlite + postgres parity (#1937 acceptance item 4)
 //!
@@ -129,25 +129,35 @@ pub const CALLER_CLI_WAKE_LISTEN_HOOK: &str = "cli::wake_listen::run_exec_hook";
 /// not a positional parse.
 const PREIMAGE_TAG: &str = "spawn-audit";
 
-/// Process-wide audit DB path, seeded once at boot by
-/// [`seed_spawn_audit_db_path`]. `None` until seeded (early boot / unit
-/// tests) → [`emit_spawn_audit_best_effort`] skips with a trace line.
-static SPAWN_AUDIT_DB_PATH: OnceLock<PathBuf> = OnceLock::new();
+/// Opener callback that opens the SQLite audit database at `path`.
+pub(crate) type SpawnAuditDbOpener = fn(&Path) -> Result<Connection>;
 
-/// Seed the process-wide audit DB path for the best-effort spawn-audit
-/// emission. Called once from the top-level CLI dispatch
-/// ([`crate::daemon_runtime::run`]) right after the effective DB path is
-/// resolved, so every serve / mcp / CLI subcommand has a live audit target
-/// before any production spawn fires. Idempotent — first writer wins
-/// (mirrors `crate::quotas::set_quota_defaults`); a later call is a silent
-/// no-op, which keeps re-entrant test harnesses from panicking.
-pub fn seed_spawn_audit_db_path(path: &Path) {
-    let _ = SPAWN_AUDIT_DB_PATH.set(path.to_path_buf());
+struct SpawnAuditTarget {
+    path: PathBuf,
+    open: SpawnAuditDbOpener,
 }
 
-/// The seeded audit DB path, or `None` when unseeded.
+/// Process-wide audit DB target, seeded once at boot by
+/// [`seed_spawn_audit_db_with`] (via
+/// [`crate::storage::spawn_audit::seed_spawn_audit_db_path`]). `None` until
+/// seeded (early boot / unit tests) → [`emit_spawn_audit_best_effort`] skips
+/// with a trace line.
+static SPAWN_AUDIT_DB_PATH: OnceLock<SpawnAuditTarget> = OnceLock::new();
+
+/// Seed the process-wide audit DB path and SQLite opener for the best-effort
+/// spawn-audit emission. Idempotent — first writer wins (mirrors
+/// `crate::quotas::set_quota_defaults`); a later call is a silent no-op, which
+/// keeps re-entrant test harnesses from panicking.
+pub(crate) fn seed_spawn_audit_db_with(path: &Path, open: SpawnAuditDbOpener) {
+    let _ = SPAWN_AUDIT_DB_PATH.set(SpawnAuditTarget {
+        path: path.to_path_buf(),
+        open,
+    });
+}
+
+/// The seeded audit DB target, or `None` when unseeded.
 #[must_use]
-fn audit_db_path() -> Option<&'static PathBuf> {
+fn audit_db_target() -> Option<&'static SpawnAuditTarget> {
     SPAWN_AUDIT_DB_PATH.get()
 }
 
@@ -212,7 +222,7 @@ pub fn emit_spawn_audit(conn: &Connection, argv0: &str, caller: &str) -> Result<
 /// boot / no-daemon unit test) SKIPS with a `debug` trace line — never a
 /// panic, never a blocked spawn.
 pub fn emit_spawn_audit_best_effort(argv0: &str, caller: &str) {
-    let Some(db_path) = audit_db_path() else {
+    let Some(target) = audit_db_target() else {
         tracing::debug!(
             target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
             argv0, caller,
@@ -220,7 +230,7 @@ pub fn emit_spawn_audit_best_effort(argv0: &str, caller: &str) {
         );
         return;
     };
-    match crate::db::open(db_path) {
+    match (target.open)(&target.path) {
         Ok(conn) => {
             // #1937 — the spawn-audit is best-effort observability on the spawn
             // HOT PATH; cap the WAL write-lock wait (default open path uses 5s,

@@ -516,7 +516,7 @@ pub(crate) fn handle_store(
     )?;
     guard_probe.disarm();
     if let Some(snap) = crate::swarm_guard::global_guard().record_write(&guard_ns, guard_tokens) {
-        crate::swarm_guard::emit_trip_audit_sqlite(conn, &snap);
+        crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(conn, &snap);
     }
     if federation_forward_url.is_none() {
         crate::write_receipt::WriteDurability::sqlite(conn)

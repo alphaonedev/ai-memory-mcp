@@ -66,8 +66,9 @@ pub use verdict::{ListenerVerdict, listener_verdict};
 use renewal::{RenewalTick, reissued_tick, renewal_tick_message};
 #[cfg(test)]
 use std::path::{Path, PathBuf};
+pub(crate) type NotDurableReport = types::NotDurableReport;
 #[cfg(test)]
-use types::{MODE_PRIVATE, MODE_PUBLIC, NotDurableReport, write_private};
+use types::{MODE_PRIVATE, MODE_PUBLIC, write_private};
 
 #[cfg(test)]
 mod tests {

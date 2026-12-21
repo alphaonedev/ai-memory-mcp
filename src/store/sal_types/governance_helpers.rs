@@ -4,68 +4,12 @@
 //! Backend-agnostic governance standard corruption classifiers and warnings
 //! lifted from `crate::storage::governance_read` (`ai-memory-sal` L3 leaf).
 
-use crate::models::GovernancePolicy;
+pub(crate) use crate::models::standard_metadata::corrupt_standard_of;
+pub use crate::models::standard_metadata::{
+    classify_standard_metadata, classify_standard_metadata_text, classify_standard_metadata_value,
+};
 use crate::models::vocab::TRACE_TARGET_GOVERNANCE_POLICY_READ;
-use crate::store::sal_types::{CorruptReason, CorruptStandard, StandardMetadata};
-
-/// Classify a parsed `metadata` value for a bound governance standard (#4285).
-#[must_use]
-pub fn classify_standard_metadata_value(metadata: &serde_json::Value) -> StandardMetadata {
-    if !metadata.is_object() {
-        return StandardMetadata::Corrupt(CorruptReason::MetadataNotObject);
-    }
-    match GovernancePolicy::from_metadata(metadata) {
-        None => StandardMetadata::NoGovernance,
-        Some(Ok(p)) => {
-            let raw = metadata
-                .get(crate::META_KEY_GOVERNANCE)
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
-            StandardMetadata::Policy(Box::new(p), raw)
-        }
-        Some(Err(e)) => StandardMetadata::Corrupt(CorruptReason::from_governance_error(&e)),
-    }
-}
-
-/// Classify the raw stored `metadata` text of a bound standard (#4285).
-#[must_use]
-pub fn classify_standard_metadata_text(raw: &str) -> StandardMetadata {
-    match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(v) => classify_standard_metadata_value(&v),
-        Err(e) => StandardMetadata::Corrupt(CorruptReason::from_metadata_error(&e)),
-    }
-}
-
-/// Census projection of [`classify_standard_metadata_value`]: `Some` iff corrupt.
-#[must_use]
-pub fn classify_standard_metadata(
-    namespace: &str,
-    standard_id: &str,
-    metadata: &serde_json::Value,
-) -> Option<CorruptStandard> {
-    corrupt_standard_of(
-        namespace,
-        standard_id,
-        classify_standard_metadata_value(metadata),
-    )
-}
-
-/// Project a [`StandardMetadata`] into a [`CorruptStandard`] when corrupt.
-#[must_use]
-pub(crate) fn corrupt_standard_of(
-    namespace: &str,
-    standard_id: &str,
-    class: StandardMetadata,
-) -> Option<CorruptStandard> {
-    match class {
-        StandardMetadata::Corrupt(reason) => Some(CorruptStandard {
-            namespace: namespace.to_string(),
-            standard_id: standard_id.to_string(),
-            error: reason.to_string(),
-        }),
-        StandardMetadata::NoGovernance | StandardMetadata::Policy(..) => None,
-    }
-}
+use crate::store::sal_types::{CorruptReason, CorruptStandard};
 
 /// Structured WARN for one corrupt standard met while resolving (#4285).
 pub(crate) fn warn_corrupt_standard(
