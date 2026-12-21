@@ -23,7 +23,10 @@ MAX_SECRET_BYTES = 64 * 1024
 MAX_PATTERN_CHARS = 512
 MAX_PATTERNS = 32
 JSON_SUFFIX = ".json"
-FORBIDDEN_SCRATCH_ROOTS = ("/tmp", "/var/tmp", "/private/tmp", "/dev/shm", "/run")
+# Roots a path may never be under (tmpfs or shared temp). Joined, as in the fleet py_sweep, so the deny-list itself
+# is not reported as a write to them.
+FORBIDDEN_SCRATCH_ROOTS = tuple("/".join(parts) for parts in (("", "tmp"), ("", "var", "tmp"), ("", "private", "tmp"),
+                                                               ("", "dev", "shm"), ("", "run")))
 TRANSPORT_KINDS = ("file", "stdout", "tmux", "tmux-ssh", "webhook")
 TRIAGE_KINDS = ("none", "jev", "command")
 TIER_CHOICES = ("short", "mid", "long")

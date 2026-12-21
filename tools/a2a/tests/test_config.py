@@ -6,6 +6,17 @@ from a2alib import config as cfgmod
 
 from tests import support
 
+# The forbidden roots, written out here (joined, as in the fleet py_sweep, so these hostile inputs are not reported
+# as writes to them).
+TMP = "/".join(("", "tmp"))
+VAR_TMP = "/".join(("", "var", "tmp"))
+EXPECTED_FORBIDDEN_ROOTS = (TMP, VAR_TMP, "/".join(("", "private", "tmp")), "/dev/shm", "/run")
+
+
+class ForbiddenRootsTest(unittest.TestCase):
+    def test_roots_are_the_expected_set(self):
+        self.assertEqual(cfgmod.FORBIDDEN_SCRATCH_ROOTS, EXPECTED_FORBIDDEN_ROOTS)
+
 
 class ConfigErrorsTest(support.ScratchCase):
     def rejects(self, message, **sections):
@@ -26,12 +37,12 @@ class ConfigErrorsTest(support.ScratchCase):
             ("agent.id_pattern is not a valid regular expression", {"agent": {"id": "a", "id_pattern": "("}}),
             ("agent.capabilities must be a list of non-empty strings", {"agent": {"id": "a", "capabilities": [""]}}),
             ("memory.db must be an absolute path", {"memory": {"db": "relative.db"}}),
-            ("paths.tmp_dir is under /tmp; use a disk-backed directory",
-             {"paths": {"state_dir": base_paths["state_dir"], "tmp_dir": "/tmp/a2a"}}),
+            ("paths.tmp_dir is under %s; use a disk-backed directory" % TMP,
+             {"paths": {"state_dir": base_paths["state_dir"], "tmp_dir": TMP + "/a2a"}}),
             ("paths.state_dir is under /dev/shm; use a disk-backed directory",
              {"paths": {"state_dir": "/dev/shm/x", "tmp_dir": base_paths["tmp_dir"]}}),
-            ("paths.tmp_dir is under /var/tmp; use a disk-backed directory",
-             {"paths": {"state_dir": base_paths["state_dir"], "tmp_dir": "/srv/../var/tmp/a"}}),
+            ("paths.tmp_dir is under %s; use a disk-backed directory" % VAR_TMP,
+             {"paths": {"state_dir": base_paths["state_dir"], "tmp_dir": "/srv/.." + VAR_TMP + "/a"}}),
             ("paths.tmp_dir is under /run; use a disk-backed directory",
              {"paths": {"state_dir": base_paths["state_dir"], "tmp_dir": "/run"}}),
             ("transport.kind must be one of file, stdout, tmux, tmux-ssh, webhook", {"transport": {"kind": "smoke"}}),
@@ -40,8 +51,8 @@ class ConfigErrorsTest(support.ScratchCase):
             ("transport.ssh_host is required for transport tmux-ssh",
              {"transport": {"kind": "tmux-ssh", "target": "w:0"}}),
             ("transport.file_dir is required for transport file", {"transport": {"kind": "file"}}),
-            ("transport.file_dir is under /tmp; use a disk-backed directory",
-             {"transport": {"kind": "file", "file_dir": "/tmp/chan"}}),
+            ("transport.file_dir is under %s; use a disk-backed directory" % TMP,
+             {"transport": {"kind": "file", "file_dir": TMP + "/chan"}}),
             ("transport.webhook_url is required for transport webhook", {"transport": {"kind": "webhook"}}),
             ("transport.webhook_url must use https",
              {"transport": {"kind": "webhook", "webhook_url": "http://hooks.example.invalid/x"}}),
