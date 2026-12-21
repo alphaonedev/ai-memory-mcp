@@ -4,7 +4,7 @@
 //! #1720 B3 — boot-time owner-lockout probe.
 //!
 //! A read-only COUNT over the indexed visibility generated columns that
-//! tells the boot guard ([`crate::identity::enforce_owner_lockout_guard`])
+//! tells the boot guard ([`enforce_owner_lockout_guard`])
 //! how many pre-existing `scope=private` rows would become invisible to a
 //! freshly-configured `AI_MEMORY_AGENT_ID` caller. Split out of the
 //! oversized `storage/mod.rs` per the qual_10 module-size ceiling.
@@ -63,6 +63,68 @@ pub fn count_private_rows_hidden_from(
         )
         .optional()?;
     Ok((hidden, sample))
+}
+
+/// #1720 B3 — boot-time operator self-lockout guard.
+///
+/// The lockout trap: an operator sets `AI_MEMORY_AGENT_ID` (so read-path
+/// ownership filtering scopes private rows to that caller) on a database
+/// whose pre-existing `scope=private` rows were stamped with a DIFFERENT id
+/// — e.g. a legacy pid-suffixed owner from before #1720 B1, or another
+/// agent's id, or no owner at all. Under enforcement those rows are
+/// invisible to the new caller: the operator is locked out of their own
+/// memories without any signal.
+///
+/// This guard runs once at MCP boot (the primary interactive NHI surface,
+/// and the only one that honors `AI_MEMORY_AGENT_ID` for reads — the HTTP
+/// daemon is multi-tenant and ignores the env id). When the env caller is
+/// unset it is a no-op (trust-all; no lockout is possible). Otherwise it
+/// runs a single indexed COUNT ([`count_private_rows_hidden_from`]); a
+/// non-zero result emits a loud stderr WARN naming `ai-memory reown` as the
+/// fix. If [`crate::identity::require_owned_rows_enabled`] is set, the same
+/// condition is a hard refusal (returns `Err`) so a strict operator cannot
+/// silently boot into a locked-out state.
+///
+/// Filtering itself is NOT changed here — this is purely an advisory probe
+/// over the rows the existing predicate would hide.
+///
+/// Moved from `identity` to L3 `storage::lockout` so `identity` holds zero
+/// upward `storage` edge.
+///
+/// # Errors
+///
+/// Returns an error only when a lockout is detected AND
+/// [`crate::identity::require_owned_rows_enabled`] is true (refuse-on-lockout
+/// posture), or when the underlying COUNT query fails.
+pub fn enforce_owner_lockout_guard(conn: &Connection) -> Result<()> {
+    let Some(caller) = crate::identity::resolve_read_visibility_caller() else {
+        return Ok(());
+    };
+    let (hidden, sample) = count_private_rows_hidden_from(conn, &caller)?;
+    if hidden == 0 {
+        return Ok(());
+    }
+    let owned_by = sample.map_or_else(
+        || "(unowned rows)".to_string(),
+        |s| format!("e.g. owned by `{s}`"),
+    );
+    let detail = format!(
+        "AI_MEMORY_AGENT_ID is set to `{caller}`, but {hidden} private \
+         row(s) in this database are NOT owned by it ({owned_by}). With \
+         read-path ownership filtering those rows are HIDDEN from `{caller}` \
+         — the operator self-lockout trap (#1720). Re-own them first:\n    \
+         ai-memory reown --namespace <ns> --to {caller} --take-owned --yes\n  \
+         (the bare command adopts only rows with NO owner, #3694; --dry-run \
+         to preview what would move and from whom)."
+    );
+    if crate::identity::require_owned_rows_enabled() {
+        anyhow::bail!(
+            "ai-memory: refusing to start ({} set) — {detail}",
+            crate::identity::ENV_REQUIRE_OWNED_ROWS
+        );
+    }
+    eprintln!("ai-memory: WARN (#1720 B3 owner-lockout) — {detail}");
+    Ok(())
 }
 
 #[cfg(test)]

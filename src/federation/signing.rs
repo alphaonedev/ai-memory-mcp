@@ -28,18 +28,15 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 /// case-insensitive so callers may write `X-Memory-Sig`.
 pub const SIGNATURE_HEADER: &str = "x-memory-sig";
 
-/// Env var the receiver consults to decide whether unsigned /
-/// invalid signatures get rejected with 401. Default at v0.7.0 = ON.
-pub const REQUIRE_SIG_ENV: &str = "AI_MEMORY_FED_REQUIRE_SIG";
+/// Env vars the receiver consults for signed / nonce-bearing federation
+/// requests (`#791`, `#922`). Default at v0.7.0 = ON.
+pub use crate::models::security_floor_flags::{REQUIRE_NONCE_ENV, REQUIRE_SIG_ENV};
 
 /// v0.7.0 #922 — HTTP header carrying the per-message nonce.
 pub const NONCE_HEADER: &str = "x-memory-nonce";
 
 /// v0.7.0 #922 — domain separator between body and nonce.
 const NONCE_DOMAIN_SEP: u8 = 0x00;
-
-/// v0.7.0 #922 — env var; default = ON.
-pub const REQUIRE_NONCE_ENV: &str = "AI_MEMORY_FED_REQUIRE_NONCE";
 
 /// Algorithm prefix on the header value.
 pub const ED25519_PREFIX: &str = "ed25519=";

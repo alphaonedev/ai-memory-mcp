@@ -76,7 +76,7 @@ pub fn check_execute_owner(
         return Err(ExecuteOwnerRefusal::Unstamped);
     }
     let (_, arm_funnel) = arm_labels(arm);
-    if crate::visibility::caller_owns_for_mutation(
+    if crate::identity::owner_stamp::caller_owns_for_mutation(
         target,
         requested_by,
         false,

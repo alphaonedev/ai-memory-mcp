@@ -33,8 +33,6 @@
 //! schema-heavy KG/governance tools and low enough that doubling a
 //! tool's schema by accident lands in CI red.
 
-use std::sync::OnceLock;
-
 use serde_json::Value;
 use tiktoken_rs::CoreBPE;
 
@@ -49,58 +47,22 @@ pub struct ToolSize {
     pub total_tokens: usize,
 }
 
-/// pm-v3.1 PR8 (issue #1174) — shared one-shot cache for the verbose
-/// table. Replaces the prior pair of function-local `static TABLE`
-/// declarations (one in `tool_sizes`, one in `trimmed_tool_sizes`)
-/// with a single module-level slot per shape. The cache is computed
-/// lazily on first use and reused forever after.
-static VERBOSE_TABLE: OnceLock<Vec<ToolSize>> = OnceLock::new();
-
-/// pm-v3.1 PR8 (issue #1174) — shared cache for the trimmed (wire-
-/// form) table, matching `VERBOSE_TABLE` above.
-static TRIMMED_TABLE: OnceLock<Vec<ToolSize>> = OnceLock::new();
-
-/// Runtime-computed table of every tool's tokenized schema cost
-/// **at the verbose ceiling** — every optional param, every default,
-/// every per-property description. This is the upper bound a host
-/// can ever pay (only reachable via
-/// `memory_capabilities { verbose=true, family=…, include_schema=true }`
-/// since v0.7 C4).
-///
-/// Returns a static slice on every call after the first invocation
-/// (which performs the one-time BPE pass).
-pub fn tool_sizes() -> &'static [ToolSize] {
-    VERBOSE_TABLE
-        .get_or_init(|| compute_table(false))
-        .as_slice()
+/// Highest-cost tool in a computed table. Used by the CI gate.
+#[must_use]
+pub fn max_tool_tokens(table: &[ToolSize]) -> usize {
+    table.iter().map(|t| t.total_tokens).max().unwrap_or(0)
 }
 
-/// v0.7 C4 + #859 — runtime-computed table of every tool's tokenized
-/// schema cost **as actually shipped on `tools/list`**. Per-property
-/// `description` prose is stripped, the top-level tool `description`
-/// is compacted to the first sentence, the `docs` field is dropped,
-/// but every property entry survives so MCP clients can discover the
-/// call surface (per [`crate::mcp::trim_optional_params`] +
-/// [`crate::mcp::strip_docs_from_tools`] + `wire_compact_descriptions`).
-/// This is what an MCP host pays per request on the default code path.
-///
-/// **Wire-form invariant.** This table is computed by feeding the
-/// output of [`crate::mcp::tool_definitions_for_profile`] (full
-/// profile) into the cl100k_base tokenizer; the budget gate at
-/// `tests/c2_tool_docs_field.rs::c2_tools_list_token_budget_is_under_post_859_ceiling`
-/// pins the sum at ≤ 5000 cl100k tokens (post-#859 floor; was 3500
-/// pre-#859 when the trim hid optional property keys entirely).
-pub fn trimmed_tool_sizes() -> &'static [ToolSize] {
-    TRIMMED_TABLE.get_or_init(|| compute_table(true)).as_slice()
+/// Sum of every tool's `total_tokens` in a computed table.
+#[must_use]
+pub fn total_tokens(table: &[ToolSize]) -> usize {
+    table.iter().map(|t| t.total_tokens).sum()
 }
 
-/// Highest-cost tool in the verbose table. Used by the CI gate.
-pub fn tool_sizes_under_ci_gate() -> usize {
-    tool_sizes()
-        .iter()
-        .map(|t| t.total_tokens)
-        .max()
-        .unwrap_or(0)
+/// Lookup a single tool by name in a computed table.
+#[must_use]
+pub fn find_tool<'a>(table: &'a [ToolSize], name: &str) -> Option<&'a ToolSize> {
+    table.iter().find(|t| t.name == name)
 }
 
 /// Verbose (`memory_capabilities { verbose: true }` / full-profile source)
@@ -135,41 +97,11 @@ pub fn tool_sizes_under_ci_gate() -> usize {
 /// ceiling 29_000 -> 30_000 (+697 headroom, SSOT across all five pins).
 pub const VERBOSE_FULL_PROFILE_CEILING_TOKENS: usize = 30_000;
 
-/// Sum of every tool's `total_tokens` (verbose schema) — the
-/// worst-case prefix cost on a `verbose=true` opt-in harness with
-/// `--profile full`. The actually-paid cost on the default code path
-/// is reported by [`trimmed_full_profile_total_tokens`].
-pub fn full_profile_total_tokens() -> usize {
-    tool_sizes().iter().map(|t| t.total_tokens).sum()
-}
-
-/// v0.7 C4 — sum of every tool's `total_tokens` after the C4 trim
-/// (optionals hidden). This is the bare `tools/list` payload cost
-/// under `--profile full`.
-pub fn trimmed_full_profile_total_tokens() -> usize {
-    trimmed_tool_sizes().iter().map(|t| t.total_tokens).sum()
-}
-
-/// Lookup a single tool by name in the verbose table. `O(n)` but
-/// `n ≤ 57` (v0.7.0 L1-5 added 5 skill tools).
-pub fn tool_size(name: &str) -> Option<&'static ToolSize> {
-    tool_sizes().iter().find(|t| t.name == name)
-}
-
-fn compute_table(trimmed: bool) -> Vec<ToolSize> {
+/// Compute per-tool BPE token counts from an already-built `{"tools": [...]}`
+/// JSON catalog value (pure L0; callers in L5 pass the MCP catalog).
+#[must_use]
+pub fn compute_table_from_defs(defs: &Value) -> Vec<ToolSize> {
     let bpe = bpe();
-    // #859 — to keep the budget model in lockstep with the actually-
-    // shipped wire payload, delegate to `tool_definitions_for_profile`
-    // for the trimmed case (which now performs the full wire shape:
-    // properties preserved, per-property prose stripped, top-level
-    // description compacted). For the verbose case we measure the raw
-    // `tool_definitions()` table as it would appear on the
-    // `memory_capabilities { verbose=true }` opt-in path.
-    let defs = if trimmed {
-        crate::mcp::tool_definitions_for_profile(&crate::profile::Profile::full())
-    } else {
-        crate::mcp::tool_definitions()
-    };
     let tools = defs
         .get("tools")
         .and_then(Value::as_array)
@@ -209,7 +141,10 @@ fn bpe() -> CoreBPE {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mcp::tool_sizes::{
+        full_profile_total_tokens, tool_size, tool_sizes, tool_sizes_under_ci_gate,
+        trimmed_full_profile_total_tokens, trimmed_tool_sizes,
+    };
 
     /// CI gate per v0.6.4-005 acceptance criteria. If any tool's schema
     /// crosses 1500 tokens, the whole build fails. The number is roughly

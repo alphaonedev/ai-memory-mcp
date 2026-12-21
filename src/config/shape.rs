@@ -622,7 +622,7 @@ pub fn evaluate_quarantine_unattributed(
     shape: DeploymentShape,
     raw: Option<&str>,
 ) -> anyhow::Result<Option<&'static str>> {
-    let env = crate::federation::receive_auth::FED_QUARANTINE_UNATTRIBUTED_ENV;
+    let env = crate::models::security_floor_flags::FED_QUARANTINE_UNATTRIBUTED_ENV;
     let line = shape.config_line();
     let enabled = raw.is_some_and(crate::security_profile::is_truthy);
     match shape.derive().quarantine_unattributed {
@@ -666,7 +666,7 @@ pub fn enforce_at_boot_pre_runtime(cfg: &super::AppConfig) -> anyhow::Result<Sha
     let env = std::env::var(crate::security_profile::ENV_SECURITY_PROFILE).ok();
     let (report, _pin) = evaluate_boot(cfg, env.as_deref())?;
     let quarantine_raw =
-        std::env::var(crate::federation::receive_auth::FED_QUARANTINE_UNATTRIBUTED_ENV).ok();
+        std::env::var(crate::models::security_floor_flags::FED_QUARANTINE_UNATTRIBUTED_ENV).ok();
     let _quarantine = evaluate_quarantine_unattributed(report.shape, quarantine_raw.as_deref())?;
     if report.at_rest_pending_escrow {
         eprintln!("{}", at_rest_pending_escrow_warning(report.shape));
@@ -926,7 +926,7 @@ mod tests {
         unsafe {
             std::env::remove_var(crate::security_profile::ENV_SECURITY_PROFILE);
             std::env::set_var(
-                crate::federation::receive_auth::FED_QUARANTINE_UNATTRIBUTED_ENV,
+                crate::models::security_floor_flags::FED_QUARANTINE_UNATTRIBUTED_ENV,
                 "0",
             );
         }
@@ -937,7 +937,7 @@ mod tests {
             .to_string();
         assert!(err.contains("asi-hard"), "{err}");
         assert!(
-            err.contains(crate::federation::receive_auth::FED_QUARANTINE_UNATTRIBUTED_ENV),
+            err.contains(crate::models::security_floor_flags::FED_QUARANTINE_UNATTRIBUTED_ENV),
             "{err}"
         );
     }
@@ -970,7 +970,7 @@ mod tests {
         ) {
             return;
         }
-        let env = crate::federation::receive_auth::FED_QUARANTINE_UNATTRIBUTED_ENV;
+        let env = crate::models::security_floor_flags::FED_QUARANTINE_UNATTRIBUTED_ENV;
         let tokens = [
             "true", "TRUE", "True", "1", "yes", "YES", " On ", "on", "off", "0", "false", "FALSE",
             "no", "", "garbage",

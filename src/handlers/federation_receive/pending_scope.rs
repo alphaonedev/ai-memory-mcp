@@ -247,32 +247,27 @@ pub(in crate::handlers) fn pending_namespaces_authorized(
     // built here rather than inside the verdict: when Layer 1 is unarmed no
     // stored namespace can change the outcome, so a zero-config deployment must
     // pay ZERO extra reads.
-    let probes: Vec<(&str, ProbedNamespace)> =
-        if pending_scope_needs_by_id_probe(peer_id, attest_cfg) {
-            pending_scope_by_id_targets(pa)
+    let probes: Vec<(&str, ProbedNamespace)> = if pending_scope_needs_by_id_probe(
+        peer_id, attest_cfg,
+    ) {
+        pending_scope_by_id_targets(pa)
                 .into_iter()
                 .map(|memory_id| {
                     let probed = match db::namespace_by_id(conn, memory_id) {
                         Ok(Some(namespace)) => ProbedNamespace::Resolved(namespace),
                         Ok(None) => ProbedNamespace::Absent,
                         Err(e) => {
-                            tracing::warn!(
-                                target: ATTESTATION_TRACE_TARGET,
-                                pending_id = %pa.id,
-                                memory_id = %memory_id,
-                                error = %e,
-                                "sync_push: pending by-id namespace probe failed (#2478 \
-                                 fail-closed)"
-                            );
+                            const M_PEND_01: &str = "sync_push: pending by-id namespace probe failed (#2478 fail-closed)";
+                            tracing::warn!(target: ATTESTATION_TRACE_TARGET, pending_id = %pa.id, memory_id = %memory_id, error = %e, "{M_PEND_01}");
                             ProbedNamespace::Unresolvable
                         }
                     };
                     (memory_id, probed)
                 })
                 .collect()
-        } else {
-            Vec::new()
-        };
+    } else {
+        Vec::new()
+    };
     pending_namespaces_authorized_resolved(
         base_lane,
         pa,
@@ -340,12 +335,7 @@ pub(in crate::handlers) fn tally_remote_transition<E: std::fmt::Display>(
     match outcome {
         Ok(RemoteCasOutcome::Fresh(CasOutcome::Applied(_))) => TransitionTally::Applied,
         Ok(RemoteCasOutcome::AlreadyApplied) => {
-            tracing::warn!(
-                target: crate::federation::SIGNING_TRACE_TARGET,
-                action_id = %op.action_id,
-                "{funnel}: re-delivery of an already-applied action transition \
-                 acknowledged as a noop; nothing re-applied (#1805, #4204)"
-            );
+            tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, action_id = %op.action_id, "{funnel}: re-delivery of an already-applied action transition acknowledged as a noop; nothing re-applied (#1805, #4204)");
             TransitionTally::Noop
         }
         Ok(RemoteCasOutcome::IdentityConflict) => {
@@ -353,40 +343,22 @@ pub(in crate::handlers) fn tally_remote_transition<E: std::fmt::Display>(
             // DIFFERENT op (the SAME signer reusing its own nonce for
             // different content). Never a noop: that would acknowledge an op
             // that was not applied. Skipped = the sender's visible non-ack.
-            tracing::warn!(
-                target: crate::federation::SIGNING_TRACE_TARGET,
-                action_id = %op.action_id,
-                "{funnel}: action-transition identity collision - (action_id, nonce) is \
-                 already recorded for a DIFFERENT signed op (digest mismatch); not applied, \
-                 not acknowledged as a noop (#4024)"
-            );
+            tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, action_id = %op.action_id, "{funnel}: action-transition identity collision - (action_id, nonce) is already recorded for a DIFFERENT signed op (digest mismatch); not applied, not acknowledged as a noop (#4024)");
             TransitionTally::Skipped
         }
         Ok(RemoteCasOutcome::Fresh(CasOutcome::StateMismatch { current })) => {
-            tracing::info!(
-                action_id = %op.action_id,
-                expected = op.from_state.as_str(),
-                current = current.as_str(),
-                "{funnel}: action transition not applied (state mismatch); not acknowledged \
-                 so the sender retries (#4024)"
-            );
+            tracing::info!(action_id = %op.action_id, expected = op.from_state.as_str(), current = current.as_str(), "{funnel}: action transition not applied (state mismatch); not acknowledged so the sender retries (#4024)");
             TransitionTally::Skipped
         }
         Ok(RemoteCasOutcome::Fresh(CasOutcome::Illegal { from, to })) => {
-            tracing::warn!(
-                action_id = %op.action_id,
-                "{funnel}: illegal action transition {} -> {} refused",
-                from.as_str(),
-                to.as_str()
-            );
+            tracing::warn!(action_id = %op.action_id, "{funnel}: illegal action transition {} -> {} refused", from.as_str(), to.as_str());
             TransitionTally::Skipped
         }
         Ok(RemoteCasOutcome::Fresh(CasOutcome::NotFound)) => TransitionTally::Noop,
         Err(e) => {
-            tracing::warn!(
-                "{funnel}: action transition {} cas failed: {e}",
-                op.action_id
-            );
+            const M_PEND_06: &str = "action transition";
+            let id = &op.action_id;
+            tracing::warn!("{funnel}: {M_PEND_06} {id} cas failed: {e}");
             TransitionTally::Skipped
         }
     }
@@ -404,21 +376,13 @@ pub(in crate::handlers) fn verified_op_identity<'a>(
     funnel: &str,
 ) -> Option<(crate::actions::OpNonce<'a>, crate::actions::OpDigest)> {
     let Some(nonce) = crate::actions::OpNonce::new(&op.nonce) else {
-        tracing::warn!(
-            action_id = %op.action_id,
-            nonce_len = op.nonce.len(),
-            "{funnel}: action transition refused - nonce is not exactly {} bytes (#4024)",
-            crate::actions::OP_NONCE_LEN
-        );
+        tracing::warn!(action_id = %op.action_id, nonce_len = op.nonce.len(), "{funnel}: action transition refused - nonce is not exactly {} bytes (#4024)", crate::actions::OP_NONCE_LEN);
         return None;
     };
     match crate::actions::OpDigest::of(signable) {
         Ok(digest) => Some((nonce, digest)),
         Err(e) => {
-            tracing::warn!(
-                action_id = %op.action_id,
-                "{funnel}: action transition refused - cannot encode its signed bytes: {e}"
-            );
+            tracing::warn!(action_id = %op.action_id, "{funnel}: action transition refused - cannot encode its signed bytes: {e}");
             None
         }
     }
@@ -494,16 +458,7 @@ pub(in crate::handlers) fn pending_namespaces_authorized_resolved(
     };
 
     let Some(effect) = pending_action_effect(pa) else {
-        tracing::warn!(
-            target: ATTESTATION_TRACE_TARGET,
-            pending_id = %pa.id,
-            action_type = %pa.action_type,
-            peer_id = %peer_id.unwrap_or(""),
-            "sync_push: refusing federated {base_lane} entry — unknown pending action_type, \
-             so the namespaces its execution would touch cannot be resolved (#2478 \
-             default-deny). A new action_type must be taught to `pending_action_effect` \
-             before it may cross a federation boundary."
-        );
+        tracing::warn!(target: ATTESTATION_TRACE_TARGET, pending_id = %pa.id, action_type = %pa.action_type, peer_id = %peer_id.unwrap_or(""), "sync_push: refusing federated {base_lane} entry — unknown pending action_type, so the namespaces its execution would touch cannot be resolved (#2478 default-deny). A new action_type must be taught to `pending_action_effect` before it may cross a federation boundary.");
         return false;
     };
 
@@ -585,16 +540,7 @@ pub(in crate::handlers) fn pending_namespaces_authorized_resolved(
             // Both fail CLOSED: reporting either as "provably no local row" is
             // exactly the input the stored-vs-claimed bypass needs.
             Some(ProbedNamespace::Unresolvable) | None => {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    pending_id = %pa.id,
-                    memory_id = %memory_id,
-                    cause = crate::federation::receive_auth::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE,
-                    "sync_push: refusing federated {lane} entry — a row its execution would \
-                     touch has an UNRESOLVABLE namespace on this node, so the scope gate \
-                     cannot decide (#2478 fail-closed). Investigate the storage error rather \
-                     than the peer's scope."
-                );
+                tracing::warn!(target: ATTESTATION_TRACE_TARGET, pending_id = %pa.id, memory_id = %memory_id, cause = crate::federation::receive_auth::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE, "sync_push: refusing federated {lane} entry — a row its execution would touch has an UNRESOLVABLE namespace on this node, so the scope gate cannot decide (#2478 fail-closed). Investigate the storage error rather than the peer's scope.");
                 return false;
             }
         }
@@ -687,15 +633,7 @@ pub(in crate::handlers) fn warn_severed_parent_unreadable(
     peer_id: Option<&str>,
     error: &dyn std::fmt::Display,
 ) {
-    tracing::warn!(
-        target: ATTESTATION_TRACE_TARGET,
-        namespace = %namespace,
-        peer_id = %peer_id.unwrap_or(""),
-        error = %error,
-        "sync_push: could not read the existing namespace_meta row before a federated \
-         {lane} entry, so a severed out-of-scope parent link would go unreported \
-         (#2479 observability-only; the scope verdict itself is unaffected)"
-    );
+    tracing::warn!(target: ATTESTATION_TRACE_TARGET, namespace = %namespace, peer_id = %peer_id.unwrap_or(""), error = %error, "sync_push: could not read the existing namespace_meta row before a federated {lane} entry, so a severed out-of-scope parent link would go unreported (#2479 observability-only; the scope verdict itself is unaffected)");
 }
 
 /// #3075 — the #2479 severed-parent DECISION, fed a pre-resolved stored parent.
@@ -725,19 +663,7 @@ pub(in crate::handlers) fn warn_on_severed_out_of_scope_parent_resolved(
     if crate::federation::peer_attestation::namespace_allowed(peer_id, stored_parent, attest_cfg) {
         return;
     }
-    tracing::warn!(
-        target: ATTESTATION_TRACE_TARGET,
-        namespace = %namespace,
-        stored_parent = %stored_parent,
-        declared_parent = %declared_parent.unwrap_or(""),
-        peer_id = %peer_id.unwrap_or(""),
-        "sync_push: federated {lane} entry REPLACES an inheritance link to a namespace outside \
-         this peer's scope — '{namespace}' currently inherits from '{stored_parent}', which the \
-         peer may not act in, and this entry drops or re-points that link (#2479). The entry is \
-         APPLIED: the peer is in scope for '{namespace}' itself, and refusing here would leave \
-         the row permanently un-updatable by this peer. If the link is load-bearing, re-assert \
-         it locally or widen the peer's allowed_namespaces to cover '{stored_parent}'."
-    );
+    tracing::warn!(target: ATTESTATION_TRACE_TARGET, namespace = %namespace, stored_parent = %stored_parent, declared_parent = %declared_parent.unwrap_or(""), peer_id = %peer_id.unwrap_or(""), "sync_push: federated {lane} entry REPLACES an inheritance link to a namespace outside this peer's scope — '{namespace}' currently inherits from '{stored_parent}', which the peer may not act in, and this entry drops or re-points that link (#2479). The entry is APPLIED: the peer is in scope for '{namespace}' itself, and refusing here would leave the row permanently un-updatable by this peer. If the link is load-bearing, re-assert it locally or widen the peer's allowed_namespaces to cover '{stored_parent}'.");
 }
 
 /// v0.7.0 S6-M2 — compute the next UTC midnight in RFC3339, used as

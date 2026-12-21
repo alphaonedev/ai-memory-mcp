@@ -141,7 +141,7 @@ pub(super) async fn gate_consolidate_sources(
         ) {
             return Err(not_found(&mem.id));
         }
-        if !crate::visibility::caller_owns_for_mutation(
+        if !crate::identity::owner_stamp::caller_owns_for_mutation(
             mem,
             caller_principal,
             false,

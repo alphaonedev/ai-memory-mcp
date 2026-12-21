@@ -166,7 +166,7 @@ impl SqliteStore {
         let id = id.to_string();
         self.with_read(move |conn| {
             let id = id.as_str();
-            crate::federation::reflection_bookkeeping::reflection_origin(conn, id).map_err(box_err)
+            crate::storage::sqlite_federation_helpers::reflection_origin(conn, id).map_err(box_err)
         })
         .await
     }
@@ -374,7 +374,8 @@ impl SqliteStore {
         &self,
         op: crate::store::InboundTaintOp<'_>,
     ) -> StoreResult<Option<String>> {
-        use crate::federation::inbound_taint::{InboundTaintOp, inbound_taint_op_sqlite};
+        use crate::models::federation_store_dto::InboundTaintOp;
+        use crate::storage::sqlite_federation_helpers::inbound_taint_op_sqlite;
 
         match op {
             InboundTaintOp::FindContaminatedAncestor {

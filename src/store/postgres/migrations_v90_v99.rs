@@ -69,11 +69,7 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v92 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v92 applied (#2555: schema_version CHECK (version <= {max}) — the unconstrained-integer fleet kill-switch is now \
-             rejected at the boundary)"
-        );
+        tracing::info!(target: TRACE_TARGET, "schema migration v92 applied (#2555: schema_version CHECK (version <= {max}) — the unconstrained-integer fleet kill-switch is now rejected at the boundary)");
         Ok(())
     }
 
@@ -116,11 +112,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v93 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v93 applied (#3323: token_cost_counters — per-lineage + \
-             per-namespace token/cost accounting, advisory)"
-        );
+        const M_M90_02: &str = "schema migration v93 applied (#3323: token_cost_counters — per-lineage + per-namespace token/cost accounting, advisory)";
+        tracing::info!(target: TRACE_TARGET, "{M_M90_02}");
         Ok(())
     }
 
@@ -174,12 +167,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v90 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v90 applied (#2385: archived_memories.cid / \
-             cid_genesis — archive->restore now CARRIES the v74 genesis \
-             content-id instead of re-minting it)"
-        );
+        const M_M90_03: &str = "schema migration v90 applied (#2385: archived_memories.cid / cid_genesis — archive->restore now CARRIES the v74 genesis content-id instead of re-minting it)";
+        tracing::info!(target: TRACE_TARGET, "{M_M90_03}");
         Ok(())
     }
 
@@ -214,11 +203,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v91 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v91 applied (#3250: archived_memory_links.source_cid / \
-             target_cid — archive->restore now CARRIES the v75 lineage-DAG pins)"
-        );
+        const M_M90_04: &str = "schema migration v91 applied (#3250: archived_memory_links.source_cid / target_cid — archive->restore now CARRIES the v75 lineage-DAG pins)";
+        tracing::info!(target: TRACE_TARGET, "{M_M90_04}");
         Ok(())
     }
 
@@ -261,12 +247,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v94 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v94 applied (#3324: idx_memories_lifecycle_state — \
-             backs the system-only hidden-state listings shipped with the new \
-             `contaminated` auto-propagated invalidation-taint lifecycle state)"
-        );
+        const M_M90_05: &str = "schema migration v94 applied (#3324: idx_memories_lifecycle_state — backs the system-only hidden-state listings shipped with the new `contaminated` auto-propagated invalidation-taint lifecycle state)";
+        tracing::info!(target: TRACE_TARGET, "{M_M90_05}");
         Ok(())
     }
 
@@ -312,12 +294,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v95 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v95 applied (#3419: attested_write_ledger — the durable \
-             admit-once replay guard for caller-presented Ed25519 write signatures on \
-             the direct store surfaces)"
-        );
+        const M_M90_06: &str = "schema migration v95 applied (#3419: attested_write_ledger — the durable admit-once replay guard for caller-presented Ed25519 write signatures on the direct store surfaces)";
+        tracing::info!(target: TRACE_TARGET, "{M_M90_06}");
         Ok(())
     }
 
@@ -353,11 +331,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v96 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v96 applied (#3344: embed_skip — durable skip \
-             cache for unembeddable rows; restore the key to heal)"
-        );
+        const M_M90_07: &str = "schema migration v96 applied (#3344: embed_skip — durable skip cache for unembeddable rows; restore the key to heal)";
+        tracing::info!(target: TRACE_TARGET, "{M_M90_07}");
         Ok(())
     }
 
@@ -382,11 +357,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v98 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v98 applied (#3401: `_messages/<agent>` rows aliased \
-             to canonical `_inbox/<agent>` in live and archived storage)"
-        );
+        const M_M90_08: &str = "schema migration v98 applied (#3401: `_messages/<agent>` rows aliased to canonical `_inbox/<agent>` in live and archived storage)";
+        tracing::info!(target: TRACE_TARGET, "{M_M90_08}");
         Ok(())
     }
 
@@ -410,10 +382,9 @@ impl PostgresStore {
         tx.commit()
             .await
             .map_err(|e| to_store_err("commit v99 migration", e))?;
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v99 applied (#3655: sync_peer_contact parity mirror)"
-        );
+        const M_M90_09: &str =
+            "schema migration v99 applied (#3655: sync_peer_contact parity mirror)";
+        tracing::info!(target: TRACE_TARGET, "{M_M90_09}");
         Ok(())
     }
 
@@ -450,12 +421,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v97 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v97 applied (#3464: agent_pubkey_history — rebinding an \
-             agent key no longer destroys the anchor its already-signed agent_attested \
-             rows are verified against)"
-        );
+        const M_M90_10: &str = "schema migration v97 applied (#3464: agent_pubkey_history — rebinding an agent key no longer destroys the anchor its already-signed agent_attested rows are verified against)";
+        tracing::info!(target: TRACE_TARGET, "{M_M90_10}");
         Ok(())
     }
 }

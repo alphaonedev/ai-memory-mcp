@@ -496,7 +496,7 @@ fn pin_and_verify_role_checkpoint(
             ),
         });
     }
-    if !crate::checkpoints::verify(cp) {
+    if !crate::identity::checkpoint_attest::verify(cp) {
         return Some(RoleSeparationCheck::Forged {
             detail: format!("{role} checkpoint signature failed verification"),
         });
@@ -547,7 +547,7 @@ pub fn compute_witness_verdict(
         }
     }
     // Signature self-consistency over the canonical resolution.
-    if !crate::checkpoints::verify(cp) {
+    if !crate::identity::checkpoint_attest::verify(cp) {
         // #1890 — if a pin MATCHED above (enrolled_pubkey present and equal)
         // but the signature is invalid, an attacker forged a newer anchor
         // under the *public* enrolled pubkey to shadow the real witness. Fail
@@ -606,7 +606,7 @@ pub fn verified_witness_dual_head(
     if cp.resolver_pubkey.as_slice() != expected.to_bytes().as_slice() {
         return None;
     }
-    if !crate::checkpoints::verify(cp) {
+    if !crate::identity::checkpoint_attest::verify(cp) {
         return None;
     }
     crate::governance::audit::parse_witness_dual_head(cp)
@@ -654,7 +654,7 @@ pub(super) fn compute_identity_lineage_verdict(
         .into_iter()
         .map(|agent| {
             use crate::identity::lineage::{CustodyClass, LineageWalkOutcome};
-            match crate::storage::verify_agent_lineage(conn, &agent) {
+            match super::lineage_sql::verify_agent_lineage(conn, &agent) {
                 Ok(Ok(verified)) => LineageWalkOutcome {
                     agent_id: agent,
                     failure: None,
@@ -699,12 +699,12 @@ pub(super) fn read_latest_role_checkpoint(
     let sql = format!(
         "{} WHERE namespace = ?1 AND condition_type = ?2 \
          ORDER BY resolved_at DESC, created_at DESC LIMIT 1",
-        crate::checkpoints::CHECKPOINT_SELECT_SQL
+        crate::models::checkpoint::CHECKPOINT_SELECT_SQL
     );
     conn.query_row(
         &sql,
         params![namespace, condition_type.as_str()],
-        crate::checkpoints::row_to_checkpoint,
+        super::checkpoint_sql::row_to_checkpoint,
     )
     .optional()
     .context("read latest role-separation checkpoint")
@@ -724,7 +724,7 @@ pub(super) fn read_latest_witness_checkpoint(
     let sql = format!(
         "{} WHERE namespace = ?1 AND condition_type = ?2 \
          ORDER BY resolved_at DESC, created_at DESC LIMIT 1",
-        crate::checkpoints::CHECKPOINT_SELECT_SQL
+        crate::models::checkpoint::CHECKPOINT_SELECT_SQL
     );
     conn.query_row(
         &sql,
@@ -732,7 +732,7 @@ pub(super) fn read_latest_witness_checkpoint(
             crate::governance::audit::WITNESS_CHECKPOINT_NAMESPACE,
             crate::models::ConditionType::AuditHeadWitness.as_str(),
         ],
-        crate::checkpoints::row_to_checkpoint,
+        super::checkpoint_sql::row_to_checkpoint,
     )
     .optional()
     .context("read latest audit-head witness checkpoint")

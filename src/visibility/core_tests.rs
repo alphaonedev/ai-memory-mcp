@@ -178,7 +178,8 @@ fn empty_owner_not_visible_to_empty_caller_9356() {
 #[test]
 fn caller_owns_for_mutation_1786() {
     use crate::identity::owner_stamp::{
-        MutationSite, UnstampedMutationMode, funnel, metadata_admits_mutation_with_mode,
+        MutationSite, UnstampedMutationMode, caller_owns_for_mutation, funnel,
+        metadata_admits_mutation_with_mode,
     };
     let site = MutationSite::sqlite(funnel::UPDATE);
     // #3124 rule (e) census — the pre-#3124 pin "Unstamped row → ANYONE

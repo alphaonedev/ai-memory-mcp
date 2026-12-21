@@ -18,34 +18,7 @@ use crate::profile::Family;
 /// The variant resolves once at `serve()` startup from the
 /// `--store-url` flag (when set) or the `--db` path (when absent), and
 /// is stable across the process lifetime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StorageBackend {
-    /// Bundled SQLite — the production default. Every handler operates
-    /// on the `Db` connection directly and the SAL handle in `AppState`
-    /// wraps the same connection for parity tests + the v0.7.0 Wave-3
-    /// trait-routed code paths.
-    Sqlite,
-    /// Postgres — selected when `serve --store-url postgres://...` is
-    /// passed and the binary was built with `--features sal-postgres`.
-    /// Handlers that have been migrated to dispatch through the
-    /// [`crate::store::MemoryStore`] trait operate against the
-    /// `PostgresStore` adapter; handlers that have not yet migrated
-    /// surface `501 Not Implemented` with a clear `storage_backend`
-    /// hint so operators can plan the rollout.
-    Postgres,
-}
-
-impl StorageBackend {
-    /// Stable lowercase tag for log lines, the `/capabilities`
-    /// `storage_backend` field, and the `ai-memory doctor` report.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sqlite => "sqlite",
-            Self::Postgres => "postgres",
-        }
-    }
-}
+pub use crate::models::runtime_types::StorageBackend;
 
 /// Composite daemon state (issue #219/v0.7 prep).
 ///

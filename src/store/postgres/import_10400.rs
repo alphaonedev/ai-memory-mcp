@@ -23,11 +23,11 @@ use super::{
     PgLinkWrite, PostgresStore, SQL_SELECT_MEMORY_ROW_BY_ID, pg_store_prepare, to_store_err,
 };
 use crate::models::{GovernanceDecision, Memory, field_names};
-use crate::portability::atom_columns;
-use crate::portability::dto::AtomColumnsDto;
-use crate::portability::link_restore::{
+use crate::store::sal_portability::atom_columns_pure as atom_columns;
+use crate::store::sal_portability::link_restore_pure::{
     LinkReceipt, LinkRestoreGates, LinkRestoreOutcome, LinkTable, RestoredLink,
 };
+use crate::store::sal_portability_dto::AtomColumnsDto;
 use crate::store::{
     AdminImportOutcome, AdminImportRequest, CallerContext, GovernedAction,
     MemoryStoreGovernance as _, MemoryStoreIdentity as _, StoreError, StoreResult,
@@ -142,9 +142,8 @@ impl PostgresStore {
             let original_claim = restamp_imported_agent_id(&mut mem, &caller);
             if crate::storage::strip_unproven_agent_pubkey_binding(&mut mem) {
                 pubkey_bindings_stripped += 1;
-                errors.push(crate::handlers::errors::import_pubkey_stripped_warning(
-                    &mem.id,
-                ));
+                errors
+                    .push(crate::errors::import_messages::import_pubkey_stripped_warning(&mem.id));
                 tracing::warn!(
                     memory_id = %mem.id,
                     "import_memories(postgres): _agents public-key binding stripped (#3464)"
@@ -166,7 +165,9 @@ impl PostgresStore {
                             memory_id = %mem.id,
                             "import_memories(postgres): signed row refused because destination key-history resolution failed: {e}"
                         );
-                        errors.push(crate::handlers::errors::import_key_history_unavailable_msg());
+                        errors.push(
+                            crate::errors::import_messages::import_key_history_unavailable_msg(),
+                        );
                         continue;
                     }
                 }
@@ -185,7 +186,9 @@ impl PostgresStore {
                     memory_id = %mem.id,
                     "import_memories(postgres): row skipped — {cause} (#3421)"
                 );
-                errors.push(crate::handlers::errors::import_attest_refused_msg(&cause));
+                errors.push(crate::errors::import_messages::import_attest_refused_msg(
+                    &cause,
+                ));
                 continue;
             }
             if let Some(cause) = attest.downgraded() {
@@ -195,17 +198,20 @@ impl PostgresStore {
                      landed claimed — {cause} (#3421)"
                 );
             }
-            crate::portability::import::normalise_import_overlay(&mut mem, false);
+            crate::store::sal_portability::dto_pure::normalise_import_overlay(&mut mem, false);
 
             if let Err(e) = crate::validate::RequestValidator::validate_memory(&mem) {
                 tracing::warn!(
                     "import_memories(postgres): validate_memory failed for {}: {e}",
                     mem.id
                 );
-                errors.push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
+                errors.push(
+                    crate::store::sal_bulk_row_error::sanitize_bulk_row_error(&e.to_string())
+                        .to_string(),
+                );
                 continue;
             }
-            if crate::portability::import::quarantine_if_unverified_import(
+            if crate::store::sal_portability::dto_pure::quarantine_if_unverified_import(
                 &mut mem,
                 quarantine_unverified,
             ) {
@@ -218,15 +224,17 @@ impl PostgresStore {
                 .and_then(|v| v.as_str())
                 .unwrap_or(caller.as_str());
             let payload_for_pending = serde_json::to_value(&mem).unwrap_or_else(|_| json!({}));
-            if let Err(reason) = crate::mcp::consult_pre_governance_decision_gate(
+            if let Err(reason) = crate::store::sal_hooks::consult_pre_governance_decision_gate(
                 &mem.namespace,
                 "store",
                 agent_id,
                 None,
             ) {
-                errors.push(crate::handlers::errors::import_pre_governance_refusal_msg(
-                    &mem.id, &reason,
-                ));
+                errors.push(
+                    crate::errors::import_messages::import_pre_governance_refusal_msg(
+                        &mem.id, &reason,
+                    ),
+                );
                 continue;
             }
             match self
@@ -264,7 +272,7 @@ impl PostgresStore {
                     continue;
                 }
                 Err(e) => {
-                    errors.push(crate::handlers::errors::import_governance_error_msg(
+                    errors.push(crate::errors::import_messages::import_governance_error_msg(
                         &mem.id, &e,
                     ));
                     continue;
@@ -338,8 +346,10 @@ impl PostgresStore {
                         "import_memories(postgres): store in tx failed for {}: {e}",
                         mem.id
                     );
-                    errors
-                        .push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
+                    errors.push(
+                        crate::store::sal_bulk_row_error::sanitize_bulk_row_error(&e.to_string())
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -397,7 +407,8 @@ impl PostgresStore {
                         target: "ai_memory::import",
                         "link restore refused in tx: {e}"
                     );
-                    let sanitized = crate::handlers::sanitize_bulk_row_error(&e.to_string());
+                    let sanitized =
+                        crate::store::sal_bulk_row_error::sanitize_bulk_row_error(&e.to_string());
                     let _ = link_receipt.settle(&link, Err(sanitized));
                 }
             }

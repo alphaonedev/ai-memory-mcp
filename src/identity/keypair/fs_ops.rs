@@ -301,7 +301,7 @@ pub(super) fn annotate_staging_error(e: &io::Error, dir: &Path, path: &Path) -> 
 }
 
 /// `fsync` the DIRECTORY so a completed `rename` or `link` survives a power
-/// cut, through the one funnel ([`crate::storage::snapshot_file::sync_dir`]).
+/// cut, through the one funnel ([`crate::durability::snapshot_fs::sync_dir`]).
 /// #10214: the outcome is returned, never swallowed (it used to be
 /// best-effort), because a key rename lost to a crash brings back the old key
 /// or none. Every caller runs it AFTER the new file `path` is complete at its
@@ -309,10 +309,15 @@ pub(super) fn annotate_staging_error(e: &io::Error, dir: &Path, path: &Path) -> 
 /// confirmed durable"), never an `Err` that reads as "not written", and the
 /// file is never removed on it.
 pub(super) fn sync_dir(dir: &Path, path: &Path, what: &str) -> Durability {
-    match crate::storage::snapshot_file::sync_dir(dir) {
+    match crate::durability::snapshot_fs::sync_dir(dir) {
         Ok(()) => Durability::Durable,
         Err(source) => Durability::NotDurable(NotDurable::new(what, path, dir, source)),
     }
+}
+
+/// Fsync the parent directory of `dest`, returning typed [`Durability`] (#10214).
+pub(crate) fn sync_parent_dir(dest: &Path, what: &str) -> Durability {
+    sync_dir(crate::durability::snapshot_fs::parent_dir(dest), dest, what)
 }
 
 /// Durably write `bytes` to `path` with an explicit Unix mode, replacing any
@@ -397,8 +402,8 @@ pub(crate) fn write_with_mode_durable(
     let commit = || -> io::Result<()> {
         file.write_all(bytes)?;
         #[cfg(test)]
-        if let Some(injected) = crate::storage::snapshot_file::seam::on_step(
-            crate::storage::snapshot_file::seam::Step::FileSync,
+        if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
+            crate::durability::snapshot_fs::seam::Step::FileSync,
             &staged,
         ) {
             return Err(injected);
@@ -406,8 +411,8 @@ pub(crate) fn write_with_mode_durable(
         file.sync_all()?;
         drop(file);
         #[cfg(test)]
-        if let Some(injected) = crate::storage::snapshot_file::seam::on_step(
-            crate::storage::snapshot_file::seam::Step::Rename,
+        if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
+            crate::durability::snapshot_fs::seam::Step::Rename,
             path,
         ) {
             return Err(injected);
@@ -526,7 +531,7 @@ pub(super) fn claim_new_with_mode(path: &Path, bytes: &[u8], mode: u32) -> io::R
         // inode: `hard_link` fails with `AlreadyExists` if the name is taken.
         // #10333: a test can fail this claim through the link seam.
         #[cfg(test)]
-        if let Some(e) = crate::storage::snapshot_file::seam::on_link(path) {
+        if let Some(e) = crate::durability::snapshot_fs::seam::on_link(path) {
             return Err(e);
         }
         fs::hard_link(&staged, path)
@@ -563,7 +568,7 @@ pub(super) fn claim_new_with_mode(path: &Path, bytes: &[u8], _mode: u32) -> io::
         drop(file);
         // #10333: the same link seam as the Unix claim.
         #[cfg(test)]
-        if let Some(e) = crate::storage::snapshot_file::seam::on_link(path) {
+        if let Some(e) = crate::durability::snapshot_fs::seam::on_link(path) {
             return Err(e);
         }
         fs::hard_link(&staged, path)
@@ -681,7 +686,7 @@ pub(crate) fn archive_public_key_idempotent_at(
         return Ok(existing);
     }
     let (path, durability) = archive_public_key_at(dir, agent_id, pub_bytes, ts)?;
-    crate::storage::snapshot_file::require_durable(durability)?;
+    crate::models::snapshot_durability::require_durable(durability)?;
     Ok(path)
 }
 
@@ -725,8 +730,8 @@ pub(crate) fn write_with_mode_durable(
     let commit = || -> io::Result<()> {
         file.write_all(bytes)?;
         #[cfg(test)]
-        if let Some(injected) = crate::storage::snapshot_file::seam::on_step(
-            crate::storage::snapshot_file::seam::Step::FileSync,
+        if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
+            crate::durability::snapshot_fs::seam::Step::FileSync,
             &staged,
         ) {
             return Err(injected);
@@ -734,8 +739,8 @@ pub(crate) fn write_with_mode_durable(
         file.sync_all()?;
         drop(file);
         #[cfg(test)]
-        if let Some(injected) = crate::storage::snapshot_file::seam::on_step(
-            crate::storage::snapshot_file::seam::Step::Rename,
+        if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
+            crate::durability::snapshot_fs::seam::Step::Rename,
             path,
         ) {
             return Err(injected);

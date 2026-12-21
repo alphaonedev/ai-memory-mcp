@@ -39,14 +39,19 @@
 //!   array is appended (existing `[[permissions.rules]]` entries are
 //!   preserved as well — this is an additive append, NOT a replace).
 
-use crate::models::field_names;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::Args;
-use serde::{Deserialize, Serialize};
 
 use crate::cli::CliOutput;
+
+mod translate;
+
+pub use self::translate::{
+    LegacyGovernance, LegacyGovernancePolicy, PermissionRule, PermissionsBlock, merge_in_place,
+    parse_legacy_governance, render_permissions_block, translate, translate_policy,
+};
 
 /// Object label passed to `snapshot_file::write_replacing` for config writes (#10257).
 const CONFIG_WRITE_WHAT: &str = "config";
@@ -84,198 +89,6 @@ pub struct MigrateToPermissionsArgs {
     pub config_in: Option<PathBuf>,
 }
 
-// ---------------------------------------------------------------------------
-// Wire format — `[governance]` (v0.6.x legacy)
-// ---------------------------------------------------------------------------
-
-/// Top-level `[governance]` section. The only field today is the
-/// `policy` array; the wrapper exists so the deserializer can ignore
-/// other unknown sub-keys an operator might have added.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct LegacyGovernance {
-    /// Array of `[[governance.policy]]` entries in the loaded config.
-    #[serde(default)]
-    pub policy: Vec<LegacyGovernancePolicy>,
-}
-
-/// A single legacy governance policy. Mirrors the documented v0.6.x
-/// field set; every field is optional so partial entries round-trip.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct LegacyGovernancePolicy {
-    /// Namespace selector (glob-shaped string, e.g. `team/*`).
-    #[serde(default)]
-    pub scope: Option<String>,
-    /// Operation gated by this policy: `write`, `delete`, `promote`,
-    /// `recall`, etc. Translated 1:1 into `rule.op`.
-    #[serde(default)]
-    pub action: Option<String>,
-    /// Role-based agent selector. When present, takes precedence over
-    /// `agent_id` for `rule.agent_pattern`.
-    #[serde(default)]
-    pub role: Option<String>,
-    /// Agent-id selector. Used as a fallback when `role` is absent.
-    #[serde(default)]
-    pub agent_id: Option<String>,
-    /// Decision returned when the policy matches: `allow`, `deny`,
-    /// `ask`, etc. Forwarded verbatim to `rule.decision`.
-    #[serde(default)]
-    pub decision: Option<String>,
-}
-
-// ---------------------------------------------------------------------------
-// Wire format — `[[permissions.rules]]` (v0.7.0 K9)
-// ---------------------------------------------------------------------------
-
-/// Container for `[[permissions.rules]]`. Used only by the migrator's
-/// rendering path so the K9 module can keep its richer in-memory shape
-/// without forcing the migrator to depend on it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PermissionsBlock {
-    /// `[[permissions.rules]]` array.
-    #[serde(default)]
-    pub rules: Vec<PermissionRule>,
-}
-
-/// One rule in the K9 `[[permissions.rules]]` array.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PermissionRule {
-    /// Namespace glob the rule applies to.
-    pub namespace_pattern: String,
-    /// Operation the rule applies to (`write`, `delete`, …).
-    pub op: String,
-    /// Agent-id or role glob the rule applies to. Empty string when
-    /// the source policy carried neither `role` nor `agent_id`.
-    pub agent_pattern: String,
-    /// Decision the rule returns when matched (`allow`, `deny`, `ask`).
-    pub decision: String,
-}
-
-// ---------------------------------------------------------------------------
-// Translation
-// ---------------------------------------------------------------------------
-
-/// Translate one [`LegacyGovernancePolicy`] into the K9
-/// [`PermissionRule`] shape. Missing fields are filled with `"*"` for
-/// pattern-shaped fields (the deny-first matcher treats `"*"` as
-/// "match anything") and `"ask"` for the decision (matches the K9
-/// "ask-by-default for ambiguous cases" default).
-#[must_use]
-pub fn translate_policy(p: &LegacyGovernancePolicy) -> PermissionRule {
-    let agent_pattern = p
-        .role
-        .clone()
-        .or_else(|| p.agent_id.clone())
-        .unwrap_or_else(|| "*".to_string());
-    PermissionRule {
-        namespace_pattern: p.scope.clone().unwrap_or_else(|| "*".to_string()),
-        op: p.action.clone().unwrap_or_else(|| "*".to_string()),
-        agent_pattern,
-        decision: p.decision.clone().unwrap_or_else(|| "ask".to_string()),
-    }
-}
-
-/// Translate a [`LegacyGovernance`] section into a [`PermissionsBlock`].
-#[must_use]
-pub fn translate(legacy: &LegacyGovernance) -> PermissionsBlock {
-    PermissionsBlock {
-        rules: legacy.policy.iter().map(translate_policy).collect(),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Parse + render
-// ---------------------------------------------------------------------------
-
-/// Parse the `[governance]` section out of a raw config-toml string.
-/// Returns an empty [`LegacyGovernance`] when the section is missing —
-/// callers can detect "nothing to migrate" by checking
-/// `result.policy.is_empty()`.
-pub fn parse_legacy_governance(raw: &str) -> Result<LegacyGovernance> {
-    let value: toml::Value = toml::from_str(raw).context("parse config.toml")?;
-    let Some(gov) = value.get(field_names::GOVERNANCE) else {
-        return Ok(LegacyGovernance::default());
-    };
-    let parsed: LegacyGovernance = gov.clone().try_into().context("parse [governance] block")?;
-    Ok(parsed)
-}
-
-/// Render a [`PermissionsBlock`] as a `[[permissions.rules]]` TOML
-/// fragment. The output is a standalone snippet — no `[permissions]`
-/// table header, just the array entries in source order. Operators can
-/// paste it into an existing `[permissions]` table or feed it into
-/// `--config-out`.
-#[must_use]
-pub fn render_permissions_block(block: &PermissionsBlock) -> String {
-    if block.rules.is_empty() {
-        return "# v0.7.0 K11: no [governance] policies found — nothing to migrate.\n".to_string();
-    }
-    let mut out = String::new();
-    out.push_str("# v0.7.0 K11: translated from legacy [[governance.policy]] entries.\n");
-    out.push_str("# Mapping: scope→namespace_pattern, action→op,\n");
-    out.push_str("#          role|agent_id→agent_pattern, decision→decision.\n");
-    for rule in &block.rules {
-        out.push_str("\n[[permissions.rules]]\n");
-        out.push_str(&format!(
-            "namespace_pattern = {}\n",
-            toml_str(&rule.namespace_pattern)
-        ));
-        out.push_str(&format!("op = {}\n", toml_str(&rule.op)));
-        out.push_str(&format!(
-            "agent_pattern = {}\n",
-            toml_str(&rule.agent_pattern)
-        ));
-        out.push_str(&format!("decision = {}\n", toml_str(&rule.decision)));
-    }
-    out
-}
-
-/// Quote a string the way TOML expects: basic-string with escaped
-/// backslashes and quotes. Avoids pulling in `toml::ser` for a
-/// four-line helper.
-fn toml_str(s: &str) -> String {
-    let escaped: String = s
-        .chars()
-        .flat_map(|c| match c {
-            '\\' => vec!['\\', '\\'],
-            '"' => vec!['\\', '"'],
-            '\n' => vec!['\\', 'n'],
-            '\r' => vec!['\\', 'r'],
-            '\t' => vec!['\\', 't'],
-            c => vec![c],
-        })
-        .collect();
-    format!("\"{escaped}\"")
-}
-
-// ---------------------------------------------------------------------------
-// In-place merge
-// ---------------------------------------------------------------------------
-
-/// Append the rendered `[[permissions.rules]]` block to an existing
-/// config file's contents. The merge strategy is intentionally
-/// conservative:
-///
-/// - Every section of the existing file is preserved verbatim
-///   (including any pre-existing `[[permissions.rules]]` entries).
-/// - The migrator block is appended at the end with a leading
-///   `# --- migrated from [governance] (K11) ---` separator so a human
-///   reader can see exactly which entries the migrator wrote.
-///
-/// This sidesteps the messy task of editing TOML in place (which would
-/// strip comments and reorder keys) while still meeting the K11
-/// "preserve other sections" contract.
-#[must_use]
-pub fn merge_in_place(existing: &str, rendered: &str) -> String {
-    let mut out = String::with_capacity(existing.len() + rendered.len() + 64);
-    out.push_str(existing);
-    if !out.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str("\n# --- migrated from [governance] (v0.7.0 K11) ---\n");
-    out.push_str(rendered);
-    out
-}
-
 /// Build `<dest>.bak.<UTC %Y%m%d-%H%M%S>` preserving any existing suffix (#10257).
 fn backup_path_for(dest: &Path) -> PathBuf {
     let timestamp = chrono::Utc::now().format(BACKUP_TIMESTAMP_FMT).to_string();
@@ -298,65 +111,6 @@ fn write_backup_before_replace(dest: &Path, original_bytes: &[u8]) -> Result<Pat
     .with_context(|| format!("could not write backup {}", wanted.display()))?;
     crate::storage::snapshot_file::require_durable(durability)?;
     Ok(written)
-}
-
-#[cfg(test)]
-mod write_hook_seam {
-    use std::cell::RefCell;
-    use std::path::PathBuf;
-
-    /// Concrete hook actions for `write_hook_seam` (avoids `dyn FnOnce` in a
-    /// `thread_local!`, keeping `store_url_env_guard_8168` statically resolvable).
-    pub(super) enum WriteHookAction {
-        WriteBytes {
-            path: PathBuf,
-            bytes: Vec<u8>,
-        },
-        RemoveFile(PathBuf),
-        #[cfg(unix)]
-        SwapInode {
-            src: PathBuf,
-            dst: PathBuf,
-            bytes: Vec<u8>,
-        },
-        #[cfg(unix)]
-        ReplaceWithSymlink {
-            target: PathBuf,
-            link: PathBuf,
-        },
-    }
-
-    thread_local! {
-        static BEFORE_BACKUP_READ: RefCell<Option<WriteHookAction>> = const { RefCell::new(None) };
-        static BEFORE_REPLACE: RefCell<Option<WriteHookAction>> = const { RefCell::new(None) };
-    }
-
-    pub(super) fn set_before_backup_read(action: WriteHookAction) {
-        BEFORE_BACKUP_READ.with(|slot| *slot.borrow_mut() = Some(action));
-    }
-
-    pub(super) fn set_before_replace(action: WriteHookAction) {
-        BEFORE_REPLACE.with(|slot| *slot.borrow_mut() = Some(action));
-    }
-
-    pub(super) fn fire_before_backup_read() {
-        let action = BEFORE_BACKUP_READ.with(|slot| slot.borrow_mut().take());
-        if let Some(a) = action {
-            a.run();
-        }
-    }
-
-    pub(super) fn fire_before_replace() {
-        let action = BEFORE_REPLACE.with(|slot| slot.borrow_mut().take());
-        if let Some(a) = action {
-            a.run();
-        }
-    }
-
-    pub(super) fn reset() {
-        BEFORE_BACKUP_READ.with(|slot| *slot.borrow_mut() = None);
-        BEFORE_REPLACE.with(|slot| *slot.borrow_mut() = None);
-    }
 }
 
 /// Snapshot of an existing destination file opened without following symlinks,
@@ -634,377 +388,67 @@ pub fn run_with_paths(
 }
 
 #[cfg(test)]
+mod write_hook_seam {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    /// Concrete hook actions for `write_hook_seam` (avoids `dyn FnOnce` in a
+    /// `thread_local!`, keeping `store_url_env_guard_8168` statically resolvable).
+    pub(super) enum WriteHookAction {
+        WriteBytes {
+            path: PathBuf,
+            bytes: Vec<u8>,
+        },
+        RemoveFile(PathBuf),
+        #[cfg(unix)]
+        SwapInode {
+            src: PathBuf,
+            dst: PathBuf,
+            bytes: Vec<u8>,
+        },
+        #[cfg(unix)]
+        ReplaceWithSymlink {
+            target: PathBuf,
+            link: PathBuf,
+        },
+    }
+
+    thread_local! {
+        static BEFORE_BACKUP_READ: RefCell<Option<WriteHookAction>> = const { RefCell::new(None) };
+        static BEFORE_REPLACE: RefCell<Option<WriteHookAction>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn set_before_backup_read(action: WriteHookAction) {
+        BEFORE_BACKUP_READ.with(|slot| *slot.borrow_mut() = Some(action));
+    }
+
+    pub(super) fn set_before_replace(action: WriteHookAction) {
+        BEFORE_REPLACE.with(|slot| *slot.borrow_mut() = Some(action));
+    }
+
+    pub(super) fn fire_before_backup_read() {
+        let action = BEFORE_BACKUP_READ.with(|slot| slot.borrow_mut().take());
+        if let Some(a) = action {
+            a.run();
+        }
+    }
+
+    pub(super) fn fire_before_replace() {
+        let action = BEFORE_REPLACE.with(|slot| slot.borrow_mut().take());
+        if let Some(a) = action {
+            a.run();
+        }
+    }
+
+    pub(super) fn reset() {
+        BEFORE_BACKUP_READ.with(|slot| *slot.borrow_mut() = None);
+        BEFORE_REPLACE.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+#[cfg(test)]
 #[path = "governance_migrate_10257_tests.rs"]
 mod governance_migrate_10257_tests;
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::cli::test_utils::TestEnv;
-
-    fn sample_legacy_config() -> &'static str {
-        r#"
-# user config with a mature governance ruleset
-
-[governance]
-
-[[governance.policy]]
-scope = "team/eng/*"
-action = "write"
-role = "engineer"
-decision = "allow"
-
-[[governance.policy]]
-scope = "team/finance/*"
-action = "delete"
-agent_id = "alice"
-decision = "ask"
-
-[[governance.policy]]
-scope = "*"
-action = "promote"
-decision = "deny"
-"#
-    }
-
-    #[test]
-    fn parse_three_policies() {
-        let parsed = parse_legacy_governance(sample_legacy_config()).unwrap();
-        assert_eq!(parsed.policy.len(), 3);
-        assert_eq!(parsed.policy[0].scope.as_deref(), Some("team/eng/*"));
-        assert_eq!(parsed.policy[0].role.as_deref(), Some("engineer"));
-        assert_eq!(parsed.policy[1].agent_id.as_deref(), Some("alice"));
-        assert_eq!(parsed.policy[2].decision.as_deref(), Some("deny"));
-    }
-
-    #[test]
-    fn translate_role_wins_over_agent_id() {
-        let p = LegacyGovernancePolicy {
-            scope: Some("ns".into()),
-            action: Some("write".into()),
-            role: Some("ops".into()),
-            agent_id: Some("alice".into()),
-            decision: Some("allow".into()),
-        };
-        let r = translate_policy(&p);
-        assert_eq!(r.namespace_pattern, "ns");
-        assert_eq!(r.op, "write");
-        assert_eq!(r.agent_pattern, "ops");
-        assert_eq!(r.decision, "allow");
-    }
-
-    #[test]
-    fn translate_falls_back_to_agent_id_when_role_absent() {
-        let p = LegacyGovernancePolicy {
-            scope: Some("ns".into()),
-            action: Some("write".into()),
-            role: None,
-            agent_id: Some("alice".into()),
-            decision: Some("allow".into()),
-        };
-        let r = translate_policy(&p);
-        assert_eq!(r.agent_pattern, "alice");
-    }
-
-    #[test]
-    fn translate_uses_safe_defaults_when_fields_missing() {
-        let p = LegacyGovernancePolicy::default();
-        let r = translate_policy(&p);
-        assert_eq!(r.namespace_pattern, "*");
-        assert_eq!(r.op, "*");
-        assert_eq!(r.agent_pattern, "*");
-        assert_eq!(r.decision, "ask");
-    }
-
-    #[test]
-    fn render_emits_one_block_per_rule() {
-        let parsed = parse_legacy_governance(sample_legacy_config()).unwrap();
-        let block = translate(&parsed);
-        let rendered = render_permissions_block(&block);
-        assert_eq!(rendered.matches("[[permissions.rules]]").count(), 3);
-        assert!(rendered.contains("namespace_pattern = \"team/eng/*\""));
-        assert!(rendered.contains("agent_pattern = \"engineer\""));
-        assert!(rendered.contains("agent_pattern = \"alice\""));
-        assert!(rendered.contains("decision = \"deny\""));
-    }
-
-    #[test]
-    fn render_empty_block_emits_comment() {
-        let block = PermissionsBlock::default();
-        let s = render_permissions_block(&block);
-        assert!(s.contains("nothing to migrate"));
-    }
-
-    #[test]
-    fn missing_governance_section_yields_empty() {
-        let raw = "tier = \"semantic\"\n";
-        let parsed = parse_legacy_governance(raw).unwrap();
-        assert!(parsed.policy.is_empty());
-    }
-
-    #[test]
-    fn merge_in_place_preserves_existing_then_appends() {
-        let existing = "tier = \"semantic\"\n[scoring]\nlegacy_scoring = false\n";
-        let rendered = "[[permissions.rules]]\nnamespace_pattern = \"a\"\n";
-        let merged = merge_in_place(existing, rendered);
-        assert!(merged.starts_with("tier = \"semantic\""));
-        assert!(merged.contains("[scoring]"));
-        assert!(merged.contains("[[permissions.rules]]"));
-        assert!(merged.contains("--- migrated from [governance] (v0.7.0 K11) ---"));
-    }
-
-    #[test]
-    fn run_with_paths_dry_run_writes_to_stdout() {
-        let mut env = TestEnv::fresh();
-        let cfg_path = env.db_path.parent().unwrap().join("config.toml");
-        std::fs::write(&cfg_path, sample_legacy_config()).unwrap();
-        let _ = {
-            let mut o = env.output();
-            run_with_paths(&cfg_path, None, true, &mut o).unwrap()
-        };
-        let stdout = env.stdout_str();
-        assert_eq!(stdout.matches("[[permissions.rules]]").count(), 3);
-    }
-
-    #[test]
-    fn run_with_paths_writes_to_named_file() {
-        let mut env = TestEnv::fresh();
-        let in_path = env.db_path.parent().unwrap().join("in.toml");
-        let out_path = env.db_path.parent().unwrap().join("out.toml");
-        std::fs::write(&in_path, sample_legacy_config()).unwrap();
-        let _ = {
-            let mut o = env.output();
-            run_with_paths(&in_path, Some(&out_path), false, &mut o).unwrap()
-        };
-        let written = std::fs::read_to_string(&out_path).unwrap();
-        assert_eq!(written.matches("[[permissions.rules]]").count(), 3);
-        let parsed: toml::Value = toml::from_str(&written).unwrap();
-        let rules = parsed["permissions"]["rules"].as_array().unwrap();
-        assert_eq!(rules.len(), 3);
-    }
-
-    #[test]
-    fn run_with_paths_in_place_merge_preserves_other_sections() {
-        let mut env = TestEnv::fresh();
-        let cfg_path = env.db_path.parent().unwrap().join("cfg.toml");
-        let mut original = String::from(sample_legacy_config());
-        original.push_str("\n[scoring]\nlegacy_scoring = false\n");
-        std::fs::write(&cfg_path, &original).unwrap();
-        let _ = {
-            let mut o = env.output();
-            run_with_paths(&cfg_path, Some(&cfg_path), false, &mut o).unwrap()
-        };
-        let after = std::fs::read_to_string(&cfg_path).unwrap();
-        assert!(after.contains("[scoring]"));
-        assert!(after.contains("legacy_scoring = false"));
-        assert!(after.contains("[governance]"));
-        assert_eq!(after.matches("[[permissions.rules]]").count(), 3);
-    }
-
-    // ---------- E1 coverage uplift -----------------------------------
-    // Target: `run` (production entry point, lines 280-341), `toml_str`
-    // escape characters (lines 231-235), `merge_in_place` no-trailing-
-    // newline branch (line 264), `run_with_paths` create_dir_all branch
-    // (lines 387-390).
-
-    /// Build a `MigrateToPermissionsArgs` with the given config_in /
-    /// config_out + dry_run combo.
-    fn args(in_path: &Path, out_path: Option<&Path>, dry_run: bool) -> MigrateToPermissionsArgs {
-        MigrateToPermissionsArgs {
-            dry_run,
-            config_out: out_path.map(std::path::Path::to_path_buf),
-            config_in: Some(in_path.to_path_buf()),
-        }
-    }
-
-    #[test]
-    fn run_dry_run_default_writes_stdout() {
-        // Hits run() lines 280-300: dry-run path (no config-out + no
-        // --dry-run flag).
-        let mut env = TestEnv::fresh();
-        let cfg_path = env.db_path.parent().unwrap().join("cfg.toml");
-        std::fs::write(&cfg_path, sample_legacy_config()).unwrap();
-        let a = args(&cfg_path, None, false);
-        {
-            let mut o = env.output();
-            run(a, &mut o).unwrap();
-        }
-        let s = env.stdout_str();
-        assert_eq!(s.matches("[[permissions.rules]]").count(), 3);
-    }
-
-    #[test]
-    fn run_dry_run_explicit_flag_writes_stdout() {
-        // Same path but with explicit --dry-run + a config-out that's
-        // ignored.
-        let mut env = TestEnv::fresh();
-        let cfg_path = env.db_path.parent().unwrap().join("in.toml");
-        let out_path = env.db_path.parent().unwrap().join("should-not-exist.toml");
-        std::fs::write(&cfg_path, sample_legacy_config()).unwrap();
-        let a = args(&cfg_path, Some(&out_path), true);
-        {
-            let mut o = env.output();
-            run(a, &mut o).unwrap();
-        }
-        assert!(env.stdout_str().contains("[[permissions.rules]]"));
-        // out_path must NOT have been written.
-        assert!(!out_path.exists(), "dry-run must not touch config-out");
-    }
-
-    #[test]
-    fn run_writes_standalone_file_when_paths_differ() {
-        // Hits run() lines 306-326 — write-path standalone branch.
-        let mut env = TestEnv::fresh();
-        let in_path = env.db_path.parent().unwrap().join("in.toml");
-        let out_path = env.db_path.parent().unwrap().join("out.toml");
-        std::fs::write(&in_path, sample_legacy_config()).unwrap();
-        let a = args(&in_path, Some(&out_path), false);
-        {
-            let mut o = env.output();
-            run(a, &mut o).unwrap();
-        }
-        let written = std::fs::read_to_string(&out_path).unwrap();
-        assert_eq!(written.matches("[[permissions.rules]]").count(), 3);
-        // stdout reports the write.
-        assert!(env.stdout_str().contains("wrote 3 migrated rule(s)"));
-    }
-
-    #[test]
-    fn run_in_place_merge_when_paths_match() {
-        // Hits run() lines 308-317 — in-place merge branch.
-        let mut env = TestEnv::fresh();
-        let cfg_path = env.db_path.parent().unwrap().join("cfg.toml");
-        let mut original = String::from(sample_legacy_config());
-        original.push_str("\n[scoring]\nlegacy_scoring = false\n");
-        std::fs::write(&cfg_path, &original).unwrap();
-        let a = args(&cfg_path, Some(&cfg_path), false);
-        {
-            let mut o = env.output();
-            run(a, &mut o).unwrap();
-        }
-        let after = std::fs::read_to_string(&cfg_path).unwrap();
-        assert!(after.contains("[scoring]"));
-        assert!(after.contains("[governance]"));
-        assert!(after.contains("--- migrated from [governance] (v0.7.0 K11) ---"));
-        assert!(env.stdout_str().contains("merged 3 migrated rule(s)"));
-    }
-
-    #[test]
-    fn run_writes_warning_when_no_governance_block() {
-        // Hits run() lines 329-338 — the "nothing migrated" branch
-        // when the legacy file has no [governance] section. We pair it
-        // with --config-out so the write path runs (vs dry-run, which
-        // returns before the warning branch).
-        let mut env = TestEnv::fresh();
-        let in_path = env.db_path.parent().unwrap().join("empty.toml");
-        let out_path = env.db_path.parent().unwrap().join("empty-out.toml");
-        std::fs::write(&in_path, "tier = \"semantic\"\n").unwrap();
-        let a = args(&in_path, Some(&out_path), false);
-        {
-            let mut o = env.output();
-            run(a, &mut o).unwrap();
-        }
-        assert!(env.stderr_str().contains("no [governance] policies"));
-        // stdout reports 0 rules migrated.
-        assert!(env.stdout_str().contains("wrote 0 migrated rule(s)"));
-    }
-
-    #[test]
-    fn run_errors_when_input_missing() {
-        // Hits run() lines 286-287 — read_to_string failure.
-        let mut env = TestEnv::fresh();
-        let missing = env.db_path.parent().unwrap().join("no-such-file.toml");
-        let a = args(&missing, None, false);
-        let mut o = env.output();
-        let res = run(a, &mut o);
-        assert!(res.is_err());
-        let err = res.unwrap_err().to_string();
-        assert!(err.contains("read config"));
-    }
-
-    #[test]
-    fn toml_str_escapes_special_chars() {
-        // Drives the escape-vec arms of `toml_str` (lines 231-235) —
-        // backslash, double-quote, newline, carriage-return, tab.
-        let policy = LegacyGovernancePolicy {
-            scope: Some("ns\"with\\quote".into()),
-            action: Some("op\nnewline".into()),
-            role: Some("role\ttab".into()),
-            agent_id: None,
-            decision: Some("dec\rret".into()),
-        };
-        let block = PermissionsBlock {
-            rules: vec![translate_policy(&policy)],
-        };
-        let rendered = render_permissions_block(&block);
-        // The backslash and double-quote both escape to `\\` / `\"`.
-        // The newline / CR / tab escape to the literal `\n` / `\r` /
-        // `\t` two-char sequences inside the TOML basic string.
-        assert!(
-            rendered.contains(r#"\""#),
-            "missing escaped quote: {rendered}"
-        );
-        assert!(
-            rendered.contains(r"\\"),
-            "missing escaped backslash: {rendered}"
-        );
-        assert!(
-            rendered.contains(r"\n"),
-            "missing escaped newline: {rendered}"
-        );
-        assert!(rendered.contains(r"\r"), "missing escaped CR: {rendered}");
-        assert!(rendered.contains(r"\t"), "missing escaped tab: {rendered}");
-    }
-
-    #[test]
-    fn merge_in_place_adds_newline_when_input_lacks_trailing_newline() {
-        // Hits the `if !out.ends_with('\n')` true arm of `merge_in_place`
-        // (line 264).
-        let existing = "tier = \"semantic\""; // no trailing newline
-        let rendered = "[[permissions.rules]]\n";
-        let merged = merge_in_place(existing, rendered);
-        assert!(merged.starts_with("tier = \"semantic\"\n"));
-    }
-
-    #[test]
-    fn run_with_paths_creates_missing_parent_directory() {
-        // Hits run_with_paths() lines 387-390: out_path parent doesn't
-        // exist → create_dir_all branch.
-        let mut env = TestEnv::fresh();
-        let in_path = env.db_path.parent().unwrap().join("in.toml");
-        let nested = env
-            .db_path
-            .parent()
-            .unwrap()
-            .join("nested/dir/permissions.toml");
-        std::fs::write(&in_path, sample_legacy_config()).unwrap();
-        assert!(!nested.parent().unwrap().exists());
-        let _ = {
-            let mut o = env.output();
-            run_with_paths(&in_path, Some(&nested), false, &mut o).unwrap()
-        };
-        let written = std::fs::read_to_string(&nested).unwrap();
-        assert_eq!(written.matches("[[permissions.rules]]").count(), 3);
-    }
-
-    #[test]
-    fn parse_invalid_toml_returns_err() {
-        // Drives parse_legacy_governance's context-wrapped error arm.
-        let raw = "this = not\nvalid_toml = at all = \"oops\"";
-        let res = parse_legacy_governance(raw);
-        assert!(res.is_err());
-    }
-
-    #[test]
-    fn parse_with_governance_but_bogus_inner_returns_err() {
-        // [governance] section is present but `policy` is the wrong
-        // shape — try_into fails.
-        let raw = "[governance]\npolicy = 42\n";
-        let res = parse_legacy_governance(raw);
-        assert!(res.is_err());
-    }
-}
+mod tests;

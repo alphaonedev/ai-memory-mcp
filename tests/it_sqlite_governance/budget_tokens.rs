@@ -20,9 +20,9 @@
 // iterating on the budget logic itself.
 
 use ai_memory::db::{BudgetOutcome, apply_token_budget, count_tokens_cl100k};
+use ai_memory::mcp::tool_sizes::trimmed_full_profile_total_tokens;
 use ai_memory::models::ConfidenceSource;
 use ai_memory::models::{Memory, Tier};
-use ai_memory::sizes::trimmed_full_profile_total_tokens;
 use serde_json::json;
 
 /// v0.7 C5 — hard CI ceiling on the full-profile MCP `tools/list` payload.

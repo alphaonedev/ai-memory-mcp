@@ -261,7 +261,7 @@ pub enum GovernanceDecision {
     Allow,
     /// Denied; the typed refusal envelope carries the wire message + the
     /// structured policy context that produced the refusal.
-    Deny(crate::governance::GovernanceRefusal),
+    Deny(crate::models::governance_refusal::GovernanceRefusal),
     /// Queued for approval; the caller receives the new `pending_id`.
     Pending(String),
 }

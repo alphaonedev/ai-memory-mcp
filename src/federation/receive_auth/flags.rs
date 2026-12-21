@@ -98,10 +98,7 @@ pub fn env_flag_default_on(name: &str) -> bool {
 /// (`src/enterprise_federation_posture.rs` check #4 docs) that treats e.g.
 /// `FED_REQUIRE_SIG=FALSE` (case-mismatched, so the live gate stays ON) as a
 /// loosening and bricks a compliant boot.
-#[must_use]
-pub fn flag_value_default_on(v: &str) -> bool {
-    !matches!(v.trim(), "0" | "false" | "no" | "off")
-}
+pub use crate::models::security_floor_flags::flag_value_default_on;
 
 /// **Secure default for the federation per-write CONTENT-signature lane**
 /// (#1464, env-table row 94), flipped `false → true` at v1.0.0 (#1801→#1954,
@@ -293,7 +290,7 @@ pub fn warn_fed_sig_default_flip_once() {
 
 /// Env knob gating the v1.0.0 R19/A3 (#1948) route-IN quarantine of
 /// provenance-less inbound federation-receive memory writes.
-pub const FED_QUARANTINE_UNATTRIBUTED_ENV: &str = "AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED";
+pub use crate::models::security_floor_flags::FED_QUARANTINE_UNATTRIBUTED_ENV;
 
 /// Whether a provenance-less inbound relayed memory should be **quarantined**
 /// (stored with `lifecycle_state='quarantined'`, structurally hidden from
@@ -365,7 +362,7 @@ pub fn quarantine_unattributed_enabled() -> bool {
 /// policy_version REFUSE-STALE gate. Default **ON** (fail-closed for a
 /// DETECTED-stale value) via the shared [`env_flag_default_on`] grammar,
 /// mirroring [`REQUIRE_TRANSITION_SIG_ENV`] / [`REQUIRE_CHECKPOINT_SIG_ENV`].
-pub const REQUIRE_POLICY_CURRENT_ENV: &str = "AI_MEMORY_FED_REQUIRE_POLICY_CURRENT";
+pub use crate::models::security_floor_flags::REQUIRE_POLICY_CURRENT_ENV;
 
 /// Whether an inbound federated push governed by a DETECTED-stale governance
 /// `policy_version` is refused.
@@ -394,7 +391,7 @@ pub fn require_policy_current_enabled() -> bool {
 /// Env knob gating the STRICT (default-deny) posture of the #2447 inbound
 /// write-lane namespace scope check — the write-lane sibling of
 /// [`REQUIRE_SIGNAL_SIG_ENV`] (#1843 Layer 2).
-pub const REQUIRE_PUSH_NAMESPACE_SCOPE_ENV: &str = "AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE";
+pub use crate::models::security_floor_flags::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV;
 
 /// Whether an inbound `/sync/push` `memories[]` write from an ENROLLED peer
 /// that declares NO `allowed_namespaces` must be REFUSED — full default-deny

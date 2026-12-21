@@ -52,7 +52,12 @@
 // ---- Backend-agnostic Phase 3A SAL leaf modules (always compiled) ----------
 pub(crate) mod sal_a2a;
 pub(crate) mod sal_attest;
+pub(crate) mod sal_bulk_row_error;
+pub(crate) mod sal_curator_reports;
 pub(crate) mod sal_embed;
+pub(crate) mod sal_hooks;
+pub(crate) mod sal_notify_hooks;
+pub(crate) mod sal_portability;
 pub(crate) mod sal_portability_dto;
 pub(crate) mod sal_quarantine;
 pub(crate) mod sal_reflect;
@@ -62,9 +67,12 @@ pub(crate) mod sal_signing;
 pub(crate) mod sal_snapshot_file;
 pub(crate) mod sal_sql_consts;
 pub(crate) mod sal_sync_seq;
+pub(crate) mod sal_transcript;
 pub(crate) mod sal_types;
 pub(crate) mod sal_workflows;
 
+#[cfg(feature = "sal")]
+mod identity_sal;
 #[cfg(feature = "sal")]
 pub mod sqlite;
 
@@ -78,6 +86,12 @@ pub mod embed_cas;
 /// it opens a store.
 #[cfg(feature = "sal")]
 pub mod native_backup;
+
+/// L3 SAL wiring for [`crate::role_grounding`] (#8443 / #10749).
+#[cfg(feature = "sal")]
+pub mod role_grounding;
+#[cfg(feature = "sal")]
+pub use role_grounding::namespace_owner_via_store;
 
 #[cfg(all(feature = "sal", feature = "sal-postgres"))]
 pub mod postgres;
@@ -184,25 +198,27 @@ pub use types::{
 // Shared type aliases for L4 DTOs threaded through `MemoryStore` signatures so
 // trait and adapter files do not repeat cross-layer paths on every method.
 #[cfg(feature = "sal")]
-pub(crate) type LinkRestoreGates = crate::portability::link_restore::LinkRestoreGates;
+pub(crate) type LinkRestoreGates =
+    crate::store::sal_portability::link_restore_pure::LinkRestoreGates;
 #[cfg(feature = "sal")]
-pub(crate) type LinkAdmission = crate::portability::link_restore::LinkAdmission;
+pub(crate) type LinkAdmission = crate::store::sal_portability::link_restore_pure::LinkAdmission;
 #[cfg(feature = "sal")]
-pub(crate) type LinkRestoreOutcome = crate::portability::link_restore::LinkRestoreOutcome;
+pub(crate) type LinkRestoreOutcome =
+    crate::store::sal_portability::link_restore_pure::LinkRestoreOutcome;
 #[cfg(feature = "sal")]
-pub(crate) type AtomColumnsDto = crate::portability::dto::AtomColumnsDto;
+pub(crate) type AtomColumnsDto = crate::store::sal_portability_dto::AtomColumnsDto;
 #[cfg(feature = "sal")]
-pub(crate) type AtomColumnsApplied = crate::portability::atom_columns::AtomColumnsApplied;
+pub(crate) type AtomColumnsApplied = crate::store::sal_portability_dto::AtomColumnsApplied;
 #[cfg(feature = "sal")]
-pub(crate) type ArchivedMemoryRow = crate::portability::read::ArchivedMemoryRow;
+pub(crate) type ArchivedMemoryRow = crate::store::sal_portability::dto_pure::ArchivedMemoryRow;
 #[cfg(feature = "sal")]
-pub(crate) type Transcript = crate::transcripts::storage::Transcript;
+pub(crate) type Transcript = crate::store::sal_transcript::Transcript;
 #[cfg(feature = "sal")]
-pub(crate) type ReflectionOrigin = crate::federation::reflection_bookkeeping::ReflectionOrigin;
+pub(crate) type ReflectionOrigin = crate::models::federation_store_dto::ReflectionOrigin;
 #[cfg(feature = "sal")]
-pub(crate) type InboundTaintOp<'a> = crate::federation::inbound_taint::InboundTaintOp<'a>;
+pub(crate) type InboundTaintOp<'a> = crate::models::federation_store_dto::InboundTaintOp<'a>;
 #[cfg(feature = "sal")]
-pub(crate) type PruneReport = crate::curator::reports::PruneReport;
+pub(crate) type PruneReport = crate::store::sal_curator_reports::PruneReport;
 
 #[cfg(feature = "sal")]
 use crate::models::Memory;
@@ -227,11 +243,11 @@ pub(crate) fn require_atom_columns_admin(ctx: &CallerContext, action: &str) -> S
 }
 
 /// #10034 — map a sidecar refusal (or any `SQLite` error) of
-/// [`crate::portability::atom_columns::apply`] onto the store error: the
+/// [`crate::storage::portability_sqlite::atom_columns_apply`] onto the store error: the
 /// refusal keeps its exact reason as [`StoreError::InvalidInput`].
 #[cfg(feature = "sal")]
 pub(crate) fn atom_columns_store_err(e: &anyhow::Error) -> StoreError {
-    match e.downcast_ref::<crate::portability::atom_columns::AtomColumnsRefused>() {
+    match e.downcast_ref::<crate::store::sal_portability_dto::AtomColumnsRefused>() {
         Some(r) => StoreError::InvalidInput {
             detail: r.reason.clone(),
         },
@@ -426,7 +442,7 @@ pub async fn run_embedding_backfill_on_store(
     // Same coercion as the MCP twin (`chunks(0)` panics there; here a
     // `LIMIT 0` scan would return empty and silently skip the sweep).
     let batch_size = if batch_size == 0 {
-        crate::mcp::DEFAULT_EMBED_BACKFILL_BATCH_SIZE
+        crate::models::vocab::DEFAULT_EMBED_BACKFILL_BATCH_SIZE
     } else {
         batch_size
     };

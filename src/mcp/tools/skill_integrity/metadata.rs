@@ -11,7 +11,6 @@
 
 use serde_json::{Value, json};
 
-use crate::errors::msg;
 use crate::models::namespace::MemoryScope;
 
 /// #8832 — metadata key carrying a skill's scope binding
@@ -57,73 +56,7 @@ pub(in crate::mcp) fn carries_reserved_meta_key(value: &Value) -> bool {
     false
 }
 
-/// #8832 — why `memory_skill_register` refused caller-supplied metadata.
-/// A type, so each refusal class maps to one fixed message and one wire code
-/// (ERRORS-09), and no message ever echoes a principal id back to the caller.
-/// The HTTP register route downcasts it to pick the status and `code`
-/// (the `AGENT_ID_MISMATCH` pattern of `src/handlers/create.rs`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RegisterMetadataRefusal {
-    /// A substrate-reserved key other than the top-level scope binding, at
-    /// any depth (a nested `_visibility` included).
-    ReservedKey,
-    /// The top-level scope binding is not exactly the shape promote stamps:
-    /// an object with exactly the keys `scope` and `agent_id`, both strings.
-    MalformedBinding,
-    /// The binding scope is not a canonical `MemoryScope::as_str()` token
-    /// (unknown, differently cased, or the legacy-broad federation token).
-    ScopeInvalid,
-    /// The scope binding names a principal other than the registering one.
-    ForeignBinding,
-    /// The binding scope is one the registering principal is not a member
-    /// of in the skill's namespace (it could not read its own skill).
-    ScopeNotMember,
-    /// No resolved principal (anonymous, unset/host default, or a reserved
-    /// identity): no binding is accepted at all.
-    UnresolvedPrincipal,
-    /// A bound register would supersede a current skill of the same
-    /// namespace and name that is not bound to the same principal.
-    ShadowsExisting,
-}
-
-impl RegisterMetadataRefusal {
-    /// The fixed caller-facing refusal text for this class.
-    #[must_use]
-    pub(crate) const fn message(self) -> &'static str {
-        match self {
-            Self::ReservedKey => msg::SKILL_RESERVED_METADATA_KEY,
-            Self::MalformedBinding => msg::SKILL_VISIBILITY_BINDING_MALFORMED,
-            Self::ScopeInvalid => msg::SKILL_VISIBILITY_SCOPE_INVALID,
-            Self::ForeignBinding => msg::SKILL_VISIBILITY_BINDING_FOREIGN,
-            Self::ScopeNotMember => msg::SKILL_VISIBILITY_SCOPE_NOT_MEMBER,
-            Self::UnresolvedPrincipal => msg::SKILL_VISIBILITY_PRINCIPAL_UNRESOLVED,
-            Self::ShadowsExisting => msg::SKILL_VISIBILITY_SHADOWS_EXISTING,
-        }
-    }
-
-    /// The typed wire code for this class (`error_codes::*`).
-    #[must_use]
-    pub(crate) const fn code(self) -> &'static str {
-        use crate::errors::error_codes;
-        match self {
-            Self::ForeignBinding => error_codes::AGENT_ID_MISMATCH,
-            Self::UnresolvedPrincipal => error_codes::IDENTITY_REQUIRED,
-            Self::ShadowsExisting => error_codes::CONFLICT,
-            Self::ReservedKey
-            | Self::MalformedBinding
-            | Self::ScopeInvalid
-            | Self::ScopeNotMember => error_codes::VALIDATION_FAILED,
-        }
-    }
-}
-
-impl std::fmt::Display for RegisterMetadataRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.message())
-    }
-}
-
-impl std::error::Error for RegisterMetadataRefusal {}
+pub(crate) use crate::errors::storage_dtos::RegisterMetadataRefusal;
 
 /// The prefix of every synthesized anonymous principal
 /// (`anonymous:req-…`, `anonymous:invalid`, the `anonymous:<disc>` default).

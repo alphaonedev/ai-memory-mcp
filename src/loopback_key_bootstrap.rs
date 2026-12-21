@@ -35,7 +35,7 @@ const MODE_PRIVATE: u32 = 0o600;
 #[cfg(unix)]
 const MODE_DIR: u32 = 0o700;
 
-/// Outcome of [`ensure_loopback_bootstrap_api_key`] (CBC-02 / CBC-05).
+/// Outcome of [`ensure_loopback_bootstrap_api_key_with`] (CBC-02 / CBC-05).
 ///
 /// `Debug` intentionally redacts `key` so no debug formatting can ever leak
 /// key material into logs or panic payloads.
@@ -112,12 +112,15 @@ fn ensure_owner_key_dir(key_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Atomically create `<key_dir>/loopback-api-key` with mode `0600` if absent,
-/// or report [`LoopbackKeyOutcome::AlreadyPresent`] without reading the file.
+/// Atomically create `<key_dir>/loopback-api-key` with mode `0600` if absent
+/// using the injected no-follow private file opener (`open_new_private`), or
+/// report [`LoopbackKeyOutcome::AlreadyPresent`] without reading the file.
 ///
-/// Uses `O_CREAT | O_EXCL` (`OpenOptions::create_new(true)`, plus `O_NOFOLLOW`
-/// on Unix) so there is zero TOCTOU race between existence check and creation,
-/// and the file is born with mode `0600` (never briefly world-readable).
+/// Production callers use
+/// [`crate::storage::loopback_key_bootstrap::ensure_loopback_bootstrap_api_key`],
+/// which binds `snapshot_file::open_new_private_io` (`O_CREAT | O_EXCL |
+/// O_NOFOLLOW | O_CLOEXEC`, mode `0600`) so there is zero TOCTOU race between
+/// existence check and creation.
 ///
 /// # Errors
 ///
@@ -125,12 +128,15 @@ fn ensure_owner_key_dir(key_dir: &Path) -> Result<()> {
 /// `#3198` key-directory posture gate, if the target path already exists as a
 /// symlink, non-regular file, or group/world-accessible file, or if filesystem
 /// I/O fails.
-pub fn ensure_loopback_bootstrap_api_key(key_dir: &Path) -> Result<LoopbackKeyOutcome> {
+pub(crate) fn ensure_loopback_bootstrap_api_key_with(
+    key_dir: &Path,
+    open_new_private: impl FnOnce(&Path) -> io::Result<fs::File>,
+) -> Result<LoopbackKeyOutcome> {
     ensure_owner_key_dir(key_dir)?;
     let path = key_dir.join(LOOPBACK_API_KEY_FILENAME);
 
     let key = mint_loopback_key();
-    let mut file = match crate::storage::snapshot_file::open_new_private_io(&path) {
+    let mut file = match open_new_private(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             let meta = fs::symlink_metadata(&path).with_context(|| {
@@ -195,18 +201,20 @@ pub fn ensure_loopback_bootstrap_api_key(key_dir: &Path) -> Result<LoopbackKeyOu
 }
 
 /// First-boot keyless loopback UX (#7251): ensures the `0600` bootstrap API
-/// key exists under `key_dir`, prints it ONCE to `out` on first mint only, and
-/// emits a WARN announcing that v1.1.0 (#2046) flips API-key auth ON by default.
+/// key exists under `key_dir` via `open_new_private`, prints it ONCE to `out`
+/// on first mint only, and emits a WARN announcing that v1.1.0 (#2046) flips
+/// API-key auth ON by default.
 ///
 /// # Errors
 ///
 /// Propagates filesystem / symlink-refusal errors from
-/// [`ensure_loopback_bootstrap_api_key`] and write errors on `out`.
-pub fn bootstrap_keyless_loopback_api_key(
+/// [`ensure_loopback_bootstrap_api_key_with`] and write errors on `out`.
+pub(crate) fn bootstrap_keyless_loopback_api_key_with(
     key_dir: &Path,
     out: &mut dyn Write,
+    open_new_private: impl FnOnce(&Path) -> io::Result<fs::File>,
 ) -> Result<LoopbackKeyOutcome> {
-    let outcome = ensure_loopback_bootstrap_api_key(key_dir)?;
+    let outcome = ensure_loopback_bootstrap_api_key_with(key_dir, open_new_private)?;
     match &outcome {
         LoopbackKeyOutcome::Minted { path, key } => {
             writeln!(
@@ -250,6 +258,9 @@ pub fn bootstrap_keyless_loopback_api_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::loopback_key_bootstrap::{
+        bootstrap_keyless_loopback_api_key, ensure_loopback_bootstrap_api_key,
+    };
 
     fn scratch_dir() -> tempfile::TempDir {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))

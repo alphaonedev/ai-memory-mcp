@@ -288,11 +288,12 @@ pub(super) fn preflight_and_open_sqlite(
     if keyless_loopback_boot {
         match crate::identity::keypair::default_key_dir() {
             Ok(key_dir) => {
-                let _outcome = crate::loopback_key_bootstrap::bootstrap_keyless_loopback_api_key(
-                    &key_dir,
-                    &mut std::io::stderr(),
-                )
-                .context("keyless loopback bootstrap API key failed (#7251)")?;
+                let _outcome =
+                    crate::storage::loopback_key_bootstrap::bootstrap_keyless_loopback_api_key(
+                        &key_dir,
+                        &mut std::io::stderr(),
+                    )
+                    .context("keyless loopback bootstrap API key failed (#7251)")?;
             }
             Err(e) => {
                 tracing::warn!(
@@ -475,7 +476,7 @@ pub(super) fn preflight_and_open_sqlite(
     // the mpsc send. Runs BEFORE the governance hooks install below
     // (replay-all-then-go-live).
     let (deferred_audit_queue, deferred_audit_shutdown) =
-        crate::governance::deferred_audit::install_deferred_audit_drainer_with_shutdown(db_path);
+        crate::storage::deferred_audit::install_deferred_audit_drainer_with_shutdown(db_path);
     // Capture the shared atomic metrics handle BEFORE the queue is cloned
     // into the governance hooks + moved onto `AppState`. `serve` polls
     // these on shutdown to drain the queue before the WAL checkpoint.

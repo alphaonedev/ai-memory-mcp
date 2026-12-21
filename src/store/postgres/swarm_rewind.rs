@@ -826,7 +826,7 @@ impl PostgresStore {
             (Ok(s), Ok(t)) => (s, t),
             (Err(e), _) | (_, Err(e)) => {
                 tracing::warn!(
-                    target: crate::notification::invalidation::TRACE_TARGET,
+                    target: crate::models::layer_consts::INVALIDATION_TRACE_TARGET,
                     invalidated_id = %link.target_id,
                     invalidating_id = %link.source_id,
                     "contaminated auto-stamp skipped: kind probe failed: {e}"
@@ -863,7 +863,7 @@ impl PostgresStore {
             .await
         {
             tracing::warn!(
-                target: crate::notification::invalidation::TRACE_TARGET,
+                target: crate::models::layer_consts::INVALIDATION_TRACE_TARGET,
                 invalidated_id = %link.target_id,
                 invalidating_id = %link.source_id,
                 "contaminated auto-stamp failed: {e}"
@@ -1301,9 +1301,9 @@ impl PostgresStore {
         self.gate_record_stop().await?;
         let now = chrono::Utc::now().to_rfc3339();
         let extra = [(
-            crate::federation::inbound_taint::REASON_KEY,
+            crate::models::federation_store_dto::REASON_KEY,
             serde_json::Value::String(
-                crate::federation::inbound_taint::REASON_INBOUND_ANCESTOR.to_string(),
+                crate::models::federation_store_dto::REASON_INBOUND_ANCESTOR.to_string(),
             ),
         )];
         let mut tx = self
@@ -1327,7 +1327,7 @@ impl PostgresStore {
         let stamped = matches!(outcome, Stamp::Stamped);
         if stamped {
             tracing::warn!(
-                target: crate::federation::inbound_taint::TRACE_TARGET,
+                target: crate::models::federation_store_dto::TRACE_TARGET,
                 memory_id = %memory_id,
                 contaminated_from = %contaminated_from,
                 "federation receive (postgres): stamped local row contaminated from \
@@ -1343,9 +1343,9 @@ impl PostgresStore {
     /// #10646 G-05 — Postgres implementation of `MemoryStore::inbound_taint_op`.
     pub(crate) async fn inbound_taint_op_pg(
         &self,
-        op: crate::federation::inbound_taint::InboundTaintOp<'_>,
+        op: crate::models::federation_store_dto::InboundTaintOp<'_>,
     ) -> StoreResult<Option<String>> {
-        use crate::federation::inbound_taint::{InboundTaintOp, is_lineage_relation};
+        use crate::models::federation_store_dto::{InboundTaintOp, is_lineage_relation};
         match op {
             InboundTaintOp::FindContaminatedAncestor {
                 memory_id,

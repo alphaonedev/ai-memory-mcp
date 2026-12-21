@@ -2484,3 +2484,59 @@ ruling, ratified under adversarial review.
 - path: src/handlers/federation_receive/attestation.rs
 - path: src/handlers/federation_receive/wire_types.rs
 - path: src/handlers/federation_signing_check/verify.rs
+
+### Amendment 2026-12-20
+
+- id: AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT
+- path: src/federation/peer_enrollment_policy.rs
+- path: src/federation/receive_auth/flags.rs
+- path: src/federation/signing.rs
+
+### Amendment 2026-12-20
+
+- path: src/federation/outbound_scope/policy.rs
+- path: src/federation/peer_posture.rs
+- path: src/federation/push_dlq_cap.rs
+
+### Amendment 2026-12-20
+
+- path: src/federation/reflection_bookkeeping.rs
+
+### Amendment 2026-12-20
+
+- path: src/federation/inbound_taint.rs
+- path: src/federation/ns_meta_ancestor_gate.rs
+- path: src/federation/receive_auth/transition.rs
+- path: src/federation/reflection_bookkeeping.rs
+- path: src/models/federation_store_dto.rs
+- path: src/storage/sqlite_federation_helpers.rs
+- path: src/store/sal_reflect/fed_helpers.rs
+
+### Amendment 2026-12-21
+
+- id: AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS
+- id: AI_MEMORY_FED_CERT_PEER_BINDING
+- id: AI_MEMORY_FED_REQUIRE_POLICY_CURRENT
+- path: src/federation/erasure_outbox.rs
+- path: src/federation/pull_cursor.rs
+- path: src/federation/sync/broadcast_control.rs
+- path: src/federation/sync/broadcast_memory.rs
+- path: src/handlers/federation_receive/auth_gates.rs
+- path: src/handlers/federation_receive/pending_scope.rs
+- path: src/handlers/federation_receive/push_coordination.rs
+- path: src/handlers/federation_receive/push_memories.rs
+- path: src/handlers/federation_signing_check/push_graph.rs
+- path: src/handlers/federation_signing_check/push_memories.rs
+- path: src/handlers/federation_signing_check/verify.rs
+- path: src/models/reflection_cap.rs
+- path: src/models/security_floor_flags.rs
+
+### Amendment 2026-12-21
+
+- path: src/federation/reflection_bookkeeping.rs
+- path: src/handlers/federation_signing_check.rs
+- path: src/handlers/federation_signing_check/verify.rs
+
+### Amendment 2026-12-21
+
+- path: src/checkpoints/reserved_kind.rs

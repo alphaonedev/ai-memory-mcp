@@ -41,11 +41,11 @@ use crate::store::postgres::{
     MEMORY_READ_COLUMNS, PgSignedEventInsert, READ_ATTEST_LEVEL, READ_CREATED_AT, READ_TARGET_ID,
     pg_append_signed_event_with_chain_in_tx, pg_purge_dlq_dedup_in_tx, to_store_err,
 };
+use crate::store::sal_transcript::{Transcript, ZSTD_LEVEL, zstd_compress, zstd_decompress};
 use crate::store::{
     BoxBackendError, CallerContext, OutboundReflectsOn, ReflectionExportBundle,
     ReplayTranscriptEntry, StoreError, StoreResult,
 };
-use crate::transcripts::storage::{Transcript, ZSTD_LEVEL, zstd_compress, zstd_decompress};
 
 type PgTx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
@@ -174,7 +174,7 @@ pub(crate) async fn export_memories_keyset(
         for r in &rows {
             // #10033 — classify from the envelope column BEFORE the
             // projection decrypts: a sealed row refuses the export.
-            let Some(row) = guard.take(crate::export_sealed::classify_pg_row(r, map_row)?) else {
+            let Some(row) = guard.take(classify_pg_row(r, map_row)?) else {
                 continue;
             };
             match row {
@@ -264,7 +264,7 @@ async fn read_unsealed_pg_reflection_member(
             id: reflection_id.to_string(),
         });
     }
-    let mem = match crate::export_sealed::classify_pg_row(&row, map_row)? {
+    let mem = match classify_pg_row(&row, map_row)? {
         crate::export_sealed::ExportRow::Sealed { id } => {
             return Err(StoreError::SealedExportRefused(
                 crate::export_sealed::SealedExportRefused {
@@ -883,4 +883,35 @@ pub(crate) async fn link_memory_transcript(
     .await
     .map_err(|e| to_store_err("insert memory_transcript_links", e))?;
     Ok(())
+}
+
+/// Classify a PostgreSQL row by its `encrypted_envelope` column, BEFORE the
+/// projection decrypts; `project` runs only for a row with no envelope.
+/// Moved from `export_sealed` (L1) into `store` (L3) (`#10749` Wave 4) so L1
+/// never imports upward into `store`.
+///
+/// # Errors
+///
+/// The column is missing from the row, or the projection fails.
+pub(super) fn classify_pg_row<T>(
+    row: &sqlx::postgres::PgRow,
+    project: impl FnOnce(&sqlx::postgres::PgRow) -> StoreResult<T>,
+) -> StoreResult<crate::export_sealed::ExportRow<T>> {
+    use sqlx::{Row as _, ValueRef as _};
+    let raw = row
+        .try_get_raw(crate::export_sealed::ENVELOPE_COLUMN)
+        .map_err(|e| {
+            StoreError::Backend(crate::store::BoxBackendError::new(format!(
+                "export envelope column: {e}"
+            )))
+        })?;
+    if raw.is_null() {
+        return Ok(crate::export_sealed::ExportRow::Plain(project(row)?));
+    }
+    let id: String = row.try_get("id").map_err(|e| {
+        StoreError::Backend(crate::store::BoxBackendError::new(format!(
+            "export sealed row id: {e}"
+        )))
+    })?;
+    Ok(crate::export_sealed::ExportRow::Sealed { id })
 }

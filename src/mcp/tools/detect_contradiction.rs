@@ -112,7 +112,7 @@ pub(super) fn handle_detect_contradiction(
             .map_err(|e| crate::storage::record_stop::caller_message(&e))?;
         let (winner, loser) = crate::decision::pick_contradiction_winner_loser(&mem_a, &mem_b);
         if let Some(c) = caller
-            && !crate::visibility::caller_owns_for_mutation(
+            && !crate::identity::owner_stamp::caller_owns_for_mutation(
                 loser,
                 c,
                 false,

@@ -223,7 +223,7 @@ pub fn run_mcp_server(
     // AI_MEMORY_MCP_SIGNING_KEY_FILE is set (a no-op when unset). Every
     // refusal (unsafe key file, drift from the bound key, unbound agent)
     // aborts boot before the stdio loop opens, under both REQUIRE settings.
-    crate::identity::session_signer::install_from_env(
+    crate::storage::session_signer::install_from_env(
         &conn,
         session_agent.as_deref(),
         app_config.mcp_federation_forward_url.is_some(),
@@ -242,7 +242,7 @@ pub fn run_mcp_server(
     // naming `ai-memory reown` as the fix. No-op when the env id is unset
     // (single-operator trust-all default). The `?` makes the refuse posture
     // abort MCP startup before the stdio loop opens.
-    crate::identity::enforce_owner_lockout_guard(&conn)?;
+    crate::storage::lockout::enforce_owner_lockout_guard(&conn)?;
     // #4285 — boot WARN listing every corrupt governance standard.
     crate::storage::boot_warn_corrupt_governance_standards(&conn);
 
@@ -257,6 +257,7 @@ pub fn run_mcp_server(
     crate::identity::set_admin_agent_ids(crate::daemon_runtime::resolve_admin_agent_ids(
         app_config.admin.as_ref(),
     ));
+    crate::write_events::ensure_store_notify_hooks_installed();
 
     // #1583 (SEC, MED) — install the substrate `GOVERNANCE_PRE_WRITE`
     // agent-action gate on the MCP write surface. Pre-#1583 the hook
@@ -278,7 +279,7 @@ pub fn run_mcp_server(
     // NHI-primary interface. Recovery runs synchronously here, before the
     // governance hooks install below (replay-all-then-go-live).
     let (mcp_governance_queue, _mcp_governance_supervisor) =
-        crate::governance::deferred_audit::install_deferred_audit_drainer_with_journal(db_path);
+        crate::storage::deferred_audit::install_deferred_audit_drainer_with_journal(db_path);
     let mcp_rule_cache = std::sync::Arc::new(crate::governance::rule_cache::RuleCache::new());
     let mcp_hook_conn: Option<std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>> =
         match db::open(db_path) {

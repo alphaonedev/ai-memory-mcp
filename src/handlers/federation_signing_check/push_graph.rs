@@ -61,17 +61,7 @@ pub(super) async fn apply_deletions(env: &PushEnv<'_>, counters: &mut PushCounte
                         continue;
                     }
                     Err(e) => {
-                        tracing::warn!(
-                            target: ATTESTATION_TRACE_TARGET,
-                            memory_id = %del_id,
-                            cause = crate::federation::receive_auth::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE,
-                            error = %e,
-                            "sync_push: refusing federated deletion of {del_id} — the target \
-                             row's namespace is UNRESOLVABLE on this node, so the scope gate \
-                             cannot decide (#1934/#2488 fail-closed). This row cannot be \
-                             federated-deleted until the read succeeds; investigate the \
-                             storage error rather than the peer's scope."
-                        );
+                        tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %del_id, cause = crate::federation::receive_auth::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE, error = %e, "sync_push: refusing federated deletion of {del_id} — the target row's namespace is UNRESOLVABLE on this node, so the scope gate cannot decide (#1934/#2488 fail-closed). This row cannot be federated-deleted until the read succeeds; investigate the storage error rather than the peer's scope.");
                         counters.skipped += 1;
                         continue;
                     }
@@ -154,13 +144,8 @@ pub(super) async fn apply_links(env: &PushEnv<'_>, counters: &mut PushCounters) 
                 match env.stored_namespace(&link.source_id).await {
                     Ok(ns) => ns,
                     Err(e) => {
-                        tracing::warn!(
-                            target: ATTESTATION_TRACE_TARGET,
-                            memory_id = %link.source_id,
-                            error = %e,
-                            "sync_push (postgres): refusing federated link — source namespace \
-                             unresolvable (#2711 fail-closed)"
-                        );
+                        const M_GRAPH_02: &str = "sync_push (postgres): refusing federated link — source namespace unresolvable (#2711 fail-closed)";
+                        tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %link.source_id, error = %e, "{M_GRAPH_02}");
                         counters.skipped += 1;
                         continue;
                     }
@@ -172,13 +157,8 @@ pub(super) async fn apply_links(env: &PushEnv<'_>, counters: &mut PushCounters) 
                 match env.stored_namespace(&link.target_id).await {
                     Ok(ns) => ns,
                     Err(e) => {
-                        tracing::warn!(
-                            target: ATTESTATION_TRACE_TARGET,
-                            memory_id = %link.target_id,
-                            error = %e,
-                            "sync_push (postgres): refusing federated link — target namespace \
-                             unresolvable (#2711 fail-closed)"
-                        );
+                        const M_GRAPH_03: &str = "sync_push (postgres): refusing federated link — target namespace unresolvable (#2711 fail-closed)";
+                        tracing::warn!(target: ATTESTATION_TRACE_TARGET, memory_id = %link.target_id, error = %e, "{M_GRAPH_03}");
                         counters.skipped += 1;
                         continue;
                     }
@@ -188,13 +168,8 @@ pub(super) async fn apply_links(env: &PushEnv<'_>, counters: &mut PushCounters) 
             };
             // Missing endpoint under Layer 1: fail closed (cannot prove scope).
             if needs_stored && (src_ns.is_none() || dst_ns.is_none()) {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    source_id = %link.source_id,
-                    target_id = %link.target_id,
-                    "sync_push (postgres): refusing federated link — endpoint missing so scope \
-                     cannot decide (#2711)"
-                );
+                const M_GRAPH_04: &str = "sync_push (postgres): refusing federated link — endpoint missing so scope cannot decide (#2711)";
+                tracing::warn!(target: ATTESTATION_TRACE_TARGET, source_id = %link.source_id, target_id = %link.target_id, "{M_GRAPH_04}");
                 counters.skipped += 1;
                 continue;
             }
@@ -235,14 +210,11 @@ pub(super) async fn apply_links(env: &PushEnv<'_>, counters: &mut PushCounters) 
                         match crate::identity::verify::verify(&pubkey, &signable, sig_bytes) {
                             Ok(()) => crate::models::AttestLevel::PeerAttested.as_str(),
                             Err(e) => {
-                                tracing::warn!(
-                                    "sync_push: signature rejected for link \
-                                     ({} -> {} / {}) from observed_by={}: {e}",
-                                    link.source_id,
-                                    link.target_id,
-                                    link.relation,
-                                    observed_by
-                                );
+                                const M_G05A: &str = "sync_push: signature rejected for link";
+                                const M_G05B: &str = "from observed_by=";
+                                let (s, t, r) = (&link.source_id, &link.target_id, &link.relation);
+                                let o = observed_by;
+                                tracing::warn!("{M_G05A} ({s} -> {t} / {r}) {M_G05B}{o}: {e}");
                                 counters.skipped += 1;
                                 continue;
                             }
@@ -275,22 +247,15 @@ pub(super) async fn apply_links(env: &PushEnv<'_>, counters: &mut PushCounters) 
                     )
                     .await
                 {
-                    tracing::warn!(
-                        target: crate::federation::inbound_taint::TRACE_TARGET,
-                        source_id = %link.source_id,
-                        target_id = %link.target_id,
-                        error = %e,
-                        "sync_push (postgres): post-link ancestor taint propagation failed"
-                    );
+                    const M_GRAPH_06: &str =
+                        "sync_push (postgres): post-link ancestor taint propagation failed";
+                    tracing::warn!(target: crate::federation::inbound_taint::TRACE_TARGET, source_id = %link.source_id, target_id = %link.target_id, error = %e, "{M_GRAPH_06}");
                 }
             }
             Err(e) => {
-                tracing::warn!(
-                    "sync_push: apply_remote_link failed ({} -> {} / {}): {e}",
-                    link.source_id,
-                    link.target_id,
-                    link.relation
-                );
+                const M_G07: &str = "sync_push: apply_remote_link failed";
+                let (s, t, r) = (&link.source_id, &link.target_id, &link.relation);
+                tracing::warn!("{M_G07} ({s} -> {t} / {r}): {e}");
                 counters.skipped += 1;
             }
         }
@@ -336,10 +301,10 @@ pub(super) async fn apply_signals(env: &PushEnv<'_>, counters: &mut PushCounters
         // unsigned one when `AI_MEMORY_FED_REQUIRE_SIGNAL_SIG=0`. One predicate
         // shared with the sqlite twin (which always checked first).
         if signal_wire_signature_forged(sig) {
-            tracing::warn!(
-                "sync_push(store): signal {} has an invalid signature — skipping (forged)",
-                sig.id
-            );
+            const M_G08A: &str = "sync_push(store): signal";
+            const M_G08B: &str = "has an invalid signature — skipping (forged)";
+            let id = &sig.id;
+            tracing::warn!("{M_G08A} {id} {M_G08B}");
             counters.skipped += 1;
             continue;
         }
@@ -417,10 +382,9 @@ pub(super) async fn apply_signals(env: &PushEnv<'_>, counters: &mut PushCounters
                 &sig.namespace,
                 bytes,
             ) {
-                tracing::warn!(
-                    "sync_push(store): signal {} refused by storage quota: {e}",
-                    sig.id
-                );
+                const M_G09: &str = "sync_push(store): signal";
+                let id = &sig.id;
+                tracing::warn!("{M_G09} {id} refused by storage quota: {e}");
                 counters.skipped += 1;
                 continue;
             }
@@ -443,10 +407,9 @@ pub(super) async fn apply_signals(env: &PushEnv<'_>, counters: &mut PushCounters
             Ok(crate::store::RemoteSignalApply::Inserted(_)) => counters.signals_applied += 1,
             Ok(crate::store::RemoteSignalApply::AlreadyPresent) => counters.noop += 1,
             Err(crate::store::StoreError::InvalidInput { .. }) => {
-                tracing::warn!(
-                    "sync_push(store): signal {} refused (invalid signature)",
-                    sig.id
-                );
+                const M_G10: &str = "sync_push(store): signal";
+                let id = &sig.id;
+                tracing::warn!("{M_G10} {id} refused (invalid signature)");
                 counters.skipped += 1;
             }
             Err(e) => {
@@ -477,10 +440,9 @@ pub(super) async fn apply_action_transitions(env: &PushEnv<'_>, counters: &mut P
                 continue;
             }
             Err(e) => {
-                tracing::warn!(
-                    "sync_push(store): action get failed for {}: {e}",
-                    op.action_id
-                );
+                const M_G11: &str = "sync_push(store): action get failed for";
+                let id = &op.action_id;
+                tracing::warn!("{M_G11} {id}: {e}");
                 counters.skipped += 1;
                 continue;
             }
@@ -619,10 +581,9 @@ pub(super) async fn apply_action_transitions(env: &PushEnv<'_>, counters: &mut P
                 }
             }
             verdict => {
-                tracing::warn!(
-                    "sync_push(store): action transition {} refused ({verdict:?})",
-                    op.action_id
-                );
+                const M_G12: &str = "sync_push(store): action transition";
+                let id = &op.action_id;
+                tracing::warn!("{M_G12} {id} refused ({verdict:?})");
                 counters.skipped += 1;
             }
         }

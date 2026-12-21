@@ -45,7 +45,7 @@ pub struct CaptureTurnWrite {
     /// Audit-chain row appended inside the same transaction (#1415). Its
     /// `attest_level` reflects whether the host provided a verified
     /// Ed25519 signature.
-    pub signed_event: crate::signed_events::SignedEvent,
+    pub signed_event: crate::models::signed_event::SignedEvent,
 }
 
 /// Outcome of [`crate::store::MemoryStoreBatchEmbed::capture_turn_idempotent`].

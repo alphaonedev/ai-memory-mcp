@@ -127,7 +127,7 @@ pub(super) fn handle_promote(
     // `AI_MEMORY_AGENT_ID` is set (multi-tenant opt-in); single-operator
     // trust-all default byte-unchanged. `allow_inbox = false`.
     if let Some(caller) = crate::identity::resolve_read_visibility_caller() {
-        if !crate::visibility::caller_owns_for_mutation(
+        if !crate::identity::owner_stamp::caller_owns_for_mutation(
             &target,
             &caller,
             false,

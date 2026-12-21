@@ -19,32 +19,27 @@ use crate::config::{
     ENV_LINEAGE_DAG, ENV_MIGRATION_REQUIRE_CORE_TABLES, ENV_SECRET_SCREEN_MODE, HttpIdentityMode,
     PermissionsMode,
 };
-use crate::daemon_runtime::{
-    ENV_GOVERNANCE_FAIL_OPEN, governance_fail_open_value_enabled, resolve_admin_agent_ids_from_raw,
+use crate::effective_policy::env_knobs::{
+    ALLOW_UNENROLLED_PEERS_ENV, ENV_GOVERNANCE_FAIL_OPEN, FED_QUARANTINE_UNATTRIBUTED_ENV,
+    FED_REQUIRE_SIGNAL_SIG_DEFAULT, FED_REQUIRE_WRITE_SIG_DEFAULT, PEER_ATTESTATION_ENV,
+    REQUIRE_CHECKPOINT_SIG_ENV, REQUIRE_NONCE_ENV, REQUIRE_PEER_ENROLLMENT_ENV,
+    REQUIRE_POLICY_CURRENT_ENV, REQUIRE_PUSH_NAMESPACE_SCOPE_ENV, REQUIRE_SIG_ENV,
+    REQUIRE_SIGNAL_SIG_ENV, REQUIRE_TRANSITION_SIG_ENV, REQUIRE_WRITE_SIG_ENV, SYNC_TRUST_PEER_ENV,
+    TRUST_BODY_AGENT_ID_ENV, TRUST_DOMAIN_ENV, allow_unenrolled_peers_value_enabled,
+    flag_value_default_on, governance_fail_open_value_enabled, peer_enrollment_value_enabled,
+    resolve_admin_agent_ids_from_raw, resolve_fed_sig_flag_value,
 };
 use crate::effective_policy::env_snapshot::EnvSnapshot;
+use crate::effective_policy::synchronous_level::{
+    ENV_DB_SYNCHRONOUS, ResolvedSynchronous, resolve_synchronous_value,
+};
 use crate::enterprise_federation_posture::{
     ENV_PG_AT_REST_ATTESTED, ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE,
-};
-use crate::federation::{
-    identity::trust_bundle::TRUST_DOMAIN_ENV,
-    peer_attestation::{PEER_ATTESTATION_ENV, SYNC_TRUST_PEER_ENV, TRUST_BODY_AGENT_ID_ENV},
-    receive_auth::{
-        FED_QUARANTINE_UNATTRIBUTED_ENV, FED_REQUIRE_SIGNAL_SIG_DEFAULT,
-        FED_REQUIRE_WRITE_SIG_DEFAULT, REQUIRE_CHECKPOINT_SIG_ENV, REQUIRE_POLICY_CURRENT_ENV,
-        REQUIRE_PUSH_NAMESPACE_SCOPE_ENV, REQUIRE_SIGNAL_SIG_ENV, REQUIRE_TRANSITION_SIG_ENV,
-        REQUIRE_WRITE_SIG_ENV, flag_value_default_on, resolve_fed_sig_flag_value,
-    },
-    signing::{REQUIRE_NONCE_ENV, REQUIRE_SIG_ENV},
 };
 use crate::governance::PermissionRule;
 use crate::governance::audit::{
     REQUIRE_CAUSE_BINDING_ENV, REQUIRE_FORENSIC_SINK_ENV, REQUIRE_ROLE_SEPARATION_ENV,
     REQUIRE_ROLLBACK_CHECK_ENV, REQUIRE_WITNESS_ENV,
-};
-use crate::handlers::federation_signing_check::{
-    ALLOW_UNENROLLED_PEERS_ENV, REQUIRE_PEER_ENROLLMENT_ENV, allow_unenrolled_peers_value_enabled,
-    peer_enrollment_value_enabled,
 };
 use crate::identity::attest::{
     ENV_REQUIRE_AGENT_ATTESTATION, WriteSurface, resolve_require_agent_attestation,
@@ -52,17 +47,13 @@ use crate::identity::attest::{
 use crate::identity::lineage::REQUIRE_IDENTITY_LINEAGE_ENV;
 use crate::identity::owner_stamp::{ENV_UNSTAMPED_MUTATION, UnstampedMutationMode};
 use crate::identity::{ENV_ANONYMIZE, ENV_REQUIRE_OWNED_ROWS};
+use crate::models::vocab::{ENV_ALLOW_SCHEMA_AHEAD, ENV_STRICT_DECRYPT_READS};
 use crate::mtls_agent_binding::MTLS_AGENT_BINDING_ENV;
 use crate::runtime_context::RuntimeContext;
 use crate::secret_screen::SecretScreenMode;
 use crate::security_profile::{
     ENV_SECURITY_PROFILE, KNOBS, PinAction, PinReport, SecurityPosture, is_falsy, is_truthy,
     loosening_refusal,
-};
-use crate::storage::{
-    ENV_STRICT_DECRYPT_READS,
-    connection::{ENV_DB_SYNCHRONOUS, ResolvedSynchronous, resolve_synchronous_value},
-    schema_guard::ENV_ALLOW_SCHEMA_AHEAD,
 };
 use crate::store_url::STORE_URL_FILE_ALLOW_LAX_PERMS_ENV;
 use crate::tls::{
@@ -712,7 +703,13 @@ impl EffectivePolicy {
     /// Returns `Err(policy)` if a global policy was already installed
     /// (`OnceLock` first-writer-wins semantics).
     pub fn install_global(policy: Arc<Self>) -> std::result::Result<(), Arc<Self>> {
-        RuntimeContext::global().policy.set(policy)
+        let mut installed = false;
+        let _ = RuntimeContext::global().policy.get_or_init(|| {
+            installed = true;
+            crate::validate::screen::install_policy_screen_mode(policy.secret_screen_mode);
+            Arc::clone(&policy)
+        });
+        if installed { Ok(()) } else { Err(policy) }
     }
 
     /// Return the process-global installed policy, if boot installed one.
@@ -720,4 +717,18 @@ impl EffectivePolicy {
     pub fn installed() -> Option<Arc<Self>> {
         RuntimeContext::global().policy.get().cloned()
     }
+}
+
+/// #1730 (PE-2) / `#10749` Wave 4 — resolve whether governance outages fail
+/// open, checking [`EffectivePolicy::with_current`] first and falling back to
+/// `AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR`. Shared by read and write
+/// governance gates so their error posture stays identical cross-surface.
+#[must_use]
+pub fn governance_fail_open_on_error() -> bool {
+    if let Some(fail_open) = EffectivePolicy::with_current(|p| p.governance_fail_open_on_error) {
+        return fail_open;
+    }
+    std::env::var(crate::models::security_floor_flags::ENV_GOVERNANCE_FAIL_OPEN)
+        .map(|v| crate::models::security_floor_flags::governance_fail_open_value_enabled(&v))
+        .unwrap_or(false)
 }

@@ -42,6 +42,7 @@ mod signal_hooks;
 // --- Layer 3: registry & wire catalog ---
 pub(super) mod registry;
 mod registry_wire;
+pub mod tool_sizes;
 
 // --- Layer 4: dispatch & stdio server ---
 mod dispatch;
@@ -497,8 +498,6 @@ pub use calibrate_confidence::handle_calibrate_confidence;
 pub use dependents_of_invalidated::handle_dependents_of_invalidated;
 pub use export_reflection::handle_export_reflection;
 pub(crate) use export_reflection::handle_export_reflection_for_caller;
-#[cfg(feature = "sal")]
-pub(crate) use export_reflection::load_reflection_bundle_sqlite;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use export_reflection::{

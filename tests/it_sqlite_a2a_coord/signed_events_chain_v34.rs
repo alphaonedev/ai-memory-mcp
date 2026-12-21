@@ -27,12 +27,12 @@
 use ai_memory::governance::agent_action::{AgentAction, Decision};
 use ai_memory::governance::deferred_audit::{
     DeferredAuditEvent, GOVERNANCE_REFUSAL_EVENT_TYPE, close_and_flush,
-    install_deferred_audit_drainer,
 };
 use ai_memory::signed_events::{
     SignedEvent, ZERO_HASH, append_signed_event, canonical_chain_bytes, list_signed_events,
     payload_hash, verify_chain,
 };
+use ai_memory::storage::deferred_audit::install_deferred_audit_drainer;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;

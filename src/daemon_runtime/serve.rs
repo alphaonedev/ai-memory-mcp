@@ -81,11 +81,12 @@ pub(super) fn init_banner_hooks_and_reload(
     // the same unconditional one-line style as the `permissions: <mode>` line
     // above. The per-required-event pre-flight ("PreStore: REQUIRED but NO
     // enabled hook → WILL DENY") lives in `ai-memory doctor --hooks`.
-    tracing::info!(
-        "hooks enforcement: {} ({} required event(s))",
+    const M_SRV_HOOK: &str = "hooks enforcement:";
+    let (m, n) = (
         app_config.resolve_hooks_enforce_mode().as_str(),
-        app_config.resolve_required_events().len()
+        app_config.resolve_required_events().len(),
     );
+    tracing::info!("{M_SRV_HOOK} {m} ({n} required event(s))");
 
     // #1924 (CWE-288) — INSTALL the process pre-event enforcement gate on the
     // HTTP daemon, mirroring `run_mcp_server`'s MCP install. Pre-#1924 ONLY the
@@ -117,14 +118,15 @@ pub(super) fn init_banner_hooks_and_reload(
             // HTTP daemon shares the identical install path without editing the
             // MCP module.
             crate::mcp::install_pre_event_enforce_gate_for_tests(all_hooks, mode, required);
-            tracing::info!(
-                "#1924 — HTTP pre-event enforcement gate installed on the network write surface"
-            );
+            const M_SRV_02: &str =
+                "#1924 — HTTP pre-event enforcement gate installed on the network write surface";
+            tracing::info!("{M_SRV_02}");
         }
     }
 
     // #8444 r2: the Agent Card URL is configured or daemon-derived, never from headers.
     crate::a2a::init_card_base_url(tls_explicit, &addr);
+    crate::write_events::ensure_store_notify_hooks_installed();
     tracing::info!("database: {}", db_path_display(db_path));
 
     // v1.0.0 #2166 — SIGHUP live `[llm]` reload. On unix, install a SIGHUP
@@ -154,9 +156,9 @@ pub(super) fn init_banner_hooks_and_reload(
                         return;
                     }
                 };
-            tracing::info!(
-                "SIGHUP [llm] hot-reload armed — send SIGHUP to reload config.toml [llm] (#2166)"
-            );
+            const M_SRV_03: &str =
+                "SIGHUP [llm] hot-reload armed — send SIGHUP to reload config.toml [llm] (#2166)";
+            tracing::info!("{M_SRV_03}");
             while hup.recv().await.is_some() {
                 crate::reload::reload_http_llm(
                     &reload_llm,
@@ -192,20 +194,13 @@ pub(super) async fn prepare_tls_listener(
     let key = &material.key_path;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let tls_config = if let Some(allowlist_path) = mtls_allowlist {
-        tracing::info!(
-            "mTLS enabled — client certs required. Allowlist: {}",
-            allowlist_path.display()
-        );
+        const M_SRV_MTLS: &str = "mTLS enabled — client certs required. Allowlist:";
+        let p = allowlist_path.display();
+        tracing::info!("{M_SRV_MTLS} {p}");
         tls::load_mtls_rustls_config(cert, key, allowlist_path).await?
     } else {
-        tracing::warn!(
-            "TLS enabled but mTLS NOT configured — no client certificate \
-             is requested, so the TLS transport admits any client; the sync \
-             endpoints (/api/v1/sync/push, /api/v1/sync/since) still refuse a \
-             peer that is not enrolled (AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS=1 \
-             lifts that). Set --mtls-allowlist for production peer-mesh \
-             deployments (red-team #231)."
-        );
+        const M_SRV_05: &str = "TLS enabled but mTLS NOT configured — no client certificate is requested, so the TLS transport admits any client; the sync endpoints (/api/v1/sync/push, /api/v1/sync/since) still refuse a peer that is not enrolled (AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS=1 lifts that). Set --mtls-allowlist for production peer-mesh deployments (red-team #231).";
+        tracing::warn!("{M_SRV_05}");
         tls::load_rustls_config(cert, key).await?
     };
     let agent_table = crate::mtls_agent_binding::boot_from_env(mtls_allowlist).await?;
@@ -224,14 +219,7 @@ pub(super) async fn prepare_tls_listener(
                 let key_dir = match crate::identity::keypair::default_key_dir() {
                     Ok(d) => d,
                     Err(e) => {
-                        tracing::error!(
-                            target: crate::transit_encryption::TRACING_TARGET,
-                            error = %e,
-                            "#3709: certificate renewal check FAILED (key directory); \
-                             the listener keeps its current certificate — fix before it \
-                             expires: {}",
-                            crate::transit_encryption::REMEDY_TLS_RENEW
-                        );
+                        tracing::error!(target: crate::transit_encryption::TRACING_TARGET, error = %e, "#3709: certificate renewal check FAILED (key directory); the listener keeps its current certificate — fix before it expires: {}", crate::transit_encryption::REMEDY_TLS_RENEW);
                         continue;
                     }
                 };
@@ -258,11 +246,9 @@ pub(super) async fn prepare_tls_listener(
         tracing::warn!(target: "federation::attestation", "{warning}");
     }
     if let Some(bindings) = &cert_peer_bindings {
-        tracing::info!(
-            bound_fingerprints = bindings.len(),
-            "mTLS cert↔x-peer-id binding active (#2045 L6); posture: {:?}",
-            tls::cert_peer_binding_mode()
-        );
+        const M_SRV_BND: &str = "mTLS cert↔x-peer-id binding active (#2045 L6); posture:";
+        let (n, m) = (bindings.len(), tls::cert_peer_binding_mode());
+        tracing::info!(bound_fingerprints = n, "{M_SRV_BND} {m:?}");
     }
     Ok(PreparedTlsListener {
         tls_config,
@@ -321,10 +307,10 @@ pub(super) async fn quiesce_and_drain_before_certification(
         .await
     {
         Ok(true) => {
-            tracing::info!(
-                "deferred-audit queue drained ({} refusals accounted) — checkpointing WAL",
-                drain_metrics.submitted_count()
-            );
+            const M_SRV_DA_A: &str = "deferred-audit queue drained (";
+            const M_SRV_DA_B: &str = "refusals accounted) — checkpointing WAL";
+            let n = drain_metrics.submitted_count();
+            tracing::info!("{M_SRV_DA_A}{n} {M_SRV_DA_B}");
         }
         Ok(false) => {
             return Err(fatal_shutdown(

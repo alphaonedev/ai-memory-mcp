@@ -42,7 +42,7 @@ pub(super) fn handle_auto_tag(
         return Err(crate::errors::msg::MEMORY_NOT_FOUND.into());
     }
     if let Some(c) = caller
-        && !crate::visibility::caller_owns_for_mutation(
+        && !crate::identity::owner_stamp::caller_owns_for_mutation(
             &mem,
             c,
             false,

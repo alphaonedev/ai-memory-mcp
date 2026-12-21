@@ -37,10 +37,9 @@ pub(in crate::handlers) fn extract_peer_id(headers: &HeaderMap) -> Option<&str> 
     // shape is the load-bearing property — no whitespace, no nulls,
     // no control chars (CRLF), no shell metacharacters.
     if crate::validate::validate_agent_id(raw).is_err() {
-        tracing::warn!(
-            target: "federation::peer_id",
-            "extract_peer_id: dropped malformed X-Peer-Id header (#1049 validation gate)"
-        );
+        const M_AUTH_01: &str =
+            "extract_peer_id: dropped malformed X-Peer-Id header (#1049 validation gate)";
+        tracing::warn!(target: "federation::peer_id", "{M_AUTH_01}");
         return None;
     }
     Some(raw)
@@ -123,21 +122,12 @@ pub(in crate::handlers) fn enforce_cert_peer_binding(
         // mTLS cert present but its fingerprint carries NO operator binding
         // (a "legacy" cert).
         if enforce {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                asserted_peer_id = asserted_peer_id.unwrap_or(""),
-                remediation = crate::handlers::federation_wire_notes::remediation::CERT_PEER_BINDING,
-                "cert↔x-peer-id: presenting client cert has NO operator binding \
-                 (legacy) — refusing (AI_MEMORY_FED_CERT_PEER_BINDING=enforce)"
-            );
+            const M_AUTH_02: &str = "cert↔x-peer-id: presenting client cert has NO operator binding (legacy) — refusing (AI_MEMORY_FED_CERT_PEER_BINDING=enforce)";
+            tracing::warn!(target: ATTESTATION_TRACE_TARGET, asserted_peer_id = asserted_peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::CERT_PEER_BINDING, "{M_AUTH_02}");
             return Some(unbound_cert_refusal_response(CERT_BINDING_UNBOUND_NOTE));
         }
-        tracing::debug!(
-            target: ATTESTATION_TRACE_TARGET,
-            asserted_peer_id = asserted_peer_id.unwrap_or(""),
-            "cert↔x-peer-id: presenting client cert has no operator binding \
-             (legacy) — cross-check skipped, never bricks (#2045)"
-        );
+        const M_AUTH_03: &str = "cert↔x-peer-id: presenting client cert has no operator binding (legacy) — cross-check skipped, never bricks (#2045)";
+        tracing::debug!(target: ATTESTATION_TRACE_TARGET, asserted_peer_id = asserted_peer_id.unwrap_or(""), "{M_AUTH_03}");
         return None;
     };
     // A bound cert with no asserted peer-id has nothing to contradict —
@@ -145,13 +135,8 @@ pub(in crate::handlers) fn enforce_cert_peer_binding(
     // hole as an unbound cert: the cross-check simply does not run.
     let Some(asserted) = asserted_peer_id else {
         if enforce {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                bound_peer_id = %bound,
-                remediation = crate::handlers::federation_wire_notes::remediation::CERT_PEER_BINDING,
-                "cert↔x-peer-id: bound client cert presented WITHOUT an x-peer-id \
-                 header — refusing (AI_MEMORY_FED_CERT_PEER_BINDING=enforce)"
-            );
+            const M_AUTH_04: &str = "cert↔x-peer-id: bound client cert presented WITHOUT an x-peer-id header — refusing (AI_MEMORY_FED_CERT_PEER_BINDING=enforce)";
+            tracing::warn!(target: ATTESTATION_TRACE_TARGET, bound_peer_id = %bound, remediation = crate::handlers::federation_wire_notes::remediation::CERT_PEER_BINDING, "{M_AUTH_04}");
             return Some(unbound_cert_refusal_response(CERT_BINDING_NO_HEADER_NOTE));
         }
         return None;
@@ -160,13 +145,9 @@ pub(in crate::handlers) fn enforce_cert_peer_binding(
         return None;
     }
     if mode == crate::tls::CertPeerBindingMode::Enforce {
-        tracing::warn!(
-            target: ATTESTATION_TRACE_TARGET,
-            bound_peer_id = %bound,
-            asserted_peer_id = %asserted,
-            remediation = crate::handlers::federation_wire_notes::remediation::CERT_PEER_BINDING,
-            "cert↔x-peer-id mismatch — refusing (AI_MEMORY_FED_CERT_PEER_BINDING=enforce, #2045)"
-        );
+        const M_AUTH_05: &str =
+            "cert↔x-peer-id mismatch — refusing (AI_MEMORY_FED_CERT_PEER_BINDING=enforce, #2045)";
+        tracing::warn!(target: ATTESTATION_TRACE_TARGET, bound_peer_id = %bound, asserted_peer_id = %asserted, remediation = crate::handlers::federation_wire_notes::remediation::CERT_PEER_BINDING, "{M_AUTH_05}");
         return Some(
             (
                 StatusCode::UNAUTHORIZED,
@@ -178,13 +159,8 @@ pub(in crate::handlers) fn enforce_cert_peer_binding(
                 .into_response(),
         );
     }
-    tracing::warn!(
-        target: ATTESTATION_TRACE_TARGET,
-        bound_peer_id = %bound,
-        asserted_peer_id = %asserted,
-        "cert↔x-peer-id mismatch — allowing (AI_MEMORY_FED_CERT_PEER_BINDING=warn; set =enforce to \
-         refuse, #2045)"
-    );
+    const M_AUTH_06: &str = "cert↔x-peer-id mismatch — allowing (AI_MEMORY_FED_CERT_PEER_BINDING=warn; set =enforce to refuse, #2045)";
+    tracing::warn!(target: ATTESTATION_TRACE_TARGET, bound_peer_id = %bound, asserted_peer_id = %asserted, "{M_AUTH_06}");
     None
 }
 
@@ -193,11 +169,9 @@ pub(in crate::handlers) fn enforce_cert_peer_binding(
 /// header. Surfaces both values so the operator can diff exactly
 /// what the peer claimed against what the substrate expected.
 pub(super) fn attestation_refusal_response(err: &AttestError) -> Response {
-    tracing::warn!(
-        target: ATTESTATION_TRACE_TARGET,
-        remediation = crate::handlers::federation_wire_notes::remediation::TRUST_BODY_AGENT_ID,
-        "sync_push: body sender_agent_id does not attest to x-peer-id — refusing (#238)"
-    );
+    const M_AUTH_07: &str =
+        "sync_push: body sender_agent_id does not attest to x-peer-id — refusing (#238)";
+    tracing::warn!(target: ATTESTATION_TRACE_TARGET, remediation = crate::handlers::federation_wire_notes::remediation::TRUST_BODY_AGENT_ID, "{M_AUTH_07}");
     let (claimed, peer_header) = match err {
         AttestError::HeaderMissing => (String::new(), String::new()),
         AttestError::Mismatch {
@@ -240,11 +214,9 @@ const POLICY_READ_UNAVAILABLE_TAG: &str = "policy_read_unavailable";
 /// SHOULD retry, so a genuine fault degrades to a retry rather than a
 /// dropped write.
 fn policy_read_unavailable_response() -> Response {
-    tracing::warn!(
-        target: ATTESTATION_TRACE_TARGET,
-        remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_POLICY_CURRENT,
-        "sync_push: local governance policy read failed after bounded retry — refusing (FED-RQ-03)"
-    );
+    const M_AUTH_08: &str =
+        "sync_push: local governance policy read failed after bounded retry — refusing (FED-RQ-03)";
+    tracing::warn!(target: ATTESTATION_TRACE_TARGET, remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_POLICY_CURRENT, "{M_AUTH_08}");
     (
         StatusCode::SERVICE_UNAVAILABLE,
         Json(json!({
@@ -266,11 +238,8 @@ fn policy_read_unavailable_response() -> Response {
 /// can see exactly how far behind it is, plus the `=0` opt-out for a
 /// deliberate heterogeneous-policy rollout window.
 fn stale_policy_refusal_response(sender_seq: i64, local_seq: i64) -> Response {
-    tracing::warn!(
-        target: ATTESTATION_TRACE_TARGET,
-        remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_POLICY_CURRENT,
-        "sync_push: stale governance policy_version — refusing (FED-RQ-03)"
-    );
+    const M_AUTH_09: &str = "sync_push: stale governance policy_version — refusing (FED-RQ-03)";
+    tracing::warn!(target: ATTESTATION_TRACE_TARGET, remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_POLICY_CURRENT, "{M_AUTH_09}");
     (
         StatusCode::CONFLICT,
         Json(json!({
@@ -364,23 +333,12 @@ pub(super) async fn refuse_if_stale_policy(
     let Some(local) = local else {
         let error = last_err.unwrap_or_default();
         if !require {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                error = %error,
-                "sync_push: FED-RQ-03 local policy read failed — accepting because the \
-                 gate is disabled (AI_MEMORY_FED_REQUIRE_POLICY_CURRENT=0)"
-            );
+            const M_AUTH_10: &str = "sync_push: FED-RQ-03 local policy read failed — accepting because the gate is disabled (AI_MEMORY_FED_REQUIRE_POLICY_CURRENT=0)";
+            tracing::warn!(target: ATTESTATION_TRACE_TARGET, error = %error, "{M_AUTH_10}");
             return None;
         }
-        tracing::error!(
-            target: ATTESTATION_TRACE_TARGET,
-            sender = %body.sender_agent_id,
-            error = %error,
-            attempts,
-            "sync_push: FED-RQ-03 local policy read failed after bounded retry — \
-             REFUSING 503 (fail-closed: staleness is undeterminable, so the push \
-             must not be applied under an unknown policy)"
-        );
+        const M_AUTH_11: &str = "sync_push: FED-RQ-03 local policy read failed after bounded retry — REFUSING 503 (fail-closed: staleness is undeterminable, so the push must not be applied under an unknown policy)";
+        tracing::error!(target: ATTESTATION_TRACE_TARGET, sender = %body.sender_agent_id, error = %error, attempts, "{M_AUTH_11}");
         return Some(policy_read_unavailable_response());
     };
     match evaluate_inbound_policy_freshness(body.sender_policy_seq, local.seq, require) {
@@ -389,16 +347,8 @@ pub(super) async fn refuse_if_stale_policy(
             sender_seq,
             local_seq,
         } => {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                sender = %body.sender_agent_id,
-                sender_policy_seq = sender_seq,
-                local_policy_seq = local_seq,
-                local_policy_digest = %local.digest_hex(),
-                sender_policy_digest = %body.sender_policy_digest_hex.as_deref().unwrap_or(""),
-                "sync_push: refusing inbound push governed by a STALE governance policy_version \
-                 (FED-RQ-03 #1947) — advance the sender's governance policy to the current version"
-            );
+            const M_AUTH_12: &str = "sync_push: refusing inbound push governed by a STALE governance policy_version (FED-RQ-03 #1947) — advance the sender's governance policy to the current version";
+            tracing::warn!(target: ATTESTATION_TRACE_TARGET, sender = %body.sender_agent_id, sender_policy_seq = sender_seq, local_policy_seq = local_seq, local_policy_digest = %local.digest_hex(), sender_policy_digest = %body.sender_policy_digest_hex.as_deref().unwrap_or(""), "{M_AUTH_12}");
             Some(stale_policy_refusal_response(sender_seq, local_seq))
         }
     }
@@ -442,11 +392,8 @@ pub(in crate::handlers) fn check_sender_clock_skew(sender_agent_id: &str, body: 
         return; // No clock signal at all → nothing to compare.
     };
     let Ok(sender_at) = chrono::DateTime::parse_from_rfc3339(ts_str) else {
-        tracing::debug!(
-            sender = %sender_agent_id,
-            sender_ts = %ts_str,
-            "sync_push: sender clock not RFC3339; skipping skew check"
-        );
+        const M_AUTH_13: &str = "sync_push: sender clock not RFC3339; skipping skew check";
+        tracing::debug!(sender = %sender_agent_id, sender_ts = %ts_str, "{M_AUTH_13}");
         return;
     };
     let now = chrono::Utc::now();
@@ -455,14 +402,6 @@ pub(in crate::handlers) fn check_sender_clock_skew(sender_agent_id: &str, body: 
         .signed_duration_since(now)
         .num_seconds();
     if skew_secs.abs() > CLOCK_SKEW_WARN_THRESHOLD_SECS {
-        tracing::warn!(
-            target: "federation::clock_skew",
-            sender = %sender_agent_id,
-            skew_secs,
-            sender_ts = %ts_str,
-            receiver_ts = %now.to_rfc3339(),
-            "sync_push: sender_clock skew exceeds {CLOCK_SKEW_WARN_THRESHOLD_SECS}s threshold \
-             (observability-only; push accepted)",
-        );
+        tracing::warn!(target: "federation::clock_skew", sender = %sender_agent_id, skew_secs, sender_ts = %ts_str, receiver_ts = %now.to_rfc3339(), "sync_push: sender_clock skew exceeds {CLOCK_SKEW_WARN_THRESHOLD_SECS}s threshold (observability-only; push accepted)");
     }
 }

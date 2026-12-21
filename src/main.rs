@@ -1066,7 +1066,8 @@ fn record_forensic_outage(
     db_path: &std::path::Path,
     err: &ai_memory::governance::audit::ForensicTailUnreadable,
 ) {
-    use ai_memory::governance::audit::{OutageRecord, record_forensic_sink_unavailable};
+    use ai_memory::governance::audit::OutageRecord;
+    use ai_memory::storage::record_forensic_sink_unavailable;
     if process_store_is_postgres() {
         // #4199 A1 (GOD ruling) — deferred to the postgres store this process
         // opens: `PostgresStore` attests it right after it connects. A verb

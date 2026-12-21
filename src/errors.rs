@@ -235,7 +235,12 @@ pub(crate) mod auth_messages;
 pub(crate) mod governance_refusal;
 pub(crate) mod import_messages;
 mod messages;
+pub mod quota_error;
+pub mod version_conflict;
 pub use messages::msg;
+pub(crate) mod session_signer_funnel;
+pub(crate) mod storage_dtos;
+pub(crate) mod storage_error;
 
 #[allow(dead_code)]
 #[derive(Debug, Serialize)]
@@ -324,7 +329,7 @@ pub enum MemoryError {
     /// The `message()` is the canonical envelope `Display`
     /// (`"<action> denied by governance: <reason>"`), byte-identical to
     /// the pre-#963 free-form `Deny(String)` wire shape.
-    RefusedByGovernanceGate(crate::governance::GovernanceRefusal),
+    RefusedByGovernanceGate(crate::models::governance_refusal::GovernanceRefusal),
     /// #3713 — a `std::fs` / `std::io` failure (skill import/export,
     /// transcript reads). The payload is the io error's text and is
     /// OPERATOR-ONLY: the MCP funnel (`crate::mcp::error_text`) renders this
@@ -353,7 +358,7 @@ pub enum MemoryError {
     /// closed vocabulary: the caller needs the limit name and the numbers, so
     /// the MCP funnel passes it through unchanged (wire slug
     /// `QUOTA_EXCEEDED`, the same code the HTTP 429 envelope carries).
-    QuotaExceeded(crate::quotas::QuotaError),
+    QuotaExceeded(crate::errors::quota_error::QuotaError),
     /// #4400 — a mutating operation refused while this process's flat audit
     /// trail is not recording (`AI_MEMORY_REQUIRE_AUDIT_TRAIL`). Our own text,
     /// passed through unchanged; HTTP 503 because it clears itself.
@@ -589,10 +594,10 @@ impl std::error::Error for ReflectionNotFound {}
 fn funnel_refusal_of(e: &rusqlite::Error) -> Option<String> {
     match e {
         rusqlite::Error::SqliteFailure(_, Some(text)) => {
-            crate::identity::session_signer::funnel_refusal(text)
+            session_signer_funnel::funnel_refusal(text)
         }
         rusqlite::Error::UserFunctionError(inner) => {
-            crate::identity::session_signer::funnel_refusal(&inner.to_string())
+            session_signer_funnel::funnel_refusal(&inner.to_string())
         }
         _ => None,
     }
@@ -624,27 +629,27 @@ impl From<anyhow::Error> for MemoryError {
         // #8832 - a skill-register metadata refusal is our own typed root,
         // one fixed message per class. It stays a refusal with its text
         // unchanged; the HTTP register route downcasts the type first.
-        if let Some(r) = e.downcast_ref::<crate::mcp::RegisterMetadataRefusal>() {
+        if let Some(r) = e.downcast_ref::<storage_dtos::RegisterMetadataRefusal>() {
             return Self::Refused(r.message().to_owned());
         }
         // #10061 - a sealed-at-rest export refusal is our own typed root
         // (table, count and first id only, never content): it reaches the
         // MCP caller as itself, `SEALED_EXPORT_REFUSED: ...`, not as the
         // foreign storage constant.
-        if let Some(r) = e.downcast_ref::<crate::export_sealed::SealedExportRefused>() {
+        if let Some(r) = e.downcast_ref::<storage_dtos::SealedExportRefused>() {
             return Self::Refused(r.to_string());
         }
         // #3713 — the optimistic-concurrency conflict (`memory_update`'s
         // `expected_version`) is our own typed root; keep its text.
-        if let Some(vc) = e.downcast_ref::<crate::storage::VersionConflict>() {
+        if let Some(vc) = e.downcast_ref::<crate::errors::version_conflict::VersionConflict>() {
             return Self::Conflict(vc.to_string());
         }
         // #3713 — the offload store's typed verdicts (`anyhow!(OffloadError)`
         // keeps the concrete type downcastable): not-found stays a
         // not-found, the policy cap is the caller's input, and a failed
         // integrity / signature check is a refusal — all our own text.
-        if let Some(oe) = e.downcast_ref::<crate::offload::OffloadError>() {
-            use crate::offload::OffloadError as OE;
+        if let Some(oe) = e.downcast_ref::<crate::errors::governance_refusal::OffloadError>() {
+            use crate::errors::governance_refusal::OffloadError as OE;
             return match oe {
                 OE::NotFound { .. } => Self::NotFound(oe.to_string()),
                 OE::SizeLimitExceeded { .. } => Self::ValidationFailed(oe.to_string()),
@@ -661,18 +666,23 @@ impl From<anyhow::Error> for MemoryError {
         // every callsite having to downcast manually. Kept as a
         // generic fall-through to `DatabaseError` for all other
         // anyhow chains so this conversion stays additive.
-        if let Some(refusal) = e.downcast_ref::<crate::storage::GovernanceRefusal>() {
+        if let Some(refusal) =
+            e.downcast_ref::<crate::errors::governance_refusal::GovernanceRefusal>()
+        {
             return Self::RefusedByGovernance(refusal.reason.clone());
         }
         // #963 Phase 2 — the gate-evaluator refusal envelope (typed
+        // `crate::models::governance_refusal::GovernanceRefusal`, re-exported as
         // `crate::governance::GovernanceRefusal`). Distinct from the
-        // pre-write hook refusal above (`crate::storage::GovernanceRefusal`),
+        // pre-write hook refusal above (`crate::errors::governance_refusal::GovernanceRefusal`),
         // even though they share a struct name in different modules. The
         // canonical Display is preserved through `RefusedByGovernanceGate`
         // (see `message()` arm), and the typed fields survive the round
         // trip via the variant's payload so downstream handlers can
         // surface `denied_level`/`namespace`/`owner` in JSON.
-        if let Some(refusal) = e.downcast_ref::<crate::governance::GovernanceRefusal>() {
+        if let Some(refusal) =
+            e.downcast_ref::<crate::models::governance_refusal::GovernanceRefusal>()
+        {
             return Self::RefusedByGovernanceGate(refusal.clone());
         }
         // #962 — typed substrate-layer error envelope. Each
@@ -681,8 +691,8 @@ impl From<anyhow::Error> for MemoryError {
         // user-facing message is the variant's `Display` impl so the
         // wire shape stays byte-identical to the pre-#962 `bail!()`
         // strings (preserves `.to_string().starts_with(...)` consumers).
-        if let Some(se) = e.downcast_ref::<crate::storage::StorageError>() {
-            use crate::storage::StorageError as SE;
+        if let Some(se) = e.downcast_ref::<storage_error::StorageError>() {
+            use storage_error::StorageError as SE;
             return match se {
                 SE::MemoryNotFound { .. } | SE::PendingActionNotFound { .. } => {
                     Self::NotFound(se.to_string())
@@ -752,11 +762,11 @@ impl From<serde_json::Error> for MemoryError {
 /// #3713 — a quota check splits into OUR refusal (pass-through) and the
 /// substrate read that failed underneath it (foreign, classified like any
 /// other `anyhow` chain).
-impl From<crate::quotas::QuotaCheckError> for MemoryError {
-    fn from(e: crate::quotas::QuotaCheckError) -> Self {
+impl From<crate::errors::quota_error::QuotaCheckError> for MemoryError {
+    fn from(e: crate::errors::quota_error::QuotaCheckError) -> Self {
         match e {
-            crate::quotas::QuotaCheckError::Quota(q) => Self::QuotaExceeded(q),
-            crate::quotas::QuotaCheckError::Sql(inner) => Self::from(inner),
+            crate::errors::quota_error::QuotaCheckError::Quota(q) => Self::QuotaExceeded(q),
+            crate::errors::quota_error::QuotaCheckError::Sql(inner) => Self::from(inner),
         }
     }
 }

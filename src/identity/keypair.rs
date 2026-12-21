@@ -94,7 +94,7 @@
 //! `4d3ea1c5` — not built here to avoid a key-id schema change on the
 //! append-only attested table for a rarely-rotating OSS daemon).
 
-use crate::storage::snapshot_file::{Durability, NotDurable, NotDurableReport};
+use crate::models::snapshot_durability::{Durability, NotDurable, NotDurableReport};
 use crate::validate;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -115,7 +115,7 @@ pub(crate) use fs_ops::{
     PUB_SUFFIX, agent_priv_path, agent_pub_path, archive_public_key_idempotent_at,
     enforce_key_dir_secure, enforce_key_path_chain_secure, ensure_parent,
     find_existing_archived_public_key_at, key_dir_owner_ok, key_material_present,
-    resolved_default_key_dir_path, write_with_mode_durable,
+    resolved_default_key_dir_path, sync_parent_dir, write_with_mode_durable,
 };
 use store::read_private_key_file;
 pub use store::{
@@ -363,6 +363,14 @@ pub(crate) fn not_durable_key_refusal(report: &NotDurableReport) -> String {
          directory (#10214).",
         crate::security_profile::ASI_HARD_REFUSAL_PREFIX,
     )
+}
+
+/// Downcast `e` to [`NotDurableReport`] and format [`not_durable_key_refusal`],
+/// or `None` when `e` carries another cause.
+#[must_use]
+pub(crate) fn not_durable_key_refusal_from_error(e: &anyhow::Error) -> Option<String> {
+    e.downcast_ref::<NotDurableReport>()
+        .map(not_durable_key_refusal)
 }
 
 /// Round-2 F12 — auto-generate a signing keypair for `agent_id` under

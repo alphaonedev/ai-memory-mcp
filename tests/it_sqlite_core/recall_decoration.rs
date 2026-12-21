@@ -454,8 +454,8 @@ fn gap7_token_budget_guard_still_passes_post_decoration() {
     // ceiling end-to-end; this regression test re-runs the
     // computations directly so a guard regression surfaces in this
     // suite too.
-    let trimmed = ai_memory::sizes::trimmed_full_profile_total_tokens();
-    let verbose = ai_memory::sizes::full_profile_total_tokens();
+    let trimmed = ai_memory::mcp::tool_sizes::trimmed_full_profile_total_tokens();
+    let verbose = ai_memory::mcp::tool_sizes::full_profile_total_tokens();
     // **v0.7.0 #987 update.** D1.6 schemars metadata bumps ceilings
     // 5K → 11K trimmed, 10K → 17K verbose. Aligned with
     // tests/token_budget_guard.rs.

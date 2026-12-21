@@ -45,6 +45,8 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
+pub mod recall_tracker;
+
 /// Cross-surface substrate state.
 ///
 /// Held as `Arc<RuntimeContext>` by every long-lived runtime: HTTP
@@ -89,7 +91,7 @@ pub struct RuntimeContext {
     /// hot path can apply a +0.05 boost to repeat candidates. Process-
     /// global by design — operator restart clears every session's
     /// recent set.
-    pub recall_tracker: Arc<crate::reranker::SessionRecallTracker>,
+    pub recall_tracker: Arc<recall_tracker::SessionRecallTracker>,
 
     /// Per-agent X25519 keypair cache. Populated lazily by
     /// `crate::encryption::get_or_create_keypair` on first encrypt /
@@ -99,17 +101,11 @@ pub struct RuntimeContext {
     /// forcing a key-rotation tool design decision in the same patch.
     pub keypair_cache: Arc<Mutex<HashMap<String, crate::encryption::Keypair>>>,
 
-    /// #1691 — process-global cross-encoder reranker for the autonomous
-    /// tier. Installed once at `serve` boot (HTTP daemon) when the
-    /// resolved tier enables the cross-encoder, so the HTTP recall
-    /// handler applies the SAME neural rerank stage the MCP/CLI recall
-    /// paths already run (closing the documented HTTP-skips-rerank drift,
-    /// formerly the n23 NOTE in `handlers/recall.rs`). Empty on
-    /// keyword/semantic/smart tiers and in tests — recall then runs
-    /// without the rerank stage. Interior `OnceLock` keeps
-    /// `RuntimeContext: Default` so no `AppState` construction site has to
-    /// change to carry the handle.
-    pub reranker: OnceLock<Arc<crate::reranker::BatchedReranker>>,
+    /// #1691 / #10749 — type-erased process-global cross-encoder reranker slot
+    /// for the autonomous tier. Typed `install_reranker` / `reranker` inherent
+    /// accessors live in L2 `crate::reranker` so L1 `runtime_context` carries
+    /// zero upward dependency on L2 `reranker`.
+    pub(crate) reranker_slot: OnceLock<Box<dyn std::any::Any + Send + Sync>>,
 
     /// v1.0.0 #2579 — cached verdict of the paced FTS5 integrity checker.
     ///
@@ -132,7 +128,7 @@ pub struct RuntimeContext {
     /// once in the synchronous pre-runtime phase of `fn main()`. `None` when
     /// running as a direct library / unbooted test caller (in which case every
     /// policy reader falls back to its legacy static / env resolution).
-    pub policy: OnceLock<Arc<crate::effective_policy::EffectivePolicy>>,
+    pub(crate) policy: OnceLock<Arc<crate::effective_policy::EffectivePolicy>>,
 }
 
 impl std::fmt::Debug for RuntimeContext {
@@ -160,7 +156,7 @@ impl std::fmt::Debug for RuntimeContext {
             .field("keypair_cache", &"<keypair_cache>")
             .field(
                 "reranker",
-                &if self.reranker.get().is_some() {
+                &if self.reranker_slot.get().is_some() {
                     "<reranker>"
                 } else {
                     "<unset>"
@@ -255,10 +251,17 @@ impl RuntimeContext {
     /// the inner fields via interior mutability. The hook exists for
     /// the rare test that wants to pin a non-default starting state.
     pub fn install_global(ctx: RuntimeContext) {
-        // Drop the Result — last-writer-loses matches the prior
-        // `OnceLock::set` posture used by the per-static
-        // `OnceLock::get_or_init` calls this struct replaced.
-        let _ = GLOBAL.set(Arc::new(ctx));
+        // Mirror any pre-seeded policy screen mode under `GLOBAL`'s `OnceLock`
+        // lock BEFORE publishing `ctx`, so losing racers never touch
+        // `SCREEN_MODE` and concurrent readers never observe a policy without
+        // its mirrored `validate::screen` mode.
+        let pre_seeded_mode = ctx.policy.get().map(|p| p.secret_screen_mode);
+        let _ = GLOBAL.get_or_init(|| {
+            if let Some(mode) = pre_seeded_mode {
+                crate::validate::screen::install_policy_screen_mode(mode);
+            }
+            Arc::new(ctx)
+        });
     }
 
     /// Return a borrowed reference to the process-wide
@@ -290,24 +293,6 @@ impl RuntimeContext {
     #[must_use]
     pub fn global_arc() -> Arc<RuntimeContext> {
         Arc::clone(Self::global_arc_ref())
-    }
-
-    /// #1691 — install the process-global cross-encoder reranker. First
-    /// writer wins (`OnceLock` semantics); subsequent installs are
-    /// silently ignored. Called once at `serve` boot via interior
-    /// mutability on the singleton — the same `set_*`-on-the-global
-    /// pattern the other extracted statics use, so no `AppState`
-    /// construction site changes.
-    pub fn install_reranker(&self, reranker: Arc<crate::reranker::BatchedReranker>) {
-        let _ = self.reranker.set(reranker);
-    }
-
-    /// #1691 — borrow the installed cross-encoder reranker, if any.
-    /// `None` on non-autonomous tiers and in tests, where HTTP recall
-    /// runs without the neural rerank stage.
-    #[must_use]
-    pub fn reranker(&self) -> Option<&Arc<crate::reranker::BatchedReranker>> {
-        self.reranker.get()
     }
 }
 

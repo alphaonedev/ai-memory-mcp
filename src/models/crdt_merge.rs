@@ -169,12 +169,12 @@
 
 use serde_json::{Map, Value};
 
+use super::attest_level::AttestLevel;
 use super::crdt_field_clock::FieldClockMerge;
 use super::crdt_primitives::{OrSet, PnCounter};
 use super::field_names;
 use super::link::VectorClock;
 use super::memory::{LifecycleState, Memory};
-use crate::identity::verify::AttestLevel;
 use crate::models::mcp_names as param_names;
 
 mod attest_and_clock;

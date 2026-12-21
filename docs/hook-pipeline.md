@@ -208,8 +208,7 @@ The discriminator strings (snake_case of the variant names via
 enum live in `src/models/config_section_types.rs` (re-exported from `src/hooks/events.rs`); the canonical wire
 shapes for every event's payload (`MemoryDelta`, `RecallExpandQuery`,
 `SearchResult`, `ReflectDelta`, `CompactionDelta`, …) start with
-[`MemoryDelta`](../src/hooks/events.rs) after the enum
-and span the rest of the module.
+[`MemoryDelta`](../src/models/memory_delta.rs) (re-exported from `src/hooks/events.rs`), with the remaining payload structs spanning the rest of `src/hooks/events.rs`.
 
 ## Decision-class semantics
 

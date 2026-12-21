@@ -163,13 +163,15 @@ impl PostgresStore {
         // only at the handler) means a direct `MemoryStore::notify`
         // caller on postgres still wakes its recipient — parity with
         // the sqlite adapter.
-        crate::write_events::agent_notified_wake(&crate::write_events::AgentNotified {
-            recipient_agent_id: target_agent,
-            sender_agent_id: &ctx.agent_id,
-            inbox_row_id: &new_id,
-            namespace: &mem.namespace,
-            content: payload,
-        });
+        crate::store::sal_notify_hooks::emit_agent_notified_wake(
+            &crate::models::agent_notified::AgentNotified {
+                recipient_agent_id: target_agent,
+                sender_agent_id: &ctx.agent_id,
+                inbox_row_id: &new_id,
+                namespace: &mem.namespace,
+                content: payload,
+            },
+        );
         Ok(crate::store::NotifyOutcome {
             id: new_id,
             dedup_hit: false,

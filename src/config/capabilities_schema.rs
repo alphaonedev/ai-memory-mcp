@@ -403,7 +403,7 @@ pub struct ToolExample {
 pub struct CapabilitiesV3 {
     /// #3582: same daemon boot snapshot as the v2 projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub federation_security: Option<crate::federation::peer_posture::Report>,
+    pub federation_security: Option<crate::models::peer_posture::Report>,
     /// #3700: same deployment-shape snapshot as the v2 projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment_shape: Option<crate::config::shape::detector::ShapeAssessment>,

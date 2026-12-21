@@ -10,6 +10,7 @@ use super::{NewSubscription, Subscription, WEBHOOK_EVENT_TYPES, sha256_hex, vali
 /// unknown event type returns Err — the canonical list lives in
 /// `WEBHOOK_EVENT_TYPES`.
 pub fn insert(conn: &Connection, req: &NewSubscription<'_>) -> Result<String> {
+    crate::write_events::ensure_store_notify_hooks_installed();
     validate_url(req.url)?;
     let id = uuid::Uuid::new_v4().to_string();
     let secret_hash = req.secret.map(sha256_hex);

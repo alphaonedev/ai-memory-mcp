@@ -41,48 +41,19 @@ use super::codec::{
     reconstruct_bundle, validate_manifest,
 };
 
-/// Manifest file name inside a bundle directory.
-pub const MANIFEST_FILE: &str = "manifest.json";
+mod types;
 
-/// Shard file name for slot `i` (three digits: `MAX_SHARDS_PER_KIND` caps
-/// each kind at 256, so `k + m <= 512`).
-fn shard_file_name(i: usize) -> String {
-    format!("shard-{i:03}.bin")
-}
+use types::{
+    BUNDLE_INVENTORY_FILE, COORDINATION_LOCK_FILE, LOCK_INSPECTION_CONTEXT,
+    MARKER_INSPECTION_CONTEXT, MAX_INVENTORY_BYTES, MAX_INVENTORY_ENTRIES, MAX_MANIFEST_BYTES,
+    fsync_dir, fsync_file, io_err, shard_file_name,
+};
+pub(crate) use types::{CoordinationGuard, PreparedBundle};
+pub use types::{
+    ERASURE_TRACE_TARGET, MANIFEST_FILE, PURGE_JOURNAL_DIR, QUARANTINE_DIR, RecoveredBundle,
+    TEMP_DIR_PREFIX, validate_bundle_id,
+};
 
-/// Tracing target for the erasure cold tier.
-pub const ERASURE_TRACE_TARGET: &str = "erasure::cold_tier";
-
-/// Prefix of the in-progress assembly directory a `put` swaps from. A crash
-/// mid-swap can leave one behind; the gc-tick reconciliation reaps stale ones
-/// (they embed nanos+pid, so a later `put` never reuses the exact name — the
-/// #2064 F1 orphan-`.tmp` leak fix).
-pub const TEMP_DIR_PREFIX: &str = ".tmp-";
-
-/// Dot-led subdir holding the write-ahead purge-intent journal: one empty
-/// marker file per id a purge funnel is ABOUT TO destroy, written + fsync'd
-/// BEFORE the `DELETE` (#2064 F1). The reconciler HARD-deletes a rowless
-/// bundle ONLY when its id is journaled here; a rowless bundle with NO marker
-/// is treated as possible DB loss and QUARANTINED (never destroyed). Dot-led
-/// so it is skipped by [`ErasureStore::reconcile_inventory`].
-pub const PURGE_JOURNAL_DIR: &str = ".purge-intent";
-
-/// Dot-led subdir a rowless-but-UN-journaled bundle is MOVED into instead of
-/// being destroyed (#2064 F1): the DR-recovery holding pen. Invisible to
-/// `get` / `reconcile_inventory` so a quarantined bundle can never be
-/// resurrected via `archive restore` (the resurrection lane stays closed),
-/// yet the bytes are PRESERVED on disk and recoverable
-/// ([`ErasureStore::recover_quarantined`]).
-pub const QUARANTINE_DIR: &str = ".quarantine";
-/// Derived committed-bundle inventory used to keep ordinary reconcile ticks
-/// bounded. A malformed/missing cache is rebuilt from the store root.
-const BUNDLE_INVENTORY_FILE: &str = ".bundle-inventory.json";
-const COORDINATION_LOCK_FILE: &str = ".erasure-coordination.lock";
-const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-const MAX_INVENTORY_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_INVENTORY_ENTRIES: usize = 100_000;
-const LOCK_INSPECTION_CONTEXT: &str = "inspect erasure coordination lock";
-const MARKER_INSPECTION_CONTEXT: &str = "inspect purge-intent marker";
 static TEST_LOCK_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
 
 #[doc(hidden)]
@@ -93,99 +64,6 @@ pub(crate) fn reset_lock_attempts_for_tests() {
 #[doc(hidden)]
 pub(crate) fn lock_attempts_for_tests() -> usize {
     TEST_LOCK_ATTEMPTS.load(Ordering::SeqCst)
-}
-
-/// Exclusive per-store coordination guard. Dropping it releases the OS lock,
-/// including after unwinding; process death releases it in the kernel.
-pub(crate) struct CoordinationGuard {
-    file: File,
-}
-
-impl Drop for CoordinationGuard {
-    fn drop(&mut self) {
-        let _ = fs2::FileExt::unlock(&self.file);
-    }
-}
-
-/// A fully encoded and fsync'd bundle that is not visible until published.
-pub(crate) struct PreparedBundle {
-    temp_dir: Option<PathBuf>,
-    final_dir: PathBuf,
-}
-
-impl Drop for PreparedBundle {
-    fn drop(&mut self) {
-        if let Some(path) = self.temp_dir.take() {
-            let _ = std::fs::remove_dir_all(path);
-        }
-    }
-}
-
-/// fsync a single file so its bytes reach stable storage before the rename
-/// that publishes the bundle (F3 — power-loss durability: a torn/empty shard
-/// behind a surviving manifest is exactly what the sweep must never leave).
-///
-/// Handle discipline (#2230): on unix a read-only handle can be fsync'd —
-/// `fsync(2)` accepts any valid descriptor. The per-file durability barrier
-/// keeps the F3 crash-safety claim honest on Linux and macOS. (The
-/// DIRECTORY-fsync step below is the durability partner for the rename.)
-fn fsync_file(path: &Path) -> Result<(), ErasureError> {
-    // Unix / macOS: read-only open is sufficient to fsync the file.
-    let opened = std::fs::File::open(path);
-    let f = opened.map_err(|e| io_err("fsync open file", &e))?;
-    f.sync_all().map_err(|e| io_err("fsync file", &e))
-}
-
-/// fsync a directory so a create/rename within it is durable. A no-op on
-/// any non-unix platform where a directory cannot be opened as a file — the
-/// per-file fsyncs still hold there.
-#[cfg(unix)]
-fn fsync_dir(path: &Path) -> Result<(), ErasureError> {
-    let f = std::fs::File::open(path).map_err(|e| io_err("fsync open dir", &e))?;
-    f.sync_all().map_err(|e| io_err("fsync dir", &e))
-}
-
-#[cfg(not(unix))]
-fn fsync_dir(_path: &Path) -> Result<(), ErasureError> {
-    Ok(())
-}
-
-/// A payload read back from the store.
-#[derive(Debug)]
-pub struct RecoveredBundle {
-    /// The exact original payload bytes (hash-verified end-to-end).
-    pub payload: Vec<u8>,
-    /// The bundle's manifest (its `meta` carries the archived-row context).
-    pub manifest: BundleManifest,
-    /// `true` when the read had to reconstruct around missing/corrupt
-    /// shards (a self-heal rewrite was attempted).
-    pub was_degraded: bool,
-}
-
-/// Validate a bundle id before it becomes a path component. Archived-row
-/// ids are UUIDs; anything outside this conservative charset (or dot-led)
-/// is refused so a hostile id can never traverse outside the store dir.
-///
-/// # Errors
-/// [`ErasureError::ManifestMalformed`] describing the rejected id.
-pub fn validate_bundle_id(id: &str) -> Result<(), ErasureError> {
-    let ok_len = !id.is_empty() && id.len() <= 128;
-    let ok_chars = id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    if !ok_len || !ok_chars || id.starts_with('.') {
-        return Err(ErasureError::ManifestMalformed {
-            reason: format!("bundle id {id:?} is not a safe path component"),
-        });
-    }
-    Ok(())
-}
-
-fn io_err(context: &str, e: &std::io::Error) -> ErasureError {
-    ErasureError::Io {
-        context: context.to_string(),
-        detail: e.to_string(),
-    }
 }
 
 /// Read a small operator-owned state file without following filesystem
@@ -884,124 +762,4 @@ impl ErasureStore {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn store(dir: &Path) -> ErasureStore {
-        ErasureStore::open(dir, ErasureParams::new(4, 2).unwrap()).unwrap()
-    }
-
-    fn payload_of(len: usize) -> Vec<u8> {
-        (0..len)
-            .map(|i| u8::try_from((i * 13 + 3) % 256).unwrap())
-            .collect()
-    }
-
-    #[test]
-    fn fsync_file_succeeds_on_freshly_written_file() {
-        // #2230 — the per-file durability barrier must not error. On unix a
-        // read-only handle can be fsync'd, so `fsync_file` opens the shard
-        // read-only and calls `sync_all`. This pins the barrier directly.
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join(shard_file_name(0));
-        std::fs::write(&p, b"durable shard bytes").unwrap();
-        fsync_file(&p).expect("fsync_file must succeed on a freshly written file");
-        // The bytes are intact after the barrier.
-        assert_eq!(std::fs::read(&p).unwrap(), b"durable shard bytes");
-    }
-
-    #[test]
-    fn put_get_round_trip_and_remove() {
-        let tmp = tempfile::tempdir().unwrap();
-        let s = store(tmp.path());
-        let p = payload_of(5000);
-        s.put("row-1", &p, serde_json::json!({"archived_at": "t"}))
-            .unwrap();
-        assert!(s.contains("row-1"));
-        let got = s.get("row-1").unwrap().unwrap();
-        assert_eq!(got.payload, p);
-        assert!(!got.was_degraded);
-        assert_eq!(got.manifest.meta["archived_at"], "t");
-        assert!(s.remove("row-1").unwrap());
-        assert!(!s.contains("row-1"));
-        assert!(s.get("row-1").unwrap().is_none());
-        assert!(!s.remove("row-1").unwrap());
-    }
-
-    #[test]
-    fn shard_loss_within_budget_reconstructs_and_self_heals() {
-        let tmp = tempfile::tempdir().unwrap();
-        let s = store(tmp.path());
-        let p = payload_of(3000);
-        s.put("row-2", &p, serde_json::json!({})).unwrap();
-        // Delete 2 shard files (= parity budget m).
-        std::fs::remove_file(tmp.path().join("row-2").join("shard-000.bin")).unwrap();
-        std::fs::remove_file(tmp.path().join("row-2").join("shard-004.bin")).unwrap();
-        let got = s.get("row-2").unwrap().unwrap();
-        assert_eq!(got.payload, p);
-        assert!(got.was_degraded);
-        // Self-heal restored the full bundle: the next read is clean.
-        let again = s.get("row-2").unwrap().unwrap();
-        assert_eq!(again.payload, p);
-        assert!(
-            !again.was_degraded,
-            "self-heal must restore the loss budget"
-        );
-    }
-
-    #[test]
-    fn loss_beyond_budget_fails_loud() {
-        let tmp = tempfile::tempdir().unwrap();
-        let s = store(tmp.path());
-        s.put("row-3", &payload_of(1200), serde_json::json!({}))
-            .unwrap();
-        for f in ["shard-000.bin", "shard-001.bin", "shard-002.bin"] {
-            std::fs::remove_file(tmp.path().join("row-3").join(f)).unwrap();
-        }
-        assert!(matches!(
-            s.get("row-3").unwrap_err(),
-            ErasureError::InsufficientShards { .. }
-        ));
-    }
-
-    #[test]
-    fn on_disk_corruption_detected_and_healed_within_budget() {
-        let tmp = tempfile::tempdir().unwrap();
-        let s = store(tmp.path());
-        let p = payload_of(2222);
-        s.put("row-4", &p, serde_json::json!({})).unwrap();
-        // Flip bytes in one shard file (present-but-corrupt).
-        let path = tmp.path().join("row-4").join("shard-001.bin");
-        let mut bytes = std::fs::read(&path).unwrap();
-        bytes[7] ^= 0xff;
-        std::fs::write(&path, bytes).unwrap();
-        let got = s.get("row-4").unwrap().unwrap();
-        assert_eq!(got.payload, p);
-        assert!(got.was_degraded);
-    }
-
-    #[test]
-    fn hostile_ids_are_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let s = store(tmp.path());
-        for bad in ["", "..", "a/b", "a\\b", ".hidden", "x\0y", &"z".repeat(200)] {
-            assert!(
-                s.put(bad, b"data", serde_json::json!({})).is_err(),
-                "id {bad:?} must be refused"
-            );
-        }
-    }
-
-    #[test]
-    fn put_overwrites_previous_bundle() {
-        let tmp = tempfile::tempdir().unwrap();
-        let s = store(tmp.path());
-        s.put("row-5", &payload_of(100), serde_json::json!({"v": 1}))
-            .unwrap();
-        let p2 = payload_of(9000);
-        s.put("row-5", &p2, serde_json::json!({"v": 2})).unwrap();
-        let got = s.get("row-5").unwrap().unwrap();
-        assert_eq!(got.payload, p2);
-        assert_eq!(got.manifest.meta["v"], 2);
-    }
-}
+mod store_tests;

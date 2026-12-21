@@ -136,7 +136,7 @@ pub(super) fn lease_audit_in_tx(
     action_id: &str,
     holder: &str,
 ) -> rusqlite::Result<()> {
-    crate::coordination_audit::emit_in_tx(conn, event_type, holder, &[action_id, holder])
+    crate::storage::coordination_audit::emit_in_tx(conn, event_type, holder, &[action_id, holder])
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
 }
 

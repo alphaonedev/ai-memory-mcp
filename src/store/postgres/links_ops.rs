@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::portability::link_restore::{
+use crate::store::sal_portability::link_restore_pure::{
     LinkAdmission, LinkRestoreGates, LinkRestoreOutcome, LinkTable, RestoredLink,
 };
 
@@ -87,7 +87,7 @@ impl PostgresStore {
     /// decorator. One `= ANY($1)` scan over `memory_links` resolves the
     /// STRONGEST incident-edge attestation per requested id (source OR
     /// target endpoint), ranked by the shared
-    /// [`crate::mcp::recall::attest_rank`] so the verbose-recall
+    /// [`crate::models::attest_rank::attest_rank`] so the verbose-recall
     /// `latest_link_attest_level` wire field is byte-identical across
     /// backends. Ids with no attested incident edge are absent from the
     /// map (the sqlite free-fn contract).
@@ -95,8 +95,8 @@ impl PostgresStore {
         &self,
         ids: &[&str],
     ) -> StoreResult<std::collections::HashMap<String, String>> {
-        use crate::mcp::recall::attest_rank;
         use crate::models::AttestLevel;
+        use crate::models::attest_rank::attest_rank;
 
         let mut out: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         if ids.is_empty() {

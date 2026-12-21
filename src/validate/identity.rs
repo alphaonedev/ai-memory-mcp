@@ -461,7 +461,7 @@ pub(super) fn validate_tags_bounded(tags: &[String], max_count: usize) -> Result
         // stored cleartext + FTS-indexed + federated + forensic-exported.
         // Refuses ONLY under refuse mode; redact/off return Ok (masked at the
         // storage funnel). Free text — same disposition as title/content.
-        crate::secret_screen::screen_for_caller(trimmed).map_err(|r| anyhow::anyhow!("{r}"))?;
+        super::screen::screen_for_caller(trimmed).map_err(|r| anyhow::anyhow!("{r}"))?;
     }
     Ok(())
 }

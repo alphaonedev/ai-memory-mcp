@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::{GovernancePolicy, LifecycleState, Memory};
+use crate::models::{LifecycleState, Memory};
 
 // ---- Trait inversion for `federation::applied_wake -> write_events` --------
 
@@ -53,13 +53,7 @@ pub fn inbound_stored_namespace_refused(id: &str, stored_namespace: &str) -> Str
     )
 }
 
-/// Conflict-resolution arm applied by the shared `insert_inner` funnel (#2771/#2887).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InsertConflictArm {
-    Merge,
-    Refuse,
-    RestoreSameId,
-}
+pub use crate::models::storage_dtos::InsertConflictArm;
 
 /// Tracing target for every merge-barrier drop.
 pub const MERGE_BARRIER_TRACE_TARGET: &str = "federation.merge_barrier";
@@ -356,24 +350,7 @@ pub enum RevokeUnlessLastOutcome {
 pub const ATTESTED_WRITE_LEDGER_RETAIN_SECS: i64 =
     2 * crate::identity::attest::ATTEST_CREATED_AT_SKEW_SECS;
 
-/// One versioned row from `agent_pubkey_history`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentPubkeyVersion {
-    pub agent_id: String,
-    pub version: i64,
-    pub pubkey_b64: String,
-    pub bind_authority: String,
-    pub proof_nonce: Option<String>,
-    pub bound_at: String,
-    pub superseded_at: Option<String>,
-}
-
-/// Timestamp-eligible historical public-key candidates for attestation verify.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttestationPubkeyAt {
-    pub candidate_pubkeys_b64: Vec<String>,
-    pub history_exists: bool,
-}
+pub use crate::models::pubkey_history::{AgentPubkeyVersion, AttestationPubkeyAt};
 
 /// One key hand-off of a verified lineage chain replayed during restore (#10027).
 pub(crate) struct LineageRebindStep {
@@ -488,92 +465,7 @@ pub fn approval_depth_level_decision(state: ApprovalDepthLevelState) -> Approval
     }
 }
 
-/// One namespace whose bound standard has corrupt `metadata.governance` (#4285).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CorruptStandard {
-    pub namespace: String,
-    pub standard_id: String,
-    pub error: String,
-}
-
-/// Value-free reason why a bound standard's metadata is corrupt (#4285).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CorruptReason {
-    MetadataNotJson {
-        category: &'static str,
-        line: usize,
-        column: usize,
-    },
-    MetadataNotObject,
-    GovernanceShape {
-        category: &'static str,
-        line: usize,
-        column: usize,
-    },
-}
-
-fn serde_category(e: &serde_json::Error) -> &'static str {
-    use serde_json::error::Category;
-    match e.classify() {
-        Category::Io => "io",
-        Category::Syntax => "syntax",
-        Category::Data => "data",
-        Category::Eof => "eof",
-    }
-}
-
-impl CorruptReason {
-    #[must_use]
-    pub fn from_governance_error(e: &serde_json::Error) -> Self {
-        Self::GovernanceShape {
-            category: serde_category(e),
-            line: e.line(),
-            column: e.column(),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn from_metadata_error(e: &serde_json::Error) -> Self {
-        Self::MetadataNotJson {
-            category: serde_category(e),
-            line: e.line(),
-            column: e.column(),
-        }
-    }
-}
-
-impl std::fmt::Display for CorruptReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::MetadataNotJson {
-                category,
-                line,
-                column,
-            } => write!(
-                f,
-                "metadata is not valid JSON ({category} error, line {line}, column {column})"
-            ),
-            Self::MetadataNotObject => f.write_str("metadata is not a JSON object"),
-            Self::GovernanceShape {
-                category,
-                line,
-                column,
-            } => write!(
-                f,
-                "metadata.governance does not deserialize ({category} error, line {line}, \
-                 column {column})"
-            ),
-        }
-    }
-}
-
-/// Classification of a bound standard's metadata (#4285).
-#[derive(Debug, Clone, PartialEq)]
-pub enum StandardMetadata {
-    NoGovernance,
-    Policy(Box<GovernancePolicy>, serde_json::Value),
-    Corrupt(CorruptReason),
-}
+pub use crate::models::standard_metadata::{CorruptReason, CorruptStandard, StandardMetadata};
 
 /// Classify one level's approval-depth threshold from [`StandardMetadata`] (#4357).
 #[must_use]

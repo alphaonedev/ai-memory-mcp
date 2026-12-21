@@ -310,13 +310,13 @@ pub struct CapabilitySkills {
 // regression test continues to enforce membership equality between
 // this slice and the registered set.
 pub const SKILL_TOOL_NAMES: &[&str] = &[
-    crate::mcp::registry::tool_names::MEMORY_SKILL_REGISTER,
-    crate::mcp::registry::tool_names::MEMORY_SKILL_LIST,
-    crate::mcp::registry::tool_names::MEMORY_SKILL_GET,
-    crate::mcp::registry::tool_names::MEMORY_SKILL_RESOURCE,
-    crate::mcp::registry::tool_names::MEMORY_SKILL_EXPORT,
-    crate::mcp::registry::tool_names::MEMORY_SKILL_PROMOTE_FROM_REFLECTION,
-    crate::mcp::registry::tool_names::MEMORY_SKILL_COMPOSITIONAL_CONTEXT,
+    crate::models::tool_names::MEMORY_SKILL_REGISTER,
+    crate::models::tool_names::MEMORY_SKILL_LIST,
+    crate::models::tool_names::MEMORY_SKILL_GET,
+    crate::models::tool_names::MEMORY_SKILL_RESOURCE,
+    crate::models::tool_names::MEMORY_SKILL_EXPORT,
+    crate::models::tool_names::MEMORY_SKILL_PROMOTE_FROM_REFLECTION,
+    crate::models::tool_names::MEMORY_SKILL_COMPOSITIONAL_CONTEXT,
 ];
 
 impl CapabilitySkills {

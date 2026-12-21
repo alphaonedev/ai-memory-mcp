@@ -20,7 +20,7 @@
 //! | Transition | Pressure | Trigger | Live path |
 //! |------------|----------|---------|-----------|
 //! | [`LifecycleTransition::Expire`]  | time (TTL) | `expires_at` is set and in the past | [`crate::storage::gc`] (`src/storage/mod.rs`) — SQL `expires_at IS NOT NULL AND expires_at < now` |
-//! | [`LifecycleTransition::Distill`] | redundancy | a same-namespace near-duplicate exists (Jaccard **and** cosine gate) | [`crate::curator::cluster::pair_merges`] → `ConsolidationPass` (`src/curator/`) |
+//! | [`LifecycleTransition::Distill`] | redundancy | a same-namespace near-duplicate exists (Jaccard **and** cosine gate) | [`crate::models::cluster_gate::pair_merges`] → `ConsolidationPass` (`src/curator/`) |
 //! | [`LifecycleTransition::Evict`]   | capacity (bytes) | the namespace corpus exceeds its byte cap | [`crate::storage::size_gc`] (`src/storage/mod.rs`) |
 //!
 //! # Precedence
@@ -131,13 +131,13 @@ pub fn is_expired(expires_at: Option<&str>, now: &str) -> bool {
 /// Redundancy-pressure predicate (DISTILL): a same-namespace near-duplicate
 /// exists.
 ///
-/// Delegates to the canonical [`crate::curator::cluster::pair_merges`] with
+/// Delegates to the canonical [`crate::models::cluster_gate::pair_merges`] with
 /// the canonical thresholds so this layer can never disagree with the live
 /// consolidation gate: the Jaccard pre-filter **and** the cosine gate must
 /// BOTH hold, and a cosine value MUST be present (both sides embedded).
 #[must_use]
 pub fn is_near_duplicate(best_jaccard: f64, best_cosine: Option<f64>) -> bool {
-    crate::curator::cluster::pair_merges(
+    crate::models::cluster_gate::pair_merges(
         best_jaccard,
         DISTILL_JACCARD_THRESHOLD,
         best_cosine,
@@ -404,7 +404,7 @@ mod tests {
         for &j in &jaccards {
             for &c in &cosines {
                 let ours = is_near_duplicate(j, c);
-                let live = crate::curator::cluster::pair_merges(
+                let live = crate::models::cluster_gate::pair_merges(
                     j,
                     DISTILL_JACCARD_THRESHOLD,
                     c,

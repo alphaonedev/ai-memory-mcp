@@ -198,12 +198,9 @@ impl PostgresStore {
                     .execute(&self.pool)
                     .await
                     {
-                        tracing::warn!(
-                            target: TRACE_TARGET_KG,
-                            outbox_id = id,
-                            err = %e2,
-                            "kg_projection_outbox: failed to record drain attempt bump"
-                        );
+                        const M_KG_01: &str =
+                            "kg_projection_outbox: failed to record drain attempt bump";
+                        tracing::warn!(target: TRACE_TARGET_KG, outbox_id = id, err = %e2, "{M_KG_01}");
                     }
                     let metrics = crate::metrics::registry();
                     metrics.age_projection_failed_total.inc();
@@ -212,32 +209,10 @@ impl PostgresStore {
                     // (future take-queries exclude attempt_count >= MAX).
                     if attempt_count + 1 >= Self::MAX_AGE_PROJECTION_ATTEMPTS {
                         metrics.age_projection_quarantined_total.inc();
-                        tracing::error!(
-                            target: TRACE_TARGET_KG,
-                            outbox_id = id,
-                            source_id = %source_id,
-                            target_id = %target_id,
-                            relation = %relation,
-                            attempts = attempt_count + 1,
-                            "kg_projection_outbox: row QUARANTINED after {} failed AGE \
-                             reconciliation attempts — the relational store and the AGE graph \
-                             remain divergent for this item (a pending edge projection, or an \
-                             `__ai_memory_unproject__` marker whose ghost node is still \
-                             attached) until repaired/re-enqueued. Readers fall back to the \
-                             relational CTE while AGE is unhealthy. Operator action required.",
-                            Self::MAX_AGE_PROJECTION_ATTEMPTS
-                        );
+                        tracing::error!(target: TRACE_TARGET_KG, outbox_id = id, source_id = %source_id, target_id = %target_id, relation = %relation, attempts = attempt_count + 1, "kg_projection_outbox: row QUARANTINED after {} failed AGE reconciliation attempts — the relational store and the AGE graph remain divergent for this item (a pending edge projection, or an `__ai_memory_unproject__` marker whose ghost node is still attached) until repaired/re-enqueued. Readers fall back to the relational CTE while AGE is unhealthy. Operator action required.", Self::MAX_AGE_PROJECTION_ATTEMPTS);
                     } else {
-                        tracing::warn!(
-                            target: TRACE_TARGET_KG,
-                            outbox_id = id,
-                            source_id = %source_id,
-                            target_id = %target_id,
-                            relation = %relation,
-                            err = %err_text,
-                            "kg_projection_outbox: AGE reconciliation attempt failed; \
-                             will retry until quarantine"
-                        );
+                        const M_KG_03: &str = "kg_projection_outbox: AGE reconciliation attempt failed; will retry until quarantine";
+                        tracing::warn!(target: TRACE_TARGET_KG, outbox_id = id, source_id = %source_id, target_id = %target_id, relation = %relation, err = %err_text, "{M_KG_03}");
                     }
                 }
             }
@@ -278,12 +253,8 @@ impl PostgresStore {
         let mut tx = match self.pool.begin().await {
             Ok(tx) => tx,
             Err(e) => {
-                tracing::warn!(
-                    target: TRACE_TARGET_KG,
-                    err = %to_store_err("begin unproject tx", e),
-                    "AGE unprojection deferred (begin tx failed) on hard-delete — \
-                     recording every id for reconciliation"
-                );
+                const M_KG_04: &str = "AGE unprojection deferred (begin tx failed) on hard-delete — recording every id for reconciliation";
+                tracing::warn!(target: TRACE_TARGET_KG, err = %to_store_err("begin unproject tx", e), "{M_KG_04}");
                 self.record_unreconciled_unprojections(ids).await;
                 return;
             }
@@ -291,22 +262,15 @@ impl PostgresStore {
         let mut failed: Vec<&str> = Vec::new();
         for id in ids {
             if let Err(e) = unproject_memory_from_age(&mut tx, id).await {
-                tracing::warn!(
-                    target: TRACE_TARGET_KG,
-                    memory_id = %id,
-                    err = %e,
-                    "AGE unprojection error on hard-delete (recording for reconciliation)"
-                );
+                const M_KG_05: &str =
+                    "AGE unprojection error on hard-delete (recording for reconciliation)";
+                tracing::warn!(target: TRACE_TARGET_KG, memory_id = %id, err = %e, "{M_KG_05}");
                 failed.push(id);
             }
         }
         if let Err(e) = tx.commit().await {
-            tracing::warn!(
-                target: TRACE_TARGET_KG,
-                err = %to_store_err("commit unproject tx", e),
-                "AGE unprojection commit failed on hard-delete — \
-                 recording every id for reconciliation"
-            );
+            const M_KG_06: &str = "AGE unprojection commit failed on hard-delete — recording every id for reconciliation";
+            tracing::warn!(target: TRACE_TARGET_KG, err = %to_store_err("commit unproject tx", e), "{M_KG_06}");
             // The commit failed, so NOTHING in this tx applied — every id is
             // still unreconciled, not only the ones that errored inline.
             self.record_unreconciled_unprojections(ids).await;
@@ -369,26 +333,13 @@ impl PostgresStore {
             {
                 Ok(_) => {
                     crate::metrics::registry().age_projection_failed_total.inc();
-                    tracing::warn!(
-                        target: TRACE_TARGET_KG,
-                        memory_id = %id,
-                        "AGE unprojection RECORDED as unreconciled in kg_projection_outbox — \
-                         the relational row is deleted; its graph node is detached on the \
-                         next drain pass"
-                    );
+                    const M_KG_07: &str = "AGE unprojection RECORDED as unreconciled in kg_projection_outbox — the relational row is deleted; its graph node is detached on the next drain pass";
+                    tracing::warn!(target: TRACE_TARGET_KG, memory_id = %id, "{M_KG_07}");
                 }
                 Err(e) => {
                     crate::metrics::registry().age_projection_failed_total.inc();
-                    tracing::error!(
-                        target: TRACE_TARGET_KG,
-                        memory_id = %id,
-                        err = %to_store_err("record unreconciled kg unprojection", e),
-                        "AGE unprojection could NOT be applied OR recorded — the relational \
-                         row is deleted but a ghost :Memory node may remain in the AGE \
-                         graph. kg_query/kg_timeline readers fall back to the relational \
-                         CTE while AGE is unhealthy, but a recovered AGE will serve the \
-                         ghost until the graph is rebuilt. Operator action required."
-                    );
+                    const M_KG_08: &str = "AGE unprojection could NOT be applied OR recorded — the relational row is deleted but a ghost :Memory node may remain in the AGE graph. kg_query/kg_timeline readers fall back to the relational CTE while AGE is unhealthy, but a recovered AGE will serve the ghost until the graph is rebuilt. Operator action required.";
+                    tracing::error!(target: TRACE_TARGET_KG, memory_id = %id, err = %to_store_err("record unreconciled kg unprojection", e), "{M_KG_08}");
                 }
             }
         }
@@ -414,6 +365,9 @@ impl PostgresStore {
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             // Boot-recovery drain — self-heal projections orphaned by a crash.
+            const M_KG_09: &str = "kg_projection drainer: boot-recovery drain frozen by record-stop; will resume when it lifts";
+            const M_KG_10: &str =
+                "kg_projection drainer: boot-recovery drain failed (will retry on tick)";
             match self
                 .drain_kg_projection_outbox(Self::AGE_PROJECTION_DRAIN_BATCH)
                 .await
@@ -422,15 +376,10 @@ impl PostgresStore {
                 // #3883 follow-up — a record-stop gates the drainer (derived-data
                 // maintenance is still a record-plane write); that is INTENDED,
                 // not a fault, so log at INFO rather than WARN.
-                Err(StoreError::Stopped { .. }) => tracing::info!(
-                    target: TRACE_TARGET_KG,
-                    "kg_projection drainer: boot-recovery drain frozen by record-stop; will resume when it lifts"
-                ),
-                Err(e) => tracing::warn!(
-                    target: TRACE_TARGET_KG,
-                    err = %e,
-                    "kg_projection drainer: boot-recovery drain failed (will retry on tick)"
-                ),
+                Err(StoreError::Stopped { .. }) => {
+                    tracing::info!(target: TRACE_TARGET_KG, "{M_KG_09}")
+                }
+                Err(e) => tracing::warn!(target: TRACE_TARGET_KG, err = %e, "{M_KG_10}"),
             }
             let mut ticker = tokio::time::interval(interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -447,29 +396,23 @@ impl PostgresStore {
                 {
                     Ok(n) if n > 0 => {
                         stopped_logged = false;
-                        tracing::debug!(
-                            target: TRACE_TARGET_KG,
-                            projected = n,
-                            "kg_projection drainer: projected pending edges into memory_graph"
-                        );
+                        const M_KG_11: &str =
+                            "kg_projection drainer: projected pending edges into memory_graph";
+                        tracing::debug!(target: TRACE_TARGET_KG, projected = n, "{M_KG_11}");
                     }
                     Ok(_) => stopped_logged = false,
                     Err(StoreError::Stopped { .. }) => {
                         if !stopped_logged {
-                            tracing::info!(
-                                target: TRACE_TARGET_KG,
-                                "kg_projection drainer: frozen by record-stop; will resume when it lifts"
-                            );
+                            const M_KG_12: &str = "kg_projection drainer: frozen by record-stop; will resume when it lifts";
+                            tracing::info!(target: TRACE_TARGET_KG, "{M_KG_12}");
                             stopped_logged = true;
                         }
                     }
                     Err(e) => {
                         stopped_logged = false;
-                        tracing::warn!(
-                            target: TRACE_TARGET_KG,
-                            err = %e,
-                            "kg_projection drainer: drain tick failed; will retry next interval"
-                        );
+                        const M_KG_13: &str =
+                            "kg_projection drainer: drain tick failed; will retry next interval";
+                        tracing::warn!(target: TRACE_TARGET_KG, err = %e, "{M_KG_13}");
                     }
                 }
             }

@@ -56,6 +56,15 @@ macro_rules! cli_config_path {
     };
 }
 
+/// Lifted federation-gate modules (#10749) kept under the same cleartext-msg
+/// and secret-binding scan coverage as `src/federation`.
+const LIFTED_FED_MODEL_DTO: &str = concat!("src", "/models/federation_store_dto.rs");
+const LIFTED_FED_SQLITE_HELPERS: &str = concat!("src", "/storage/sqlite_federation_helpers.rs");
+const LIFTED_FED_STORE_HELPERS: &str = concat!("src", "/store/sal_reflect/fed_helpers.rs");
+/// Lifted federation-wire modules (#10749) kept under the same cleartext-msg
+/// and secret-binding scan coverage as the federation surface.
+const LIFTED_CHECKPOINT_RESERVED_KIND: &str = concat!("src", "/checkpoints/reserved_kind.rs");
+
 /// Files whose assertion messages get the full secret-binding check.
 const SCANNED_FILES: &[&str] = &[
     "src/cli/agents.rs",
@@ -66,6 +75,7 @@ const SCANNED_FILES: &[&str] = &[
     cli_config_path!("show.rs"),
     cli_config_path!("tests_helpers.rs"),
     cli_config_path!("tests_migrate.rs"),
+    "src/config_redact",
     "src/config_redact.rs",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
@@ -83,6 +93,7 @@ const SCANNED_FILES: &[&str] = &[
     cli_boot_path!("query.rs"),
     cli_boot_path!("render.rs"),
     cli_boot_path!("tests_core.rs"),
+    cli_boot_path!("tests_formats.rs"),
     cli_boot_path!("types.rs"),
     "src/cli/install.rs",
     "src/cli/schema_init.rs",
@@ -99,6 +110,8 @@ const SCANNED_FILES: &[&str] = &[
     "src/handlers/skills.rs",
     "src/handlers/agent_api_key",
     "src/cli/capability.rs",
+    concat!("src", "/keys/owner_custody.rs"),
+    concat!("src", "/cli/capability/capability_tests.rs"),
     "src/cli/rules.rs",
     concat!("src", "/cli/agents/types.rs"),
     concat!("src", "/cli/agents/manage.rs"),
@@ -117,6 +130,10 @@ const SCANNED_FILES: &[&str] = &[
     concat!("src", "/cli/rules/commands_tests.rs"),
     concat!("src", "/cli/rules/signing_tests.rs"),
     concat!("src", "/cli/rules/keygen_tests.rs"),
+    LIFTED_FED_MODEL_DTO,
+    LIFTED_FED_SQLITE_HELPERS,
+    LIFTED_FED_STORE_HELPERS,
+    LIFTED_CHECKPOINT_RESERVED_KIND,
 ];
 
 /// Roots (directories or files) over which the class rule holds. Widening
@@ -125,9 +142,14 @@ const SCANNED_FILES: &[&str] = &[
 const CLASS_ROOTS: &[&str] = &[
     "src/cli",
     "src/federation",
+    LIFTED_FED_MODEL_DTO,
+    LIFTED_FED_SQLITE_HELPERS,
+    LIFTED_FED_STORE_HELPERS,
+    LIFTED_CHECKPOINT_RESERVED_KIND,
     "src/handlers",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
+    "src/config_redact",
     "src/config_redact.rs",
 ];
 
@@ -140,9 +162,14 @@ const CLASS_ROOTS: &[&str] = &[
 const STRICT_LEAK_ECHO_ROOTS: &[&str] = &[
     "src/cli/",
     "src/federation/",
+    LIFTED_FED_MODEL_DTO,
+    LIFTED_FED_SQLITE_HELPERS,
+    LIFTED_FED_STORE_HELPERS,
+    LIFTED_CHECKPOINT_RESERVED_KIND,
     "src/handlers/",
     "src/daemon_runtime/",
     "src/daemon_runtime.rs",
+    "src/config_redact/",
     "src/config_redact.rs",
 ];
 
@@ -1456,7 +1483,7 @@ fn cleartext_msgs_6583_cli_commands_config() {
 #[test]
 fn cleartext_msgs_6585_config_redact() {
     assert_clean(
-        "src/config_redact.rs",
+        "src/config_redact/config_redact_tests.rs",
         &[
             Site {
                 anchor: "!rendered.contains(secret),",
@@ -1710,6 +1737,10 @@ sibling_cell!(
     cleartext_msgs_sibling_cli_commands_config_tests_migrate,
     cli_config_path!("tests_migrate.rs")
 );
+sibling_cell!(
+    cleartext_msgs_sibling_config_redact_dir,
+    "src/config_redact"
+);
 sibling_cell!(cleartext_msgs_sibling_config_redact, "src/config_redact.rs");
 sibling_cell!(
     cleartext_msgs_sibling_daemon_runtime_dir,
@@ -1770,6 +1801,10 @@ sibling_cell!(
     cli_boot_path!("tests_core.rs")
 );
 sibling_cell!(
+    cleartext_msgs_sibling_cli_boot_tests_formats,
+    cli_boot_path!("tests_formats.rs")
+);
+sibling_cell!(
     cleartext_msgs_sibling_cli_boot_types,
     cli_boot_path!("types.rs")
 );
@@ -1826,6 +1861,14 @@ sibling_cell!(
 sibling_cell!(
     cleartext_msgs_sibling_cli_capability,
     "src/cli/capability.rs"
+);
+sibling_cell!(
+    cleartext_msgs_sibling_keys_owner_custody,
+    concat!("src", "/keys/owner_custody.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_cli_capability_tests,
+    concat!("src", "/cli/capability/capability_tests.rs")
 );
 sibling_cell!(cleartext_msgs_sibling_cli_rules, "src/cli/rules.rs");
 sibling_cell!(

@@ -145,8 +145,8 @@ pub(super) fn effective_permissions_mode_inner(
 #[must_use]
 pub(super) fn resolve_hooks_enforce_mode_inner(
     hooks: Option<&HooksConfig>,
-) -> crate::hooks::HookEnforceMode {
-    use crate::hooks::HookEnforceMode;
+) -> crate::models::config_section_types::HookEnforceMode {
+    use crate::models::config_section_types::HookEnforceMode;
     if let Ok(raw) = std::env::var(ENV_HOOKS_ENFORCE_MODE) {
         if let Some(m) = HookEnforceMode::from_str_opt(&raw) {
             return m;
@@ -386,13 +386,13 @@ pub(super) fn load_capability_config_inner(
 #[must_use]
 pub(super) fn resolve_required_events_inner(
     hooks: Option<&HooksConfig>,
-) -> Vec<crate::hooks::HookEvent> {
+) -> Vec<crate::models::config_section_types::HookEvent> {
     let raw = hooks
         .and_then(|h| h.required_events.clone())
         .unwrap_or_default();
     raw.into_iter()
         .filter(|e| {
-            let ok = crate::hooks::is_eligible_required_event(*e);
+            let ok = crate::models::security_floor_flags::is_eligible_required_event(*e);
             if !ok {
                 eprintln!(
                     "ai-memory: [hooks].required_events lists ineligible event {e:?} \

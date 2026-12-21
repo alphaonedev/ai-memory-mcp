@@ -439,3 +439,72 @@ fn install_defaults_wrong_signer_reports_each_inert_rule_and_fails_3496() {
         "a wrong-key ceremony must never claim enforcement: {rendered}"
     );
 }
+
+#[test]
+fn install_defaults_human_mode_repairs_enabled_inert_row_and_propagates_signed_error() {
+    let _g = env_lock();
+    let (_dir, db_path, key_dir) = fresh_env();
+    let _kd = KeyDirGuard::set(&key_dir);
+    keygen(&db_path, &key_dir);
+    sign_seed(&db_path, &key_dir);
+
+    // Flip R001 to enabled=1 with an invalidated signature so it reads inert-unsigned/repairable.
+    {
+        let conn = ai_memory::db::open(&db_path).expect("open signed db");
+        conn.execute(
+            "UPDATE governance_rules SET enabled = 1 WHERE id = 'R001'",
+            [],
+        )
+        .expect("flip R001 enabled");
+    }
+
+    let args = InstallDefaultsArgs {
+        yes: true,
+        json: false,
+        key_dir: Some(key_dir.clone()),
+    };
+    let mut so = Vec::<u8>::new();
+    let mut se = Vec::<u8>::new();
+    {
+        let mut out = CliOutput::from_std(&mut so, &mut se);
+        governance_install_defaults::run(&db_path, args.clone(), &mut out)
+            .expect("human-mode repair succeeds");
+    }
+    let stdout = String::from_utf8(so).expect("utf8 stdout");
+    assert!(stdout.contains("re-signed:"), "got: {stdout}");
+    assert!(stdout.contains("repaired:"), "got: {stdout}");
+    assert!(stdout.contains("R001"), "got: {stdout}");
+
+    // Blocked UPDATE on the signed path surfaces the signed-enable error context.
+    let (_dir2, db2, key_dir2) = fresh_env();
+    let _kd2 = KeyDirGuard::set(&key_dir2);
+    keygen(&db2, &key_dir2);
+    sign_seed(&db2, &key_dir2);
+    {
+        let conn = ai_memory::storage::open_unmigrated(&db2).expect("open db2");
+        conn.execute_batch(
+            "CREATE TRIGGER block_signed_upd BEFORE UPDATE ON governance_rules \
+             BEGIN SELECT RAISE(ABORT, 'signed blocked'); END;",
+        )
+        .expect("install blocking trigger");
+    }
+    let mut so2 = Vec::<u8>::new();
+    let mut se2 = Vec::<u8>::new();
+    let err = {
+        let mut out2 = CliOutput::from_std(&mut so2, &mut se2);
+        governance_install_defaults::run(
+            &db2,
+            InstallDefaultsArgs {
+                yes: true,
+                json: false,
+                key_dir: Some(key_dir2),
+            },
+            &mut out2,
+        )
+        .expect_err("blocked signed enable must fail")
+    };
+    assert!(
+        format!("{err:#}").contains("signed enable for R001"),
+        "{err:#}"
+    );
+}

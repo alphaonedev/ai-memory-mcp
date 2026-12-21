@@ -24,6 +24,14 @@ const ALLOWED_EDGES: &[&str] = &[
     "visibility::is_substrate_namespace",
     "visibility::namespace_subtree_contains",
     "visibility::NAMESPACE_READ_SCOPE_DEPTH",
+    // Pure passive L0 DTOs/consts extracted from wake_hub (W5-5 #10749):
+    // zero functions, zero I/O, zero authority.
+    "models::wake_hub_allowlist::ALLOWLIST_FILE_VERSION",
+    "models::wake_hub_allowlist::AllowlistEntry",
+    "models::wake_hub_allowlist::AllowlistFile",
+    "models::wake_hub_allowlist::DAEMON_KEY_DIR_AUTHORITY",
+    "models::wake_hub_allowlist::LEGACY_UNPROVEN_AUTHORITY",
+    "models::wake_hub_allowlist::MAX_CACHE_AGE_SECS",
 ];
 
 //
@@ -255,6 +263,12 @@ fn reviewed_allowance_is_symbol_exact() {
         "visibility::is_substrate_namespace",
         "visibility::namespace_subtree_contains",
         "visibility::NAMESPACE_READ_SCOPE_DEPTH",
+        "models::wake_hub_allowlist::ALLOWLIST_FILE_VERSION",
+        "models::wake_hub_allowlist::AllowlistEntry",
+        "models::wake_hub_allowlist::AllowlistFile",
+        "models::wake_hub_allowlist::DAEMON_KEY_DIR_AUTHORITY",
+        "models::wake_hub_allowlist::LEGACY_UNPROVEN_AUTHORITY",
+        "models::wake_hub_allowlist::MAX_CACHE_AGE_SECS",
     ];
     assert_eq!(
         ALLOWED_EDGES, expected,

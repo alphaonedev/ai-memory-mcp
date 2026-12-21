@@ -144,7 +144,7 @@ impl PostgresStore {
                         action: crate::store::FEDERATION_APPLY_LINK.to_string(),
                         target: endpoint.to_string(),
                         reason: crate::store::sal_types::inbound_by_id_namespace_refused(
-                            crate::federation::receive_auth::LANE_LINKS,
+                            crate::models::layer_consts::LANE_LINKS,
                             endpoint,
                             &stored_ns,
                         ),
@@ -287,7 +287,7 @@ impl PostgresStore {
                     action: crate::store::FEDERATION_APPLY_DELETION.to_string(),
                     target: (id).to_string(),
                     reason: crate::store::sal_types::inbound_by_id_namespace_refused(
-                        crate::federation::receive_auth::LANE_DELETIONS,
+                        crate::models::layer_consts::LANE_DELETIONS,
                         id,
                         &stored_ns,
                     ),
@@ -312,7 +312,7 @@ impl PostgresStore {
                 action: crate::store::FEDERATION_APPLY_DELETION.to_string(),
                 target: (id).to_string(),
                 reason: crate::store::sal_types::inbound_by_id_namespace_refused(
-                    crate::federation::receive_auth::LANE_DELETIONS,
+                    crate::models::layer_consts::LANE_DELETIONS,
                     id,
                     stored_ns,
                 ),
@@ -447,7 +447,7 @@ impl PostgresStore {
                                 action: crate::store::FEDERATION_APPLY_ARCHIVE.to_string(),
                                 target: (id).to_string(),
                                 reason: crate::store::sal_types::inbound_by_id_namespace_refused(
-                                    crate::federation::receive_auth::LANE_ARCHIVES,
+                                    crate::models::layer_consts::LANE_ARCHIVES,
                                     id,
                                     &stored_ns,
                                 ),
@@ -749,7 +749,7 @@ impl PostgresStore {
                             action: crate::store::FEDERATION_APPLY_RESTORE.to_string(),
                             target: (id).to_string(),
                             reason: crate::store::sal_types::inbound_by_id_namespace_refused(
-                                crate::federation::receive_auth::LANE_RESTORES,
+                                crate::models::layer_consts::LANE_RESTORES,
                                 id,
                                 &stored_ns,
                             ),
@@ -783,7 +783,7 @@ impl PostgresStore {
                 // against the loaded candidate (same row, same single predicate).
                 if !ctx.bypass_visibility
                     && !admit_unstamped_row
-                    && !crate::visibility::caller_owns_for_mutation(
+                    && !crate::identity::owner_stamp::caller_owns_for_mutation(
                         &candidate,
                         ctx.effective_principal(),
                         true,

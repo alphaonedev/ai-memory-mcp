@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 754;
+const STATICS_TABLE_ROWS: usize = 756;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -4835,7 +4835,7 @@ fn brackets(t: &[Tok]) -> (Vec<Option<usize>>, Vec<bool>) {
 /// [`MACRO_BODY_WHY`]); a static whose live reason is another, or whose
 /// type reaches a name the pin cannot read, does not take the row.
 const PERMISSIONS_STATE_RS: &str = "src/config/permissions_state.rs";
-const RESOLVED_STORAGE_LIMITS_RS: &str = "src/config/resolved_storage_limits.rs";
+const DEFAULT_NAMESPACE_RS: &str = "src/models/default_namespace.rs";
 
 const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
@@ -4858,6 +4858,13 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "type=d42394ee",
         r#"Foreign { root: "schemars", name: "RootSchema" }"#,
         "a schemars RootSchema: plain schema data built once",
+    ),
+    (
+        "src/durability/snapshot_fs.rs",
+        "HOOK",
+        "type=71d95840 src::durability::snapshot_fs::seam::Hook=8a434667 src::durability::snapshot_fs::seam::Point=3f4c9617",
+        "TraitObject",
+        "a thread-local boxed dyn FnMut test seam, set by one test on its own thread",
     ),
     (
         "src/enterprise_federation_posture/hardened_env_fixture_tests.rs",
@@ -4970,13 +4977,6 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "type=cb90d06c src::models::memory::confidence::Citation=08fa7958 src::models::memory::confidence::ConfidenceSignals=0158db0c src::models::memory::confidence::ConfidenceSource=df4862e7 src::models::memory::lifecycle::LifecycleState=d4d75c03 src::models::memory::Memory=9c680e1a src::models::memory::kinds::MemoryKind=5c963448 src::models::memory::confidence::SourceSpan=299aecab src::models::memory::tier::Tier=7773f0eb",
         "TraitObject",
         "a boxed dyn Fn hook installed once by serve; the closures read config, they hold no lock",
-    ),
-    (
-        "src/storage/snapshot_file.rs",
-        "HOOK",
-        "type=71d95840 src::storage::snapshot_file::seam::Hook=8a434667 src::storage::snapshot_file::seam::Point=3f4c9617",
-        "TraitObject",
-        "a thread-local boxed dyn FnMut test seam, set by one test on its own thread",
     ),
     (
         "src/storage/txn_immediate_5084_tests.rs",
@@ -6536,8 +6536,8 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     (PERMISSIONS_STATE_RS, "ACTIVE_PERMISSIONS_MODE"),
     (PERMISSIONS_STATE_RS, "CAP_LOCK"),
     (PERMISSIONS_STATE_RS, "GATE_LOCK"),
-    (RESOLVED_STORAGE_LIMITS_RS, "CONFIGURED_DEFAULT_NAMESPACE"),
-    (RESOLVED_STORAGE_LIMITS_RS, "GATE_LOCK"),
+    (DEFAULT_NAMESPACE_RS, "CONFIGURED_DEFAULT_NAMESPACE"),
+    (DEFAULT_NAMESPACE_RS, "GATE_LOCK"),
     ("src/config/shape/detector.rs", "BOOT_ASSESSMENT"),
     ("src/corroboration/config.rs", "BOOT_CONFIG"),
     ("src/embeddings.rs", "ACTIVE_EMBEDDING_SPACE"),
@@ -6623,11 +6623,11 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/recover/in_tx_fault.rs", "ARMED"),
     ("src/reranker.rs", "BUDGET_LOCK"),
     ("src/runtime_context.rs", "GLOBAL"),
+    ("src/signed_events/record_stop_gate.rs", "SQLITE_FLAGS"),
     ("src/storage/admission_hook.rs", "HOOK"),
     ("src/storage/connection.rs", "DB_PASSPHRASE"),
     ("src/storage/embed_cas.rs", "AFTER_PREREAD"),
     ("src/storage/list_search.rs", "CACHE"),
-    ("src/storage/record_stop.rs", "SQLITE_FLAGS"),
     ("src/storage/schema_guard.rs", "LOCK"),
     ("src/store/delete_link_owner_9466_tests.rs", "READ_FAULTS"),
     ("src/store/postgres.rs", "PG_BOOTSTRAP_TEST_LOCK"),

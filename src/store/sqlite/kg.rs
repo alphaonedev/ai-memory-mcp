@@ -62,7 +62,7 @@ impl SqliteStore {
         let mut warnings_owned = std::mem::take(warnings);
         let (outcome, tally_back, warnings_back) = self
             .with_write(move |conn| {
-                let res = crate::portability::link_restore::restore_live_link_gated(
+                let res = crate::storage::portability_link_restore_sqlite::restore_live_link_gated(
                     conn,
                     &link,
                     &principal,
@@ -114,7 +114,7 @@ impl SqliteStore {
         let memory_id = memory_id.to_string();
         self.with_read(move |conn| {
             let memory_id = memory_id.as_str();
-            crate::notification::invalidation::list_dependents_of_invalidated(conn, memory_id)
+            crate::storage::sqlite_kg_bridges::list_dependents_of_invalidated(conn, memory_id)
                 .map(|rows| {
                     rows.into_iter()
                         .map(|d| crate::store::InvalidationDependent {
@@ -176,7 +176,11 @@ impl SqliteStore {
             let ctx = &ctx;
             let memory_id = memory_id.as_str();
             let read_caller = (!ctx.bypass_visibility).then(|| ctx.effective_principal());
-            match crate::mcp::load_reflection_bundle_sqlite(conn, memory_id, read_caller) {
+            match crate::storage::sqlite_reflection_export::load_reflection_bundle_sqlite(
+                conn,
+                memory_id,
+                read_caller,
+            ) {
                 Ok((reflection, edges)) => Ok(crate::store::ReflectionExportBundle {
                     reflection,
                     edges: edges
@@ -221,7 +225,7 @@ impl SqliteStore {
         let memory_id = memory_id.to_string();
         self.with_read(move |conn| {
             let memory_id = memory_id.as_str();
-            crate::transcripts::replay::replay_transcript_union(conn, memory_id, depth)
+            crate::storage::sqlite_transcripts::replay_transcript_union(conn, memory_id, depth)
                 .map(|entries| {
                     entries
                         .into_iter()
@@ -249,7 +253,7 @@ impl SqliteStore {
         let transcript_id = transcript_id.to_string();
         self.with_read(move |conn| {
             let transcript_id = transcript_id.as_str();
-            crate::transcripts::storage::fetch(conn, transcript_id).map_err(box_err)
+            crate::storage::sqlite_transcript_fetch::fetch(conn, transcript_id).map_err(box_err)
         })
         .await
     }
@@ -264,7 +268,8 @@ impl SqliteStore {
         self.with_write(move |conn| {
             let namespace = namespace.as_str();
             let content = content.as_str();
-            crate::transcripts::storage::store(conn, namespace, content, None).map_err(box_err)
+            crate::storage::sqlite_transcripts::store(conn, namespace, content, None)
+                .map_err(box_err)
         })
         .await
     }
@@ -281,7 +286,7 @@ impl SqliteStore {
         self.with_write(move |conn| {
             let memory_id = memory_id.as_str();
             let transcript_id = transcript_id.as_str();
-            crate::transcripts::storage::link_transcript(
+            crate::storage::sqlite_transcripts::link_transcript(
                 conn,
                 memory_id,
                 transcript_id,
@@ -479,7 +484,7 @@ impl SqliteStore {
         self.with_read(move |conn| {
             let ids_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
             let ids = ids_refs.as_slice();
-            Ok(crate::mcp::recall::latest_link_attest_level_many(conn, ids))
+            Ok(crate::storage::sqlite_kg_bridges::latest_link_attest_level_many(conn, ids))
         })
         .await
     }

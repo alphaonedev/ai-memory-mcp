@@ -44,7 +44,7 @@
 //!    field or per-property `description` text in
 //!    `src/mcp/registry.rs`.
 
-use ai_memory::sizes::{
+use ai_memory::mcp::tool_sizes::{
     VERBOSE_FULL_PROFILE_CEILING_TOKENS, full_profile_total_tokens,
     trimmed_full_profile_total_tokens,
 };

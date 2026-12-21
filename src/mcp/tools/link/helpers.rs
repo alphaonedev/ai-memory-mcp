@@ -144,7 +144,7 @@ pub(super) fn check_link_owner_and_target_gates(
     // memory owned by a DIFFERENT agent (the MCP link path bypasses the
     // HTTP source-owner gate, leaving a graph-forge primitive).
     if let Some(src) = link_owner
-        && !crate::visibility::caller_owns_for_mutation(
+        && !crate::identity::owner_stamp::caller_owns_for_mutation(
             src,
             caller,
             false,
@@ -159,7 +159,7 @@ pub(super) fn check_link_owner_and_target_gates(
         .map_err(|e| crate::mcp::error_text::mcp_foreign_err(TARGET_LOOKUP_FAILED, e))?;
     if let Some(tgt) = target_mem {
         if relation == SUPERSEDES {
-            if !crate::visibility::caller_owns_for_mutation(
+            if !crate::identity::owner_stamp::caller_owns_for_mutation(
                 &tgt,
                 caller,
                 false,
@@ -217,7 +217,7 @@ pub(super) fn run_post_link_hooks(
         if let Some(snap) =
             crate::swarm_guard::global_guard().record_contradiction(ns, Some(source_id))
         {
-            crate::swarm_guard::emit_trip_audit_sqlite(conn, &snap);
+            crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(conn, &snap);
         }
     }
     let source_is_reflection = matches!(

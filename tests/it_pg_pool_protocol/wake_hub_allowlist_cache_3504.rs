@@ -475,9 +475,9 @@ fn sqlite_refresh_derives_publishes_and_narrows_3504() {
     ai_memory::db::bind_agent_pubkey_with_keypair(&conn, agent, &key).expect("bind");
 
     let agents = vec![agent.to_owned()];
-    let first = hub_cache::derive_sqlite(&conn, &agents).expect("derive");
+    let first = ai_memory::storage::hub_cache_audit::derive_sqlite(&conn, &agents).expect("derive");
     assert_eq!(first.agents.len(), 1);
-    hub_cache::audit_sqlite(&conn, None, &first).expect("audit");
+    ai_memory::storage::hub_cache_audit::audit_sqlite(&conn, None, &first).expect("audit");
     hub_cache::publish(&path, &first).expect("publish");
     let mode = std::fs::metadata(&path).expect("stat").permissions().mode() & 0o7777;
     assert_eq!(mode, 0o600, "the refresher publishes owner-only");
@@ -493,12 +493,13 @@ fn sqlite_refresh_derives_publishes_and_narrows_3504() {
     // Revoke, re-derive, republish: the SAME loop the timer runs, and the
     // authority is gone on the next read.
     ai_memory::db::revoke_agent_pubkey(&conn, agent).expect("revoke");
-    let second = hub_cache::derive_sqlite(&conn, &agents).expect("derive");
+    let second =
+        ai_memory::storage::hub_cache_audit::derive_sqlite(&conn, &agents).expect("derive");
     assert!(
         second.agents.is_empty(),
         "a revoked principal must never survive a refresh"
     );
-    hub_cache::audit_sqlite(&conn, Some(&first), &second).expect("audit");
+    ai_memory::storage::hub_cache_audit::audit_sqlite(&conn, Some(&first), &second).expect("audit");
     hub_cache::publish(&path, &second).expect("publish");
     assert!(
         AllowlistCache::load_from_file(&path)

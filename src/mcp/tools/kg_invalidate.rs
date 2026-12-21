@@ -189,7 +189,7 @@ pub fn handle_kg_invalidate(
         let Some(ref src) = source_mem else {
             return Err(crate::errors::msg::SOURCE_MEMORY_NOT_FOUND.into());
         };
-        if !crate::visibility::caller_owns_for_mutation(
+        if !crate::identity::owner_stamp::caller_owns_for_mutation(
             src,
             caller,
             false,

@@ -64,3 +64,8 @@ pub const BACKEND_SQLITE: &str = "sqlite";
 
 /// Backend discriminator for PostgreSQL.
 pub const BACKEND_POSTGRES: &str = "postgres";
+
+/// The federation receive path prefix (`/api/v1/sync/push`, `/sync/since`).
+/// ONE definition, shared with the `api_key_auth` mTLS bypass and
+/// `mtls_agent_binding` (#10749).
+pub const SYNC_PREFIX: &str = "/api/v1/sync/";

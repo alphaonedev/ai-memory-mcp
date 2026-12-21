@@ -192,7 +192,7 @@ impl PostgresStore {
                     ));
             if !admitted {
                 tracing::warn!(
-                    target: crate::handlers::AUTHZ_TRACE_TARGET,
+                    target: crate::models::layer_consts::AUTHZ_TRACE_TARGET,
                     "postgres link 403: caller {caller_principal} != source owner \
                      {source_owner} (source_id={})",
                     link.source_id
@@ -367,7 +367,10 @@ impl PostgresStore {
         ctx: &CallerContext,
         link: &MemoryLink,
         write: PgLinkWrite<'_>,
-    ) -> StoreResult<(&'static str, crate::portability::link_restore::LinkWrite)> {
+    ) -> StoreResult<(
+        &'static str,
+        crate::store::sal_portability::link_restore_pure::LinkWrite,
+    )> {
         self.gate_record_stop().await?;
         // #1568 (H1 residual) — run the same pre-link gates the sqlite
         // `db::create_link_signed` path runs (reflects_on cycle
@@ -403,7 +406,7 @@ impl PostgresStore {
         write: PgLinkWrite<'_>,
     ) -> StoreResult<(
         &'static str,
-        crate::portability::link_restore::LinkWrite,
+        crate::store::sal_portability::link_restore_pure::LinkWrite,
         crate::governance::audit::PendingAuditAnchor,
     )> {
         let keypair = match write {
@@ -422,14 +425,16 @@ impl PostgresStore {
         // endpoint locks and the FK pre-flight, no K9 or lineage gate.
         match write {
             PgLinkWrite::Sign(_)
-            | PgLinkWrite::Restore(_, crate::portability::link_restore::LinkRestoreGates::Import) =>
-            {
+            | PgLinkWrite::Restore(
+                _,
+                crate::store::sal_portability::link_restore_pure::LinkRestoreGates::Import,
+            ) => {
                 self.validate_link_pre_create_pg(&mut **tx, ctx, link, keypair)
                     .await?;
             }
             PgLinkWrite::Restore(
                 _,
-                crate::portability::link_restore::LinkRestoreGates::Migration,
+                crate::store::sal_portability::link_restore_pure::LinkRestoreGates::Migration,
             ) => {}
         }
 
@@ -477,8 +482,8 @@ impl PostgresStore {
             (true, PgLinkWrite::Restore(..)) => {
                 return Ok((
                     crate::models::AttestLevel::Unsigned.as_str(),
-                    crate::portability::link_restore::LinkWrite::Refused(
-                        crate::portability::link_restore::LINK_NO_CREATED_AT,
+                    crate::store::sal_portability::link_restore_pure::LinkWrite::Refused(
+                        crate::store::sal_portability::link_restore_pure::LINK_NO_CREATED_AT,
                     ),
                     crate::governance::audit::PendingAuditAnchor::none(),
                 ));
@@ -599,8 +604,8 @@ impl PostgresStore {
                     Some(_) => {
                         return Ok((
                             crate::models::AttestLevel::Unsigned.as_str(),
-                            crate::portability::link_restore::LinkWrite::Refused(
-                                crate::portability::link_restore::LINK_SOURCE_CID_MISMATCH,
+                            crate::store::sal_portability::link_restore_pure::LinkWrite::Refused(
+                                crate::store::sal_portability::link_restore_pure::LINK_SOURCE_CID_MISMATCH,
                             ),
                             crate::governance::audit::PendingAuditAnchor::none(),
                         ));
@@ -631,8 +636,8 @@ impl PostgresStore {
                     Some(_) => {
                         return Ok((
                             crate::models::AttestLevel::Unsigned.as_str(),
-                            crate::portability::link_restore::LinkWrite::Refused(
-                                crate::portability::link_restore::LINK_TARGET_CID_MISMATCH,
+                            crate::store::sal_portability::link_restore_pure::LinkWrite::Refused(
+                                crate::store::sal_portability::link_restore_pure::LINK_TARGET_CID_MISMATCH,
                             ),
                             crate::governance::audit::PendingAuditAnchor::none(),
                         ));
@@ -669,7 +674,7 @@ impl PostgresStore {
         // demoted to unsigned by a subsequent unsigned replay.
         // #10414 (3-agent vote (71472661) V-1, V-3): the row as bound, for
         // the stored-row comparison when the conflict clause ignores it.
-        let bound = crate::portability::link_restore::LinkRowColumns {
+        let bound = crate::store::sal_portability::link_restore_pure::LinkRowColumns {
             created_at: Some(created_at_str.clone()),
             valid_from: valid_from_str.clone(),
             valid_until: valid_until_str.clone(),
@@ -748,13 +753,13 @@ impl PostgresStore {
                 }
                 None => (
                     crate::models::AttestLevel::Unsigned.as_str(),
-                    crate::portability::link_restore::LinkWrite::Suppressed,
+                    crate::store::sal_portability::link_restore_pure::LinkWrite::Suppressed,
                 ),
             }
         } else {
             (
                 attest_level,
-                crate::portability::link_restore::LinkWrite::Written,
+                crate::store::sal_portability::link_restore_pure::LinkWrite::Written,
             )
         };
 
@@ -902,7 +907,7 @@ impl PostgresStore {
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         link: &MemoryLink,
-    ) -> StoreResult<Option<crate::portability::link_restore::LinkRowColumns>> {
+    ) -> StoreResult<Option<crate::store::sal_portability::link_restore_pure::LinkRowColumns>> {
         type StoredLinkRow = (
             DateTime<Utc>,
             Option<DateTime<Utc>>,
@@ -935,7 +940,7 @@ impl PostgresStore {
                 attest_level,
                 source_cid,
                 target_cid,
-            )| crate::portability::link_restore::LinkRowColumns {
+            )| crate::store::sal_portability::link_restore_pure::LinkRowColumns {
                 created_at: Some(created_at.to_rfc3339()),
                 valid_from: valid_from.map(|t| t.to_rfc3339()),
                 valid_until: valid_until.map(|t| t.to_rfc3339()),

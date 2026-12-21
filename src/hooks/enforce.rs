@@ -32,35 +32,9 @@ pub use crate::models::config_section_types::HookEnforceMode;
 /// event (a post-* event or `OnIndexEviction`) is a validation error: a
 /// post-event `Deny` is log-only, so "required presence → deny" is
 /// meaningless there.
-pub const ELIGIBLE_REQUIRED_EVENTS: &[HookEvent] = &[
-    HookEvent::PreStore,
-    HookEvent::PreDelete,
-    HookEvent::PrePromote,
-    HookEvent::PreLink,
-    HookEvent::PreConsolidate,
-    HookEvent::PreGovernanceDecision,
-    HookEvent::PreReflect,
-    // #1752 — PreSignalSend is a deny-capable pre-event now enforced
-    // synchronously on the MCP `memory_signal_send` path, so it is eligible to
-    // be a required event (required-presence → deny when absent; the configured
-    // hook runs FailMode::Closed so a hook error/timeout → Deny rather than a
-    // silently-allowed send).
-    HookEvent::PreSignalSend,
-    // #2637 — PreCompaction is a deny-capable pre-event now consulted
-    // synchronously in `ConsolidationPass::run` (the curator's autonomous
-    // hard-DELETE merge) before any destructive op. Declaring it required makes
-    // the curator boot install the process-global gate and DENY the merge when
-    // no enabled `pre_compaction` hook is present (fail-closed), closing the
-    // #2637 configurable-but-inert gate. Eligible on the curator surface; on
-    // serve/mcp (which never consult PreCompaction) it is simply never checked.
-    HookEvent::PreCompaction,
-];
-
-/// `true` when `event` may legally be declared a required event.
-#[must_use]
-pub fn is_eligible_required_event(event: HookEvent) -> bool {
-    ELIGIBLE_REQUIRED_EVENTS.contains(&event)
-}
+pub use crate::models::security_floor_flags::{
+    ELIGIBLE_REQUIRED_EVENTS, is_eligible_required_event,
+};
 
 /// Lowercase wire spelling of a `HookEvent` (e.g. `pre_store`) for operator
 /// surfaces. Falls back to the `Debug` form if serialization ever fails.

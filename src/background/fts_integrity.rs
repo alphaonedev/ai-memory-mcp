@@ -263,27 +263,16 @@ pub fn persist_verdict(db_path: &Path, outcome: Outcome, now_unix: i64) {
         Outcome::Corrupt => {
             let body = format!("{VERDICT_FILE_TAG} {VERDICT_FAILED} {now_unix}\n");
             if let Err(e) = std::fs::write(&path, body) {
-                tracing::warn!(
-                    target: TRACE_TARGET,
-                    path = %path.display(),
-                    error = %e,
-                    "could not persist the FAILED FTS verdict; this process still answers \
-                     503, but a restart would clear the verdict until the next check (#2630)"
-                );
+                const M_FTS_01: &str = "could not persist the FAILED FTS verdict; this process still answers 503, but a restart would clear the verdict until the next check (#2630)";
+                tracing::warn!(target: TRACE_TARGET, path = %path.display(), error = %e, "{M_FTS_01}");
             }
         }
         Outcome::Verified => {
             if let Err(e) = std::fs::remove_file(&path)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
-                tracing::warn!(
-                    target: TRACE_TARGET,
-                    path = %path.display(),
-                    error = %e,
-                    "could not clear the persisted FTS verdict after a passing check; \
-                     the next boot will adopt a stale failure and 503 until its first \
-                     check clears it (#2630)"
-                );
+                const M_FTS_02: &str = "could not clear the persisted FTS verdict after a passing check; the next boot will adopt a stale failure and 503 until its first check clears it (#2630)";
+                tracing::warn!(target: TRACE_TARGET, path = %path.display(), error = %e, "{M_FTS_02}");
             }
         }
         Outcome::Unavailable => {}
@@ -306,13 +295,8 @@ pub fn load_persisted_failure(db_path: &Path) -> Option<i64> {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
-            tracing::warn!(
-                target: TRACE_TARGET,
-                path = %path.display(),
-                error = %e,
-                "the persisted FTS verdict exists but could not be read; treating it as a \
-                 FAILURE (fail closed) until a fresh check completes (#2630)"
-            );
+            const M_FTS_03: &str = "the persisted FTS verdict exists but could not be read; treating it as a FAILURE (fail closed) until a fresh check completes (#2630)";
+            tracing::warn!(target: TRACE_TARGET, path = %path.display(), error = %e, "{M_FTS_03}");
             return Some(0);
         }
     };
@@ -329,12 +313,8 @@ pub fn load_persisted_failure(db_path: &Path) -> Option<i64> {
                 .unwrap_or(0),
         ),
         _ => {
-            tracing::warn!(
-                target: TRACE_TARGET,
-                path = %path.display(),
-                "the persisted FTS verdict is unrecognised; treating it as a FAILURE \
-                 (fail closed) until a fresh check completes (#2630)"
-            );
+            const M_FTS_04: &str = "the persisted FTS verdict is unrecognised; treating it as a FAILURE (fail closed) until a fresh check completes (#2630)";
+            tracing::warn!(target: TRACE_TARGET, path = %path.display(), "{M_FTS_04}");
             Some(0)
         }
     }
@@ -353,16 +333,8 @@ pub fn adopt_persisted_verdict(db_path: &Path, status: &IntegrityStatus) -> bool
         return false;
     };
     status.record_failure(at);
-    tracing::error!(
-        target: TRACE_TARGET,
-        path = %verdict_path(db_path).display(),
-        recorded_at = at,
-        "adopting a DURABLE failed FTS5 integrity verdict recorded by a previous process: \
-         /health answers 503 until a fresh check verifies the index. A restart does NOT \
-         clear this (#2630) — rebuild the index \
-         (`INSERT INTO memories_fts(memories_fts) VALUES('rebuild')`) and the next check \
-         clears it. The durable memory TEXT is intact; the index is derived and regenerable."
-    );
+    const M_FTS_05: &str = "adopting a DURABLE failed FTS5 integrity verdict recorded by a previous process: /health answers 503 until a fresh check verifies the index. A restart does NOT clear this (#2630) — rebuild the index (`INSERT INTO memories_fts(memories_fts) VALUES('rebuild')`) and the next check clears it. The durable memory TEXT is intact; the index is derived and regenerable.";
+    tracing::error!(target: TRACE_TARGET, path = %verdict_path(db_path).display(), recorded_at = at, "{M_FTS_05}");
     true
 }
 
@@ -396,18 +368,8 @@ pub fn adopt_persisted_verdict_if_enforceable(
         return adopt_persisted_verdict(db_path, status);
     }
     if let Some(at) = load_persisted_failure(db_path) {
-        tracing::warn!(
-            target: TRACE_TARGET,
-            env = ENV_INTERVAL_SECS,
-            path = %verdict_path(db_path).display(),
-            recorded_at = at,
-            "a previous process recorded a FAILED FTS5 integrity verdict, but the checker \
-             is DISABLED by configuration, so it is NOT being enforced and /health reports \
-             `fts_integrity: disabled`. The record is kept, not cleared — re-enable the \
-             cadence to have it adopted and re-verified. Keyword recall on this node may be \
-             served over a corrupt index; the durable memory TEXT is intact and the index \
-             is regenerable (#2630)."
-        );
+        const M_FTS_06: &str = "a previous process recorded a FAILED FTS5 integrity verdict, but the checker is DISABLED by configuration, so it is NOT being enforced and /health reports `fts_integrity: disabled`. The record is kept, not cleared — re-enable the cadence to have it adopted and re-verified. Keyword recall on this node may be served over a corrupt index; the durable memory TEXT is intact and the index is regenerable (#2630).";
+        tracing::warn!(target: TRACE_TARGET, env = ENV_INTERVAL_SECS, path = %verdict_path(db_path).display(), recorded_at = at, "{M_FTS_06}");
     }
     false
 }
@@ -424,21 +386,14 @@ pub fn run_once(conn: &rusqlite::Connection, status: &IntegrityStatus, now_unix:
         Err(e) => match classify_error(&e) {
             Outcome::Corrupt => {
                 status.record_failure(now_unix);
-                tracing::error!(
-                    target: TRACE_TARGET,
-                    error = %e,
-                    "FTS5 integrity check FAILED — the full-text index disagrees with the \
-                     memories table. Recall will silently miss rows until the index is rebuilt. \
-                     The durable memory TEXT is intact; the index is derived and regenerable."
-                );
+                const M_FTS_07: &str = "FTS5 integrity check FAILED — the full-text index disagrees with the memories table. Recall will silently miss rows until the index is rebuilt. The durable memory TEXT is intact; the index is derived and regenerable.";
+                tracing::error!(target: TRACE_TARGET, error = %e, "{M_FTS_07}");
                 Outcome::Corrupt
             }
             _ => {
-                tracing::warn!(
-                    target: TRACE_TARGET,
-                    error = %e,
-                    "FTS5 integrity check could not complete; the previous verdict is retained"
-                );
+                const M_FTS_08: &str =
+                    "FTS5 integrity check could not complete; the previous verdict is retained";
+                tracing::warn!(target: TRACE_TARGET, error = %e, "{M_FTS_08}");
                 Outcome::Unavailable
             }
         },
@@ -475,12 +430,9 @@ pub fn run_once_on_path(path: &Path, status: &IntegrityStatus, now_unix: i64) ->
             outcome
         }
         Err(e) => {
-            tracing::warn!(
-                target: TRACE_TARGET,
-                path = %path.display(),
-                error = %e,
-                "could not open a checker connection; the previous FTS verdict is retained"
-            );
+            const M_FTS_09: &str =
+                "could not open a checker connection; the previous FTS verdict is retained";
+            tracing::warn!(target: TRACE_TARGET, path = %path.display(), error = %e, "{M_FTS_09}");
             Outcome::Unavailable
         }
     }
@@ -499,12 +451,8 @@ pub fn run_once_on_path(path: &Path, status: &IntegrityStatus, now_unix: i64) ->
 pub fn spawn(db_path: PathBuf, status: Arc<IntegrityStatus>, interval: Duration) -> JoinHandle<()> {
     tokio::spawn(async move {
         if interval.as_secs() == 0 {
-            tracing::info!(
-                target: TRACE_TARGET,
-                env = ENV_INTERVAL_SECS,
-                "FTS5 integrity checker DISABLED by configuration; /health will report \
-                 `fts_integrity: disabled` rather than a pass"
-            );
+            const M_FTS_10: &str = "FTS5 integrity checker DISABLED by configuration; /health will report `fts_integrity: disabled` rather than a pass";
+            tracing::info!(target: TRACE_TARGET, env = ENV_INTERVAL_SECS, "{M_FTS_10}");
             return;
         }
         // v1.0.0 #2630 — a node that booted with a DURABLE failed verdict is
@@ -517,11 +465,8 @@ pub fn spawn(db_path: PathBuf, status: Arc<IntegrityStatus>, interval: Duration)
             .verdict_at(chrono::Utc::now().timestamp())
             .is_unhealthy()
         {
-            tracing::warn!(
-                target: TRACE_TARGET,
-                "booting with a durable FAILED FTS verdict; running the integrity check \
-                 immediately instead of waiting out the startup spread (#2630)"
-            );
+            const M_FTS_11: &str = "booting with a durable FAILED FTS verdict; running the integrity check immediately instead of waiting out the startup spread (#2630)";
+            tracing::warn!(target: TRACE_TARGET, "{M_FTS_11}");
         } else {
             tokio::time::sleep(initial_delay(interval, process_seed())).await;
         }

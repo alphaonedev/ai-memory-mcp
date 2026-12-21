@@ -69,3 +69,4 @@ docs/reference/ARCHITECTURE_REFERENCE.md src/store/types.rs::DEFAULT_MIN_CONNECT
 docs/reference/ARCHITECTURE_REFERENCE.md src/enterprise_federation_posture.rs:611                  #10749 pinned by 8262; composite evaluator moved to src/daemon_runtime/enterprise_posture.rs
 docs/reference/ARCHITECTURE_REFERENCE.md src/enterprise_federation_posture.rs::evaluate            #10749 pinned by 8262; moved to src/daemon_runtime/enterprise_posture.rs::evaluate
 docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md src/enterprise_federation_posture.rs:516    #10749 pinned by 8262; composite evaluator moved to src/daemon_runtime/enterprise_posture.rs
+docs/reference/ARCHITECTURE_REFERENCE.md src/federation/receive_auth.rs::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV #10749 pinned by 8262; lifted to src/models/security_floor_flags.rs (re-exported at original path)

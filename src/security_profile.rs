@@ -163,7 +163,7 @@ pub(crate) const KNOBS: &[KnobSpec] = &[
         meets_floor: secret_screen_meets_floor,
     },
     KnobSpec {
-        env: crate::storage::schema_guard::ENV_ALLOW_SCHEMA_AHEAD,
+        env: crate::models::vocab::ENV_ALLOW_SCHEMA_AHEAD,
         hard_value: "",
         meets_floor: schema_ahead_hatch_meets_floor,
     },
@@ -214,24 +214,24 @@ pub(crate) const KNOBS: &[KnobSpec] = &[
     // `require_sig`/`require_nonce`/`require_push_namespace_scope_enabled`/
     // `require_peer_enrollment_enabled` resolve through.
     KnobSpec {
-        env: crate::federation::signing::REQUIRE_SIG_ENV,
+        env: crate::models::security_floor_flags::REQUIRE_SIG_ENV,
         hard_value: "1",
-        meets_floor: crate::federation::receive_auth::flag_value_default_on,
+        meets_floor: crate::models::security_floor_flags::flag_value_default_on,
     },
     KnobSpec {
-        env: crate::federation::signing::REQUIRE_NONCE_ENV,
+        env: crate::models::security_floor_flags::REQUIRE_NONCE_ENV,
         hard_value: "1",
-        meets_floor: crate::federation::receive_auth::flag_value_default_on,
+        meets_floor: crate::models::security_floor_flags::flag_value_default_on,
     },
     KnobSpec {
-        env: crate::handlers::federation_signing_check::REQUIRE_PEER_ENROLLMENT_ENV,
+        env: crate::models::security_floor_flags::REQUIRE_PEER_ENROLLMENT_ENV,
         hard_value: "1",
-        meets_floor: crate::handlers::federation_signing_check::peer_enrollment_value_enabled,
+        meets_floor: crate::models::security_floor_flags::peer_enrollment_value_enabled,
     },
     KnobSpec {
-        env: crate::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
+        env: crate::models::security_floor_flags::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
         hard_value: "1",
-        meets_floor: crate::federation::receive_auth::flag_value_default_on,
+        meets_floor: crate::models::security_floor_flags::flag_value_default_on,
     },
     KnobSpec {
         env: "AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED",
@@ -279,7 +279,7 @@ pub(crate) const KNOBS: &[KnobSpec] = &[
         meets_floor: plaintext_peers_hatch_meets_floor,
     },
     KnobSpec {
-        env: crate::storage::ENV_DB_SYNCHRONOUS,
+        env: crate::models::security_floor_flags::ENV_DB_SYNCHRONOUS,
         hard_value: "FULL",
         meets_floor: synchronous_meets_floor,
     },
@@ -317,14 +317,14 @@ pub(crate) const KNOBS: &[KnobSpec] = &[
         meets_floor: permissions_mode_meets_floor,
     },
     KnobSpec {
-        env: crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN,
+        env: crate::models::security_floor_flags::ENV_GOVERNANCE_FAIL_OPEN,
         hard_value: "",
         meets_floor: governance_fail_open_hatch_meets_floor,
     },
     KnobSpec {
-        env: crate::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV,
+        env: crate::models::security_floor_flags::REQUIRE_POLICY_CURRENT_ENV,
         hard_value: "1",
-        meets_floor: crate::federation::receive_auth::flag_value_default_on,
+        meets_floor: crate::models::security_floor_flags::flag_value_default_on,
     },
     // #3201 — two federation escape hatches that the already-pinned
     // outer-transport gates do not cover. `REQUIRE_PEER_ENROLLMENT` is
@@ -338,7 +338,7 @@ pub(crate) const KNOBS: &[KnobSpec] = &[
     // `asi-hard` is the hole. The documented `standard` unset default
     // for cert-peer-binding stays Warn — only this pin tightens it.
     KnobSpec {
-        env: crate::handlers::federation_signing_check::ALLOW_UNENROLLED_PEERS_ENV,
+        env: crate::models::security_floor_flags::ALLOW_UNENROLLED_PEERS_ENV,
         hard_value: "",
         meets_floor: unenrolled_peers_hatch_meets_floor,
     },

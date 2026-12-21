@@ -269,12 +269,16 @@ pub use approval_depth::{
 pub mod a2a_tasks;
 /// #8341 - the `_agents` public-key projection every write funnel carries (v102).
 pub(crate) mod agent_projection;
+pub mod attest_v2_write;
+/// L3 SQLite transactional coordination-audit emitter (#7098 / #10749).
+pub mod coordination_audit;
+pub(crate) mod curator_reports_sqlite;
 pub mod embed_cas;
 pub mod embed_skip;
 /// v1.0.0 #3288 — sqlite half of the bounded, keyset-paged admin export.
 pub mod export_page;
 pub mod index_coverage;
-/// #1965 [P1] — corpus-lifecycle EXPIRE / EVICT / DISTILL contract: the
+/// v1.0.0 #1965 [P1] — corpus-lifecycle EXPIRE / EVICT / DISTILL contract: the
 /// spec + scoring layer that names the three bounded-growth transitions and
 /// classifies which one a candidate is under (mirrors the live gc / size_gc
 /// / consolidation triggers; changes no eviction behaviour).
@@ -284,12 +288,22 @@ pub mod lifecycle;
 /// in place of the per-write wall-clock guard those imports bypass.
 pub mod lineage_import;
 pub mod lockout;
+/// L3 no-follow opener wiring for first-boot loopback API key (#7251 / #10749).
+pub mod loopback_key_bootstrap;
 pub mod migration_meta;
 pub mod migrations;
 #[cfg(test)]
 mod migrations_attested_fixture_tests;
 pub mod model_attest;
 pub mod notify_dedup;
+pub mod operator_key_load;
+pub(crate) mod portability_link_restore_sqlite;
+pub(crate) mod portability_sqlite;
+pub mod signed_store_policy;
+/// L3 SQLite opener wiring for spawn-audit chokepoint (#1937 / #10749).
+pub mod spawn_audit;
+/// L3 SQLite record-stop actuation for swarm circuit-breaker trips (#10646 / #10749).
+pub mod swarm_guard_stop;
 // #4025 — federated approval committed only after its effect landed.
 mod pending_approve_execute_4025;
 pub mod pending_decision_sig_8542;
@@ -314,11 +328,15 @@ pub(crate) mod snapshot_file;
 // v1.0.0 #2445 — the schema DOWNGRADE guard (an OLDER binary must not
 // silently open and WRITE a NEWER database). Its own module so the pure
 // verdict is shared verbatim by the sqlite and postgres funnels.
+pub mod attest_admission;
 /// #4492 — sqlite reader for the bind-time chain-depth refusal.
 pub mod bind_chain_depth;
+pub mod hub_cache_audit;
 pub mod link_raise_attest_10410;
 /// #4356 — sqlite reader for the ancestor-owner bind gate.
 pub mod ns_standard_ancestor;
+pub mod object_owner;
+pub mod session_signer;
 pub use link_raise_attest_10410::{
     RaiseLinkAttestError, RaiseLinkAttestOutcome, RaiseLinkAttestRequest, RaiseLinkTestFault,
     raise_link_attestation, raise_link_attestation_with_fault,
@@ -329,12 +347,17 @@ use version_vector_10397::VersionVectorStampMode as VvMode;
 pub use version_vector_10397::{
     insert_with_conflict, insert_with_conflict_source_clock, insert_with_source_clock,
 };
+/// L3 SQLite wiring for deferred governance-audit draining (#10749 Wave 5-2).
+pub mod deferred_audit;
+/// L3 SQLite helper for recording forensic-sink outages (#4199, #10749 Wave 5-2).
+pub mod governance_audit_tail;
 pub mod schema_guard;
 /// v1.0.0 (#3113) — core-relation integrity for the migration ladder.
 /// The existence-probe arms in [`migrations::migrate`] skip when a
 /// ladder-only relation is absent; this module reports that skip instead
 /// of letting the tail stamp assert integrity controls that never ran.
 pub mod schema_integrity;
+pub(crate) mod sqlite_federation_helpers;
 /// v1.0.0 (#3510, extracted from #3508) — the ONE whole-database integrity
 /// verdict for a SQLite corpus. `PRAGMA integrity_check` silently degrades to
 /// a PARTIAL check whenever a root-less schema object (a VIEW, a virtual
@@ -342,10 +365,12 @@ pub mod schema_integrity;
 /// accounting SQLite then skips, so every surface that asks "is this database
 /// sound?" gets the same fail-closed answer.
 pub mod sqlite_integrity;
+pub mod sqlite_transcript_fetch;
 pub mod sync_seq;
 /// v1.0.0 #3675 — moves a `sync_state` row keyed by a RAW (credential-bearing)
 /// peer URL onto its allowlist-rendered key, cursors preserved, raw row deleted.
 pub mod sync_state_rekey;
+pub use governance_audit_tail::record_forensic_sink_unavailable;
 
 // #1802 S1 — itemized re-export shim for the extracted doctor module
 // (M-NO-GLOB-REEXPORTS: explicit list, so any accidental visibility
@@ -491,7 +516,7 @@ pub use pubkey_history::{
     prove_possession_with_conn, reap_expired_pubkey_bind_challenges,
 };
 pub(crate) use pubkey_history::{
-    LineageRebindStep, restore_lineage_bindings_no_tx, select_agent_pubkey_version_at,
+    restore_lineage_bindings_no_tx, select_agent_pubkey_version_at,
     strip_unproven_agent_pubkey_binding, validate_agent_pubkey_transition_time,
 };
 // Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_types`.
@@ -547,6 +572,11 @@ mod recall_hybrid;
 mod recall_hybrid_stages;
 mod recall_hybrid_telemetry;
 mod row_decode;
+#[cfg(feature = "sal")]
+pub(crate) mod sqlite_archive_read;
+pub(crate) mod sqlite_kg_bridges;
+pub(crate) mod sqlite_reflection_export;
+pub(crate) mod sqlite_transcripts;
 mod sync_health;
 mod taxonomy_fts;
 mod tokens;

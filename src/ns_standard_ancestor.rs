@@ -119,7 +119,7 @@ pub const PG_STANDARD_BIND_LOCK_KEY: &str = "ai_memory:namespace_meta:standard_b
 /// `governance` key absent or JSON `null` is [`AncestorLevel::NoPolicy`].
 #[must_use]
 pub fn classify_standard_metadata(metadata: &serde_json::Value) -> AncestorLevel {
-    use crate::storage::{StandardMetadata, classify_standard_metadata_value};
+    use crate::models::standard_metadata::{StandardMetadata, classify_standard_metadata_value};
     match classify_standard_metadata_value(metadata) {
         StandardMetadata::Corrupt(_) => AncestorLevel::Severed,
         StandardMetadata::NoGovernance => AncestorLevel::NoPolicy,
@@ -139,7 +139,9 @@ pub fn classify_standard_metadata(metadata: &serde_json::Value) -> AncestorLevel
 /// mapper would read it as `{}` ("no policy") and fail open.
 #[must_use]
 pub fn classify_standard_metadata_text(raw: &str) -> AncestorLevel {
-    use crate::storage::{StandardMetadata, classify_standard_metadata_text as shared};
+    use crate::models::standard_metadata::{
+        StandardMetadata, classify_standard_metadata_text as shared,
+    };
     match shared(raw) {
         StandardMetadata::Corrupt(_) => AncestorLevel::Severed,
         StandardMetadata::NoGovernance => AncestorLevel::NoPolicy,
@@ -229,7 +231,7 @@ pub fn set_admission(
         GoverningAncestor::Standard { owner: Some(o) } if o == caller => Ok(()),
         GoverningAncestor::Standard { owner: Some(_) } => {
             tracing::warn!(
-                target: crate::handlers::AUTHZ_TRACE_TARGET,
+                target: crate::models::layer_consts::AUTHZ_TRACE_TARGET,
                 "namespace-standard ancestor-owner refusal: first bind or unowned rebind on {namespace}: caller {caller} does not own the governing ancestor standard"
             );
             Err(SetRefusal::NotOwner)

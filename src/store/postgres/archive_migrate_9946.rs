@@ -10,7 +10,7 @@ use sqlx::Row;
 use super::{PostgresStore, seal_content_for_insert, to_store_err};
 use crate::embeddings::{decode_embedding_blob, encode_embedding_blob};
 use crate::models::{Tier, field_names};
-use crate::portability::read::ArchivedMemoryRow;
+use crate::store::sal_portability::dto_pure::ArchivedMemoryRow;
 use crate::store::{ArchiveImportOutcome, StoreError, StoreResult};
 
 fn parse_rfc3339_utc(field: &str, id: &str, value: &str) -> StoreResult<DateTime<Utc>> {
@@ -76,11 +76,13 @@ pub(super) async fn export_archived_page_pg(
             .try_get(field_names::ARCHIVE_REASON)
             .map_err(|e| to_store_err("export_archived_page archive_reason", e))?;
         let original_tier = row
-            .try_get::<Option<String>, _>(crate::portability::read::COL_ORIGINAL_TIER)
+            .try_get::<Option<String>, _>(
+                crate::store::sal_portability::dto_pure::COL_ORIGINAL_TIER,
+            )
             .unwrap_or(None)
             .and_then(|s| Tier::from_str(&s));
         let original_expires_at: Option<DateTime<Utc>> = row
-            .try_get(crate::portability::read::COL_ORIGINAL_EXPIRES_AT)
+            .try_get(crate::store::sal_portability::dto_pure::COL_ORIGINAL_EXPIRES_AT)
             .map_err(|e| to_store_err("export_archived_page original_expires_at", e))?;
         let emb_pg: Option<pgvector::Vector> = row
             .try_get("embedding")
@@ -151,7 +153,7 @@ pub(super) async fn import_archived_pg(
             parse_opt_rfc3339_utc(field_names::EXPIRES_AT, &mem.id, mem.expires_at.as_deref())?;
         let archived_at = parse_rfc3339_utc(field_names::ARCHIVED_AT, &mem.id, &row.archived_at)?;
         let original_expires_at = parse_opt_rfc3339_utc(
-            crate::portability::read::COL_ORIGINAL_EXPIRES_AT,
+            crate::store::sal_portability::dto_pure::COL_ORIGINAL_EXPIRES_AT,
             &mem.id,
             row.original_expires_at.as_deref(),
         )?;

@@ -499,11 +499,11 @@ fn hold_writer_for_test() {
     }
     // A test seam: a failure to create the marker only makes the test that
     // waits for it time out, it never changes what the writer does.
-    let _ = crate::storage::snapshot_file::write_replacing(
-        &dir.join(TEST_FORENSIC_WRITER_HELD_FILE),
-        "forensic writer held marker",
-        b"held\n",
-    );
+    if let Ok(mut f) =
+        super::forensic_io::open_for_append_line_aligned(&dir.join(TEST_FORENSIC_WRITER_HELD_FILE))
+    {
+        let _ = std::io::Write::write_all(&mut f, b"held\n");
+    }
     while hold.exists() {
         std::thread::sleep(TEST_HOLD_POLL);
     }

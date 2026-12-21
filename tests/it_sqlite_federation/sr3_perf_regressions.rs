@@ -376,8 +376,9 @@ fn sr3_1087_hnsw_search_caches_valid_ids() {
 #[test]
 fn sr3_1091_session_recency_uses_callback_membership() {
     let source = lf(include_str!("../../src/reranker.rs"));
+    let tracker_source = lf(include_str!("../../src/runtime_context/recall_tracker.rs"));
     assert!(
-        source.contains("pub fn with_recent_ids<R>("),
+        tracker_source.contains("pub fn with_recent_ids<R>("),
         "with_recent_ids callback API must exist post-#1091"
     );
     // The boost site (and its #10741 min_score core) must use the callback,

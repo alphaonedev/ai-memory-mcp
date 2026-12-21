@@ -27,7 +27,7 @@
 //! - with the variable unset nothing is installed and every write path runs
 //!   exactly as before;
 //! - there is no public constructor from raw key bytes: the only way in is
-//!   [`install_from_env`].
+//!   [`crate::storage::session_signer::install_from_env`].
 //!
 //! Key bytes are never logged or put in an error message.
 
@@ -89,9 +89,7 @@ pub const REFUSE_ALREADY_INSTALLED: &str =
 pub const REFUSE_UNSUPPORTED_PLATFORM: &str =
     "mcp session signer (#9926): signing key file custody checks require Unix; refusing to start";
 
-/// Prefix of every per-write refusal [`seal_sync`] returns.
-pub const SEAL_REFUSAL_PREFIX: &str =
-    "ATTESTATION_FAILED: mcp session signer (#9926) refused to sign this write";
+pub use crate::errors::session_signer_funnel::{SEAL_REFUSAL_PREFIX, SIDE_ROW_STRICT_REFUSAL};
 
 /// The one spelling of a per-write refusal: [`SEAL_REFUSAL_PREFIX`], then the reason.
 fn seal_refusal(reason: impl std::fmt::Display) -> String {
@@ -106,13 +104,15 @@ pub const REFUSE_SEAL_BOUND_LOOKUP: &str = "bound key lookup failed";
 pub const REFUSE_RESEAL_ROW_READ: &str = "merged row read failed";
 pub const REFUSE_RESEAL_PERSIST: &str = "persisting the seal failed";
 
-/// The process-global signer. Set at most once, by [`install_from_env`].
+/// The process-global signer. Set at most once, by
+/// [`crate::storage::session_signer::install_from_env`].
 static SESSION_SIGNER: OnceLock<SessionSigner> = OnceLock::new();
 
 /// The installed session signer: the session agent and its keypair.
 ///
 /// Fields are private and there is no constructor from raw bytes; the one
-/// way to obtain a `SessionSigner` is [`install_from_env`] followed by
+/// way to obtain a `SessionSigner` is
+/// [`crate::storage::session_signer::install_from_env`] followed by
 /// [`session_signer`] (CBC-03).
 pub struct SessionSigner {
     agent_id: String,
@@ -151,7 +151,8 @@ pub fn session_signer() -> Option<&'static SessionSigner> {
 }
 
 /// Lib-test-only: install `keypair` as the session signer of `agent_id`
-/// without the key-file checks of [`install_from_env`] (which reads an env
+/// without the key-file checks of
+/// [`crate::storage::session_signer::install_from_env`] (which reads an env
 /// var lib tests must not set). It covers ONLY `agent_id`, so every other
 /// lib test keeps the unkeyed path. Returns the installed signer's agent:
 /// a second call is a no-op that reports the first agent.
@@ -174,10 +175,6 @@ pub(crate) fn install_for_lib_test(agent_id: &str, keypair: AgentKeypair) -> &'s
 pub fn session_keypair() -> Option<AgentKeypair> {
     session_signer().map(|signer| signer.keypair.clone())
 }
-
-/// Refusal for a strict-mode write to a signed side row (offload blob, link)
-/// attributed to an agent the session signer does not cover (#10012).
-pub const SIDE_ROW_STRICT_REFUSAL: &str = "ATTESTATION_FAILED: mcp session signer (#10012): under AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1 a signed row attributed to an agent other than the session agent cannot be signed; refused";
 
 /// Which key signs a side row (offload blob, link) attributed to an agent
 /// (#10012, CBC-02/05).
@@ -317,22 +314,45 @@ pub enum SealOutcome {
     Refused(String),
 }
 
-/// Read the session-key file at boot and install the process-global signer.
-///
-/// `session_agent` is the resolved `AI_MEMORY_AGENT_ID`;
-/// `forward_configured` is whether the session forwards tool calls to a
-/// federation peer.
-///
-/// With the variable unset this is a no-op and returns `Ok(())`.
+/// L1 seam for row reads and row-attestation persistence during session-signer
+/// re-sealing (#10011, #10012), implemented for `rusqlite::Connection` in L3
+/// `crate::storage::session_signer`.
+pub trait SessionResealStore:
+    crate::identity::attest::SyncPubkeyLookup + crate::identity::attest::SyncAttestedWriteLedger
+{
+    /// Read any memory row (including quarantined/tombstoned rows) by `id`.
+    ///
+    /// # Errors
+    /// Propagates storage read failures.
+    fn get_any_memory(&self, id: &str) -> Result<Option<Memory>>;
+
+    /// Persist `attest_level` and `write_signature_b64` onto row `id`.
+    ///
+    /// # Errors
+    /// Propagates storage update failures.
+    fn set_memory_row_attestation(
+        &self,
+        id: &str,
+        attest_level: &str,
+        write_signature_b64: &str,
+    ) -> Result<()>;
+}
+
+/// Core of [`crate::storage::session_signer::install_from_env`]: read the
+/// session-key file at boot, verify it against the bound key (supplied by
+/// `lookup_bound`) and out-of-database trust anchor, install the
+/// process-global signer, and run `arm_conn` on the boot connection.
 ///
 /// # Errors
 ///
 /// One of the `REFUSE_*` reasons, verbatim, as a refusal; the `mcp` boot
 /// aborts before the stdio loop opens.
-pub fn install_from_env(
-    conn: &rusqlite::Connection,
+pub(crate) fn install_from_env_with<C: ?Sized>(
+    conn: &C,
     session_agent: Option<&str>,
     forward_configured: bool,
+    lookup_bound: impl FnOnce(&C, &str) -> Result<Option<String>>,
+    arm_conn: impl FnOnce(&C) -> Result<()>,
 ) -> Result<()> {
     let raw = match std::env::var(MCP_SIGNING_KEY_FILE_ENV) {
         Ok(raw) => raw,
@@ -354,7 +374,7 @@ pub fn install_from_env(
         .map_err(|reason| crate::errors::refusal(reason))?;
     let public = signing.verifying_key();
 
-    let bound = crate::db::agent_pubkey(conn, agent_id)
+    let bound = lookup_bound(conn, agent_id)
         .map_err(|_| crate::errors::refusal(REFUSE_BOUND_UNREADABLE))?;
     let Some(bound) = bound else {
         return Err(crate::errors::refusal(REFUSE_UNBOUND));
@@ -367,13 +387,13 @@ pub fn install_from_env(
     // #10171 (F2): admit the session key only when the out-of-database trust
     // anchor is usable AND holds this key as the agent's current key (never
     // admit a bound-but-unanchored key that would fail later as `Tampered`).
-    match crate::storage::row_attest::anchor::TrustAnchor::from_key_dir() {
-        crate::storage::row_attest::anchor::AnchorLoad::Anchored(anchor) => {
+    match crate::identity::row_attest_anchor::TrustAnchor::from_key_dir() {
+        crate::identity::row_attest_anchor::AnchorLoad::Anchored(anchor) => {
             if !anchor.holds_current_key(agent_id, &public) {
                 return Err(crate::errors::refusal(REFUSE_KEY_NOT_ANCHORED));
             }
         }
-        crate::storage::row_attest::anchor::AnchorLoad::Unanchored(why) => {
+        crate::identity::row_attest_anchor::AnchorLoad::Unanchored(why) => {
             return Err(crate::errors::refusal(format!(
                 "{REFUSE_ANCHOR_UNUSABLE}: {why}"
             )));
@@ -395,25 +415,7 @@ pub fn install_from_env(
         agent_id,
         "mcp session signer (#9926): installed; covered stdio writes are signed server-side"
     );
-    // #10040 — the boot connection gets the row-attestation funnel (every
-    // later `db::open` arms it too); boot refuses when it cannot arm. It is
-    // installed before the seal triggers so the seal check fires first
-    // (SQLite fires the most recently created trigger first).
-    match crate::storage::row_attest::sqlite::install(conn)
-        .map_err(|e| crate::errors::refusal(format!("{REFUSE_ROW_ATTEST_NOT_INSTALLED}: {e:#}")))?
-    {
-        crate::storage::row_attest::sqlite::ArmState::Armed => {}
-        crate::storage::row_attest::sqlite::ArmState::NoSigner
-        | crate::storage::row_attest::sqlite::ArmState::Refusing => {
-            return Err(crate::errors::refusal(REFUSE_ROW_ATTEST_NOT_INSTALLED));
-        }
-    }
-    // #10012 — the boot connection opened before the signer existed, so it
-    // gets the write-seal funnel here; every later `db::open` installs it.
-    match install_write_seal_funnel(conn)? {
-        FunnelState::Installed => Ok(()),
-        FunnelState::NoSigner => Err(crate::errors::refusal(REFUSE_FUNNEL_NOT_INSTALLED)),
-    }
+    arm_conn(conn)
 }
 
 /// The row-attestation funnel could not be armed on the boot connection
@@ -435,18 +437,18 @@ pub const REFUSE_ANCHOR_UNUSABLE: &str =
 pub const REFUSE_SEAL_UNANCHORED_PREFIX: &str =
     "ATTESTATION_FAILED: mcp session signer (#10012): trust anchor unusable";
 
-fn anchor_fault_refusal(why: &crate::storage::row_attest::anchor::Unanchored) -> String {
+fn anchor_fault_refusal(why: &crate::identity::row_attest_anchor::Unanchored) -> String {
     format!("{REFUSE_SEAL_UNANCHORED_PREFIX}: {why}")
 }
 
 #[path = "session_signer_funnel.rs"]
 mod funnel;
-pub(crate) use funnel::verify_row_seal;
+use funnel::row_owner;
 pub use funnel::{
     FunnelState, INVALID_ROW_TAG, PEEK_FN, REFUSE_FUNNEL_NOT_INSTALLED, RowRefusal, SealDefect,
-    StoredSealCheck, funnel_refusal, install_write_seal_funnel, verify_row_seal_with,
+    StoredSealCheck, funnel_refusal, verify_row_seal_with,
 };
-use funnel::{SessionAuthored, read_row, row_owner};
+pub(crate) use funnel::{SessionAuthored, install_write_seal_funnel_with, verify_row_seal};
 
 /// Open `path` once with `O_NOFOLLOW`, check the descriptor with `fstat` and
 /// read exactly [`SECRET_KEY_BYTES`] from it. Every intermediate buffer is
@@ -538,7 +540,15 @@ fn open_refusal(error: &std::io::Error) -> &'static str {
 ///
 /// Any failure returns [`SealOutcome::Refused`]; nothing falls back to
 /// `claimed`. The reason never carries key material.
-pub fn seal_sync(conn: &rusqlite::Connection, mem: &mut Memory, agent_id: &str) -> SealOutcome {
+pub fn seal_sync<
+    C: crate::identity::attest::SyncPubkeyLookup
+        + crate::identity::attest::SyncAttestedWriteLedger
+        + ?Sized,
+>(
+    conn: &C,
+    mem: &mut Memory,
+    agent_id: &str,
+) -> SealOutcome {
     let Some(signer) = session_signer().filter(|signer| signer.covers(agent_id)) else {
         return SealOutcome::UnsignedOtherAgent;
     };
@@ -590,8 +600,12 @@ const fn require_attested(level: AttestLevel, site: SealSite) -> Result<(), &'st
 type StampStep =
     fn(&mut Memory, &str, Option<&str>, Option<&[u8]>, bool) -> anyhow::Result<AttestLevel>;
 
-fn seal_with(
-    conn: &rusqlite::Connection,
+fn seal_with<
+    C: crate::identity::attest::SyncPubkeyLookup
+        + crate::identity::attest::SyncAttestedWriteLedger
+        + ?Sized,
+>(
+    conn: &C,
     mem: &mut Memory,
     signer: &SessionSigner,
 ) -> std::result::Result<Sealed, String> {
@@ -603,8 +617,12 @@ fn seal_with(
     )
 }
 
-fn seal_with_stamp(
-    conn: &rusqlite::Connection,
+fn seal_with_stamp<
+    C: crate::identity::attest::SyncPubkeyLookup
+        + crate::identity::attest::SyncAttestedWriteLedger
+        + ?Sized,
+>(
+    conn: &C,
     mem: &mut Memory,
     signer: &SessionSigner,
     stamp: StampStep,
@@ -624,7 +642,7 @@ fn seal_with_stamp(
             );
             REFUSE_SEAL_SIGNING.to_string()
         })?;
-    let bound = crate::db::agent_pubkey(conn, &signer.agent_id).map_err(|e| {
+    let bound = conn.lookup_agent_pubkey(&signer.agent_id).map_err(|e| {
         tracing::error!(
             agent_id = %signer.agent_id,
             error = %e,
@@ -676,7 +694,7 @@ pub struct Resealed;
 /// content (#10011, #10012).
 ///
 /// The merge runs on a connection armed with the write-seal funnel
-/// ([`install_write_seal_funnel`]), whose AFTER UPDATE trigger already
+/// ([`crate::storage::session_signer::install_write_seal_funnel`]), whose AFTER UPDATE trigger already
 /// re-sealed the merged row when, and only when, its prior seal was the
 /// session's own and intact. This never signs: it proves the stored row now
 /// verifies under the session key. A merge into a row whose prior seal was
@@ -693,15 +711,18 @@ pub struct Resealed;
 /// [`MERGE_UNSEALED_PRIOR_REFUSAL`] when the stored row does not verify under
 /// the session key; a reason starting with [`SEAL_REFUSAL_PREFIX`] when the
 /// row or the bound key cannot be read.
-pub fn reseal_row_sync(
-    conn: &rusqlite::Connection,
+pub fn reseal_row_sync<C: SessionResealStore + ?Sized>(
+    conn: &C,
     id: &str,
     agent_id: &str,
 ) -> std::result::Result<Resealed, String> {
     let Some(signer) = session_signer().filter(|signer| signer.covers(agent_id)) else {
         return Err(MERGE_RESEAL_REFUSAL.to_string());
     };
-    let row = read_row(conn, id)?;
+    let row = conn
+        .get_any_memory(id)
+        .map_err(|e| format!("{SEAL_REFUSAL_PREFIX}: written row read failed: {e}"))?
+        .ok_or_else(|| format!("{SEAL_REFUSAL_PREFIX}: the written row is gone"))?;
     if !row_owner(&row).is_some_and(|agent| signer.covers(agent)) {
         return Err(MERGE_UNSEALED_PRIOR_REFUSAL.to_string());
     }
@@ -716,8 +737,8 @@ pub fn reseal_row_sync(
 
 /// Sign row `id` as stored with the session key. Only the funnel calls it,
 /// and only with a [`SessionAuthored`] proof that the bytes are this call's.
-fn reseal_with(
-    conn: &rusqlite::Connection,
+pub(crate) fn reseal_with<C: SessionResealStore + ?Sized>(
+    conn: &C,
     id: &str,
     signer: &SessionSigner,
     _authored: SessionAuthored,
@@ -725,8 +746,8 @@ fn reseal_with(
     reseal_with_stamp(conn, id, signer, crate::identity::attest::stamp_attestation)
 }
 
-fn reseal_with_stamp(
-    conn: &rusqlite::Connection,
+fn reseal_with_stamp<C: SessionResealStore + ?Sized>(
+    conn: &C,
     id: &str,
     signer: &SessionSigner,
     stamp: StampStep,
@@ -736,7 +757,8 @@ fn reseal_with_stamp(
 
     // `get_any`: a quarantined or tombstoned row still has an owner and a
     // stored envelope to seal (#10012); `get` would hide it.
-    let mut row = crate::db::get_any(conn, id)
+    let mut row = conn
+        .get_any_memory(id)
         .map_err(|e| {
             tracing::error!(
                 agent_id = %signer.agent_id,
@@ -774,7 +796,7 @@ fn reseal_with_stamp(
             );
             REFUSE_SEAL_SIGNING.to_string()
         })?;
-    let bound = crate::db::agent_pubkey(conn, &signer.agent_id).map_err(|e| {
+    let bound = conn.lookup_agent_pubkey(&signer.agent_id).map_err(|e| {
         tracing::error!(
             agent_id = %signer.agent_id,
             row_id = %id,
@@ -804,21 +826,16 @@ fn reseal_with_stamp(
     }
     crate::validate::validate_metadata(&row.metadata)
         .map_err(|e| format!("persisting the seal failed: {e}"))?;
-    crate::storage::row_attestation::set_row_attestation(
-        conn,
-        id,
-        AttestLevel::AgentAttested.as_str(),
-        &signature_b64,
-    )
-    .map_err(|e| {
-        tracing::error!(
-            agent_id = %signer.agent_id,
-            row_id = %id,
-            error = %e,
-            "mcp session signer (#10011): persisting the seal failed"
-        );
-        REFUSE_RESEAL_PERSIST.to_string()
-    })?;
+    conn.set_memory_row_attestation(id, AttestLevel::AgentAttested.as_str(), &signature_b64)
+        .map_err(|e| {
+            tracing::error!(
+                agent_id = %signer.agent_id,
+                row_id = %id,
+                error = %e,
+                "mcp session signer (#10011): persisting the seal failed"
+            );
+            REFUSE_RESEAL_PERSIST.to_string()
+        })?;
     Ok(Resealed)
 }
 

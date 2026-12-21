@@ -516,7 +516,7 @@ pub(crate) fn handle_store(
     )?;
     guard_probe.disarm();
     if let Some(snap) = crate::swarm_guard::global_guard().record_write(&guard_ns, guard_tokens) {
-        crate::swarm_guard::emit_trip_audit_sqlite(conn, &snap);
+        crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(conn, &snap);
     }
     if federation_forward_url.is_none() {
         crate::write_receipt::WriteDurability::sqlite(conn)
@@ -659,7 +659,7 @@ fn handle_store_inner(
     let presented_v2 =
         crate::identity::attest_v2::parse_presented(params).map_err(|e| e.to_string())?;
     let incoming = if let Some(v2) = presented_v2 {
-        crate::identity::attest_v2::stamp_v2_sync(conn, &mut mem, &agent_id, &v2)
+        crate::storage::attest_v2_write::stamp_v2_sync(conn, &mut mem, &agent_id, &v2)
             .map_err(|e| crate::mcp::error_text::mcp_foreign_err("parse_presented", e))?;
         IncomingAttestation::CallerSigned
     } else {

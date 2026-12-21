@@ -23,7 +23,7 @@ use crate::models::{Memory, field_names};
 use crate::validate;
 
 /// L5 — cap on auto-tag output rows.
-const AUTO_TAG_MAX_TAGS: usize = 8;
+use crate::models::runtime_types::AUTO_TAG_MAX_TAGS;
 
 /// Request body for `POST /api/v1/auto_tag`.
 ///

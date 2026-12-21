@@ -57,7 +57,7 @@ pub(super) async fn verify_and_admit_signed_pg(
     mem.created_at = signed_created_at.to_string();
     let signer_screen_mode =
         crate::identity::signed_store_policy::parse_signer_screen_mode(headers);
-    let attest_level = match crate::identity::signed_store_policy::verify_signed_store_async(
+    let attest_level = match crate::storage::signed_store_policy::verify_signed_store_async(
         store,
         mem,
         agent_id,
@@ -147,7 +147,7 @@ pub(super) fn verify_and_admit_signed_sqlite(
     mem.created_at = signed_created_at.to_string();
     let signer_screen_mode =
         crate::identity::signed_store_policy::parse_signer_screen_mode(headers);
-    let attest_level = match crate::identity::signed_store_policy::verify_signed_store_sync(
+    let attest_level = match crate::storage::signed_store_policy::verify_signed_store_sync(
         conn,
         mem,
         agent_id,

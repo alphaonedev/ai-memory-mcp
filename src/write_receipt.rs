@@ -25,6 +25,12 @@ pub const QUORUM_N_FIELD: &str = "quorum_n";
 /// (#3555).
 pub const QUORUM_REQUIRED_FIELD: &str = "quorum_required";
 
+/// Canonical `fsync_cadence` label when fsync is disabled (pm-v3.1 literal gate).
+pub(crate) const FSYNC_CADENCE_OFF: &str = "never (OS write-back only)";
+
+/// Canonical `fsync_cadence` label for per-commit fsync (pm-v3.1 literal gate).
+pub(crate) const FSYNC_CADENCE_PER_COMMIT: &str = "per-commit";
+
 /// Evidence declared in a write response. Never persisted on a memory row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WriteDurability {
@@ -47,15 +53,6 @@ impl std::fmt::Display for WriteDurability {
 }
 
 impl WriteDurability {
-    /// Observe the live SQLite connection, never the configured default.
-    ///
-    /// # Errors
-    /// Fails if the synchronous PRAGMA cannot be read or is unrecognised.
-    pub fn sqlite(conn: &rusqlite::Connection) -> Result<Self> {
-        let level = crate::storage::live_synchronous(conn)?;
-        Ok(Self::local(level.fsync_cadence()))
-    }
-
     /// #3670 — the write committed but its durability could not be observed
     /// (a refusing or unreachable backend). Report that honestly instead of
     /// faulting a successful write or asserting a class nobody measured.
@@ -69,7 +66,7 @@ impl WriteDurability {
         }
     }
 
-    fn local(fsync: &str) -> Self {
+    pub(crate) fn local(fsync: &str) -> Self {
         Self {
             durability_class: crate::models::sentinels::DURABILITY_CLASS_LOCAL_ONLY.to_owned(),
             fsync: fsync.to_owned(),
@@ -91,9 +88,9 @@ impl WriteDurability {
             bail!("unrecognised PostgreSQL synchronous_commit setting");
         }
         let cadence = match (fsync, synchronous_commit) {
-            ("off", _) => "never (OS write-back only)",
+            ("off", _) => FSYNC_CADENCE_OFF,
             ("on", "off") => "asynchronous WAL flush",
-            ("on", "local" | "on" | "remote_write" | "remote_apply") => "per-commit",
+            ("on", "local" | "on" | "remote_write" | "remote_apply") => FSYNC_CADENCE_PER_COMMIT,
             _ => bail!("unrecognised PostgreSQL commit durability settings"),
         };
         Ok(Self::local(cadence))

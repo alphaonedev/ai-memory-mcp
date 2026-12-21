@@ -104,7 +104,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FILE,
     ),
     ("src/cli/schema_init.rs", 1, 2, WHY_READ_ONLY),
-    ("src/confidence/calibrate.rs", 0, 1, WHY_TEST_FIXTURE),
+    (
+        concat!("src", "/confidence/calibrate_tests.rs"),
+        1,
+        1,
+        WHY_TEST_FILE,
+    ),
     ("src/confidence/decay.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/confidence/shadow.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/cost/mod.rs", 0, 2, WHY_TEST_FIXTURE),

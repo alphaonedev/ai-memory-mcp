@@ -240,13 +240,13 @@ impl EditSource {
 
     /// #1600 — default edit-source for an UPDATE whose caller omitted
     /// `edit_source`, derived from the resolved caller agent id: ids
-    /// under [`crate::identity::sentinels::AI_AGENT_ID_PREFIX`]
+    /// under [`crate::models::sentinels::AI_AGENT_ID_PREFIX`]
     /// (`ai:…`) default to [`EditSource::Agent`]; every other shape
     /// (`host:…`, `anonymous:…`, bare operator ids) keeps the
     /// historical [`EditSource::Human`] default.
     #[must_use]
     pub fn default_for_agent_id(agent_id: &str) -> Self {
-        if agent_id.starts_with(crate::identity::sentinels::AI_AGENT_ID_PREFIX) {
+        if agent_id.starts_with(crate::models::sentinels::AI_AGENT_ID_PREFIX) {
             Self::Agent
         } else {
             Self::Human

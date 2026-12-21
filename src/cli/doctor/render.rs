@@ -20,8 +20,8 @@ use std::path::Path;
 /// (the doctor's job is to surface the same diagnostic the MCP server
 /// would, not to crash with a stack trace) — those exit code 2.
 pub fn run_tokens(args: TokensArgs, out: &mut CliOutput<'_>) -> Result<i32> {
+    use crate::mcp::tool_sizes as sizes;
     use crate::profile::{Family, Profile};
-    use crate::sizes;
 
     // Resolve the hypothetical profile. Default to `core` since that
     // is what v0.6.4 ships and what the operator wants to see savings

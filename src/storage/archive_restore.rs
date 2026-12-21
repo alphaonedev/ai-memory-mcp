@@ -631,7 +631,7 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
         // caller context); ownership gating already happened on the
         // SELECT above.
         let candidate = load_archived_as_memory(conn, id)?;
-        if !crate::visibility::caller_owns_for_mutation(
+        if !crate::identity::owner_stamp::caller_owns_for_mutation(
             &candidate,
             caller,
             true,

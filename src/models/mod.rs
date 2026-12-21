@@ -2,39 +2,63 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod action;
+pub mod agent_notified;
+pub mod attest_level;
+pub mod attest_rank;
 pub mod audit;
 pub mod audit_stage;
 pub mod capture_turn;
 pub mod checkpoint;
+pub mod cli_output;
+pub(crate) mod cluster_gate;
 pub mod config_defaults;
 pub(crate) mod config_section_types;
 pub mod crdt_field_clock;
 pub mod crdt_merge;
 pub mod crdt_primitives;
+pub mod decision_provider;
+pub mod default_namespace;
 pub mod dequarantine;
+pub mod eviction_event;
+pub(crate) mod federation_store_dto;
 pub mod field_names;
 pub mod fts_integrity_status;
+pub mod governance_refusal;
 pub mod layer_consts;
 pub mod link;
 pub mod mcp_names;
+pub mod mcp_site_labels;
 pub mod memory;
+pub mod memory_delta;
 pub mod namespace;
+pub mod owner_stamp;
+pub mod peer_posture;
 pub(crate) mod protocol_names;
+pub mod pubkey_history;
 pub mod recall_filters;
 pub mod recall_request;
 pub mod record_stop_consts;
 pub mod reflection;
+pub mod reflection_boost;
+pub mod reflection_cap;
 pub mod replicated_version;
 pub mod routine;
+pub mod runtime_types;
 pub(crate) mod sal_pure;
+pub mod security_floor_flags;
 pub mod sentinels;
 pub mod signal;
+pub mod signed_event;
 pub mod skill;
+pub(crate) mod snapshot_durability;
+pub mod storage_dtos;
 pub mod subsystem_consts;
 pub mod tag;
 pub mod tokens;
 pub mod tool_names;
+pub mod url_schemes;
 pub(crate) mod vocab;
+pub mod wake_hub_allowlist;
 pub mod write_clock;
 
 #[allow(unused_imports)]
@@ -64,6 +88,9 @@ pub use routine::*;
 pub use signal::*;
 #[allow(unused_imports)]
 pub use tag::*;
+
+/// L0 bound governance-standard metadata classifier (#4285 / #4356 / #10749).
+pub mod standard_metadata;
 
 pub const MAX_CONTENT_SIZE: usize = 65_536;
 

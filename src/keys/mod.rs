@@ -17,4 +17,5 @@
 //! REFUSES BEFORE ANY WRITE. [`roles::plan`] is pure and is the one decision
 //! site; [`roles::execute`] only carries out a plan.
 
+pub(crate) mod owner_custody;
 pub mod roles;

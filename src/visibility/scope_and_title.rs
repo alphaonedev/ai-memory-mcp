@@ -125,12 +125,12 @@ pub struct TitleSlotFacts {
 /// RESTORE may write into an own tombstone, in place.
 #[must_use]
 pub fn title_slot_disposition(
-    arm: crate::storage::InsertConflictArm,
+    arm: crate::models::storage_dtos::InsertConflictArm,
     incoming_id: &str,
     facts: &TitleSlotFacts,
 ) -> TitleSlotDisposition {
     use crate::models::TitleSlotAdmission;
-    use crate::storage::InsertConflictArm;
+    use crate::models::storage_dtos::InsertConflictArm;
     if let Some((holder_id, admission)) = &facts.holder {
         return match admission {
             TitleSlotAdmission::Refused => TitleSlotDisposition::Refuse { named: None },
@@ -421,52 +421,6 @@ pub fn namespace_read_scope_admits(caller: &str, namespace: &str) -> bool {
         .any(|prefix| namespace_subtree_contains(prefix, namespace))
 }
 
-/// #1786 — ownership predicate for MUTATION gating (delete / update / promote /
-/// link). Returns `true` when `caller` may MUTATE `mem`. This is the canonical
-/// twin of the HTTP `handlers::parity::require_caller_owns_memory` gate, lifted
-/// here so the MCP mutation surface (which calls raw `db::*` and historically
-/// skipped the owner check that HTTP + the postgres SAL enforce) inherits the
-/// IDENTICAL semantics:
-///
-///   * a SELF-OWNED row (`agent_id == caller`) is mutable;
-///   * the `daemon` principal bypasses (curator / internal);
-///   * when `allow_inbox`, the inbox recipient (`target_agent_id == caller`)
-///     of a row that is NOT unstamped may mutate (mirrors the HTTP delete-side
-///     `allow_inbox=true`);
-///   * an UNSTAMPED row (missing / null / `""` `agent_id` — the ONE
-///     definition in [`crate::identity::owner_stamp::OwnerStamp`], #3124) is
-///     decided by [`crate::identity::owner_stamp::admit_unstamped`]: admitted
-///     with a WARN + counter under `AI_MEMORY_UNSTAMPED_MUTATION=warn` (the
-///     default, the pre-#3124 outcome of every sqlite funnel), refused under
-///     `refuse`;
-///   * a MALFORMED (non-string) `agent_id` is never matched and never admitted
-///     as unstamped (pre-#3124 the `as_str()` read treated it as unstamped and
-///     mutable by anyone).
-///
-/// Every other row — one owned by a DIFFERENT, named agent — is refused.
-/// `site` labels the funnel on the #3124 observability counter. NOTE:
-/// `agent_id` is a CLAIMED identity, so this gate's strength is bounded by
-/// caller attestation (#48) — it closes the unstamped/cross-id gap, not
-/// impersonation by a caller who claims the owner's id.
-#[must_use]
-pub fn caller_owns_for_mutation(
-    mem: &Memory,
-    caller: &str,
-    allow_inbox: bool,
-    site: crate::identity::owner_stamp::MutationSite,
-) -> bool {
-    if caller == crate::models::sentinels::DAEMON_PRINCIPAL {
-        return true;
-    }
-    crate::identity::owner_stamp::metadata_admits_mutation(
-        &mem.metadata,
-        &mem.id,
-        caller,
-        allow_inbox,
-        site,
-    )
-}
-
 // ---------------------------------------------------------------------------
 // #3176 / #3758 — the namespace-standard mutation gate (SET and CLEAR)
 // ---------------------------------------------------------------------------
@@ -577,7 +531,7 @@ pub fn namespace_standard_mutation_admission(
                 && owner != caller =>
         {
             tracing::warn!(
-                target: crate::handlers::AUTHZ_TRACE_TARGET,
+                target: crate::models::layer_consts::AUTHZ_TRACE_TARGET,
                 "namespace-standard owner-gate refusal: {} on {namespace}: caller {caller} != owner {owner}",
                 op.label()
             );

@@ -395,7 +395,7 @@ fn chokepoint_emits_via_seeded_db_path() {
     // seeder in this binary (the OnceLock is first-writer-wins), so the path is
     // deterministic.
     let (_dir, path) = fresh_db("seeded");
-    spawn_audit::seed_spawn_audit_db_path(&path);
+    ai_memory::storage::spawn_audit::seed_spawn_audit_db_path(&path);
     let _cmd = spawn_audit::audited_command("true", CALLER_CLI_WRAP_AGENT);
     let conn = ai_memory::db::open(&path).expect("reopen");
     assert!(

@@ -269,7 +269,7 @@ snapshot ([#2444](https://github.com/alphaonedev/ai-memory-mcp/issues/2444)).
 Export `AI_MEMORY_STORE_URL_FILE` (or `AI_MEMORY_STORE_URL`) in the environment of
 any backup cron on a host that might be re-pointed at Postgres, so the command
 fails loudly on the day it is: `backup` resolves the store from those channels
-itself (`src/cli/backup.rs:1112`). Do not expand the variable onto the command line
+itself (`src/cli/backup.rs:427`). Do not expand the variable onto the command line
 through the `--store-url` flag: the shell puts the expanded value, password included, in argv
 (the resolver ignores the flag when either channel is set, `src/store_url.rs:137`).
 
@@ -581,7 +581,7 @@ Operator overrides:
 
 The vector-clock merge handles concurrent writes via standard
 CRDT-lite semantics (`src/federation/vector_clock.rs`). The
-[`enforce_local_cap_on_derived`](../src/federation/reflection_bookkeeping.rs)
+[`enforce_local_cap_on_derived`](../src/models/federation_store_dto.rs)
 function is the additional
 v0.7.0 guard against depth-cap laundering across peers — even if a
 sending peer's `max_reflection_depth` is higher, the receiving peer

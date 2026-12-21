@@ -8,12 +8,12 @@
 //! 1. Fail-closed prior-state read (`SELECT ... FOR UPDATE` on `memories`,
 //!    `archived_memories`, `agent_pubkey_history`, `agent_lineage`, and
 //!    `signed_events` witnesses) validated by the ONE pure backend-agnostic
-//!    [`crate::portability::lineage_rebind::validate_prior_state_for_agent`].
+//!    [`crate::store::sal_portability::lineage_rebind_pure::validate_prior_state_for_agent`].
 //! 2. Byte-preserved staging of `signed_events` witnesses and `agent_lineage`
 //!    records (identical-or-refuse on PK / composite PK; `created_at` anchored
 //!    to `not_before`).
 //! 3. Verified-head rebind planning via the ONE pure
-//!    [`crate::portability::lineage_rebind::plan_verified_lineage_rebind`]
+//!    [`crate::store::sal_portability::lineage_rebind_pure::plan_verified_lineage_rebind`]
 //!    (destination `RecoveryPolicy` bar, `#10027` V-1..V-6, L-4), replayed
 //!    through `append_pubkey_version_tx` and projected onto `_agents` from the
 //!    open `agent_pubkey_history` row.
@@ -26,8 +26,8 @@ use std::collections::{BTreeSet, HashMap};
 use super::{PostgresStore, pg_store_prepare, to_store_err};
 use crate::identity::lineage::{LineageCheck, RecoveryPolicy};
 use crate::models::{AGENTS_NAMESPACE, Memory, agent_registration_title, field_names};
-use crate::portability::dto::{LineageDto, SignedEventDto};
-use crate::portability::lineage_rebind::{
+use crate::store::sal_portability::dto_pure::{LineageDto, SignedEventDto};
+use crate::store::sal_portability::lineage_rebind_pure::{
     DestinationAgentState, PriorLineage, evaluate_staged_lineage_verdict,
     plan_verified_lineage_rebind, rebind_kept, validate_prior_state_for_agent,
 };

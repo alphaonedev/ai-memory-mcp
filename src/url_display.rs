@@ -286,7 +286,7 @@ pub(crate) fn store_url_is_ambiguous(url: &str) -> bool {
 /// (OWNERSHIP-15): a multi-byte char inside the prefix window is a `None`.
 #[must_use]
 pub fn strip_sqlite_scheme(url: &str) -> Option<&str> {
-    let prefix = crate::store_url::SQLITE_URL_SCHEME;
+    let prefix = crate::models::url_schemes::SQLITE_URL_SCHEME;
     url.get(..prefix.len())
         .filter(|head| head.eq_ignore_ascii_case(prefix))
         .and_then(|_| url.get(prefix.len()..))

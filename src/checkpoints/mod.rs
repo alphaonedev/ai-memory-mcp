@@ -21,6 +21,8 @@ use crate::identity::keypair::AgentKeypair;
 use crate::models::{Checkpoint, CheckpointState, ConditionType};
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub(crate) mod reserved_kind;
+
 /// Canonical checkpoint-resolution attestation helpers (re-exported from L1
 /// `crate::identity::checkpoint_attest` so callers stay compatible).
 pub(crate) use crate::identity::checkpoint_attest::resolution_signable;
@@ -80,77 +82,23 @@ pub fn store_resolution_attestation(
 /// the certified posture the daemon signs as before (advisory single-node dev).
 pub use crate::store::sal_workflows::withhold_daemon_signature;
 
-/// SELECT column list for the `checkpoints` table, in the canonical order
-/// [`row_to_checkpoint`] expects. One definition shared by every checkpoint
-/// read.
-pub const CHECKPOINT_SELECT_SQL: &str = "SELECT id, namespace, title, condition_type, condition, \
-     state, created_by, resolved_by, resolution, resolution_note, signature, resolver_pubkey, \
-     created_at, deadline_at, resolved_at, metadata FROM checkpoints";
+pub use crate::models::checkpoint::CHECKPOINT_SELECT_SQL;
 
 pub use crate::store::sal_sql_consts::{SQL_AND_STATE_EQ, SQL_ORDER_BY_CREATED_DESC_LIMIT};
 
-/// Map a `rusqlite` row (the [`CHECKPOINT_SELECT_SQL`] column order) to a
-/// [`Checkpoint`].
-///
-/// # Errors
-/// Propagates the `rusqlite` column-access error.
-pub fn row_to_checkpoint(r: &rusqlite::Row<'_>) -> rusqlite::Result<Checkpoint> {
-    Ok(Checkpoint {
-        id: r.get(0)?,
-        namespace: r.get(1)?,
-        title: r.get(2)?,
-        condition_type: ConditionType::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
-        condition: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or(serde_json::Value::Null),
-        state: CheckpointState::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
-        created_by: r.get(6)?,
-        resolved_by: r.get(7)?,
-        resolution: r.get(8)?,
-        resolution_note: r.get(9)?,
-        // The `signature` / `resolver_pubkey` columns are nullable BLOB —
-        // read as `Option<Vec<u8>>` and collapse NULL to an empty vec so a
-        // pre-resolution (unattested) row round-trips without a column-type
-        // error. INSERT always writes a non-NULL (possibly empty) vec.
-        signature: r.get::<_, Option<Vec<u8>>>(10)?.unwrap_or_default(),
-        resolver_pubkey: r.get::<_, Option<Vec<u8>>>(11)?.unwrap_or_default(),
-        created_at: r.get(12)?,
-        deadline_at: r.get(13)?,
-        resolved_at: r.get(14)?,
-        metadata: serde_json::from_str(&r.get::<_, String>(15)?).unwrap_or(serde_json::Value::Null),
-    })
-}
+pub use crate::signed_events::checkpoint_sql::row_to_checkpoint;
 
 /// Insert a checkpoint. Returns the checkpoint id.
 ///
 /// # Errors
 /// Propagates the `rusqlite` insert error.
 pub fn insert(conn: &Connection, cp: &Checkpoint) -> rusqlite::Result<String> {
-    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
-    conn.execute(
-        "INSERT INTO checkpoints \
-            (id, namespace, title, condition_type, condition, state, created_by, \
-             resolved_by, resolution, resolution_note, signature, resolver_pubkey, \
-             created_at, deadline_at, resolved_at, metadata) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-        params![
-            cp.id,
-            cp.namespace,
-            cp.title,
-            cp.condition_type.as_str(),
-            cp.condition.to_string(),
-            cp.state.as_str(),
-            cp.created_by,
-            cp.resolved_by,
-            cp.resolution,
-            cp.resolution_note,
-            cp.signature,
-            cp.resolver_pubkey,
-            cp.created_at,
-            cp.deadline_at,
-            cp.resolved_at,
-            cp.metadata.to_string(),
-        ],
-    )?;
-    Ok(cp.id.clone())
+    crate::storage::record_stop::ensure_live_schema_gate_registered();
+    crate::signed_events::checkpoint_sql::insert_gated(
+        conn,
+        cp,
+        crate::storage::record_stop::write_gate_err_to_rusqlite,
+    )
 }
 
 /// Fetch a checkpoint by id. `None` when absent.
@@ -499,7 +447,7 @@ pub fn apply_inbound_resolution(
     // unresolvable row PROPAGATES, never a silent "no local row" pass.
     let stored_kind_ns = inbound_checkpoint_stored_kind_ns(conn, &incoming.id)?;
     let stored_ref = stored_kind_ns.as_ref().map(|(k, ns)| (*k, ns.as_str()));
-    if !crate::federation::receive_auth::inbound_checkpoint_kind_authorized(
+    if !reserved_kind::inbound_checkpoint_kind_authorized(
         incoming.condition_type,
         &incoming.namespace,
         stored_ref,

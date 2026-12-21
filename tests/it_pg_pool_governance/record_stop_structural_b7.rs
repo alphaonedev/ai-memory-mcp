@@ -434,6 +434,16 @@ fn skip_path(rel: &str) -> bool {
         || rel.starts_with("src/offload/")
         || rel.starts_with("src/observations/")
         || rel.starts_with("src/portability/")
+        // Phase 3A (#10749): pure SQLite helpers lifted out of portability/
+        // and transcripts/ into storage/.
+        || matches!(
+            rel.strip_prefix(concat!("src", "/storage/")),
+            Some(
+                "portability_link_restore_sqlite.rs"
+                    | "portability_sqlite.rs"
+                    | "sqlite_transcripts.rs"
+            )
+        )
         || rel.starts_with("src/erasure/")
         || rel.starts_with("src/governance/")
         || rel.starts_with("src/handlers/")

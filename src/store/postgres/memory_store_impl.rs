@@ -157,10 +157,10 @@ impl crate::store::MemoryStoreCore for PostgresStore {
         &self,
         ctx: &CallerContext,
         link: &MemoryLink,
-        gates: crate::portability::link_restore::LinkRestoreGates,
-        tally: &mut crate::portability::link_restore::LinkAdmission,
+        gates: crate::store::sal_portability::link_restore_pure::LinkRestoreGates,
+        tally: &mut crate::store::sal_portability::link_restore_pure::LinkAdmission,
         warnings: &mut Vec<String>,
-    ) -> StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
+    ) -> StoreResult<crate::store::sal_portability::link_restore_pure::LinkRestoreOutcome> {
         self.restore_link_inner(ctx, link, gates, tally, warnings)
             .await
     }
@@ -247,7 +247,7 @@ impl crate::store::MemoryStoreBatchEmbed for PostgresStore {
         &self,
         ctx: &CallerContext,
         apply: bool,
-    ) -> StoreResult<crate::curator::reports::PruneReport> {
+    ) -> StoreResult<crate::store::sal_curator_reports::PruneReport> {
         self.prune_curator_reports_inner(ctx, apply).await
     }
 
@@ -1261,7 +1261,7 @@ impl crate::store::MemoryStoreArchivePortability for PostgresStore {
         &self,
         ctx: &CallerContext,
         ids: &[String],
-    ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+    ) -> StoreResult<Vec<crate::store::sal_portability_dto::AtomColumnsDto>> {
         crate::store::require_atom_columns_admin(ctx, crate::store::OP_READ_ATOM_COLUMNS)?;
         crate::store::postgres_atom_columns::read(&self.pool, ids).await
     }
@@ -1269,8 +1269,8 @@ impl crate::store::MemoryStoreArchivePortability for PostgresStore {
     async fn apply_atom_columns(
         &self,
         ctx: &CallerContext,
-        entries: &[crate::portability::dto::AtomColumnsDto],
-    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        entries: &[crate::store::sal_portability_dto::AtomColumnsDto],
+    ) -> StoreResult<crate::store::sal_portability_dto::AtomColumnsApplied> {
         crate::store::require_atom_columns_admin(ctx, "apply_atom_columns")?;
         crate::store::postgres_atom_columns::apply(&self.pool, entries).await
     }
@@ -1438,13 +1438,13 @@ impl crate::store::MemoryStoreArchivePortability for PostgresStore {
         namespace: Option<&str>,
         limit: usize,
         offset: usize,
-    ) -> StoreResult<Vec<crate::portability::read::ArchivedMemoryRow>> {
+    ) -> StoreResult<Vec<crate::store::sal_portability::dto_pure::ArchivedMemoryRow>> {
         archive_migrate_9946::export_archived_page_pg(self, namespace, limit, offset).await
     }
 
     async fn import_archived(
         &self,
-        rows: &[crate::portability::read::ArchivedMemoryRow],
+        rows: &[crate::store::sal_portability::dto_pure::ArchivedMemoryRow],
     ) -> StoreResult<ArchiveImportOutcome> {
         self.gate_record_stop().await?;
         archive_migrate_9946::import_archived_pg(self, rows).await
@@ -1674,7 +1674,7 @@ impl crate::store::MemoryStoreCognition for PostgresStore {
         &self,
         namespace: &str,
         content: &str,
-    ) -> StoreResult<crate::transcripts::storage::Transcript> {
+    ) -> StoreResult<crate::store::sal_transcript::Transcript> {
         crate::store::postgres_parity::store_transcript(&self.pool, namespace, content).await
     }
 
@@ -1770,7 +1770,7 @@ impl crate::store::MemoryStoreCognition for PostgresStore {
     async fn get_reflection_origin(
         &self,
         id: &str,
-    ) -> StoreResult<Option<crate::federation::reflection_bookkeeping::ReflectionOrigin>> {
+    ) -> StoreResult<Option<crate::store::ReflectionOrigin>> {
         self.get_reflection_origin_inner(id).await
     }
 

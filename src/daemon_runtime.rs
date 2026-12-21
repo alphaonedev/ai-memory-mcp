@@ -97,9 +97,10 @@ pub use constants::FatalShutdownError;
 use dispatch_core::dispatch_core_command;
 use dispatch_ops::dispatch_ops_command;
 pub use governance_hooks::governance_fail_open_on_error;
+#[cfg(test)]
+pub(crate) use governance_hooks::governance_fail_open_value_enabled;
 pub(crate) use governance_hooks::{
-    ENV_GOVERNANCE_FAIL_OPEN, governance_fail_open_value_enabled,
-    install_governance_pre_action_hook, install_governance_pre_write_hook,
+    ENV_GOVERNANCE_FAIL_OPEN, install_governance_pre_action_hook, install_governance_pre_write_hook,
 };
 #[cfg(feature = "sal")]
 pub use maintenance_tick_10009::pg_maintenance_tick;
@@ -214,7 +215,7 @@ pub async fn run(
     // spawn downstream (git namespace probe, nvidia-smi GPU probe, `wrap`
     // agent launch, hook exec) has a live audit target. Idempotent; a spawn
     // that fires before any seed (none do on this path) skips gracefully.
-    crate::spawn_audit::seed_spawn_audit_db_path(&db_path);
+    crate::storage::spawn_audit::seed_spawn_audit_db_path(&db_path);
     // v1.0.0 #1961 (R23/R7) + #2386 — the posture ENFORCEMENT (which pins
     // every unset fail-closed knob via `std::env::set_var`) runs in the
     // SYNCHRONOUS pre-runtime phase of the binary's `fn main()`
@@ -572,6 +573,13 @@ fn spawn_postgres_maintenance_loop_if_enabled(
         archive_on_gc,
         archive_max_days,
     );
+}
+
+/// Resolve a federation per-item signature flag (`AI_MEMORY_FED_REQUIRE_WRITE_SIG`
+/// / `AI_MEMORY_FED_REQUIRE_SIGNAL_SIG`) via `federation::receive_auth`.
+#[must_use]
+pub fn resolve_federation_sig_flag(raw: Option<&str>, default_on: bool) -> bool {
+    crate::federation::receive_auth::resolve_fed_sig_flag_value(raw, default_on)
 }
 
 #[cfg(test)]

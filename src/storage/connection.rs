@@ -20,11 +20,11 @@ pub use self::pragmas_and_triggers::SQL_FN_RFC3339_EPOCH_MICROS;
 use self::pragmas_and_triggers::{
     apply_check_constraint_triggers, register_valid_time_functions, scrub_open_error,
 };
+pub(crate) use self::synchronous::PRAGMA_SYNCHRONOUS;
 pub use self::synchronous::{
     DEFAULT_DB_SYNCHRONOUS, DURABILITY_CLASS_LOCAL_ONLY, ENV_DB_SYNCHRONOUS, ResolvedSynchronous,
     SynchronousLevel, SynchronousSource, db_synchronous, live_synchronous, resolved_synchronous,
 };
-pub(crate) use self::synchronous::{PRAGMA_SYNCHRONOUS, resolve_synchronous_value};
 use self::write_txn::PRAGMA_BUSY_TIMEOUT;
 pub use self::write_txn::{
     NoWaitWriteTxn, SQL_ROLLBACK, StoreBusyRefusal, WriteTxn, ensure_autocommit, in_write_txn,
@@ -478,6 +478,7 @@ fn apply_pre_guard_pragmas(conn: &Connection) -> Result<()> {
 /// Called AFTER the schema guard passes in [`open`] and [`open_armed`] so a
 /// refused open never mutates a non-WAL database header (`#9942`).
 fn apply_writer_pragmas(conn: &Connection) -> Result<()> {
+    crate::storage::record_stop::ensure_live_schema_gate_registered();
     conn.pragma_update(None, "journal_mode", "WAL")?;
     // v1.0.0 #1961 (R23/R7) — resolved `PRAGMA synchronous`. Default
     // `NORMAL` (perf posture); `AI_MEMORY_DB_SYNCHRONOUS=FULL` upgrades to
@@ -683,7 +684,7 @@ fn arm_session_write_seal(conn: &Connection) -> Result<()> {
         | crate::storage::row_attest::sqlite::ArmState::NoSigner
         | crate::storage::row_attest::sqlite::ArmState::Refusing => {}
     }
-    match crate::identity::session_signer::install_write_seal_funnel(conn)
+    match crate::storage::session_signer::install_write_seal_funnel(conn)
         .context("mcp session signer write-seal funnel (#10012)")?
     {
         crate::identity::session_signer::FunnelState::Installed
@@ -878,6 +879,7 @@ fn open_keyed(
     flags: rusqlite::OpenFlags,
     context: &'static str,
 ) -> Result<Connection> {
+    crate::storage::record_stop::ensure_live_schema_gate_registered();
     let conn = Connection::open_with_flags(path, flags)
         .map_err(|e| scrub_open_error(e, path))
         .context(context)?;

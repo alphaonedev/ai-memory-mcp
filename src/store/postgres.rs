@@ -250,8 +250,8 @@ mod tests_part7;
 #[cfg(test)]
 mod tests_support;
 
-use crate::federation::inbound_taint::InboundTaintOp;
 use crate::models::ConfidenceSource;
+use crate::models::federation_store_dto::InboundTaintOp;
 use crate::models::memory::EFFECTIVE_CONFIDENCE_PG_SQL;
 pub use governance_chain_4477::list_over_depth_chains_pg; // #4715 doctor census
 pub use governance_corrupt_4285::list_corrupt_governance_standards_pg;

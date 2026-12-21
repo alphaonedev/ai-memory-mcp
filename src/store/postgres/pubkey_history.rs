@@ -86,7 +86,7 @@ impl PostgresStore {
                     .map(|(_, key, _, superseded)| (key.as_str(), superseded.is_none())),
             )
             .map_err(|(_err, cause)| StoreError::PermissionDenied {
-                action: crate::handlers::BIND_AGENT_PUBKEY_ACTION.to_string(),
+                action: crate::models::layer_consts::BIND_AGENT_PUBKEY_ACTION.to_string(),
                 target: agent_id.to_string(),
                 reason: cause.audit_reason().to_string(),
             })? {

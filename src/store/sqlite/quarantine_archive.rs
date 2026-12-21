@@ -431,7 +431,7 @@ impl SqliteStore {
             // #10409 — match `PostgresStore::export_links` (L-1): omit `"unsigned"`
             // while preserving non-unsigned levels so both backends emit identical
             // link shapes (`db::export_links` keeps `attest_level: None` for L-8).
-            crate::portability::link_restore::export_links_with_attestation(conn).map_err(box_err)
+            crate::storage::portability_sqlite::export_links_with_attestation(conn).map_err(box_err)
         })
         .await
     }
@@ -445,7 +445,7 @@ impl SqliteStore {
         let ids = ids.to_vec();
         self.with_read(move |conn| {
             let ids = ids.as_slice();
-            crate::portability::atom_columns::read(conn, ids).map_err(box_err)
+            crate::storage::portability_sqlite::atom_columns_read(conn, ids).map_err(box_err)
         })
         .await
     }
@@ -462,8 +462,9 @@ impl SqliteStore {
             // ONE BEGIN IMMEDIATE transaction for the whole sidecar: a refusal
             // drops the guard (ROLLBACK) and leaves every column as it was.
             let txn = crate::storage::connection::WriteTxn::begin(conn).map_err(box_err)?;
-            let applied = crate::portability::atom_columns::apply(conn, entries, &|_| true)
-                .map_err(|e| crate::store::atom_columns_store_err(&e))?;
+            let applied =
+                crate::storage::portability_sqlite::atom_columns_apply(conn, entries, &|_| true)
+                    .map_err(|e| crate::store::atom_columns_store_err(&e))?;
             txn.commit().map_err(box_err)?;
             Ok(applied)
         })
@@ -479,7 +480,7 @@ impl SqliteStore {
         use std::collections::{HashMap, HashSet};
 
         use crate::models::{GovernanceDecision, field_names};
-        use crate::portability::{atom_columns, link_restore};
+        use crate::store::sal_portability::atom_columns_pure as atom_columns;
 
         let crate::store::AdminImportRequest {
             caller,
@@ -511,7 +512,7 @@ impl SqliteStore {
             let prior_lineage = if agent_lineage.is_empty() {
                 Vec::new()
             } else {
-                crate::portability::lineage_rebind::sqlite_prior_lineage_state(conn, &agent_lineage)
+                crate::storage::portability_sqlite::sqlite_prior_lineage_state(conn, &agent_lineage)
                     .map_err(|e| StoreError::IntegrityFailed {
                         detail: e.to_string(),
                     })?
@@ -572,13 +573,15 @@ impl SqliteStore {
                     ));
                     continue;
                 }
-                crate::portability::import::normalise_import_overlay(&mut mem, false);
+                crate::store::sal_portability::dto_pure::normalise_import_overlay(&mut mem, false);
                 if let Err(e) = crate::validate::RequestValidator::validate_memory(&mem) {
-                    errors
-                        .push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
+                    errors.push(
+                        crate::store::sal_bulk_row_error::sanitize_bulk_row_error(&e.to_string())
+                            .to_string(),
+                    );
                     continue;
                 }
-                if crate::portability::import::quarantine_if_unverified_import(
+                if crate::store::sal_portability::dto_pure::quarantine_if_unverified_import(
                     &mut mem,
                     quarantine_unverified,
                 ) {
@@ -591,7 +594,7 @@ impl SqliteStore {
                     .unwrap_or(caller.as_str());
                 let payload_for_pending =
                     serde_json::to_value(&mem).unwrap_or_else(|_| serde_json::json!({}));
-                if let Err(reason) = crate::mcp::consult_pre_governance_decision_gate(
+                if let Err(reason) = crate::store::sal_hooks::consult_pre_governance_decision_gate(
                     &mem.namespace,
                     "store",
                     agent_id,
@@ -643,12 +646,12 @@ impl SqliteStore {
                         continue;
                     }
                 }
-                match atom_columns::in_row_savepoint(conn, || {
+                match crate::storage::portability_sqlite::in_row_savepoint(conn, || {
                     let before = match db::get(conn, &mem.id)? {
                         None => None,
                         Some(existing) => Some((
                             !db::imported_row_diverges(&existing, &mem),
-                            atom_columns::columns_all_null(conn, &mem.id)?,
+                            crate::storage::portability_sqlite::columns_all_null(conn, &mem.id)?,
                         )),
                     };
                     let stored = db::insert_with_source_clock(conn, &mem)?;
@@ -677,18 +680,22 @@ impl SqliteStore {
                     }
                     Err(e) => {
                         errors.push(
-                            crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string(),
+                            crate::store::sal_bulk_row_error::sanitize_bulk_row_error(
+                                &e.to_string(),
+                            )
+                            .to_string(),
                         );
                     }
                 }
             }
 
-            let (link_receipt, landed_links) = link_restore::restore_links_on_conn(
-                conn,
-                links,
-                &caller,
-                crate::handlers::sanitize_bulk_row_error,
-            );
+            let (link_receipt, landed_links) =
+                crate::storage::portability_link_restore_sqlite::restore_links_on_conn(
+                    conn,
+                    links,
+                    &caller,
+                    crate::store::sal_bulk_row_error::sanitize_bulk_row_error,
+                );
 
             let mut atoms_absent = None;
             if !atom_entries.is_empty() {
@@ -698,9 +705,12 @@ impl SqliteStore {
                         detail: refused.reason,
                     });
                 }
-                let applied =
-                    atom_columns::apply(conn, &atom_entries, &|id| atom_written.contains(id))
-                        .map_err(|e| crate::store::atom_columns_store_err(&e))?;
+                let applied = crate::storage::portability_sqlite::atom_columns_apply(
+                    conn,
+                    &atom_entries,
+                    &|id| atom_written.contains(id),
+                )
+                .map_err(|e| crate::store::atom_columns_store_err(&e))?;
                 atoms_absent = Some(applied.parents_absent);
             }
 
@@ -709,7 +719,7 @@ impl SqliteStore {
                     (0, 0, Vec::new())
                 } else {
                     let (staged, _, rebound, _, warnings) =
-                        crate::portability::lineage_rebind::sqlite_stage_and_rebind_lineage(
+                        crate::storage::portability_sqlite::sqlite_stage_and_rebind_lineage(
                             conn,
                             &prior_lineage,
                             &claimed_agent_memories,
@@ -747,7 +757,7 @@ impl SqliteStore {
     ) -> StoreResult<crate::store::LineageImportOutcome> {
         self.with_write(move |conn| {
             let import_txn = crate::storage::connection::WriteTxn::begin(conn).map_err(box_err)?;
-            let prior = crate::portability::lineage_rebind::sqlite_prior_lineage_state(
+            let prior = crate::storage::portability_sqlite::sqlite_prior_lineage_state(
                 conn,
                 &req.agent_lineage,
             )
@@ -770,7 +780,7 @@ impl SqliteStore {
                 }
             }
             let (agent_lineage_staged, signed_events_staged, rebound, lineage_verdict, warnings) =
-                crate::portability::lineage_rebind::sqlite_stage_and_rebind_lineage(
+                crate::storage::portability_sqlite::sqlite_stage_and_rebind_lineage(
                     conn,
                     &prior,
                     &claimed_memories,

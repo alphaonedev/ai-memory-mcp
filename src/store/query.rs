@@ -256,12 +256,12 @@ pub struct AdminImportRequest {
     /// Links to restore inside the same transaction.
     pub links: Vec<MemoryLink>,
     /// Optional `memory_atom_columns[]` sidecar entries (already bundle-checked).
-    pub atom_entries: Vec<crate::portability::dto::AtomColumnsDto>,
+    pub atom_entries: Vec<crate::store::sal_portability_dto::AtomColumnsDto>,
     /// #10402 — Optional `agent_lineage` records to stage & verify atomically
     /// inside the same transaction (empty when omitted).
-    pub agent_lineage: Vec<crate::portability::dto::LineageDto>,
+    pub agent_lineage: Vec<crate::store::sal_portability::dto_pure::LineageDto>,
     /// #10402 — Optional `signed_events` witness rows accompanying `agent_lineage`.
-    pub signed_events: Vec<crate::portability::dto::SignedEventDto>,
+    pub signed_events: Vec<crate::store::sal_portability::dto_pure::SignedEventDto>,
     /// #10646 (`G-16`) — Quarantine imported rows lacking verified `agent_attested` provenance.
     pub quarantine_unverified: bool,
 }
@@ -276,7 +276,7 @@ pub struct AdminImportOutcome {
     /// Links landed (for post-commit federation fan-out).
     pub landed_links: Vec<MemoryLink>,
     /// Link restoration receipt (applied / lowered / relabeled / skipped / warnings).
-    pub link_receipt: crate::portability::link_restore::LinkReceipt,
+    pub link_receipt: crate::store::sal_portability::link_restore_pure::LinkReceipt,
     /// Per-row non-fatal errors (validation, governance deny, forged sig, insert error).
     pub errors: Vec<String>,
     /// Rows parked pending governance approval.
@@ -284,7 +284,7 @@ pub struct AdminImportOutcome {
     /// Count of unproven `_agents` pubkey bindings stripped (#3464).
     pub pubkey_bindings_stripped: usize,
     /// Absent `atom_of` parents summary when `atom_entries` was non-empty (#10411).
-    pub atoms_absent: Option<crate::portability::atom_columns::AtomParentsAbsent>,
+    pub atoms_absent: Option<crate::store::sal_portability_dto::AtomParentsAbsent>,
     /// #10402 — Number of `agent_lineage` rows staged when `agent_lineage` was provided.
     pub agent_lineage_staged: usize,
     /// #10402 — Number of `_agents` key bindings rebound from verified `agent_lineage`.
@@ -307,9 +307,9 @@ pub struct LineageImportRequest {
     /// from a verified `agent_lineage` chain walk).
     pub memories: Vec<Memory>,
     /// Raw `agent_lineage` DTOs to stage byte-for-byte.
-    pub agent_lineage: Vec<crate::portability::dto::LineageDto>,
+    pub agent_lineage: Vec<crate::store::sal_portability::dto_pure::LineageDto>,
     /// Raw `signed_events` witness rows carrying the lineage payload hashes.
-    pub signed_events: Vec<crate::portability::dto::SignedEventDto>,
+    pub signed_events: Vec<crate::store::sal_portability::dto_pure::SignedEventDto>,
 }
 
 /// #10402 — Result of one committed [`crate::store::MemoryStoreArchivePortability::import_lineage`] transaction.

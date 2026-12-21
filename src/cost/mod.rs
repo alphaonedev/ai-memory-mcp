@@ -763,7 +763,7 @@ pub fn record_write_sqlite(conn: &Connection, mem: &Memory, memory_id: &str) {
 }
 
 fn try_record_write(conn: &Connection, mem: &Memory, memory_id: &str) -> rusqlite::Result<()> {
-    let tokens = clamp_tokens(crate::storage::count_memory_tokens(mem));
+    let tokens = clamp_tokens(crate::models::tokens::count_memory_tokens(mem));
     let now = now_rfc3339();
     // #10733 (PERF-4B): coalesce the two scope upserts into one WriteTxn when
     // called standalone in autocommit; when invoked inside `insert_inner`'s
@@ -801,7 +801,7 @@ fn try_record_recall(conn: &Connection, results: &[(Memory, f64)]) -> rusqlite::
     let mut agg: std::collections::BTreeMap<(&str, &str), (i64, i64)> =
         std::collections::BTreeMap::new();
     for (mem, _score) in results {
-        let tokens = clamp_tokens(crate::storage::count_memory_tokens(mem));
+        let tokens = clamp_tokens(crate::models::tokens::count_memory_tokens(mem));
         accumulate(&mut agg, SCOPE_NAMESPACE, &mem.namespace, tokens);
         accumulate(&mut agg, SCOPE_LINEAGE, &mem.id, tokens);
     }
@@ -864,7 +864,7 @@ fn derive_namespace_recall(conn: &Connection, namespace: &str) -> (i64, i64) {
         for content in rows {
             acc.0 = acc
                 .0
-                .saturating_add(clamp_tokens(crate::storage::count_tokens_cl100k(&content?)));
+                .saturating_add(clamp_tokens(crate::models::tokens::count_tokens_cl100k(&content?)));
             acc.1 = acc.1.saturating_add(1);
         }
         Ok(acc)
@@ -895,7 +895,9 @@ fn derive_ids_recall(conn: &Connection, ids: &std::collections::BTreeSet<String>
         for content in rows {
             acc.0 = acc
                 .0
-                .saturating_add(clamp_tokens(crate::storage::count_tokens_cl100k(&content?)));
+                .saturating_add(clamp_tokens(crate::models::tokens::count_tokens_cl100k(
+                    &content?,
+                )));
             acc.1 = acc.1.saturating_add(1);
         }
         Ok(acc)
@@ -924,7 +926,7 @@ fn derive_all_namespace_recall(
             let entry = map.entry(ns).or_insert((0_i64, 0_i64));
             entry.0 = entry
                 .0
-                .saturating_add(clamp_tokens(crate::storage::count_tokens_cl100k(&content)));
+                .saturating_add(clamp_tokens(crate::models::tokens::count_tokens_cl100k(&content)));
             entry.1 = entry.1.saturating_add(1);
         }
         Ok(map)

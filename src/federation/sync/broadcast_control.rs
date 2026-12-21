@@ -101,10 +101,9 @@ pub async fn broadcast_action_transition_quorum(
                 tracker.lock().await.record_id_drift(peer_id);
             }
             Ok(Some(Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))))) => {
-                tracing::warn!(
-                    "federation: action-transition peer {peer_id} failed for {}: {reason}",
-                    op.action_id
-                );
+                const M_BC01: &str = "federation: action-transition peer";
+                let id = &op.action_id;
+                tracing::warn!("{M_BC01} {peer_id} failed for {id}: {reason}");
                 explicit_failures.push((peer_id, reason));
             }
             Ok(Some(Err(e))) => {
@@ -122,9 +121,9 @@ pub async fn broadcast_action_transition_quorum(
             while let Some(res) = joins.join_next().await {
                 if let Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))) = res
                 {
-                    tracing::debug!(
-                        "federation: post-quorum action-transition peer {peer_id} did not ack: {reason}"
-                    );
+                    const M_BC02: &str = "federation: post-quorum action-transition peer";
+                    const M_NOACK: &str = "did not ack:";
+                    tracing::debug!("{M_BC02} {peer_id} {M_NOACK} {reason}");
                 }
             }
         });
@@ -237,10 +236,9 @@ pub async fn broadcast_checkpoint_resolution_quorum(
                 tracker.lock().await.record_id_drift(peer_id);
             }
             Ok(Some(Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))))) => {
-                tracing::warn!(
-                    "federation: checkpoint-resolution peer {peer_id} failed for {}: {reason}",
-                    checkpoint.id
-                );
+                const M_BC03: &str = "federation: checkpoint-resolution peer";
+                let id = &checkpoint.id;
+                tracing::warn!("{M_BC03} {peer_id} failed for {id}: {reason}");
                 explicit_failures.push((peer_id, reason));
             }
             Ok(Some(Err(e))) => {
@@ -258,9 +256,9 @@ pub async fn broadcast_checkpoint_resolution_quorum(
             while let Some(res) = joins.join_next().await {
                 if let Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))) = res
                 {
-                    tracing::debug!(
-                        "federation: post-quorum checkpoint-resolution peer {peer_id} did not ack: {reason}"
-                    );
+                    const M_BC04: &str = "federation: post-quorum checkpoint-resolution peer";
+                    const M_NOACK: &str = "did not ack:";
+                    tracing::debug!("{M_BC04} {peer_id} {M_NOACK} {reason}");
                 }
             }
         });
@@ -357,10 +355,9 @@ pub async fn broadcast_signal_create_quorum(
                 tracker.lock().await.record_id_drift(peer_id);
             }
             Ok(Some(Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))))) => {
-                tracing::warn!(
-                    "federation: signal peer {peer_id} failed for {}: {reason}",
-                    signal.id
-                );
+                const M_BC05: &str = "federation: signal peer";
+                let id = &signal.id;
+                tracing::warn!("{M_BC05} {peer_id} failed for {id}: {reason}");
                 explicit_failures.push((peer_id, reason));
             }
             Ok(Some(Err(e))) => {
@@ -378,9 +375,9 @@ pub async fn broadcast_signal_create_quorum(
             while let Some(res) = joins.join_next().await {
                 if let Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))) = res
                 {
-                    tracing::debug!(
-                        "federation: post-quorum signal peer {peer_id} did not ack: {reason}"
-                    );
+                    const M_BC06: &str = "federation: post-quorum signal peer";
+                    const M_NOACK: &str = "did not ack:";
+                    tracing::debug!("{M_BC06} {peer_id} {M_NOACK} {reason}");
                 }
             }
         });
@@ -478,10 +475,9 @@ pub async fn broadcast_namespace_meta_quorum(
                 tracker.lock().await.record_id_drift(peer_id);
             }
             Ok(Some(Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))))) => {
-                tracing::warn!(
-                    "federation: namespace_meta peer {peer_id} failed for {}: {reason}",
-                    entry.namespace
-                );
+                const M_BC07: &str = "federation: namespace_meta peer";
+                let ns = &entry.namespace;
+                tracing::warn!("{M_BC07} {peer_id} failed for {ns}: {reason}");
                 explicit_failures.push((peer_id, reason));
             }
             Ok(Some(Err(e))) => {
@@ -499,9 +495,9 @@ pub async fn broadcast_namespace_meta_quorum(
             while let Some(res) = joins.join_next().await {
                 if let Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))) = res
                 {
-                    tracing::debug!(
-                        "federation: post-quorum namespace_meta peer {peer_id} did not ack: {reason}"
-                    );
+                    const M_BC08: &str = "federation: post-quorum namespace_meta peer";
+                    const M_NOACK: &str = "did not ack:";
+                    tracing::debug!("{M_BC08} {peer_id} {M_NOACK} {reason}");
                 }
             }
         });
@@ -603,10 +599,8 @@ pub async fn broadcast_namespace_meta_clear_quorum(
                 tracker.lock().await.record_id_drift(peer_id);
             }
             Ok(Some(Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))))) => {
-                tracing::warn!(
-                    "federation: namespace_meta_clear peer {peer_id} failed for [{}]: {reason}",
-                    target_id
-                );
+                const M_BC09: &str = "federation: namespace_meta_clear peer";
+                tracing::warn!("{M_BC09} {peer_id} failed for [{target_id}]: {reason}");
                 explicit_failures.push((peer_id, reason));
             }
             Ok(Some(Err(e))) => {
@@ -624,9 +618,9 @@ pub async fn broadcast_namespace_meta_clear_quorum(
             while let Some(res) = joins.join_next().await {
                 if let Ok((peer_id, AckOutcome::Fail(reason) | AckOutcome::Throttled(reason))) = res
                 {
-                    tracing::debug!(
-                        "federation: post-quorum namespace_meta_clear peer {peer_id} did not ack: {reason}"
-                    );
+                    const M_BC10: &str = "federation: post-quorum namespace_meta_clear peer";
+                    const M_NOACK: &str = "did not ack:";
+                    tracing::debug!("{M_BC10} {peer_id} {M_NOACK} {reason}");
                 }
             }
         });

@@ -14,55 +14,10 @@ use crate::storage::ConflictMode;
 /// pm-v3.1 no-hardcoded-literals).
 pub(super) const IMPORT_TRACE_TARGET: &str = "portability::import";
 
-/// #10646 (`G-16`) — metadata key recording why an imported row landed
-/// [`crate::models::LifecycleState::Quarantined`].
-pub const IMPORT_QUARANTINE_REASON_KEY: &str = "quarantine_reason";
-
-/// #10646 (`G-16`) — structured quarantine reason stamped on unverified
-/// imported rows when `--quarantine-unverified` / `quarantine_unverified` is enabled.
-pub const IMPORT_QUARANTINE_REASON_UNVERIFIED: &str = "import_unverified";
-
-/// #10646 (`G-16`) — strip untrusted inbound node-local containment overlays
-/// (`contaminated` / `quarantined` + `metadata.contamination`) on import unless
-/// the operator explicitly requested preserving source state (`preserve_overlay`).
-pub fn normalise_import_overlay(mem: &mut crate::models::Memory, preserve_overlay: bool) -> bool {
-    if preserve_overlay {
-        return false;
-    }
-    crate::models::crdt_merge::normalise_inbound_node_local_overlay(mem)
-}
-
-/// #10646 (`G-16`) — quarantine an imported row whose destination-reconciled
-/// attestation is not `agent_attested` when `quarantine_unverified` is enabled.
-///
-/// Returns `true` if the row was transitioned to [`crate::models::LifecycleState::Quarantined`].
-pub fn quarantine_if_unverified_import(
-    mem: &mut crate::models::Memory,
-    quarantine_unverified: bool,
-) -> bool {
-    if !quarantine_unverified || mem.lifecycle_state == crate::models::LifecycleState::Tombstoned {
-        return false;
-    }
-    let attested = mem
-        .metadata
-        .get(crate::models::field_names::ATTEST_LEVEL)
-        .and_then(serde_json::Value::as_str)
-        == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
-    if attested {
-        return false;
-    }
-    mem.lifecycle_state = crate::models::LifecycleState::Quarantined;
-    if !mem.metadata.is_object() {
-        mem.metadata = serde_json::json!({});
-    }
-    if let Some(obj) = mem.metadata.as_object_mut() {
-        obj.insert(
-            IMPORT_QUARANTINE_REASON_KEY.to_string(),
-            serde_json::Value::String(IMPORT_QUARANTINE_REASON_UNVERIFIED.to_string()),
-        );
-    }
-    true
-}
+pub use crate::store::sal_portability::dto_pure::{
+    IMPORT_QUARANTINE_REASON_KEY, IMPORT_QUARANTINE_REASON_UNVERIFIED, normalise_import_overlay,
+    quarantine_if_unverified_import,
+};
 
 /// Caller-supplied dispositions for a v2 integrity import (#2211).
 ///

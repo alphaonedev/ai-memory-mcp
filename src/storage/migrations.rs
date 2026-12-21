@@ -461,6 +461,7 @@ pub(super) fn repair_under_writer_lock(conn: &Connection) -> Result<bool> {
 // semantic SQL-fault injection.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn migrate(conn: &Connection) -> Result<()> {
+    crate::storage::record_stop::ensure_live_schema_gate_registered();
     // v1.0.0 #2445 — tri-state, never `.unwrap_or(0)`. The pre-#2445 form
     // collapsed a READ ERROR into "fresh", and the pre-migration safety
     // snapshot below is gated on `version > 0` — so an unreadable stamp

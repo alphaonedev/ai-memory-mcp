@@ -87,6 +87,7 @@ pub async fn bootstrap_serve(
         db_path, &params, app_config,
     )?);
     tls_bind_guard(true, args.host.as_str(), args.port)?;
+    crate::write_events::ensure_store_notify_hooks_installed();
 
     // v0.7.0 #1017 — long-lived consultation connection shared between both
     // governance hooks (pinned by `tests/rules_store_isolation_pin.rs`).

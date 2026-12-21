@@ -8,7 +8,14 @@ use crate::models::{MAX_CONTENT_SIZE, MAX_NAMESPACE_DEPTH};
 mod citations;
 mod identity;
 mod requests;
+pub(crate) mod screen;
 mod temporal;
+
+// Vendor-prefixed credential-detector constants kept here (already on the
+// `scripts/check-vendor-literals.sh` allowlist) and consumed by `validate::screen`.
+pub(crate) const KIND_OPENAI_KEY: &str = "openai_style_key";
+pub(crate) const KIND_XAI_KEY: &str = "xai_key";
+pub(crate) const XAI_KEY_PREFIX: &str = "xai-";
 
 #[allow(unused_imports)]
 pub(crate) use citations::VALID_SOURCE_URI_SCHEMES;
@@ -215,7 +222,7 @@ pub fn validate_title(title: &str) -> Result<()> {
     // `redact`/`off` return Ok (a `redact` caller write is masked at the
     // storage funnel). Internal / federation-receive / recovery writes are
     // handled (redact-only) at the funnel, so this never breaks convergence.
-    crate::secret_screen::screen_for_caller(trimmed).map_err(|r| anyhow::anyhow!("{r}"))?;
+    screen::screen_for_caller(trimmed).map_err(|r| anyhow::anyhow!("{r}"))?;
     Ok(())
 }
 
@@ -237,7 +244,7 @@ pub fn validate_content(content: &str) -> Result<()> {
     // storage funnel, so this never breaks CRDT convergence or capture-first.
     // The process-wide mode reads `Off` until the daemon/CLI boot seeds it, so
     // raw-library and existing-test writes are unaffected.
-    crate::secret_screen::screen_for_caller(content).map_err(|r| anyhow::anyhow!("{r}"))?;
+    screen::screen_for_caller(content).map_err(|r| anyhow::anyhow!("{r}"))?;
     Ok(())
 }
 
@@ -424,8 +431,7 @@ pub(super) fn validate_metadata_bounded(
     // screened with the same refuse-only disposition as `validate_content`.
     // Internal / federation / recovery writes are masked (not refused) at the
     // storage funnel.
-    crate::secret_screen::screen_metadata_values_for_caller(metadata)
-        .map_err(|r| anyhow::anyhow!("{r}"))?;
+    screen::screen_metadata_values_for_caller(metadata).map_err(|r| anyhow::anyhow!("{r}"))?;
     Ok(())
 }
 

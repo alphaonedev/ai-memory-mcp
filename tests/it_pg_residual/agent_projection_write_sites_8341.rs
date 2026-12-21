@@ -35,12 +35,6 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("atomisation/mod.rs", "write_atom", 1),
     ("confidence/decay.rs", "apply_decay_touch", 1),
     ("corroboration/mod.rs", "corroborate_sqlite", 1),
-    ("curator/reports.rs", "stamp_backlog_chunk", 1),
-    (
-        "federation/inbound_taint.rs",
-        "stamp_inbound_contaminated_sqlite",
-        1,
-    ),
     (
         "handlers/consolidate_federation.rs",
         "sqlite_finalize_and_disposition",
@@ -48,8 +42,12 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ),
     ("handlers/memories/promote.rs", "promote_memory", 1),
     ("identity/session_signer_funnel.rs", "seal_stored_row", 1),
-    ("portability/atom_columns.rs", "apply", 1),
     ("storage/consolidate_dest.rs", "CONSOLIDATE_UPSERT_SQL", 1),
+    (
+        "storage/curator_reports_sqlite.rs",
+        "stamp_backlog_chunk",
+        1,
+    ),
     (
         "storage/decontaminate.rs",
         "decontaminate_subtree_write_sqlite",
@@ -72,6 +70,11 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         1,
     ),
     ("storage/fold_accesses.rs", "fold_recall_accesses", 1),
+    (
+        "storage/sqlite_federation_helpers.rs",
+        "stamp_inbound_contaminated_sqlite",
+        1,
+    ),
     ("storage/lifecycle_write.rs", "set_lifecycle_state", 1),
     ("storage/merge_barrier_9147.rs", "dequarantine", 1),
     (
@@ -88,6 +91,7 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("storage/migrations/rungs_v36_v63.rs", "apply_v54", 1),
     ("storage/migrations/rungs_v64_v89.rs", "apply_v86", 1),
     ("storage/migrations/rungs_v64_v89.rs", "apply_v87", 1),
+    ("storage/portability_sqlite.rs", "atom_columns_apply", 1),
     ("storage/federation_merge.rs", "INSERT_IF_NEWER_SQL", 1),
     ("storage/insert_sql.rs", "INSERT_UPSERT_SQL", 1),
     (

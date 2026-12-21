@@ -1,8 +1,8 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-use super::support_tests::*;
-use super::*;
+use super::{support_tests::*, *};
+use crate::storage::record_forensic_sink_unavailable;
 
 #[test]
 fn a_future_dated_file_is_never_the_chain_tail_4203() {

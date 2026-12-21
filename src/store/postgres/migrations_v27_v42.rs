@@ -78,10 +78,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v30 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v30 applied (memories_metadata_is_object CHECK)"
-        );
+        const M_MIG_01: &str = "schema migration v30 applied (memories_metadata_is_object CHECK)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_01}");
         Ok(())
     }
 
@@ -118,10 +116,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v31 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v31 applied (memories.reflection_depth column)"
-        );
+        const M_MIG_02: &str = "schema migration v31 applied (memories.reflection_depth column)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_02}");
         Ok(())
     }
 
@@ -156,10 +152,9 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v32 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v32 applied (memory_links.relation CHECK constraint)"
-        );
+        const M_MIG_03: &str =
+            "schema migration v32 applied (memory_links.relation CHECK constraint)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_03}");
         Ok(())
     }
 
@@ -262,10 +257,9 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v33 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v33 applied (signed_events prev_hash + sequence chain)"
-        );
+        const M_MIG_04: &str =
+            "schema migration v33 applied (signed_events prev_hash + sequence chain)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_04}");
         Ok(())
     }
 
@@ -306,10 +300,9 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v34 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v34 applied (offloaded_blobs context-offload substrate)"
-        );
+        const M_MIG_05: &str =
+            "schema migration v34 applied (offloaded_blobs context-offload substrate)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_05}");
         Ok(())
     }
 
@@ -351,11 +344,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v35 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v35 applied (memories.atomised_into + atom_of columns; \
-             memory_links.relation CHECK extended with derives_from)"
-        );
+        const M_MIG_06: &str = "schema migration v35 applied (memories.atomised_into + atom_of columns; memory_links.relation CHECK extended with derives_from)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_06}");
         Ok(())
     }
 
@@ -385,10 +375,9 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v36 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v36 applied (persona-as-artifact entity_id + persona_version)"
-        );
+        const M_MIG_07: &str =
+            "schema migration v36 applied (persona-as-artifact entity_id + persona_version)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_07}");
         Ok(())
     }
 
@@ -421,10 +410,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v37 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v37 applied (form4 fact-provenance citations + source_uri + source_span)"
-        );
+        const M_MIG_08: &str = "schema migration v37 applied (form4 fact-provenance citations + source_uri + source_span)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_08}");
         Ok(())
     }
 
@@ -457,10 +444,9 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v38 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v38 applied (form5 auto-confidence + shadow-mode + calibration)"
-        );
+        const M_MIG_09: &str =
+            "schema migration v38 applied (form5 auto-confidence + shadow-mode + calibration)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_09}");
         Ok(())
     }
 
@@ -489,10 +475,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v39 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v39 applied (signed_events_dlq dead-letter queue)"
-        );
+        const M_MIG_10: &str = "schema migration v39 applied (signed_events_dlq dead-letter queue)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_10}");
         Ok(())
     }
 
@@ -524,10 +508,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v40 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v40 applied (cluster-G shadow retention + denormalised source + compound index)"
-        );
+        const M_MIG_11: &str = "schema migration v40 applied (cluster-G shadow retention + denormalised source + compound index)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_11}");
         Ok(())
     }
 
@@ -563,10 +545,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v41 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v41 applied (PERF-8 auto_persona mentioned_entity_id + partial index)"
-        );
+        const M_MIG_12: &str = "schema migration v41 applied (PERF-8 auto_persona mentioned_entity_id + partial index)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_12}");
         Ok(())
     }
 
@@ -590,10 +570,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v42 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v42 applied (Provenance Gap 1: memories.version)"
-        );
+        const M_MIG_13: &str = "schema migration v42 applied (Provenance Gap 1: memories.version)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_13}");
         Ok(())
     }
 
@@ -619,10 +597,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v29 stamp", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v29 stamped (operator-initiated vector(N) conversion available via ai-memory schema-init --embedding-dim)"
-        );
+        const M_MIG_14: &str = "schema migration v29 stamped (operator-initiated vector(N) conversion available via ai-memory schema-init --embedding-dim)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_14}");
         Ok(())
     }
 

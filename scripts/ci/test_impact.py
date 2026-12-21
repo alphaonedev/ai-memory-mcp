@@ -166,7 +166,7 @@ FOUNDATIONAL_PATTERNS = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
     "build.rs", "deny.toml", "rustfmt.toml", "clippy.toml", ".cargo/*",
     # Library / dispatch root + cross-cutting validation
-    *(f"src/{rel}" for rel in ("lib.rs", "main.rs", "validate.rs", "validate/*", "profile.rs")),
+    *(f"src/{rel}" for rel in ("lib.rs", "main.rs", "validate.rs", "validate/*", "profile.rs", "profile/*")),
     *(f"src/{rel}" for rel in ("errors.rs", "errors/*", "identity.rs", "identity/*")),
     # Configuration + boot
     "src/config.rs", "src/config/*", "src/daemon_runtime.rs", "src/daemon_runtime/*",
@@ -189,6 +189,9 @@ FOUNDATIONAL_PATTERNS = (
         f"{SRC_DIR}/models/{name}"
         for name in ("mcp_names.rs", "tool_names.rs", "subsystem_consts.rs")
     ),
+    f"{SRC_DIR}/models/security_floor_flags.rs",
+    f"{SRC_DIR}/models/reflection_cap.rs",
+    f"{SRC_DIR}/models/dequarantine.rs",
     # HTTP topology (every handler depends on transport)
     "src/handlers/transport.rs", f"{SRC_DIR}/handlers/transport/*", "src/handlers/mod.rs",
     "src/handlers/http.rs",
@@ -577,6 +580,8 @@ def run_self_test():
     for rel, expected in (
         ("errors/messages.rs", "yes"),
         ("errors_other.rs", "no"),
+        ("profile/tool_tables.rs", "yes"),
+        ("profile_other.rs", "no"),
         ("visibility/scope_and_title.rs", "yes"),
         ("visibility_other.rs", "no"),
     ):

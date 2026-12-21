@@ -66,9 +66,9 @@ mod scope_and_title;
 pub use scope_and_title::{
     NAMESPACE_READ_SCOPE_DEPTH, NamespaceStandardBinding, NamespaceStandardOp,
     NamespaceStandardRefusal, TitleSlotDisposition, TitleSlotFacts, TitleSlotOccupant,
-    caller_owns_for_mutation, is_visible_to_scope_agent, namespace_read_scope_admits,
-    namespace_read_scope_prefixes, namespace_standard_mutation_admission,
-    namespace_subtree_contains, narrowest_scope, title_slot_admission, title_slot_disposition,
+    is_visible_to_scope_agent, namespace_read_scope_admits, namespace_read_scope_prefixes,
+    namespace_standard_mutation_admission, namespace_subtree_contains, narrowest_scope,
+    title_slot_admission, title_slot_disposition,
 };
 pub(crate) use scope_and_title::{ScopeArm, scope_arm_of};
 use scope_and_title::{classify_scope, private_visible, scope_subtree_visible};
@@ -200,19 +200,21 @@ pub fn is_visible_by_fields(
     }
 }
 
-/// #8753 / #8754 — what a derived operation does with a source row.
+/// #8753 / #8754 — what a read-only derived operation does with a source row.
+///
+/// Mutating derived operations (e.g. `memory_atomise`) use
+/// `crate::identity::owner_stamp::admit_derived_source_for_mutation`, which
+/// delegates the read check to [`admit_derived_source`] before enforcing
+/// ownership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DerivedSourceUse {
     /// The body only feeds a prompt or a derived record the caller receives
     /// (`memory_persona_generate`): read visibility is the whole decision.
     Read,
-    /// The operation also changes or re-owns the source (`memory_atomise`
-    /// archives it and stamps the caller on the atoms): the caller must
-    /// additionally own it, judged by [`caller_owns_for_mutation`] at `site`.
-    Mutate(crate::identity::owner_stamp::MutationSite),
 }
 
-/// #8753 / #8754 — why [`admit_derived_source`] refused a row.
+/// #8753 / #8754 — why [`admit_derived_source`] (or its mutating twin in
+/// `crate::identity::owner_stamp`) refused a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DerivedSourceDenial {
     /// `memory_get` would not show this row to the caller. Render it exactly
@@ -222,25 +224,23 @@ pub enum DerivedSourceDenial {
     NotOwned,
 }
 
-/// #8753 / #8754 — THE admission decision for a row that a derived operation
-/// (atomise, persona generation, any LLM-backed pass run for a caller) is
-/// about to use as SOURCE material. It must run on the loaded row BEFORE the
-/// body reaches a prompt or a derived record.
+/// #8753 / #8754 — THE read admission decision for a row that a derived
+/// operation (persona generation, atomise, any LLM-backed pass run for a
+/// caller) is about to use as SOURCE material. It must run on the loaded row
+/// BEFORE the body reaches a prompt or a derived record.
 ///
-/// The read half is byte-for-byte `memory_get`'s decision
-/// (`mcp::tools::get::mask_invisible` routes through this function, so the two
-/// cannot drift, #951): [`is_readable_on_query`] with the row's OWN namespace
-/// as the requested one, and `caller == None` as the documented single-tenant
-/// trust-all posture. A [`DerivedSourceUse::Mutate`] use additionally requires
-/// [`caller_owns_for_mutation`] (no inbox admission); `None` stays trust-all
-/// there too, matching every other `None`-caller mutation funnel.
+/// Byte-for-byte `memory_get`'s decision (`mcp::tools::get::mask_invisible`
+/// routes through this function, so the two cannot drift, #951):
+/// [`is_readable_on_query`] with the row's OWN namespace as the requested one,
+/// and `caller == None` as the documented single-tenant trust-all posture.
+/// Mutating derived uses additionally call
+/// `crate::identity::owner_stamp::admit_derived_source_for_mutation`.
 ///
 /// `agent_id` is a CLAIMED identity (see the module doc): this gate binds the
 /// operation to whatever principal the surface resolved, nothing stronger.
 ///
 /// # Errors
-/// [`DerivedSourceDenial::Hidden`] when the caller cannot read the row;
-/// [`DerivedSourceDenial::NotOwned`] when it can read but not mutate it.
+/// [`DerivedSourceDenial::Hidden`] when the caller cannot read the row.
 pub fn admit_derived_source(
     mem: &Memory,
     caller: Option<&str>,
@@ -254,8 +254,6 @@ pub fn admit_derived_source(
     }
     match use_ {
         DerivedSourceUse::Read => Ok(()),
-        DerivedSourceUse::Mutate(site) if caller_owns_for_mutation(mem, c, false, site) => Ok(()),
-        DerivedSourceUse::Mutate(_) => Err(DerivedSourceDenial::NotOwned),
     }
 }
 
@@ -265,7 +263,8 @@ pub fn admit_derived_source(
 /// `AI_MEMORY_UNSTAMPED_MUTATION` knob deliberately does not change which
 /// archived rows a caller can SEE, so this stays side-effect free (no WARN, no
 /// counter) and keeps the legacy semantics exactly. Never use it to admit a
-/// write — [`caller_owns_for_mutation`] is the mutation gate.
+/// write — `crate::identity::owner_stamp::caller_owns_for_mutation` is the
+/// mutation gate.
 #[must_use]
 pub fn legacy_owner_admits_read(mem: &Memory, caller: &str, allow_inbox: bool) -> bool {
     let owner = mem

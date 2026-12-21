@@ -78,47 +78,7 @@ pub use crate::models::config_section_types::HookEvent;
 // Pre/Post-store payloads
 // ---------------------------------------------------------------------------
 
-/// Writable delta a `pre_store` hook may mutate before the row is
-/// persisted.
-///
-/// Mirrors the user-controllable fields of `crate::models::CreateMemory`
-/// — but as a JSON-friendly bag with every field optional so a hook
-/// can return a partial diff (e.g. just rewriting `tags`) without
-/// echoing the whole memory back over stdio. The executor (G3)
-/// merges `Some(_)` fields onto the in-flight `CreateMemory`
-/// before calling `db::insert`.
-// #969 — `PartialEq` derive enables direct equality in `ChainResult`,
-// `HookDecision`, and `Decision` enums that wrap a `MemoryDelta`.
-// Pre-#969 those enums hand-rolled equality via
-// `serde_json::to_value(a).ok() == serde_json::to_value(b).ok()` on
-// the (mistaken) premise that `serde_json::Value` was not
-// `PartialEq` — it IS (`serde_json-1.0/src/value/mod.rs:115` derives
-// `Eq, PartialEq, Hash`). The real blocker is `Option<f64>` below,
-// which is `PartialEq` but not `Eq`; that blocks `derive(Eq)` but
-// not `derive(PartialEq)`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct MemoryDelta {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tier: Option<Tier>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub namespace: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tags: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub priority: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub confidence: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<Value>,
-}
+pub use crate::models::memory_delta::MemoryDelta;
 
 // ---------------------------------------------------------------------------
 // Pre/Post-recall payloads
@@ -306,83 +266,7 @@ pub struct GovernanceDecision {
 // Index eviction payload
 // ---------------------------------------------------------------------------
 
-/// `on_index_eviction` payload — fired when the HNSW index
-/// evicts an entry under capacity pressure. Lets observability
-/// hooks (datadog, prometheus pushgateway, etc.) surface the
-/// eviction without polling the `index_evictions_total` counter.
-///
-/// G8 (v0.7) widened the wire shape from `{ memory_id }` to the
-/// full `{ memory_id, namespace, evicted_at, reason }` so a hook
-/// can re-index, archive, or notify with enough context to do
-/// its job without re-querying the DB. Older `{ memory_id }`-only
-/// payloads still parse — `namespace`, `evicted_at`, and `reason`
-/// default to empty strings on the decode side via
-/// `serde(default)` so v0.7 hooks remain backward-compatible with
-/// any v0.7-rc / G2-stub fixtures that might still be on disk.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EvictionEvent {
-    /// Stringified id of the memory whose embedding was evicted
-    /// from the HNSW hot index. Matches the `evicted_id` field in
-    /// the `hnsw.eviction` tracing event so log + hook payloads
-    /// correlate.
-    pub memory_id: String,
-    /// Namespace the evicted memory lived in. The current HNSW
-    /// fire site (G8) does not have the namespace in scope at
-    /// eviction time; G9+ will plumb it through. Empty string
-    /// today; populated from the test-only `fire_on_index_eviction`
-    /// helper so the wire contract is exercised.
-    #[serde(default)]
-    pub namespace: String,
-    /// RFC-3339 wall-clock timestamp of the eviction. Matches the
-    /// format used by `Memory.created_at` so hook authors can
-    /// reuse the same date parser.
-    #[serde(default)]
-    pub evicted_at: String,
-    /// Free-form machine-tag for *why* the eviction happened.
-    /// Today the only fire site uses `"max_entries_reached"`
-    /// (matching the existing `hnsw.eviction` tracing event); G9+
-    /// may add `"ttl_expired"`, `"manual"`, etc.
-    #[serde(default)]
-    pub reason: String,
-}
-
-impl EvictionEvent {
-    /// Construct an eviction payload tagged with the current
-    /// wall-clock time (RFC-3339, matching the rest of the
-    /// codebase's timestamp shape).
-    #[must_use]
-    pub fn new(
-        memory_id: impl Into<String>,
-        namespace: impl Into<String>,
-        reason: impl Into<String>,
-    ) -> Self {
-        Self {
-            memory_id: memory_id.into(),
-            namespace: namespace.into(),
-            evicted_at: rfc3339_now(),
-            reason: reason.into(),
-        }
-    }
-}
-
-/// Tiny RFC-3339 formatter used by `EvictionEvent::new`. Keeps
-/// the chrono dep out of `events.rs` — a UNIX-seconds → ISO 8601
-/// projection is cheap and lossless for the second-precision
-/// timestamps every other model in this crate uses.
-fn rfc3339_now() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    // The hooks subsystem already pulls chrono in transitively via
-    // `crate::models`; reach for it here too so the wire shape
-    // matches `Memory.created_at` byte-for-byte.
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    // chrono is already a workspace dep — see Cargo.toml.
-    chrono::DateTime::<chrono::Utc>::from_timestamp(secs as i64, 0)
-        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-        .unwrap_or_default()
-}
+pub use crate::models::eviction_event::EvictionEvent;
 
 // ---------------------------------------------------------------------------
 // Pre/Post-reflect payloads (v0.7.0 recursive-learning Task 6/8)

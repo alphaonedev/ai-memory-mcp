@@ -420,12 +420,11 @@ fn reflect_with_source_read(
         // origin (territorial sovereignty), but the message distinguishes
         // "remote reflection at depth N, local depth limit M" from a
         // purely local cap breach.
-        let cross_peer_refusal =
-            crate::federation::reflection_bookkeeping::enforce_local_cap_on_derived(
-                new_depth_u32,
-                cap,
-                &sources,
-            );
+        let cross_peer_refusal = crate::models::reflection_cap::enforce_local_cap_on_derived(
+            new_depth_u32,
+            cap,
+            &sources,
+        );
         let peer_origin: Option<String> = if let Err(ref r) = cross_peer_refusal {
             if let Some(ref peer) = r.imported_peer {
                 tracing::warn!(
