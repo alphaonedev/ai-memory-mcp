@@ -620,9 +620,12 @@ mod shared_audit_key_10802_tests {
 
     #[cfg(unix)]
     fn write_key_file(path: &Path, bytes: &[u8], mode: u32) {
+        use std::io::Write as _;
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::write(path, bytes).expect("write key file");
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        let mut file =
+            crate::models::fs_durability::open_new_private_io(path).expect("create key file");
+        file.write_all(bytes).expect("write key file");
+        file.set_permissions(std::fs::Permissions::from_mode(mode))
             .expect("set key file mode");
     }
 

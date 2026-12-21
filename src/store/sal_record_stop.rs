@@ -11,10 +11,12 @@
 
 use crate::signed_events::{SignedEvent, event_types, payload_hash};
 
+#[cfg(feature = "sal")]
 pub(crate) use crate::signed_events::record_stop_gate::flag_for_key;
+pub use crate::signed_events::record_stop_gate::scope_freezes_reads;
+#[cfg(feature = "sal")]
 pub use crate::signed_events::record_stop_gate::{
-    FREEZE_READS_FIELD, RecordStopFlag, RecordStopStatus, SCOPE_RECORD_AND_READ_PLANE,
-    SCOPE_RECORD_PLANE, scope_freezes_reads,
+    RecordStopFlag, RecordStopStatus, SCOPE_RECORD_AND_READ_PLANE, SCOPE_RECORD_PLANE,
 };
 
 /// The `action` field committed inside a `substrate.record_stop`

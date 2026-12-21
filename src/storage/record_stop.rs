@@ -70,8 +70,8 @@
 
 use anyhow::{Context, Result};
 
+use crate::signed_events;
 use crate::signed_events::record_stop_gate::{self as l1_gate, WriteGateError};
-use crate::signed_events::{self, event_types};
 
 /// The single scope this actuator governs: the substrate's whole
 /// mutating record plane. Modelled as a fixed value (there is exactly
@@ -281,6 +281,7 @@ pub fn append_attestation_sqlite(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signed_events::event_types;
 
     /// #4400 - the caller text for a gate refusal never carries the error's
     /// foreign detail (the MCP dispatch fence renders it as an RPC error).
