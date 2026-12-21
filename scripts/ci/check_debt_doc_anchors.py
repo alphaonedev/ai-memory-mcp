@@ -54,14 +54,16 @@ except (Exception, SystemExit) as exc:  # any failed load: one fixed line built 
 
 REGISTER = Path("docs/internal/v070-accepted-debt.md")
 ROOT_ENV = "AI_MEMORY_SYMBOL_GATE_ROOT"
-SOURCE_PATH = r"src/[A-Za-z0-9_/]+\.rs"
+CRATE_NAME = r"[A-Za-z0-9_][A-Za-z0-9_-]*"
+CRATE_ROOT = "crates/"
+SOURCE_PATH = r"(?:" + CRATE_ROOT + CRATE_NAME + r"/)?src/[A-Za-z0-9_/]+\.rs"
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 MAX_LINE_DIGITS = 9
 SOURCE_ROOT = "src/"
 RS_MARKER = ".rs"
 UNCLASSIFIED = "unclassified anchor"
 EMPTY_SYMBOLS = "empty symbol list"
-SOURCE_PREFIXED = re.compile(r"(?:\.\./)*" + re.escape(SOURCE_ROOT))
+SOURCE_PREFIXED = re.compile(r"(?:\.\./)*(?:" + re.escape(SOURCE_ROOT) + "|" + re.escape(CRATE_ROOT) + ")")
 SPAN = re.compile(r"`([^`\n]*)`")
 PARENTS = r"(?:\.\./)*"
 PATH_FORM = re.compile(PARENTS + "(" + SOURCE_PATH + ")")
@@ -105,6 +107,8 @@ def strip_comments(text):
 
 def read_regular(root, relative):
     """Require actual, readable files rather than an omitted or redirected input."""
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"path escapes root: {relative}")
     path = root
     for part in relative.parts:
         path = path / part

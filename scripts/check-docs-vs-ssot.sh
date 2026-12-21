@@ -123,10 +123,166 @@ fi
 # Resolve canonical SSOT values from Rust source
 # --------------------------------------------------------------------
 
+_has_symlink_component() {
+    local rel="$1" cur="" part
+    local -a _parts=()
+    IFS='/' read -r -a _parts <<< "$rel"
+    for part in ${_parts[@]+"${_parts[@]}"}; do
+        [[ -z "$part" ]] && continue
+        cur="${cur:+${cur}/}${part}"
+        if [[ -L "$cur" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Check that a directory tree has no unreadable or non-searchable (e.g. chmod
+# 000 or chmod 444) subdirectories.
+_check_dir_tree_readable() {
+    local _root="$1" _d
+    if ! find "$_root" -type d >/dev/null 2>&1; then
+        return 1
+    fi
+    while IFS= read -r -d '' _d; do
+        if [[ ! -r "$_d" || ! -x "$_d" ]]; then
+            return 1
+        fi
+    done < <(find "$_root" -type d -print0 2>/dev/null)
+    return 0
+}
+
+# Validate root src and crates/ directory integrity when present (fail-closed
+# on symlinks, non-directories, or unreadable entries/subdirectories;
+# dot-prefixed crate dirs are inspected).
+_validate_crates_root() {
+    if [[ -L src ]]; then
+        printf 'FAIL: check-docs-vs-ssot: symlink refused at src\n' >&2
+        return 2
+    fi
+    if [[ -e src ]]; then
+        if [[ ! -d src || ! -r src || ! -x src ]]; then
+            printf 'FAIL: check-docs-vs-ssot: src is not a readable directory\n' >&2
+            return 2
+        fi
+        if ! _check_dir_tree_readable src; then
+            printf 'FAIL: check-docs-vs-ssot: unreadable subdirectory under src\n' >&2
+            return 2
+        fi
+    fi
+    if [[ -L crates ]]; then
+        printf 'FAIL: check-docs-vs-ssot: symlink refused at crates\n' >&2
+        return 2
+    fi
+    [[ ! -e crates ]] && return 0
+    if [[ ! -d crates || ! -r crates || ! -x crates ]]; then
+        printf 'FAIL: check-docs-vs-ssot: crates is not a readable directory\n' >&2
+        return 2
+    fi
+    local member msrc sym
+    while IFS= read -r -d '' member; do
+        if [[ -L "$member" ]]; then
+            printf 'FAIL: check-docs-vs-ssot: symlink refused at %s\n' "$member" >&2
+            return 2
+        fi
+        if [[ ! -d "$member" || ! -r "$member" || ! -x "$member" ]]; then
+            printf 'FAIL: check-docs-vs-ssot: non-directory or unreadable crate entry %s\n' "$member" >&2
+            return 2
+        fi
+        msrc="${member}/src"
+        if [[ -L "$msrc" ]]; then
+            printf 'FAIL: check-docs-vs-ssot: symlink refused at %s\n' "$msrc" >&2
+            return 2
+        fi
+        if [[ -e "$msrc" ]]; then
+            if [[ ! -d "$msrc" || ! -r "$msrc" || ! -x "$msrc" ]]; then
+                printf 'FAIL: check-docs-vs-ssot: %s is not a readable directory\n' "$msrc" >&2
+                return 2
+            fi
+            if ! _check_dir_tree_readable "$msrc"; then
+                printf 'FAIL: check-docs-vs-ssot: unreadable subdirectory under %s\n' "$msrc" >&2
+                return 2
+            fi
+            sym="$(find "$msrc" -type l -print 2>/dev/null | head -1 || true)"
+            if [[ -n "$sym" ]]; then
+                printf 'FAIL: check-docs-vs-ssot: symlink refused at %s\n' "$sym" >&2
+                return 2
+            fi
+        fi
+    done < <(find crates -mindepth 1 -maxdepth 1 -print0)
+    return 0
+}
+
+# resolve_src_file <path>
+# Given a canonical source path `s""rc/<rel>`, search BOTH root and
+# `crates/*/src/<rel>` (refusing symlinks, non-dir/unreadable roots, 0 matches
+# [rc=1], or >1 ambiguous matches across root+crates or multiple crates [rc=2]).
+resolve_src_file() {
+    local target="$1"
+    if [[ -z "$target" || "$target" == /* ]]; then
+        printf 'FAIL: check-docs-vs-ssot: invalid source path %s\n' "$target" >&2
+        return 2
+    fi
+    local -a _parts=()
+    local _p
+    IFS='/' read -r -a _parts <<< "$target"
+    for _p in ${_parts[@]+"${_parts[@]}"}; do
+        if [[ "$_p" == ".." || "$_p" == "." ]]; then
+            printf 'FAIL: check-docs-vs-ssot: path traversal refused at %s\n' "$target" >&2
+            return 2
+        fi
+    done
+    if _has_symlink_component "$target"; then
+        printf 'FAIL: check-docs-vs-ssot: symlink refused at %s\n' "$target" >&2
+        return 2
+    fi
+    if [[ "$target" == "s""rc/"* ]]; then
+        _validate_crates_root || return 2
+        local sub="${target#*/}" member cand
+        local -a matches=()
+        if [[ -f "$target" ]]; then
+            matches+=("$target")
+        fi
+        if [[ -d crates ]]; then
+            while IFS= read -r -d '' member; do
+                cand="${member}/src/${sub}"
+                if _has_symlink_component "$cand"; then
+                    printf 'FAIL: check-docs-vs-ssot: symlink refused at %s\n' "$cand" >&2
+                    return 2
+                fi
+                if [[ -f "$cand" ]]; then
+                    matches+=("$cand")
+                fi
+            done < <(find crates -mindepth 1 -maxdepth 1 -print0)
+        fi
+        if (( ${#matches[@]} == 0 )); then
+            return 1
+        fi
+        if (( ${#matches[@]} > 1 )); then
+            printf 'FAIL: check-docs-vs-ssot: ambiguous SSOT source %s matches multiple roots: %s\n' \
+                "$target" "${matches[*]}" >&2
+            return 2
+        fi
+        printf '%s\n' "${matches[0]}"
+        return 0
+    fi
+    if [[ -f "$target" ]]; then
+        printf '%s\n' "$target"
+        return 0
+    fi
+    return 1
+}
+
+_validate_crates_root || exit 1
+
 extract_const_value() {
     # $1 = file, $2 = const name, $3 = pattern (e.g. "i64|usize|i32")
-    local file="$1" name="$2" types="$3"
-    grep -oE "(pub )?const ${name}: *(${types}) *= *[0-9_]+" "$file" 2>/dev/null \
+    local file="$1" name="$2" types="$3" resolved="" rc=0
+    resolved="$(resolve_src_file "$file")" || rc=$?
+    if (( rc != 0 )); then
+        return "$rc"
+    fi
+    grep -oE "(pub )?const ${name}: *(${types}) *= *[0-9_]+" "$resolved" 2>/dev/null \
         | head -1 \
         | grep -oE '[0-9_]+$' \
         | tr -d '_'
@@ -142,8 +298,11 @@ extract_const_value() {
 # script under set -e with no output at all, which reads like a crash.
 require_const() {
     # $1 = file, $2 = const name, $3 = type pattern; prints the value.
-    local value
-    value="$(extract_const_value "$1" "$2" "$3" || true)"
+    local value="" rc=0
+    value="$(extract_const_value "$1" "$2" "$3")" || rc=$?
+    if (( rc == 2 )); then
+        exit 1
+    fi
     if [[ -z "$value" ]]; then
         printf 'FAIL: check-docs-vs-ssot: cannot resolve SSOT constant %s from %s (missing file, empty, or renamed) — refusing to run (#5703 fail-closed)\n' \
             "$2" "$1" >&2
@@ -191,10 +350,14 @@ CANONICAL_SCOPE_COUNT=$(require_const src/models/namespace.rs COUNT 'usize')
 # ("returns **0 iff all N checks pass, else 2**"), and that one sentence
 # is what a procurement reader treats as the gate. It has moved four
 # times (16 -> 18 -> 19 -> 20) and each move had to be caught by hand.
+_ef_rc=0
 CANONICAL_EF_CHECK_COUNT="$(
     extract_const_value src/enterprise_federation_posture.rs \
-        ENTERPRISE_FEDERATION_CHECK_COUNT 'usize' || true
-)"
+        ENTERPRISE_FEDERATION_CHECK_COUNT 'usize'
+)" || _ef_rc=$?
+if (( _ef_rc == 2 )); then
+    exit 1
+fi
 if [[ -z "$CANONICAL_EF_CHECK_COUNT" ]]; then
     CANONICAL_EF_CHECK_COUNT="<unresolved>"
 fi
@@ -242,31 +405,42 @@ CANONICAL_AGE_FLOOR="$(
     | head -1 || true
 )"
 AGE_VERSION_RS="src/store/postgres/age_version.rs"
+_rc=0; _resolved_age="$(resolve_src_file "$AGE_VERSION_RS")" || _rc=$?
+(( _rc == 2 )) && exit 1
+[[ "$_rc" -eq 0 ]] && AGE_VERSION_RS="$_resolved_age"
 
 # Profile::full().expected_tool_count() — count of RegisteredTool::of::<>() entries
 # grep -c prints its count AND exits 1 on zero matches, so `|| echo 0` would
 # append a second 0 ("0<newline>0"); `|| true` keeps the one count, and an
 # absent file (no output) reads as 0 (#5811).
-CANONICAL_FULL_TOOL_COUNT=$(grep -cE '^\s*RegisteredTool::of::<' src/mcp/registry.rs 2>/dev/null || true)
+_rc=0; _registry_rs="$(resolve_src_file src/mcp/registry.rs)" || _rc=$?
+(( _rc == 2 )) && exit 1
+CANONICAL_FULL_TOOL_COUNT=$(grep -cE '^\s*RegisteredTool::of::<' "${_registry_rs:-/dev/null}" 2>/dev/null || true)
 CANONICAL_FULL_TOOL_COUNT="${CANONICAL_FULL_TOOL_COUNT:-0}"
 # asi-hard pinned-knob count (#3113). SSOT = the `KnobSpec` entries in the
 # `KNOBS` table (mirrored by the derived const
 # `security_profile::PINNED_KNOB_COUNT`). Counted from source for the same
 # reason as the tool count above: the entries ARE the definition, so a knob
 # cannot be added without moving this number.
-CANONICAL_ASI_HARD_KNOBS=$(grep -cE '^[[:space:]]*KnobSpec \{' src/security_profile.rs 2>/dev/null || true)
+_rc=0; _sec_profile_rs="$(resolve_src_file src/security_profile.rs)" || _rc=$?
+(( _rc == 2 )) && exit 1
+CANONICAL_ASI_HARD_KNOBS=$(grep -cE '^[[:space:]]*KnobSpec \{' "${_sec_profile_rs:-/dev/null}" 2>/dev/null || true)
 CANONICAL_ASI_HARD_KNOBS="${CANONICAL_ASI_HARD_KNOBS:-0}"  # same grep -c shape as above (#5811)
 
 # Profile::core().expected_tool_count() — count of tn::* refs in the
 # `Self::Core => &[ ... ]` arm of Profile::tool_names(). 7 at v0.7.0.
+_rc=0; _profile_rs="$(resolve_src_file src/profile.rs)" || _rc=$?
+(( _rc == 2 )) && exit 1
 CANONICAL_CORE_TOOL_COUNT=$(
-    awk '/Self::Core => &\[/,/\]/' src/profile.rs 2>/dev/null \
+    awk '/Self::Core => &\[/,/\]/' "${_profile_rs:-/dev/null}" 2>/dev/null \
         | grep -cE '^\s+tn::'
 )
 
 # HookEvent variants — count `pub enum HookEvent` body lines
+_rc=0; _hook_events_rs="$(resolve_src_file src/models/config_section_types.rs)" || _rc=$?
+(( _rc == 2 )) && exit 1
 CANONICAL_HOOK_EVENTS=$(
-    awk '/^pub enum HookEvent/,/^}/' src/models/config_section_types.rs 2>/dev/null \
+    awk '/^pub enum HookEvent/,/^}/' "${_hook_events_rs:-/dev/null}" 2>/dev/null \
         | grep -cE '^    [A-Z][a-zA-Z0-9]*,$'
 )
 
@@ -524,6 +698,17 @@ ASI_HARD_DOC_FILES=(
     src/enterprise_federation_posture.rs
     scripts/check-bootstrap-cert-gate.sh
 )
+_resolved_asi_docs=()
+for _asi_p in "${ASI_HARD_DOC_FILES[@]}"; do
+    if [[ "$_asi_p" == "s""rc/"* ]]; then
+        _rc=0; _asi_r="$(resolve_src_file "$_asi_p")" || _rc=$?
+        (( _rc == 2 )) && exit 1
+        [[ "$_rc" -eq 0 ]] && _resolved_asi_docs+=("$_asi_r") || _resolved_asi_docs+=("$_asi_p")
+    else
+        _resolved_asi_docs+=("$_asi_p")
+    fi
+done
+ASI_HARD_DOC_FILES=("${_resolved_asi_docs[@]}")
 
 # Every hand-enrolled input must exist, be readable and hold text (#5702, #5811).
 # Before #5702 a rule skipped an enrolled file that was not there, so a renamed,
@@ -1485,7 +1670,16 @@ check_env_var_census_rule() {
     # aborts the whole gate before any later rule runs. Zero matches is a
     # legitimate (if rare) state, not a script error.
     _census_production_lines() {
-        find "$REPO_ROOT/src" -name '*.rs' \
+        local -a _roots=()
+        [[ -d "$REPO_ROOT/src" ]] && _roots+=("$REPO_ROOT/src")
+        if [[ -d "$REPO_ROOT/crates" ]]; then
+            local _m
+            while IFS= read -r -d '' _m; do
+                [[ -d "${_m}/src" ]] && _roots+=("${_m}/src")
+            done < <(find "$REPO_ROOT/crates" -mindepth 1 -maxdepth 1 -print0)
+        fi
+        (( ${#_roots[@]} == 0 )) && return 0
+        find "${_roots[@]}" -type f -name '*.rs' \
             ! -name 'tests.rs' ! -name '*_test.rs' ! -name '*_tests.rs' \
             ! -name 'test_*.rs' ! -path '*/tests/*' -print0 2>/dev/null \
         | xargs -0 -r awk '
@@ -2258,7 +2452,7 @@ run_self_test() {
     local tmpdir="$REPO_ROOT/.local-runs/docs-ssot-selftest-$$"
     rm -rf "$tmpdir"
     mkdir -p "$tmpdir"
-    trap 'rm -rf "$tmpdir"' RETURN
+    trap 'chmod -R u+rwx "$tmpdir" 2>/dev/null || true; rm -rf "$tmpdir"' RETURN
 
     cd "$tmpdir"
     mkdir -p src/storage src/lib src/models src/mcp src/hooks
@@ -4221,6 +4415,116 @@ HTMLSTAMPFROZEN
     fi
     rm -rf "$tmpdir/tests" "$tmpdir/docs/RPSE_FIXTURE.md"
     echo "PASS: self-test #3566 r2 - READ_PATH_SIDE_EFFECTS: a cited heading missing from the doc is REJECTED; the heading with all member tokens is ACCEPTED"
+
+    # ---- #10749 Stage-A: resolve_src_file() resolves moved SSOT files under
+    # crates/*/src/, fails closed on missing files, fails closed on ambiguous
+    # duplicates across crates, and fails closed on symlinks.
+    local _mem_bak="$tmpdir/.memory.rs.bak"
+    cp "$tmpdir/src/models/memory.rs" "$_mem_bak"
+    rm -f "$tmpdir/src/models/memory.rs"
+    mkdir -p "$tmpdir/crates/ai-memory-core/src/models"
+    cp "$_mem_bak" "$tmpdir/crates/ai-memory-core/src/models/memory.rs"
+    if ! AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" >/dev/null 2>&1; then
+        echo "FAIL: self-test #10749 - resolve_src_file did not resolve moved crates/ai-memory-core/src/models/memory.rs" >&2
+        AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1 | sed 's/^/       /' >&2
+        cd "$REPO_ROOT"; exit 1
+    fi
+    # Ambiguous duplicate across two crates must fail closed.
+    mkdir -p "$tmpdir/crates/ai-memory-other/src/models"
+    cp "$_mem_bak" "$tmpdir/crates/ai-memory-other/src/models/memory.rs"
+    _rc=0
+    _out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1) || _rc=$?
+    if [[ "$_rc" == 0 ]] || ! grep -q "ambiguous SSOT source" <<<"$_out"; then
+        echo "FAIL: self-test #10749 - ambiguous duplicate crate SSOT did not fail closed (rc=$_rc)" >&2
+        cd "$REPO_ROOT"; exit 1
+    fi
+    rm -rf "$tmpdir/crates/ai-memory-other"
+    # Root + crate coexistence duplicate must fail closed.
+    cp "$_mem_bak" "$tmpdir/src/models/memory.rs"
+    _rc=0
+    _out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1) || _rc=$?
+    rm -f "$tmpdir/src/models/memory.rs"
+    if [[ "$_rc" == 0 ]] || ! grep -q "ambiguous SSOT source" <<<"$_out"; then
+        echo "FAIL: self-test #10749 - root + crate duplicate SSOT did not fail closed (rc=$_rc)" >&2
+        cd "$REPO_ROOT"; exit 1
+    fi
+    # Missing from both root and crates must fail closed.
+    rm -f "$tmpdir/crates/ai-memory-core/src/models/memory.rs"
+    _rc=0
+    _out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1) || _rc=$?
+    if [[ "$_rc" == 0 ]] || ! grep -q "cannot resolve SSOT constant FIELD_COUNT" <<<"$_out"; then
+        echo "FAIL: self-test #10749 - missing SSOT in both root and crates did not fail closed (rc=$_rc)" >&2
+        cd "$REPO_ROOT"; exit 1
+    fi
+    # Symlinked crate SSOT file must fail closed.
+    ln -s "$_mem_bak" "$tmpdir/crates/ai-memory-core/src/models/memory.rs"
+    _rc=0
+    _out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1) || _rc=$?
+    if [[ "$_rc" == 0 ]] || ! grep -q "symlink refused" <<<"$_out"; then
+        echo "FAIL: self-test #10749 - symlinked crate SSOT file did not fail closed (rc=$_rc)" >&2
+        cd "$REPO_ROOT"; exit 1
+    fi
+    rm -f "$tmpdir/crates/ai-memory-core/src/models/memory.rs"
+    cp "$_mem_bak" "$tmpdir/crates/ai-memory-core/src/models/memory.rs"
+    # Symlinked dot-prefixed crate dir must fail closed.
+    ln -s ai-memory-core "$tmpdir/crates/.sym"
+    _rc=0
+    _out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1) || _rc=$?
+    if [[ "$_rc" == 0 ]] || ! grep -q "symlink refused" <<<"$_out"; then
+        echo "FAIL: self-test #10749 - symlinked crates/.sym did not fail closed (rc=$_rc)" >&2
+        cd "$REPO_ROOT"; exit 1
+    fi
+    rm -f "$tmpdir/crates/.sym"
+    # Nested symlinked .rs file inside crates/ai-memory-core/src/ must fail closed.
+    printf 'pub fn evil() { let _ = std::env::var("AI_MEMORY_SYMLINK_BYPASS"); }\n' > "$tmpdir/.outside_env.rs"
+    ln -s "$tmpdir/.outside_env.rs" "$tmpdir/crates/ai-memory-core/src/evil.rs"
+    _rc=0
+    _out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1) || _rc=$?
+    rm -f "$tmpdir/crates/ai-memory-core/src/evil.rs" "$tmpdir/.outside_env.rs"
+    if [[ "$_rc" == 0 ]] || ! grep -q "symlink refused" <<<"$_out"; then
+        echo "FAIL: self-test #10749 - symlinked file crates/ai-memory-core/src/evil.rs did not fail closed (rc=$_rc)" >&2
+        cd "$REPO_ROOT"; exit 1
+    fi
+    # Nested symlinked subdirectory inside crates/ai-memory-core/src/ must fail closed.
+    mkdir -p "$tmpdir/.outside_sub"
+    ln -s "$tmpdir/.outside_sub" "$tmpdir/crates/ai-memory-core/src/sub"
+    _rc=0
+    _out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1) || _rc=$?
+    rm -rf "$tmpdir/crates/ai-memory-core/src/sub" "$tmpdir/.outside_sub"
+    if [[ "$_rc" == 0 ]] || ! grep -q "symlink refused" <<<"$_out"; then
+        echo "FAIL: self-test #10749 - symlinked subdir crates/ai-memory-core/src/sub did not fail closed (rc=$_rc)" >&2
+        cd "$REPO_ROOT"; exit 1
+    fi
+    # Unreadable (chmod 000) and non-searchable (chmod 444) subdirectories inside crates/ai-memory-core/src/ must fail closed.
+    if [[ "$(id -u)" != "0" ]]; then
+        local _mode
+        for _mode in 000 444; do
+            mkdir -p "$tmpdir/crates/ai-memory-core/src/unreadable"
+            printf 'pub fn hidden() { let _ = std::env::var("AI_MEMORY_UNREADABLE_BYPASS"); }\n' \
+                > "$tmpdir/crates/ai-memory-core/src/unreadable/p.rs"
+            chmod "$_mode" "$tmpdir/crates/ai-memory-core/src/unreadable"
+            _rc=0
+            _out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1) || _rc=$?
+            chmod 700 "$tmpdir/crates/ai-memory-core/src/unreadable"
+            rm -rf "$tmpdir/crates/ai-memory-core/src/unreadable"
+            if [[ "$_rc" == 0 ]] || ! grep -q "unreadable subdirectory" <<<"$_out"; then
+                echo "FAIL: self-test #10749 - chmod $_mode subdir under crates/ai-memory-core/src did not fail closed (rc=$_rc)" >&2
+                cd "$REPO_ROOT"; exit 1
+            fi
+        done
+    fi
+    # Env-var census also scans crates/*/src/.
+    printf 'pub fn probe() { let _ = std::env::var("AI_MEMORY_CRATE_STAGE_A_UNDOC"); }\n' \
+        > "$tmpdir/crates/ai-memory-core/src/env_probe.rs"
+    _rc=0
+    _out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1) || _rc=$?
+    if [[ "$_rc" == 0 ]] || ! grep -q "AI_MEMORY_CRATE_STAGE_A_UNDOC" <<<"$_out"; then
+        echo "FAIL: self-test #10749 - ENV_VAR_CENSUS did not catch undocumented var in crates/ai-memory-core/src" >&2
+        cd "$REPO_ROOT"; exit 1
+    fi
+    rm -rf "$tmpdir/crates"
+    mv "$_mem_bak" "$tmpdir/src/models/memory.rs"
+    echo "PASS: self-test #10749 - resolve_src_file resolves crates/ai-memory-core/src, fails closed on missing/ambiguous/symlinked crate paths, and ENV_VAR_CENSUS scans crates/*/src"
 
     cd "$REPO_ROOT"
 }

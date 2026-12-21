@@ -1207,5 +1207,98 @@ class MacroPin10313(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr.strip(), r.stdout), (EXIT_DIFF, want, ""))
 
 
+class WorkspaceCratesStageA10749(unittest.TestCase):
+    """#10749 Stage-A: census_rows_10286 discovers crates/*/src, crates/*/tests,
+    dot-prefixed crates, nested cargo configs, and includes, failing closed on
+    symlinks and non-directory crates entries."""
+
+    def setUp(self) -> None:
+        self.m = scanner_module()
+        CensusRows10286.setUp(self)
+
+    def tearDown(self) -> None:
+        CensusRows10286.tearDown(self)
+
+    def check(self) -> subprocess.CompletedProcess[str]:
+        return CensusRows10286.check(self)
+
+    def test_crates_src_and_tests_watched_tokens_require_committed_rows(self) -> None:
+        for rel in (
+            "crates/ai-memory-core/src/lib.rs",
+            "crates/ai-memory-core/tests/it.rs",
+            "crates/.hidden/src/lib.rs",
+        ):
+            with self.subTest(rel=rel):
+                p = self.root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("use std::process;\n", encoding="utf-8")
+                r = self.check()
+                self.assertEqual(r.returncode, EXIT_DIFF, r.stderr)
+                self.assertIn(rel, r.stderr)
+                self.assertIn("no committed row", r.stderr)
+                p.unlink()
+        self.assertEqual(self.check().returncode, EXIT_OK)
+
+    def test_crates_src_committed_row_and_include_are_pinned_and_checked(self) -> None:
+        crate_lib = self.root / "crates/ai-memory-core/src/lib.rs"
+        crate_sub = self.root / "crates/ai-memory-core/src/sub.rs"
+        crate_lib.parent.mkdir(parents=True, exist_ok=True)
+        crate_lib.write_text('include!("sub.rs");\nuse std::process;\n', encoding="utf-8")
+        crate_sub.write_text("pub fn helper() -> u8 { 1 }\n", encoding="utf-8")
+        rows_path = self.root / ROWS
+        rows_text = rows_path.read_text(encoding="utf-8")
+        rows_path.write_text(
+            rows_text.replace(
+                "pub(crate) const TOKEN_ROWS: &[(&str, usize, &str)] = &[\n",
+                'pub(crate) const TOKEN_ROWS: &[(&str, usize, &str)] = &[\n'
+                '    ("crates/ai-memory-core/src/lib.rs", 0, R_TOK_NAME),\n',
+            ),
+            encoding="utf-8",
+        )
+        w = run("--write", "--root", str(self.root))
+        self.assertEqual(w.returncode, EXIT_OK, w.stderr)
+        self.assertIn('"crates/ai-memory-core/src/lib.rs"', (self.root / SITES).read_text(encoding="utf-8"))
+        self.assertEqual(self.check().returncode, EXIT_OK)
+
+    def test_crates_cargo_config_and_symlinks_and_nondir_fail_closed(self) -> None:
+        # Nested crate .cargo/config.toml with proptest env is refused.
+        cfg = self.root / "crates/ai-memory-core/.cargo/config.toml"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text('[env]\nPROPTEST_FORK = "1"\n', encoding="utf-8")
+        r = self.check()
+        self.assertEqual(r.returncode, EXIT_SCAN, r.stderr)
+        self.assertIn("crates/ai-memory-core/.cargo/config.toml", r.stderr)
+        cfg.unlink()
+        # Symlinked dot-prefixed crate dir fails closed.
+        sym = self.root / "crates/.sym"
+        sym.symlink_to("ai-memory-core")
+        r = self.check()
+        self.assertEqual(r.returncode, EXIT_SCAN, r.stderr)
+        self.assertIn("crates/.sym", r.stderr)
+        sym.unlink()
+        # Symlinked crate src dir fails closed.
+        aside = self.root / "aside_src"
+        aside.mkdir()
+        src_link = self.root / "crates/ai-memory-core/src"
+        src_link.symlink_to(aside)
+        r = self.check()
+        self.assertEqual(r.returncode, EXIT_SCAN, r.stderr)
+        self.assertIn("crates/ai-memory-core/src", r.stderr)
+        src_link.unlink()
+        # Non-directory crates entry fails closed.
+        import shutil
+        shutil.rmtree(self.root / "crates")
+        (self.root / "crates").write_text("not a dir\n", encoding="utf-8")
+        r = self.check()
+        self.assertEqual(r.returncode, EXIT_SCAN, r.stderr)
+        self.assertIn("crates: expected a directory", r.stderr)
+        (self.root / "crates").unlink()
+        # Symlinked crates root fails closed.
+        (self.root / "crates").symlink_to(aside)
+        r = self.check()
+        self.assertEqual(r.returncode, EXIT_SCAN, r.stderr)
+        self.assertIn("crates: a symbolic link", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

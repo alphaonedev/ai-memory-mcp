@@ -45,6 +45,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -65,17 +66,21 @@ FROZEN = re.compile(
     r"^docs/(v0\.|internal/|audit/|rfc/|adr|BASELINE|"
     r"v1\.0\.0/perfect-endpoint-assessment/)")
 
-PATH_RE = re.compile(r"`(?:\.\./)*(src/[A-Za-z0-9_/]+\.rs)`")
-PATHLN_RE = re.compile(r"`(?:\.\./)*(src/[A-Za-z0-9_/]+\.rs):(\d+)")
+CRATE_NAME_RE = r"[A-Za-z0-9_][A-Za-z0-9_-]*"
+SRC_PATH_PART = r"(?:crates/" + CRATE_NAME_RE + r"/)?src/[A-Za-z0-9_/]+\.rs"
+CRATE_SRC_RS_RE = re.compile(r"^crates/" + CRATE_NAME_RE + r"/src/[A-Za-z0-9_/]+\.rs$")
+
+PATH_RE = re.compile(r"`(?:\.\./)*(" + SRC_PATH_PART + r")`")
+PATHLN_RE = re.compile(r"`(?:\.\./)*(" + SRC_PATH_PART + r"):(\d+)")
 QUAL_RE = re.compile(
-    r"`(?:\.\./)*(src/[A-Za-z0-9_/]+\.rs)::(?:\{([^}]*)\}|([A-Za-z_][A-Za-z0-9_:]*))")
-MDLINK_RE = re.compile(r"\[`([A-Za-z_][A-Za-z0-9_]*)`\]\(([^)]*src/[A-Za-z0-9_/]+\.rs)[^)]*\)")
+    r"`(?:\.\./)*(" + SRC_PATH_PART + r")::(?:\{([^}]*)\}|([A-Za-z_][A-Za-z0-9_:]*))")
+MDLINK_RE = re.compile(r"\[`([A-Za-z_][A-Za-z0-9_]*)`\]\(([^)]*" + SRC_PATH_PART + r")[^)]*\)")
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-# #8171: any file-looking path in the five cited classes. The trailing
+# #8171: any file-looking path in the cited classes. The trailing
 # lookahead rejects globs, placeholders and directory prefixes; src/*.rs
-# paths stay with the PATH/LINE/QUAL rules above.
+# and crates/<crate>/src/*.rs paths stay with the PATH/LINE/QUAL rules above.
 FILEPATH_RE = re.compile(
-    r"`(/?)((?:\.\./)*)((?:scripts|tests|docs|\.github|src)/[A-Za-z0-9_./-]*"
+    r"`(/?)((?:\.\./)*)((?:scripts|tests|docs|\.github|crates|src)/[A-Za-z0-9_./-]*"
     r"[A-Za-z0-9_-]\.[A-Za-z0-9]+)(?=[`:#\s]|$)")
 LADDER_CLAIM_RE = re.compile(
     r"(?:ladder (?:ends|end) at|ladder tip(?: is)?|tip is)\s*`?"
@@ -85,12 +90,12 @@ SCHEMA_RE = re.compile(r"CURRENT_SCHEMA_VERSION: i(?:32|64) = ([0-9]+)")
 ABSENT_ASSERTION = re.compile(
     r"test ! -f|no longer exists?|pre-?modularisation|pre-?modularization|"
     r"modularisation|modularization|monolithic|formerly|\bsplit\b|renamed to|"
-    r"removed in|deleted in|STALE BASE|does not exist|(?:->|→)\s*`?src/",
+    r"removed in|deleted in|STALE BASE|does not exist|(?:->|→)\s*`?(?:crates/" + CRATE_NAME_RE + r"/)?src/",
     re.IGNORECASE)
 # Forward marker for the FILEPATH rule only: on the SAME line, directly after
 # the cited path (optionally after the closing backtick).
 PLANNED_AFTER = re.compile(r"^`?\s?\((?:planned\)|PENDING-RUN\b)")
-CLASS_ROOTS = ("scripts", "tests", "docs", ".github", "src")
+CLASS_ROOTS = ("scripts", "tests", "docs", ".github", "crates", "src")
 
 DETAIL = {
     "PATH": "cited src/ path does not exist",
@@ -114,6 +119,75 @@ def read_text(path, rel):
         raise EngineError("cannot read %s: %s (#4507 R3-F8 fail-closed)" % (rel, exc))
 
 
+def _iter_crates_rs(root):
+    """Yield repo-relative paths of every .rs file under crates/<crate>/src/.
+
+    Fail-closed on symlinked, non-directory, or unreadable crates/ entries;
+    dot-prefixed crate directories are inspected (symlinks refused, never skipped).
+    """
+    crates_dir = root / "crates"
+    if crates_dir.is_symlink():
+        raise EngineError("symlink refused at crates")
+    if not crates_dir.exists():
+        return
+    if not crates_dir.is_dir():
+        raise EngineError("crates is not a directory")
+    try:
+        os.stat(crates_dir / ".")
+        members = sorted(crates_dir.iterdir())
+    except OSError as exc:
+        raise EngineError("cannot read crates: %s" % exc)
+    for member in members:
+        member_rel = member.relative_to(root).as_posix()
+        try:
+            member_mode = os.lstat(member).st_mode
+        except OSError as exc:
+            raise EngineError("cannot stat %s: %s" % (member_rel, exc))
+        if stat.S_ISLNK(member_mode):
+            raise EngineError("symlink refused at %s" % member_rel)
+        if not stat.S_ISDIR(member_mode):
+            raise EngineError("non-directory entry under crates: %s" % member_rel)
+        try:
+            os.stat(member / ".")
+            list(member.iterdir())
+        except OSError as exc:
+            raise EngineError("cannot read %s: %s" % (member_rel, exc))
+        msrc = member / "src"
+        try:
+            if msrc.is_symlink():
+                raise EngineError("symlink refused at %s" % msrc.relative_to(root).as_posix())
+            if not msrc.exists():
+                continue
+            if not msrc.is_dir():
+                raise EngineError("%s is not a directory" % msrc.relative_to(root).as_posix())
+        except OSError as exc:
+            raise EngineError("cannot access %s: %s" % (msrc.relative_to(root).as_posix(), exc))
+        stack = [msrc]
+        found = []
+        while stack:
+            cur = stack.pop()
+            cur_rel = cur.relative_to(root).as_posix()
+            try:
+                os.stat(cur / ".")
+                entries = sorted(cur.iterdir())
+            except OSError as exc:
+                raise EngineError("cannot read %s: %s" % (cur_rel, exc))
+            for entry in entries:
+                rel = entry.relative_to(root).as_posix()
+                try:
+                    mode = os.lstat(entry).st_mode
+                except OSError as exc:
+                    raise EngineError("cannot stat %s: %s" % (rel, exc))
+                if stat.S_ISLNK(mode):
+                    raise EngineError("symlink refused at %s" % rel)
+                if stat.S_ISDIR(mode):
+                    stack.append(entry)
+                elif stat.S_ISREG(mode) and entry.suffix == ".rs":
+                    found.append(rel)
+        for rel in sorted(found):
+            yield rel
+
+
 def ladder_tip(root):
     """Reuse the schema-tip regex of scripts/check-migration-ladder.sh."""
     gate = root / "scripts" / "check-migration-ladder.sh"
@@ -123,10 +197,30 @@ def ladder_tip(root):
         raise EngineError(
             "could not find read_current_schema_version() in scripts/check-migration-ladder.sh; "
             "update this gate in lockstep")
-    pg = root / "src" / "store" / "postgres.rs"
-    if not pg.is_file():
+    matches = []
+    cur = root
+    for seg in ("src", "store", "postgres.rs"):
+        cur = cur / seg
+        try:
+            if cur.is_symlink():
+                raise EngineError("symlink refused at %s" % cur.relative_to(root).as_posix())
+        except OSError as exc:
+            raise EngineError("cannot access %s: %s" % (cur.relative_to(root).as_posix(), exc))
+    if cur.is_file():
+        matches.append((cur, "src/store/postgres.rs"))
+    for rel in _iter_crates_rs(root):
+        parts = rel.split("/")
+        if len(parts) == 5 and parts[0] == "crates" and parts[2:] == ["src", "store", "postgres.rs"]:
+            matches.append((root / rel, rel))
+    if len(matches) > 1:
+        raise EngineError(
+            "ambiguous store/postgres.rs across multiple roots: %s"
+            % ", ".join(r for _, r in matches)
+        )
+    if not matches:
         return ""
-    m = SCHEMA_RE.search(read_text(pg, "src/store/postgres.rs"))
+    pg, pg_rel = matches[0]
+    m = SCHEMA_RE.search(read_text(pg, pg_rel))
     return m.group(1) if m else ""
 
 
@@ -172,7 +266,7 @@ def cited_file_exists(root, rel):
     tree or by a link pointing out of it.
     """
     parts = rel.split("/")
-    if rel.startswith("/") or ".." in parts or parts[0] not in CLASS_ROOTS:
+    if rel.startswith("/") or ".." in parts or "." in parts or "" in parts or parts[0] not in CLASS_ROOTS:
         return False
     cur = root
     for part in parts:
@@ -248,15 +342,20 @@ def analyse(root):
     per_file = {}
     line_count = {}
     prefix = str(root).rstrip("/") + "/"
-    for p in sorted(glob.glob(os.path.join(str(root), "src/**/*.rs"), recursive=True)):
-        rel = p[len(prefix):]
-        text = read_text(p, rel)
+    def index_rs(path_obj, rel):
+        text = read_text(path_obj, rel)
         line_count[rel] = text.count("\n") + 1
         names = {m.group(1) for m in DEF.finditer(text)}
         names |= {m.group(1) for m in MACRO.finditer(text)}
         names |= {m.group(1) for m in VARIANT.finditer(text)}
         names.add(os.path.splitext(os.path.basename(rel))[0])
         per_file[rel] = names
+
+    for p in sorted(glob.glob(os.path.join(str(root), "src/**/*.rs"), recursive=True)):
+        rel = p[len(prefix):]
+        index_rs(p, rel)
+    for rel in _iter_crates_rs(root):
+        index_rs(root / rel, rel)
     # #10749 Phase 3B: Rust module decomposition (`foo.rs` -> `foo/mod.rs` + submodules).
     # In Rust, `<dir>/mod.rs` and `<dir>.rs` name the exact same module; aggregate
     # submodule symbols onto `<dir>/mod.rs` and register the `<dir>.rs` module alias
@@ -341,9 +440,9 @@ def analyse(root):
                                     "migrate_v%s!=migrate_v%s" % (m.group(1), tip), ctx))
             for m in FILEPATH_RE.finditer(line):
                 f = m.group(3)
-                if f.endswith(".rs") and f.startswith("src/") and not m.group(1) \
-                        and not m.group(2):
-                    continue  # PATH / LINE / QUAL own src/*.rs
+                if f.endswith(".rs") and (f.startswith("src/") or CRATE_SRC_RS_RE.match(f)) \
+                        and not m.group(1) and not m.group(2):
+                    continue  # PATH / LINE / QUAL own src/*.rs and crates/<crate>/src/*.rs
                 if not m.group(1):
                     target = resolve_cited(doc, m.group(2), f)
                     if target is not None:
@@ -584,6 +683,33 @@ def self_test():
         check("a symlinked docs/reference FAILS CLOSED", "is a symlink")
         (fix / "docs" / "reference").unlink()
         (fix / "docs" / "reference.aside").rename(fix / "docs" / "reference")
+        # ---- #10749 Stage-A: crates/<crate>/src/*.rs PATH/LINE/QUAL/MDLINK + fail-closed ----
+        crate_file = fix / "crates" / "ai-memory-core" / "src" / "engine.rs"
+        crate_file.parent.mkdir(parents=True)
+        crate_file.write_text("pub struct CoreEngine;\npub fn core_run() {}\n")
+        expect("valid crates/ai-memory-core/src PATH/LINE/QUAL/MDLINK PASSES (#10749)",
+               "\nSee `crates/ai-memory-core/src/engine.rs` and "
+               "`crates/ai-memory-core/src/engine.rs:1` and "
+               "`crates/ai-memory-core/src/engine.rs::{CoreEngine, core_run}` and "
+               "[`core_run`](crates/ai-memory-core/src/engine.rs).\n",
+               must_pass=True)
+        expect("missing crates/ai-memory-core/src PATH is REJECTED (#10749)",
+               "\nSee `crates/ai-memory-core/src/missing.rs`.\n", "PATH")
+        expect("out-of-range crates/ai-memory-core/src LINE is REJECTED (#10749)",
+               "\nSee `crates/ai-memory-core/src/engine.rs:999`.\n", "LINE")
+        expect("missing crates/ai-memory-core/src QUAL symbol is REJECTED (#10749)",
+               "\nSee `crates/ai-memory-core/src/engine.rs::gone_sym`.\n", "QUAL")
+        expect("broken crates/ai-memory-core/src MDLINK is REJECTED (#10749)",
+               "\nSee [`gone_sym`](crates/ai-memory-core/src/engine.rs).\n", "MDLINK")
+        expect("traversal crates/../src path is REJECTED (#10749)",
+               "\nSee `crates/../" + "s" + "rc/store/postgres.rs`.\n", "FILEPATH")
+        expect("dot crates/./src path is REJECTED (#10749)",
+               "\nSee `crates/./" + "s" + "rc/store/postgres.rs`.\n", "FILEPATH")
+        (fix / "crates" / ".sym").symlink_to("ai-memory-core")
+        readme.write_text(clean)
+        check("symlinked crates/.sym FAILS CLOSED (#10749)", "symlink refused")
+        (fix / "crates" / ".sym").unlink()
+        shutil.rmtree(str(fix / "crates"))
         shutil.rmtree(str(fix / "src"))
         (fix / "src").mkdir()
         rc, _ = run()

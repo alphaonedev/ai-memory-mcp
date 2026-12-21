@@ -152,13 +152,101 @@ emit_literals () {
     '
 }
 
+# discover_scan_roots — populate SCAN_ROOTS with root src, tools, and every
+# workspace member crates/<crate>/src (fail-closed on symlinks, non-dirs, or
+# unreadable crates directories; dot-prefixed crate dirs are never skipped).
+SCAN_ROOTS=()
+_check_dir_tree_readable () {
+    local _root="$1" _d
+    if ! find "$_root" -type d >/dev/null 2>&1; then
+        return 1
+    fi
+    while IFS= read -r -d '' _d; do
+        if [[ ! -r "$_d" || ! -x "$_d" ]]; then
+            return 1
+        fi
+    done < <(find "$_root" -type d -print0 2>/dev/null)
+    return 0
+}
+
+discover_scan_roots () {
+    SCAN_ROOTS=()
+    local root_sub
+    for root_sub in src tools; do
+        local root_path="${ROOT}/${root_sub}"
+        if [[ -L "$root_path" ]]; then
+            echo "Hardcoded-literal gate: symlink refused at ${root_sub}" >&2
+            return 1
+        fi
+        if [[ -e "$root_path" ]]; then
+            if [[ ! -d "$root_path" || ! -r "$root_path" || ! -x "$root_path" ]]; then
+                echo "Hardcoded-literal gate: ${root_sub} is not a readable directory" >&2
+                return 1
+            fi
+            if ! _check_dir_tree_readable "$root_path"; then
+                echo "Hardcoded-literal gate: unreadable subdirectory under ${root_sub}" >&2
+                return 1
+            fi
+            SCAN_ROOTS+=("$root_path")
+        fi
+    done
+    local crates_dir="${ROOT}/crates"
+    if [[ -L "$crates_dir" ]]; then
+        echo "Hardcoded-literal gate: symlink refused at crates/" >&2
+        return 1
+    fi
+    if [[ -e "$crates_dir" ]]; then
+        if [[ ! -d "$crates_dir" || ! -r "$crates_dir" || ! -x "$crates_dir" ]]; then
+            echo "Hardcoded-literal gate: crates/ is not a readable directory" >&2
+            return 1
+        fi
+        local member member_src sym
+        while IFS= read -r -d '' member; do
+            if [[ -L "$member" ]]; then
+                echo "Hardcoded-literal gate: symlink refused at ${member#"${ROOT}/"}" >&2
+                return 1
+            fi
+            if [[ ! -d "$member" || ! -r "$member" || ! -x "$member" ]]; then
+                echo "Hardcoded-literal gate: non-directory or unreadable crate entry ${member#"${ROOT}/"}" >&2
+                return 1
+            fi
+            member_src="${member}/src"
+            if [[ -L "$member_src" ]]; then
+                echo "Hardcoded-literal gate: symlink refused at ${member_src#"${ROOT}/"}" >&2
+                return 1
+            fi
+            if [[ -e "$member_src" ]]; then
+                if [[ ! -d "$member_src" || ! -r "$member_src" || ! -x "$member_src" ]]; then
+                    echo "Hardcoded-literal gate: ${member_src#"${ROOT}/"} is not a readable directory" >&2
+                    return 1
+                fi
+                if ! _check_dir_tree_readable "$member_src"; then
+                    echo "Hardcoded-literal gate: unreadable subdirectory under ${member_src#"${ROOT}/"}" >&2
+                    return 1
+                fi
+                sym="$(find "$member_src" -type l -print 2>/dev/null | head -1 || true)"
+                if [[ -n "$sym" ]]; then
+                    echo "Hardcoded-literal gate: symlink refused at ${sym#"${ROOT}/"}" >&2
+                    return 1
+                fi
+                SCAN_ROOTS+=("$member_src")
+            fi
+        done < <(find "$crates_dir" -mindepth 1 -maxdepth 1 -print0)
+    fi
+    if (( ${#SCAN_ROOTS[@]} == 0 )); then
+        echo "Hardcoded-literal gate: no source directories found to scan" >&2
+        return 1
+    fi
+}
+
 # compute_current_counts — emit sorted `COUNT<TAB>LITERAL` for every
-# literal duplicated on >= DUP_THRESHOLD production sites across src/+tools/.
+# literal duplicated on >= DUP_THRESHOLD production sites across src/+tools/
+# and workspace crates/*/src/.
 compute_current_counts () {
     local f
     while IFS= read -r -d '' f; do
         emit_literals "$f"
-    done < <(find "${ROOT}/src" "${ROOT}/tools" -type f -name '*.rs' -print0 2>/dev/null) \
+    done < <(find "${SCAN_ROOTS[@]}" -type f -name '*.rs' -print0 2>/dev/null) \
     | sort | uniq -c \
     | "$AWK" -v thr="$DUP_THRESHOLD" '$1 >= thr {
         # reassemble the literal (may contain spaces) after the count field
@@ -169,6 +257,7 @@ compute_current_counts () {
 
 # --- update-baseline ---------------------------------------------------
 if [[ "${1:-}" == "--update-baseline" ]]; then
+    discover_scan_roots || exit 1
     mkdir -p "$(dirname "$BASELINE")"
     {
         echo "# hardcoded-literal duplication baseline (ratchet; counts may only DECREASE)."
@@ -331,9 +420,105 @@ EOF
 
     selftest_probes_disarm
 
+    # Stage-A workspace crates/*/src probe in an isolated scratch tree under
+    # .local-runs (never /tmp): verify duplicated literals under
+    # crates/ai-memory-core/src and dot-prefixed crates/.hidden/src are caught,
+    # and symlink/non-dir shapes fail closed.
+    crate_work="${ROOT}/.local-runs/hardcoded-literals-crates-selftest.$$"
+    trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"' EXIT
+    rm -rf "$crate_work"
+    mkdir -p "$crate_work/src" "$crate_work/scripts/lib" "$crate_work/scripts/qc-allowlists" \
+             "$crate_work/crates/ai-memory-core/src"
+    cp "$0" "$crate_work/scripts/check-hardcoded-literals.sh"
+    cp "${ROOT}/scripts/lib/production-lines.sh" "${ROOT}/scripts/lib/production-lines.awk" "$crate_work/scripts/lib/"
+    printf '# empty fixture baseline\n' > "$crate_work/scripts/qc-allowlists/hardcoded-literals-baseline.txt"
+    printf 'pub fn clean_root() -> usize { 1 }\n' > "$crate_work/src/lib.rs"
+    cat > "$crate_work/crates/ai-memory-core/src/probe.rs" <<'EOF'
+pub fn a() -> &'static str { "crates-stage-a-magic-literal" }
+pub fn b() -> &'static str { "crates-stage-a-magic-literal" }
+pub fn c() -> &'static str { "crates-stage-a-magic-literal" }
+EOF
+    crate_out=""
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-hardcoded-literals.sh" 2>&1)" || crate_rc=$?
+    if (( crate_rc == 0 )) || ! printf '%s' "$crate_out" | grep -qF 'crates-stage-a-magic-literal'; then
+        echo "  probe D (crates/ai-memory-core/src triplicated literal): FAIL (rc=${crate_rc})" >&2
+        st_status=1
+    else
+        echo "  probe D (crates/ai-memory-core/src triplicated literal): reported — OK"
+    fi
+    printf 'pub fn clean_crate() -> usize { 2 }\n' > "$crate_work/crates/ai-memory-core/src/probe.rs"
+    mkdir -p "$crate_work/crates/.hidden/src"
+    cat > "$crate_work/crates/.hidden/src/probe.rs" <<'EOF'
+pub fn a() -> &'static str { "crates-dot-hidden-magic-lit" }
+pub fn b() -> &'static str { "crates-dot-hidden-magic-lit" }
+pub fn c() -> &'static str { "crates-dot-hidden-magic-lit" }
+EOF
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-hardcoded-literals.sh" 2>&1)" || crate_rc=$?
+    if (( crate_rc == 0 )) || ! printf '%s' "$crate_out" | grep -qF 'crates-dot-hidden-magic-lit'; then
+        echo "  probe E (crates/.hidden/src dot-prefixed crate): FAIL (rc=${crate_rc})" >&2
+        st_status=1
+    else
+        echo "  probe E (crates/.hidden/src dot-prefixed crate): reported — OK"
+    fi
+    rm -rf "$crate_work/crates/.hidden"
+    ln -s ai-memory-core "$crate_work/crates/.sym"
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-hardcoded-literals.sh" 2>&1)" || crate_rc=$?
+    if (( crate_rc == 0 )) || ! printf '%s' "$crate_out" | grep -qiF 'symlink'; then
+        echo "  probe F (symlinked crates/.sym fail-closed): FAIL (rc=${crate_rc})" >&2
+        st_status=1
+    else
+        echo "  probe F (symlinked crates/.sym fail-closed): refused — OK"
+    fi
+    rm -f "$crate_work/crates/.sym"
+    mv "$crate_work/crates" "$crate_work/crates_aside"
+    ln -s crates_aside "$crate_work/crates"
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-hardcoded-literals.sh" 2>&1)" || crate_rc=$?
+    if (( crate_rc == 0 )) || ! printf '%s' "$crate_out" | grep -qiF 'symlink'; then
+        echo "  probe G (symlinked crates/ root fail-closed): FAIL (rc=${crate_rc})" >&2
+        st_status=1
+    else
+        echo "  probe G (symlinked crates/ root fail-closed): refused — OK"
+    fi
+    rm -f "$crate_work/crates"
+    mv "$crate_work/crates_aside" "$crate_work/crates"
+    if [[ "$(id -u)" != "0" ]]; then
+        for _mode in 000 444; do
+            mkdir -p "$crate_work/crates/ai-memory-core/src/unreadable"
+            printf 'pub fn a() -> &str { "hidden-unreadable-magic-lit" }\n' \
+                > "$crate_work/crates/ai-memory-core/src/unreadable/p.rs"
+            chmod "$_mode" "$crate_work/crates/ai-memory-core/src/unreadable"
+            crate_rc=0
+            crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-hardcoded-literals.sh" 2>&1)" || crate_rc=$?
+            chmod 700 "$crate_work/crates/ai-memory-core/src/unreadable"
+            rm -rf "$crate_work/crates/ai-memory-core/src/unreadable"
+            if (( crate_rc == 0 )) || ! printf '%s' "$crate_out" | grep -qiF 'unreadable'; then
+                echo "  probe H (chmod ${_mode} subdir under crates/ai-memory-core/src fail-closed): FAIL (rc=${crate_rc})" >&2
+                st_status=1
+            else
+                echo "  probe H (chmod ${_mode} subdir under crates/ai-memory-core/src fail-closed): refused — OK"
+            fi
+        done
+    fi
+    printf 'not a dir\n' > "$crate_work/tools"
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-hardcoded-literals.sh" 2>&1)" || crate_rc=$?
+    rm -f "$crate_work/tools"
+    if (( crate_rc == 0 )); then
+        echo "  probe I (non-dir root tools fail-closed): FAIL (rc=${crate_rc})" >&2
+        st_status=1
+    else
+        echo "  probe I (non-dir root tools fail-closed): refused — OK"
+    fi
+    rm -rf "$crate_work"
+    trap - EXIT
+
     echo ""
     if (( st_status == 0 )); then
-        echo "Hardcoded-literal gate self-test: PASS (probes A/B/C correct and byte-identical across ${#awk_bins[@]} awk(s))"
+        echo "Hardcoded-literal gate self-test: PASS (probes A/B/C correct and byte-identical across ${#awk_bins[@]} awk(s), plus Stage-A crates probes D-I)"
         exit 0
     fi
     echo "Hardcoded-literal gate self-test: FAIL" >&2
@@ -347,6 +532,7 @@ if [[ ! -f "$BASELINE" ]]; then
     exit 1
 fi
 
+discover_scan_roots || exit 1
 current="$(compute_current_counts)"
 
 # Build an associative lookup of baseline counts.
