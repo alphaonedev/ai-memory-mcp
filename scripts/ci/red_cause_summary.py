@@ -207,7 +207,8 @@ DOC_TESTS_LINE = re.compile(r"   Doc-tests ([A-Za-z_][A-Za-z0-9_-]*)\Z")
 # and a 16-hex run would otherwise be masked with the binary name).
 LINE_HASH = re.compile(r"-[0-9a-f]{8,}(?=\)\Z)")
 # A label read from a redacted section line whose path the redaction masked: the source file name, when plain.
-SOURCE_LABEL = re.compile(r"     Running tests/([a-z_][a-z0-9_]*)\.rs ")
+CRATE_DIR_RE = re.compile(r"(?![.]{1,2}\Z)[A-Za-z0-9._-]+\Z")
+SOURCE_LABEL = re.compile(r"     Running (?:crates/(?![.]{1,2}/)[A-Za-z0-9._-]+/)?tests/([a-z_][a-z0-9_]*)\.rs ")
 # A binary name shown as written when the redaction itself failed: short and plain, no token can have this shape.
 PLAIN_LABEL = re.compile(r"[a-z_][a-z0-9_]{0,30}")
 MODE_SUFFIX = re.compile(r" - (?:should panic|compile fail|compile)\Z")
@@ -432,13 +433,25 @@ def summary_text(line):
     return SUMMARY_ESCAPE.sub(summary_char, line)
 
 
+def is_lib_source(source_path):
+    """True for the root crate lib source or a workspace member crate lib source."""
+    if source_path == LIB_SOURCE:
+        return True
+    parts = source_path.split("/")
+    return (len(parts) == 4 and parts[0] == "crates"
+            and CRATE_DIR_RE.fullmatch(parts[1]) is not None
+            and parts[2] == "src" and parts[3] == "lib.rs")
+
+
 def binary_label(source, path):
     """The binary of a ``Running`` line: the file name of its path without the hash; a unittests binary of a source
     other than src/lib.rs (a bin target) carries its source."""
     name = path.rsplit("/", 1)[-1]
     label = HASH_SUFFIX.sub("", name) or path
-    if source.startswith(UNITTESTS_PREFIX) and source.removeprefix(UNITTESTS_PREFIX) != LIB_SOURCE:
-        label = "%s (%s)" % (label, source.removeprefix(UNITTESTS_PREFIX))
+    if source.startswith(UNITTESTS_PREFIX):
+        unit_src = source.removeprefix(UNITTESTS_PREFIX)
+        if not is_lib_source(unit_src):
+            label = "%s (%s)" % (label, unit_src)
     return label
 
 

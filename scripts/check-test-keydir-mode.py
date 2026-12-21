@@ -32,7 +32,7 @@ Usage:
   scripts/check-test-keydir-mode.py --only tests/foo.rs
 Cargo-free, stdlib python3 only.
 """
-import argparse, os, pathlib, re, subprocess, sys
+import argparse, os, pathlib, re, stat, subprocess, sys
 
 SANDBOX = re.compile(r'mkdir_0700|from_mode\(0o700\)')
 REFERENCES_KEY_DIR = re.compile(r'AI_MEMORY_KEY_DIR|_KEY_DIR"')
@@ -99,22 +99,118 @@ def line_based_match(text: str) -> bool:
 class ScanError(RuntimeError):
     """The corpus could not be enumerated. Never reported as a clean scan."""
 
-def candidates() -> list[pathlib.Path]:
-    """Tracked AND untracked test files that reference a key-dir env var.
+def _is_corpus_path(rel: str) -> bool:
+    if not rel or rel.startswith('/') or '\\' in rel or not rel.endswith('.rs'):
+        return False
+    parts = rel.split('/')
+    if any(p in ('', '.', '..') for p in parts) or parts[-1] == '.rs':
+        return False
+    if parts[0] == 'tests' and len(parts) >= 2:
+        return True
+    if parts[0] == 'crates' and len(parts) >= 4 and parts[2] == 'tests':
+        return True
+    return False
 
-    git grep's exit status is LOAD-BEARING: 0 = matches, 1 = no match, >=2 (128 in practice) = error.
-    The first version of this port ignored it, so `GIT_DIR=/nonexistent` printed
-    "ok: ... (0 file(s) scanned)" and exited 0 -- a gate reporting green over a scan that never
-    happened, the #4090 class, found by reviewer-f2r. An error is fatal now, and so is an EMPTY
-    candidate set: this corpus has ~75 such files, so zero means the scan broke rather than that the
-    invariant holds. `--untracked` is passed because a NEW test file is exactly where this violation
-    gets introduced, and git grep would otherwise skip it until it was committed (f2r, N1).
+
+def _is_readable_regular_file(path: pathlib.Path) -> bool:
+    try:
+        parts = path.parts
+        if path.is_absolute():
+            cur = pathlib.Path(parts[0])
+            parents = parts[1:-1]
+        else:
+            cur = pathlib.Path('.')
+            parents = parts[:-1]
+        for part in parents:
+            cur = cur / part
+            if not stat.S_ISDIR(os.lstat(str(cur)).st_mode):
+                return False
+        st = os.lstat(str(path))
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        with open(str(path), 'rb'):
+            return True
+    except OSError:
+        return False
+
+
+def _validate_safe_dir(path: pathlib.Path, label: str) -> list[str]:
+    try:
+        st = os.lstat(str(path))
+    except OSError as ex:
+        raise ScanError(f'{label} cannot be stat\'d: {ex}')
+    if stat.S_ISLNK(st.st_mode):
+        raise ScanError(f'{label} must not be a symlink: {path}')
+    if not stat.S_ISDIR(st.st_mode):
+        raise ScanError(f'{label} must be a directory: {path}')
+    try:
+        os.stat(os.path.join(str(path), '.'))
+        return sorted(os.listdir(str(path)))
+    except OSError as ex:
+        raise ScanError(f'{label} is not searchable or listable: {ex}')
+
+
+def _scan_safe_tests_tree(root: pathlib.Path, tests_dir: pathlib.Path, label: str) -> list[pathlib.Path]:
+    hits: list[pathlib.Path] = []
+    stack = [tests_dir]
+    while stack:
+        cur = stack.pop()
+        cur_label = (label if cur == tests_dir
+                     else f'{label}/{cur.relative_to(tests_dir).as_posix()}')
+        for name in _validate_safe_dir(cur, cur_label):
+            child = cur / name
+            try:
+                st = os.lstat(str(child))
+            except OSError as ex:
+                raise ScanError(f'{cur_label} entry cannot be stat\'d: {ex}')
+            if stat.S_ISLNK(st.st_mode):
+                raise ScanError(f'symlink in {cur_label} refused: {child}')
+            if stat.S_ISDIR(st.st_mode):
+                stack.append(child)
+            elif stat.S_ISREG(st.st_mode):
+                if name.endswith('.rs'):
+                    try:
+                        text = child.read_text(errors='replace')
+                    except OSError as ex:
+                        raise ScanError(f'unreadable file in {cur_label}: {child} ({ex})')
+                    if REFERENCES_KEY_DIR.search(text):
+                        hits.append(child.relative_to(root))
+            else:
+                raise ScanError(f'non-regular file in {cur_label} refused: {child}')
+    return hits
+
+
+def _workspace_test_candidates(root: pathlib.Path) -> list[pathlib.Path]:
+    crates = root / 'crates'
+    if not os.path.lexists(str(crates)):
+        return []
+    hits: list[pathlib.Path] = []
+    for entry in _validate_safe_dir(crates, 'crates'):
+        member = crates / entry
+        _validate_safe_dir(member, f'crates/{entry}')
+        member_tests = member / 'tests'
+        if os.path.lexists(str(member_tests)):
+            hits.extend(_scan_safe_tests_tree(root, member_tests, f'crates/{entry}/tests'))
+    return sorted(set(hits))
+
+
+def candidates() -> list[pathlib.Path]:
+    """Tracked, untracked, and gitignored test files that reference a key-dir env var.
+
+    Verifies git worktree health (so `GIT_DIR=/nonexistent` still exits 2 as SCAN FAILED, #4090),
+    then walks both `tests/` and `crates/*/tests/` fail-closed on disk so `.gitignore`, symlinks,
+    FIFOs, chmod 000/444 dirs, unreadable files, and spaces in filenames cannot bypass the gate.
     """
-    r = subprocess.run(['git', 'grep', '-l', '--untracked', '-E', 'AI_MEMORY_KEY_DIR|_KEY_DIR"', '--',
-                        'tests/*.rs', 'tests/**/*.rs'], capture_output=True, text=True)
-    if r.returncode >= 2:
-        raise ScanError(f'git grep failed (rc={r.returncode}): {(r.stderr or r.stdout).strip()[:200]}')
-    return sorted({pathlib.Path(p) for p in r.stdout.split()})
+    r = subprocess.run(['git', 'rev-parse', '--is-inside-work-tree'], capture_output=True, text=True)
+    if r.returncode != 0 or r.stdout.strip() != 'true':
+        raise ScanError(f'git worktree check failed (rc={r.returncode}): {(r.stderr or r.stdout).strip()[:200]}')
+    root = pathlib.Path('.')
+    found: set[pathlib.Path] = set()
+    root_tests = root / 'tests'
+    if os.path.lexists(str(root_tests)):
+        found.update(_scan_safe_tests_tree(root, root_tests, 'tests'))
+    found.update(_workspace_test_candidates(root))
+    return sorted(found)
 
 CELLS = [
     ('bare create + key dir passed, one line', True, '''
@@ -300,12 +396,12 @@ if a.only:
     #     does, because it embeds the self-test fixtures as string literals; a gate that can name a
     #     non-test file as a violator is a false mapping (rule k), even on a path a human typed.
     only = pathlib.Path(a.only)
-    if not re.fullmatch(r'tests/[^/]+\.rs|tests/.+/[^/]+\.rs', a.only) and not a.force_only:
-        print(f'REFUSED: --only {a.only} is outside this gate\'s corpus (tests/**/*.rs).\n'
+    if not _is_corpus_path(a.only) and not a.force_only:
+        print(f'REFUSED: --only {a.only} is outside this gate\'s corpus (tests/**/*.rs or crates/*/tests/**/*.rs).\n'
               '  The invariant is about TEST fixtures; naming anything else a violator would be a\n'
               '  false mapping. Pass --force-only to scan it anyway (and read the verdict as advice).')
         sys.exit(2)
-    if not only.is_file():
+    if not _is_readable_regular_file(only):
         print(f'REFUSED: --only {a.only} is not a readable file -- exiting 2 rather than 1, because 1\n'
               '  means "a violation was found" and a typo must not be able to look like a finding.')
         sys.exit(2)

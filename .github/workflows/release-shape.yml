@@ -41,6 +41,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "src/**"
+      - "crates/**"
       - "migrations/**"
   push:
     branches: ["release/**"]

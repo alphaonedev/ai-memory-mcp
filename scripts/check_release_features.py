@@ -350,7 +350,7 @@ SHAPE_ENV: Dict[str, Spec] = {"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL":
 SHAPE_PATHS = (
     ".github/workflows/release.yml", ".github/workflows/release-shape.yml", "scripts/release-features.sh",
     "scripts/check_release_features.py", "scripts/release-shape-pg-proof.sh", "scripts/assert-compiled-features.sh",
-    "Cargo.toml", "Cargo.lock", "src/**", "migrations/**",
+    "Cargo.toml", "Cargo.lock", "src/**", "crates/**", "migrations/**",
 )
 SHAPE_ON: Dict[str, Spec] = {
     "pull_request": {"branches": Flow('"release/**", "rehearsal/**", "chain/**", "main"'), "paths": [Double(p) for p in SHAPE_PATHS]},
