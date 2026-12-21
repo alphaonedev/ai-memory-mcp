@@ -206,14 +206,11 @@
 4 tests/common/census_r4_tests_10286.rs
 147 tests/common/census_rows_10176.rs
 128 tests/common/census_sites_10286.rs
-13 tests/common/cfg_test_modules.rs
 1 tests/common/mcp_child_guard.rs
 3 tests/common/mcp_wait.rs
 3 tests/common/mod.rs
-2 tests/common/pathpin.rs
 10 tests/common/pg_sources.rs
 5 tests/common/postgres_env.rs
-1 tests/common/proptest_guard.rs
 2 tests/it_sqlite_kg_engine/confidence_source_curator_derived_1242.rs
 1 tests/it_sqlite_http_cli/conformance_export_roundtrip_2030.rs
 1 tests/it_pg_pool_protocol/cost_accounting_3323.rs
@@ -541,7 +538,6 @@
 2 tests/it_sqlite_kg_engine/transcript_extractor.rs
 2 tests/it_sqlite_kg_engine/transcripts/replay_test.rs
 4 tests/it_pg_residual/transit_encryption_3705.rs
-1 tests/unit/archive_gc_3383.rs
 1 tests/it_sqlite_core/vectorlite_1860.rs
 2 tests/it_sqlite_governance/verify_audit_trail_pe8.rs
 2 tests/it_pg_pool_governance/verify_audit_trail_store_url_prb.rs

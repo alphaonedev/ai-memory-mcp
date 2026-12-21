@@ -324,9 +324,11 @@ class CheckReleaseFeaturesWorkspaceTests(unittest.TestCase):
         self.assertTrue(GUARD.check_android_elf_load_align("Program Headers:\n"))
 
     def test_dockerfile_accepts_single_crate_hybrid_and_workspace_copy(self):
-        base_docker = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+        live_docker = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
         copy_src_line = f"COPY {SRC}/ {SRC}/"
-        self.assertIn(copy_src_line, base_docker)
+        self.assertIn(copy_src_line, live_docker)
+        # Derive a single-crate Dockerfile fixture by stripping COPY crates/ crates/.
+        base_docker = live_docker.replace("COPY crates/ crates/\n", "", 1)
 
         # Single-crate layout passes all pins.
         rep = GUARD.Report()
@@ -363,6 +365,20 @@ class CheckReleaseFeaturesWorkspaceTests(unittest.TestCase):
     def test_run_guard_workspace_dockerfile_copy_end_to_end(self):
         ws_root = self.tmp / "ws-guard-e2e"
         GUARD.mk_root(REPO_ROOT, ws_root)
+        # Strip COPY crates/ crates/ from the copied live Dockerfile to simulate missing copy.
+        docker_path = ws_root / "Dockerfile"
+        copy_src_line = f"COPY {SRC}/ {SRC}/"
+        single_crate_docker = docker_path.read_text(encoding="utf-8").replace(
+            "COPY crates/ crates/\n", "", 1
+        )
+        docker_path.write_text(single_crate_docker, encoding="utf-8")
+
+        (ws_root / "crates" / "ai-memory-core").mkdir(parents=True, exist_ok=True)
+        member_toml = ws_root / "crates" / "ai-memory-core" / "Cargo.toml"
+        member_toml.write_text(
+            '[package]\nname = "ai-memory-core"\nversion = "1.0.2"\npublish = false\n',
+            encoding="utf-8",
+        )
         (ws_root / "Cargo.toml").write_text(
             "[workspace]\n"
             'resolver = "3"\n'
@@ -380,16 +396,24 @@ class CheckReleaseFeaturesWorkspaceTests(unittest.TestCase):
             errors_missing,
         )
 
-        docker_path = ws_root / "Dockerfile"
-        copy_src_line = f"COPY {SRC}/ {SRC}/"
-        docker_text = docker_path.read_text(encoding="utf-8")
-        self.assertIn(copy_src_line, docker_text)
+        self.assertIn(copy_src_line, single_crate_docker)
         docker_path.write_text(
-            docker_text.replace(copy_src_line, copy_src_line + "\nCOPY crates/ crates/", 1),
+            single_crate_docker.replace(copy_src_line, copy_src_line + "\nCOPY crates/ crates/", 1),
             encoding="utf-8",
         )
         errors_ok, _ = GUARD.run_guard(ws_root)
         self.assertEqual(errors_ok, [])
+
+        # Removing `publish = false` from a Stage-A internal crates/* member must fail run_guard().
+        member_toml.write_text(
+            '[package]\nname = "ai-memory-core"\nversion = "1.0.2"\n',
+            encoding="utf-8",
+        )
+        errors_pub, _ = GUARD.run_guard(ws_root)
+        self.assertTrue(
+            any("publish = false" in e for e in errors_pub),
+            errors_pub,
+        )
 
     def test_live_repo_guard_and_publish_posture_pass(self):
         errors, declared = GUARD.run_guard(REPO_ROOT)

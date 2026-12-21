@@ -40,14 +40,13 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 /// #10176 — the proptest fork and timeout refusal, shared with the
 /// integration tests: every lib `proptest!` block opens with
 /// `#![proptest_config(crate::test_support::proptest_guard::proptest_guarded(..))]`.
-#[path = "../tests/common/proptest_guard.rs"]
-pub(crate) mod proptest_guard;
+pub(crate) use ai_memory_test_support::proptest_guard;
 
 /// #10749 Phase 2.3 — native Rust `PgTestPool` harness shared with integration
 /// tests (`live_pg()`, `live_pg_ddl_isolated()`, fast `TRUNCATE + AGE` resets).
 #[cfg(feature = "sal-postgres")]
-#[path = "../tests/common/pg_test_pool.rs"]
-pub(crate) mod pg_test_pool;
+#[allow(unused_imports)]
+pub(crate) use ai_memory_test_support::pg_test_pool;
 
 /// Process-wide lock serialising every test that mutates an environment
 /// variable in-process, so `set_var`'s single-threaded contract holds and no

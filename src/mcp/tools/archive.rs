@@ -364,6 +364,17 @@ fn gate_gc_sweep(
     Ok(())
 }
 
+/// Test-only entry to `handle_gc` so integration suites can exercise
+/// caller-scoped GC without escaping `src/` via `#[path]` (#3523, #10749).
+#[cfg(any(test, feature = "test-support"))]
+pub fn handle_gc_for_tests(
+    conn: &rusqlite::Connection,
+    args: &Value,
+    archive_enabled: bool,
+) -> Result<Value, String> {
+    handle_gc(conn, args, archive_enabled)
+}
+
 pub(super) fn handle_gc(
     conn: &rusqlite::Connection,
     params: &Value,
@@ -1088,8 +1099,3 @@ mod tests {
         );
     }
 }
-
-// #3383: caller overrides are confined to a cfg(test) module outside src/.
-#[cfg(test)]
-#[path = "../../../tests/unit/archive_gc_3383.rs"]
-mod gc_tests_3383;

@@ -138,9 +138,9 @@ _has_symlink_component() {
 }
 
 # Check that a directory tree has no unreadable or non-searchable (e.g. chmod
-# 000 or chmod 444) subdirectories.
+# 000 or chmod 444) subdirectories, and no unreadable `*.rs` regular files.
 _check_dir_tree_readable() {
-    local _root="$1" _d
+    local _root="$1" _d _f
     if ! find "$_root" -type d >/dev/null 2>&1; then
         return 1
     fi
@@ -149,6 +149,11 @@ _check_dir_tree_readable() {
             return 1
         fi
     done < <(find "$_root" -type d -print0 2>/dev/null)
+    while IFS= read -r -d '' _f; do
+        if [[ ! -r "$_f" ]]; then
+            return 1
+        fi
+    done < <(find "$_root" -type f -name '*.rs' -print0 2>/dev/null)
     return 0
 }
 
@@ -278,6 +283,65 @@ _validate_crates_root || exit 1
 extract_const_value() {
     # $1 = file, $2 = const name, $3 = pattern (e.g. "i64|usize|i32")
     local file="$1" name="$2" types="$3" resolved="" rc=0
+    # Crate roots (`lib.rs`, `main.rs`) naturally exist in every workspace member
+    # crate under `crates/*/`; disambiguate by which crate root actually declares
+    # the SSOT constant while still failing closed on symlinks, 0 hits, or >1 hits.
+    if [[ "$file" == "s""rc/lib.rs" || "$file" == "s""rc/main.rs" ]]; then
+        _validate_crates_root || return 2
+        local member cand val
+        local -a root_cands=() matched_files=() matched_vals=()
+        if _has_symlink_component "$file"; then
+            printf 'FAIL: check-docs-vs-ssot: symlink refused at %s\n' "$file" >&2
+            return 2
+        fi
+        if [[ -f "$file" ]]; then
+            if [[ ! -r "$file" ]]; then
+                printf 'FAIL: check-docs-vs-ssot: unreadable SSOT source %s\n' "$file" >&2
+                return 2
+            fi
+            root_cands+=("$file")
+        fi
+        if [[ -d crates ]]; then
+            while IFS= read -r -d '' member; do
+                cand="${member}/${file}"
+                if _has_symlink_component "$cand"; then
+                    printf 'FAIL: check-docs-vs-ssot: symlink refused at %s\n' "$cand" >&2
+                    return 2
+                fi
+                if [[ -f "$cand" ]]; then
+                    if [[ ! -r "$cand" ]]; then
+                        printf 'FAIL: check-docs-vs-ssot: unreadable SSOT source %s\n' "$cand" >&2
+                        return 2
+                    fi
+                    root_cands+=("$cand")
+                fi
+            done < <(find crates -mindepth 1 -maxdepth 1 -print0)
+        fi
+        for cand in ${root_cands[@]+"${root_cands[@]}"}; do
+            if [[ ! -r "$cand" ]]; then
+                printf 'FAIL: check-docs-vs-ssot: unreadable SSOT source %s\n' "$cand" >&2
+                return 2
+            fi
+            val="$(grep -oE "(pub )?const ${name}: *(${types}) *= *[0-9_]+" "$cand" 2>/dev/null \
+                | head -1 \
+                | grep -oE '[0-9_]+$' \
+                | tr -d '_' || true)"
+            if [[ -n "$val" ]]; then
+                matched_files+=("$cand")
+                matched_vals+=("$val")
+            fi
+        done
+        if (( ${#matched_files[@]} == 0 )); then
+            return 1
+        fi
+        if (( ${#matched_files[@]} > 1 )); then
+            printf 'FAIL: check-docs-vs-ssot: ambiguous SSOT constant %s in %s matches multiple roots: %s\n' \
+                "$name" "$file" "${matched_files[*]}" >&2
+            return 2
+        fi
+        printf '%s\n' "${matched_vals[0]}"
+        return 0
+    fi
     resolved="$(resolve_src_file "$file")" || rc=$?
     if (( rc != 0 )); then
         return "$rc"
@@ -1675,6 +1739,10 @@ check_env_var_census_rule() {
         if [[ -d "$REPO_ROOT/crates" ]]; then
             local _m
             while IFS= read -r -d '' _m; do
+                # `ai-memory-test-support` is a test-only internal crate
+                # (`publish = false`, compiled only under `cfg(test)` or
+                # `feature = "test-support"`), never shipped in production.
+                [[ "$(basename "$_m")" == "ai-memory-test-support" ]] && continue
                 [[ -d "${_m}/src" ]] && _roots+=("${_m}/src")
             done < <(find "$REPO_ROOT/crates" -mindepth 1 -maxdepth 1 -print0)
         fi

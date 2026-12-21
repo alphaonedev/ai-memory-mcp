@@ -4355,13 +4355,14 @@ def run_guard(root: Path, advisory: Optional[bool] = None) -> Tuple[List[str], s
             check_inline_use(name, text, rep)
     if rel is not None:
         check_release_yml(rel, rep)
+    cargo_toml = root / "Cargo.toml"
+    ws_manifest = read_cargo_toml(cargo_toml) if cargo_toml.is_file() else None
+    if ws_manifest is not None and "workspace" in ws_manifest:
+        rep.errors.extend(check_workspace_publish_posture(root, stage_a=True))
     if docker is not None:
         check_dockerfile(docker, rep)
-        cargo_toml = root / "Cargo.toml"
-        if cargo_toml.is_file():
-            ws_manifest = read_cargo_toml(cargo_toml)
-            if _has_workspace_crates_members(root, ws_manifest):
-                rep.errors.extend(check_dockerfile_workspace_copy(docker, has_workspace=True))
+        if ws_manifest is not None and _has_workspace_crates_members(root, ws_manifest):
+            rep.errors.extend(check_dockerfile_workspace_copy(docker, has_workspace=True))
     for wf_name, wf_text in (("c8-precheck.yml", c8), ("publish-ci-image.yml", publish)):
         if wf_text is not None:
             wf_doc = parse_yaml(wf_text, wf_name, rep)

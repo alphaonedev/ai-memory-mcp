@@ -499,6 +499,7 @@ const ALLOW: &[Allow] = &[
 /// these directories are the only files it opens.
 const SCANNED_ROOTS: &[&str] = &[
     "src",
+    "crates",
     "benches",
     "benchmarks/longmemeval_reflection",
     "examples",
@@ -1597,6 +1598,7 @@ fn the_walk_opens_only_the_listed_source_roots_9616() {
         SCANNED_ROOTS,
         [
             "src",
+            "crates",
             "benches",
             "benchmarks/longmemeval_reflection",
             "examples",
@@ -1609,6 +1611,7 @@ fn the_walk_opens_only_the_listed_source_roots_9616() {
     assert_eq!(left_out, ["tests", "vendor"]);
     let inside = [
         "src/a.rs",
+        "crates/a/src/lib.rs",
         "benches/b.rs",
         "benchmarks/longmemeval_reflection/runner.rs",
         "examples/e.rs",
@@ -1643,6 +1646,7 @@ fn the_walk_opens_only_the_listed_source_roots_9616() {
     assert_eq!(
         problems,
         [
+            "crates",
             "benches",
             "benchmarks/longmemeval_reflection",
             "examples",

@@ -631,6 +631,11 @@ pub mod tools {
     #[cfg(any(test, feature = "test-support"))]
     pub use super::auto_tag::handle_auto_tag_for_tests;
 
+    // #3383/#3523/#10749: isolated GC tests run in `tests/it_sqlite_governance/archive_gc_3383.rs`
+    // via this cfg-gated entry instead of a `#[path]` escape out of `src/`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub use super::archive::handle_gc_for_tests;
+
     // v1.0.0 #3523 — re-export the TEST-ONLY entry to the caller-scoped
     // contradiction handler so the five `*_3387` cases can run in their OWN
     // PROCESS (`tests/detect_contradiction_3387.rs`) per the #3475 pattern,

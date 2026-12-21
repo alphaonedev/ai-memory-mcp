@@ -37,6 +37,14 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "70adc99f23bb7c88dd521256785a4027",
         "12bea16fbb0d7e66d9b46d1e802185ba",
     ]),
+    ("crates/ai-memory-test-support/src/proptest_guard.rs", &[
+        "9a4c9e04fdce166621b29519f488e7dc",
+        "4818fc4cffeac73eda4d82c668a39b46",
+        "15aa92fc63ce8ea55595460ab609b530",
+    ]),
+    ("crates/ai-memory-test-support/src/tmp_retain.rs", &[
+        "04ab50fc5e185fd5d8c00927d7aafd8a",
+    ]),
     ("examples/atomise_roundtrip.rs", &[
         "55de24bb4a4578ded8b946683a3c9ced",
         "4c4d29d1d5a5c8ad154d6cb8913d9292",
@@ -1627,11 +1635,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("tests/common/pg_isolate.rs", &[
         "6038bc5b9654cf2338ee1af29ff8105e",
     ]),
-    ("tests/common/proptest_guard.rs", &[
-        "9a4c9e04fdce166621b29519f488e7dc",
-        "4818fc4cffeac73eda4d82c668a39b46",
-        "15aa92fc63ce8ea55595460ab609b530",
-    ]),
     ("tests/common/short_sock.rs", &[
         "03226bb38ddffcc8eda3eb9bbe0dc353",
         "03226bb38ddffcc8eda3eb9bbe0dc353",
@@ -1651,9 +1654,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "528f131096ce2fd1600af2fd7543f1f6",
         "6f552fe625a0ca10c14bf2c2973af4f0",
         "e96d4508328d23dd598677ff1b779cd2",
-    ]),
-    ("tests/common/tmp_retain.rs", &[
-        "04ab50fc5e185fd5d8c00927d7aafd8a",
     ]),
     ("tests/hf_cache_staged_3788.rs", &[
         "9d48cb10a0df0c9e4432f1cd34d39a6d",

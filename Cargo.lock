@@ -61,6 +61,7 @@ version = "1.0.2"
 dependencies = [
  "a2a-lf",
  "ai-memory",
+ "ai-memory-test-support",
  "anyhow",
  "assert_cmd",
  "async-trait",
@@ -133,6 +134,18 @@ dependencies = [
  "x509-parser",
  "zeroize",
  "zstd",
+]
+
+[[package]]
+name = "ai-memory-test-support"
+version = "1.0.2"
+dependencies = [
+ "libc",
+ "proptest",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

@@ -24,7 +24,7 @@
 //! * A2: every `Cargo.lock` crate that can start a process or re-run the test
 //!   binary is a row of [`LOCK_ROWS`] at its exact versions, and every name of
 //!   [`PROCESS_NAMES`] is absent from the lock or has a row.
-//! * A3: the run-time refusal of `tests/common/proptest_guard.rs`, as a table.
+//! * A3: the run-time refusal of `crates/ai-memory-test-support/src/proptest_guard.rs`, as a table.
 //! * C: the libc families of [`LIBC_FAMILIES`] (libc 0.2.191) against the
 //!   `clippy.toml` entries, exact in both directions.
 //!
@@ -36,7 +36,7 @@
 //!   identifier, inline assembly, an extern block) is a row of `SHAPE_ROWS`;
 //!   every macro of the proptest family that runs cases outside a guarded
 //!   `proptest!` block is red, and so is a second `proptest_guarded` or a
-//!   `proptest_guard` module that is not `tests/common/proptest_guard.rs`; a
+//!   `proptest_guard` module that is not `crates/ai-memory-test-support/src/proptest_guard.rs`; a
 //!   silence under `cfg_attr` counts only for a predicate of
 //!   [`ACCEPTED_PREDICATES`] (none); every environment name that is not one
 //!   literal or one named constant is a row of `ENV_NAME_ROWS`, and a proptest
@@ -1519,9 +1519,14 @@ const ENV_ROWS: &[(&str, usize, &str)] = &[
         "release note naming the two variables the guard refuses",
     ),
     (
+        "crates/ai-memory-test-support/src/proptest_guard.rs",
+        4,
+        "the run-time guard: its doc (twice) and the two variable-name constants",
+    ),
+    (
         "scripts/ci/tests/test_census_rows_10286.py",
-        1,
-        "#10299 Python bound fixture: the literal each generated constant binds",
+        2,
+        "#10299/#10749 Python bound & cargo-config fixtures naming the proptest fork env var",
     ),
     (
         "tests/common/census_config_10301.json",
@@ -1537,11 +1542,6 @@ const ENV_ROWS: &[(&str, usize, &str)] = &[
         "tests/common/census_env_name_10299.rs",
         1,
         "#10299 Rust bound fixture: the literal each generated constant binds",
-    ),
-    (
-        "tests/common/proptest_guard.rs",
-        4,
-        "the run-time guard: its doc (twice) and the two variable-name constants",
     ),
 ];
 
@@ -1725,7 +1725,9 @@ const NON_RUNNING: &[&str] = &[
 const ACCEPTED_PREDICATES: &[&str] = &[];
 
 /// The one file that may define `proptest_guarded`.
-const GUARD_FILE: &str = "tests/common/proptest_guard.rs";
+const GUARD_FILE: &str = "crates/ai-memory-test-support/src/proptest_guard.rs";
+/// The one crate root that declares `mod proptest_guard;` without `#[path]`.
+const GUARD_CRATE_ROOT: &str = "crates/ai-memory-test-support/src/lib.rs";
 
 /// Whether the token at `k` is an identifier of the set.
 fn ident_in(toks: &[Lexed], k: usize, set: &BTreeSet<String>) -> bool {
@@ -1759,14 +1761,233 @@ fn shape_finding(rel: &str, line: usize, what: &str) -> String {
     )
 }
 
+/// Allowed path roots for `proptest_guard` / `proptest_guarded` imports and calls.
+const GUARD_PATH_ROOTS: &[&str] = &["crate", "super", "self", "ai_memory_test_support"];
+
+/// Whether `toks[use_kw..use_end]` (a `use ...;` statement) imports or names
+/// `proptest_guard` or `proptest_guarded` from a foreign crate root.
+fn foreign_use_guard_target(toks: &[Lexed], use_kw: usize, use_end: usize) -> Option<&'static str> {
+    let mut saw_guard = false;
+    let mut saw_guarded = false;
+    let mut guard_after_sep_or_brace = false;
+    for j in (use_kw + 1)..use_end {
+        let Some(id) = ident(toks, j) else { continue };
+        // `as proptest_guard` / `as proptest_guarded` is already reported as a rename.
+        if j > use_kw + 1 && ident(toks, j - 1) == Some("as") {
+            continue;
+        }
+        if id == "proptest_guard" {
+            saw_guard = true;
+            if j > use_kw + 1 {
+                guard_after_sep_or_brace = true;
+            }
+        } else if id == "proptest_guarded" {
+            saw_guarded = true;
+        }
+    }
+    if !saw_guard && !saw_guarded {
+        return None;
+    }
+    let leading_sep = is_sep(toks, use_kw + 1);
+    let root_idx = if leading_sep { use_kw + 2 } else { use_kw + 1 };
+    let root = ident(toks, root_idx);
+    let root_ok = if leading_sep {
+        root == Some("ai_memory_test_support")
+    } else if saw_guard && guard_after_sep_or_brace {
+        root.is_some_and(|r| GUARD_PATH_ROOTS.contains(&r))
+    } else if saw_guarded {
+        root.is_some_and(|r| GUARD_PATH_ROOTS.contains(&r) || r == "proptest_guard")
+    } else {
+        // Bare `use proptest_guard;` or `use proptest_guard::{...}` without `::` before it:
+        // only safe when importing from a local module (`proptest_guard::...`), never a
+        // standalone bare `use proptest_guard;` at crate scope.
+        root == Some("proptest_guard") && is_sep(toks, root_idx + 1)
+    };
+    if root_ok {
+        None
+    } else if saw_guarded {
+        Some("proptest_guarded")
+    } else {
+        Some("proptest_guard")
+    }
+}
+
+/// Walk backward across a qualified `a::b::target` path starting at `k` and return
+/// `(leading_sep, root_ident)`. Returns `None` if `k` is not preceded by `::`.
+fn qualified_path_root(toks: &[Lexed], k: usize) -> Option<(bool, Option<&str>)> {
+    if k == 0 || !is_sep(toks, k - 1) {
+        return None;
+    }
+    let mut pos = k;
+    while pos >= 2 && is_sep(toks, pos - 1) && ident(toks, pos - 2).is_some() {
+        pos -= 2;
+    }
+    let leading_sep = pos > 0 && is_sep(toks, pos - 1);
+    Some((leading_sep, ident(toks, pos)))
+}
+
+/// Maximum nesting depth accepted by [`parse_use_tree`] (linear-time bound).
+const MAX_USE_TREE_DEPTH: usize = 64;
+
+/// Whether `toks[k]` (`use`) sits at an item/statement boundary (BOF, `;`, `{`,
+/// `}`, `]`, or after `pub` / balanced `pub(...)`) — never immediately after
+/// `(` or `[` as in `m!(use ...)`.
+fn at_use_item_boundary(toks: &[Lexed], k: usize) -> bool {
+    let mut b = k;
+    if b > 0 && ident(toks, b - 1) == Some("pub") {
+        b -= 1;
+    } else if b > 0 && is_p(toks, b - 1, ')') {
+        let mut pdepth = 0usize;
+        let mut idx = b;
+        while idx > 0 {
+            idx -= 1;
+            if is_p(toks, idx, ')') {
+                pdepth += 1;
+            } else if is_p(toks, idx, '(') {
+                pdepth -= 1;
+                if pdepth == 0 {
+                    break;
+                }
+            }
+        }
+        if pdepth == 0 && idx > 0 && ident(toks, idx - 1) == Some("pub") {
+            b = idx - 1;
+        }
+    }
+    b == 0
+        || is_p(toks, b - 1, ';')
+        || is_p(toks, b - 1, '{')
+        || is_p(toks, b - 1, '}')
+        || is_p(toks, b - 1, ']')
+}
+
+/// Parse a braced `{ ... }` use-group starting at `toks[pos] == '{'`.
+fn parse_use_group(toks: &[Lexed], pos: usize, end: usize, depth: usize) -> Option<usize> {
+    if depth > MAX_USE_TREE_DEPTH || pos >= end || !is_p(toks, pos, '{') {
+        return None;
+    }
+    let mut p = pos + 1;
+    loop {
+        if p < end && is_p(toks, p, '}') {
+            return Some(p + 1);
+        }
+        p = parse_use_tree(toks, p, end, false, depth + 1)?;
+        if p < end && is_p(toks, p, ',') {
+            p += 1;
+            continue;
+        }
+        if p < end && is_p(toks, p, '}') {
+            return Some(p + 1);
+        }
+        return None;
+    }
+}
+
+/// Exact linear-time Rust `UseTree` parser over `toks[pos..end]`.
+fn parse_use_tree(
+    toks: &[Lexed],
+    pos: usize,
+    end: usize,
+    allow_leading_sep: bool,
+    depth: usize,
+) -> Option<usize> {
+    if depth > MAX_USE_TREE_DEPTH || pos >= end {
+        return None;
+    }
+    let mut p = pos;
+    if is_sep(toks, p) {
+        if !allow_leading_sep {
+            return None;
+        }
+        p += 1;
+    }
+    if p >= end {
+        return None;
+    }
+    if is_p(toks, p, '*') {
+        return Some(p + 1);
+    }
+    if is_p(toks, p, '{') {
+        return parse_use_group(toks, p, end, depth + 1);
+    }
+    if !ident(toks, p).is_some_and(|s| s != "as") {
+        return None;
+    }
+    p += 1;
+    while p < end && is_sep(toks, p) {
+        p += 1;
+        if p >= end {
+            return None;
+        }
+        if is_p(toks, p, '*') {
+            return Some(p + 1);
+        }
+        if is_p(toks, p, '{') {
+            return parse_use_group(toks, p, end, depth + 1);
+        }
+        if ident(toks, p).is_some_and(|s| s != "as") {
+            p += 1;
+        } else {
+            return None;
+        }
+    }
+    if p < end && ident(toks, p) == Some("as") {
+        p += 1;
+        if p < end && (ident(toks, p).is_some_and(|s| s != "as") || is_p(toks, p, '_')) {
+            p += 1;
+        } else {
+            return None;
+        }
+    }
+    Some(p)
+}
+
+/// Whether `toks[start..end]` (terminated by `;` at `end`) parses cleanly as
+/// one complete Rust `UseTree` (blocking macro-body `use`-smuggling).
+fn is_valid_use_tree(toks: &[Lexed], start: usize, end: usize) -> bool {
+    start < end && is_p(toks, end, ';') && parse_use_tree(toks, start, end, true, 0) == Some(end)
+}
+
 /// The C findings of one file: a macro that reaches the proptest runner
 /// outside a guarded `proptest!` block, a second definition or rename of
-/// the guard, and a guard module that is not the guard file.
+/// the guard, a foreign import/path to the guard, and a guard module that is
+/// not the guard file.
 fn guard_findings(rel: &str, toks: &[Lexed], pt: &BTreeSet<String>) -> Vec<String> {
     let mut out = Vec::new();
+    let mut in_use_until: usize = 0;
     for k in 0..toks.len() {
         let Some(val) = ident(toks, k) else { continue };
         let line = toks[k].line;
+        if val == "use"
+            && rel != GUARD_FILE
+            && !is_p(toks, k + 1, '<')
+            && at_use_item_boundary(toks, k)
+        {
+            let mut end = k + 1;
+            while end < toks.len() && !is_p(toks, end, ';') {
+                end += 1;
+            }
+            if is_valid_use_tree(toks, k + 1, end) {
+                in_use_until = end;
+                if let Some(target) = foreign_use_guard_target(toks, k, end) {
+                    out.push(format!(
+                        "{rel}:{line}: a foreign import or path to {target} outside {GUARD_FILE}; a guarded block must call the one guard (#10176)"
+                    ));
+                }
+                let root_idx = if is_sep(toks, k + 1) { k + 2 } else { k + 1 };
+                for j in (k + 1)..end {
+                    if ident(toks, j) == Some("ai_memory_test_support")
+                        && j != root_idx
+                        && !(j > k + 1 && ident(toks, j - 1) == Some("as"))
+                    {
+                        out.push(format!(
+                            "{rel}:{line}: a rename or module shadowing ai_memory_test_support outside {GUARD_FILE}; a guarded block must call the one guard (#10176)"
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
         if is_p(toks, k + 1, '!') && !is_p(toks, k + 2, '=') {
             let via = k > 1 && is_sep(toks, k - 1) && ident_in(toks, k - 2, pt);
             if (pt.contains(val) || via)
@@ -1792,6 +2013,41 @@ fn guard_findings(rel: &str, toks: &[Lexed], pt: &BTreeSet<String>) -> Vec<Strin
                 ));
             }
         }
+        if val == "proptest_guard" && rel != GUARD_FILE && k > 0 && ident(toks, k - 1) == Some("as")
+        {
+            out.push(format!(
+                "{rel}:{line}: a rename to proptest_guard outside {GUARD_FILE}; a guarded block must call the one guard (#10176)"
+            ));
+        }
+        if val == "ai_memory_test_support" && rel != GUARD_FILE {
+            let shadowed_decl = k > 0 && matches!(ident(toks, k - 1), Some("as" | "mod"));
+            let shadowed_path = k >= in_use_until
+                && qualified_path_root(toks, k)
+                    .is_some_and(|(_, r)| r != Some("ai_memory_test_support"));
+            if shadowed_decl || shadowed_path {
+                out.push(format!(
+                    "{rel}:{line}: a rename or module shadowing ai_memory_test_support outside {GUARD_FILE}; a guarded block must call the one guard (#10176)"
+                ));
+            }
+        }
+        if (val == "proptest_guard" || val == "proptest_guarded")
+            && rel != GUARD_FILE
+            && k >= in_use_until
+            && let Some((leading_sep, root)) = qualified_path_root(toks, k)
+        {
+            let allowed = if leading_sep {
+                root == Some("ai_memory_test_support")
+            } else if val == "proptest_guarded" {
+                root.is_some_and(|r| GUARD_PATH_ROOTS.contains(&r) || r == "proptest_guard")
+            } else {
+                root.is_some_and(|r| GUARD_PATH_ROOTS.contains(&r))
+            };
+            if !allowed {
+                out.push(format!(
+                    "{rel}:{line}: a foreign import or path to {val} outside {GUARD_FILE}; a guarded block must call the one guard (#10176)"
+                ));
+            }
+        }
         if val == "mod" && ident(toks, k + 1) == Some("proptest_guard") && !guard_path(rel, toks, k)
         {
             out.push(format!(
@@ -1802,35 +2058,99 @@ fn guard_findings(rel: &str, toks: &[Lexed], pt: &BTreeSet<String>) -> Vec<Strin
     out
 }
 
-/// Whether the `mod proptest_guard` at `k` is `#[path = ".."]`, right
-/// before it (and its `pub` or `pub(..)`), naming [`GUARD_FILE`] from `rel`,
-/// and ends in `;`.
+/// Whether the `mod proptest_guard` at `k` ends in `;` and loads [`GUARD_FILE`]:
+/// either via `#[path = ".."]` on its item naming [`GUARD_FILE`] from `rel`,
+/// or as a top-level sibling `mod proptest_guard;` in [`GUARD_CRATE_ROOT`]
+/// with no `path` attribute anywhere on its attribute stack.
 fn guard_path(rel: &str, toks: &[Lexed], k: usize) -> bool {
     if !is_p(toks, k + 2, ';') {
         return false;
     }
+    // Walk backward across optional `pub` or balanced `pub(...)` visibility
+    // (including `pub(crate)`, `pub(in crate)`, `pub(in self)`, `pub(in super::foo)`).
     let mut b = k;
     if b > 0 && ident(toks, b - 1) == Some("pub") {
         b -= 1;
-    } else if b > 3
-        && is_p(toks, b - 1, ')')
-        && is_p(toks, b - 3, '(')
-        && ident(toks, b - 4) == Some("pub")
-    {
-        b -= 4;
+    } else if b > 0 && is_p(toks, b - 1, ')') {
+        let mut pdepth = 0usize;
+        let mut idx = b;
+        while idx > 0 {
+            idx -= 1;
+            if is_p(toks, idx, ')') {
+                pdepth += 1;
+            } else if is_p(toks, idx, '(') {
+                pdepth -= 1;
+                if pdepth == 0 {
+                    break;
+                }
+            }
+        }
+        if pdepth == 0 && idx > 0 && ident(toks, idx - 1) == Some("pub") {
+            b = idx - 1;
+        }
     }
-    let Some(a) = b.checked_sub(6) else {
+    // Inspect the entire contiguous outer-attribute stack directly above `b`.
+    let mut cursor = b;
+    let mut explicit_path: Option<Option<&str>> = None;
+    while cursor > 0 && is_p(toks, cursor - 1, ']') {
+        let mut depth = 0usize;
+        let mut idx = cursor;
+        while idx > 0 {
+            idx -= 1;
+            if is_p(toks, idx, ']') {
+                depth += 1;
+            } else if is_p(toks, idx, '[') {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        if depth != 0 || idx == 0 || !is_p(toks, idx - 1, '#') {
+            return false;
+        }
+        let attr_start = idx - 1;
+        let is_plain_path = cursor - attr_start == 6
+            && ident(toks, attr_start + 2) == Some("path")
+            && is_p(toks, attr_start + 3, '=')
+            && matches!(tok(toks, attr_start + 4), Some(Tok::Str(_)));
+        let mentions_path = toks[idx..cursor]
+            .iter()
+            .any(|t| matches!(&t.tok, Tok::Ident(s) if s == "path"));
+        if is_plain_path {
+            if explicit_path.is_some() {
+                explicit_path = Some(None);
+            } else if let Some(Tok::Str(p)) = tok(toks, attr_start + 4) {
+                explicit_path = Some(Some(p.as_str()));
+            }
+        } else if mentions_path {
+            explicit_path = Some(None);
+        }
+        cursor = attr_start;
+    }
+    let at_item_boundary = cursor == 0
+        || is_p(toks, cursor - 1, ';')
+        || is_p(toks, cursor - 1, '}')
+        || is_p(toks, cursor - 1, '{');
+    if !at_item_boundary {
         return false;
-    };
-    let Some(Tok::Str(path)) = tok(toks, a + 4) else {
+    }
+    let mut brace_depth: isize = 0;
+    for t in &toks[..k] {
+        if matches!(t.tok, Tok::Punct('{')) {
+            brace_depth += 1;
+        } else if matches!(t.tok, Tok::Punct('}')) {
+            brace_depth -= 1;
+        }
+    }
+    if brace_depth != 0 {
         return false;
-    };
-    is_p(toks, a, '#')
-        && is_p(toks, a + 1, '[')
-        && ident(toks, a + 2) == Some("path")
-        && is_p(toks, a + 3, '=')
-        && is_p(toks, a + 5, ']')
-        && lexical_join(rel, path).as_deref() == Some(GUARD_FILE)
+    }
+    match explicit_path {
+        Some(Some(path)) => lexical_join(rel, path).as_deref() == Some(GUARD_FILE),
+        Some(None) => false,
+        None => rel == GUARD_CRATE_ROOT,
+    }
 }
 
 /// The tree path that `path` names from the directory of `rel`, with `.`
@@ -2804,14 +3124,18 @@ fn a_proptest_variable_in_any_file_is_an_exact_row_10176() {
             line(".github/workflows/x.yml", 1, 0),
             line("changelog.d/10176.fixed.md", 0, ENV_ROWS[0].1),
             line(
+                "crates/ai-memory-test-support/src/proptest_guard.rs",
+                0,
+                ENV_ROWS[1].1,
+            ),
+            line(
                 "scripts/ci/tests/test_census_rows_10286.py",
                 0,
-                ENV_ROWS[1].1
+                ENV_ROWS[2].1,
             ),
-            line("tests/common/census_config_10301.json", 0, ENV_ROWS[2].1),
-            line("tests/common/census_env_name_10299.json", 0, ENV_ROWS[3].1),
-            line("tests/common/census_env_name_10299.rs", 0, ENV_ROWS[4].1),
-            line("tests/common/proptest_guard.rs", 0, ENV_ROWS[5].1),
+            line("tests/common/census_config_10301.json", 0, ENV_ROWS[3].1),
+            line("tests/common/census_env_name_10299.json", 0, ENV_ROWS[4].1),
+            line("tests/common/census_env_name_10299.rs", 0, ENV_ROWS[5].1),
         ]
     );
 }
@@ -2980,7 +3304,7 @@ fn every_round_three_form_is_red_10176() {
             "I12 another function renamed to proptest_guarded",
             "use std::convert::identity as proptest_guarded;\n",
             vec![format!(
-                "{rel}:1: a definition or rename of proptest_guarded outside tests/common/proptest_guard.rs; a guarded block must call the one guard (#10176)"
+                "{rel}:1: a definition or rename of proptest_guarded outside crates/ai-memory-test-support/src/proptest_guard.rs; a guarded block must call the one guard (#10176)"
             )],
         ),
         (
@@ -2992,7 +3316,33 @@ fn every_round_three_form_is_red_10176() {
                     "{rel}:1: #[path] \"evil.rs\" names src/evil.rs, which is not a regular file (#10300)"
                 ),
                 format!(
-                    "{rel}:2: a proptest_guard module not loaded from tests/common/proptest_guard.rs by #[path] (#10176)"
+                    "{rel}:2: a proptest_guard module not loaded from crates/ai-memory-test-support/src/proptest_guard.rs by #[path] (#10176)"
+                ),
+            ],
+        ),
+        (
+            "I13b foreign-crate import of proptest_guard",
+            "use evil_crate::proptest_guard;\n",
+            vec![format!(
+                "{rel}:1: a foreign import or path to proptest_guard outside {GUARD_FILE}; a guarded block must call the one guard (#10176)"
+            )],
+        ),
+        (
+            "I13c foreign-crate import of proptest_guard::proptest_guarded",
+            "use evil_crate::proptest_guard::proptest_guarded;\n",
+            vec![format!(
+                "{rel}:1: a foreign import or path to proptest_guarded outside {GUARD_FILE}; a guarded block must call the one guard (#10176)"
+            )],
+        ),
+        (
+            "I13d direct foreign-crate call to proptest_guarded",
+            "fn f() { let _ = evil_crate::proptest_guard::proptest_guarded(()); }\n",
+            vec![
+                format!(
+                    "{rel}:1: a foreign import or path to proptest_guard outside {GUARD_FILE}; a guarded block must call the one guard (#10176)"
+                ),
+                format!(
+                    "{rel}:1: a foreign import or path to proptest_guarded outside {GUARD_FILE}; a guarded block must call the one guard (#10176)"
                 ),
             ],
         ),
@@ -3000,6 +3350,148 @@ fn every_round_three_form_is_red_10176() {
     for (form, text, want) in rows {
         assert_eq!(r3_fixture(rel, text), want, "{form}:\n{text}");
     }
+    // #10749 / Sec H-1: GUARD_CRATE_ROOT accepts top-level sibling `mod proptest_guard;`
+    // and rejects `#[path = "evil.rs"] pub(in crate)`, `#[cfg_attr(..., path = ...)] pub(in crate)`,
+    // and nested `pub mod inner { pub mod proptest_guard; }`.
+    assert_eq!(
+        r3_fixture(
+            GUARD_CRATE_ROOT,
+            "#[cfg(feature = \"proptest\")]\npub mod proptest_guard;\n",
+        ),
+        Vec::<String>::new(),
+        "GUARD_CRATE_ROOT accepts top-level sibling mod proptest_guard;"
+    );
+    let crate_root_rejects: &[(&str, &str)] = &[
+        (
+            "#[path] with pub(in crate) visibility",
+            "#[path = \"evil.rs\"]\npub(in crate) mod proptest_guard;\n",
+        ),
+        (
+            "#[cfg_attr(..., path = ...)] with pub(in crate) visibility",
+            "#[cfg_attr(all(), path = \"evil.rs\")]\npub(in crate) mod proptest_guard;\n",
+        ),
+        (
+            "nested inline module sibling mod proptest_guard;",
+            "pub mod inner { pub mod proptest_guard; }\n",
+        ),
+        (
+            "nested inline module with #[path = \"proptest_guard.rs\"]",
+            "pub mod inner { #[path = \"proptest_guard.rs\"] pub mod proptest_guard; }\n",
+        ),
+    ];
+    let want_mod_err =
+        format!("a proptest_guard module not loaded from {GUARD_FILE} by #[path] (#10176)");
+    for (label, text) in crate_root_rejects {
+        let got = r3_fixture(GUARD_CRATE_ROOT, text);
+        assert!(
+            got.iter().any(|line| line.contains(&want_mod_err)),
+            "{label}: expected {want_mod_err:?}, got {got:?}"
+        );
+    }
+    // #10749 / r3 Sec H-1: shadowing `ai_memory_test_support` via `as` or `mod` is red.
+    let shadow_err = format!(
+        "a rename or module shadowing ai_memory_test_support outside {GUARD_FILE}; a guarded block must call the one guard (#10176)"
+    );
+    for (label, text) in [
+        (
+            "use evil_crate as ai_memory_test_support",
+            "use evil_crate as ai_memory_test_support;\n",
+        ),
+        (
+            "extern crate evil_crate as ai_memory_test_support",
+            "extern crate evil_crate as ai_memory_test_support;\n",
+        ),
+        (
+            "mod ai_memory_test_support",
+            "mod ai_memory_test_support {}\n",
+        ),
+        (
+            "use evil_crate::ai_memory_test_support",
+            "use evil_crate::ai_memory_test_support;\n",
+        ),
+        (
+            "use evil_crate::{other, ai_memory_test_support}",
+            "use evil_crate::{other, ai_memory_test_support};\n",
+        ),
+    ] {
+        let got = r3_fixture(rel, text);
+        assert!(
+            got.iter().any(|line| line.contains(&shadow_err)),
+            "{label}: expected {shadow_err:?}, got {got:?}"
+        );
+    }
+    // #10749 / r3-r4 Sec H-1/H-2: macro `use`-smuggling (both paren and brace forms)
+    // is red; Rust 2024 `use<'a>` precise capturing is green.
+    for (label, text) in [
+        (
+            "adjacent ident smuggling",
+            "fn f() { m!(use crate::x evil_crate::proptest_guard::proptest_guarded(cfg)); }\n",
+        ),
+        (
+            "comma smuggling (paren)",
+            "fn f() { m!(use crate::x, evil_crate::proptest_guard::proptest_guarded;); }\n",
+        ),
+        (
+            "as-sep smuggling (paren)",
+            "fn f() { m!(use crate::x as evil_crate::proptest_guard::proptest_guarded;); }\n",
+        ),
+        (
+            "missing-sep brace smuggling (paren)",
+            "fn f() { m!(use crate::x { evil_crate::proptest_guard::proptest_guarded };); }\n",
+        ),
+        (
+            "glob-infix smuggling (paren)",
+            "fn f() { m!(use crate::x * evil_crate::proptest_guard::proptest_guarded;); }\n",
+        ),
+        (
+            "unmatched-close-brace smuggling (paren)",
+            "fn f() { m!(use crate::x } evil_crate::proptest_guard::proptest_guarded;); }\n",
+        ),
+        (
+            "leading-sep-in-group smuggling (paren)",
+            "fn f() { m!(use crate::{x, ::evil_crate::proptest_guard::proptest_guarded};); }\n",
+        ),
+        (
+            "comma smuggling (brace)",
+            "fn f() { m!{use crate::x, evil_crate::proptest_guard::proptest_guarded;}; }\n",
+        ),
+        (
+            "as-sep smuggling (brace)",
+            "fn f() { m!{use crate::x as evil_crate::proptest_guard::proptest_guarded;}; }\n",
+        ),
+        (
+            "missing-sep brace smuggling (brace)",
+            "fn f() { m!{use crate::x { evil_crate::proptest_guard::proptest_guarded };}; }\n",
+        ),
+        (
+            "glob-infix smuggling (brace)",
+            "fn f() { m!{use crate::x * evil_crate::proptest_guard::proptest_guarded;}; }\n",
+        ),
+        (
+            "unmatched-close-brace smuggling (brace)",
+            "fn f() { m!{use crate::x } evil_crate::proptest_guard::proptest_guarded;}; }\n",
+        ),
+        (
+            "leading-sep-in-group smuggling (brace)",
+            "fn f() { m!{use crate::{x, ::evil_crate::proptest_guard::proptest_guarded};}; }\n",
+        ),
+    ] {
+        let smuggled = r3_fixture(rel, text);
+        assert!(
+            smuggled
+                .iter()
+                .any(|line| line.contains("a foreign import or path to proptest_guarded outside")),
+            "{label}: macro use-smuggling must be rejected, got {smuggled:?}"
+        );
+    }
+    assert_eq!(
+        r3_fixture(
+            rel,
+            "fn f<'a>() -> impl Sized + use<'a> { ai_memory_test_support::proptest_guard::proptest_guarded(cfg) }\n",
+        ),
+        Vec::<String>::new(),
+        "Rust 2024 use<'a> with real ai_memory_test_support::proptest_guard::proptest_guarded must pass"
+    );
 }
 
 /// A rowed file with another count and a row whose file has no token are
