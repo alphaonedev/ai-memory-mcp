@@ -297,7 +297,7 @@ main kbd{font-family:var(--mono);font-size:.8em;background:var(--panel);border:1
 <li>Never put a key, token, secret or password in a tracked file, an example, a log or a command line. The documentation checker <code>scripts/check-docs-no-argv-secrets.py</code> rejects docs examples that pass a secret as a command-line value.</li>
 <li>Command-line arguments are visible to other users of the host through the process list. <code>ai-memory agents bind-api-key</code> therefore refuses <code>--token</code> and reads the token from <code>--token-file</code> or the file named by <code>AI_MEMORY_AGENT_API_KEY_FILE</code>.</li>
 <li>Two flags still take a secret on the command line: <code>ai-memory subscribe --secret</code> and <code>ai-memory sync-daemon --api-key</code>. Prefer the server-wide <code>[hooks.subscription] hmac_secret</code> for webhook signing, and supply the peer key from a protected configuration file or the environment, until those flags gain a file form.</li>
-<li>A minted API key is shown exactly once, over a confidential transport (loopback or TLS), with <code>Cache-Control: no-store</code>. Only its SHA-256 digest is stored and audited.</li>
+<li>A minted API key is shown exactly once, over a protected transport (loopback or TLS), with <code>Cache-Control: no-store</code>. Only its SHA-256 digest is stored and audited.</li>
 <li>Keep secret files mode 0600 and out of version control. Rotate by minting a new key and revoking the old one.</li>
 </ul>
 <h2 id="what-never-goes-in-configuration">What never goes in configuration</h2>

@@ -782,11 +782,11 @@ curl -X POST "https://<host>:<port>/api/v1/agents/<agent-id>/api-key" \
 
 **Errors**
 
-Checks run in this order: admin (generic 403); agent id validity (400); key-bound admin (#8535); a confidential transport, meaning loopback or in-process TLS (403 `TRANSPORT_REFUSAL`); body parse (an unknown field gives 400); rate limit of 10 per 60 seconds per admin (429 with `Retry-After: 60`); the target must be registered (404 `TARGET_NOT_REGISTERED`); a supplied token shorter than 32 bytes (400 `TOKEN_TOO_SHORT` with `min_token_bytes`). When governance requires approval the request is queued and 202 is returned.
+Checks run in this order: admin (generic 403); agent id validity (400); key-bound admin (#8535); a protected transport, meaning loopback or in-process TLS (403 `TRANSPORT_REFUSAL`); body parse (an unknown field gives 400); rate limit of 10 per 60 seconds per admin (429 with `Retry-After: 60`); the target must be registered (404 `TARGET_NOT_REGISTERED`); a supplied token shorter than 32 bytes (400 `TOKEN_TOO_SHORT` with `min_token_bytes`). When governance requires approval the request is queued and 202 is returned.
 
 **Auth**
 
-Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with an API key, also send it as `X-API-Key: <api-key>` or `Authorization: Bearer <token>` (placeholders only; see [Security](security.md)). Admin required, over a confidential transport. The response is sent with `Cache-Control: no-store`. The audit record never holds the raw token. The exact response field names are set in `src/handlers/agent_api_key.rs`.
+Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with an API key, also send it as `X-API-Key: <api-key>` or `Authorization: Bearer <token>` (placeholders only; see [Security](security.md)). Admin required, over a protected transport. The response is sent with `Cache-Control: no-store`. The audit record never holds the raw token. The exact response field names are set in `src/handlers/agent_api_key.rs`.
 
 ### `POST /api/v1/agents/{id}/api-key/revoke`
 

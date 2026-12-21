@@ -20,7 +20,7 @@ How the agent-to-agent surfaces authenticate, sign and protect data, and what an
 - Never put a key, token, secret or password in a tracked file, an example, a log or a command line. The documentation checker `scripts/check-docs-no-argv-secrets.py` rejects docs examples that pass a secret as a command-line value.
 - Command-line arguments are visible to other users of the host through the process list. `ai-memory agents bind-api-key` therefore refuses `--token` and reads the token from `--token-file` or the file named by `AI_MEMORY_AGENT_API_KEY_FILE`.
 - Two flags still take a secret on the command line: `ai-memory subscribe --secret` and `ai-memory sync-daemon --api-key`. Prefer the server-wide `[hooks.subscription] hmac_secret` for webhook signing, and supply the peer key from a protected configuration file or the environment, until those flags gain a file form.
-- A minted API key is shown exactly once, over a confidential transport (loopback or TLS), with `Cache-Control: no-store`. Only its SHA-256 digest is stored and audited.
+- A minted API key is shown exactly once, over a protected transport (loopback or TLS), with `Cache-Control: no-store`. Only its SHA-256 digest is stored and audited.
 - Keep secret files mode 0600 and out of version control. Rotate by minting a new key and revoking the old one.
 
 ## What never goes in configuration
