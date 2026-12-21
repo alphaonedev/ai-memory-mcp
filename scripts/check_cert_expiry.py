@@ -449,6 +449,7 @@ def is_watched_path(path):
     return (
         path == "src/federation"
         or path.startswith("src/federation/")
+        or path == "src/models/peer_posture.rs"
         or _matches_stem(path, _FED_RECV_STEM)
         or _matches_stem(path, _FED_SIGN_STEM)
         or path == _WS_FED_CRATE_SRC

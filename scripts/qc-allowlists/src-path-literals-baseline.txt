@@ -204,8 +204,8 @@
 1 tests/common/census_mpin_10313.rs
 14 tests/common/census_r4_red_10286.rs
 4 tests/common/census_r4_tests_10286.rs
-147 tests/common/census_rows_10176.rs
-128 tests/common/census_sites_10286.rs
+148 tests/common/census_rows_10176.rs
+129 tests/common/census_sites_10286.rs
 13 tests/common/cfg_test_modules.rs
 1 tests/common/mcp_child_guard.rs
 3 tests/common/mcp_wait.rs

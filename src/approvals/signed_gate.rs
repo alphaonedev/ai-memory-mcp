@@ -59,26 +59,26 @@ pub fn pending_requires_signed_approval(payload: &serde_json::Value) -> bool {
 /// Pure L1 escalation payload handed to an [`EscalationDeferrer`] so
 /// `approvals` (L1) never references `storage::escalation_deferral` (L3).
 #[derive(Debug, Clone)]
-pub struct EscalationIntent {
+pub(crate) struct EscalationIntent {
     /// The pending id the queue write will use.
-    pub pending_id: String,
+    pub(crate) pending_id: String,
     /// The governed action the pending replays.
-    pub action: crate::models::GovernedAction,
+    pub(crate) action: crate::models::GovernedAction,
     /// The escalated write's namespace.
-    pub namespace: String,
+    pub(crate) namespace: String,
     /// The memory the action targets, when any.
-    pub memory_id: Option<String>,
+    pub(crate) memory_id: Option<String>,
     /// The escalated write's author.
-    pub requested_by: String,
+    pub(crate) requested_by: String,
     /// The escalating rule (logs only).
-    pub rule_id: String,
+    pub(crate) rule_id: String,
     /// The enriched pending payload (`requires_signed_approval` + escalation provenance).
-    pub payload: serde_json::Value,
+    pub(crate) payload: serde_json::Value,
 }
 
 /// Port implemented by L3 `storage::escalation_deferral` to defer or queue an
 /// [`EscalationIntent`] without violating the L1->L3 layering boundary.
-pub trait EscalationDeferrer {
+pub(crate) trait EscalationDeferrer {
     /// Defer or immediately queue `intent` on `conn`.
     ///
     /// # Errors
@@ -107,7 +107,7 @@ pub trait EscalationDeferrer {
     clippy::too_many_arguments,
     reason = "matches route_escalation_to_approval_gate plus injected EscalationDeferrer port"
 )]
-pub fn route_escalation_to_approval_gate_with(
+pub(crate) fn route_escalation_to_approval_gate_with(
     deferrer: &dyn EscalationDeferrer,
     conn: &rusqlite::Connection,
     action: crate::models::GovernedAction,
