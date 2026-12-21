@@ -631,6 +631,31 @@ CONCAT_UNREADABLE = (
     'concat!(PREFIX, "_AI_MEMORY_TAIL")',
 )
 CONCAT_READABLE = ('concat!("a prompt with no environment name: ", env!("CARGO_PKG_NAME"))',)
+# N3: a reason is prose, not padding. Expected lines written out by hand.
+N3_BASELINE_EXCLUSION = (
+    "cli_verb agents list -- not-a2a: listing is covered by the registry page of the main CLI reference"
+)
+N3_RUN = "exclusion for cli_verb agents list: reason text has a run of single characters"
+N3_WORDS = "exclusion for cli_verb agents list: reason text has under 4 distinct words"
+# A refused exclusion leaves its item unlisted, so the gate names that too.
+N3_UNLISTED = "source item not in manifest or exclusions: cli_verb agents list"
+N3_PADDED_REASONS = {
+    "not-a2a: aaaaaaaaaaaaaaaaaaaaaaaaaaaa": N3_RUN,
+    "not-a2a: a b c d e f g h i j k l m n o p": N3_RUN,
+    "not-a2a: x x x x x x x x x x x x x x x x": N3_RUN,
+    "not-a2a: ........................": N3_RUN,
+    "not-a2a: listing lives in a b c reference docs": N3_RUN,
+    "internal: padding padding padding padding": N3_WORDS,
+    "internal: one two three, one two three, one two": N3_WORDS,
+    "deprecated: Reason REASON reason Text text TEXT": N3_WORDS,
+    "deprecated: 12345678 12345678 12345678 1234": N3_WORDS,
+}
+N3_PROSE_REASONS = (
+    "not-a2a: see section 4 of the ops guide for this verb",
+    "not-a2a: listing is a read of the registry, covered by the CLI reference",
+    "test-harness: read only in test and debug builds; a release build never reads it",
+)
+N3_LONG_REASON_WORDS = 20_000  # a 100K+ character reason
 N2_UNCLOSED_RUNS = 20_000  # unclosed concat! and #[arg( openers, 900K+ characters
 SERDE_PAREN_FORMS = {
     '#[serde(rename(deserialize = "secret_in"))]': "serde `rename(...)` form is not classifiable",
@@ -766,6 +791,46 @@ class DerivationFormsN2(FixtureCase):
         except gate.GateError:
             pass
         self.assertLess(time.monotonic() - started, SCALE_CEILING_SECS)
+
+
+class ReasonTextN3(FixtureCase):
+    """N3: an exclusion reason has a closed class and prose text, not padding."""
+
+    def reason_failures(self, reason: str) -> tuple[int, list[str]]:
+        tree = Tree()
+        try:
+            tree.replace("docs/a2a/EXCLUSIONS.txt", N3_BASELINE_EXCLUSION, f"cli_verb agents list -- {reason}")
+            code, failures, _ = tree.run()
+        finally:
+            tree.close()
+        return code, failures
+
+    def test_padded_reasons_fail(self) -> None:
+        for reason, expected in N3_PADDED_REASONS.items():
+            with self.subTest(reason=reason):
+                code, failures = self.reason_failures(reason)
+                self.assertEqual(code, gate.EXIT_FAIL)
+                self.assertEqual(failures, [expected, N3_UNLISTED])
+
+    def test_prose_reasons_pass(self) -> None:
+        for reason in N3_PROSE_REASONS:
+            with self.subTest(reason=reason):
+                code, failures = self.reason_failures(reason)
+                self.assertEqual(failures, [])
+                self.assertEqual(code, gate.EXIT_OK)
+
+    def test_reason_class_stays_closed(self) -> None:
+        code, failures = self.reason_failures("A2A: listing is covered by the registry page of the CLI reference")
+        self.assertEqual(code, gate.EXIT_FAIL)
+        self.assertEqual(failures, ["exclusion for cli_verb agents list: unknown reason class `A2A`", N3_UNLISTED])
+
+    def test_long_reason_is_bounded(self) -> None:
+        reason = "not-a2a: " + " ".join(f"word{i}" for i in range(N3_LONG_REASON_WORDS)) + " " + "z" * 50_000
+        self.assertGreater(len(reason), 100_000)
+        started = time.monotonic()
+        code, failures = self.reason_failures(reason)
+        self.assertLess(time.monotonic() - started, SCALE_CEILING_SECS)
+        self.assertEqual(failures, [N3_RUN, N3_UNLISTED])
 
 
 class ClassBVisibility(FixtureCase):
