@@ -383,13 +383,34 @@ fn missing_cutoff_refuses_every_payload_only_row_10074() {
     );
 }
 
-/// S-8 — the CLI verifier passes a verifier: with the audit pin enrolled it
-/// reports the forged row and exits non-zero.
-#[test]
+/// Single isolated `ai-memory` CLI runner shared by all `#10074` / `#10802`
+/// tests so the `#10176` `disallowed_methods` allowlist row stays at 1.
 #[expect(
     clippy::disallowed_methods,
     reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
 )]
+fn run_ai_memory(
+    sandbox_dir: &std::path::Path,
+    extra_env: &[(&str, &std::ffi::OsStr)],
+    args: &[&str],
+) -> std::process::Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
+    cmd.env("AI_MEMORY_NO_CONFIG", "1")
+        .env_remove("AI_MEMORY_AUDIT_SIGNING_KEY_FILE")
+        .envs(
+            home_sandbox::child_env(sandbox_dir)
+                .into_iter()
+                .map(|(k, v)| (k, v.into_os_string())),
+        );
+    for &(k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    cmd.args(args).output().expect("run ai-memory")
+}
+
+/// S-8 — the CLI verifier passes a verifier: with the audit pin enrolled it
+/// reports the forged row and exits non-zero.
+#[test]
 fn cli_verify_signed_events_chain_convicts_forged_row_10074() {
     let (dir, path, conn) = open_db();
     for n in 1..=GENUINE_ROWS {
@@ -401,23 +422,17 @@ fn cli_verify_signed_events_chain_convicts_forged_row_10074() {
     forge_row_at(&conn, 2, &daemon_row_signing_input(donor), &donor_sig);
     drop(conn);
     let pin = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(verifying_key().to_bytes());
-    let out = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
-        .env("AI_MEMORY_NO_CONFIG", "1")
-        .envs(
-            home_sandbox::child_env(dir.path())
-                .into_iter()
-                .map(|(k, v)| (k, v.into_os_string())),
-        )
-        .env("AI_MEMORY_AUDIT_PUBKEY", &pin)
-        .args([
+    let out = run_ai_memory(
+        dir.path(),
+        &[("AI_MEMORY_AUDIT_PUBKEY", std::ffi::OsStr::new(&pin))],
+        &[
             "--db",
             path.to_str().expect("utf-8 path"),
             "verify-signed-events-chain",
             "--format",
             "json",
-        ])
-        .output()
-        .expect("run ai-memory");
+        ],
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(
         out.status.code(),
@@ -431,5 +446,283 @@ fn cli_verify_signed_events_chain_convicts_forged_row_10074() {
     assert!(
         failures.iter().any(|v| v.as_i64() == Some(2)),
         "the CLI report names the forged row; got {stdout}"
+    );
+}
+
+/// #10802 (a) — genuine tampering on a `daemon_signed` `substrate.crypto_erase`
+/// row MUST still fail closed (exit 1) and surface structured per-row
+/// diagnostics (`sequence`, `event_type`, `agent_id`, `reason`, `remediation`).
+#[test]
+fn crypto_erase_tamper_fails_closed_with_structured_diagnostics_10802() {
+    let (dir, path, conn) = open_db();
+    ai_memory::storage::emit_crypto_erase_attestation(
+        &conn,
+        "mem-erase-1",
+        ai_memory::storage::ErasureKind::RowDeletedTombstoned,
+        "bot-a",
+        "2026-12-21T00:00:00Z",
+    )
+    .expect("emit crypto_erase");
+    // Corrupt the stored signature byte directly (genuine tamper).
+    let mut sig: Vec<u8> = conn
+        .query_row(
+            "SELECT signature FROM signed_events WHERE sequence = 1",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read sig");
+    sig[0] ^= 0xff;
+    conn.execute(
+        "UPDATE signed_events SET signature = ?1 WHERE sequence = 1",
+        params![sig],
+    )
+    .expect("tamper sig");
+    drop(conn);
+
+    let pin = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(verifying_key().to_bytes());
+    let out = run_ai_memory(
+        dir.path(),
+        &[("AI_MEMORY_AUDIT_PUBKEY", std::ffi::OsStr::new(&pin))],
+        &[
+            "--db",
+            path.to_str().expect("utf-8 path"),
+            "verify-signed-events-chain",
+            "--format",
+            "json",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "tamper must fail closed: {stdout}"
+    );
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
+    assert_eq!(report["signature_failures"], serde_json::json!([1]));
+    let detail = &report["signature_failure_details"][0];
+    assert_eq!(detail["sequence"], 1);
+    assert_eq!(detail["event_type"], "substrate.crypto_erase");
+    assert_eq!(detail["agent_id"], "bot-a");
+    assert_eq!(detail["reason"], "daemon_signature_invalid");
+    assert!(
+        detail["remediation"]
+            .as_str()
+            .expect("remediation")
+            .contains("--audit-pubkey"),
+        "got {stdout}"
+    );
+}
+
+/// #10802 (c) — a legacy payload-only signature after cutoff emits exact
+/// structured diagnostics naming `legacy_payload_only_after_cutoff` and
+/// `--mint-legacy-cutoff`.
+#[test]
+fn post_cutoff_legacy_payload_only_emits_structured_diagnostics_10802() {
+    let (dir, path, conn) = open_db();
+    let payload = payload_hash(b"legacy-after-cutoff");
+    let legacy_sig = daemon_key().sign(&payload).to_bytes().to_vec();
+    let ev = SignedEvent {
+        id: uuid::Uuid::new_v4().to_string(),
+        agent_id: "bot-legacy".to_string(),
+        event_type: "substrate.crypto_erase".to_string(),
+        payload_hash: payload,
+        // Use None so append_signed_event_no_tx does NOT re-sign with EventRow tag,
+        // then plant the legacy payload-only signature directly.
+        signature: None,
+        attest_level: "unsigned".to_string(),
+        timestamp: "2026-12-21T00:00:00Z".to_string(),
+        ..SignedEvent::default()
+    };
+    append_signed_event(&conn, &ev).expect("append");
+    conn.execute(
+        "UPDATE signed_events SET signature = ?1, attest_level = 'daemon_signed' WHERE sequence = 1",
+        params![legacy_sig],
+    )
+    .expect("plant legacy sig");
+    drop(conn);
+
+    let pin = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(verifying_key().to_bytes());
+    let out = run_ai_memory(
+        dir.path(),
+        &[("AI_MEMORY_AUDIT_PUBKEY", std::ffi::OsStr::new(&pin))],
+        &[
+            "--db",
+            path.to_str().expect("utf-8 path"),
+            "verify-signed-events-chain",
+            "--format",
+            "json",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "legacy after cutoff fails: {stdout}"
+    );
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
+    let detail = &report["signature_failure_details"][0];
+    assert_eq!(detail["sequence"], 1);
+    assert_eq!(detail["event_type"], "substrate.crypto_erase");
+    assert_eq!(detail["agent_id"], "bot-legacy");
+    assert_eq!(detail["reason"], "legacy_payload_only_after_cutoff");
+    assert!(
+        detail["remediation"]
+            .as_str()
+            .expect("remediation")
+            .contains("--mint-legacy-cutoff"),
+        "got {stdout}"
+    );
+}
+
+/// #10802 (b) — multi-bot hard-deletes under distinct `AI_MEMORY_AGENT_ID`s
+/// sharing one `0600` `AI_MEMORY_AUDIT_SIGNING_KEY_FILE` pass
+/// `verify-signed-events-chain` end-to-end; wrong verifier pin fails with exact
+/// per-row diagnostics; lax `0644` key file fails closed with no fallback.
+#[cfg(unix)]
+#[test]
+fn multi_bot_deletes_verify_with_shared_audit_signing_key_file_10802() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = home_sandbox::per_test_dir("multi-bot-audit-10802-");
+    let db_path = dir.path().join("shared.db");
+    let key_path = dir.path().join("shared-audit.key");
+    let seed = [0x6du8; 32];
+    std::fs::write(&key_path, seed).expect("write shared key");
+    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+        .expect("chmod 0600");
+
+    let run_cli = |agent: &str, key_file: &std::path::Path, extra_args: &[&str]| {
+        let mut args = vec!["--db", db_path.to_str().expect("utf-8 db")];
+        args.extend_from_slice(extra_args);
+        run_ai_memory(
+            dir.path(),
+            &[
+                ("AI_MEMORY_AGENT_ID", std::ffi::OsStr::new(agent)),
+                ("AI_MEMORY_AUDIT_SIGNING_KEY_FILE", key_file.as_os_str()),
+            ],
+            &args,
+        )
+    };
+
+    for (bot, title) in [("bot-a", "a-note"), ("bot-b", "b-note")] {
+        let store_out = run_cli(
+            bot,
+            &key_path,
+            &[
+                "store",
+                "--namespace",
+                "shared",
+                "--title",
+                title,
+                "--content",
+                "ephemeral smoke row",
+                "--scope",
+                "collective",
+            ],
+        );
+        assert!(
+            store_out.status.success(),
+            "{bot} store failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&store_out.stdout),
+            String::from_utf8_lossy(&store_out.stderr)
+        );
+        let id = {
+            let conn = ai_memory::db::open(&db_path).expect("open db");
+            conn.query_row(
+                "SELECT id FROM memories WHERE title = ?1",
+                params![title],
+                |r| r.get::<_, String>(0),
+            )
+            .expect("find memory id")
+        };
+        let del_out = run_cli(bot, &key_path, &["delete", &id, "--hard"]);
+        assert!(
+            del_out.status.success(),
+            "{bot} hard delete failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&del_out.stdout),
+            String::from_utf8_lossy(&del_out.stderr)
+        );
+    }
+
+    // Third identity verifying with the shared key file succeeds 100%.
+    let ok_out = run_cli(
+        "auditor",
+        &key_path,
+        &["verify-signed-events-chain", "--format", "json"],
+    );
+    let ok_stdout = String::from_utf8_lossy(&ok_out.stdout);
+    assert_eq!(
+        ok_out.status.code(),
+        Some(0),
+        "shared audit key must verify multi-bot crypto_erase rows: stdout={ok_stdout} stderr={}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    let ok_report: serde_json::Value = serde_json::from_str(&ok_stdout).expect("ok json");
+    assert_eq!(ok_report["chain_holds"], true);
+    assert_eq!(ok_report["signature_failures"], serde_json::json!([]));
+    assert_eq!(
+        ok_report["signature_failure_details"],
+        serde_json::json!([])
+    );
+    assert!(
+        ok_report["rows_positively_verified"].as_u64().expect("pos") >= 2,
+        "expected >= 2 verified rows: {ok_stdout}"
+    );
+
+    // Wrong --audit-pubkey fails with structured diagnostics naming substrate.crypto_erase.
+    let wrong_pin = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        SigningKey::from_bytes(&[0x99u8; 32])
+            .verifying_key()
+            .to_bytes(),
+    );
+    let mismatch_out = run_cli(
+        "auditor",
+        &key_path,
+        &[
+            "verify-signed-events-chain",
+            "--audit-pubkey",
+            &wrong_pin,
+            "--format",
+            "json",
+        ],
+    );
+    let mismatch_stdout = String::from_utf8_lossy(&mismatch_out.stdout);
+    assert_eq!(mismatch_out.status.code(), Some(1), "{mismatch_stdout}");
+    let mismatch_report: serde_json::Value =
+        serde_json::from_str(&mismatch_stdout).expect("mismatch json");
+    let details = mismatch_report["signature_failure_details"]
+        .as_array()
+        .expect("details");
+    assert!(
+        details
+            .iter()
+            .any(|d| d["event_type"] == "substrate.crypto_erase"
+                && d["reason"] == "daemon_signature_invalid"
+                && d["agent_id"] == "bot-a"),
+        "expected bot-a crypto_erase detail: {mismatch_stdout}"
+    );
+    assert!(
+        details
+            .iter()
+            .any(|d| d["event_type"] == "substrate.crypto_erase"
+                && d["reason"] == "daemon_signature_invalid"
+                && d["agent_id"] == "bot-b"),
+        "expected bot-b crypto_erase detail: {mismatch_stdout}"
+    );
+
+    // Lax 0644 key file fails closed (no silent fallback to per-agent key).
+    let lax_path = dir.path().join("lax-audit.key");
+    std::fs::write(&lax_path, seed).expect("write lax key");
+    std::fs::set_permissions(&lax_path, std::fs::Permissions::from_mode(0o644))
+        .expect("chmod 0644");
+    let lax_out = run_cli("auditor", &lax_path, &["verify-signed-events-chain"]);
+    assert!(
+        !lax_out.status.success(),
+        "lax 0644 shared key file must fail closed"
+    );
+    let lax_stderr = String::from_utf8_lossy(&lax_out.stderr);
+    assert!(
+        lax_stderr.contains("chmod 0600"),
+        "expected mode refusal on stderr, got: {lax_stderr}"
     );
 }

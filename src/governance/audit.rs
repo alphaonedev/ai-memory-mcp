@@ -104,9 +104,10 @@ pub use self::keys::{
     audit_key_is_installed, boot_key_refusal, boot_signing_key, ensure_daemon_signing_key,
     inspect_witness_custody, install_test_witness_key_dir, ledger_signing_status,
     load_daemon_signing_key, load_daemon_verifying_key, load_enrolled_witness_pubkey,
-    load_witness_signing_key, require_cause_binding_enabled, require_witness_enabled,
-    resolve_daemon_verifying_key, signing_key_generated_notice, signing_key_provisioning_command,
-    unsigned_ledger_refusal, unsigned_ledger_warning, witness_key_dir,
+    load_shared_audit_signing_key, load_witness_signing_key, require_cause_binding_enabled,
+    require_witness_enabled, resolve_daemon_verifying_key, signing_key_generated_notice,
+    signing_key_provisioning_command, unsigned_ledger_refusal, unsigned_ledger_warning,
+    witness_key_dir,
 };
 pub use self::payload::{
     FORENSIC_CLAIMED_CUT_MARKER, FORENSIC_COMMITMENT_PREFIX, FORENSIC_COMMITMENT_WITHHELD,

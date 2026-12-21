@@ -6,8 +6,17 @@ use sha2::{Digest, Sha256};
 
 use super::canonical::{SignedEvent, ZERO_HASH, canonical_chain_bytes};
 use super::row_signature::{
-    SignatureFailure, classify_row_signature, resolve_sqlite_legacy_cutoff,
+    RowSignatureVerdict, SignatureFailure, classify_row_signature, resolve_sqlite_legacy_cutoff,
 };
+
+/// #10802 — structured diagnostic for one failing row in [`ChainVerificationReport`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignatureFailureDetail {
+    pub sequence: i64,
+    pub event_type: String,
+    pub agent_id: String,
+    pub reason: SignatureFailure,
+}
 
 /// Outcome of a [`verify_chain`] pass over the `signed_events` table.
 ///
@@ -30,6 +39,9 @@ pub struct ChainVerificationReport {
     pub rows_positively_verified: u64,
     pub chain_break: Option<i64>,
     pub signature_failures: Vec<i64>,
+    /// #10802 — per-row structured diagnostics matching `signature_failures` 1-for-1
+    /// (`sequence`, `event_type`, `agent_id`, exact [`SignatureFailure`] reason).
+    pub signature_failure_details: Vec<SignatureFailureDetail>,
     /// v0.9.0 G9 (#1826) — sequences of ROLE-SEPARATION failures disjoint from
     /// `signature_failures`: a `recorder_signed` row that failed verification
     /// against the enrolled recorder pubkey, OR a `daemon_signed` governance
@@ -113,6 +125,7 @@ pub fn verify_chain(
     // still refuses every legacy form when the cutoff is missing or invalid.
     let cutoff = resolve_sqlite_legacy_cutoff(conn, verifier)?;
     let mut signature_failures: Vec<i64> = Vec::new();
+    let mut signature_failure_details: Vec<SignatureFailureDetail> = Vec::new();
     let mut role_separation_failures: Vec<i64> = Vec::new();
     let mut rows_positively_verified: u64 = 0;
     let mut agent_signed_rows_not_verified: u64 = 0;
@@ -216,6 +229,14 @@ pub fn verify_chain(
         }
         if rv.signature_failure() {
             signature_failures.push(event.sequence);
+            if let RowSignatureVerdict::Failed(reason) = rv {
+                signature_failure_details.push(SignatureFailureDetail {
+                    sequence: event.sequence,
+                    event_type: event.event_type.clone(),
+                    agent_id: event.agent_id.clone(),
+                    reason,
+                });
+            }
         }
         if rv.role_separation_failure() {
             role_separation_failures.push(event.sequence);
@@ -242,6 +263,7 @@ pub fn verify_chain(
         rows_positively_verified,
         chain_break,
         signature_failures,
+        signature_failure_details,
         role_separation_failures,
         agent_signed_rows_not_verified,
         agent_signature_defects,
