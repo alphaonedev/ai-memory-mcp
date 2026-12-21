@@ -42,7 +42,7 @@ fn resolve_consolidate_sources(
             return Err(crate::errors::msg::memory_not_found(id));
         }
         if let Some(c) = caller
-            && !crate::visibility::caller_owns_for_mutation(
+            && !crate::identity::owner_stamp::caller_owns_for_mutation(
                 &row,
                 c,
                 false,

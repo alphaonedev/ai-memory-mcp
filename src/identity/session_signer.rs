@@ -89,9 +89,9 @@ pub const REFUSE_ALREADY_INSTALLED: &str =
 pub const REFUSE_UNSUPPORTED_PLATFORM: &str =
     "mcp session signer (#9926): signing key file custody checks require Unix; refusing to start";
 
-/// Prefix of every per-write refusal [`seal_sync`] returns.
-pub const SEAL_REFUSAL_PREFIX: &str =
-    "ATTESTATION_FAILED: mcp session signer (#9926) refused to sign this write";
+pub use crate::errors::session_signer_funnel::{
+    REFUSE_SEAL_UNANCHORED_PREFIX, SEAL_REFUSAL_PREFIX, SIDE_ROW_STRICT_REFUSAL,
+};
 
 /// The one spelling of a per-write refusal: [`SEAL_REFUSAL_PREFIX`], then the reason.
 fn seal_refusal(reason: impl std::fmt::Display) -> String {
@@ -174,10 +174,6 @@ pub(crate) fn install_for_lib_test(agent_id: &str, keypair: AgentKeypair) -> &'s
 pub fn session_keypair() -> Option<AgentKeypair> {
     session_signer().map(|signer| signer.keypair.clone())
 }
-
-/// Refusal for a strict-mode write to a signed side row (offload blob, link)
-/// attributed to an agent the session signer does not cover (#10012).
-pub const SIDE_ROW_STRICT_REFUSAL: &str = "ATTESTATION_FAILED: mcp session signer (#10012): under AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1 a signed row attributed to an agent other than the session agent cannot be signed; refused";
 
 /// Which key signs a side row (offload blob, link) attributed to an agent
 /// (#10012, CBC-02/05).

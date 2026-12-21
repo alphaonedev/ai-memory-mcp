@@ -42,6 +42,7 @@ mod signal_hooks;
 // --- Layer 3: registry & wire catalog ---
 pub(super) mod registry;
 mod registry_wire;
+pub mod tool_sizes;
 
 // --- Layer 4: dispatch & stdio server ---
 mod dispatch;

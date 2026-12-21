@@ -53,13 +53,7 @@ pub fn inbound_stored_namespace_refused(id: &str, stored_namespace: &str) -> Str
     )
 }
 
-/// Conflict-resolution arm applied by the shared `insert_inner` funnel (#2771/#2887).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InsertConflictArm {
-    Merge,
-    Refuse,
-    RestoreSameId,
-}
+pub use crate::models::storage_dtos::InsertConflictArm;
 
 /// Tracing target for every merge-barrier drop.
 pub const MERGE_BARRIER_TRACE_TARGET: &str = "federation.merge_barrier";

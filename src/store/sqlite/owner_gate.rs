@@ -57,7 +57,7 @@ pub(super) fn delete_link_metadata(
 /// surface" is not literal: the MCP paths that bypass the trait and mutate
 /// a bare `rusqlite::Connection` never reach it, and their posture is
 /// whatever their own call site applies. `mcp::tools::delete` re-applies
-/// this very same lenient [`crate::visibility::caller_owns_for_mutation`]
+/// this very same lenient [`crate::identity::owner_stamp::caller_owns_for_mutation`]
 /// predicate before `db::delete`, so it matches this arm exactly. The
 /// `mcp::tools::store::synthesis` merge still bypasses this SAL arm
 /// (bare `rusqlite::Connection`, never a `SqliteStore`) — but #3173
@@ -73,7 +73,7 @@ pub(super) fn delete_link_metadata(
 ///
 /// SEMANTICS — the ONE cross-backend unstamped-row policy (#3124).
 /// This delegates to the canonical, shared
-/// [`crate::visibility::caller_owns_for_mutation`] predicate — the same
+/// [`crate::identity::owner_stamp::caller_owns_for_mutation`] predicate — the same
 /// one every MCP mutate tool uses (`mcp::tools::{update, delete, promote,
 /// link, kg_invalidate}`) and the twin of the HTTP
 /// `require_caller_owns_memory` gate (src/handlers/parity.rs). An
@@ -116,7 +116,7 @@ pub(super) fn assert_caller_owns_for_mutation(
         return Err(StoreError::NotFound { id: id.to_string() });
     };
     let caller = ctx.effective_principal();
-    if crate::visibility::caller_owns_for_mutation(
+    if crate::identity::owner_stamp::caller_owns_for_mutation(
         &target,
         caller,
         allow_inbox,

@@ -111,7 +111,7 @@ pub fn handle_share(
     };
 
     if let Some(c) = caller
-        && !crate::visibility::caller_owns_for_mutation(
+        && !crate::identity::owner_stamp::caller_owns_for_mutation(
             &source,
             c,
             true,

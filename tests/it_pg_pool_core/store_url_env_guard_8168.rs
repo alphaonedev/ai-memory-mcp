@@ -4835,7 +4835,7 @@ fn brackets(t: &[Tok]) -> (Vec<Option<usize>>, Vec<bool>) {
 /// [`MACRO_BODY_WHY`]); a static whose live reason is another, or whose
 /// type reaches a name the pin cannot read, does not take the row.
 const PERMISSIONS_STATE_RS: &str = "src/config/permissions_state.rs";
-const RESOLVED_STORAGE_LIMITS_RS: &str = "src/config/resolved_storage_limits.rs";
+const DEFAULT_NAMESPACE_RS: &str = "src/models/default_namespace.rs";
 
 const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
@@ -6536,8 +6536,8 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     (PERMISSIONS_STATE_RS, "ACTIVE_PERMISSIONS_MODE"),
     (PERMISSIONS_STATE_RS, "CAP_LOCK"),
     (PERMISSIONS_STATE_RS, "GATE_LOCK"),
-    (RESOLVED_STORAGE_LIMITS_RS, "CONFIGURED_DEFAULT_NAMESPACE"),
-    (RESOLVED_STORAGE_LIMITS_RS, "GATE_LOCK"),
+    (DEFAULT_NAMESPACE_RS, "CONFIGURED_DEFAULT_NAMESPACE"),
+    (DEFAULT_NAMESPACE_RS, "GATE_LOCK"),
     ("src/config/shape/detector.rs", "BOOT_ASSESSMENT"),
     ("src/corroboration/config.rs", "BOOT_CONFIG"),
     ("src/embeddings.rs", "ACTIVE_EMBEDDING_SPACE"),

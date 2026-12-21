@@ -211,7 +211,7 @@ fn default_namespace() -> String {
     // (seeded process-wide at boot from `AppConfig::resolve_storage`) on
     // the HTTP store surface; unconfigured deployments keep the
     // historical compiled default.
-    crate::config::configured_default_namespace()
+    crate::models::default_namespace::configured_default_namespace()
         .unwrap_or_else(|| crate::DEFAULT_NAMESPACE.to_string())
 }
 fn default_priority() -> i32 {

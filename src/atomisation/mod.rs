@@ -366,17 +366,17 @@ pub struct Atomiser {
     curator_model: String,
 }
 
-/// #8753 — map [`crate::visibility::admit_derived_source`] onto the
-/// atomise error contract and audit the refusal of an EXISTING row (the
-/// caller is `Some` whenever a refusal is possible). The wire answer for a
-/// hidden row is the absent-id answer.
+/// #8753 — map [`crate::identity::owner_stamp::admit_derived_source_for_mutation`]
+/// onto the atomise error contract and audit the refusal of an EXISTING row
+/// (the caller is `Some` whenever a refusal is possible). The wire answer for
+/// a hidden row is the absent-id answer.
 fn admit_atomise_source(source: &Memory, read_caller: Option<&str>) -> Result<(), AtomiseError> {
-    use crate::visibility::{DerivedSourceDenial, DerivedSourceUse, admit_derived_source};
+    use crate::identity::owner_stamp::admit_derived_source_for_mutation;
+    use crate::visibility::DerivedSourceDenial;
     let site = crate::identity::owner_stamp::MutationSite::sqlite(
         crate::identity::owner_stamp::funnel::ATOMISE,
     );
-    let Err(denial) = admit_derived_source(source, read_caller, DerivedSourceUse::Mutate(site))
-    else {
+    let Err(denial) = admit_derived_source_for_mutation(source, read_caller, site) else {
         return Ok(());
     };
     let reason = match denial {

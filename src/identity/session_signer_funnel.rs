@@ -13,131 +13,7 @@ use super::*;
 pub const REFUSE_FUNNEL_NOT_INSTALLED: &str =
     "mcp session signer (#10012): the write-seal funnel did not install; refusing to start";
 
-/// A refusal of the #10012 write-seal funnel that names the memory row it
-/// refused (CBC-02: one variant per reason, the text is a `match`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowRefusal {
-    /// Strict mode, a row the session agent does not own: a session never
-    /// signs for another agent.
-    Foreign,
-    /// Strict mode, a row of the session agent whose stored content the
-    /// session did not seal (an unsigned row written outside this session,
-    /// a restored unsigned row, a copy of unverified bytes).
-    Unsealed,
-    /// Both modes: the stored seal of the row does not verify against its
-    /// current bytes; re-signing would erase the tamper evidence.
-    Tampered,
-    /// Both modes: the row carries another agent's verifying seal and the
-    /// write changes the bytes that seal covers.
-    ForeignSeal,
-}
-
-impl RowRefusal {
-    /// Every variant, for exhaustive tables.
-    pub const ALL_ROW_REFUSALS: [Self; 4] = [
-        Self::Foreign,
-        Self::Unsealed,
-        Self::Tampered,
-        Self::ForeignSeal,
-    ];
-
-    /// The text before the row tag.
-    #[must_use]
-    pub const fn head(self) -> &'static str {
-        match self {
-            Self::Foreign => {
-                "ATTESTATION_FAILED: mcp session signer (#10012): under AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1 a write to a memory row the session agent does not own cannot be sealed"
-            }
-            Self::Unsealed => {
-                "ATTESTATION_FAILED: mcp session signer (#10012): under AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1 a write over memory content the session did not seal cannot be sealed"
-            }
-            Self::Tampered => {
-                "ATTESTATION_FAILED: mcp session signer (#10012): stored seal does not verify; refusing to re-sign"
-            }
-            Self::ForeignSeal => {
-                "ATTESTATION_FAILED: mcp session signer (#10012): the write changes bytes sealed by another agent"
-            }
-        }
-    }
-
-    /// The text after the row tag.
-    #[must_use]
-    pub const fn tail(self) -> &'static str {
-        match self {
-            Self::Foreign | Self::Unsealed | Self::ForeignSeal => "; refused",
-            Self::Tampered => "",
-        }
-    }
-
-    /// The exact refusal for row `id`: `<head> (row <tag>)<tail>`.
-    #[must_use]
-    pub fn text(self, id: &str) -> String {
-        format!("{} (row {}){}", self.head(), row_tag(id), self.tail())
-    }
-
-    /// The row tag `text` carries when it is exactly this refusal.
-    fn parse(self, text: &str) -> Option<&str> {
-        let tag = text
-            .strip_prefix(self.head())?
-            .strip_prefix(" (row ")?
-            .strip_suffix(self.tail())?
-            .strip_suffix(')')?;
-        (tag == INVALID_ROW_TAG || is_row_tag(tag)).then_some(tag)
-    }
-}
-
-/// The tag a refusal carries for a row id outside the tag alphabet.
-pub const INVALID_ROW_TAG: &str = "<invalid id>";
-
-/// Longest row id a refusal echoes.
-const ROW_TAG_MAX: usize = 64;
-
-pub(super) fn is_row_tag(id: &str) -> bool {
-    (1..=ROW_TAG_MAX).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// A row id as a refusal echoes it: ids are minted UUIDs, so anything outside
-/// `[A-Za-z0-9_-]{1,64}` is replaced, never echoed (no injection into the
-/// refusal text).
-pub(super) fn row_tag(id: &str) -> &str {
-    if is_row_tag(id) { id } else { INVALID_ROW_TAG }
-}
-
-/// The closed-vocabulary refusal behind the text SQLite carries back from a
-/// funnel trigger (#10012).
-///
-/// The seal function fails the statement with its refusal reason, which
-/// reaches the caller as a driver error. This maps that text back to OUR
-/// refusal so the caller sees the exact refusal instead of the storage
-/// class: a [`RowRefusal`] text or [`SIDE_ROW_STRICT_REFUSAL`] returns
-/// itself, and any other per-write seal failure returns
-/// [`SEAL_REFUSAL_PREFIX`] alone (its tail may carry driver text, which never
-/// reaches a caller). Every other text is `None`.
-#[must_use]
-pub fn funnel_refusal(text: &str) -> Option<String> {
-    if text == SIDE_ROW_STRICT_REFUSAL {
-        return Some(SIDE_ROW_STRICT_REFUSAL.to_string());
-    }
-    if RowRefusal::ALL_ROW_REFUSALS
-        .into_iter()
-        .any(|refusal| refusal.parse(text).is_some())
-    {
-        return Some(text.to_string());
-    }
-    // #10173 (S1) — an anchor fault refusal keeps its exact Unanchored reason.
-    if text.starts_with(REFUSE_SEAL_UNANCHORED_PREFIX) {
-        return Some(text.to_string());
-    }
-    // #10040 — a row-attestation refusal keeps its exact reason (C-4).
-    if text.starts_with(crate::identity::row_attest_anchor::ROW_ATTEST_REFUSAL_PREFIX) {
-        return Some(text.to_string());
-    }
-    text.starts_with(SEAL_REFUSAL_PREFIX)
-        .then(|| SEAL_REFUSAL_PREFIX.to_string())
-}
+pub use crate::errors::session_signer_funnel::{INVALID_ROW_TAG, RowRefusal, funnel_refusal};
 
 /// The SQL function the TEMP AFTER triggers call (#10012).
 const SEAL_FN: &str = "ai_memory_session_seal_10012";
@@ -188,7 +64,7 @@ enum PriorSeal {
     Unsigned,
     /// #10173 (S1): the trust anchor could not be loaded; never misclassify as
     /// `SignatureBroken` (`Tampered`).
-    AnchorFault(crate::identity::row_attest_anchor::Unanchored),
+    AnchorFault(crate::storage::row_attest::anchor::Unanchored),
 }
 
 /// Per-connection state shared by the funnel's SQL functions (#10012).
@@ -199,7 +75,7 @@ struct FunnelLedger {
     /// AFTER UPDATE with no TOCTOU re-scan).
     prior: std::collections::HashMap<
         String,
-        Vec<(PriorSeal, crate::identity::row_attest_anchor::AnchorLoad)>,
+        Vec<(PriorSeal, crate::storage::row_attest::anchor::AnchorLoad)>,
     >,
     /// Rows this session's own AFTER INSERT is restamping right now.
     fresh: std::collections::HashSet<String>,
@@ -332,7 +208,7 @@ enum SealDecision {
     Refuse(RowRefusal),
     /// #10173 (S1): refuse in both postures with the exact named `Unanchored`
     /// reason (never collapsed to `RowRefusal::Tampered`).
-    AnchorFault(crate::identity::row_attest_anchor::Unanchored),
+    AnchorFault(crate::storage::row_attest::anchor::Unanchored),
 }
 
 /// The owner (`metadata.agent_id`) of `row`.
@@ -371,7 +247,7 @@ pub(super) fn read_row(
 fn classify_seal(
     signer: &SessionSigner,
     row: &Memory,
-    anchor: &crate::identity::row_attest_anchor::AnchorLoad,
+    anchor: &crate::storage::row_attest::anchor::AnchorLoad,
 ) -> PriorSeal {
     let owner = row_owner(row);
     match verify_stored_seal_with(row, owner, anchor) {
@@ -405,7 +281,7 @@ fn record_prior_seal(
         return Ok(None);
     };
     let fresh = with_ledger(ledger, |state| state.fresh.contains(id))?;
-    let anchor = crate::identity::row_attest_anchor::TrustAnchor::from_key_dir();
+    let anchor = crate::storage::row_attest::anchor::TrustAnchor::from_key_dir();
     let prior = if fresh {
         PriorSeal::Fresh
     } else {
@@ -488,7 +364,7 @@ fn seal_stored_row(
         // `decide_insert` and any `created_at` restamp re-check).
         RowWrite::Inserted => (
             None,
-            crate::identity::row_attest_anchor::TrustAnchor::from_key_dir(),
+            crate::storage::row_attest::anchor::TrustAnchor::from_key_dir(),
         ),
     };
     let row = read_row(conn, id)?;
@@ -554,7 +430,7 @@ fn decide_update(
     signer: &SessionSigner,
     row: &Memory,
     prior: &PriorSeal,
-    anchor: &crate::identity::row_attest_anchor::AnchorLoad,
+    anchor: &crate::storage::row_attest::anchor::AnchorLoad,
 ) -> SealDecision {
     match verify_stored_seal_with(row, row_owner(row), anchor) {
         StoredSealCheck::Verified { .. } => return SealDecision::AlreadySealed,
@@ -580,7 +456,7 @@ fn decide_insert(
     conn: &rusqlite::Connection,
     signer: &SessionSigner,
     row: &Memory,
-    anchor: &crate::identity::row_attest_anchor::AnchorLoad,
+    anchor: &crate::storage::row_attest::anchor::AnchorLoad,
 ) -> std::result::Result<SealDecision, String> {
     use crate::identity::attest::ReownKind;
     match verify_stored_seal_with(row, row_owner(row), anchor) {
@@ -590,7 +466,7 @@ fn decide_insert(
         }
         StoredSealCheck::Unsealed | StoredSealCheck::Defect(_) => {}
     }
-    if let crate::identity::row_attest_anchor::AnchorLoad::Unanchored(why) = anchor {
+    if let crate::storage::row_attest::anchor::AnchorLoad::Unanchored(why) = anchor {
         return Ok(SealDecision::AnchorFault(why.clone()));
     }
     if !row_owner(row).is_some_and(|agent| signer.covers(agent)) {
@@ -643,12 +519,12 @@ fn decide_insert(
 }
 
 /// Exact reason a persisted row's in-row `write_signature` failed verification
-/// against the out-of-database [`crate::identity::row_attest_anchor::TrustAnchor`]
+/// against the out-of-database [`crate::storage::row_attest::anchor::TrustAnchor`]
 /// (#10111). Never falls back to the current key or any database-stored key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SealDefect {
     /// No usable out-of-database trust anchor was loaded.
-    Unanchored(crate::identity::row_attest_anchor::Unanchored),
+    Unanchored(crate::storage::row_attest::anchor::Unanchored),
     /// The row claims `agent_attested` but its `write_signature` is missing,
     /// not valid standard base64, or not 64 bytes.
     MalformedSignature,
@@ -759,28 +635,28 @@ impl StoredSealCheck {
 /// be read from the store (#10086).
 pub fn verify_row_seal_with(
     row: &Memory,
-    anchor: &crate::identity::row_attest_anchor::AnchorLoad,
+    anchor: &crate::storage::row_attest::anchor::AnchorLoad,
 ) -> StoredSealCheck {
     verify_stored_seal_with(row, row_owner(row), anchor)
 }
 
 /// Verify the in-row write seal of `row` against the process key directory's
-/// trust anchor ([`crate::identity::row_attest_anchor::TrustAnchor::from_key_dir`], #10111).
+/// trust anchor ([`crate::storage::row_attest::anchor::TrustAnchor::from_key_dir`], #10111).
 /// Narrowed to `pub(crate)` (F6).
 pub(crate) fn verify_row_seal(row: &Memory) -> StoredSealCheck {
-    let anchor = crate::identity::row_attest_anchor::TrustAnchor::from_key_dir();
+    let anchor = crate::storage::row_attest::anchor::TrustAnchor::from_key_dir();
     verify_row_seal_with(row, &anchor)
 }
 
 pub(super) fn verify_stored_seal_with(
     row: &Memory,
     owner: Option<&str>,
-    anchor: &crate::identity::row_attest_anchor::AnchorLoad,
+    anchor: &crate::storage::row_attest::anchor::AnchorLoad,
 ) -> StoredSealCheck {
     use crate::identity::attest::content_sha256;
-    use crate::identity::row_attest_anchor::{AnchorLoad, SpanKeyRefusal};
     use crate::identity::sign::SignableWrite;
     use crate::identity::verify::{AttestLevel, SIGNATURE_LEN, verify_write};
+    use crate::storage::row_attest::anchor::{AnchorLoad, SpanKeyRefusal};
     use base64::Engine as _;
 
     let Some(owner) = owner else {

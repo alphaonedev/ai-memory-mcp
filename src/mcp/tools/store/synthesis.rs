@@ -50,11 +50,11 @@ const SYNTHESIS_ALLOW_INBOX: bool = false;
 
 /// #3173 — the single ownership predicate every synthesis-plane mutate site
 /// applies. Thin, named wrapper over the canonical #1786
-/// [`crate::visibility::caller_owns_for_mutation`] so the pool filter in
+/// [`crate::identity::owner_stamp::caller_owns_for_mutation`] so the pool filter in
 /// `mod.rs` and the per-site re-checks below can never drift apart.
 #[must_use]
 pub(super) fn caller_may_mutate(mem: &Memory, caller: &str) -> bool {
-    crate::visibility::caller_owns_for_mutation(
+    crate::identity::owner_stamp::caller_owns_for_mutation(
         mem,
         caller,
         SYNTHESIS_ALLOW_INBOX,
