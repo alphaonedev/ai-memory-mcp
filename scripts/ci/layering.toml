@@ -30,6 +30,7 @@ daemon_runtime_maintenance_tick_10009 = "daemon_runtime"
 # actually `#[cfg(test)]`-gated in `src/` (fail-closed against misclassification).
 [test_only]
 modules = [
+  "bench_relevance_tests",
   "daemon_runtime_10292_tests",
   "daemon_runtime_1579_tests",
   "daemon_runtime_shutdown_tests",
