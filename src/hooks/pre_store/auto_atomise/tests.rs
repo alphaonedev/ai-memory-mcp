@@ -384,3 +384,189 @@ fn owned_wiring_borrows_back() {
     assert!(owned.as_wiring().has_curator());
     assert!(!OwnedAtomiseWiring::default().as_wiring().has_curator());
 }
+
+#[test]
+fn deferred_queue_full_degrades_honestly() {
+    let (conn, _dir, path) = fresh_db();
+    seed_policy(&conn, "full-ns", opt_in_policy(None));
+    let atomiser = two_atom_atomiser();
+    let mem = make_memory("full-ns", &big_body());
+    let id = db::insert(&conn, &mem).unwrap();
+
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(StdMutex::new(release_rx));
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let started_tx = Arc::new(StdMutex::new(Some(started_tx)));
+    let (queue, handle) = crate::background::atomise_worker::spawn_joinable(Arc::new(move || {
+        if let Some(tx) = started_tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        let _ = release_rx.lock().unwrap().recv();
+        None
+    }))
+    .expect("spawn blocked atomise worker");
+
+    let dummy_job = AtomiseJob {
+        db_path: path.clone(),
+        memory_id: "filler".into(),
+        namespace: "full-ns".into(),
+        agent_id: "ai:test".into(),
+        max_atom_tokens: 20,
+    };
+    assert!(queue.try_enqueue(dummy_job.clone()));
+    started_rx.recv().expect("worker picked up first job");
+    let mut filled = false;
+    for _ in 0..1024 {
+        if !queue.try_enqueue(dummy_job.clone()) {
+            filled = true;
+            break;
+        }
+    }
+    assert!(filled, "bounded queue must fill while worker is blocked");
+
+    let d = run_auto_atomise(
+        &conn,
+        &path,
+        &mem,
+        &id,
+        "ai:test",
+        AutoAtomiseMode::Deferred,
+        &db::resolve_governance_policy_for_optional_feature(&conn, &mem.namespace),
+        AtomiseWiring::new(Some(&atomiser), Some(&queue)),
+    );
+    assert_eq!(d.outcome, OUTCOME_SKIPPED_QUEUE_FULL);
+    assert_eq!(d.mode_ran, AutoAtomiseMode::Off);
+    assert_eq!(d.mode_configured, AutoAtomiseMode::Deferred);
+    assert_eq!(d.reason, Some(REASON_QUEUE_FULL));
+
+    drop(release_tx);
+    drop(queue);
+    handle.join().expect("worker exits cleanly after release");
+}
+
+#[test]
+fn run_synchronous_auto_atomise_covers_skip_and_error_arms() {
+    let (conn, _dir, _path) = fresh_db();
+
+    let small = make_memory("sync-arms", "tiny");
+    let small_id = db::insert(&conn, &small).unwrap();
+    let empty_atomiser = atomiser_with(
+        Box::new(SeqCurator::new(vec![Ok(vec![])])),
+        FeatureTier::Smart,
+    );
+    assert_eq!(
+        run_synchronous_auto_atomise(&conn, &empty_atomiser, &small_id, 500, "ai:test", 0),
+        OUTCOME_SKIPPED_SOURCE_TOO_SMALL
+    );
+
+    let big = make_memory("sync-arms", &big_body());
+    let big_id = db::insert(&conn, &big).unwrap();
+    let ok_atomiser = two_atom_atomiser();
+    assert_eq!(
+        run_synchronous_auto_atomise(&conn, &ok_atomiser, &big_id, 50, "ai:test", 0),
+        OUTCOME_ATOMISED
+    );
+    assert_eq!(
+        run_synchronous_auto_atomise(&conn, &ok_atomiser, &big_id, 50, "ai:test", 0),
+        OUTCOME_SKIPPED_ALREADY_ATOMISED
+    );
+
+    let failing = make_memory("sync-arms", &big_body());
+    let failing_id = db::insert(&conn, &failing).unwrap();
+    let fail_atomiser = atomiser_with(Box::new(SeqCurator::new(vec![])), FeatureTier::Smart);
+    assert_eq!(
+        run_synchronous_auto_atomise(&conn, &fail_atomiser, &failing_id, 50, "ai:test", 0),
+        OUTCOME_FAILED
+    );
+}
+
+#[test]
+fn run_deferred_atomise_covers_already_small_curator_and_other_error_arms() {
+    let (conn, _dir, path) = fresh_db();
+
+    // AlreadyAtomised arm
+    let big_done = make_memory("def-arms", &big_body());
+    let done_id = db::insert(&conn, &big_done).unwrap();
+    let ok_atomiser = two_atom_atomiser();
+    assert_eq!(
+        run_synchronous_auto_atomise(&conn, &ok_atomiser, &done_id, 50, "ai:test", 0),
+        OUTCOME_ATOMISED
+    );
+
+    // SourceTooSmall arm
+    let tiny = make_memory("def-arms", "hi");
+    let tiny_id = db::insert(&conn, &tiny).unwrap();
+
+    // CuratorFailed arm
+    let big_fail = make_memory("def-arms", &big_body());
+    let fail_id = db::insert(&conn, &big_fail).unwrap();
+    drop(conn);
+
+    let fail_atomiser = atomiser_with(Box::new(SeqCurator::new(vec![])), FeatureTier::Smart);
+    run_deferred_atomise(&path, &ok_atomiser, &done_id, 50, "ai:test");
+    run_deferred_atomise(&path, &fail_atomiser, &tiny_id, 500, "ai:test");
+    run_deferred_atomise(&path, &fail_atomiser, &fail_id, 50, "ai:test");
+
+    // Verify post-call DB state: no duplicate/spurious atoms created by skipped/failed arms.
+    let conn_check = db::open(&path).unwrap();
+    let count_atoms = |anchor: &str| -> i64 {
+        conn_check
+            .query_row(
+                "SELECT COUNT(*) FROM memories WHERE atom_of = ?1",
+                rusqlite::params![anchor],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        count_atoms(&done_id),
+        2,
+        "AlreadyAtomised must not duplicate"
+    );
+    assert_eq!(
+        count_atoms(&tiny_id),
+        0,
+        "SourceTooSmall must create 0 atoms"
+    );
+    assert_eq!(
+        count_atoms(&fail_id),
+        0,
+        "CuratorFailed must create 0 atoms"
+    );
+
+    // Catch-all error arm (DbError via dropped memories table on a separate db)
+    let (conn2, _dir2, path2) = fresh_db();
+    conn2.execute_batch("DROP TABLE memories;").unwrap();
+    drop(conn2);
+    run_deferred_atomise(&path2, &fail_atomiser, "any-id", 50, "ai:test");
+}
+
+#[test]
+fn namespaces_requesting_auto_atomise_caps_at_max_reported() {
+    let (conn, _dir, _path) = fresh_db();
+    for i in 0..34 {
+        seed_policy(
+            &conn,
+            &format!("cap-ns-{i:02}"),
+            opt_in_policy(Some(AutoAtomiseMode::Deferred)),
+        );
+    }
+    let found = namespaces_requesting_auto_atomise(&conn);
+    assert_eq!(found.len(), 32, "MAX_REPORTED cap must bound output");
+}
+
+#[test]
+fn maybe_enqueue_legacy_shape_reports_skipped_without_curator() {
+    let (conn, _dir, path) = fresh_db();
+    seed_policy(&conn, "legacy-skip-ns", opt_in_policy(None));
+    let big = make_memory("legacy-skip-ns", &big_body());
+    let id = db::insert(&conn, &big).unwrap();
+    let outcome =
+        maybe_enqueue_auto_atomise(&conn, &path, &big, &id, "ai:test", AtomiseWiring::default());
+    match outcome {
+        AutoAtomisationOutcome::Skipped { reason } => {
+            assert_eq!(reason, OUTCOME_SKIPPED_NO_CURATOR);
+        }
+        other => panic!("expected Skipped, got {other:?}"),
+    }
+}

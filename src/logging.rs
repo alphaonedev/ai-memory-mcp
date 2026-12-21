@@ -781,4 +781,11 @@ mod tests {
             dropped.join("\n")
         );
     }
+
+    #[test]
+    fn census_callsite_trait_methods_are_well_formed_3650() {
+        use tracing::callsite::Callsite as _;
+        CENSUS_CALLSITE_3650.set_interest(tracing::subscriber::Interest::always());
+        assert_eq!(CENSUS_CALLSITE_3650.metadata().name(), "census_dummy_3650");
+    }
 }

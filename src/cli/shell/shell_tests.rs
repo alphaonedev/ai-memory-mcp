@@ -640,3 +640,138 @@ fn shell_help_lists_update_command() {
     assert!(stdout_str.contains("update <id>"), "help: {stdout_str}");
     assert!(stdout_str.contains("#653"), "help: {stdout_str}");
 }
+
+fn run_cmd(conn: &Connection, parts: &[&str]) -> (String, String) {
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+    assert_eq!(handle_command(parts, conn, &mut out), ShellAction::Continue);
+    (
+        String::from_utf8(stdout).unwrap(),
+        String::from_utf8(stderr).unwrap(),
+    )
+}
+
+#[test]
+fn shell_update_prefix_fields_and_validation_errors() {
+    let _guard = crate::identity::agent_id_env_test_lock();
+    let env = TestEnv::fresh();
+    let conn = fresh_conn(&env);
+    let id = lookup_seeded_id(&env);
+    let prefix = &id[..8];
+
+    // Prefix resolve + content, tier, tags (with empty element filtered), expires_at.
+    let (so, se) = run_cmd(
+        &conn,
+        &[
+            "update",
+            prefix,
+            "content=updated body",
+            "tier=mid",
+            "tags=alpha, ,beta",
+            "expires_at=",
+        ],
+    );
+    assert!(so.contains("updated:"), "stdout={so} stderr={se}");
+    let mem = db::get(&conn, &id).unwrap().expect("updated memory exists");
+    assert_eq!(mem.content, "updated body");
+    assert_eq!(mem.tier, models::Tier::Mid);
+    assert_eq!(mem.tags, vec!["alpha", "beta"]);
+    assert!(mem.expires_at.is_none());
+
+    // Parse errors for priority and confidence.
+    assert!(
+        run_cmd(&conn, &["update", &id, "priority=abc"])
+            .1
+            .contains("invalid priority")
+    );
+    assert!(
+        run_cmd(&conn, &["update", &id, "confidence=abc"])
+            .1
+            .contains("invalid confidence")
+    );
+
+    // Validator error arms for title, content, namespace, tags, priority, confidence, expires_at.
+    let cases: &[(&[&str], &str)] = &[
+        (&["update", &id, "title="], "invalid title"),
+        (&["update", &id, "content="], "invalid content"),
+        (&["update", &id, "namespace=bad ns"], "invalid namespace"),
+        (&["update", &id, "tags=a\x07b"], "invalid tags"),
+        (&["update", &id, "priority=9999"], "invalid priority"),
+        (&["update", &id, "confidence=2.5"], "invalid confidence"),
+        (
+            &["update", &id, "expires_at=not-a-date"],
+            "invalid expires_at",
+        ),
+    ];
+    for (args, expected) in cases {
+        let (_, se) = run_cmd(&conn, args);
+        assert!(se.contains(expected), "args={args:?} stderr={se}");
+    }
+}
+
+#[test]
+fn shell_delete_hard_removes_row_and_reports_hard() {
+    let _guard = crate::identity::agent_id_env_test_lock();
+    let env = TestEnv::fresh();
+    let conn = fresh_conn(&env);
+    let id = lookup_seeded_id(&env);
+    let (so, se) = run_cmd(&conn, &["delete", "--hard", &id]);
+    assert!(
+        so.contains("deleted (hard, unrecoverable)"),
+        "stdout={so} stderr={se}"
+    );
+    assert!(db::get(&conn, &id).unwrap().is_none());
+}
+
+#[test]
+fn shell_db_error_paths_report_errors() {
+    let _guard = crate::identity::agent_id_env_test_lock();
+    let bare = Connection::open_in_memory().unwrap();
+    for args in [
+        &["recall", "q"][..],
+        &["search", "q"][..],
+        &["list"][..],
+        &["get", "deadbeef-dead-beef-dead-beefdeadbeef"][..],
+        &["update", "deadbeef-dead-beef-dead-beefdeadbeef", "title=x"][..],
+        &["stats"][..],
+        &["ns"][..],
+        &["delete", "deadbeef-dead-beef-dead-beefdeadbeef"][..],
+    ] {
+        let (_, se) = run_cmd(&bare, args);
+        assert!(
+            se.contains("error:") && !se.contains("not found") && !se.contains("usage:"),
+            "expected error_line for {args:?}, got: {se}"
+        );
+    }
+}
+
+#[test]
+fn shell_recall_ledger_warn_and_update_error_paths() {
+    let _guard = crate::identity::agent_id_env_test_lock();
+    let env = TestEnv::fresh();
+    let conn = fresh_conn(&env);
+    let id = lookup_seeded_id(&env);
+
+    // Triggering a SQLite ABORT on INSERT keeps table_exists() true while forcing the ledger append warning arm.
+    conn.execute_batch(
+        "CREATE TRIGGER block_obs_insert BEFORE INSERT ON recall_observations \
+         BEGIN SELECT RAISE(ABORT, 'ledger blocked'); END;",
+    )
+    .unwrap();
+    let (so, se) = run_cmd(&conn, &["recall", "seed"]);
+    assert!(so.contains("result(s)"), "stdout={so}");
+    assert!(se.contains("recall ledger append failed"), "stderr={se}");
+
+    // Triggering a SQLite ABORT on UPDATE exercises update's Err(e) arm.
+    conn.execute_batch(
+        "CREATE TRIGGER block_mem_update BEFORE UPDATE ON memories \
+         BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+    )
+    .unwrap();
+    let (_, se) = run_cmd(&conn, &["update", &id, "title=blocked"]);
+    assert!(
+        se.contains("update failed with constraint violation"),
+        "stderr={se}"
+    );
+}

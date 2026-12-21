@@ -390,3 +390,373 @@ fn verify_rejects_unknown_issuer_and_json_reports_code() {
     assert_eq!(v["verified"].as_bool(), Some(false));
     assert_eq!(v["code"].as_str(), Some("unknown_issuer"));
 }
+
+#[test]
+fn caveat_flags_cover_action_agent_not_before_and_relative_expiry() {
+    let flags = CaveatFlags {
+        action: Some("Store".to_string()),
+        agent: Some("ai:bob".to_string()),
+        not_before: Some(1_000),
+        expires_in_secs: Some(300),
+        ..CaveatFlags::default()
+    };
+    let caveats = flags.to_caveats(2_000).expect("valid caveat flags");
+    assert_eq!(caveats.len(), 4);
+    assert!(
+        caveats
+            .iter()
+            .any(|c| matches!(c, Caveat::Action(a) if a == "Store"))
+    );
+    assert!(
+        caveats
+            .iter()
+            .any(|c| matches!(c, Caveat::Agent(a) if a == "ai:bob"))
+    );
+    assert!(
+        caveats
+            .iter()
+            .any(|c| matches!(c, Caveat::NotBefore(1_000)))
+    );
+    assert!(
+        caveats
+            .iter()
+            .any(|c| matches!(c, Caveat::ExpiresAt(2_300)))
+    );
+}
+
+#[test]
+fn resolve_key_dir_none_uses_isolated_default() {
+    let _key_lock = crate::identity::keypair::key_dir_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _env = TestEnv::fresh();
+    let dir = resolve_key_dir(None).expect("isolated default key dir");
+    assert!(!dir.as_os_str().is_empty());
+}
+
+#[test]
+fn token_summary_detects_expiry_in_ext_caveats_only() {
+    let env = TestEnv::fresh();
+    let dir = key_dir(&env);
+    seed_issuer(&dir, "ai:ext");
+    write_root_secret(&dir, "ai:ext").expect("caproot");
+    let kp = keypair::load("ai:ext", &dir).expect("load kp");
+    let private = kp.private.expect("private key");
+    let secret = read_root_secret(&dir, "ai:ext").expect("read secret");
+    let root = mint_with_secret(
+        &private,
+        &secret,
+        "ai:ext",
+        "root-no-exp",
+        vec![Caveat::OpCeiling(OpLevel::Read)],
+    )
+    .expect("mint root without expiry");
+    assert!(!caveats_have_expiry(&root.root_caveats));
+    let narrowed = attenuate(&root, Caveat::ExpiresAt(9_999_999_999)).expect("attenuate expiry");
+    let summary = token_summary(&narrowed).expect("summary");
+    assert_eq!(summary["has_expiry"].as_bool(), Some(true));
+}
+
+#[test]
+fn init_text_output_first_and_idempotent_reinit() {
+    let mut env = TestEnv::fresh();
+    let dir = key_dir(&env);
+    {
+        let mut out = env.output();
+        run(
+            args(dir.clone(), CapabilityAction::Init),
+            false,
+            &AppConfig::default(),
+            &mut out,
+        )
+        .expect("first text init");
+    }
+    let first = env.stdout_str();
+    assert!(first.contains("owner capability key initialized in"));
+    assert!(first.contains("mint attenuated tokens with:"));
+
+    env.stdout.clear();
+    env.stderr.clear();
+    {
+        let mut out = env.output();
+        run(
+            args(dir, CapabilityAction::Init),
+            false,
+            &AppConfig::default(),
+            &mut out,
+        )
+        .expect("second text init");
+    }
+    assert!(env.stdout_str().contains("already initialized"));
+}
+
+#[test]
+fn keygen_mint_attenuate_inspect_json_and_text_modes() {
+    let mut env = TestEnv::fresh();
+    let dir = key_dir(&env);
+    seed_issuer(&dir, "ai:fmt");
+    {
+        let mut out = env.output();
+        run(
+            args(
+                dir.clone(),
+                CapabilityAction::Keygen {
+                    issuer: "ai:fmt".into(),
+                },
+            ),
+            true,
+            &AppConfig::default(),
+            &mut out,
+        )
+        .expect("keygen json");
+    }
+    let kg: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+    assert_eq!(kg["issuer"].as_str(), Some("ai:fmt"));
+    assert!(
+        kg["root_secret_path"]
+            .as_str()
+            .unwrap()
+            .contains("ai:fmt.caproot")
+    );
+
+    env.stdout.clear();
+    env.stderr.clear();
+    {
+        let mut out = env.output();
+        run(
+            args(
+                dir.clone(),
+                CapabilityAction::Mint {
+                    issuer: "ai:fmt".into(),
+                    caveats: mint_flags(Some(9_999_999_999)),
+                },
+            ),
+            true,
+            &AppConfig::default(),
+            &mut out,
+        )
+        .expect("mint json");
+    }
+    let minted: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+    let wire = minted["token"].as_str().unwrap().to_string();
+    assert!(wire.starts_with("cap1:"));
+    assert_eq!(minted["summary"]["issuer"].as_str(), Some("ai:fmt"));
+
+    env.stdout.clear();
+    env.stderr.clear();
+    {
+        let mut out = env.output();
+        run(
+            args(
+                dir.clone(),
+                CapabilityAction::Attenuate {
+                    token: wire,
+                    caveats: CaveatFlags {
+                        op_ceiling: Some("read".to_string()),
+                        ..CaveatFlags::default()
+                    },
+                },
+            ),
+            true,
+            &AppConfig::default(),
+            &mut out,
+        )
+        .expect("attenuate json");
+    }
+    let att: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+    let narrowed = att["token"].as_str().unwrap().to_string();
+    assert_eq!(att["summary"]["ext_caveats"].as_array().unwrap().len(), 1);
+
+    env.stdout.clear();
+    env.stderr.clear();
+    {
+        let mut out = env.output();
+        run(
+            args(dir, CapabilityAction::Inspect { token: narrowed }),
+            false,
+            &AppConfig::default(),
+            &mut out,
+        )
+        .expect("inspect pretty text");
+    }
+    let pretty = env.stdout_str();
+    assert!(pretty.contains('\n') && pretty.contains("\"issuer\": \"ai:fmt\""));
+}
+
+#[test]
+fn mint_errors_on_missing_and_pubkey_only_issuer() {
+    let mut env = TestEnv::fresh();
+    let dir = key_dir(&env);
+    {
+        let mut out = env.output();
+        let err = run(
+            args(
+                dir.clone(),
+                CapabilityAction::Mint {
+                    issuer: "ai:missing".into(),
+                    caveats: mint_flags(Some(9_999_999_999)),
+                },
+            ),
+            false,
+            &AppConfig::default(),
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("loading issuer keypair"),
+            "{err:#}"
+        );
+    }
+
+    seed_issuer(&dir, "ai:pubonly");
+    std::fs::remove_file(dir.join("ai:pubonly.priv")).expect("remove priv key");
+    let mut out = env.output();
+    let err = run(
+        args(
+            dir,
+            CapabilityAction::Mint {
+                issuer: "ai:pubonly".into(),
+                caveats: mint_flags(Some(9_999_999_999)),
+            },
+        ),
+        false,
+        &AppConfig::default(),
+        &mut out,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("has no private key"), "{err:#}");
+}
+
+#[test]
+fn verify_succeeds_in_json_and_text_and_rejects_in_text() {
+    struct Cleanup {
+        dir: PathBuf,
+        issuer: String,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for ext in ["priv", "pub", "caproot"] {
+                let _ = std::fs::remove_file(self.dir.join(format!("{}.{ext}", self.issuer)));
+            }
+        }
+    }
+
+    let _key_lock = crate::identity::keypair::key_dir_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut env = TestEnv::fresh();
+    let dir = resolve_key_dir(None).expect("isolated default key dir");
+    let issuer = format!("ai:covr4-{}", uuid::Uuid::new_v4());
+    let _cleanup = Cleanup {
+        dir: dir.clone(),
+        issuer: issuer.clone(),
+    };
+    seed_issuer(&dir, &issuer);
+    write_root_secret(&dir, &issuer).expect("caproot");
+    let token = run_expect_token(
+        &mut env,
+        args(
+            dir,
+            CapabilityAction::Mint {
+                issuer: issuer.clone(),
+                caveats: mint_flags(Some(9_999_999_999)),
+            },
+        ),
+    );
+
+    let mut issuers = std::collections::BTreeMap::new();
+    issuers.insert(
+        issuer.clone(),
+        crate::config::CapabilityIssuerEntry {
+            max_op: "write".to_string(),
+            namespace_prefix: Some("team".to_string()),
+        },
+    );
+    let cfg = AppConfig {
+        capabilities: Some(crate::config::CapabilitiesConfig {
+            enabled: Some(true),
+            issuers,
+        }),
+        ..AppConfig::default()
+    };
+
+    // Verify Ok (JSON).
+    env.stdout.clear();
+    env.stderr.clear();
+    {
+        let mut out = env.output();
+        run(
+            CapabilityArgs {
+                key_dir: None,
+                action: CapabilityAction::Verify {
+                    token: token.clone(),
+                    action: "Store".into(),
+                    namespace: "team/x".into(),
+                    agent: "ai:someone".into(),
+                    now: Some(1_000),
+                },
+            },
+            true,
+            &cfg,
+            &mut out,
+        )
+        .expect("verify json ok");
+    }
+    let v: serde_json::Value = serde_json::from_str(env.stdout_str().trim()).unwrap();
+    assert_eq!(v["verified"].as_bool(), Some(true));
+    assert_eq!(v["issuer"].as_str(), Some(issuer.as_str()));
+    assert_eq!(v["op_level"].as_str(), Some("write"));
+
+    // Verify Ok (text).
+    env.stdout.clear();
+    env.stderr.clear();
+    {
+        let mut out = env.output();
+        run(
+            CapabilityArgs {
+                key_dir: None,
+                action: CapabilityAction::Verify {
+                    token: token.clone(),
+                    action: "Store".into(),
+                    namespace: "team/x".into(),
+                    agent: "ai:someone".into(),
+                    now: Some(1_000),
+                },
+            },
+            false,
+            &cfg,
+            &mut out,
+        )
+        .expect("verify text ok");
+    }
+    assert!(env.stdout_str().contains("verified: issuer="));
+
+    // Verify Err (text).
+    env.stdout.clear();
+    env.stderr.clear();
+    let outcome = {
+        let mut out = env.output();
+        run(
+            CapabilityArgs {
+                key_dir: None,
+                action: CapabilityAction::Verify {
+                    token,
+                    action: "Store".into(),
+                    namespace: "team/x".into(),
+                    agent: "ai:someone".into(),
+                    now: Some(1_000),
+                },
+            },
+            false,
+            &AppConfig::default(),
+            &mut out,
+        )
+    };
+    let err = outcome.expect_err("unknown issuer must be rejected");
+    assert!(
+        err.to_string().contains("unknown") || env.stderr_str().contains("unknown_issuer"),
+        "expected unknown_issuer rejection, err={err:#}, stderr={}",
+        env.stderr_str()
+    );
+    assert!(env.stderr_str().contains("reject:"));
+}

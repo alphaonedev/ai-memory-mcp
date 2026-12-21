@@ -149,3 +149,109 @@ fn redact_message_without_urls_is_identity() {
     let msg = "plain diagnostic with no connection string";
     assert_eq!(url_userinfo_scanner_8674(msg), msg);
 }
+
+#[test]
+fn build_log_pipeline_accessors_and_unrecognized_sink_warn() {
+    let _env_lock = crate::test_support::env_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = LoggingConfig {
+        enabled: Some(true),
+        sink: Some("bogus-sink".to_string()),
+        path: Some(tmp.path().to_string_lossy().into_owned()),
+        rotation: Some("never".to_string()),
+        ..Default::default()
+    };
+    let pipeline = build_log_pipeline(&cfg)
+        .expect("unrecognized sink falls back to file")
+        .expect("enabled=true builds pipeline");
+    assert_eq!(pipeline.sink(), LogSink::File);
+    let _dispatch = pipeline.dispatch();
+    let status = pipeline.status();
+    assert_eq!(status.state, LogPipelineState::Active);
+    assert_eq!(status.sink, Some(LogSink::File));
+    pipeline.shutdown();
+}
+
+#[test]
+fn build_log_pipeline_syslog_branch_executes() {
+    let _env_lock = crate::test_support::env_lock();
+    let cfg = LoggingConfig {
+        enabled: Some(true),
+        sink: Some("syslog".to_string()),
+        ..Default::default()
+    };
+    // Without `--features syslog` this fails closed; with `--features syslog`
+    // without a target host it also fails closed cleanly.
+    let err = build_log_pipeline(&cfg)
+        .err()
+        .expect("bare syslog config must fail closed");
+    assert!(err.to_string().contains("syslog"), "{err:#}");
+}
+
+#[test]
+fn init_file_logging_installs_reports_active_and_refuses_second_install() {
+    const ROLE: &str = "AI_MEMORY_TEST_LOG_PIPELINE_INSTALL";
+    const PATH: &str = "logging::logging_tests::init_file_logging_installs_reports_active_and_refuses_second_install";
+    if std::env::var(ROLE).as_deref() != Ok("child") {
+        let sandbox = crate::test_support::TestSandbox::new();
+        let out = crate::test_support::SandboxedTestChild::new(
+            "logging::logging_tests::init_file_logging_installs_reports_active",
+            &sandbox,
+        )
+        .args(["--exact", PATH, "--nocapture", "--test-threads=1"])
+        .env(ROLE, "child")
+        .run_bounded(crate::test_support::TEST_CHILD_TIMEOUT, PATH)
+        .expect("spawn child");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "child failed {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            out.status
+        );
+        assert!(
+            stdout.contains("1 passed") && !stdout.contains("0 passed"),
+            "child did not execute test:\n{stdout}"
+        );
+        return;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let blocker = tmp.path().join("blocker");
+    std::fs::write(&blocker, b"file").unwrap();
+    let bad_cfg = LoggingConfig {
+        enabled: Some(true),
+        sink: Some("file".to_string()),
+        path: Some(blocker.join("sub").to_string_lossy().into_owned()),
+        rotation: Some("never".to_string()),
+        ..Default::default()
+    };
+    let bad_err = init_file_logging(&bad_cfg)
+        .err()
+        .expect("non-dir log path must fail closed");
+    assert!(
+        bad_err.to_string().contains("creating log dir"),
+        "{bad_err:#}"
+    );
+
+    let ok_cfg = LoggingConfig {
+        enabled: Some(true),
+        sink: Some("file".to_string()),
+        path: Some(tmp.path().to_string_lossy().into_owned()),
+        rotation: Some("never".to_string()),
+        ..Default::default()
+    };
+    let guard = init_file_logging(&ok_cfg)
+        .expect("first install succeeds")
+        .expect("enabled=true returns guard");
+    let active = log_pipeline_status();
+    assert_eq!(active.state, LogPipelineState::Active);
+    assert_eq!(active.sink, Some(LogSink::File));
+
+    let err = init_file_logging(&ok_cfg).expect_err("second install must fail");
+    assert!(
+        format!("{err:#}").contains("already active"),
+        "unexpected error: {err:#}"
+    );
+    drop(guard);
+}
