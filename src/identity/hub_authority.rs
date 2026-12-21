@@ -6,7 +6,7 @@
 use anyhow::{Context as _, Result, bail};
 use ed25519_dalek::VerifyingKey;
 
-use crate::storage::AgentPubkeyVersion;
+use crate::models::pubkey_history::AgentPubkeyVersion;
 
 /// Select the proven, current root from one durable history snapshot.
 ///
@@ -28,7 +28,8 @@ pub fn current_issuer(
     {
         bail!("invalid delegation principal or key history");
     }
-    let eligible = crate::storage::select_agent_pubkey_version_at(versions, issued_at)?;
+    let eligible =
+        crate::identity::pubkey_version::select_agent_pubkey_version_at(versions, issued_at)?;
     let current = versions
         .last()
         .context("delegation issuer has no key history")?;

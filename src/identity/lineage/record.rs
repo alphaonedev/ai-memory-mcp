@@ -739,8 +739,9 @@ impl VerifiedLineage {
             [&rec.predecessor_pubkey_b64, &rec.successor_pubkey_b64]
                 .into_iter()
                 .any(|b64| {
-                    keypair::decode_public_base64(b64)
-                        .is_ok_and(|vk| crate::storage::row_attest::key_id_of(&vk) == key_id)
+                    keypair::decode_public_base64(b64).is_ok_and(|vk| {
+                        crate::identity::row_attest_anchor::key_id_of(&vk) == key_id
+                    })
                 })
         })
     }

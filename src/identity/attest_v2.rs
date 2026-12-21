@@ -55,7 +55,7 @@ use crate::secret_screen::{ScreenOutcome, screen};
 
 /// Presentation-channel JSON key that distinguishes a v2 store from a v1
 /// (or unsigned) one. Its presence — and only its presence — routes a
-/// write through the [`stamp_v2_sync`] gate.
+/// write through the [`crate::storage::attest_v2_write::stamp_v2_sync`] gate.
 pub const WRITE_V2_PARAM: &str = "write_v2";
 
 /// Content-digest codec token accepted in the presented envelope — the
@@ -78,9 +78,9 @@ fn screened(field: &str) -> String {
 /// The certificate half of a presented v2 envelope (the [`SubkeyCert`]
 /// bound fields, spec §2.3), decoded from base64.
 #[derive(Debug, Clone)]
-struct PresentedCert {
+pub(crate) struct PresentedCert {
     principal: String,
-    instance_key_id: Vec<u8>,
+    pub(crate) instance_key_id: Vec<u8>,
     model_version_ref: Vec<u8>,
     not_before: String,
     not_after: String,
@@ -94,7 +94,7 @@ struct PresentedCert {
 /// input).
 #[derive(Debug, Clone)]
 pub struct PresentedWriteV2 {
-    cert: PresentedCert,
+    pub(crate) cert: PresentedCert,
     cert_signature: Vec<u8>,
     write_signature: Vec<u8>,
     session_id: Option<String>,
@@ -418,7 +418,7 @@ impl PresentedWriteV2 {
 /// [`crate::identity::attest::ATTEST_CREATED_AT_SKEW_SECS`] window, or (#3422)
 /// is not the canonical storage-stable rendering of its instant; the
 /// message is wire-suitable (QUAL-7: typed `anyhow`, not `String`).
-fn adopt_created_at(
+pub(crate) fn adopt_created_at(
     mem: &mut crate::models::Memory,
     presented: &PresentedWriteV2,
 ) -> anyhow::Result<()> {
@@ -452,66 +452,13 @@ fn adopt_created_at(
 }
 
 /// Stamp `metadata.attest_level = agent_attested` on a verified v2 write.
-fn stamp_agent_attested(mem: &mut crate::models::Memory) {
+pub(crate) fn stamp_agent_attested(mem: &mut crate::models::Memory) {
     if let Some(obj) = mem.metadata.as_object_mut() {
         obj.insert(
             "attest_level".to_string(),
             serde_json::Value::String(AttestLevel::AgentAttested.as_str().to_string()),
         );
     }
-}
-
-/// Run the full live v2 ingest for a presented envelope on a direct
-/// `rusqlite::Connection` surface (MCP `memory_store`, CLI `store`): adopt +
-/// freshness-check `created_at`, resolve the principal-root key from the C3
-/// binding, run the mandatory §2.3 chain, stamp `agent_attested`, and
-/// TOFU-persist the (root-signed) cert. Any failure is a hard REJECT.
-///
-/// # Errors
-///
-/// On any verification, key-resolution, or freshness failure; the rendered
-/// message is suitable for a 4xx / MCP error envelope (QUAL-7: typed
-/// `anyhow`, not `String`). A presented-but-unverifiable envelope is NEVER
-/// silently downgraded.
-pub fn stamp_v2_sync(
-    conn: &rusqlite::Connection,
-    mem: &mut crate::models::Memory,
-    agent_id: &str,
-    presented: &PresentedWriteV2,
-) -> anyhow::Result<()> {
-    adopt_created_at(mem, presented)?;
-    let root_b64 = crate::db::agent_pubkey(conn, agent_id)?
-        .ok_or_else(|| anyhow::anyhow!(AttestV2Error::NoRootKey))?;
-    let root = crate::identity::keypair::decode_public_base64(&root_b64)
-        .map_err(|_| anyhow::anyhow!(AttestV2Error::BadRootKey))?;
-    let now = chrono::Utc::now().to_rfc3339();
-    verify_v2_write(
-        &root,
-        agent_id,
-        &mem.namespace,
-        &mem.title,
-        mem.memory_kind.as_str(),
-        &mem.created_at,
-        &mem.content,
-        presented,
-        &now,
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
-    // v1.0.0 #3464 — REVOCATION gate. Runs AFTER the §2.3 chain (so the
-    // instance key we look up is one the root actually certified, never a
-    // caller-asserted id) and BEFORE the attestation stamp and the TOFU
-    // persist, so a revoked delegation neither attests a write nor re-seeds
-    // its own cert row. A read failure here PROPAGATES: flattening it to
-    // "not revoked" would re-admit a revoked sub-key on a transient fault,
-    // which is a forged-provenance window, not a degraded read.
-    if crate::db::subkey_is_revoked(conn, agent_id, &presented.cert.instance_key_id)? {
-        anyhow::bail!("{}", AttestV2Error::SubkeyRevoked);
-    }
-    stamp_agent_attested(mem);
-    if let Err(e) = crate::db::insert_subkey_cert(conn, &presented.to_record()) {
-        tracing::warn!(error = %e, "v2 subkey-cert TOFU persist failed (write still attested)");
-    }
-    Ok(())
 }
 
 /// Verify a stand-alone [`SubkeyCert`] under the principal `root` and, on
@@ -866,7 +813,8 @@ mod tests {
         let presented = parse_presented(&params).unwrap().expect("present");
 
         let mut mem = mem_fixture();
-        stamp_v2_sync(&conn, &mut mem, AGENT, &presented).expect("valid v2 must attest");
+        crate::storage::attest_v2_write::stamp_v2_sync(&conn, &mut mem, AGENT, &presented)
+            .expect("valid v2 must attest");
         assert_eq!(
             mem.metadata.get("attest_level").and_then(|v| v.as_str()),
             Some("agent_attested")
@@ -892,7 +840,10 @@ mod tests {
         let presented = parse_presented(&params).unwrap().expect("present");
 
         let mut mem = mem_fixture();
-        assert!(stamp_v2_sync(&conn, &mut mem, AGENT, &presented).is_err());
+        assert!(
+            crate::storage::attest_v2_write::stamp_v2_sync(&conn, &mut mem, AGENT, &presented)
+                .is_err()
+        );
         assert!(mem.metadata.get("attest_level").is_none());
         // A rejected presentation must NOT persist a cert.
         assert!(
@@ -911,7 +862,9 @@ mod tests {
         let params = serde_json::json!({ WRITE_V2_PARAM: valid_write_v2_json(&root_kp) });
         let presented = parse_presented(&params).unwrap().expect("present");
         let mut mem = mem_fixture();
-        let err = stamp_v2_sync(&conn, &mut mem, AGENT, &presented).unwrap_err();
+        let err =
+            crate::storage::attest_v2_write::stamp_v2_sync(&conn, &mut mem, AGENT, &presented)
+                .unwrap_err();
         assert!(
             err.to_string().contains("no bound principal-root key"),
             "got: {err}"

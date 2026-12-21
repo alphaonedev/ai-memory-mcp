@@ -137,7 +137,7 @@ pub(super) async fn bulk_create_sqlite(
                         let signer_screen_mode =
                             crate::identity::signed_store_policy::parse_signer_screen_mode(headers);
                         let attest_level =
-                            match crate::identity::signed_store_policy::verify_signed_store_sync(
+                            match crate::storage::signed_store_policy::verify_signed_store_sync(
                                 &lock.0,
                                 &mut row.mem,
                                 caller,

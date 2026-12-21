@@ -122,7 +122,7 @@ pub(super) async fn bulk_create_postgres(
                 Ok((sig_bytes, signed_created_at)) => {
                     row.mem.created_at = signed_created_at.to_string();
                     let attest_level =
-                        match crate::identity::signed_store_policy::verify_signed_store_async(
+                        match crate::storage::signed_store_policy::verify_signed_store_async(
                             app.store.as_ref(),
                             &mut row.mem,
                             caller,

@@ -367,13 +367,13 @@ pub fn install_from_env(
     // #10171 (F2): admit the session key only when the out-of-database trust
     // anchor is usable AND holds this key as the agent's current key (never
     // admit a bound-but-unanchored key that would fail later as `Tampered`).
-    match crate::storage::row_attest::anchor::TrustAnchor::from_key_dir() {
-        crate::storage::row_attest::anchor::AnchorLoad::Anchored(anchor) => {
+    match crate::identity::row_attest_anchor::TrustAnchor::from_key_dir() {
+        crate::identity::row_attest_anchor::AnchorLoad::Anchored(anchor) => {
             if !anchor.holds_current_key(agent_id, &public) {
                 return Err(crate::errors::refusal(REFUSE_KEY_NOT_ANCHORED));
             }
         }
-        crate::storage::row_attest::anchor::AnchorLoad::Unanchored(why) => {
+        crate::identity::row_attest_anchor::AnchorLoad::Unanchored(why) => {
             return Err(crate::errors::refusal(format!(
                 "{REFUSE_ANCHOR_UNUSABLE}: {why}"
             )));
@@ -435,7 +435,7 @@ pub const REFUSE_ANCHOR_UNUSABLE: &str =
 pub const REFUSE_SEAL_UNANCHORED_PREFIX: &str =
     "ATTESTATION_FAILED: mcp session signer (#10012): trust anchor unusable";
 
-fn anchor_fault_refusal(why: &crate::storage::row_attest::anchor::Unanchored) -> String {
+fn anchor_fault_refusal(why: &crate::identity::row_attest_anchor::Unanchored) -> String {
     format!("{REFUSE_SEAL_UNANCHORED_PREFIX}: {why}")
 }
 

@@ -61,7 +61,7 @@ pub(super) fn apply_write_v2(
     let presented = identity::attest_v2::parse_presented(&params)
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .ok_or_else(|| anyhow::anyhow!("--write-v2 file did not contain a write_v2 envelope"))?;
-    identity::attest_v2::stamp_v2_sync(conn, mem, agent_id, &presented)
+    crate::storage::attest_v2_write::stamp_v2_sync(conn, mem, agent_id, &presented)
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 

@@ -269,6 +269,7 @@ pub use approval_depth::{
 pub mod a2a_tasks;
 /// #8341 - the `_agents` public-key projection every write funnel carries (v102).
 pub(crate) mod agent_projection;
+pub mod attest_v2_write;
 pub mod embed_cas;
 pub mod embed_skip;
 /// v1.0.0 #3288 — sqlite half of the bounded, keyset-paged admin export.
@@ -290,6 +291,7 @@ pub mod migrations;
 mod migrations_attested_fixture_tests;
 pub mod model_attest;
 pub mod notify_dedup;
+pub mod signed_store_policy;
 // #4025 — federated approval committed only after its effect landed.
 mod pending_approve_execute_4025;
 pub mod pending_decision_sig_8542;
@@ -491,8 +493,8 @@ pub use pubkey_history::{
     prove_possession_with_conn, reap_expired_pubkey_bind_challenges,
 };
 pub(crate) use pubkey_history::{
-    LineageRebindStep, restore_lineage_bindings_no_tx, select_agent_pubkey_version_at,
-    strip_unproven_agent_pubkey_binding, validate_agent_pubkey_transition_time,
+    LineageRebindStep, restore_lineage_bindings_no_tx, strip_unproven_agent_pubkey_binding,
+    validate_agent_pubkey_transition_time,
 };
 // Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_types`.
 #[cfg(feature = "sal-postgres")]

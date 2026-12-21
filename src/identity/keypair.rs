@@ -94,7 +94,7 @@
 //! `4d3ea1c5` — not built here to avoid a key-id schema change on the
 //! append-only attested table for a rarely-rotating OSS daemon).
 
-use crate::storage::snapshot_file::{Durability, NotDurable, NotDurableReport};
+use crate::models::snapshot_durability::{Durability, NotDurable, NotDurableReport};
 use crate::validate;
 use std::io;
 use std::path::{Path, PathBuf};

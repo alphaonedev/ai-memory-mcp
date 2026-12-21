@@ -356,24 +356,7 @@ pub enum RevokeUnlessLastOutcome {
 pub const ATTESTED_WRITE_LEDGER_RETAIN_SECS: i64 =
     2 * crate::identity::attest::ATTEST_CREATED_AT_SKEW_SECS;
 
-/// One versioned row from `agent_pubkey_history`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentPubkeyVersion {
-    pub agent_id: String,
-    pub version: i64,
-    pub pubkey_b64: String,
-    pub bind_authority: String,
-    pub proof_nonce: Option<String>,
-    pub bound_at: String,
-    pub superseded_at: Option<String>,
-}
-
-/// Timestamp-eligible historical public-key candidates for attestation verify.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttestationPubkeyAt {
-    pub candidate_pubkeys_b64: Vec<String>,
-    pub history_exists: bool,
-}
+pub use crate::models::pubkey_history::{AgentPubkeyVersion, AttestationPubkeyAt};
 
 /// One key hand-off of a verified lineage chain replayed during restore (#10027).
 pub(crate) struct LineageRebindStep {
