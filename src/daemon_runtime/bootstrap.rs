@@ -48,6 +48,40 @@ use super::tls_posture::{
     resolve_admin_agent_ids, resolve_tls_material,
 };
 
+const T_SHAPE: &str = crate::config::shape::detector::TRACING_TARGET;
+const T_AUTH: &str = crate::handlers::HTTP_AUTH_TRACE_TARGET;
+
+const M_SHAPE: &str = "deployment shape assessed (#3700)";
+const M_KEYLESS_LOOPBACK_DIR: &str = "#7251: could not resolve key directory for keyless loopback bootstrap API key; in v1.1.0 (#2046) API-key authentication flips ON by default even on loopback";
+const M_INERT_RULES: &str = "L1-6 #3430: enabled governance rule(s) are DROPPED by the load gate and enforce nothing. Re-sign with `ai-memory rules sign-seed --key <path>` (or re-run `ai-memory governance install-defaults`, which re-signs the post-state) using the key whose public half this node resolves. `ai-memory doctor` reports the same posture.";
+const M_AUDIT_RULES: &str = "L1-6 #3430: could not audit rule enforcement posture at boot; run `ai-memory doctor` to check whether any enabled rule is inert";
+const M_DEFERRED_AUDIT_SPAWNED: &str = "policy-engine item 3: deferred-audit drainer spawned (chain-logs storage refusals as `governance.refusal` rows in signed_events)";
+const M_DURABILITY_A: &str = "durability model: ";
+const M_DURABILITY_B: &str = " (multi-node: ";
+const M_FED_A: &str = "federation enabled: W=";
+const M_FED_B: &str = " over ";
+const M_FED_C: &str = " peer(s), timeout ";
+const M_CATCHUP_A: &str = "catchup loop enabled: polling ";
+const M_CATCHUP_B: &str = " peer(s) every ";
+#[cfg(all(feature = "sal", feature = "sal-postgres"))]
+const M_DLQ_DOWNCAST: &str = "federation push DLQ: PostgresStore downcast failed;                          falling back to sqlite sink (DLQ writes WILL error on                          postgres-backed daemons until the cast is restored)";
+const M_DLQ_REPLAY: &str = "federation push DLQ replay worker enabled: polling every ";
+#[cfg(feature = "sal-postgres")]
+const M_KG_DRAINER_A: &str = "kg_projection drainer enabled (age_projection_mode=";
+#[cfg(feature = "sal-postgres")]
+const M_KG_DRAINER_B: &str = "): draining kg_projection_outbox every ";
+#[cfg(feature = "sal-postgres")]
+const M_AGE_NO_DRAINER: &str = "AI_MEMORY_AGE_PROJECTION_MODE=deferred but store is not PostgresStore; deferred AGE projection has no drainer — falling back to inline-equivalent (links still commit; AGE graph will lag). Use sync mode on non-postgres.";
+#[cfg(feature = "sal")]
+const M_BACKFILL_A: &str = "embedding backfill (serve boot, #1579 A4): ";
+#[cfg(feature = "sal")]
+const M_BACKFILL_B: &str = " row(s) embedded";
+const M_CRED_RENEWAL: &str =
+    "federation outbound credential renewal worker enabled: refreshing every ";
+const M_PG_WAVE3: &str = "v0.7.0 Wave-3: postgres-backed daemon — handlers that have not yet migrated to the SAL trait surface 501 Not Implemented. See docs/postgres-age-guide.md for the supported endpoint inventory.";
+const M_KEYS_LOAD_A: &str = "#2044/#8588: failed to load agent_api_keys (";
+const M_KEYS_LOAD_B: &str = "); per-agent-key registry starts in LoadFailed (credential-route header-trust bootstrap refused fail-closed until the #3418 refresh loop succeeds)";
+
 /// Aggregated state produced by [`bootstrap_serve`].
 pub struct ServeBootstrap {
     /// v1.0.0 #3705/#3709 — the TLS material the listener MUST use: the
@@ -156,15 +190,12 @@ pub(super) fn preflight_and_open_sqlite(
     )));
     let shape_assessment =
         crate::config::shape::detector::enforce_pre_open(Some(app_config), &peer_report)?;
-    tracing::info!(
-        target: crate::config::shape::detector::TRACING_TARGET,
-        declared = shape_assessment.declared.as_str(),
-        observed_floor = shape_assessment.observed.observed_floor.as_str(),
-        undeclared_promotion = shape_assessment.undeclared_promotion,
-        posture = %shape_assessment.posture,
-        origin = shape_assessment.origin.as_str(),
-        "deployment shape assessed (#3700)"
-    );
+    let declared = shape_assessment.declared.as_str();
+    let observed_floor = shape_assessment.observed.observed_floor.as_str();
+    let undeclared_promotion = shape_assessment.undeclared_promotion;
+    let posture = &shape_assessment.posture;
+    let origin = shape_assessment.origin.as_str();
+    tracing::info!(target: T_SHAPE, declared, observed_floor, undeclared_promotion, %posture, origin, "{M_SHAPE}");
     // v1.0.0 #3705 — every configured peer URL meets the encrypted-transit
     // floor HERE, before anything else uses it and regardless of
     // `--quorum-writes`: `FederationConfig::build` is skipped at 0, so a
@@ -298,12 +329,7 @@ pub(super) fn preflight_and_open_sqlite(
                     .context("keyless loopback bootstrap API key failed (#7251)")?;
             }
             Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "#7251: could not resolve key directory for keyless loopback \
-                     bootstrap API key; in v1.1.0 (#2046) API-key authentication \
-                     flips ON by default even on loopback"
-                );
+                tracing::warn!(error = %e, "{M_KEYLESS_LOOPBACK_DIR}");
             }
         }
     }
@@ -416,25 +442,14 @@ pub(super) fn preflight_and_open_sqlite(
                     })
                     .collect();
                 if !inert.is_empty() {
-                    tracing::warn!(
-                        inert_rules = %inert.join(","),
-                        enabled_rule_count,
-                        "L1-6 #3430: enabled governance rule(s) are DROPPED by the load gate \
-                         and enforce nothing. Re-sign with `ai-memory rules sign-seed --key \
-                         <path>` (or re-run `ai-memory governance install-defaults`, which \
-                         re-signs the post-state) using the key whose public half this node \
-                         resolves. `ai-memory doctor` reports the same posture."
-                    );
+                    let inert_rules = inert.join(",");
+                    tracing::warn!(%inert_rules, enabled_rule_count, "{M_INERT_RULES}");
                 }
             }
             // Never swallow the read failure: a silent `unwrap_or_default`
             // here would report "no inert rules" for a table we could not
             // read, which is the exact class of lie #3430 is about.
-            Err(e) => tracing::warn!(
-                error = %e,
-                "L1-6 #3430: could not audit rule enforcement posture at boot; run \
-                 `ai-memory doctor` to check whether any enabled rule is inert"
-            ),
+            Err(e) => tracing::warn!(error = %e, "{M_AUDIT_RULES}"),
         }
     }
 
@@ -483,10 +498,7 @@ pub(super) fn preflight_and_open_sqlite(
     // into the governance hooks + moved onto `AppState`. `serve` polls
     // these on shutdown to drain the queue before the WAL checkpoint.
     let deferred_audit_metrics = deferred_audit_queue.metrics();
-    tracing::info!(
-        "policy-engine item 3: deferred-audit drainer spawned (chain-logs \
-         storage refusals as `governance.refusal` rows in signed_events)"
-    );
+    tracing::info!("{M_DEFERRED_AUDIT_SPAWNED}");
 
     // v0.7.0 #991 — per-instance rule cache shared by the substrate
     // `GOVERNANCE_PRE_WRITE` storage hook (below), the
@@ -654,22 +666,16 @@ pub(super) async fn init_embedder_llm_and_federation(
         federation.is_some(),
         crate::erasure::erasure_cold_tier_enabled(),
     );
-    tracing::info!(
-        "durability model: {} (multi-node: {})",
-        durability_model.label(),
-        durability_model.is_multi_node(),
-    );
+    let dm = durability_model.label();
+    let mn = durability_model.is_multi_node();
+    tracing::info!("{M_DURABILITY_A}{dm}{M_DURABILITY_B}{mn})");
 
     let mut task_handles: Vec<JoinHandle<()>> = Vec::new();
     let blocking_tasks = Arc::new(AtomicUsize::new(0));
 
     if let Some(ref fed) = federation {
-        tracing::info!(
-            "federation enabled: W={} over {} peer(s), timeout {}ms",
-            fed.policy.w,
-            fed.peer_count(),
-            params.quorum_timeout_ms,
-        );
+        let (w, n, t) = (fed.policy.w, fed.peer_count(), params.quorum_timeout_ms);
+        tracing::info!("{M_FED_A}{w}{M_FED_B}{n}{M_FED_C}{t}ms");
         // v0.6.0.1 (#320) — post-partition catchup poller. Closes the gap
         // where a rejoining node only sees post-resume writes.
         //
@@ -679,11 +685,8 @@ pub(super) async fn init_embedder_llm_and_federation(
         // deferred until after `build_store_handle` resolves the
         // `Arc<dyn MemoryStore>` — see the post-store-build block below.
         if params.catchup_interval_secs > 0 {
-            tracing::info!(
-                "catchup loop enabled: polling {} peer(s) every {}s",
-                fed.peer_count(),
-                params.catchup_interval_secs,
-            );
+            let (n, s) = (fed.peer_count(), params.catchup_interval_secs);
+            tracing::info!("{M_CATCHUP_A}{n}{M_CATCHUP_B}{s}s");
         } else {
             tracing::info!("catchup loop disabled (--catchup-interval-secs=0)");
         }
@@ -883,9 +886,7 @@ pub(super) async fn wire_store_and_spawn_workers(
                 } else {
                     // err-lowercase-msg / obs-structured-fields: single format
                     // string (adjacent literals are NOT valid inside tracing! args).
-                    tracing::warn!(
-                        "federation push DLQ: PostgresStore downcast failed;                          falling back to sqlite sink (DLQ writes WILL error on                          postgres-backed daemons until the cast is restored)"
-                    );
+                    tracing::warn!("{M_DLQ_DOWNCAST}");
                     std::sync::Arc::new(
                         federation::push_dlq::SqliteDlqSink::new(db_state.clone())
                             .await
@@ -995,10 +996,7 @@ pub(super) async fn wire_store_and_spawn_workers(
                 sink,
                 interval,
             ));
-            tracing::info!(
-                "federation push DLQ replay worker enabled: polling every {}s",
-                params.catchup_interval_secs,
-            );
+            tracing::info!("{M_DLQ_REPLAY}{}s", params.catchup_interval_secs);
         }
     }
 
@@ -1033,18 +1031,11 @@ pub(super) async fn wire_store_and_spawn_workers(
                 30
             });
             task_handles.push(std::sync::Arc::new(pg.clone()).spawn_drainer(interval));
-            tracing::info!(
-                "kg_projection drainer enabled (age_projection_mode={}): draining \
-                 kg_projection_outbox every {}s",
-                if deferred { "deferred" } else { "sync" },
-                interval.as_secs()
-            );
+            let mode = if deferred { "deferred" } else { "sync" };
+            let secs = interval.as_secs();
+            tracing::info!("{M_KG_DRAINER_A}{mode}{M_KG_DRAINER_B}{secs}s");
         } else if deferred {
-            tracing::warn!(
-                "AI_MEMORY_AGE_PROJECTION_MODE=deferred but store is not PostgresStore; \
-                 deferred AGE projection has no drainer — falling back to inline-equivalent \
-                 (links still commit; AGE graph will lag). Use sync mode on non-postgres."
-            );
+            tracing::warn!("{M_AGE_NO_DRAINER}");
         }
     }
 
@@ -1082,9 +1073,7 @@ pub(super) async fn wire_store_and_spawn_workers(
             )
             .await;
             if written > 0 {
-                tracing::info!(
-                    "embedding backfill (serve boot, #1579 A4): {written} row(s) embedded"
-                );
+                tracing::info!("{M_BACKFILL_A}{written}{M_BACKFILL_B}");
             }
         }));
     }
@@ -1107,18 +1096,11 @@ pub(super) async fn wire_store_and_spawn_workers(
                 renewal_interval,
             ),
         );
-        tracing::info!(
-            "federation outbound credential renewal worker enabled: refreshing every {}s",
-            renewal_interval.as_secs(),
-        );
+        tracing::info!("{M_CRED_RENEWAL}{}s", renewal_interval.as_secs());
     }
 
     if matches!(storage_backend, crate::handlers::StorageBackend::Postgres) {
-        tracing::warn!(
-            "v0.7.0 Wave-3: postgres-backed daemon — handlers that have not \
-             yet migrated to the SAL trait surface 501 Not Implemented. See \
-             docs/postgres-age-guide.md for the supported endpoint inventory."
-        );
+        tracing::warn!("{M_PG_WAVE3}");
     }
 
     // #2044 (v1.0.0, #2032-A / H1 IDOR + M1 admin spoof) — boot-seed the
@@ -1137,12 +1119,7 @@ pub(super) async fn wire_store_and_spawn_workers(
                     rows.into_iter().collect(),
                 ),
                 Err(e) => {
-                    tracing::warn!(
-                        target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
-                        "#2044/#8588: failed to load agent_api_keys ({e}); per-agent-key \
-                         registry starts in LoadFailed (credential-route header-trust \
-                         bootstrap refused fail-closed until the #3418 refresh loop succeeds)"
-                    );
+                    tracing::warn!(target: T_AUTH, "{M_KEYS_LOAD_A}{e}{M_KEYS_LOAD_B}");
                     crate::handlers::identity_binding::EnrolledAgentKeys::load_failed()
                 }
             }
@@ -1155,12 +1132,7 @@ pub(super) async fn wire_store_and_spawn_workers(
                     rows.into_iter().collect(),
                 ),
                 Err(e) => {
-                    tracing::warn!(
-                        target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
-                        "#2044/#8588: failed to load agent_api_keys ({e}); per-agent-key \
-                         registry starts in LoadFailed (credential-route header-trust \
-                         bootstrap refused fail-closed until the #3418 refresh loop succeeds)"
-                    );
+                    tracing::warn!(target: T_AUTH, "{M_KEYS_LOAD_A}{e}{M_KEYS_LOAD_B}");
                     crate::handlers::identity_binding::EnrolledAgentKeys::load_failed()
                 }
             }
@@ -1215,11 +1187,8 @@ pub(super) async fn wire_store_and_spawn_workers(
     // Detached + interval-paced, so a slow store can never add latency to the
     // request auth path (the #2032 M3/L2 expensive-verify layering).
     let agent_key_refresh = crate::handlers::identity_binding::resolve_agent_key_refresh_interval();
-    tracing::info!(
-        target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
-        "{}",
-        crate::handlers::identity_binding::refresh_posture_note(agent_key_refresh)
-    );
+    let note = crate::handlers::identity_binding::refresh_posture_note(agent_key_refresh);
+    tracing::info!(target: T_AUTH, "{note}");
     if let Some(interval) = agent_key_refresh {
         let registry = enrolled_agent_keys.clone();
         #[cfg(feature = "sal")]

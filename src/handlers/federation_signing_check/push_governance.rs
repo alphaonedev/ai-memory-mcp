@@ -9,6 +9,31 @@ use crate::validate;
 
 use super::push_types::{PushCounters, PushEnv};
 
+const T: &str = ATTESTATION_TRACE_TARGET;
+const C_NS: &str = crate::federation::receive_auth::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE;
+const M_01: &str = "sync_push(store): pending by-id namespace probe failed (#2478 fail-closed): ";
+const M_02: &str = "sync_push(store): refusing federated pendings entry with non-pending status (#2529) — use pending_decisions[] to converge decisions";
+const M_03: &str =
+    "sync_push(store): refusing federated pendings entry with non-object payload (#4445)";
+const M_04: &str = "sync_push(store): peer not authorized to inject a pending action attributed to requested_by (#1920) — skipping";
+const M_05: &str = "sync_push(store): refusing federated pendings entry — local governance row unresolvable (#2478/#2529 fail-closed): ";
+const M_06: &str = "sync_push(store): refusing federated pendings upsert — local row is already decided (#2529); decisions converge via pending_decisions[]";
+const M_07: &str = "sync_push(store): apply_remote_pending_action failed for ";
+const M_08: &str = "sync_push(store): refusing federated pending decision — the target governance row is UNRESOLVABLE on this node (#2478/#2532 fail-closed): ";
+const M_09: &str = "sync_push(store): refusing federated pending REJECT — peer not authorized for the pending's effect namespaces (#2532); unauthorized veto closed";
+const M_10: &str = "sync_push: pending action is approved but carries no execution marker; its effect cannot be proven landed (#4345)";
+const M_11: &str =
+    "sync_push(store): refusing forged / unauthorized / conflicting federated approval (#1920): ";
+const M_12: &str = "sync_push(store): approve_execute_pending_action failed for ";
+const M_13: &str = "sync_push(store): decide_pending_action (reject) failed for ";
+const M_14A: &str = "sync_push(store): checkpoint namespace-scope pre-resolve failed for ";
+const M_14B: &str = "; refusing the resolution (#2708 fail-closed)";
+const M_15: &str = "sync_push(store): inbound checkpoint resolution conflicts with a different local resolution — first-resolution-wins, keeping local (#1936)";
+const M_16: &str = "sync_push(store): refusing inbound resolution of a substrate-reserved checkpoint anchor (L5 audit-signal poisoning, #2708-sibling); skipping this entry, batch survives";
+const M_17: &str = "sync_push(store): checkpoint resolution apply failed for ";
+const M_18A: &str = "sync_push(store): inbound checkpoint resolution refused (";
+const M_18B: &str = ") (#1936)";
+
 /// #2478 / #3075 — postgres PROBE half of the pending effect-namespace gate.
 ///
 /// The DECISION lives once in
@@ -47,13 +72,8 @@ async fn pending_effect_namespaces_authorized(
                 Ok(Some(namespace)) => ProbedNamespace::Resolved(namespace),
                 Ok(None) => ProbedNamespace::Absent,
                 Err(e) => {
-                    tracing::warn!(
-                        target: ATTESTATION_TRACE_TARGET,
-                        pending_id = %pa.id,
-                        memory_id = %memory_id,
-                        "sync_push(store): pending by-id namespace probe failed (#2478 \
-                         fail-closed): {e}"
-                    );
+                    let (p, m) = (&pa.id, memory_id);
+                    tracing::warn!(target: T, pending_id = %p, memory_id = %m, "{M_01}{e}");
                     ProbedNamespace::Unresolvable
                 }
             };
@@ -113,23 +133,13 @@ pub(super) async fn apply_pendings(env: &PushEnv<'_>, counters: &mut PushCounter
             continue;
         }
         if pa.status != crate::handlers::federation_receive::PENDING_STATUS_PENDING {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                pending_id = %pa.id,
-                status = %pa.status,
-                "sync_push(store): refusing federated pendings entry with non-pending status \
-                 (#2529) — use pending_decisions[] to converge decisions"
-            );
+            tracing::warn!(target: T, pending_id = %pa.id, status = %pa.status, "{M_02}");
             counters.skipped += 1;
             continue;
         }
         // #4445 — reject non-object pending payloads for parity with SQLite.
         if !pa.payload.is_object() {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                pending_id = %pa.id,
-                "sync_push(store): refusing federated pendings entry with non-object payload (#4445)"
-            );
+            tracing::warn!(target: T, pending_id = %pa.id, "{M_03}");
             counters.skipped += 1;
             continue;
         }
@@ -139,15 +149,9 @@ pub(super) async fn apply_pendings(env: &PushEnv<'_>, counters: &mut PushCounter
             env.attest_cfg,
             env.peer_header,
         ) {
-            tracing::warn!(
-                target: ATTESTATION_TRACE_TARGET,
-                pending_id = %pa.id,
-                requested_by = %pa.requested_by,
-                sender = %env.body.sender_agent_id,
-                peer_id = %env.peer_header.unwrap_or(""),
-                "sync_push(store): peer not authorized to inject a pending action attributed \
-                 to requested_by (#1920) — skipping"
-            );
+            let (p, r, s) = (&pa.id, &pa.requested_by, &env.body.sender_agent_id);
+            let k = env.peer_header.unwrap_or("");
+            tracing::warn!(target: T, pending_id = %p, requested_by = %r, sender = %s, peer_id = %k, "{M_04}");
             counters.skipped += 1;
             continue;
         }
@@ -157,26 +161,16 @@ pub(super) async fn apply_pendings(env: &PushEnv<'_>, counters: &mut PushCounter
         let local_pending = match env.app.store.get_pending(probe_ctx, &pa.id).await {
             Ok(row) => row,
             Err(e) => {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    pending_id = %pa.id,
-                    cause = crate::federation::receive_auth::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE,
-                    "sync_push(store): refusing federated pendings entry — local governance \
-                     row unresolvable (#2478/#2529 fail-closed): {e}"
-                );
+                let p = &pa.id;
+                tracing::warn!(target: T, pending_id = %p, cause = C_NS, "{M_05}{e}");
                 counters.skipped += 1;
                 continue;
             }
         };
         if let Some(existing) = local_pending.as_ref() {
             if existing.status != crate::handlers::federation_receive::PENDING_STATUS_PENDING {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    pending_id = %pa.id,
-                    local_status = %existing.status,
-                    "sync_push(store): refusing federated pendings upsert — local row is \
-                     already decided (#2529); decisions converge via pending_decisions[]"
-                );
+                let (p, s) = (&pa.id, &existing.status);
+                tracing::warn!(target: T, pending_id = %p, local_status = %s, "{M_06}");
                 counters.skipped += 1;
                 continue;
             }
@@ -220,10 +214,7 @@ pub(super) async fn apply_pendings(env: &PushEnv<'_>, counters: &mut PushCounter
                 crate::subscriptions::dispatch_approval_requested(&lock.0, &pa.id, &lock.1);
             }
             Err(e) => {
-                tracing::warn!(
-                    "sync_push(store): apply_remote_pending_action failed for {}: {e}",
-                    pa.id
-                );
+                tracing::warn!("{M_07}{}: {e}", pa.id);
                 counters.skipped += 1;
             }
         }
@@ -258,13 +249,8 @@ pub(super) async fn apply_pending_decisions(env: &PushEnv<'_>, counters: &mut Pu
                 continue;
             }
             Err(e) => {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    pending_id = %dec.id,
-                    cause = crate::federation::receive_auth::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE,
-                    "sync_push(store): refusing federated pending decision — the target \
-                     governance row is UNRESOLVABLE on this node (#2478/#2532 fail-closed): {e}"
-                );
+                let p = &dec.id;
+                tracing::warn!(target: T, pending_id = %p, cause = C_NS, "{M_08}{e}");
                 counters.skipped += 1;
                 continue;
             }
@@ -285,14 +271,8 @@ pub(super) async fn apply_pending_decisions(env: &PushEnv<'_>, counters: &mut Pu
             .await
         {
             if !dec.approved {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    pending_id = %dec.id,
-                    namespace = %pa.namespace,
-                    "sync_push(store): refusing federated pending REJECT — peer not \
-                     authorized for the pending's effect namespaces (#2532); unauthorized \
-                     veto closed"
-                );
+                let (p, n) = (&dec.id, &pa.namespace);
+                tracing::warn!(target: T, pending_id = %p, namespace = %n, "{M_09}");
             }
             counters.skipped += 1;
             continue;
@@ -354,22 +334,12 @@ pub(super) async fn apply_pending_decisions(env: &PushEnv<'_>, counters: &mut Pu
                 // retry cannot change it) but never reported as a verified
                 // converge; `doctor` counts these rows.
                 Ok(crate::storage::FederatedApproveOutcome::AlreadyApprovedUnmarked) => {
-                    tracing::warn!(
-                        pending_id = %dec.id,
-                        "sync_push: pending action is approved but carries no execution \
-                         marker; its effect cannot be proven landed (#4345)"
-                    );
+                    tracing::warn!(pending_id = %dec.id, "{M_10}");
                     counters.noop += 1;
                 }
                 Ok(crate::storage::FederatedApproveOutcome::Refused(reason)) => {
-                    tracing::warn!(
-                        target: ATTESTATION_TRACE_TARGET,
-                        pending_id = %dec.id,
-                        decider = %dec.decider,
-                        bound_decider = %bound_decider,
-                        "sync_push(store): refusing forged / unauthorized / conflicting \
-                         federated approval (#1920): {reason}"
-                    );
+                    let (p, d, b) = (&dec.id, &dec.decider, &bound_decider);
+                    tracing::warn!(target: T, pending_id = %p, decider = %d, bound_decider = %b, "{M_11}{reason}");
                     counters.skipped += 1;
                 }
                 Err(e) => {
@@ -377,10 +347,7 @@ pub(super) async fn apply_pending_decisions(env: &PushEnv<'_>, counters: &mut Pu
                     // `pending`, so the sender's retry re-runs the unit.
                     // #2478 — `skipped`, so the sender never ACKs a write that
                     // does not exist here.
-                    tracing::warn!(
-                        "sync_push(store): approve_execute_pending_action failed for {}: {e}",
-                        dec.id
-                    );
+                    tracing::warn!("{M_12}{}: {e}", dec.id);
                     counters.skipped += 1;
                 }
             }
@@ -398,10 +365,7 @@ pub(super) async fn apply_pending_decisions(env: &PushEnv<'_>, counters: &mut Pu
                 Ok(true) => counters.pending_decisions_applied += 1,
                 Ok(false) => counters.noop += 1, // already decided — converged state
                 Err(e) => {
-                    tracing::warn!(
-                        "sync_push(store): decide_pending_action (reject) failed for {}: {e}",
-                        dec.id
-                    );
+                    tracing::warn!("{M_13}{}: {e}", dec.id);
                     counters.skipped += 1;
                 }
             }
@@ -461,14 +425,8 @@ pub(super) async fn apply_checkpoints(env: &PushEnv<'_>, counters: &mut PushCoun
                     // Fail CLOSED: an unresolvable existence probe cannot be
                     // reported as "provably no local row" — that is exactly the
                     // input the stored-vs-claimed relocate bypass needs.
-                    tracing::warn!(
-                        target: ATTESTATION_TRACE_TARGET,
-                        checkpoint_id = %cp.id,
-                        cause = crate::federation::receive_auth::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE,
-                        "sync_push(store): checkpoint namespace-scope pre-resolve failed for {}: \
-                         {e}; refusing the resolution (#2708 fail-closed)",
-                        cp.id
-                    );
+                    let c = &cp.id;
+                    tracing::warn!(target: T, checkpoint_id = %c, cause = C_NS, "{M_14A}{c}: {e}{M_14B}");
                     counters.skipped += 1;
                     continue;
                 }
@@ -521,13 +479,7 @@ pub(super) async fn apply_checkpoints(env: &PushEnv<'_>, counters: &mut PushCoun
                     }
                     Ok(crate::checkpoints::InboundResolutionOutcome::Noop) => counters.noop += 1,
                     Ok(crate::checkpoints::InboundResolutionOutcome::Conflict) => {
-                        tracing::warn!(
-                            target: ATTESTATION_TRACE_TARGET,
-                            checkpoint_id = %cp.id,
-                            "sync_push(store): inbound checkpoint resolution conflicts with a \
-                             different local resolution — first-resolution-wins, keeping local \
-                             (#1936)"
-                        );
+                        tracing::warn!(target: T, checkpoint_id = %cp.id, "{M_15}");
                         counters.checkpoints_conflicted += 1;
                         counters.skipped += 1;
                     }
@@ -535,32 +487,18 @@ pub(super) async fn apply_checkpoints(env: &PushEnv<'_>, counters: &mut PushCoun
                         // PR-1 / L5 (#2708-sibling, CWE-284): a wire-reachable
                         // `/sync/push` MUST NOT steer the substrate's own
                         // audit-signal spine. Per-item skip; batch survives.
-                        tracing::warn!(
-                            target: ATTESTATION_TRACE_TARGET,
-                            checkpoint_id = %cp.id,
-                            condition_type = %cp.condition_type.as_str(),
-                            namespace = %cp.namespace,
-                            "sync_push(store): refusing inbound resolution of a \
-                             substrate-reserved checkpoint anchor (L5 audit-signal poisoning, \
-                             #2708-sibling); skipping this entry, batch survives"
-                        );
+                        let (c, t, n) = (&cp.id, cp.condition_type.as_str(), &cp.namespace);
+                        tracing::warn!(target: T, checkpoint_id = %c, condition_type = %t, namespace = %n, "{M_16}");
                         counters.skipped += 1;
                     }
                     Err(e) => {
-                        tracing::warn!(
-                            "sync_push(store): checkpoint resolution apply failed for {}: {e}",
-                            cp.id
-                        );
+                        tracing::warn!("{M_17}{}: {e}", cp.id);
                         counters.skipped += 1;
                     }
                 }
             }
             verdict => {
-                tracing::warn!(
-                    target: ATTESTATION_TRACE_TARGET,
-                    checkpoint_id = %cp.id,
-                    "sync_push(store): inbound checkpoint resolution refused ({verdict:?}) (#1936)"
-                );
+                tracing::warn!(target: T, checkpoint_id = %cp.id, "{M_18A}{verdict:?}{M_18B}");
                 counters.skipped += 1;
             }
         }

@@ -23,6 +23,43 @@ pub(crate) use crate::models::security_floor_flags::ENV_GOVERNANCE_FAIL_OPEN;
 #[cfg(test)]
 pub(crate) use crate::models::security_floor_flags::governance_fail_open_value_enabled;
 
+// Single-line tracing message segments (#4605/#4607).
+const M_RL: &str = " rule_id=";
+const M_RS: &str = " reason=";
+const M_ERR_EQ: &str = " err=";
+const M_CHAIN: &str = " (chain-logged via deferred audit queue)";
+const M_ERR_C: &str =
+    " (post-#1054 secure default — set AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR=1 to revert)";
+const M_PW_EX_A: &str =
+    "L1-6 governance pre-write: post-quorum execution exemption consumed namespace=";
+const M_PW_EX_B: &str = " (approved signed-approval replay proceeds once)";
+const M_PW_ESC: &str = "L1-6 governance pre-write escalated namespace=";
+const M_NO_KEYS: &str = " — NO approver keys enrolled; blocking (fail-closed) rather than queuing an un-approvable pending (enroll AI_MEMORY_OPERATOR_PUBKEY / AI_MEMORY_APPROVER_PUBKEYS)";
+const M_RT: &str = " — routed signed-approval pending_id=";
+const M_RTB: &str = " (now, or when the write txn ends: #4116)";
+const M_PW_EF: &str = "L1-6 governance pre-write: escalation routing FAILED namespace=";
+const M_PW_EF_B: &str = "; failing CLOSED";
+const M_PW_POISON: &str = "L1-6 governance pre-write: consultation connection mutex poisoned; recovering inner connection and continuing";
+const M_PW_REF: &str = "L1-6 governance pre-write refused namespace=";
+const M_PW_ERR: &str = "L1-6 governance pre-write: rule consultation failed: ";
+const M_PW_OPEN: &str =
+    "; AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR=1 — degrading to ALLOW (UNSAFE, legacy posture)";
+const M_PW_ALREADY: &str = "L1-6 governance pre-write hook already installed (process-wide OnceLock); the existing hook remains active for this process";
+const M_PW_INIT: &str = "L1-6 governance pre-write hook installed (substrate-authoritative memory_write gate active + deferred chain-log on refusal)";
+const M_WC_POISON: &str = "wire_check: consultation connection mutex poisoned; recovering inner connection and continuing";
+const M_WC_REF: &str = "wire_check refused action kind=";
+const M_WC_ESC: &str = "wire_check escalated action kind=";
+const M_WC_ESC_B: &str = " (blocked pending human review; chain-logged)";
+const M_WC_ERR: &str = "wire_check: rule consultation failed: ";
+const M_WC_OA: &str =
+    "; AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR=1 — degrading to ALLOW for this action (";
+const M_WC_OB: &str = ") (UNSAFE, legacy posture)";
+const M_WC_CA: &str = " for this action (";
+const M_WC_ALREADY: &str = "wire_check pre-action hook already installed (process-wide OnceLock); the existing hook remains active for this daemon";
+const M_WC_INIT: &str = "wire_check pre-action hook installed (agent-action gate active for FilesystemWrite/NetworkRequest/ProcessSpawn; n26: Bash + Custom have no egress sink yet — structural coverage tracked v0.8 #1695)";
+const M_UNAV_A: &str = ": hook consultation connection unavailable (rules DB at ";
+const M_UNAV_C: &str = "); failing CLOSED (#1455 secure default — set AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR=1 to revert)";
+
 /// #1583 (SEC, MED) — install the substrate `GOVERNANCE_PRE_WRITE`
 /// storage hook (the L1-6 agent-action `memory_write` gate). Extracted
 /// from `bootstrap_serve` so every LONG-LIVED write surface installs
@@ -73,24 +110,13 @@ pub(crate) fn route_or_block_escalated_write(
     // (1) post-quorum replay exemption.
     let exemption_cid = crate::approvals::signed::execution_exemption_cid(mem);
     if crate::approvals::signed::consume_execution_exemption(&exemption_cid) {
-        tracing::info!(
-            "L1-6 governance pre-write: post-quorum execution exemption consumed \
-             namespace={:?} rule_id={} (approved signed-approval replay proceeds once)",
-            mem.namespace,
-            rule_id
-        );
+        tracing::info!("{M_PW_EX_A}{:?}{M_RL}{rule_id}{M_PW_EX_B}", mem.namespace);
         return Ok(());
     }
     // (2) keyless fail-closed guardrail.
     if crate::approvals::signed::enrolled_approver_keys().is_empty() {
-        tracing::warn!(
-            "L1-6 governance pre-write escalated namespace={:?} rule_id={} reason={} — \
-             NO approver keys enrolled; blocking (fail-closed) rather than queuing an \
-             un-approvable pending (enroll AI_MEMORY_OPERATOR_PUBKEY / AI_MEMORY_APPROVER_PUBKEYS)",
-            mem.namespace,
-            rule_id,
-            reason
-        );
+        let ns = &mem.namespace;
+        tracing::warn!("{M_PW_ESC}{ns:?}{M_RL}{rule_id}{M_RS}{reason}{M_NO_KEYS}");
         return Err(reason.to_string());
     }
     // (3) route to the signed-approval gate.
@@ -106,27 +132,16 @@ pub(crate) fn route_or_block_escalated_write(
         reason,
     ) {
         Ok(pending_id) => {
-            tracing::info!(
-                "L1-6 governance pre-write escalated namespace={:?} rule_id={} reason={} — \
-                 routed signed-approval pending_id={} (now, or when the write txn ends: #4116)",
-                mem.namespace,
-                rule_id,
-                reason,
-                pending_id
-            );
+            let (ns, rid, rsn, pid) = (&mem.namespace, rule_id, reason, &pending_id);
+            tracing::info!("{M_PW_ESC}{ns:?}{M_RL}{rid}{M_RS}{rsn}{M_RT}{pid}{M_RTB}");
             // #4116 — deferred vs queued text (never a phantom id).
             Err(crate::storage::escalation_deferral::escalation_refusal_text(&pending_id, reason))
         }
         Err(e) => {
             // Fail CLOSED if the pending could not be queued — never let an
             // escalated write through un-approved.
-            tracing::warn!(
-                "L1-6 governance pre-write: escalation routing FAILED namespace={:?} \
-                 rule_id={} err={}; failing CLOSED",
-                mem.namespace,
-                rule_id,
-                e
-            );
+            let ns = &mem.namespace;
+            tracing::warn!("{M_PW_EF}{ns:?}{M_RL}{rule_id}{M_ERR_EQ}{e}{M_PW_EF_B}");
             Err(reason.to_string())
         }
     }
@@ -192,10 +207,7 @@ pub(crate) fn install_governance_pre_write_hook(
             let conn_guard = match conn_arc.lock() {
                 Ok(g) => g,
                 Err(poisoned) => {
-                    tracing::warn!(
-                        "L1-6 governance pre-write: consultation connection mutex poisoned; \
-                             recovering inner connection and continuing"
-                    );
+                    tracing::warn!("{M_PW_POISON}");
                     poisoned.into_inner()
                 }
             };
@@ -209,13 +221,8 @@ pub(crate) fn install_governance_pre_write_hook(
             ) {
                 Ok(RuleDecision::Allow | RuleDecision::Warn { .. }) => Ok(()),
                 Ok(RuleDecision::Refuse { rule_id, reason }) => {
-                    tracing::info!(
-                        "L1-6 governance pre-write refused namespace={:?} rule_id={} \
-                             reason={} (chain-logged via deferred audit queue)",
-                        mem.namespace,
-                        rule_id,
-                        reason
-                    );
+                    let (ns, rid, rsn) = (&mem.namespace, &rule_id, &reason);
+                    tracing::info!("{M_PW_REF}{ns:?}{M_RL}{rid}{M_RS}{rsn}{M_CHAIN}");
                     Err(reason)
                 }
                 Ok(RuleDecision::Escalate { rule_id, reason }) => {
@@ -286,20 +293,10 @@ pub(crate) fn install_governance_pre_write_hook(
                         return outcome;
                     }
                     if fail_open {
-                        tracing::warn!(
-                            "L1-6 governance pre-write: rule consultation failed: {}; \
-                                 AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR=1 — \
-                                 degrading to ALLOW (UNSAFE, legacy posture)",
-                            e
-                        );
+                        tracing::warn!("{M_PW_ERR}{e}{M_PW_OPEN}");
                         outcome
                     } else {
-                        tracing::warn!(
-                            "L1-6 governance pre-write: rule consultation failed: {}; \
-                                 failing CLOSED (post-#1054 secure default — \
-                                 set AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR=1 to revert)",
-                            e
-                        );
+                        tracing::warn!("{M_PW_ERR}{e}; failing CLOSED{M_ERR_C}");
                         outcome
                     }
                 }
@@ -312,15 +309,9 @@ pub(crate) fn install_governance_pre_write_hook(
         // process that runs both `serve` and `mcp`). The OnceLock
         // contract guarantees the FIRST installed closure wins; we log
         // and proceed rather than abort.
-        tracing::debug!(
-            "L1-6 governance pre-write hook already installed (process-wide OnceLock); \
-             the existing hook remains active for this process"
-        );
+        tracing::debug!("{M_PW_ALREADY}");
     } else {
-        tracing::info!(
-            "L1-6 governance pre-write hook installed (substrate-authoritative \
-             memory_write gate active + deferred chain-log on refusal)"
-        );
+        tracing::info!("{M_PW_INIT}");
     }
 }
 
@@ -365,10 +356,7 @@ pub(crate) fn install_governance_pre_action_hook(
             let conn_guard = match conn_arc.lock() {
                 Ok(g) => g,
                 Err(poisoned) => {
-                    tracing::warn!(
-                        "wire_check: consultation connection mutex poisoned; \
-                         recovering inner connection and continuing"
-                    );
+                    tracing::warn!("{M_WC_POISON}");
                     poisoned.into_inner()
                 }
             };
@@ -382,13 +370,8 @@ pub(crate) fn install_governance_pre_action_hook(
             ) {
                 Ok(RuleDecision::Allow | RuleDecision::Warn { .. }) => Ok(()),
                 Ok(RuleDecision::Refuse { rule_id, reason }) => {
-                    tracing::info!(
-                        "wire_check refused action kind={} rule_id={} reason={} \
-                         (chain-logged via deferred audit queue)",
-                        action.kind(),
-                        rule_id,
-                        reason,
-                    );
+                    let k = action.kind();
+                    tracing::info!("{M_WC_REF}{k}{M_RL}{rule_id}{M_RS}{reason}{M_CHAIN}");
                     Err(reason)
                 }
                 Ok(RuleDecision::Escalate { rule_id, reason }) => {
@@ -397,13 +380,8 @@ pub(crate) fn install_governance_pre_action_hook(
                     // the deferred queue (blocking verdict). Queue
                     // persistence / human-review routing / timeout are
                     // the #697 PE-5 follow-on, not this primitive.
-                    tracing::info!(
-                        "wire_check escalated action kind={} rule_id={} reason={} \
-                         (blocked pending human review; chain-logged)",
-                        action.kind(),
-                        rule_id,
-                        reason,
-                    );
+                    let k = action.kind();
+                    tracing::info!("{M_WC_ESC}{k}{M_RL}{rule_id}{M_RS}{reason}{M_WC_ESC_B}");
                     Err(reason)
                 }
                 Err(e) => {
@@ -434,22 +412,12 @@ pub(crate) fn install_governance_pre_action_hook(
                         return outcome;
                     }
                     if fail_open {
-                        tracing::warn!(
-                            "wire_check: rule consultation failed: {}; \
-                             AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR=1 — \
-                             degrading to ALLOW for this action ({}) (UNSAFE, legacy posture)",
-                            e,
-                            action.kind(),
-                        );
+                        let k = action.kind();
+                        tracing::warn!("{M_WC_ERR}{e}{M_WC_OA}{k}{M_WC_OB}");
                         outcome
                     } else {
-                        tracing::warn!(
-                            "wire_check: rule consultation failed: {}; failing CLOSED \
-                             for this action ({}) (post-#1054 secure default — set \
-                             AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ERROR=1 to revert)",
-                            e,
-                            action.kind(),
-                        );
+                        let k = action.kind();
+                        tracing::warn!("{M_WC_ERR}{e}; failing CLOSED{M_WC_CA}{k}){M_ERR_C}");
                         outcome
                     }
                 }
@@ -457,16 +425,9 @@ pub(crate) fn install_governance_pre_action_hook(
         },
     ));
     if install_result.is_err() {
-        tracing::debug!(
-            "wire_check pre-action hook already installed (process-wide OnceLock); \
-             the existing hook remains active for this daemon"
-        );
+        tracing::debug!("{M_WC_ALREADY}");
     } else {
-        tracing::info!(
-            "wire_check pre-action hook installed (agent-action gate active for \
-             FilesystemWrite/NetworkRequest/ProcessSpawn; n26: Bash + Custom \
-             have no egress sink yet — structural coverage tracked v0.8 #1695)"
-        );
+        tracing::info!("{M_WC_INIT}");
     }
 }
 
@@ -544,19 +505,12 @@ pub(super) fn governance_consultation_unavailable_inner(
     if !audit_admitted {
         return outcome;
     }
+    let db = db_path_display(rules_db_path);
     if fail_open {
-        tracing::warn!(
-            "{surface}: hook consultation connection unavailable (rules DB at {}); \
-             {ENV_GOVERNANCE_FAIL_OPEN}=1 — degrading to ALLOW (UNSAFE, legacy posture)",
-            db_path_display(rules_db_path),
-        );
+        tracing::warn!("{surface}{M_UNAV_A}{db}){M_PW_OPEN}");
         outcome
     } else {
-        tracing::warn!(
-            "{surface}: hook consultation connection unavailable (rules DB at {}); failing CLOSED \
-             (#1455 secure default — set {ENV_GOVERNANCE_FAIL_OPEN}=1 to revert)",
-            db_path_display(rules_db_path),
-        );
+        tracing::warn!("{surface}{M_UNAV_A}{db}{M_UNAV_C}");
         outcome
     }
 }
