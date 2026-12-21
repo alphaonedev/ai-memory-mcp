@@ -279,6 +279,49 @@ class Regeneration(RendererFixture):
         self.assertEqual(proc.returncode, EXIT_OK, proc.stdout + proc.stderr)
 
 
+# N4: every page in docs/a2a has a markdown source and every source has its page.
+# Expected lines written out by hand.
+ORPHAN_PAGES = {
+    "old.html": "render-a2a-docs: orphan page with no markdown source: docs/a2a/old.html",
+    "Index.HTML": "render-a2a-docs: orphan page with no markdown source: docs/a2a/Index.HTML",
+    "legacy.htm": "render-a2a-docs: orphan page with no markdown source: docs/a2a/legacy.htm",
+    "sub/nested.html": "render-a2a-docs: orphan page with no markdown source: docs/a2a/sub/nested.html",
+}
+MISSING_PAGE = "render-a2a-docs: missing page for docs/a2a/index.md: docs/a2a/index.html"
+
+
+class PageSetN4(RendererFixture):
+    def test_check_refuses_a_page_with_no_markdown_source(self):
+        for name, expected in ORPHAN_PAGES.items():
+            with self.subTest(page=name):
+                proc, _ = self.render("text")
+                self.assertEqual(proc.returncode, EXIT_OK, proc.stdout + proc.stderr)
+                orphan = self.docs / name
+                orphan.parent.mkdir(parents=True, exist_ok=True)
+                orphan.write_text("<p>left behind</p>\n", encoding="utf-8")
+                proc = run_renderer(self.root, "--check")
+                self.assertEqual(proc.returncode, EXIT_STALE, proc.stdout + proc.stderr)
+                self.assertEqual(proc.stdout.splitlines(), [expected])
+                orphan.unlink()
+
+    def test_write_mode_names_an_orphan_and_keeps_it(self):
+        proc, _ = self.render("text")
+        orphan = self.docs / "old.html"
+        orphan.write_text("<p>left behind</p>\n", encoding="utf-8")
+        proc = run_renderer(self.root)
+        self.assertEqual(proc.returncode, EXIT_STALE, proc.stdout + proc.stderr)
+        self.assertIn(ORPHAN_PAGES["old.html"], proc.stdout.splitlines())
+        self.assertTrue(orphan.is_file())
+
+    def test_check_refuses_a_markdown_source_with_no_page(self):
+        proc, _ = self.render("text")
+        self.assertEqual(proc.returncode, EXIT_OK, proc.stdout + proc.stderr)
+        (self.docs / "index.html").unlink()
+        proc = run_renderer(self.root, "--check")
+        self.assertEqual(proc.returncode, EXIT_STALE, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), [MISSING_PAGE])
+
+
 class SourceShape(unittest.TestCase):
     def test_standard_library_only(self):
         tree = ast.parse(RENDERER.read_text(encoding="utf-8"))
