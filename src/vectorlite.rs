@@ -75,7 +75,7 @@ use rusqlite::Connection;
 use crate::hnsw::{
     DEFAULT_MAX_ENTRIES, EVICTION_REASON_MAX_ENTRIES, VectorHit, VectorIndex, VectorSearchIndex,
 };
-use crate::hooks::EvictionEvent;
+use crate::models::eviction_event::EvictionEvent;
 
 /// Path to the operator-acquired vectorlite loadable extension
 /// (`vectorlite.so` / `.dylib` / `.dll`). Unset or empty → the

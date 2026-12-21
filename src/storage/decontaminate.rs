@@ -57,14 +57,14 @@ const SELECT_STATE_META_SQL: &str = "SELECT lifecycle_state, metadata FROM memor
 
 impl OperatorDecontaminateKey {
     /// Load an operator Ed25519 signing key from `path` using the hardened
-    /// single-handle `0600` + 32-byte seed loader (`cli::rules::load_operator_signing_key`).
+    /// single-handle `0600` + 32-byte seed loader (`operator_key_load::load_operator_signing_key`).
     ///
     /// # Errors
     ///
     /// Fails closed when the file is missing, unreadable, has permissions
     /// looser than `0600` on Unix, or is not exactly 32 bytes.
     pub fn load_from_path(path: &Path) -> Result<Self> {
-        let signing_key = crate::cli::rules::load_operator_signing_key(path)?;
+        let signing_key = crate::storage::operator_key_load::load_operator_signing_key(path)?;
         Ok(Self::from_signing_key(signing_key))
     }
 }

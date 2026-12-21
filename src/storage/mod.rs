@@ -292,6 +292,7 @@ pub mod migrations;
 mod migrations_attested_fixture_tests;
 pub mod model_attest;
 pub mod notify_dedup;
+pub mod operator_key_load;
 pub(crate) mod portability_link_restore_sqlite;
 pub(crate) mod portability_sqlite;
 pub mod signed_store_policy;
