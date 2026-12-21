@@ -1158,6 +1158,8 @@ SIBLING_SCRIPTS = {
     "scripts/ci/check_src_path_literals.py": ("scripts/ci/pathpin.py",),  # #7260 source path-literal ratchet
     "scripts/qc-codegraph-precheck.py": ("scripts/ci/pathpin.py",),  # #7260 C8 precheck ported to Python
     "scripts/ci/hf_home_private.py": (),  # #9509 job-private HF_HOME
+    "scripts/check_a2a_docs_coverage.py": (),  # #10784 A2A docs coverage gate
+    "scripts/render-a2a-docs.py": (),  # #10784 A2A docs renderer
 }
 SHARED_MODULE_PATH = "scripts/ci/" + SHARED_MODULE_NAME
 # Files a script outside SIBLING_SCRIPTS loads by its real path at import (#9750: the wrapper refuses without the
@@ -1425,9 +1427,9 @@ class OsPlantNeverRuns(unittest.TestCase):
                     self.assertEqual(planted, clean)
 
     def test_sibling_scripts_os_plant_table_9365(self):
-        """Table over the 33 sibling scripts (31 on release/v1.0.0 + hf_home_private #9509 + prune_corrupt_profraw): ``--help`` with an os.py plant equals the clean run."""
+        """Table over the 35 sibling scripts (31 on release/v1.0.0 + hf_home_private #9509 + prune_corrupt_profraw + the two #10784 A2A docs scripts): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 33)
+        self.assertEqual(len(scripts), 35)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -2482,7 +2484,8 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line", "mask_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 49  # 46 on release/v1.0.0 + hf_home_private (#9509) + failure_injection (#7029) + prune_corrupt_profraw
+STREAM_SCRIPT_COUNT = 51  # 46 on release/v1.0.0 + hf_home_private (#9509) + failure_injection (#7029) + prune_corrupt_profraw
+# + check_a2a_docs_coverage and render-a2a-docs (#10784)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).
