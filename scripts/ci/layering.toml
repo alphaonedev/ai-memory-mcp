@@ -43,6 +43,10 @@ modules = [
   "toon_principal_cell_8684_tests",
 ]
 
+# Workspace member crates under `crates/` mapped to their architectural layer (#10749).
+[crates]
+ai-memory-test-support = "L0"
+
 [[layers]]
 rank = 0
 name = "L0"

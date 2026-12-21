@@ -7,6 +7,9 @@
 # macro type, a raw pointer, a foreign or unproven std type, an undefined name, an alias cycle)
 # match a row, and every row a static; a key that occurs twice in one file has two rows.
 # says `lock` or is named with its reason in EXCEPTIONS of the test file.
+crates/ai-memory-test-support/src/pg_test_pool.rs	PROCESS_SLOT_URL	once: value computed once; no lock is held after init
+crates/ai-memory-test-support/src/tmp_retain.rs	HOOK	once: value computed once; no lock is held after init
+crates/ai-memory-test-support/src/tmp_retain.rs	REGISTRY	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/a2a.rs	CARD_BASE_URL	once: value computed once; no lock is held after init
 src/a2a.rs	REPLICATION_PENDING	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide count of A2A messages whose federation fan-out missed quorum.)
 src/approvals.rs	APPROVAL_BUS	once: value computed once; no lock is held after init (Process-wide broadcast channel for [`ApprovalEvent`].)
@@ -366,10 +369,7 @@ tests/common/parity_oracle.rs	LINEAGE_FLAGS	lock: shared state behind a lock; gu
 tests/common/pg_isolate.rs	EXIT_HOOK	once: value computed once; no lock is held after init
 tests/common/pg_isolate.rs	ISOLATED	once: value computed once; no lock is held after init
 tests/common/pg_isolate.rs	PROCESS_CLONE	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (What this process minted for itself, kept so the exit hook can release the session and drop the clone (#6570).)
-tests/common/pg_test_pool.rs	PROCESS_SLOT_URL	once: value computed once; no lock is held after init
 tests/common/tls.rs	SHARED	once: value computed once; no lock is held after init (A process-wide leaf for suites whose helpers only carry a port (`curl_get(port, path)` and friends):)
-tests/common/tmp_retain.rs	HOOK	once: value computed once; no lock is held after init
-tests/common/tmp_retain.rs	REGISTRY	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/issue_800_batman_mode.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (End-to-end:)
 tests/issue_800_batman_mode.rs	INIT_TRACING	once: value computed once; no lock is held after init
 tests/it_pg_pool_core/bulk_create_conflict_2874.rs	ONCE	once: value computed once; no lock is held after init (#1985 — pin this binary to the explicit permissive agent-attestation opt-out;)

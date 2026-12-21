@@ -497,6 +497,7 @@ def load_config(config_path: Path) -> LayeringConfig:
         test_only_set.add(mod_name)
 
     crate_to_layer: dict[str, int] = {}
+    name_to_rank: dict[str, int] = {lname: lrank for lrank, lname in layer_names.items()}
     for rank, crate_group in layer_crate_groups.items():
         cg = crate_group.strip()
         if not cg:
@@ -504,6 +505,28 @@ def load_config(config_path: Path) -> LayeringConfig:
         crate_ident = cg.replace("-", "_")
         if IDENT_RE.match(crate_ident):
             crate_to_layer[crate_ident] = rank
+
+    crates_raw = raw.get("crates", {})
+    if not isinstance(crates_raw, dict):
+        raise LayeringConfigError("[crates] must be a table")
+    for crate_name, layer_label in crates_raw.items():
+        if not isinstance(crate_name, str):
+            raise LayeringConfigError(f"invalid [crates] key {crate_name!r}")
+        crate_ident = crate_name.strip().replace("-", "_")
+        if not IDENT_RE.match(crate_ident):
+            raise LayeringConfigError(f"invalid [crates] crate identifier {crate_name!r}")
+        if not isinstance(layer_label, str) or layer_label not in name_to_rank:
+            raise LayeringConfigError(
+                f"[crates][{crate_name!r}] targets unknown layer {layer_label!r}"
+            )
+        target_rank = name_to_rank[layer_label]
+        existing_rank = crate_to_layer.get(crate_ident)
+        if existing_rank is not None and existing_rank != target_rank:
+            raise LayeringConfigError(
+                f"[crates][{crate_name!r}] conflicts with layer_group rank "
+                f"({layer_names[existing_rank]} vs {layer_label})"
+            )
+        crate_to_layer[crate_ident] = target_rank
 
     return LayeringConfig(
         version=version,

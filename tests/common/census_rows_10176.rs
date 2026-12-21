@@ -52,6 +52,8 @@ pub(crate) const TOKEN_ROWS: &[(&str, usize, &str)] = &[
     ("benches/harness_bench.rs", 6, R_TOK_START),
     ("benches/hnsw_rebuild_async.rs", 1, R_TOK_NAME),
     ("benches/recall.rs", 11, R_TOK_START),
+    ("crates/ai-memory-test-support/src/proptest_guard.rs", 2, R_TOK_PROPTEST),
+    ("crates/ai-memory-test-support/src/tmp_retain.rs", 1, R_TOK_LIBC),
     ("examples/atomise_roundtrip.rs", 6, R_TOK_NAME),
     ("examples/attest_sign.rs", 1, R_TOK_NAME),
     ("examples/attest_sign_batch.rs", 1, R_TOK_NAME),
@@ -172,11 +174,9 @@ pub(crate) const TOKEN_ROWS: &[(&str, usize, &str)] = &[
     ("tests/common/mcp_stdio_child.rs", 8, R_TOK_START),
     ("tests/common/mod.rs", 8, R_TOK_NAME),
     ("tests/common/pg_isolate.rs", 1, R_TOK_LIBC),
-    ("tests/common/proptest_guard.rs", 2, R_TOK_PROPTEST),
     ("tests/common/short_sock.rs", 3, R_TOK_NAME),
     ("tests/common/tls.rs", 1, R_TOK_NAME),
     ("tests/common/tls_serve.rs", 6, R_TOK_START),
-    ("tests/common/tmp_retain.rs", 1, R_TOK_LIBC),
     ("tests/it_pg_pool_core/archive_on_gc_config_3385.rs", 3, R_TOK_START),
     ("tests/it_pg_pool_core/backup_fail_closed_2444.rs", 5, R_TOK_START),
     ("tests/it_pg_pool_core/credential_display_funnel_8741.rs", 5, R_TOK_START),
@@ -436,6 +436,7 @@ pub(crate) const SHAPE_ROWS: &[(&str, usize, &str)] = &[
 /// Every file that names an environment variable by anything but one literal or constant.
 #[rustfmt::skip]
 pub(crate) const ENV_NAME_ROWS: &[(&str, usize, &str)] = &[
+    ("crates/ai-memory-test-support/src/proptest_guard.rs", 1, R_ENV_NAME),
     ("src/cli/audit/witness_isolation_10117_tests.rs", 9, R_ENV_NAME),
     ("src/cli/backup/tests/publish_3550.rs", 2, R_ENV_NAME),
     ("src/cli/boot.rs", 5, R_ENV_NAME),
@@ -477,7 +478,6 @@ pub(crate) const ENV_NAME_ROWS: &[(&str, usize, &str)] = &[
     ("tests/common/legacy_cutoff_cli.rs", 3, R_ENV_NAME),
     ("tests/common/mcp_stdio_child.rs", 1, R_ENV_NAME),
     ("tests/common/mod.rs", 14, R_ENV_NAME),
-    ("tests/common/proptest_guard.rs", 1, R_ENV_NAME),
     ("tests/common/signed_pull.rs", 2, R_ENV_NAME),
     ("tests/hf_cache_staged_3788.rs", 2, R_ENV_NAME),
     ("tests/it_pg_pool_core/backup_fail_closed_2444.rs", 1, R_ENV_NAME),

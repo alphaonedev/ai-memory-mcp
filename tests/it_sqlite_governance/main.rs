@@ -27,8 +27,7 @@ mod mcp_child_guard;
 mod pathpin;
 
 #[allow(unused_imports)]
-#[path = "../common/proptest_guard.rs"]
-mod proptest_guard;
+pub(crate) use ai_memory_test_support::proptest_guard;
 
 #[allow(unused_imports)]
 #[path = "../common/signed_forward_p1_8.rs"]
@@ -44,6 +43,7 @@ mod append_only_spine_guard_g7;
     clippy::items_after_statements
 )]
 mod append_only_upsert_supersede_2948;
+mod archive_gc_3383;
 #[allow(clippy::too_many_lines)]
 mod audit_cli_honors_db_3429;
 #[allow(clippy::missing_panics_doc)]

@@ -19,6 +19,7 @@ COPY Cargo.toml Cargo.lock ./
 # defined for compile-time `include_str!`/`include_bytes!` workspace assets.
 COPY .cargo/config.toml .cargo/config.toml
 COPY src/ src/
+COPY crates/ crates/
 COPY benches/ benches/
 # Cargo validates every manifest-declared target before it builds the selected
 # binary. Keep tests/ in the builder context because Cargo.toml contains

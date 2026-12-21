@@ -39,8 +39,7 @@ mod mcp_stdio_child;
 mod mcp_wait;
 
 #[allow(unused_imports)]
-#[path = "../common/proptest_guard.rs"]
-mod proptest_guard;
+pub(crate) use ai_memory_test_support::proptest_guard;
 
 #[allow(unused_imports)]
 #[path = "../common/recording_listener.rs"]

@@ -1823,7 +1823,7 @@ fn use_census(files: &[(String, String)]) -> Vec<UseFinding> {
 const STATICS_TABLE: &str = include_str!("../store_url_env_guard_8168_statics.tsv");
 
 /// The roots a table row's path may name.
-const STATIC_ROOTS: [&str; 4] = ["src/", "tests/", "benches/", "examples/"];
+const STATIC_ROOTS: [&str; 5] = ["src/", "crates/", "tests/", "benches/", "examples/"];
 
 /// The shortest reason a row may give, in visible characters.
 const MIN_REASON_CHARS: usize = 10;
@@ -7077,6 +7077,10 @@ fn category_outside_the_vocabulary_is_refused_10251() {
 const SRC_APPROVALS: &str = "src/approvals.rs";
 
 const LOCK_ROWS: &[(&str, &str)] = &[
+    (
+        "crates/ai-memory-test-support/src/tmp_retain.rs",
+        "REGISTRY",
+    ),
     (SRC_APPROVALS, "EXECUTION_EXEMPTIONS"),
     (SRC_APPROVALS, "LOCK"),
     (SRC_APPROVALS, "SYNTHETIC_RULES"),
@@ -7372,7 +7376,6 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("tests/common/operator_log_capture.rs", "ACTIVE_SINK"),
     ("tests/common/parity_oracle.rs", "LINEAGE_FLAGS"),
     ("tests/common/pg_isolate.rs", "PROCESS_CLONE"),
-    ("tests/common/tmp_retain.rs", "REGISTRY"),
     (
         "tests/it_pg_pool_kg_engine/consolidate_archive_first_9018.rs",
         "FLAG_LOCK",
@@ -8343,18 +8346,21 @@ fn live_lock_row_relabelled_is_red_10251() {
         })
         .collect();
     // #10281: the exact finding, its line read by hand from
-    // src/approvals.rs (one static of that name, one row).
+    // crates/ai-memory-test-support/src/tmp_retain.rs (one static of that name, one row).
     assert_eq!(
         (key_path, key_name),
-        ("src/approvals.rs", "EXECUTION_EXEMPTIONS")
+        (
+            "crates/ai-memory-test-support/src/tmp_retain.rs",
+            "REGISTRY"
+        )
     );
     let (statics, _) = token_census(&tree(), &table);
     assert_eq!(
         statics,
         vec![StaticFinding::LockNotLabelled {
-            file: "src/approvals.rs".into(),
-            name: "EXECUTION_EXEMPTIONS".into(),
-            line: 365,
+            file: "crates/ai-memory-test-support/src/tmp_retain.rs".into(),
+            name: "REGISTRY".into(),
+            line: 193,
         }]
     );
 }

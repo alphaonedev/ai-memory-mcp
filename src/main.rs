@@ -24,10 +24,9 @@ use ai_memory::cli::helpers::{human_age, id_short};
 #[cfg(test)]
 use ai_memory::tls;
 
-// #6122 — test-only sidecar-clean temp files, the same leaf the lib crate takes.
+// #6122 — test-only sidecar-clean temp files from `ai-memory-test-support` (#10749).
 #[cfg(test)]
-#[path = "../tests/common/tmp_retain.rs"]
-mod test_tmp_retain;
+use ai_memory_test_support::tmp_retain as test_tmp_retain;
 
 // COVERAGE NOTE (FUPC): the `#[tokio::main] async fn main()` body
 // (lines ~30-97 below) is the real process entry point. It is
