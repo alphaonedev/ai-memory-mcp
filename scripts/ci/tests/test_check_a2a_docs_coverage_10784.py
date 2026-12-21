@@ -638,6 +638,50 @@ class ClassCParameterTables(FixtureCase):
             "mcp_tool memory_notify.namespace: the handler refuses a missing value but the table says `no`"
         )
 
+    def test_check_in_another_tools_handler_does_not_count(self) -> None:
+        # A required check in a different tool's handler of the same file is not
+        # this tool's rule: `tier` stays optional for memory_notify.
+        self.tree.append(
+            "src/mcp/tools/notify.rs",
+            "pub fn handle_inbox(params: &Value) -> Result<Value, String> {\n"
+            "    let t = crate::mcp::param_guard::require_str(params, param_names::TIER)?;\n"
+            "    Ok(t)\n}\n",
+        )
+        code, failures, _summary = self.tree.run()
+        self.assertEqual(failures, [])
+        self.assertEqual(code, gate.EXIT_OK)
+
+    def test_check_in_another_tools_handler_does_not_prove_yes_handler(self) -> None:
+        self.tree.append(
+            "src/mcp/tools/notify.rs",
+            "pub fn handle_inbox(params: &Value) -> Result<Value, String> {\n"
+            "    let t = crate::mcp::param_guard::require_str(params, param_names::TIER)?;\n"
+            "    Ok(t)\n}\n",
+        )
+        self.tree.replace("docs/a2a/ref.md", "| `tier` | string | no |", "| `tier` | string | yes (handler) |")
+        self.assert_fails_with(
+            "mcp_tool memory_notify.tier: the table says `yes (handler)` but the tool source has no required check for it"
+        )
+
+    def test_check_in_a_helper_the_handler_calls_counts(self) -> None:
+        self.tree.replace(
+            "src/mcp/tools/notify.rs",
+            "    let ns = crate::mcp::param_guard::require_str(params, param_names::NAMESPACE)?;\n",
+            "    let ns = parse_ns(params)?;\n",
+        )
+        self.tree.append(
+            "src/mcp/tools/notify.rs",
+            "fn parse_ns(params: &Value) -> Result<Value, String> {\n"
+            "    crate::mcp::param_guard::require_str(params, param_names::NAMESPACE)\n}\n",
+        )
+        code, failures, _summary = self.tree.run()
+        self.assertEqual(failures, [])
+        self.assertEqual(code, gate.EXIT_OK)
+        self.tree.replace("docs/a2a/ref.md", "| `namespace` | string | yes (handler) |", "| `namespace` | string | no |")
+        self.assert_fails_with(
+            "mcp_tool memory_notify.namespace: the handler refuses a missing value but the table says `no`"
+        )
+
 
 class RealTreeTest(unittest.TestCase):
     def test_real_tree_passes(self) -> None:
