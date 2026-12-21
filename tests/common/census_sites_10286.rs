@@ -1095,7 +1095,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "042819090860f270e11cc10bd890b239",
         "fc032f578c97a679e373bc74c79e648a",
         "f1d9d485eac5a5a686d9a417b7acf154",
-        "bc088af0bd2d5e00e73913a25239bcc9",
+        "6e226757abbbee1ed19aff65dba0989e",
     ]),
     ("src/logging.rs", &[
         "e2c1f167b45b7fc04118e2e1cd421e6a",
