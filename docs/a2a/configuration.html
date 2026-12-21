@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A2A configuration | ai-memory</title>
+<meta name="description" content="ai-memory agent-to-agent documentation: every MCP tool, HTTP route, CLI verb and setting of the A2A surface, with security notes and vendor-neutral wiring guides.">
+<style>
+:root{color-scheme:light dark;--fg:#1d1f23;--bg:#ffffff;--muted:#5b6270;--line:#d9dde3;--code:#f3f5f8;--link:#0a58ca}
+@media (prefers-color-scheme:dark){:root{--fg:#e6e8eb;--bg:#14161a;--muted:#a3aab5;--line:#30343b;--code:#1f2228;--link:#7fb0ff}}
+*{box-sizing:border-box}
+body{margin:0;color:var(--fg);background:var(--bg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+a{color:var(--link)}
+nav{border-bottom:1px solid var(--line);padding:.6rem 1.25rem;display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.92rem}
+nav a{text-decoration:none}
+nav a[aria-current]{font-weight:700;color:var(--fg)}
+header.hero{padding:2rem 1.25rem 1rem;max-width:72rem;margin:0 auto}
+header.hero h1{margin:0;font-size:2rem;line-height:1.25}
+main{display:block;max-width:72rem;margin:0 auto;padding:0 1.25rem 3rem}
+h2{margin-top:2.4rem;border-bottom:1px solid var(--line);padding-bottom:.3rem}
+h3{margin-top:2rem}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:.9em}
+code{background:var(--code);padding:.1em .3em;border-radius:4px}
+pre{background:var(--code);padding:.9rem 1rem;border-radius:6px;overflow-x:auto;line-height:1.45}
+pre code{background:none;padding:0}
+table{border-collapse:collapse;display:block;overflow-x:auto;margin:1rem 0}
+th,td{border:1px solid var(--line);padding:.35rem .6rem;text-align:left;vertical-align:top}
+th{background:var(--code)}
+blockquote{margin:1rem 0;padding:.2rem 1rem;border-left:4px solid var(--line);color:var(--muted)}
+footer{border-top:1px solid var(--line);padding:1rem 1.25rem;color:var(--muted);font-size:.85rem;text-align:center}
+</style>
+</head>
+<body>
+<nav aria-label="A2A documentation">
+<a href="../index.html">ai-memory</a>
+<a href="../a2a-messaging.html">A2A messaging</a>
+<a href="index.html">Agent-to-agent (A2A) documentation</a>
+<a href="cli-verbs.html">A2A CLI verbs reference</a>
+<a href="configuration.html" aria-current="page">A2A configuration</a>
+<a href="helper-tools.html">A2A helper tools</a>
+<a href="howto.html">Wiring any agent to A2A</a>
+<a href="http-routes.html">A2A HTTP routes reference</a>
+<a href="mcp-tools.html">A2A MCP tools reference</a>
+<a href="security.html">A2A security notes</a>
+</nav>
+<header class="hero"><h1>A2A configuration</h1></header>
+<main>
+<p>Every environment variable and <code>config.toml</code> key that changes how the agent-to-agent surfaces behave: identity, authentication, signing, approvals, webhooks and the wake plane. Each entry names the source line that reads it. Back to the <a href="index.html">overview</a>; the threat model is in <a href="security.html">Security</a>.</p>
+<p>Truthy values, where a variable is a switch, are <code>1</code>, <code>true</code>, <code>yes</code> and <code>on</code> (case-insensitive) unless the entry says otherwise.</p>
+<h2 id="identity-and-keys">Identity and keys</h2>
+<h3 id="ai_memory_agent_id"><code>AI_MEMORY_AGENT_ID</code></h3>
+<p><strong>Purpose</strong>: The agent id the CLI and the MCP server act as. It backs the global <code>--agent-id</code> flag; the flag wins when both are given.</p>
+<p><strong>Values</strong>: An agent id that passes <code>validate_agent_id</code> (for example <code>ai:example-agent</code>).</p>
+<p><strong>Default</strong>: Unset or empty. The id then falls back to <code>ai:&lt;mcp-client&gt;@&lt;host&gt;</code> (MCP, from the client info), then <code>host:&lt;hostname&gt;</code>, then <code>anonymous:&lt;id&gt;</code>.</p>
+<p><strong>Security</strong>: The id is a claim. Over HTTP it becomes an identity only with a per-agent API key or an attested signature; see <a href="security.html">Security</a>.</p>
+<h3 id="ai_memory_key_dir"><code>AI_MEMORY_KEY_DIR</code></h3>
+<p><strong>Purpose</strong>: The directory that holds the agent Ed25519 key files used by <code>ai-memory identity</code>, <code>ai-memory keys</code> and signed writes.</p>
+<p><strong>Values</strong>: A directory path. A set, non-empty value is used verbatim.</p>
+<p><strong>Default</strong>: Unset or empty means the platform configuration directory plus <code>ai-memory/keys/</code> (for example <code>~/.config/ai-memory/keys/</code> on Linux).</p>
+<p><strong>Security</strong>: Private key files are written mode 0600. Keep the directory on a disk only the agent&#x27;s user can read; the <code>--key-dir</code> flag of each verb overrides this variable.</p>
+<h3 id="ai_memory_agent_api_key_file"><code>AI_MEMORY_AGENT_API_KEY_FILE</code></h3>
+<p><strong>Purpose</strong>: Path of a file whose sole contents are a per-agent HTTP API key. <code>ai-memory agents bind-api-key</code> reads the token from it, and an <code>ai-memory mcp</code> process with <code>mcp_federation_forward_url</code> sends it as <code>X-API-Key</code> (with <code>AI_MEMORY_AGENT_ID</code> as <code>X-Agent-Id</code>) on every forwarded write.</p>
+<p><strong>Values</strong>: A path to a regular file, mode 0600.</p>
+<p><strong>Default</strong>: Unset. <code>--token-file</code> wins over this variable when both are given.</p>
+<p><strong>Security</strong>: The file channel exists so the token never appears on a command line (<code>/proc/&lt;pid&gt;/cmdline</code> is world-readable). A token passed with <code>--token</code> is refused.</p>
+<h3 id="ai_memory_agent_api_key_file_allow_lax_perms"><code>AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS</code></h3>
+<p><strong>Purpose</strong>: An escape hatch for the permission check on the per-agent API key file. When it is truthy, <code>ai-memory agents bind-api-key</code> accepts a token file (named by <code>--token-file</code> or <code>AI_MEMORY_AGENT_API_KEY_FILE</code>) whose mode grants group or other access, and logs a warning that names the path and the mode. It relaxes only the group/other mode bits: the file must still be a regular file, owned by the current user or root, at most 4096 bytes and not empty.</p>
+<p><strong>Values</strong>: A switch. <code>1</code>, <code>true</code>, <code>yes</code> and <code>on</code> (case-insensitive, surrounding blanks ignored) open the hatch; any other value, or unset, leaves it closed.</p>
+<p><strong>Default</strong>: Unset. A key file with any group or other bit set is refused, and the error names <code>chmod 0600</code> as the fix.</p>
+<p><strong>Security</strong>: An open hatch lets another local user read the key file and act over HTTP as this agent, so never set it on a shared host, in a fleet or on any production deployment; fix the file mode instead. The MCP forwarder that sends the same file as <code>X-API-Key</code> never honours the hatch and always refuses a group- or world-readable file. Under the <code>asi-hard</code> security profile (<code>AI_MEMORY_SECURITY_PROFILE=asi-hard</code>) a truthy value refuses boot, and <code>ai-memory doctor</code> lists the hatch as below the hardened floor while it is set.</p>
+<h3 id="ai_memory_agent_key_refresh_secs"><code>AI_MEMORY_AGENT_KEY_REFRESH_SECS</code></h3>
+<p><strong>Purpose</strong>: How often the HTTP daemon re-reads the enrolled per-agent API keys, so a key bound or revoked with <code>ai-memory agents bind-api-key</code> / <code>revoke-api-key</code> takes effect without a restart.</p>
+<p><strong>Values</strong>: Whole seconds. <code>0</code> disables the refresh loop (keys are read only at start).</p>
+<p><strong>Default</strong>: <code>15</code>.</p>
+<p><strong>Security</strong>: The interval is the upper bound on how long a revoked key keeps authenticating. Keep it short on a fleet.</p>
+<h3 id="ai_memory_operator_pubkey"><code>AI_MEMORY_OPERATOR_PUBKEY</code></h3>
+<p><strong>Purpose</strong>: The operator&#x27;s Ed25519 public key. It verifies signed governance rules and is always enrolled as an approver for signed pending approvals.</p>
+<p><strong>Values</strong>: A 32-byte Ed25519 public key, base64 (url-safe without padding, or standard).</p>
+<p><strong>Default</strong>: Unset means the key is read from <code>operator.key.pub</code> or <code>operator.pub</code> in the key directory or its parent; with none found there is no operator key.</p>
+<p><strong>Security</strong>: Public material only. Never put the private half in this variable.</p>
+<h2 id="authentication-and-authorization">Authentication and authorization</h2>
+<h3 id="api_key"><code>api_key</code></h3>
+<p><strong>Purpose</strong>: The daemon-wide HTTP API key. When set, every request must carry it as <code>X-API-Key</code> or <code>Authorization: Bearer</code>, or present an enrolled per-agent key.</p>
+<p><strong>Values</strong>: A string, top level of <code>config.toml</code>.</p>
+<p><strong>Default</strong>: Unset (no daemon-wide key).</p>
+<p><strong>Security</strong>: The value is redacted from config dumps and zeroized on drop. Keep <code>config.toml</code> mode 0600. See <code>AI_MEMORY_REQUIRE_API_KEY</code> for when a missing key refuses start.</p>
+<h3 id="ai_memory_require_api_key"><code>AI_MEMORY_REQUIRE_API_KEY</code></h3>
+<p><strong>Purpose</strong>: Makes <code>api_key</code> mandatory for <code>ai-memory serve</code>.</p>
+<p><strong>Values</strong>: Truthy refuses to start without <code>api_key</code> on any bind address, loopback included.</p>
+<p><strong>Default</strong>: Unset: a daemon without <code>api_key</code> refuses a non-loopback bind and starts with a warning on loopback.</p>
+<p><strong>Security</strong>: Set it on every shared host, where any local user could otherwise reach a keyless loopback daemon.</p>
+<h3 id="ai_memory_http_require_attested_identity"><code>AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY</code></h3>
+<p><strong>Purpose</strong>: The HTTP principal-binding gate: how a presented per-agent API key binds the self-asserted <code>X-Agent-Id</code>, and whether identity-sensitive and admin routes require a key-derived or signature-attested principal.</p>
+<p><strong>Values</strong>: <code>off</code> (no binding; the header is trusted as sent, for a daemon behind a trusted identity-aware proxy), <code>advisory</code> or <code>enforce</code>. An unrecognised value is read as <code>advisory</code>.</p>
+<p><strong>Default</strong>: <code>advisory</code>: a presented per-agent key replaces a mismatching header with the key&#x27;s agent (with a warning); a caller with only the shared key is warned about, not refused, on sensitive routes.</p>
+<p><strong>Security</strong>: Under <code>enforce</code> a key/header mismatch is a 403 and sensitive and admin routes refuse a merely claimed principal (<code>attested_identity_required</code>). Use <code>enforce</code> wherever agents do not trust each other.</p>
+<h3 id="ai_memory_mtls_agent_binding"><code>AI_MEMORY_MTLS_AGENT_BINDING</code></h3>
+<p><strong>Purpose</strong>: Binds an mTLS client certificate to the agent id the request claims.</p>
+<p><strong>Values</strong>: <code>off</code>, <code>warn</code> or <code>enforce</code>. The mapped agent becomes the effective <code>X-Agent-Id</code>. Under <code>enforce</code> a different claim is refused with 403 <code>agent_id_certificate_mismatch</code>; under <code>warn</code> it is rewritten to the mapped agent. Both write a forensic audit row.</p>
+<p><strong>Default</strong>: Unset means <code>enforce</code> when <code>AI_MEMORY_MTLS_AGENT_BINDING_MAP</code> is set and <code>off</code> when it is not.</p>
+<p><strong>Security</strong>: An explicit <code>warn</code> or <code>enforce</code> without a map refuses boot. The certificate also wins over a per-agent API key for a different agent, and a certificate missing from the map cannot claim an agent id the map binds.</p>
+<h3 id="ai_memory_mtls_agent_binding_map"><code>AI_MEMORY_MTLS_AGENT_BINDING_MAP</code></h3>
+<p><strong>Purpose</strong>: The certificate-to-agent map read by <code>AI_MEMORY_MTLS_AGENT_BINDING</code>.</p>
+<p><strong>Values</strong>: A file path. One line per binding: <code>&lt;sha256-hex&gt; &lt;agent-id&gt;</code>, the SHA-256 of the client certificate (DER) and the agent id it may claim.</p>
+<p><strong>Default</strong>: Unset: no map, and the binding is off unless set explicitly.</p>
+<p><strong>Security</strong>: Boot is refused for a map on a listener that does not request client certificates, an empty map, a duplicate fingerprint, a malformed line, a reserved or invalid agent id, or a fingerprint the allowlist cannot admit. The certificate&#x27;s own subject names are never read. Keep the file writable only by the operator.</p>
+<h3 id="ai_memory_admin_agent_ids"><code>AI_MEMORY_ADMIN_AGENT_IDS</code></h3>
+<p><strong>Purpose</strong>: The agent ids allowed to call admin-class endpoints, such as minting a per-agent API key.</p>
+<p><strong>Values</strong>: A comma-separated list of agent ids. Each entry must pass <code>validate_agent_id</code>; an invalid entry, including <code>*</code>, is dropped with a warning.</p>
+<p><strong>Default</strong>: Unset or empty means <code>admin.agent_ids</code> from <code>config.toml</code> is used.</p>
+<p><strong>Security</strong>: When non-empty it wins over the config key. An empty resulting list closes every admin-class endpoint (403). Admin checks run after API-key authentication.</p>
+<h3 id="admin-agent_ids"><code>admin.agent_ids</code></h3>
+<p><strong>Purpose</strong>: The <code>[admin]</code> table&#x27;s list of agent ids allowed to call admin-class endpoints.</p>
+<p><strong>Values</strong>: An array of agent ids, for example <code>agent_ids = [&quot;ai:example-admin&quot;]</code>.</p>
+<p><strong>Default</strong>: Empty: no agent is an admin.</p>
+<p><strong>Security</strong>: Overridden by a non-empty <code>AI_MEMORY_ADMIN_AGENT_IDS</code>. Grant it to as few ids as possible; an admin can mint keys for other agents.</p>
+<h3 id="ai_memory_public_url"><code>AI_MEMORY_PUBLIC_URL</code></h3>
+<p><strong>Purpose</strong>: The public base URL the daemon advertises in its agent card.</p>
+<p><strong>Values</strong>: An <code>http</code> or <code>https</code> authority with an optional port (1-65535), at most 255 bytes, with no path, user info, query or fragment.</p>
+<p><strong>Default</strong>: Unset or invalid means the bind address.</p>
+<p><strong>Security</strong>: The <code>Host</code> and <code>X-Forwarded-Proto</code> request headers are never consulted, so a caller cannot make the card advertise another origin.</p>
+<h2 id="signing-and-attestation">Signing and attestation</h2>
+<h3 id="ai_memory_require_agent_attestation"><code>AI_MEMORY_REQUIRE_AGENT_ATTESTATION</code></h3>
+<p><strong>Purpose</strong>: Whether a write must carry a valid agent signature over its content.</p>
+<p><strong>Values</strong>: Truthy requires attestation on every write surface (HTTP, MCP, CLI). <code>0</code> or <code>false</code> makes every surface permissive.</p>
+<p><strong>Default</strong>: Unset or any other value: HTTP direct writes require attestation, MCP and CLI writes are permissive. The hardened security profile sets <code>1</code>.</p>
+<p><strong>Security</strong>: A presented signature that does not verify is always refused, whatever the setting. The refusal names <code>ai-memory store --sign</code> and <code>ai-memory agents bind-key</code> as the remedy.</p>
+<h3 id="ai_memory_require_why_trace"><code>AI_MEMORY_REQUIRE_WHY_TRACE</code></h3>
+<p><strong>Purpose</strong>: Requires a non-empty <code>metadata.why_trace</code> on writes, so every stored memory records why it was written.</p>
+<p><strong>Values</strong>: Truthy enables the check.</p>
+<p><strong>Default</strong>: Off.</p>
+<p><strong>Security</strong>: An audit control, not an access control: it does not authenticate the writer.</p>
+<h3 id="ai_memory_fed_require_checkpoint_sig"><code>AI_MEMORY_FED_REQUIRE_CHECKPOINT_SIG</code></h3>
+<p><strong>Purpose</strong>: Whether a federated checkpoint resolution must carry a valid signature.</p>
+<p><strong>Values</strong>: <code>0</code>, <code>false</code>, <code>no</code> or <code>off</code> opts out; any other value requires the signature.</p>
+<p><strong>Default</strong>: Required (fail closed).</p>
+<p><strong>Security</strong>: A signature that is present and does not verify is always rejected, even when opted out.</p>
+<h3 id="ai_memory_fed_require_signal_sig"><code>AI_MEMORY_FED_REQUIRE_SIGNAL_SIG</code></h3>
+<p><strong>Purpose</strong>: Whether a relayed federation signal must be signed by the sending agent&#x27;s locally enrolled key.</p>
+<p><strong>Values</strong>: <code>0</code>, <code>false</code>, <code>no</code> or <code>off</code> opts out; any other value requires the signature.</p>
+<p><strong>Default</strong>: Required.</p>
+<p><strong>Security</strong>: The key on the wire (<code>sender_pubkey</code>) is not trusted; the signature is checked against the key enrolled locally for <code>from_agent</code>. An unverifiable signal is skipped, a forged one is rejected.</p>
+<h2 id="approvals">Approvals</h2>
+<h3 id="ai_memory_approver_pubkeys"><code>AI_MEMORY_APPROVER_PUBKEYS</code></h3>
+<p><strong>Purpose</strong>: Ed25519 public keys enrolled as approvers for signed pending approvals (<code>ai-memory pending approve --approval</code>), in addition to the operator key.</p>
+<p><strong>Values</strong>: A comma-separated list of base64 keys (standard or url-safe without padding).</p>
+<p><strong>Default</strong>: Unset: only the operator key (<code>AI_MEMORY_OPERATOR_PUBKEY</code>) is enrolled.</p>
+<p><strong>Security</strong>: An entry that does not decode is ignored with a warning; duplicates count once. Public material only.</p>
+<h3 id="ai_memory_approval_threshold"><code>AI_MEMORY_APPROVAL_THRESHOLD</code></h3>
+<p><strong>Purpose</strong>: The m in the m-of-n signed approval quorum: how many distinct enrolled approvers must sign before a governance-escalated pending action can be approved.</p>
+<p><strong>Values</strong>: A positive integer. A value below 1 is raised to 1; an unparseable value means 1.</p>
+<p><strong>Default</strong>: <code>1</code>.</p>
+<p><strong>Security</strong>: Only distinct, valid, enrolled signers count. Raise it so no single key can approve an escalated action.</p>
+<h3 id="hooks-subscription-hmac_secret"><code>hooks.subscription.hmac_secret</code></h3>
+<p><strong>Purpose</strong>: The server-wide HMAC secret for webhook deliveries and the key source for the approval-endpoint HMAC (the key is the SHA-256 of this secret).</p>
+<p><strong>Values</strong>: A hex string, for example the output of <code>openssl rand -hex 32</code>, set in <code>config.toml</code> (not on a command line). A value that is not hex is used as raw bytes with a warning.</p>
+<p><strong>Default</strong>: Unset: deliveries are signed only with each subscription&#x27;s own secret, and the HMAC-signed approval routes, such as <a href="http-routes.html"><code>POST /api/v1/approvals/{pending_id}</code></a>, refuse every request (401).</p>
+<p><strong>Security</strong>: Never serialized back out and zeroized on drop, but stored as plaintext in <code>config.toml</code>: keep that file mode 0600.</p>
+<h2 id="webhooks">Webhooks</h2>
+<h3 id="subscriptions-allow_loopback_webhooks"><code>subscriptions.allow_loopback_webhooks</code></h3>
+<p><strong>Purpose</strong>: Whether a subscription may name a loopback webhook URL.</p>
+<p><strong>Values</strong>: <code>true</code> or <code>false</code>.</p>
+<p><strong>Default</strong>: <code>false</code>: loopback webhook URLs are rejected.</p>
+<p><strong>Security</strong>: Loopback targets let a subscriber reach services bound to the daemon host. Enable only on a single-user development host. <code>AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS</code> overrides it.</p>
+<h3 id="ai_memory_allow_loopback_webhooks"><code>AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS</code></h3>
+<p><strong>Purpose</strong>: Environment override of <code>subscriptions.allow_loopback_webhooks</code>.</p>
+<p><strong>Values</strong>: Truthy allows loopback webhook URLs.</p>
+<p><strong>Default</strong>: Unset: the config key decides.</p>
+<p><strong>Security</strong>: Same exposure as the config key; never set it on a shared host.</p>
+<h3 id="subscriptions-ca_cert"><code>subscriptions.ca_cert</code></h3>
+<p><strong>Purpose</strong>: A PEM CA certificate trusted for webhook TLS, in addition to the public roots, for receivers that use a private CA.</p>
+<p><strong>Values</strong>: A file path to a PEM certificate.</p>
+<p><strong>Default</strong>: Unset: public roots only.</p>
+<p><strong>Security</strong>: Plaintext (<code>http://</code>) webhooks are refused everywhere. A file that cannot be read or parsed refuses boot.</p>
+<h3 id="ai_memory_webhook_dispatch_concurrency"><code>AI_MEMORY_WEBHOOK_DISPATCH_CONCURRENCY</code></h3>
+<p><strong>Purpose</strong>: How many webhook deliveries one process runs at once.</p>
+<p><strong>Values</strong>: An integer from 1 to 4096. A value outside that range logs a warning and uses the default.</p>
+<p><strong>Default</strong>: <code>32</code>.</p>
+<p><strong>Security</strong>: A per-process bound; it caps the outbound load a burst of events can cause.</p>
+<h2 id="wake-plane">Wake plane</h2>
+<p>The wake hub (<code>ai-memory wake-hub</code>) is configured in the <code>[wake_hub]</code> table of <code>config.toml</code>, which rejects unknown keys. <code>ai-memory wake-hub --posture</code> prints the effective values.</p>
+<h3 id="wake_hub-socket"><code>wake_hub.socket</code></h3>
+<p><strong>Purpose</strong>: The Unix socket the wake hub listens on and <code>ai-memory wake-listen</code> connects to.</p>
+<p><strong>Values</strong>: A socket path.</p>
+<p><strong>Default</strong>: Unset means the platform runtime directory, else <code>~/.ai-memory/wake-hub.sock</code>.</p>
+<p><strong>Security</strong>: The parent directory is created mode 0700 and the socket is forced to 0600.</p>
+<h3 id="wake_hub-hub_id"><code>wake_hub.hub_id</code></h3>
+<p><strong>Purpose</strong>: The hub&#x27;s identity string, reported to listeners as <code>AI_MEMORY_WAKE_HUB_ID</code>.</p>
+<p><strong>Values</strong>: A string.</p>
+<p><strong>Default</strong>: <code>ai-memory-wake-hub</code>.</p>
+<p><strong>Security</strong>: It is bound into the handshake transcript, so a listener cannot be replayed into another hub&#x27;s session.</p>
+<h3 id="wake_hub-max_connections"><code>wake_hub.max_connections</code></h3>
+<p><strong>Purpose</strong>: The most listener connections the hub accepts.</p>
+<p><strong>Values</strong>: A positive integer.</p>
+<p><strong>Default</strong>: <code>256</code>, lowered to fit the process file-descriptor limit.</p>
+<p><strong>Security</strong>: Bounds descriptor use so connecting clients cannot exhaust the process.</p>
+<h3 id="wake_hub-queue_bytes"><code>wake_hub.queue_bytes</code></h3>
+<p><strong>Purpose</strong>: The outbound byte ceiling for each recipient.</p>
+<p><strong>Values</strong>: Bytes.</p>
+<p><strong>Default</strong>: 64 KiB.</p>
+<p><strong>Security</strong>: This is the bound that caps memory per listener (a frame count alone would not), so a slow listener cannot make the hub buffer without bound.</p>
+<h3 id="wake_hub-global_egress_bytes"><code>wake_hub.global_egress_bytes</code></h3>
+<p><strong>Purpose</strong>: The total outbound bytes queued across all recipients.</p>
+<p><strong>Values</strong>: Bytes.</p>
+<p><strong>Default</strong>: 32 MiB.</p>
+<p><strong>Security</strong>: Caps the hub&#x27;s memory for queued wakes.</p>
+<h3 id="wake_hub-rate_per_sec"><code>wake_hub.rate_per_sec</code></h3>
+<p><strong>Purpose</strong>: The sustained rate of authenticated frames one connection may send.</p>
+<p><strong>Values</strong>: Frames per second, per connection.</p>
+<p><strong>Default</strong>: <code>500</code>.</p>
+<p><strong>Security</strong>: Limits wake floods from one connection.</p>
+<h3 id="wake_hub-rate_burst"><code>wake_hub.rate_burst</code></h3>
+<p><strong>Purpose</strong>: The burst allowance on top of <code>wake_hub.rate_per_sec</code>.</p>
+<p><strong>Values</strong>: A token count.</p>
+<p><strong>Default</strong>: <code>2000</code>.</p>
+<p><strong>Security</strong>: Fan-out is charged to the sender (one plus the number of recipients), so a broadcast costs what it delivers.</p>
+<h3 id="wake_hub-pending_max_agents"><code>wake_hub.pending_max_agents</code></h3>
+<p><strong>Purpose</strong>: How many offline agents the hub keeps coalesced pending wakes for.</p>
+<p><strong>Values</strong>: A positive integer.</p>
+<p><strong>Default</strong>: <code>1024</code>.</p>
+<p><strong>Security</strong>: Bounds the memory spent on agents that are not connected.</p>
+<h3 id="wake_hub-pending_max_ids"><code>wake_hub.pending_max_ids</code></h3>
+<p><strong>Purpose</strong>: How many pending wake ids the hub keeps for one offline agent.</p>
+<p><strong>Values</strong>: A positive integer.</p>
+<p><strong>Default</strong>: <code>64</code>; past it the agent gets a <code>lagged</code> marker and catches up from its inbox.</p>
+<p><strong>Security</strong>: Bounds per-agent memory; the inbox stays the durable record.</p>
+<h3 id="wake_hub-sink_socket"><code>wake_hub.sink_socket</code></h3>
+<p><strong>Purpose</strong>: The hub socket that <code>ai-memory serve</code> forwards wakes to, so <code>memory_notify</code> pushes a wake instead of leaving the recipient to poll. Distinct from <code>wake_hub.socket</code>, where a hub listens.</p>
+<p><strong>Values</strong>: A socket path.</p>
+<p><strong>Default</strong>: Unset: no forwarder is started; joining a wake plane is an explicit operator choice.</p>
+<p><strong>Security</strong>: The daemon also needs its enrolled signing key and, at the hub, an allowlist row binding <code>wake-hub-producer</code> to that key; without either the forwarder refuses to start and names what is missing.</p>
+<h3 id="wake_hub-allowlist"><code>wake_hub.allowlist</code></h3>
+<p><strong>Purpose</strong>: The derived allowlist cache: the agents permitted to join the hub, with their enrolled public keys.</p>
+<p><strong>Values</strong>: A file path, mode 0600, holding public material only, refreshed out of band from ai-memory.</p>
+<p><strong>Default</strong>: Unset: no agent is admitted.</p>
+<p><strong>Security</strong>: The 0600 mode is enforced. Check the effective list with <code>ai-memory wake-hub --posture</code>.</p>
+<h2 id="wake-hook-environment">Wake hook environment</h2>
+<p><code>ai-memory wake-listen --exec &lt;command&gt;</code> runs the command once per wake with these variables set. They carry metadata only, never the message body; read the body from the inbox with the row id and check it against the digest.</p>
+<h3 id="ai_memory_wake_reason"><code>AI_MEMORY_WAKE_REASON</code></h3>
+<p><strong>Purpose</strong>: Why the hook ran.</p>
+<p><strong>Values</strong>: <code>welcome</code>, <code>lagged</code>, <code>wake</code>, <code>gap</code> or <code>backstop</code>.</p>
+<p><strong>Default</strong>: Always set.</p>
+<p><strong>Security</strong>: Set by the listener, not by the sender.</p>
+<h3 id="ai_memory_wake_agent_id"><code>AI_MEMORY_WAKE_AGENT_ID</code></h3>
+<p><strong>Purpose</strong>: The listening agent&#x27;s id.</p>
+<p><strong>Values</strong>: An agent id.</p>
+<p><strong>Default</strong>: Always set.</p>
+<p><strong>Security</strong>: Set by the listener from its own resolved identity.</p>
+<h3 id="ai_memory_wake_hub_id"><code>AI_MEMORY_WAKE_HUB_ID</code></h3>
+<p><strong>Purpose</strong>: The hub this listener session joined (<code>wake_hub.hub_id</code>).</p>
+<p><strong>Values</strong>: A string.</p>
+<p><strong>Default</strong>: Always set.</p>
+<p><strong>Security</strong>: Set by the listener from the authenticated handshake.</p>
+<h3 id="ai_memory_wake_inbox_row_id"><code>AI_MEMORY_WAKE_INBOX_ROW_ID</code></h3>
+<p><strong>Purpose</strong>: The inbox row the wake names.</p>
+<p><strong>Values</strong>: A memory id.</p>
+<p><strong>Default</strong>: Empty when the wake names no row.</p>
+<p><strong>Security</strong>: Wire-sourced: pass it to <code>ai-memory inbox</code> or the API as data, never through a shell unquoted.</p>
+<h3 id="ai_memory_wake_namespace"><code>AI_MEMORY_WAKE_NAMESPACE</code></h3>
+<p><strong>Purpose</strong>: The namespace the row landed in.</p>
+<p><strong>Values</strong>: A namespace name.</p>
+<p><strong>Default</strong>: Empty when the wake names no row.</p>
+<p><strong>Security</strong>: Wire-sourced; treat it as untrusted text.</p>
+<h3 id="ai_memory_wake_sender"><code>AI_MEMORY_WAKE_SENDER</code></h3>
+<p><strong>Purpose</strong>: The agent that wrote the row.</p>
+<p><strong>Values</strong>: An agent id.</p>
+<p><strong>Default</strong>: Empty when the wake names no row.</p>
+<p><strong>Security</strong>: Wire-sourced; confirm the sender from the stored row, not from this value.</p>
+<h3 id="ai_memory_wake_digest"><code>AI_MEMORY_WAKE_DIGEST</code></h3>
+<p><strong>Purpose</strong>: The SHA-256 of the message body, so the hook can verify what it reads.</p>
+<p><strong>Values</strong>: Lowercase hex.</p>
+<p><strong>Default</strong>: Empty when the wake names no row.</p>
+<p><strong>Security</strong>: It is the digest, never the body; compare it with the SHA-256 of the body read from the inbox.</p>
+<h3 id="ai_memory_wake_seq"><code>AI_MEMORY_WAKE_SEQ</code></h3>
+<p><strong>Purpose</strong>: The producer&#x27;s wake watermark when the wake was minted.</p>
+<p><strong>Values</strong>: A non-negative integer.</p>
+<p><strong>Default</strong>: <code>0</code> when the wake names no row.</p>
+<p><strong>Security</strong>: Ordering metadata only.</p>
+<h3 id="ai_memory_wake_missed"><code>AI_MEMORY_WAKE_MISSED</code></h3>
+<p><strong>Purpose</strong>: How many wakes this listener did not see.</p>
+<p><strong>Values</strong>: A non-negative integer, clamped to 65,536.</p>
+<p><strong>Default</strong>: <code>0</code>.</p>
+<p><strong>Security</strong>: Not a count across a producer restart or eviction (the watermark rebases); rely only on a value above zero (reason <code>gap</code>) and catch up from the inbox.</p>
+<h3 id="ai_memory_wake_pending"><code>AI_MEMORY_WAKE_PENDING</code></h3>
+<p><strong>Purpose</strong>: How many wakes the hub coalesced while the listener was offline.</p>
+<p><strong>Values</strong>: A non-negative integer.</p>
+<p><strong>Default</strong>: <code>0</code>.</p>
+<p><strong>Security</strong>: Metadata only.</p>
+<h3 id="ai_memory_wake_inbox_count"><code>AI_MEMORY_WAKE_INBOX_COUNT</code></h3>
+<p><strong>Purpose</strong>: How many messages the listener&#x27;s catch-up inbox read returned.</p>
+<p><strong>Values</strong>: A non-negative integer.</p>
+<p><strong>Default</strong>: <code>0</code>.</p>
+<p><strong>Security</strong>: Metadata only.</p>
+</main>
+<footer>Generated from <code>docs/a2a/configuration.md</code> by <code>scripts/render-a2a-docs.py</code>; edit the Markdown, not this page.</footer>
+</body>
+</html>

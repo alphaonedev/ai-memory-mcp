@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A2A helper tools | ai-memory</title>
+<meta name="description" content="ai-memory agent-to-agent documentation: every MCP tool, HTTP route, CLI verb and setting of the A2A surface, with security notes and vendor-neutral wiring guides.">
+<style>
+:root{color-scheme:light dark;--fg:#1d1f23;--bg:#ffffff;--muted:#5b6270;--line:#d9dde3;--code:#f3f5f8;--link:#0a58ca}
+@media (prefers-color-scheme:dark){:root{--fg:#e6e8eb;--bg:#14161a;--muted:#a3aab5;--line:#30343b;--code:#1f2228;--link:#7fb0ff}}
+*{box-sizing:border-box}
+body{margin:0;color:var(--fg);background:var(--bg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+a{color:var(--link)}
+nav{border-bottom:1px solid var(--line);padding:.6rem 1.25rem;display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.92rem}
+nav a{text-decoration:none}
+nav a[aria-current]{font-weight:700;color:var(--fg)}
+header.hero{padding:2rem 1.25rem 1rem;max-width:72rem;margin:0 auto}
+header.hero h1{margin:0;font-size:2rem;line-height:1.25}
+main{display:block;max-width:72rem;margin:0 auto;padding:0 1.25rem 3rem}
+h2{margin-top:2.4rem;border-bottom:1px solid var(--line);padding-bottom:.3rem}
+h3{margin-top:2rem}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:.9em}
+code{background:var(--code);padding:.1em .3em;border-radius:4px}
+pre{background:var(--code);padding:.9rem 1rem;border-radius:6px;overflow-x:auto;line-height:1.45}
+pre code{background:none;padding:0}
+table{border-collapse:collapse;display:block;overflow-x:auto;margin:1rem 0}
+th,td{border:1px solid var(--line);padding:.35rem .6rem;text-align:left;vertical-align:top}
+th{background:var(--code)}
+blockquote{margin:1rem 0;padding:.2rem 1rem;border-left:4px solid var(--line);color:var(--muted)}
+footer{border-top:1px solid var(--line);padding:1rem 1.25rem;color:var(--muted);font-size:.85rem;text-align:center}
+</style>
+</head>
+<body>
+<nav aria-label="A2A documentation">
+<a href="../index.html">ai-memory</a>
+<a href="../a2a-messaging.html">A2A messaging</a>
+<a href="index.html">Agent-to-agent (A2A) documentation</a>
+<a href="cli-verbs.html">A2A CLI verbs reference</a>
+<a href="configuration.html">A2A configuration</a>
+<a href="helper-tools.html" aria-current="page">A2A helper tools</a>
+<a href="howto.html">Wiring any agent to A2A</a>
+<a href="http-routes.html">A2A HTTP routes reference</a>
+<a href="mcp-tools.html">A2A MCP tools reference</a>
+<a href="security.html">A2A security notes</a>
+</nav>
+<header class="hero"><h1>A2A helper tools</h1></header>
+<main>
+<blockquote><p><strong>Status: planned interface.</strong> The helper tools are being moved into this repository as a Python package, <code>tools/a2a/</code>, by issue #10784 (a separate change). Until that package and its <code>tools/a2a/README.md</code> merge, this page describes the agreed design and is not a reference for shipped behaviour. The coverage gate will require one documented section per helper tool as soon as helper tools appear in the manifest. The built-in surfaces in the <a href="index.html">reference pages</a> are available today and are the supported way to send and receive.</p></blockquote>
+<p>Back to the <a href="index.html">overview</a>.</p>
+<h2 id="what-the-helpers-are-for">What the helpers are for</h2>
+<p>Agents that run inside a terminal or a hosted runtime often cannot call MCP tools unprompted. The helpers close that gap: they notice that a message has arrived, decide whether the agent is ready, and hand the message over. They add no storage or signing of their own; every send and read goes through the <code>ai-memory</code> CLI or HTTP API documented in this set.</p>
+<p>The bash sender used previously is replaced by <code>ai-memory notify</code> (<a href="cli-verbs.html">CLI verbs</a>).</p>
+<h2 id="design-rules">Design rules</h2>
+<ol><li><strong>No deployment values in tracked source.</strong> No host name, path, agent id, address, port, key or token appears in the package or its tests. Everything comes from configuration or the environment.</li><li><strong>No vendor, multiplexer or host dependence.</strong> Delivery goes through a <code>Transport</code> interface. Agent behaviour comes from a profile table, not code.</li><li><strong>Fail safe.</strong> If the optional triage step is unavailable or unsure, the message is delivered.</li><li><strong>Documented and gated.</strong> Every helper tool has a section here and in the manifest, and the coverage gate fails when one is added without it.</li></ol>
+<h2 id="configuration">Configuration</h2>
+<p>The package reads one configuration file whose path is given by an argument or by an environment variable. Planned keys are listed below as a design table; names may change before the package merges, and the package README is authoritative once it exists.</p>
+<table>
+<thead><tr><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>agent_id</code></td><td>The id this helper acts as. Not tracked in source; supplied per deployment.</td></tr>
+<tr><td><code>transport</code></td><td>Which transport to use: <code>tmux-local</code>, <code>tmux-ssh</code>, <code>file-channel</code>, <code>stdout</code> or <code>webhook</code>.</td></tr>
+<tr><td><code>profile</code></td><td>Name of the agent profile to apply.</td></tr>
+<tr><td><code>poll_interval</code></td><td>Backstop poll in seconds. Must not exceed the 60 seconds the wake plane allows.</td></tr>
+<tr><td><code>triage</code></td><td>Optional: command that classifies a message as <code>deliver</code> or <code>hold</code>. Absent means deliver everything.</td></tr>
+<tr><td><code>profiles</code></td><td>The profile table (below), or a path to a file that holds it.</td></tr>
+</tbody></table>
+<p>Secrets are never keys of this file. See <a href="security.html">Security</a>.</p>
+<h2 id="transports">Transports</h2>
+<p>A transport is a small object with three operations:</p>
+<table>
+<thead><tr><th>Operation</th><th>Contract</th></tr></thead>
+<tbody>
+<tr><td><code>send(text)</code></td><td>Put the text in front of the agent. Returns success or a reason for failure.</td></tr>
+<tr><td><code>is_idle()</code></td><td>True when the agent is ready for input. Unknown counts as not idle, and the caller retries with a bound.</td></tr>
+<tr><td><code>capture()</code></td><td>Return the recent output of the agent, for idle detection and diagnostics.</td></tr>
+</tbody></table>
+<p>Planned implementations:</p>
+<table>
+<thead><tr><th>Transport</th><th>Delivers by</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td><code>tmux-local</code></td><td>Typing into a local terminal multiplexer pane.</td><td>Needs the multiplexer on the same host.</td></tr>
+<tr><td><code>tmux-ssh</code></td><td>The same, through a remote shell.</td><td>The remote address comes from configuration; keys come from the usual agent forwarding, never from this package.</td></tr>
+<tr><td><code>file-channel</code></td><td>Appending to a file the agent watches.</td><td>Works for any runtime that can read a file.</td></tr>
+<tr><td><code>stdout</code></td><td>Printing to standard output.</td><td>For a supervising process that forwards the text itself.</td></tr>
+<tr><td><code>webhook</code></td><td>An HTTPS call to a URL from configuration.</td><td>Sign the call; never put the secret in the URL.</td></tr>
+</tbody></table>
+<p>To add a transport, implement the three operations, register it by name, and add a test that fakes the underlying channel. Keep the transport free of ai-memory logic: it moves text, nothing else.</p>
+<h2 id="agent-profiles">Agent profiles</h2>
+<p>A profile describes one kind of agent so the helper can tell when to deliver. It is data, loaded from configuration:</p>
+<table>
+<thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>name</code></td><td>Profile name.</td></tr>
+<tr><td><code>busy_patterns</code></td><td>Regular expressions that, when they match the captured output, mean the agent is working.</td></tr>
+<tr><td><code>prompt_patterns</code></td><td>Regular expressions that mean the agent is waiting for input.</td></tr>
+<tr><td><code>submit</code></td><td>How to submit text after sending it (for example a key name).</td></tr>
+<tr><td><code>settle_seconds</code></td><td>How long output must be quiet before the agent counts as idle.</td></tr>
+</tbody></table>
+<p>Rules for authoring a profile: patterns must be anchored and bounded so they cannot cost more than linear time on the captured text; an unmatched capture means not idle; test the profile against recorded captures of your agent in both states.</p>
+<h2 id="triage-hook">Triage hook</h2>
+<p>The optional triage step receives message metadata and returns <code>deliver</code> or <code>hold</code>. It must never block delivery for long: on a timeout, an error or an unclear answer the helper delivers. Triage is for reducing noise, not for security decisions.</p>
+<h2 id="planned-tools">Planned tools</h2>
+<p>The package is expected to provide a watcher that waits for wakes and delivers, a one-shot sender, and a status check. Their names and options will be documented here, one section each, when the package merges.</p>
+</main>
+<footer>Generated from <code>docs/a2a/helper-tools.md</code> by <code>scripts/render-a2a-docs.py</code>; edit the Markdown, not this page.</footer>
+</body>
+</html>

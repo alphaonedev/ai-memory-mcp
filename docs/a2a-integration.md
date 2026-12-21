@@ -626,3 +626,7 @@ in the API reference.
 Continue with the [CLI reference](CLI_REFERENCE.md),
 [messaging atlas](a2a-messaging.html), and
 [protocol home](https://alphaonedev.github.io/rust-a2a/).
+
+Every A2A MCP tool, HTTP route and CLI verb is documented in the
+[A2A reference set](a2a/index.md), with a [vendor-neutral wiring guide](a2a/howto.md)
+and [security notes](a2a/security.md).
