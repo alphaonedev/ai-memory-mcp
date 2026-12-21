@@ -2449,3 +2449,14 @@ ruling, ratified under adversarial review.
 - path: src/federation/peer.rs
 - path: src/federation/tests/config_and_mtls.rs
 - path: src/handlers/federation_signing_check/sal_boundary_961_tests.rs
+
+### Amendment 2026-12-21
+
+- id: AI_MEMORY_FED_DLQ_DEPTH_WARN_THRESHOLD
+- id: AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED
+- id: AI_MEMORY_FED_REQUIRE_SIGNAL_SIG
+- id: AI_MEMORY_FED_REQUIRE_WRITE_SIG
+- path: src/federation/push_dlq/replay.rs
+- path: src/handlers/federation_receive/attestation.rs
+- path: src/handlers/federation_receive/push_mutations.rs
+- path: src/handlers/federation_signing_check/push_governance.rs

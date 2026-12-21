@@ -233,17 +233,10 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
                 let _ = sink.bump_dlq_attempt(row.id, &reason).await;
                 if !LEGACY_PEER_ID_WARNED.swap(true, Ordering::Relaxed) {
                     let (row_id, peer_id, memory_id) = (row.id, &row.peer_id, &row.memory_id);
-                    let m = lazy_fmt(|f| {
-                        write!(
-                            f,
-                            "{M_12A}{row_id}{M_12B}{peer_id}{M_12C}{MAX_REPLAY_ATTEMPTS}{M_12D}"
-                        )
-                    });
-                    tracing::warn!(target: T, row_id, %peer_id, %memory_id, "{m}");
+                    tracing::warn!(target: T, row_id, %peer_id, %memory_id, "{M_12A}{row_id}{M_12B}{peer_id}{M_12C}{MAX_REPLAY_ATTEMPTS}{M_12D}");
                 } else {
                     let (row_id, peer_id, memory_id) = (row.id, &row.peer_id, &row.memory_id);
-                    let m = lazy_fmt(|f| write!(f, "{M_13A}{row_id}{M_13B}{peer_id}{M_13C}"));
-                    tracing::debug!(target: T, row_id, %peer_id, %memory_id, "{m}");
+                    tracing::debug!(target: T, row_id, %peer_id, %memory_id, "{M_13A}{row_id}{M_13B}{peer_id}{M_13C}");
                 }
             } else {
                 let _ = sink
@@ -290,13 +283,7 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
                     }
                     let (row_id, memory_id, peer_id, failed_at) =
                         (row.id, &row.memory_id, &row.peer_id, &row.failed_at);
-                    let m = lazy_fmt(|f| {
-                        write!(
-                            f,
-                            "{M_16A}{memory_id}{M_16B}{failed_at}{M_16C}{peer_id}{M_16D}"
-                        )
-                    });
-                    tracing::warn!(target: T, row_id, %memory_id, %peer_id, %failed_at, "{m}");
+                    tracing::warn!(target: T, row_id, %memory_id, %peer_id, %failed_at, "{M_16A}{memory_id}{M_16B}{failed_at}{M_16C}{peer_id}{M_16D}");
                     continue;
                 }
                 Ok(false) => {}
@@ -388,19 +375,12 @@ pub async fn replay_once(config: &FederationConfig, sink: &dyn FederationDlqSink
                 match sink.mark_dlq_row_replayed(row.id, row.attempt_count).await {
                     Ok(true) => {
                         let (row_id, memory_id, peer_id) = (row.id, &row.memory_id, &row.peer_id);
-                        let m = lazy_fmt(|f| {
-                            write!(
-                                f,
-                                "{M_PEER}{peer_id}{M_21B}{memory_id}{M_21C}{row_id}{M_21D}"
-                            )
-                        });
-                        tracing::info!(target: T, row_id, %memory_id, %peer_id, "{m}");
+                        tracing::info!(target: T, row_id, %memory_id, %peer_id, "{M_PEER}{peer_id}{M_21B}{memory_id}{M_21C}{row_id}{M_21D}");
                     }
                     Ok(false) => {
                         let (row_id, peer_id, attempt_count) =
                             (row.id, &row.peer_id, row.attempt_count);
-                        let m = lazy_fmt(|f| write!(f, "{M_PEER}{peer_id}{M_22B}{row_id}{M_22C}"));
-                        tracing::warn!(target: T, row_id, %peer_id, attempt_count, "{m}");
+                        tracing::warn!(target: T, row_id, %peer_id, attempt_count, "{M_PEER}{peer_id}{M_22B}{row_id}{M_22C}");
                     }
                     Err(e) => {
                         let (r, p) = (row.id, &row.peer_id);
@@ -635,18 +615,6 @@ async fn refresh_depth_gauge(sink: &dyn FederationDlqSink) {
 
 const T: &str = PUSH_DLQ_TRACE_TARGET;
 
-struct LazyFmt<F>(F);
-
-impl<F: Fn(&mut std::fmt::Formatter<'_>) -> std::fmt::Result> std::fmt::Display for LazyFmt<F> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        (self.0)(f)
-    }
-}
-
-fn lazy_fmt<F: Fn(&mut std::fmt::Formatter<'_>) -> std::fmt::Result>(f: F) -> LazyFmt<F> {
-    LazyFmt(f)
-}
-
 fn log_quarantined(row: &FederationPushDlqRow, cause: &str) {
     let (row_id, peer_id, memory_id) = (row.id, &row.peer_id, &row.memory_id);
     if cause == "quota" {
@@ -658,13 +626,7 @@ fn log_quarantined(row: &FederationPushDlqRow, cause: &str) {
         tracing::warn!(target: T, row_id, %peer_id, %memory_id, cause, "{M_ROW}{row_id}{M_10B}");
     } else {
         let attempt_count = row.attempt_count;
-        let m = lazy_fmt(|f| {
-            write!(
-                f,
-                "{M_ROW}{row_id}{M_11B}{attempt_count}{M_11C}{MAX_REPLAY_ATTEMPTS}{M_11D}{cause}{M_11E}"
-            )
-        });
-        tracing::warn!(target: T, row_id, %peer_id, %memory_id, attempt_count, cause, "{m}");
+        tracing::warn!(target: T, row_id, %peer_id, %memory_id, attempt_count, cause, "{M_ROW}{row_id}{M_11B}{attempt_count}{M_11C}{MAX_REPLAY_ATTEMPTS}{M_11D}{cause}{M_11E}");
     }
 }
 
