@@ -263,6 +263,13 @@ pub fn pg_adapter_sources() -> Vec<PgSource> {
         );
     }
     for name in &loaded {
+        let is_child_test_mod = name.ends_with("_tests")
+            && out.iter().any(|s| {
+                s.rel != PG_ROOT_REL && s.text.contains(&format!("#[cfg(test)]\nmod {name};"))
+            });
+        if is_child_test_mod {
+            continue;
+        }
         assert!(
             dir_declared.contains(name),
             "pg_sources: {PG_CHILD_DIR_REL}/{name}.rs is not declared by \

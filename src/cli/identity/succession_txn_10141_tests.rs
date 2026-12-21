@@ -73,7 +73,7 @@ const RATCHET_ALLOWED_ARMING_FILES: &[&str] = &[
     "src/storage/row_attest/sqlite/txn_arm.rs",
     "src/storage/row_attest/sqlite/verify_and_snapshot.rs",
     "src/storage/connection.rs",
-    "src/identity/session_signer.rs",
+    "src/storage/session_signer.rs",
     "src/cli/identity.rs",
     "src/storage/recovery_rebind/execute_and_verify.rs",
 ];
