@@ -1,0 +1,11 @@
+{
+ "excluded": {
+  "tests": "the invariant suite itself; its fixtures are fake hosts, ids and tokens by design",
+  "examples": "documented example configuration and profiles; placeholder values a user replaces",
+  "README.md": "the config schema and worked examples for each transport; documentation, not code"
+ },
+ "ignored_dir_names": {
+  "__pycache__": "bytecode cache written by the interpreter; never tracked (gitignored)"
+ },
+ "files": {}
+}
