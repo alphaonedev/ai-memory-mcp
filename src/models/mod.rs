@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod action;
+pub mod attest_rank;
 pub mod audit;
 pub mod audit_stage;
 pub mod capture_turn;
@@ -17,6 +18,7 @@ pub mod fts_integrity_status;
 pub mod layer_consts;
 pub mod link;
 pub mod mcp_names;
+pub mod mcp_site_labels;
 pub mod memory;
 pub mod memory_delta;
 pub mod namespace;

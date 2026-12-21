@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::curator::reports::{
+use crate::store::sal_curator_reports::{
     PRUNE_CHUNK_ROWS, PRUNE_MAX_CHUNKS, PRUNE_MAX_DAYS, PruneReport, ROLLUP_MAX_ROWS_PER_DAY,
     daily_rollup_memory,
 };
@@ -33,11 +33,11 @@ impl PostgresStore {
         if !ctx.bypass_visibility {
             return Err(StoreError::PermissionDenied {
                 action: "prune_curator_reports".to_string(),
-                target: crate::autonomy::CURATOR_REPORTS_NAMESPACE.to_string(),
+                target: crate::models::layer_consts::CURATOR_REPORTS_NAMESPACE.to_string(),
                 reason: "admin context required".to_string(),
             });
         }
-        let ns = crate::autonomy::CURATOR_REPORTS_NAMESPACE;
+        let ns = crate::models::layer_consts::CURATOR_REPORTS_NAMESPACE;
         // The backlog marker is the TIER, not a NULL expiry — see
         // `curator::reports::backlog_marker_tier`: `db::insert` backfills the
         // tier default (#1466), so legacy report rows carry `created_at + 7d`
@@ -155,7 +155,10 @@ impl PostgresStore {
                                     ORDER BY id LIMIT $3)",
                 )
                 .bind(ns)
-                .bind(i32::try_from(crate::autonomy::CURATOR_REPORT_TTL_HOURS).unwrap_or(i32::MAX))
+                .bind(
+                    i32::try_from(crate::store::sal_curator_reports::CURATOR_REPORT_TTL_HOURS)
+                        .unwrap_or(i32::MAX),
+                )
                 .bind(i64::try_from(PRUNE_CHUNK_ROWS).unwrap_or(i64::MAX))
                 .bind(&day)
                 .bind(short)

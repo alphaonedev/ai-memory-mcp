@@ -35,7 +35,6 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("atomisation/mod.rs", "write_atom", 1),
     ("confidence/decay.rs", "apply_decay_touch", 1),
     ("corroboration/mod.rs", "corroborate_sqlite", 1),
-    ("curator/reports.rs", "stamp_backlog_chunk", 1),
     (
         "federation/inbound_taint.rs",
         "stamp_inbound_contaminated_sqlite",
@@ -49,6 +48,11 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("handlers/memories/promote.rs", "promote_memory", 1),
     ("identity/session_signer_funnel.rs", "seal_stored_row", 1),
     ("storage/consolidate_dest.rs", "CONSOLIDATE_UPSERT_SQL", 1),
+    (
+        "storage/curator_reports_sqlite.rs",
+        "stamp_backlog_chunk",
+        1,
+    ),
     (
         "storage/decontaminate.rs",
         "decontaminate_subtree_write_sqlite",

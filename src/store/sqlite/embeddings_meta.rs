@@ -341,7 +341,7 @@ impl SqliteStore {
             });
         }
         self.with_write(move |conn| {
-            crate::curator::reports::prune_reports(conn, apply).map_err(box_err)
+            crate::storage::curator_reports_sqlite::prune_reports(conn, apply).map_err(box_err)
         })
         .await
     }

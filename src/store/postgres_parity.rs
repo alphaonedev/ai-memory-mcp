@@ -41,11 +41,11 @@ use crate::store::postgres::{
     MEMORY_READ_COLUMNS, PgSignedEventInsert, READ_ATTEST_LEVEL, READ_CREATED_AT, READ_TARGET_ID,
     pg_append_signed_event_with_chain_in_tx, pg_purge_dlq_dedup_in_tx, to_store_err,
 };
+use crate::store::sal_transcript::{Transcript, ZSTD_LEVEL, zstd_compress, zstd_decompress};
 use crate::store::{
     BoxBackendError, CallerContext, OutboundReflectsOn, ReflectionExportBundle,
     ReplayTranscriptEntry, StoreError, StoreResult,
 };
-use crate::transcripts::storage::{Transcript, ZSTD_LEVEL, zstd_compress, zstd_decompress};
 
 type PgTx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 

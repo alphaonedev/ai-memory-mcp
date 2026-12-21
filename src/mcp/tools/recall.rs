@@ -276,8 +276,6 @@ pub async fn handle_recall_with_pre_recall_hook(
     )
 }
 
-#[cfg(feature = "sal-postgres")]
-pub(crate) use super::recall_decorate::attest_rank;
 pub use super::recall_decorate::decorate_memory_many;
 #[cfg(feature = "sal")]
 pub(crate) use super::recall_decorate::latest_link_attest_level_many;

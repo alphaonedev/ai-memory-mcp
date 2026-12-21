@@ -241,7 +241,7 @@ impl PostgresStore {
         .bind(&now)
         .execute(&mut *tx)
         .await
-        .map_err(|e| to_store_err(crate::handlers::BIND_AGENT_PUBKEY_ACTION, e))?;
+        .map_err(|e| to_store_err(crate::models::layer_consts::BIND_AGENT_PUBKEY_ACTION, e))?;
         if crate::config::append_only_enabled() {
             let (mid,): (String,) = sqlx::query_as(SQL_SELECT_ID_BY_NS_TITLE)
                 .bind(AGENTS_NAMESPACE)
@@ -792,7 +792,7 @@ impl PostgresStore {
         .bind(now_dt)
         .fetch_all(&self.pool)
         .await
-        .map_err(|e| to_store_err(crate::mcp::error_text::site::LIST_AGENTS, e))?;
+        .map_err(|e| to_store_err(crate::models::mcp_site_labels::LIST_AGENTS, e))?;
 
         let mut agents = Vec::with_capacity(rows.len());
         for r in &rows {
