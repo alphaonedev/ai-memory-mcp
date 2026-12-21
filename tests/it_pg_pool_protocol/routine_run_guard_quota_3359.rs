@@ -165,7 +165,7 @@ fn sqlite_valid_routine_matches_direct_charge_and_field_limits() {
 fn sqlite_routine_quota_exhaustion_rolls_back_earlier_charge_and_action() {
     let conn = ai_memory::storage::open(std::path::Path::new(":memory:")).expect("database");
     let r = routine(valid_template());
-    ai_memory::quotas::check_and_record_storage_only(&conn, ACTOR, &r.namespace, 0)
+    ai_memory::storage::quotas_sqlite::check_and_record_storage_only(&conn, ACTOR, &r.namespace, 0)
         .expect("quota row");
     for cap in [0, 13] {
         conn.execute("UPDATE agent_quotas SET max_storage_bytes = ?1", [cap])

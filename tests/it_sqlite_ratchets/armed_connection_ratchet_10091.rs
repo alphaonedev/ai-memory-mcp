@@ -155,7 +155,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ),
     ("src/storage/connection.rs", 4, 6, WHY_FUNNEL),
     ("src/storage/embed_skip.rs", 0, 2, WHY_TEST_FIXTURE),
-    ("src/storage/escalation_deferral.rs", 0, 1, WHY_TEST_FIXTURE),
+    (
+        "src/storage/escalation_deferral_tests.rs",
+        1,
+        1,
+        WHY_TEST_FILE,
+    ),
     (
         "src/storage/escalation_frame_reporting_8184_tests.rs",
         8,

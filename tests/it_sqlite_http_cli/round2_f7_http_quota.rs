@@ -147,7 +147,7 @@ fn read_quota_count(db_path: &Path, agent_id: &str) -> i64 {
     // aggregate rollup (sum across namespaces) preserves the pre-#1156
     // counter shape this test pins.
     let conn = Connection::open(db_path).expect("open for quota read");
-    ai_memory::quotas::get_aggregate_status(&conn, agent_id)
+    ai_memory::storage::quotas_sqlite::get_aggregate_status(&conn, agent_id)
         .expect("quota row")
         .current_memories_today
 }
@@ -217,7 +217,7 @@ async fn http_post_memories_quota_storage_bytes_advance() {
 
     let conn = Connection::open(&db_path).unwrap();
     // v0.7.0 #1156 — aggregate rollup preserves pre-#1156 wire shape.
-    let status = ai_memory::quotas::get_aggregate_status(&conn, agent_id).unwrap();
+    let status = ai_memory::storage::quotas_sqlite::get_aggregate_status(&conn, agent_id).unwrap();
     assert_eq!(status.current_memories_today, 1);
     assert!(
         status.current_storage_bytes > 0,

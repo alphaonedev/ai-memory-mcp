@@ -498,7 +498,7 @@ pub async fn create_link(
     // memory's namespace (the per-namespace v50 accounting row), same
     // anchor the MCP path uses.
     if !caller.is_empty() {
-        if let Err(e) = crate::quotas::check_and_record(
+        if let Err(e) = crate::storage::quotas_sqlite::check_and_record(
             &lock.0,
             &caller,
             &source_mem.namespace,

@@ -515,7 +515,9 @@ pub fn run_mcp_server(
                 );
                 // #3429 (sibling of #1991) — audit into the store this MCP
                 // process actually opened (`db_path`).
-                crate::egress::refuse_inference_egress_audited(db_path, class, &target, &reason);
+                crate::storage::egress_audit::refuse_inference_egress_audited(
+                    db_path, class, &target, &reason,
+                );
                 (true, None)
             }
             Err(crate::egress::EgressDecision::Allow) => (false, None),

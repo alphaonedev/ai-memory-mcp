@@ -219,7 +219,8 @@ where
         + 'static,
     Fut: std::future::Future<Output = Result<()>> + Send + 'static,
 {
-    crate::config::shape::detector::enforce_pre_open(None, Some((!peers.is_empty(), None)))?;
+    let peer_report = crate::federation::peer_posture::observe(Some((!peers.is_empty(), None)));
+    crate::config::shape::detector::enforce_pre_open(None, &peer_report)?;
     for peer in &peers {
         crate::tls::validate_peer_url_scheme(peer).map_err(|e| anyhow::anyhow!("{e}"))?;
     }

@@ -309,9 +309,10 @@ fn create_seq_mark(mark: &Path, value: u64) -> Result<SeqMark> {
     // failure is "written, not confirmed durable" (the complete new mark is in
     // place and stays), never swallowed: the audit sink does not open on a
     // mark a crash could roll back (fail closed).
-    crate::storage::snapshot_file::require_durable(
-        crate::storage::snapshot_file::sync_parent_dir(mark, "audit sequence high-water"),
-    )?;
+    crate::models::fs_durability::require_durable(crate::models::fs_durability::sync_parent_dir(
+        mark,
+        "audit sequence high-water",
+    ))?;
     let file = OpenOptions::new()
         .read(true)
         .write(true)

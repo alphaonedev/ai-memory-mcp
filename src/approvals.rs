@@ -334,7 +334,9 @@ pub mod signed {
         ESCALATED_FROM_RULE_KEY, ESCALATION_REASON_KEY, GateVerdict, REQUIRES_SIGNED_APPROVAL_KEY,
         evaluate_signed_approval_gate, namespace_requires_signed_approval,
         parse_presented_approvals, pending_requires_signed_approval, record_quorum_event,
-        route_escalation_to_approval_gate,
+    };
+    pub(crate) use super::signed_gate::{
+        EscalationDeferrer, EscalationIntent, route_escalation_to_approval_gate_with,
     };
     pub use super::signed_quorum::{
         APPROVAL_DOMAIN, APPROVAL_THRESHOLD_ENV, APPROVER_PUBKEYS_ENV, QuorumError, QuorumMet,

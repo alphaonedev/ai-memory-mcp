@@ -387,7 +387,7 @@ impl FileScopeKeyStore {
     fn write_record(
         &self,
         record: &ScopeKeyRecord,
-    ) -> Result<crate::storage::snapshot_file::Durability> {
+    ) -> Result<crate::models::fs_durability::Durability> {
         let path = self.record_path(&record.namespace, record.epoch);
         crate::identity::keypair::ensure_parent(&path)?;
         crate::identity::keypair::enforce_key_path_chain_secure(&self.key_dir, &path)?;
@@ -550,7 +550,7 @@ impl FileScopeKeyStore {
         // #10214: a record written but not confirmed durable is on disk, so
         // the commit runs to its end (every record, the audit line, the
         // cache) and then reports each such record.
-        let mut report = crate::storage::snapshot_file::NotDurableReport::new();
+        let mut report = crate::models::fs_durability::NotDurableReport::new();
         for record in records {
             report.note(self.write_record(record)?);
             ledger.put_record((*record).clone());

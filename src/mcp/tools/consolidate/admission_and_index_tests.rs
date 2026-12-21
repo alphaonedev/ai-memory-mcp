@@ -374,7 +374,7 @@ fn quota_refused_consolidation_leaves_the_vector_index_intact_4063() {
     let embedder = MockEmbedder::new_local().expect("mock embedder");
     let (ids, index) = warm_index_4063(&conn, ns, &embedder);
     // Exhaust the consolidator's daily write quota.
-    crate::quotas::get_status(&conn, QUOTA_AGENT_4063, ns).expect("quota row");
+    crate::storage::quotas_sqlite::get_status(&conn, QUOTA_AGENT_4063, ns).expect("quota row");
     conn.execute(
         "UPDATE agent_quotas SET max_memories_per_day = 0 WHERE agent_id = ?1 AND namespace = ?2",
         rusqlite::params![QUOTA_AGENT_4063, ns],

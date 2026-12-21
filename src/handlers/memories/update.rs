@@ -550,7 +550,7 @@ async fn update_memory_write(
                     &[&existing.title, &existing.content],
                     &[&existing.metadata],
                 );
-                match crate::quotas::charge_update_growth(
+                match crate::storage::quotas_sqlite::charge_update_growth(
                     &lock.0, &owner, &eff_ns, old_bytes, new_bytes,
                 ) {
                     Ok(0) => None,

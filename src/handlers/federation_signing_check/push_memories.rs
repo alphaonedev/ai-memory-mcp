@@ -342,7 +342,7 @@ pub(super) async fn apply_memories(
             // replication != authorship; the daily write-count charge
             // caused a cross-tenant DoS + the 429 DLQ storm). 5-agent vote
             // (memory 4d3ea1c5).
-            match crate::quotas::check_and_record_storage_only(
+            match crate::storage::quotas_sqlite::check_and_record_storage_only(
                 &conn.0,
                 &attribute_agent,
                 &mem.namespace,

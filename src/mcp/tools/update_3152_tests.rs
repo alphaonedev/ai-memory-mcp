@@ -53,7 +53,7 @@ fn fixture() -> Memory {
 }
 
 fn storage_bytes(conn: &rusqlite::Connection) -> i64 {
-    crate::quotas::get_status(conn, OWNER, NAMESPACE)
+    crate::storage::quotas_sqlite::get_status(conn, OWNER, NAMESPACE)
         .expect("quota status")
         .current_storage_bytes
 }

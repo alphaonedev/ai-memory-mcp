@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 
 use super::TXN_FRAMES;
-use crate::approvals::signed::route_escalation_to_approval_gate;
+use super::route_escalation_to_approval_gate;
 use crate::models::GovernedAction;
 use crate::storage::connection::WriteTxn;
 use crate::storage::escalation_deferral::{DeferredEscalation, defer_audit_anchor, is_deferred};

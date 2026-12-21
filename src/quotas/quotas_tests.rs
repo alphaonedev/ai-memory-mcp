@@ -4,6 +4,7 @@
 #![cfg(test)]
 
 use super::*;
+use crate::storage::quotas_sqlite::*;
 use rusqlite::Connection;
 
 pub(super) fn fresh_db() -> Connection {

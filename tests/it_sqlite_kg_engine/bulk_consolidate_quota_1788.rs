@@ -111,7 +111,7 @@ fn build_test_router() -> (axum::Router, std::path::PathBuf, SidecarTempFile) {
 fn seed_cap(db_path: &Path, agent_id: &str, namespace: &str, cap: i64) {
     let conn = Connection::open(db_path).expect("open for cap seed");
     // ensure_row via get_status creates the default row for this (agent, ns).
-    ai_memory::quotas::get_status(&conn, agent_id, namespace).expect("seed row");
+    ai_memory::storage::quotas_sqlite::get_status(&conn, agent_id, namespace).expect("seed row");
     conn.execute(
         "UPDATE agent_quotas SET max_memories_per_day = ?1 WHERE agent_id = ?2 AND namespace = ?3",
         params![cap, agent_id, namespace],
@@ -121,7 +121,7 @@ fn seed_cap(db_path: &Path, agent_id: &str, namespace: &str, cap: i64) {
 
 fn quota_count(db_path: &Path, agent_id: &str) -> i64 {
     let conn = Connection::open(db_path).expect("open for quota read");
-    ai_memory::quotas::get_aggregate_status(&conn, agent_id)
+    ai_memory::storage::quotas_sqlite::get_aggregate_status(&conn, agent_id)
         .expect("quota row")
         .current_memories_today
 }

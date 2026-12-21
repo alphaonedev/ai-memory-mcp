@@ -95,7 +95,7 @@ pub(crate) fn route_or_block_escalated_write(
     }
     // (3) route to the signed-approval gate.
     let escalated_payload = serde_json::to_value(mem).unwrap_or(serde_json::Value::Null);
-    match crate::approvals::signed::route_escalation_to_approval_gate(
+    match crate::storage::escalation_deferral::route_escalation_to_approval_gate(
         conn,
         crate::models::GovernedAction::Store,
         &mem.namespace,

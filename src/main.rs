@@ -270,7 +270,8 @@ fn main() -> Result<()> {
         // Daemon entry points announce an undeclared promotion on stderr;
         // one-shot verbs stay quiet (hooks capture stderr).
         let announce = argv.is_some();
-        ai_memory::config::shape::detector::assess_pre_runtime(&app_config, argv, announce)?;
+        let peers = ai_memory::federation::peer_posture::observe(argv);
+        ai_memory::config::shape::detector::assess_pre_runtime(&app_config, &peers, announce)?;
     }
 
     // #10749 — resolve and install the immutable `Arc<EffectivePolicy>` once

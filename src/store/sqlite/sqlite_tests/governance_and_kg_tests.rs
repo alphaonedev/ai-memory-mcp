@@ -129,7 +129,8 @@ async fn notify_refuses_sender_over_quota_without_writing_3358() {
     let namespace = crate::inbox_namespace(target);
     {
         let conn = store.state.lock().await;
-        quotas::get_status(&conn, &ctx.agent_id, &namespace).expect("seed quota row");
+        crate::storage::quotas_sqlite::get_status(&conn, &ctx.agent_id, &namespace)
+            .expect("seed quota row");
         conn.execute(
             "UPDATE agent_quotas SET max_memories_per_day = 0
              WHERE agent_id = ?1 AND namespace = ?2",
@@ -176,8 +177,12 @@ async fn notify_distinct_recipient_flood_is_bound_per_sender_4359() {
     let ctx = CallerContext::for_agent("flooder-4359");
     {
         let conn = store.state.lock().await;
-        quotas::get_status(&conn, &ctx.agent_id, quotas::NOTIFY_AGGREGATE_NAMESPACE)
-            .expect("seed aggregate row");
+        crate::storage::quotas_sqlite::get_status(
+            &conn,
+            &ctx.agent_id,
+            quotas::NOTIFY_AGGREGATE_NAMESPACE,
+        )
+        .expect("seed aggregate row");
         conn.execute(
             "UPDATE agent_quotas SET max_memories_per_day = 3
              WHERE agent_id = ?1 AND namespace = ?2",

@@ -1244,7 +1244,7 @@ fn handle_store_inner(
     // v0.7.0 #1156 — charge against the per-namespace accounting row
     // (the v50 PK extension). Per-namespace allotments hold even when
     // a single agent writes across many namespaces.
-    if let Err(e) = crate::quotas::check_and_record(
+    if let Err(e) = crate::storage::quotas_sqlite::check_and_record(
         conn,
         &agent_id,
         &mem.namespace,

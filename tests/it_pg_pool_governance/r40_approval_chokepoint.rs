@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex};
 use ai_memory::approvals::Decision;
 use ai_memory::approvals::signed::{
     SignedApproval, approval_signing_bytes, consume_execution_exemption, execution_exemption_cid,
-    register_execution_exemption, route_escalation_to_approval_gate,
+    register_execution_exemption,
 };
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 use ai_memory::models::{GovernedAction, Memory, Tier};
@@ -189,7 +189,7 @@ fn seed_escalated_store_pending(db_path: &std::path::Path, ns: &str, content: &s
         metadata: json!({ "agent_id": REQUESTER }),
         ..Memory::default()
     };
-    route_escalation_to_approval_gate(
+    ai_memory::storage::escalation_deferral::route_escalation_to_approval_gate(
         &conn,
         GovernedAction::Store,
         ns,
@@ -401,7 +401,7 @@ fn mcp_funnel_enforces_gate() {
         metadata: json!({ "agent_id": REQUESTER }),
         ..Memory::default()
     };
-    let pid = route_escalation_to_approval_gate(
+    let pid = ai_memory::storage::escalation_deferral::route_escalation_to_approval_gate(
         &conn,
         GovernedAction::Store,
         "mcp-a",

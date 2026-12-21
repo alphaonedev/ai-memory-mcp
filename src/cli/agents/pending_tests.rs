@@ -364,7 +364,7 @@ fn seed_escalated_store_pending_cli(db_path: &std::path::Path, ns: &str, content
         metadata: serde_json::json!({ "agent_id": "ai:worker" }),
         ..crate::models::Memory::default()
     };
-    crate::approvals::signed::route_escalation_to_approval_gate(
+    crate::storage::escalation_deferral::route_escalation_to_approval_gate(
         &conn,
         crate::models::GovernedAction::Store,
         ns,

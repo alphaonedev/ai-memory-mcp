@@ -462,7 +462,9 @@ pub async fn cmd_reembed(
                     EgressClass::InferenceEmbedding,
                     &resolved.url,
                 );
-                crate::egress::refuse_inference_egress_audited(db_path, class, &target, &reason);
+                crate::storage::egress_audit::refuse_inference_egress_audited(
+                    db_path, class, &target, &reason,
+                );
                 writeln!(
                     out.stderr,
                     "reembed: REFUSED — inference-plane egress refused for the embed endpoint \

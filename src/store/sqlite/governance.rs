@@ -436,7 +436,7 @@ impl SqliteStore {
         let agent_id = agent_id.to_string();
         self.with_write(move |conn| {
             let agent_id = agent_id.as_str();
-            quotas::get_aggregate_status(conn, agent_id).map_err(box_err)
+            crate::storage::quotas_sqlite::get_aggregate_status(conn, agent_id).map_err(box_err)
         })
         .await
     }
@@ -453,7 +453,7 @@ impl SqliteStore {
         self.with_write(move |conn| {
             let agent_id = agent_id.as_str();
             let namespace = namespace.as_str();
-            quotas::get_status(conn, agent_id, namespace).map_err(box_err)
+            crate::storage::quotas_sqlite::get_status(conn, agent_id, namespace).map_err(box_err)
         })
         .await
     }
@@ -481,7 +481,9 @@ impl SqliteStore {
         self.with_write(move |conn| {
             let owner = owner.as_str();
             let ns = ns.as_str();
-            match quotas::charge_update_growth(conn, owner, ns, old_bytes, new_bytes) {
+            match crate::storage::quotas_sqlite::charge_update_growth(
+                conn, owner, ns, old_bytes, new_bytes,
+            ) {
                 Ok(delta) => Ok(delta),
                 Err(quotas::QuotaCheckError::Quota(qe)) => Err(StoreError::QuotaExceeded {
                     agent_id: qe.agent_id,

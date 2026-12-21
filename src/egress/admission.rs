@@ -174,7 +174,7 @@ fn host_ip_literal(base_url: &str) -> Option<IpAddr> {
 /// sub-predicates (#3822 A4) so egress and the webhook guard share one
 /// specificity leg.
 fn addr_is_internal(ip: IpAddr) -> bool {
-    use crate::subscriptions::{
+    use crate::models::ip_classify::{
         is_cgnat, is_link_local_or_special, is_metadata_literal, is_rfc1918_or_ula, normalize_ip,
     };
     let ip = normalize_ip(ip);

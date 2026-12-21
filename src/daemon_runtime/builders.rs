@@ -227,7 +227,7 @@ pub async fn build_embedder(
                         mode.as_str()
                     );
                     // #1991 — audit against the operator-resolved `db_path`.
-                    crate::egress::refuse_inference_egress_audited(
+                    crate::storage::egress_audit::refuse_inference_egress_audited(
                         db_path, class, &target, &reason,
                     );
                     return None;
@@ -412,7 +412,9 @@ pub async fn build_llm_client(
                 );
                 // #1991 — audit against the operator-resolved `db_path` threaded
                 // from boot (honours `--db` / `AI_MEMORY_DB`).
-                crate::egress::refuse_inference_egress_audited(db_path, class, &target, &reason);
+                crate::storage::egress_audit::refuse_inference_egress_audited(
+                    db_path, class, &target, &reason,
+                );
                 return None;
             }
             Err(EgressDecision::Allow) => None,

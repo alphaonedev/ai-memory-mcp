@@ -82,3 +82,7 @@ pub const META_CONTENT_PRINCIPAL: &str = "content_principal";
 
 /// Test-seam env var to inject signal-handler installation failure (#4347).
 pub const TEST_FAIL_STOP_INSTALL_ENV: &str = "AI_MEMORY_TEST_FAIL_STOP_SIGNAL_INSTALL";
+
+/// Env knob gating the v1.0.0 R19/A3 (#1948) route-IN quarantine of
+/// provenance-less inbound federation-receive memory writes.
+pub const FED_QUARANTINE_UNATTRIBUTED_ENV: &str = "AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED";

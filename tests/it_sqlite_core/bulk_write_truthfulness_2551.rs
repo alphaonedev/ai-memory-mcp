@@ -422,7 +422,7 @@ async fn bulk_total_rejection_is_not_200_2588() {
     // Seed the (agent, namespace) quota row, then close the cap entirely.
     {
         let conn = Connection::open(&db_path).expect("open");
-        ai_memory::quotas::get_status(&conn, AGENT, ns).expect("seed row");
+        ai_memory::storage::quotas_sqlite::get_status(&conn, AGENT, ns).expect("seed row");
         conn.execute(
             "UPDATE agent_quotas SET max_memories_per_day = 0 \
              WHERE agent_id = ?1 AND namespace = ?2",
@@ -467,7 +467,7 @@ async fn bulk_partial_fill_is_207_2588() {
     let ns = "partial-2588";
     {
         let conn = Connection::open(&db_path).expect("open");
-        ai_memory::quotas::get_status(&conn, AGENT, ns).expect("seed row");
+        ai_memory::storage::quotas_sqlite::get_status(&conn, AGENT, ns).expect("seed row");
         conn.execute(
             "UPDATE agent_quotas SET max_memories_per_day = 1 \
              WHERE agent_id = ?1 AND namespace = ?2",

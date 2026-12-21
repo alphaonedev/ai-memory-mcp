@@ -86,7 +86,7 @@ midnight from the K8 sweep loop wired into
 `day_started_at` is no longer today, and bumps `day_started_at` to
 the new bucket. `current_storage_bytes` is never zeroed.
 
-Inline roll-over: [`check_and_record`](../src/quotas.rs)
+Inline roll-over: [`check_and_record`](../src/storage/quotas_sqlite.rs)
 also performs an inline
 daily-bucket roll inside the `BEGIN IMMEDIATE` transaction so the
 per-write quota stays honest even if the sweeper hasn't fired yet.
@@ -94,7 +94,7 @@ Pinned by [`tests/k8_daily_reset.rs`](../tests/k8_daily_reset.rs).
 
 ## Enforcement semantics
 
-Every `memory_store` / `memory_link` write calls [`check_and_record`](../src/quotas.rs)
+Every `memory_store` / `memory_link` write calls [`check_and_record`](../src/storage/quotas_sqlite.rs)
 inside a `BEGIN IMMEDIATE`
 SQLite transaction. The transaction acquires a `RESERVED` lock on the
 database at the start, serializing every other would-be writer until

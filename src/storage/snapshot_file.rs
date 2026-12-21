@@ -65,11 +65,13 @@ pub(super) fn vacuum_into_private(
     require_durable(durability)
 }
 
-#[cfg(test)]
-pub(crate) use crate::models::snapshot_durability::KEPT_ON_DISK_NOTE;
-pub(crate) use crate::models::snapshot_durability::{
-    Durability, NotDurable, NotDurableReport, require_durable,
+pub(crate) use crate::models::fs_durability::{
+    Durability, NoFollowStage, NotDurable, NotDurableReport, PublishAt, inspect_io_err,
+    open_new_private_io, refuse_occupied, refuse_symlink, require_durable, stage_beside,
+    stage_in_private_dir, symlink_refusal, sync_dir, sync_parent_dir,
 };
+#[cfg(test)]
+pub(crate) use crate::models::fs_durability::{KEPT_ON_DISK_NOTE, SYMLINK_REFUSAL_TAIL};
 
 /// Give the staged snapshot the source database's permission bits, through
 /// its HANDLE (`fchmod`), never by name. An unreadable source mode yields
@@ -92,228 +94,133 @@ fn settle_mode_to_source(file: &std::fs::File, source: &Path) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// v1.0.0 #8950 — the ONE no-follow write path for a file the product creates
-// at a predictable name (backup snapshot + manifest, doctor repair snapshot).
-// ---------------------------------------------------------------------------
-
-/// The tail of every refusal of a symlink planted at a destination.
-pub(crate) const SYMLINK_REFUSAL_TAIL: &str =
-    "a symlink sits at that path and would be followed (#8950)";
-
-/// The exact refusal for a symlink at `dest`.
-pub(crate) fn symlink_refusal(dest: &Path) -> String {
-    format!(
-        "refusing to write {}: {SYMLINK_REFUSAL_TAIL}",
-        dest.display()
-    )
-}
-
-fn inspect_io_err(e: std::io::Error, path: &Path) -> anyhow::Error {
-    anyhow::Error::new(e).context(format!("inspecting {}", path.display()))
-}
-
-/// Refuse `dest` when ANY entry sits at its final component, inspected with
-/// `symlink_metadata` (never follows): a symlink — dangling, to a file or to a
-/// directory — gets [`symlink_refusal`]; anything else gets
-/// `refusing to overwrite existing <what> <dest>`. A symlinked PARENT is
-/// followed: the class covers the final component only.
-///
-/// # Errors
-/// Something sits at `dest`, or it cannot be inspected.
-pub(crate) fn refuse_occupied(dest: &Path, what: &str) -> Result<()> {
-    match std::fs::symlink_metadata(dest) {
-        Ok(meta) if meta.file_type().is_symlink() => anyhow::bail!(symlink_refusal(dest)),
-        Ok(_) => anyhow::bail!("refusing to overwrite existing {what} {}", dest.display()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(inspect_io_err(e, dest)),
-    }
-}
-
-/// Open a NEW owner-only file for read and write: `create_new` (`O_EXCL`,
-/// which also refuses a symlink, dangling or not) plus `O_NOFOLLOW | O_CLOEXEC`.
-///
-/// Returns the raw [`std::io::Result`] so callers that need to distinguish
-/// `ErrorKind::AlreadyExists` (such as `#7251` loopback key bootstrap) can
-/// match directly while sharing the single no-follow creation primitive.
-pub(crate) fn open_new_private_io(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .mode(OWNER_ONLY_MODE)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    }
-    options.open(path)
-}
-
-/// Open a NEW owner-only file for read and write: `create_new` (`O_EXCL`,
-/// which also refuses a symlink, dangling or not) plus `O_NOFOLLOW`.
-fn open_new_private(path: &Path) -> Result<std::fs::File> {
-    open_new_private_io(path).with_context(|| format!("creating {}", path.display()))
-}
-
-/// The ONE `link(2)` call of the publish (the test seam sees every call).
-fn link_no_replace(staged: &Path, dest: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
-    if let Some(injected) = seam::on_link(dest) {
-        return Err(injected);
-    }
-    std::fs::hard_link(staged, dest)
-}
-
+/// Test-only seam (`cfg(test)`, absent from every non-test build): a hook a
+/// test runs at a named point of a snapshot write, a `link(2)` errno to
+/// inject, and the log of every link call. All three are per thread.
 #[cfg(test)]
-pub(crate) use crate::durability::snapshot_fs::seam;
+pub(crate) mod seam {
+    use std::cell::{Cell, RefCell};
+    use std::path::{Path, PathBuf};
 
-/// The "name taken" answer of a publish: a symlink there is refused with
-/// [`symlink_refusal`], anything else means try the next name.
-fn name_taken(dest: &Path) -> Result<PublishAt> {
-    refuse_symlink(dest)?;
-    Ok(PublishAt::Taken)
-}
-
-/// The answer of one [`NoFollowStage::publish_at`] that did not fail.
-enum PublishAt {
-    /// The staged file is at the name; its directory fsync gave this.
-    Published(Durability),
-    /// Something already holds the name; nothing was replaced.
-    Taken,
-}
-
-/// A `link(2)` failure that means the filesystem has no hard links, the only
-/// one that may fall back (to [`rename_no_replace`]). Non-unix: none does.
-fn no_hard_links(err: &std::io::Error) -> bool {
-    #[cfg(unix)]
-    {
-        matches!(
-            err.raw_os_error(),
-            Some(libc::EPERM | libc::EOPNOTSUPP | libc::ENOSYS)
-        )
+    /// Where the hook runs: before the writer fills the snapshot, after, and
+    /// (with the STAGING name as the path) right after a successful link.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Point {
+        Fill,
+        Filled,
+        Linked,
     }
-    #[cfg(not(unix))]
-    {
-        let _ = err;
-        false
-    }
-}
 
-/// Rename `staged` to `dest` ATOMICALLY refusing an existing `dest` (`EEXIST`):
-/// Linux `renameat2(RENAME_NOREPLACE)`, macOS `renamex_np(RENAME_EXCL)`. Any
-/// other platform has no such call and refuses (`Unsupported`).
-fn rename_no_replace(staged: &Path, dest: &Path) -> std::io::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let c_path = |p: &Path| {
-            std::ffi::CString::new(p.as_os_str().as_bytes())
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
-        };
-        let (from, to) = (c_path(staged)?, c_path(dest)?);
-        // SAFETY: `from` and `to` are NUL-terminated C strings that outlive
-        // the call; the call reads them and touches no Rust memory.
-        #[cfg(target_os = "linux")]
-        let rc = unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                from.as_ptr(),
-                libc::AT_FDCWD,
-                to.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        };
-        // SAFETY: as above.
-        #[cfg(target_os = "macos")]
-        let rc = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
+    /// #10214 — the steps of a durable replace a test can fail: the staged
+    /// file's fsync, the rename over the destination, and the fsync of the
+    /// destination's directory.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Step {
+        FileSync,
+        Rename,
+        DirSync,
+    }
+
+    type Hook = Box<dyn FnMut(Point, &Path)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = RefCell::new(None);
+        static LINK_ERRNO: Cell<Option<i32>> = const { Cell::new(None) };
+        static LINK_CALLS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+        static STEP_ERRNO: Cell<Option<(Step, i32)>> = const { Cell::new(None) };
+        static DIR_SYNCS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+        static STEP_AT: Cell<Option<(Step, i32, u32)>> = const { Cell::new(None) };
+    }
+
+    /// Test-seam errno constants shared with sibling unit-test modules (#10355).
+    pub(crate) const ERRNO_EIO: i32 = libc::EIO;
+    pub(crate) const ERRNO_ENOSPC: i32 = libc::ENOSPC;
+
+    /// Fail every later `step` of this thread with `errno` (#10214).
+    pub(crate) fn inject_step_errno(step: Step, errno: i32) {
+        STEP_ERRNO.with(|e| e.set(Some((step, errno))));
+    }
+
+    /// Fail only the `nth` (1-based) later `step` of this thread with
+    /// `errno`; every other one succeeds (#10253: a failure point inside a
+    /// multi-file sequence).
+    pub(crate) fn inject_step_errno_at(step: Step, errno: i32, nth: u32) {
+        STEP_AT.with(|e| e.set(Some((step, errno, nth))));
+    }
+
+    /// The one-shot failure of [`inject_step_errno_at`], counted down.
+    fn step_at(step: Step) -> Option<std::io::Error> {
+        let (failing, errno, nth) = STEP_AT.with(Cell::get)?;
+        if failing != step {
+            return None;
+        }
+        if nth > 1 {
+            STEP_AT.with(|e| e.set(Some((failing, errno, nth - 1))));
+            return None;
+        }
+        STEP_AT.with(|e| e.set(None));
+        Some(std::io::Error::from_raw_os_error(errno))
+    }
+
+    /// The directories fsynced so far on this thread (and forget them).
+    pub(crate) fn take_dir_syncs() -> Vec<PathBuf> {
+        DIR_SYNCS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+    }
+
+    /// Record `step` at `path` and return the injected failure, if any.
+    pub(crate) fn on_step(step: Step, path: &Path) -> Option<std::io::Error> {
+        if step == Step::DirSync {
+            DIR_SYNCS.with(|c| c.borrow_mut().push(path.to_path_buf()));
+        }
+        if let Some(injected) = step_at(step) {
+            return Some(injected);
+        }
+        match STEP_ERRNO.with(Cell::get) {
+            Some((failing, errno)) if failing == step => {
+                Some(std::io::Error::from_raw_os_error(errno))
+            }
+            _ => None,
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (staged, dest);
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "no atomic no-replace rename on this platform",
-        ))
+
+    /// Run `hook(point, dest)` at every [`fire`] of this thread.
+    pub(crate) fn set_hook(hook: impl FnMut(Point, &Path) + 'static) {
+        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
     }
-}
 
-/// Owner-only directory mode for the private staging directory.
-#[cfg(unix)]
-const OWNER_ONLY_DIR_MODE: u32 = 0o700;
-
-/// Create a NEW owner-only directory (`mkdir(2)` fails on any existing entry,
-/// a symlink included, and never follows it).
-fn create_private_dir(path: &Path) -> Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(OWNER_ONLY_DIR_MODE);
+    /// Fail every later link call of this thread with `errno`.
+    pub(crate) fn inject_link_errno(errno: Option<i32>) {
+        LINK_ERRNO.with(|e| e.set(errno));
     }
-    builder
-        .create(path)
-        .with_context(|| format!("creating the staging directory {}", path.display()))
-}
 
-/// The private staging directory and the staged file inside it; both are
-/// removed on drop (the file only while the publish has not taken it over).
-struct StagedName {
-    dir: std::path::PathBuf,
-    path: std::path::PathBuf,
-    armed: bool,
-}
+    /// The destinations of the link calls so far (and forget them).
+    pub(crate) fn take_link_calls() -> Vec<PathBuf> {
+        LINK_CALLS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+    }
 
-impl Drop for StagedName {
-    fn drop(&mut self) {
-        if self.armed {
-            // Removing by name removes only a link if one was swapped in.
-            let _ = std::fs::remove_file(&self.path);
+    /// Clear the hook, the injected errno and the call log.
+    pub(crate) fn reset() {
+        HOOK.with(|h| h.borrow_mut().take());
+        inject_link_errno(None);
+        drop(take_link_calls());
+        STEP_ERRNO.with(|e| e.set(None));
+        STEP_AT.with(|e| e.set(None));
+        drop(take_dir_syncs());
+    }
+
+    pub(crate) fn fire(point: Point, dest: &Path) {
+        let hook = HOOK.with(|h| h.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook(point, dest);
+            HOOK.with(|h| *h.borrow_mut() = Some(hook));
         }
-        // Empty by now; a non-empty directory (an entry planted by the
-        // owner) is left in place rather than walked.
-        let _ = std::fs::remove_dir(&self.dir);
     }
-}
 
-/// A private file staged beside its destination, published without ever
-/// following or replacing what sits at the destination name.
-pub(crate) struct NoFollowStage {
-    name: StagedName,
-    dest: std::path::PathBuf,
-    what: &'static str,
-    file: std::fs::File,
-}
-
-/// Stage a new owner-only file beside `dest`: inside a freshly created
-/// owner-only (0700) directory in `dest`'s directory, so no other account can
-/// plant anything at the staged name while a writer that opens BY NAME
-/// (`VACUUM INTO`, which takes no `O_NOFOLLOW`) fills it. The directory sits
-/// on `dest`'s filesystem, so the publish is a link, not a copy.
-///
-/// # Errors
-/// Something already sits at `dest` ([`refuse_occupied`]), `dest` has no file
-/// name, or the staging directory or file cannot be created.
-pub(crate) fn stage_beside(dest: &Path, what: &'static str) -> Result<NoFollowStage> {
-    refuse_occupied(dest, what)?;
-    stage_in_private_dir(dest, what)
-}
-
-/// Refuse `dest` when a symlink (dangling or not) sits at its final
-/// component; an absent name or any other entry passes.
-///
-/// # Errors
-/// A symlink sits at `dest`, or it cannot be inspected.
-pub(crate) fn refuse_symlink(dest: &Path) -> Result<()> {
-    match std::fs::symlink_metadata(dest) {
-        Ok(meta) if meta.file_type().is_symlink() => anyhow::bail!(symlink_refusal(dest)),
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(inspect_io_err(e, dest)),
+    pub(crate) fn on_link(dest: &Path) -> Option<std::io::Error> {
+        LINK_CALLS.with(|c| c.borrow_mut().push(dest.to_path_buf()));
+        LINK_ERRNO
+            .with(Cell::get)
+            .map(std::io::Error::from_raw_os_error)
     }
 }
 
@@ -438,17 +345,6 @@ pub(crate) fn write_replacing_preserving_mode(
     Ok(sync_parent_dir(dest, what))
 }
 
-/// The ONE staged-file fsync of the funnel (the test seam sees it).
-fn sync_staged(file: &std::fs::File, staged: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
-    if let Some(injected) = seam::on_step(seam::Step::FileSync, staged) {
-        return Err(injected);
-    }
-    #[cfg(not(test))]
-    let _ = staged;
-    file.sync_all()
-}
-
 /// The ONE replacing `rename(2)` of the funnel (the test seam sees it).
 fn rename_replacing(staged: &Path, dest: &Path) -> std::io::Result<()> {
     #[cfg(test)]
@@ -456,196 +352,4 @@ fn rename_replacing(staged: &Path, dest: &Path) -> std::io::Result<()> {
         return Err(injected);
     }
     std::fs::rename(staged, dest)
-}
-
-use crate::durability::snapshot_fs::parent_dir;
-pub(crate) use crate::durability::snapshot_fs::sync_dir;
-
-/// Fsync the directory of the just-published `dest` ([`sync_dir`]). The new
-/// file is in place whatever the answer: a failure is
-/// [`Durability::NotDurable`] ("written, not confirmed durable"), and the
-/// caller must not remove the file.
-pub(crate) fn sync_parent_dir(dest: &Path, what: &str) -> Durability {
-    let dir = parent_dir(dest);
-    match sync_dir(dir) {
-        Ok(()) => Durability::Durable,
-        Err(source) => Durability::NotDurable(NotDurable::new(what, dest, dir, source)),
-    }
-}
-
-/// The staging step shared by [`stage_beside`] and [`write_replacing`].
-fn stage_in_private_dir(dest: &Path, what: &'static str) -> Result<NoFollowStage> {
-    let name = dest
-        .file_name()
-        .ok_or_else(|| anyhow::anyhow!("{} has no file name", dest.display()))?;
-    let dir = parent_dir(dest);
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let stage_dir = dir.join(format!(
-        ".{}.stage-{}-{nonce}",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
-    create_private_dir(&stage_dir)?;
-    let mut staged_name = StagedName {
-        path: stage_dir.join(name),
-        dir: stage_dir,
-        armed: false,
-    };
-    let file = open_new_private(&staged_name.path)?;
-    staged_name.armed = true;
-    Ok(NoFollowStage {
-        name: staged_name,
-        dest: dest.to_path_buf(),
-        what,
-        file,
-    })
-}
-
-impl NoFollowStage {
-    /// The private staging path (what `VACUUM INTO` is pointed at).
-    pub(crate) fn path(&self) -> &Path {
-        &self.name.path
-    }
-
-    /// The destination the publish creates.
-    pub(crate) fn dest(&self) -> &Path {
-        &self.dest
-    }
-
-    /// The staged file's handle: hash, size and fsync come from HERE, never
-    /// from a name.
-    pub(crate) fn file(&self) -> &std::fs::File {
-        &self.file
-    }
-
-    /// Fsync the staged file through its handle (#10214: the one file-sync
-    /// step of the funnel, seen by the test seam).
-    ///
-    /// # Errors
-    /// The fsync fails.
-    pub(crate) fn sync_file(&self) -> Result<()> {
-        sync_staged(&self.file, &self.name.path).with_context(|| {
-            format!(
-                "fsync the staged {} for {} (#10214)",
-                self.what,
-                self.dest.display()
-            )
-        })
-    }
-
-    /// Write `bytes` through the handle.
-    ///
-    /// # Errors
-    /// The write fails.
-    pub(crate) fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
-        use std::io::Write;
-        self.file
-            .write_all(bytes)
-            .with_context(|| format!("staging {} {}", self.what, self.name.path.display()))
-    }
-
-    /// Prove the staging NAME still names the staged handle's file. `VACUUM
-    /// INTO` writes by name, so a name swapped for a symlink (or another file)
-    /// after the create must not be published. Unix compares the
-    /// (device, inode) pair of the name and the handle. Non-unix has no inode
-    /// to compare: it checks only that the name is a regular file (not a
-    /// symlink), so a swapped regular file there is not detected.
-    ///
-    /// # Errors
-    /// The name is gone, is a symlink, or names a different file.
-    pub(crate) fn verify_identity(&self) -> Result<()> {
-        let path = &self.name.path;
-        let by_name = std::fs::symlink_metadata(path)
-            .with_context(|| format!("inspecting the staged file {}", path.display()))?;
-        if by_name.file_type().is_symlink() {
-            anyhow::bail!(symlink_refusal(path));
-        }
-        #[cfg(unix)]
-        let same = {
-            use std::os::unix::fs::MetadataExt;
-            let by_handle = self
-                .file
-                .metadata()
-                .with_context(|| format!("fstat of {}", path.display()))?;
-            (by_name.dev(), by_name.ino()) == (by_handle.dev(), by_handle.ino())
-        };
-        #[cfg(not(unix))]
-        let same = by_name.file_type().is_file();
-        if !same {
-            anyhow::bail!(
-                "refusing to publish {}: the staged file {} was replaced while it was written (#8950)",
-                self.dest.display(),
-                path.display()
-            );
-        }
-        Ok(())
-    }
-
-    /// Publish the staged file at the destination WITHOUT replacing anything
-    /// there: a hard link (`link(2)` fails on any existing entry, a dangling
-    /// symlink included, and never follows it), then the staging name is
-    /// dropped (best effort). Only a link failure that means "no hard links
-    /// here" (`EPERM`, `EOPNOTSUPP`, `ENOSYS`) falls back, and only to an
-    /// atomic no-replace rename ([`rename_no_replace`]); a platform without
-    /// one, and every other errno, is refused. #10214: the publish then
-    /// fsyncs the destination's directory ([`sync_parent_dir`]). Returns the
-    /// handle and that fsync's [`Durability`].
-    ///
-    /// # Errors
-    /// Not published: the identity check fails, something sits at the
-    /// destination, or the link (or its no-replace fallback) fails; the
-    /// staging name is removed. A failed directory fsync is not an `Err`: it
-    /// is [`Durability::NotDurable`] with the complete new file in place.
-    pub(crate) fn publish(mut self) -> Result<(std::fs::File, Durability)> {
-        let dest = self.dest.clone();
-        match self.publish_at(&dest)? {
-            PublishAt::Published(durability) => Ok((self.file, durability)),
-            PublishAt::Taken => anyhow::bail!(
-                "refusing to overwrite existing {} {}",
-                self.what,
-                dest.display()
-            ),
-        }
-    }
-
-    /// ONE no-follow, create-new `link(2)` at `dest`. I-2: nothing that
-    /// exists at `dest` is replaced, for any errno. A publish fsyncs `dest`'s
-    /// directory and carries the outcome (#10214).
-    fn publish_at(&mut self, dest: &Path) -> Result<PublishAt> {
-        self.verify_identity()?;
-        match link_no_replace(&self.name.path, dest) {
-            Ok(()) => {
-                // X-5: the file is published; a staging name that will not go
-                // away now is retried by Drop and never fails the publish.
-                #[cfg(test)]
-                seam::fire(seam::Point::Linked, &self.name.path);
-                if std::fs::remove_file(&self.name.path).is_ok() {
-                    self.name.armed = false;
-                }
-                Ok(PublishAt::Published(sync_parent_dir(dest, self.what)))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => name_taken(dest),
-            Err(e) if no_hard_links(&e) => match rename_no_replace(&self.name.path, dest) {
-                Ok(()) => {
-                    self.name.armed = false;
-                    Ok(PublishAt::Published(sync_parent_dir(dest, self.what)))
-                }
-                Err(r) if r.kind() == std::io::ErrorKind::AlreadyExists => name_taken(dest),
-                Err(r) => Err(anyhow::Error::new(r).context(format!(
-                    "refusing to publish {} {}: no hard links here (the link failed: {e}) \
-                     and the no-replace rename failed (#8950)",
-                    self.what,
-                    dest.display()
-                ))),
-            },
-            Err(e) => Err(anyhow::Error::new(e).context(format!(
-                "refusing to publish {} {}: the link failed and no fallback applies (#8950)",
-                self.what,
-                dest.display()
-            ))),
-        }
-    }
 }

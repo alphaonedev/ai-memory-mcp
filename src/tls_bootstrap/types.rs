@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use rcgen::{DistinguishedName, DnType};
 
-pub(super) use crate::storage::snapshot_file::NotDurableReport;
+pub(super) use crate::models::fs_durability::NotDurableReport;
 
 /// Sub-directory of the key directory holding the local TLS material.
 pub const TLS_SUBDIR: &str = "tls";

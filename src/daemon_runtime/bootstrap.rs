@@ -150,10 +150,12 @@ pub(super) fn preflight_and_open_sqlite(
     // direct library caller is assessed here. Configuration that looks like
     // a stricter shape than declared is warned and recorded, never
     // re-postured; the registry signal is folded in after the store opens.
-    let shape_assessment = crate::config::shape::detector::enforce_pre_open(
-        Some(app_config),
-        Some((!params.quorum_peers.is_empty(), params.mtls_allowlist)),
-    )?;
+    let peer_report = crate::federation::peer_posture::observe(Some((
+        !params.quorum_peers.is_empty(),
+        params.mtls_allowlist,
+    )));
+    let shape_assessment =
+        crate::config::shape::detector::enforce_pre_open(Some(app_config), &peer_report)?;
     tracing::info!(
         target: crate::config::shape::detector::TRACING_TARGET,
         declared = shape_assessment.declared.as_str(),
@@ -824,7 +826,8 @@ pub(super) async fn wire_store_and_spawn_workers(
         let registered_agents = sqlite_registered_agents;
         // A registry-raised observed floor is a WARN and a recorded mismatch —
         // never a refusal and never a re-posture (promotion is an operator act).
-        let _ = crate::config::shape::detector::assess_post_open(registered_agents);
+        let peers = crate::federation::peer_posture::observe(None);
+        let _ = crate::config::shape::detector::assess_post_open(registered_agents, &peers);
     }
 
     // v1.0.0 #2167 §5/§6 pg twin — on a POSTGRES-backed daemon the sqlite

@@ -207,12 +207,12 @@ pub fn handle_cost(
                     .map_err(|e| log_internal_err("lineage_nodes_rollup", e))?;
                 CostReport::from_lineage(root_id, *max_depth, &rollup)
             } else {
-                crate::cost::execute_query_sqlite(conn, &query)
+                crate::storage::cost_sqlite::execute_query_sqlite(conn, &query)
                     .map_err(|e| log_internal_err("cost_query", e))?
             }
         }
         CostQuery::Namespace { .. } | CostQuery::AllNamespaces => {
-            crate::cost::execute_query_sqlite(conn, &query)
+            crate::storage::cost_sqlite::execute_query_sqlite(conn, &query)
                 .map_err(|e| log_internal_err("cost_query", e))?
         }
     };

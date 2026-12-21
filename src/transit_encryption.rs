@@ -36,6 +36,9 @@
 
 use anyhow::{Result, bail};
 
+#[cfg(feature = "sal-postgres")]
+pub mod pg_dsn;
+
 /// The issue tag every #3705 refusal and doctor line carries.
 pub const ISSUE_TAG: &str = "#3705";
 /// Tracing target of every transit-encryption event (listener material,
@@ -486,7 +489,7 @@ pub fn dsn_pins_sslmode_verify_full(dsn: &str) -> bool {
 pub fn dsn_floor_verdict(dsn: &str) -> SslmodeFloor {
     #[cfg(feature = "sal-postgres")]
     {
-        crate::store::postgres::dsn::floor_verdict(dsn)
+        pg_dsn::floor_verdict(dsn)
     }
     #[cfg(not(feature = "sal-postgres"))]
     {

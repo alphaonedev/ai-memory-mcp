@@ -270,8 +270,12 @@ pub(super) async fn bulk_create_sqlite(
                 bytes: memory_quota_bytes(&row.mem),
             };
             if !caller.is_empty()
-                && let Err(e) =
-                    crate::quotas::check_and_record(&lock.0, caller, &row.mem.namespace, quota_op)
+                && let Err(e) = crate::storage::quotas_sqlite::check_and_record(
+                    &lock.0,
+                    caller,
+                    &row.mem.namespace,
+                    quota_op,
+                )
             {
                 match e {
                     crate::quotas::QuotaCheckError::Quota(qe) => {

@@ -235,7 +235,7 @@ pub fn handle_signal_send_with_hooks(
             ],
             &[&signal.body, &signal.reference_ids],
         );
-        crate::quotas::check_and_record_storage_only(
+        crate::storage::quotas_sqlite::check_and_record_storage_only(
             conn,
             &signal.from_agent,
             &signal.namespace,
