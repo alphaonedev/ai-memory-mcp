@@ -220,5 +220,16 @@ through a shell.
 python3 -I -m unittest discover -s tools/a2a/tests -t tools/a2a
 ```
 
-The suite includes a source ratchet (`tests/literal_allowlist.json`): every literal in the tracked source must be
-listed there, so a host, a path or a token cannot slip in unnoticed.
+The suite includes a source ratchet (`tests/literal_allowlist.json`). Every file under `tools/a2a` is covered, tests and
+examples included. Each literal, comment, call, import and string or number assembly is listed as a site: the file,
+the enclosing function or class, the AST node kind and the value, with a count. So a host, a path, a port or a token
+cannot slip in, even when it is assembled from fragments that are allowed elsewhere. A non-Python file is listed by
+its lines. Some forms are refused even if listed:
+
+- `os.system`, `os.popen`, `os.exec*`, `os.spawn*`, `eval` and `exec`;
+- any `shell=` other than `shell=False`;
+- `socket` outside the webhook module;
+- importing the test or example tree from shipped code.
+
+Only interpreter bytecode inside `__pycache__` and the allowlist file itself are left out, each with its reason. After
+a reviewed change, rebuild the `files` table from the tree and review its diff.

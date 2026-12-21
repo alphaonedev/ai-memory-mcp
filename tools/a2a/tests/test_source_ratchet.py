@@ -1,30 +1,57 @@
-"""Source ratchet: every literal and comment in the shipped tools is an allow-listed site.
+"""Source ratchet: every literal, comment, call, import and assembly in tools/a2a is an allow-listed, counted site.
 
 The invariant: no host, absolute node path, agent id, address, port, key, token or binary location appears in the
-tracked source of tools/a2a. It is enforced as an allowlist, never a list of forbidden spellings: every str, bytes,
-int and float constant (docstrings included) and every comment in every shipped file must be listed, per file, in
-literal_allowlist.json, and every other kind of file under tools/a2a fails. A new literal of any form (a bare
-string, a named constant, a value copied from another file, a table entry, an f-string part, a file in a new
-subdirectory, a comment, a non-Python file) is red until a reviewer adds it to the allowlist. A listed literal that
-no longer appears is red too, so the list only shrinks with the code.
+tracked files of tools/a2a, and no process or network is reached except through the reviewed call sites. It is
+enforced as an allowlist of sites, never a list of forbidden spellings. A site is the file, the enclosing scope (the
+qualified name of the def or class, or <module>) and what stands there:
 
-Left-out paths are listed in the allowlist file with their reason.
+  literal <scope> <node kind> <repr>   every str, bytes, int, float, complex and bool constant, docstrings included;
+                                       the node kind is the parent AST node and field (Assign.value, BinOp.left,
+                                       Tuple.elts, keyword[shell].value, JoinedStr.values, ...)
+  comment <scope> <text>               every comment
+  call <scope> <dotted callee>         every call (os.system, <Constant>.join, RUN, ...)
+  import <scope> <module>              every import and from-import, with its alias
+  op <scope> <kind>                    every assembly or arithmetic: BinOp.<op>, AugAssign.<op>, JoinedStr
+  line <text>                          every non-blank line of a file that is not Python (README, examples)
+
+Each site carries its count, so a value or construct used once more anywhere, even in the same scope, is red: a
+fragment allowed in one place cannot be reassembled at another (join, concatenation, %, format, f-string, arithmetic
+on allowed numbers). A listed site that appears fewer times is red too, so the list only shrinks with the code. Every
+file under tools/a2a is covered, tests and examples included; the left-out paths and the bytecode cache name are
+listed in the allowlist file with their reason, and inside a bytecode cache only interpreter bytecode is skipped.
+
+Some forms are refused even if a reviewer lists them: os.system, os.popen, os.exec*, os.spawn*, os.posix_spawn*,
+eval, exec, compile and __import__ calls, any shell= other than shell=False, socket imports outside the webhook
+module, and any import of the test or example tree from a module outside the test tree.
 """
 
 import ast
 import io
 import json
+import re
 import shutil
 import tokenize
 import unittest
+from collections import Counter
 from pathlib import Path
 
 from tests import support
 
 ALLOWLIST_PATH = Path(__file__).resolve().parent / "literal_allowlist.json"
 PY_SUFFIX = ".py"
-SKIPPED_TYPES = (bool,)
-LITERAL_TYPES = (str, bytes, int, float)
+MODULE_SCOPE = "<module>"
+SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+LITERAL_TYPES = (str, bytes, int, float, complex)
+ASSEMBLY_NODES = tuple(node for node in (ast.JoinedStr, getattr(ast, "TemplateStr", None)) if node is not None)
+SITE_KINDS = ("literal", "comment", "call", "import", "op", "line")
+BYTECODE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\.[a-z]+-[0-9]+(?:\.opt-[0-9]+)?\.pyc")
+NEVER_CALLS = frozenset({"os.system", "os.popen", "eval", "exec", "compile", "__import__"})
+NEVER_CALL_PREFIXES = ("os.exec", "os.spawn", "os.posix_spawn")
+SHELL_KEYWORD = "shell"
+NETWORK_MODULES = frozenset({"socket"})
+WEBHOOK_MODULE = "a2alib/transport.py"
+TEST_TREE = "tests"
+TEST_AND_EXAMPLE_TREES = frozenset({TEST_TREE, "examples"})
 
 
 def load_allowlist(path=ALLOWLIST_PATH):
@@ -32,53 +59,138 @@ def load_allowlist(path=ALLOWLIST_PATH):
         return json.load(handle)
 
 
-def literal_sites(source):
-    """(set of literal reprs, set of comment texts) of one Python source text."""
-    literals = set()
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Constant) and isinstance(node.value, LITERAL_TYPES) \
-                and not isinstance(node.value, SKIPPED_TYPES):
-            literals.add(repr(node.value))
-    comments = set()
+def dotted(node):
+    """The dotted name of a callee: os.system, RUN, <Constant>.join, <Call>.read."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    parts.append(node.id if isinstance(node, ast.Name) else "<%s>" % type(node).__name__)
+    return ".".join(reversed(parts))
+
+
+def imported(node):
+    """(module path, site text) for each name an Import or ImportFrom binds."""
+    for alias in node.names:
+        if isinstance(node, ast.Import):
+            name = alias.name
+        else:
+            base = "." * node.level + (node.module or "")
+            name = base + ("." if node.module else "") + alias.name
+        yield name, name + (" as " + alias.asname if alias.asname else "")
+
+
+def python_sites(rel, source):
+    """(Counter of sites, list of refusals) of one Python source text."""
+    sites = Counter()
+    refusals = []
+    scopes = []
+    shipped = not rel.startswith(TEST_TREE + "/")
+
+    def walk(node, scope, kind):
+        if isinstance(node, SCOPE_NODES):
+            scope = node.name if scope == MODULE_SCOPE else scope + "." + node.name
+            scopes.append((node.lineno, node.end_lineno, scope))
+        if isinstance(node, ast.Constant) and isinstance(node.value, LITERAL_TYPES):
+            sites["literal %s %s %r" % (scope, kind, node.value)] += 1
+        elif isinstance(node, ast.Call):
+            name = dotted(node.func)
+            sites["call %s %s" % (scope, name)] += 1
+            if name in NEVER_CALLS or name.startswith(NEVER_CALL_PREFIXES):
+                refusals.append("%s: call %s in %s is never allowed" % (rel, name, scope))
+            for keyword in node.keywords:
+                if keyword.arg == SHELL_KEYWORD and not (isinstance(keyword.value, ast.Constant)
+                                                         and keyword.value.value is False):
+                    refusals.append("%s: shell= in %s is never allowed" % (rel, scope))
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for name, text in imported(node):
+                sites["import %s %s" % (scope, text)] += 1
+                root = name.lstrip(".").split(".")[0]
+                if root in NETWORK_MODULES and rel != WEBHOOK_MODULE:
+                    refusals.append("%s: import %s in %s is allowed only in %s" % (rel, name, scope, WEBHOOK_MODULE))
+                if shipped and root in TEST_AND_EXAMPLE_TREES:
+                    refusals.append("%s: shipped module imports %s from the test or example tree" % (rel, name))
+        elif isinstance(node, (ast.BinOp, ast.AugAssign)):
+            sites["op %s %s.%s" % (scope, type(node).__name__, type(node.op).__name__)] += 1
+        elif isinstance(node, ASSEMBLY_NODES):
+            sites["op %s %s" % (scope, type(node).__name__)] += 1
+        for field, value in ast.iter_fields(node):
+            if isinstance(node, ast.keyword):
+                child_kind = "keyword[%s].%s" % (node.arg or "**", field)
+            else:
+                child_kind = "%s.%s" % (type(node).__name__, field)
+            for child in value if isinstance(value, list) else [value]:
+                if isinstance(child, ast.AST):
+                    walk(child, scope, child_kind)
+
+    walk(ast.parse(source, filename=rel), MODULE_SCOPE, "Module.body")
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
         if token.type == tokenize.COMMENT:
-            comments.add(token.string)
-    return literals, comments
+            line = token.start[0]
+            inner = [(start, scope) for start, end, scope in scopes if start <= line <= end]
+            scope = max(inner)[1] if inner else MODULE_SCOPE
+            sites["comment %s %s" % (scope, token.string)] += 1
+    return sites, refusals
 
 
-def excluded(rel, allowlist):
-    parts = Path(rel).parts
-    if any(part in allowlist["ignored_dir_names"] for part in parts[:-1]):
-        return True
-    return any(rel == path or rel.startswith(path + "/") for path in allowlist["excluded"])
+def text_sites(text):
+    return Counter("line " + line for line in text.splitlines() if line.strip())
+
+
+def file_sites(path, rel):
+    """(Counter of sites, list of failures) of one file; an unreadable file is a failure."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return Counter(), ["%s: file is not UTF-8 text" % rel]
+    if path.suffix != PY_SUFFIX:
+        return text_sites(text), []
+    try:
+        return python_sites(rel, text)
+    except (SyntaxError, ValueError) as exc:
+        return Counter(), ["%s: file does not parse as Python: %s" % (rel, type(exc).__name__)]
+
+
+def scan_tree(root, allowlist):
+    """({rel: Counter of sites}, failures that do not depend on the listed counts) under `root`."""
+    found = {}
+    failures = []
+    cache_names = allowlist["bytecode_cache"]
+    for path in sorted(p for p in Path(root).rglob("*") if p.is_file()):
+        rel = path.relative_to(root).as_posix()
+        parts = Path(rel).parts
+        if rel in allowlist["left_out"]:
+            continue
+        if any(part in cache_names for part in parts[:-1]):
+            if parts[-2] in cache_names and BYTECODE_NAME_RE.fullmatch(parts[-1]):
+                continue
+            failures.append("%s: file in a bytecode cache directory is not interpreter bytecode" % rel)
+            continue
+        sites, file_failures = file_sites(path, rel)
+        failures.extend(file_failures)
+        found[rel] = sites
+    return found, failures
 
 
 def check_tree(root, allowlist):
-    """Every violation under `root` (the tools/a2a directory), one line each, sorted."""
-    failures = []
-    seen = set()
-    for path in sorted(p for p in Path(root).rglob("*") if p.is_file()):
-        rel = path.relative_to(root).as_posix()
-        if excluded(rel, allowlist):
-            continue
+    """Every violation under `root` (the tools/a2a directory), one line each."""
+    found, failures = scan_tree(root, allowlist)
+    for rel, sites in found.items():
         listed = allowlist["files"].get(rel)
-        if path.suffix != PY_SUFFIX:
-            failures.append("%s: file is not a Python source and is not excluded" % rel)
-            continue
         if listed is None:
             failures.append("%s: file is not in the allowlist" % rel)
-            listed = {"literals": [], "comments": []}
-        seen.add(rel)
-        literals, comments = literal_sites(path.read_text(encoding="utf-8"))
-        for value in sorted(literals - set(listed["literals"])):
-            failures.append("%s: literal %s is not in the allowlist" % (rel, value))
-        for text in sorted(comments - set(listed["comments"])):
-            failures.append("%s: comment %r is not in the allowlist" % (rel, text))
-        for value in sorted(set(listed["literals"]) - literals):
-            failures.append("%s: allowlisted literal %s no longer appears; remove it" % (rel, value))
-        for text in sorted(set(listed["comments"]) - comments):
-            failures.append("%s: allowlisted comment %r no longer appears; remove it" % (rel, text))
-    for rel in sorted(set(allowlist["files"]) - seen):
+            listed = {}
+        for site in sorted(set(sites) | set(listed)):
+            have, allowed = sites.get(site, 0), listed.get(site, 0)
+            if have == allowed:
+                continue
+            if allowed == 0:
+                failures.append("%s: %s is not in the allowlist" % (rel, site))
+            elif have == 0:
+                failures.append("%s: allowlisted %s no longer appears; remove it" % (rel, site))
+            else:
+                failures.append("%s: %s appears %d times; the allowlist has %d" % (rel, site, have, allowed))
+    for rel in sorted(set(allowlist["files"]) - set(found)):
         failures.append("%s: allowlisted file does not exist" % rel)
     return failures
 
@@ -86,21 +198,31 @@ def check_tree(root, allowlist):
 class AllowlistShapeTest(unittest.TestCase):
     def test_every_left_out_path_has_a_reason(self):
         allowlist = load_allowlist()
-        self.assertEqual(sorted(allowlist), ["excluded", "files", "ignored_dir_names"])
-        for table in ("excluded", "ignored_dir_names"):
+        self.assertEqual(sorted(allowlist), ["bytecode_cache", "files", "left_out"])
+        for table in ("left_out", "bytecode_cache"):
             for path, reason in allowlist[table].items():
                 with self.subTest(path=path):
                     self.assertIsInstance(reason, str)
                     self.assertGreater(len(reason.split()), 3)
-        self.assertEqual(sorted(allowlist["excluded"]), ["README.md", "examples", "tests"])
-        self.assertEqual(sorted(allowlist["ignored_dir_names"]), ["__pycache__"])
+        self.assertEqual(sorted(allowlist["left_out"]), ["tests/literal_allowlist.json"])
+        self.assertEqual(sorted(allowlist["bytecode_cache"]), ["__pycache__"])
 
-    def test_every_file_entry_is_sorted_and_unique(self):
+    def test_every_site_is_well_formed_and_counted(self):
         for rel, entry in load_allowlist()["files"].items():
             with self.subTest(file=rel):
-                self.assertEqual(sorted(entry), ["comments", "literals"])
-                for key in ("comments", "literals"):
-                    self.assertEqual(entry[key], sorted(set(entry[key])))
+                self.assertIsInstance(entry, dict)
+                for site, count in entry.items():
+                    self.assertIn(site.split(" ", 1)[0], SITE_KINDS, site)
+                    self.assertIs(type(count), int, site)
+                    self.assertGreaterEqual(count, 1, site)
+
+    def test_no_listed_call_is_a_refused_form(self):
+        for rel, entry in load_allowlist()["files"].items():
+            for site in entry:
+                kind, _, rest = site.partition(" ")
+                if kind == "call":
+                    name = rest.split(" ", 1)[1]
+                    self.assertFalse(name in NEVER_CALLS or name.startswith(NEVER_CALL_PREFIXES), (rel, site))
 
 
 class SourceRatchetTest(unittest.TestCase):
@@ -117,7 +239,7 @@ class MutantTest(support.ScratchCase):
         self.tree = self.root / "a2a"
         allowlist = load_allowlist()
         shutil.copytree(support.TOOLS_DIR, self.tree,
-                        ignore=shutil.ignore_patterns(*allowlist["ignored_dir_names"]))
+                        ignore=shutil.ignore_patterns(*allowlist["bytecode_cache"]))
         self.allowlist = allowlist
         self.assertEqual(check_tree(self.tree, allowlist), [])
 
@@ -135,64 +257,101 @@ class MutantTest(support.ScratchCase):
 
     def test_string_literal(self):
         self.append("deliver.py", '\nprint("ssh peer-host.example.invalid")\n')
-        self.red("deliver.py: literal 'ssh peer-host.example.invalid' is not in the allowlist")
+        self.red("deliver.py: literal <module> Call.args 'ssh peer-host.example.invalid' is not in the allowlist")
 
     def test_named_constant(self):
         self.append("a2alib/transport.py", "\nDEFAULT_PORT = 9077\n")
-        self.red("a2alib/transport.py: literal 9077 is not in the allowlist")
+        self.red("a2alib/transport.py: literal <module> Assign.value 9077 is not in the allowlist")
 
     def test_alias_of_a_value_allowed_elsewhere(self):
         # A literal allowed in one file is not allowed in another: the allowlist is per file.
-        allowed = sorted(set(self.allowlist["files"]["a2alib/config.py"]["literals"])
-                         - set(self.allowlist["files"]["restart.py"]["literals"]))
-        value = next(v for v in allowed if v.startswith("'"))
+        def values(rel):
+            return {site.split(" ", 3)[3] for site in self.allowlist["files"][rel] if site.startswith("literal ")}
+        value = sorted(v for v in values("a2alib/config.py") - values("restart.py") if v.startswith("'"))[0]
         self.append("restart.py", "\nPEER = %s\n" % value)
-        self.red("restart.py: literal %s is not in the allowlist" % value)
+        self.red("restart.py: literal <module> Assign.value %s is not in the allowlist" % value)
+
+    def test_alias_of_a_host(self):
+        self.append("a2alib/proc.py", '\nHOST = "node-2.lan"\nPEER = HOST\n')
+        self.red("a2alib/proc.py: literal <module> Assign.value 'node-2.lan' is not in the allowlist")
 
     def test_split_string_and_fstring_parts(self):
         self.append("send_file.py", '\nHOST = "10.0." + "0.1"\nURL = f"http://{HOST}:8080/hook"\n')
-        self.red("send_file.py: literal '10.0.' is not in the allowlist",
-                 "send_file.py: literal '0.1' is not in the allowlist",
-                 "send_file.py: literal 'http://' is not in the allowlist",
-                 "send_file.py: literal ':8080/hook' is not in the allowlist")
+        self.red("send_file.py: literal <module> BinOp.left '10.0.' is not in the allowlist",
+                 "send_file.py: literal <module> BinOp.right '0.1' is not in the allowlist",
+                 "send_file.py: literal <module> JoinedStr.values 'http://' is not in the allowlist",
+                 "send_file.py: literal <module> JoinedStr.values ':8080/hook' is not in the allowlist")
+
+    def test_concat_host(self):
+        self.append("a2alib/triage.py", '\nHOST = "node-2" + ".lan"\n')
+        self.red("a2alib/triage.py: literal <module> BinOp.left 'node-2' is not in the allowlist",
+                 "a2alib/triage.py: literal <module> BinOp.right '.lan' is not in the allowlist")
+
+    def test_fstring_path(self):
+        self.append("a2alib/state.py", '\ndef where(name):\n    return f"/home/{name}/state"\n')
+        self.red("a2alib/state.py: literal where JoinedStr.values '/home/' is not in the allowlist",
+                 "a2alib/state.py: op where JoinedStr is not in the allowlist")
+
+    def test_percent_and_format_with_literals(self):
+        self.append("send_file.py", '\nA = "http://%s" % HOST\nB = "{}:{}".format(HOST, PORT)\n')
+        self.red("send_file.py: literal <module> BinOp.left 'http://%s' is not in the allowlist",
+                 "send_file.py: literal <module> Attribute.value '{}:{}' is not in the allowlist",
+                 "send_file.py: call <module> <Constant>.format is not in the allowlist")
+
+    def test_chr_codes(self):
+        self.append("a2alib/text.py", "\nHOST = ''.join(map(chr, (110, 111, 100, 101)))\n")
+        self.red("a2alib/text.py: literal <module> Tuple.elts 110 is not in the allowlist",
+                 "a2alib/text.py: call <module> map is not in the allowlist")
 
     def test_bytes_and_float(self):
         self.append("a2alib/proc.py", '\nTOKEN = b"tok-0123"\nWAIT = 12.5\n')
-        self.red("a2alib/proc.py: literal b'tok-0123' is not in the allowlist",
-                 "a2alib/proc.py: literal 12.5 is not in the allowlist")
+        self.red("a2alib/proc.py: literal <module> Assign.value b'tok-0123' is not in the allowlist",
+                 "a2alib/proc.py: literal <module> Assign.value 12.5 is not in the allowlist")
 
     def test_table(self):
         self.append("a2alib/config.py", '\nPEERS = {"lead": ("node-2.lan", 22), "lanes": ["ai:x"]}\n')
-        self.red("a2alib/config.py: literal 'node-2.lan' is not in the allowlist",
-                 "a2alib/config.py: literal 'ai:x' is not in the allowlist")
+        self.red("a2alib/config.py: literal <module> Tuple.elts 'node-2.lan' is not in the allowlist",
+                 "a2alib/config.py: literal <module> List.elts 'ai:x' is not in the allowlist")
+
+    def test_dict_table(self):
+        self.append("a2alib/busy.py", '\nPEERS = {"lead": "node-2.lan"}\n')
+        self.red("a2alib/busy.py: literal <module> Dict.values 'node-2.lan' is not in the allowlist")
 
     def test_file_in_a_subdirectory(self):
         self.append("a2alib/extra/peers.py", 'PEER = "node-2"\n')
         self.red("a2alib/extra/peers.py: file is not in the allowlist",
-                 "a2alib/extra/peers.py: literal 'node-2' is not in the allowlist")
+                 "a2alib/extra/peers.py: literal <module> Assign.value 'node-2' is not in the allowlist")
 
     def test_comment(self):
         self.append("inbox_read.py", "\n# the lead lives on node-2.lan:22\n")
-        self.red("inbox_read.py: comment '# the lead lives on node-2.lan:22' is not in the allowlist")
+        self.red("inbox_read.py: comment <module> # the lead lives on node-2.lan:22 is not in the allowlist")
 
     def test_docstring(self):
         path = self.tree / "a2a_lane.py"
         path.write_text(path.read_text(encoding="utf-8").replace('"""', '"""Runs on node-2. ', 1), encoding="utf-8")
         failures = self.red()
-        self.assertTrue(any(line.startswith("a2a_lane.py: literal ") and "Runs on node-2. " in line
+        self.assertTrue(any(line.startswith("a2a_lane.py: literal <module> Expr.value 'Runs on node-2. ")
                             and line.endswith(" is not in the allowlist") for line in failures), failures)
 
     def test_non_python_file(self):
         self.append("bin/send.sh", "ssh node-2 tmux send-keys\n")
         self.append("a2alib/peers.toml", "host = 'node-2'\n")
-        self.red("bin/send.sh: file is not a Python source and is not excluded",
-                 "a2alib/peers.toml: file is not a Python source and is not excluded")
+        self.red("bin/send.sh: file is not in the allowlist",
+                 "bin/send.sh: line ssh node-2 tmux send-keys is not in the allowlist",
+                 "a2alib/peers.toml: file is not in the allowlist",
+                 "a2alib/peers.toml: line host = 'node-2' is not in the allowlist")
+
+    def test_binary_file(self):
+        self.append("a2alib/hosts.cpython-312.pyc", "")
+        (self.tree / "a2alib/hosts.cpython-312.pyc").write_bytes(b"\xff\xfe\x00node")
+        self.red("a2alib/hosts.cpython-312.pyc: file is not UTF-8 text",
+                 "a2alib/hosts.cpython-312.pyc: file is not in the allowlist")
 
     def test_removed_literal_is_stale(self):
         path = self.tree / "send_file.py"
         path.write_text(path.read_text(encoding="utf-8").replace("EXIT_BAD_FILE = 3", "EXIT_BAD_FILE = 0 + 0"),
                         encoding="utf-8")
-        self.red("send_file.py: allowlisted literal 3 no longer appears; remove it")
+        self.red("send_file.py: allowlisted literal <module> Assign.value 3 no longer appears; remove it")
 
     def test_removed_file_is_stale(self):
         (self.tree / "send_file.py").unlink()
@@ -306,6 +465,13 @@ class MutantTest(support.ScratchCase):
         self.append("a2alib/proc.py", "\ndef ring(cmd):\n    return os.popen(cmd).read()\n")
         self.red("a2alib/proc.py: call os.popen in ring is never allowed",
                  "a2alib/proc.py: call ring os.popen is not in the allowlist")
+
+    def test_os_exec_and_spawn(self):
+        self.append("a2alib/proc.py", "\ndef ring(argv):\n    os.execvp(argv[0], argv)\n    os.spawnv(0, argv[0], argv)\n"
+                                      "    os.posix_spawnp(argv[0], argv, {})\n")
+        self.red("a2alib/proc.py: call os.execvp in ring is never allowed",
+                 "a2alib/proc.py: call os.spawnv in ring is never allowed",
+                 "a2alib/proc.py: call os.posix_spawnp in ring is never allowed")
 
     def test_shell_true(self):
         self.append("a2alib/proc.py", "\ndef ring(argv):\n    return subprocess.run(argv, shell=True)\n")
