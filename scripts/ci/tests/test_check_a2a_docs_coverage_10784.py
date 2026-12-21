@@ -486,6 +486,118 @@ class ClassAMutants(FixtureCase):
         self.assert_fails_with("manifest line has unknown kind `widget`: widget frob")
 
 
+CFG_PROBE = "AI_MEMORY_CFG_PROBE"
+CFG_MAX_ATOMS_OVER = 13  # one more free predicate than the evaluator enumerates
+CFG_DEEP_NOTS = 100  # nesting past the evaluator's depth bound
+CFG_LONG_TERMS = 20_000  # a 100K+ character cfg expression
+
+# Hand-written: the cfg condition, and whether the item it guards is test-only
+# (reachable when `test` is true and never when it is false, for every value of
+# every other predicate). Anything the evaluator cannot read fully is production.
+CFG_TEST_ONLY = {
+    "test": True,
+    "  test\n ": True,
+    "all(test, unix)": True,
+    "all(unix, test)": True,
+    "all(test,)": True,
+    'all(test, feature = "x")': True,
+    "all(test, not(windows))": True,
+    "not(not(test))": True,
+    "any(test, all(test, unix))": True,
+    "all(any(test, test), unix)": True,
+    'all(test, any(unix, feature = "y"))': True,
+}
+CFG_PRODUCTION = {
+    "unix": False,
+    "not(test)": False,
+    "any(unix, test)": False,
+    "any(test, unix)": False,
+    "not(any(test, unix))": False,
+    'not(any(test, feature = "x"))': False,
+    'any(test, feature = "test-support")': False,
+    'any(test, feature = "test")': False,
+    'feature = "test"': False,
+    "all(not(test), unix)": False,
+    "any(test, not(test))": False,
+    "all(test, not(test))": False,
+    "any(all(test, unix), windows)": False,
+    "any(all(test, unix), all(test, windows), not(unix))": False,
+    "any()": False,
+    "all()": False,
+    # Malformed or unreadable forms count as production.
+    "all(test unix)": False,
+    "test()": False,
+    "not(test, unix)": False,
+    "not()": False,
+    "nonsense(test)": False,
+    'test = "1"': False,
+    "all(test, $x)": False,
+    'all(test, feature = r"x")': False,
+    "all(test, sym::x)": False,
+    "all(test, 1)": False,
+    "all(test, ,unix)": False,
+    "all(test))": False,
+    "not(" * CFG_DEEP_NOTS + "test" + ")" * CFG_DEEP_NOTS: False,
+    "all(test, " + ", ".join(f"p{i}" for i in range(CFG_MAX_ATOMS_OVER)) + ")": False,
+}
+
+
+def cfg_probe_survives(cfg_text: str, attr: str = "cfg") -> bool:
+    """True when the item under ``#[<attr>(<cfg_text>)]`` stays in the source model."""
+    text = f'#[{attr}({cfg_text})]\nconst K: &str = "{CFG_PROBE}";\n'
+    code, skel, literals = gate.lex_rust(text)
+    rust = gate.RustFile("src/probe.rs", text, code, skel, literals)
+    gate.strip_test_regions(rust)
+    return any(CFG_PROBE in body for _pos, body in rust.literals) and CFG_PROBE in rust.code
+
+
+class CfgEvaluationN1(FixtureCase):
+    """N1: a cfg item is test-only only when its condition needs `test` true."""
+
+    def test_test_only_conditions_are_stripped(self) -> None:
+        for cfg_text, test_only in CFG_TEST_ONLY.items():
+            with self.subTest(cfg=cfg_text):
+                self.assertEqual(not cfg_probe_survives(cfg_text), test_only)
+
+    def test_production_conditions_are_kept(self) -> None:
+        for cfg_text, test_only in CFG_PRODUCTION.items():
+            with self.subTest(cfg=cfg_text[:80]):
+                self.assertEqual(not cfg_probe_survives(cfg_text), test_only)
+
+    def test_cfg_attr_is_production(self) -> None:
+        self.assertTrue(cfg_probe_survives("test, allow(dead_code)", attr="cfg_attr"))
+        self.assertTrue(cfg_probe_survives("test, cfg(test)", attr="cfg_attr"))
+
+    def test_production_item_under_any_test_is_a_finding(self) -> None:
+        self.tree.replace(
+            "src/lib.rs", "pub fn router",
+            '#[cfg(any(test, feature = "test-support"))]\nconst K: &str = "AI_MEMORY_SHIPPED_KNOB";\npub fn router',
+        )
+        self.assert_fails_with("source item not in manifest or exclusions: env_var AI_MEMORY_SHIPPED_KNOB")
+
+    def test_production_module_under_any_test_is_loaded(self) -> None:
+        self.tree.replace("src/lib.rs", "pub fn router", "#[cfg(any(unix, test))]\nmod knobs;\npub fn router")
+        self.tree.write("src/knobs.rs", 'pub const K: &str = "AI_MEMORY_MODULE_KNOB";\n')
+        self.assert_fails_with("source item not in manifest or exclusions: env_var AI_MEMORY_MODULE_KNOB")
+
+    def test_test_only_item_is_still_skipped(self) -> None:
+        self.tree.replace(
+            "src/lib.rs", "pub fn router", '#[cfg(all(test, unix))]\nconst K: &str = "AI_MEMORY_TEST_KNOB";\npub fn router'
+        )
+        code, failures, _ = self.tree.run()
+        self.assertEqual(failures, [])
+        self.assertEqual(code, gate.EXIT_OK)
+
+    def test_long_cfg_expression_is_bounded(self) -> None:
+        long_any = "any(" + "unix, " * CFG_LONG_TERMS + "test)"
+        long_all = "all(test, " + ", ".join(f"q{i}" for i in range(CFG_LONG_TERMS)) + ")"
+        self.assertGreater(len(long_all), 100_000)
+        started = time.monotonic()
+        self.assertTrue(cfg_probe_survives(long_any))
+        self.assertTrue(cfg_probe_survives(long_all))
+        self.assertLess(time.monotonic() - started, SCALE_CEILING_SECS)
+
+
 class ClassBVisibility(FixtureCase):
     """Class B: only what a reader sees counts as documented."""
 
