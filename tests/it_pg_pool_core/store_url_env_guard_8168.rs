@@ -8360,7 +8360,7 @@ fn live_lock_row_relabelled_is_red_10251() {
         vec![StaticFinding::LockNotLabelled {
             file: "crates/ai-memory-test-support/src/tmp_retain.rs".into(),
             name: "REGISTRY".into(),
-            line: 193,
+            line: 199,
         }]
     );
 }

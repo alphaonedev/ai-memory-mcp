@@ -1060,9 +1060,14 @@ EOF
     if (( ok == 1 )); then
         # Stage-A workspace crates/*/src and crates/*/tests self-test in a
         # tiny isolated scratch tree under .local-runs (never /tmp).
-        crate_work="${ROOT}/.local-runs/test-env-lock-crates-selftest.$$"
-        trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"' EXIT
-        rm -rf "$crate_work"
+        crate_work="${ROOT}/.local-runs/test-env-lock-crates-$$"
+        if [[ -e "$crate_work" || -L "$crate_work" ]]; then
+            echo "ERROR: self-test scratch already exists: $crate_work" >&2
+            exit 2
+        fi
+        trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"; selftest_cleanup' EXIT
+        trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"; selftest_cleanup; trap - INT; kill -INT $$' INT
+        trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"; selftest_cleanup; trap - TERM; kill -TERM $$' TERM
         mkdir -p "$crate_work/src" "$crate_work/tests" "$crate_work/scripts/qc-allowlists" \
                  "$crate_work/crates/ai-memory-core/src"
         cp "$0" "$crate_work/scripts/check-test-env-lock.sh"

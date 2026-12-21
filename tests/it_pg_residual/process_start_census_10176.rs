@@ -1910,7 +1910,7 @@ fn parse_use_tree(
     if is_p(toks, p, '{') {
         return parse_use_group(toks, p, end, depth + 1);
     }
-    if !ident(toks, p).is_some_and(|s| s != "as") {
+    if ident(toks, p).is_none_or(|s| s == "as") {
         return None;
     }
     p += 1;
@@ -3388,6 +3388,10 @@ fn every_round_three_form_is_red_10176() {
             "{label}: expected {want_mod_err:?}, got {got:?}"
         );
     }
+    assert_r3_shadow_and_macro_use_smuggling(rel);
+}
+
+fn assert_r3_shadow_and_macro_use_smuggling(rel: &str) {
     // #10749 / r3 Sec H-1: shadowing `ai_memory_test_support` via `as` or `mod` is red.
     let shadow_err = format!(
         "a rename or module shadowing ai_memory_test_support outside {GUARD_FILE}; a guarded block must call the one guard (#10176)"

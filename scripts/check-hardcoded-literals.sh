@@ -439,9 +439,14 @@ EOF
     # .local-runs (never /tmp): verify duplicated literals under
     # crates/ai-memory-core/src and dot-prefixed crates/.hidden/src are caught,
     # and symlink/non-dir shapes fail closed.
-    crate_work="${ROOT}/.local-runs/hardcoded-literals-crates-selftest.$$"
-    trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"' EXIT
-    rm -rf "$crate_work"
+    crate_work="${ROOT}/.local-runs/hardcoded-literals-crates-$$"
+    if [[ -e "$crate_work" || -L "$crate_work" ]]; then
+        echo "ERROR: self-test scratch already exists: $crate_work" >&2
+        exit 2
+    fi
+    trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"; selftest_cleanup' EXIT
+    trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"; selftest_cleanup; trap - INT; kill -INT $$' INT
+    trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"; selftest_cleanup; trap - TERM; kill -TERM $$' TERM
     mkdir -p "$crate_work/src" "$crate_work/scripts/lib" "$crate_work/scripts/qc-allowlists" \
              "$crate_work/crates/ai-memory-core/src"
     cp "$0" "$crate_work/scripts/check-hardcoded-literals.sh"
