@@ -8,18 +8,21 @@ digest are stores: they exist to hand the text on) and everything written to std
 
 import hashlib
 import io
+import subprocess
+import sys
 import unittest
 
 import deliver
 from a2alib import proc, transport as tmod
 
 from tests import support
-from tests.test_deliver import HOOK_COMMAND, DelivererCase, FakeTarget, hook_answers
+from tests.test_deliver import HOOK_COMMAND, DelivererCase
 
 TITLE = "zebra quill marmot"
 CONTENT = "orchid lantern vellum"
 SENTINELS = ("zebra", "quill", "marmot", "orchid", "lantern", "vellum")
 SECRET_TAIL = "hunter2x"
+PROBE_TIMEOUT_SECS = 60
 STORES = ("held", deliver.DIGEST_FILE)
 TEXT_BYTES = len(TITLE) + 1 + len(CONTENT)
 TEXT_SHA = hashlib.sha256((TITLE + "\n" + CONTENT).encode("utf-8")).hexdigest()[:12]
@@ -167,6 +170,21 @@ class BodyNeverLoggedTest(DelivererCase):
         d.log("probe", reason=TITLE)
         with self.assertRaises(AssertionError):
             self.assert_no_text()
+
+
+class TriageImportTest(unittest.TestCase):
+    """deliver.py imports the triage module only when a hook is configured, and agrees with it on the actions."""
+
+    def test_actions_match_triage(self):
+        from a2alib import triage
+
+        self.assertEqual((deliver.DELIVER, deliver.DIGEST, deliver.NOISE), (triage.DELIVER, triage.DIGEST, triage.NOISE))
+
+    def test_deliver_does_not_import_triage(self):
+        probe = "import sys; sys.path.insert(0, sys.argv[1]); import deliver; print('a2alib.triage' in sys.modules)"
+        done = subprocess.run([sys.executable, "-I", "-c", probe, str(support.TOOLS_DIR)], capture_output=True,
+                              timeout=PROBE_TIMEOUT_SECS, check=False)
+        self.assertEqual((done.returncode, done.stdout), (0, b"False\n"), done.stderr)
 
 
 if __name__ == "__main__":

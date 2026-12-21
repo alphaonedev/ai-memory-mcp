@@ -143,8 +143,8 @@ class SendCountTest(Harness):
         self.assertEqual(ids.count("h-first"), 1)
         self.assertEqual(len(ids), 200)
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertIn(" ack-failed id=h-first from=peer-agent (claimed) title=title reason=delete failed: exit %d"
-                      % support.Store.REFUSED_EXIT, self.log_text())
+        self.assertIn(" ack-failed id=h-first from=peer-agent (claimed) bytes=13 sha=c840ef9514c1 "
+                      "reason=delete failed: exit %d" % support.Store.REFUSED_EXIT, self.log_text())
 
     def test_a_failed_delete_is_retried_without_a_second_send(self):
         self.make([support.row("m1")], 500, 500)

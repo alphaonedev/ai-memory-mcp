@@ -9,7 +9,10 @@ text that cannot be encoded as UTF-8 (a lone surrogate) is refused before any st
 The webhook has one total deadline (`timeout` seconds for the whole request, not per read): when it passes, the
 connection is shut down and the send fails "webhook send failed: no answer within <timeout> s". Environment proxy
 variables are never read; a proxy is used only when transport.webhook_proxy names one. Redirects are not followed and
-an error response is closed.
+an error response is closed. The shutdown cannot interrupt a connect still in progress (the socket does not exist yet
+to the shut-down call): that request thread runs on until the socket timeout, and a request it then completes can
+reach the server after the send was reported failed. The deliverer retries a failed send, so webhook delivery is
+at-least-once: a slow endpoint may receive the same notice twice, never zero times.
 """
 
 import http.client
@@ -224,7 +227,10 @@ class _Connections:
         return make
 
     def abort(self):
-        """Shut every connection down; a read blocked on one returns at once."""
+        """Shut every connection down; a read blocked on one returns at once.
+
+        A connection still connecting has no socket yet and is only closed: its connect runs on to the socket
+        timeout, and the request may still complete after the caller reported failure (at-least-once)."""
         with self.lock:
             self.aborted = True
             conns = list(self.open)

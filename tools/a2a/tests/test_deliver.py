@@ -115,7 +115,8 @@ class RoundTest(DelivererCase):
         self.assertEqual(d.round(), 0)
         self.assertEqual(self.target.sent, [])
         self.assertFalse((self.root / "state" / deliver.SEEN_FILE).exists())
-        self.assertIn(" deferred id=m1 from=peer-agent (claimed) title=title reason=agent not idle", self.log_text())
+        self.assertIn(" deferred id=m1 from=peer-agent (claimed) bytes=13 sha=c840ef9514c1 reason=agent not idle",
+                      self.log_text())
         self.assertEqual(self.store.deleted, [])
         self.target.idle = True
         self.assertEqual(d.round(), 1)
@@ -126,8 +127,8 @@ class RoundTest(DelivererCase):
         self.target.error = "tmux load-buffer failed: exit 1"
         self.assertEqual(d.round(), 0)
         self.assertFalse((self.root / "state" / deliver.SEEN_FILE).exists())
-        self.assertIn(" send-failed id=m1 from=peer-agent (claimed) title=title reason=tmux load-buffer failed: exit 1",
-                      self.log_text())
+        self.assertIn(" send-failed id=m1 from=peer-agent (claimed) bytes=13 sha=c840ef9514c1 "
+                      "reason=tmux load-buffer failed: exit 1", self.log_text())
         self.assertNotIn("id=m2", self.log_text())
 
     def test_seen_is_bounded_and_drops_unlisted_ids_first(self):
@@ -151,10 +152,12 @@ class RoundTest(DelivererCase):
                          "state error: %s is not a list of ids" % (self.root / "state" / deliver.SEEN_FILE))
         self.assertEqual(self.target.sent, [])
 
-    def test_log_fields_are_scrubbed(self):
+    def test_log_names_a_message_by_metadata_only(self):
         d = self.make([support.row("m1", title="rotate token=abc123def now")])
         d.round()
-        self.assertIn("title=rotate token=[redacted] now", self.log_text())
+        self.assertIn(" delivered id=m1 from=peer-agent (claimed) bytes=34 sha=700e6d9f3803 reason=no-triage",
+                      self.log_text())
+        self.assertNotIn("rotate", self.log_text())
         self.assertNotIn("abc123def", self.log_text())
 
 
@@ -165,7 +168,7 @@ class TriageRoundTest(DelivererCase):
         self.assertEqual(self.target.sent, [])
         self.assertEqual(self.seen(), ["n1"])
         noise = self.log_text(deliver.NOISE_LOG)
-        self.assertIn(" id=n1 from=peer-agent (claimed) title=chatter noise p=0.95", noise)
+        self.assertIn(" id=n1 from=peer-agent (claimed) bytes=15 sha=fb1fbd751c37 noise p=0.95", noise)
 
     def test_unsure_noise_is_delivered(self):
         d = self.make([support.row("n1", title="chatter")], answers={"chatter": ("noise", 0.5)})
@@ -228,8 +231,8 @@ class TriageRoundTest(DelivererCase):
         d.round()
         self.assertEqual(self.target.sent, [])
         noise = self.log_text(deliver.NOISE_LOG)
-        self.assertIn(" id=a1 from=lead-agent (claimed) title=quiet noise p=0.99", noise)
-        self.assertIn(" id=a2 from=lead-agent (claimed) title=quiet noise p=0.99", noise)
+        self.assertIn(" id=a1 from=lead-agent (claimed) bytes=13 sha=4d30fbf5adeb noise p=0.99", noise)
+        self.assertIn(" id=a2 from=lead-agent (claimed) bytes=13 sha=4d30fbf5adeb noise p=0.99", noise)
 
 
 class LockTest(support.ScratchCase):

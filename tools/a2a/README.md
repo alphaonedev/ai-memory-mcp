@@ -100,7 +100,7 @@ runs `triage.command` with `--state-file`, `--questions` and `--format json` (sc
 removed afterwards). With `command` it writes `{"state": ..., "question": ...}` to the program's stdin and reads
 `{"choice": "action"|"status"|"noise", "confidence": 0..1}`. A triage program that is missing, fails, times out,
 answers badly or is unsure always means "deliver". Status answers are folded into one digest line; noise answers are
-written (scrubbed) to `noise.log` in the state directory.
+recorded in `noise.log` in the state directory by id, sender, length and hash (see Logs and suspicious messages).
 
 ### Sender authority
 
@@ -128,17 +128,30 @@ Each message is sent at most once, and handled messages never hide newer ones:
 - `inbox_read.py --id <id>` reads the held copy when the inbox no longer lists the row, so the pointer in a cut
   notice still answers.
 
-### Redaction
+### Logs and suspicious messages
 
-Text sent to a triage hook and every log field is scrubbed first (`a2alib/text.py`, `scrub`). Redaction is
-structural and linear in the input. A key before `=` or `:` is split into words (on `_`, `-`, `.` and camelCase,
-case-folded); it names a credential when a word is one of password, passwd, pwd, passphrase, secret, token, apikey,
-credential(s), authorization or cookie, when two adjacent words are api key, access key, private key or session id,
-or when the words run together end in password, secret, token, apikey, accesskey or privatekey (`DB_PASSWORD`,
-`clientSecret`, `aws_secret_access_key`, `dbpassword`). Its whole value is replaced: a quoted value to its closing
-quote (escapes honoured; to the end of the text when unterminated), an Authorization or Cookie value with its scheme
-and every credential parameter, any other value to the next blank or delimiter. URL userinfo, bare Bearer tokens,
-well-known token prefixes and private key blocks (to END, or to the end of the text) are replaced as well.
+Triage and logs never see a suspicious body. No tool masks secrets inside a message any more; a message that might
+hold one is kept away from every place it could leak instead.
+
+- **Logs hold metadata only.** `deliver.log`, `noise.log`, every error line and every stderr diagnostic name a
+  message by its id, its claimed sender, the byte length and the first 12 hex digits of the SHA-256 of its title, a
+  newline and its content (UTF-8), plus the decision and its reason. No part of the title or body is ever logged and
+  no option turns body logging on. To read a message, use `inbox_read.py --id <id>`; the hash lets an operator match
+  a log line to a message without the log holding its text.
+- **A suspicious message is withheld from triage.** Before a triage hook runs, the title and body pass a credential
+  detector (`a2alib/suspicion.py`). It works on text normalised with NFKD, with combining and format characters
+  dropped, NFKC and case folding, and flags credential words (also spelled with separators between single letters),
+  key armour, command-line credential flags, URL userinfo, any run of 20 or more token characters, letters or
+  digits outside ASCII that survive normalisation (look-alikes) and text that cannot be encoded. A flagged message,
+  or one the detector fails on, is not sent to the hook: it is delivered at once with the reason `triage: withheld (suspicion)`. It is never dropped.
+- **Why withhold rather than mask.** The hook is an external program whose input may be logged or kept by someone
+  else, and masking has to find every form a secret can take. The detector only has to suspect one, and is broad on
+  purpose: in the test corpus of ordinary messages about one in three is withheld, which costs nothing but a triage
+  decision, since a withheld message is delivered.
+- **Bounds.** The detector is linear in its input (a 200,000-character input is checked well inside the test
+  ceiling), and the triage state is cut to `TRIAGE_STATE_CHARS` before it is written.
+- **Transport is unchanged.** The notice a transport delivers carries the message as before; only triage and the
+  logs are kept from it.
 
 ## Transports, one worked example each
 
@@ -223,7 +236,10 @@ webhook_token_env = "BUILDER1_WEBHOOK_TOKEN"
 Each notice is POSTed as `{"text": "..."}` with `Authorization: Bearer <token>` when a token is configured.
 Redirects are not followed (the token never goes to a host the config did not name). The URL comes only from the
 config file, never from a message. The whole request has one deadline, `timing.command_timeout_secs`: a server that
-answers slowly but steadily still fails at that deadline (`webhook send failed: no answer within <n> s`). Proxy
+answers slowly but steadily still fails at that deadline (`webhook send failed: no answer within <n> s`). The
+deadline shuts open connections down, but it cannot interrupt a connect still in progress: that request runs on to
+the socket timeout and can reach the endpoint after the send was reported failed. The next round sends the notice
+again, so webhook delivery is at-least-once: a slow endpoint may receive the same notice twice, never zero times. Proxy
 variables in the environment (`http_proxy`, `https_proxy` and their upper-case forms) are ignored; set
 `transport.webhook_proxy` to use a proxy. A plain `http` URL with a token is refused unless
 `transport.webhook_token_in_clear = true` states that the token may cross the network unencrypted.

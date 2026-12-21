@@ -16,6 +16,14 @@ and seen ids the inbox still lists are never trimmed (config refuses timing.seen
 Notice: "[A2A] from <sender> p<priority> id <id>: <title> | <content>", cut to timing.pane_limit_chars with a pointer
 to inbox_read.py --id for the whole message.
 
+Triage and logs never see a suspicious body. Before a triage hook runs, the title and body pass a deliberately broad
+credential detector; a message it flags (or cannot check) is withheld from the hook and delivered at once with the
+reason "triage: withheld (suspicion)". The hook is an external program and its input may be logged or kept elsewhere,
+so a message that might hold a secret never reaches it; some ordinary messages are withheld too and simply delivered.
+The logs (<state_dir>/deliver.log, noise.log) and every error line hold metadata only: the message id, the claimed
+sender, the byte length and a SHA-256 prefix of "<title>\n<content>", and the decision. No title or body text is ever
+logged, and no option turns body logging on; read a message whole with inbox_read.py --id.
+
 A failed round (memory, state, transport, runner or OS error) is logged as round-failed and the loop goes on. SIGTERM
 or SIGINT stops the loop: a sleep between rounds ends within STOP_POLL_SECS, a running round first finishes (each of
 its steps is bounded by timing.command_timeout_secs), then "stopped" is logged and the pid file is removed (it is
@@ -34,8 +42,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import hashlib  # noqa: E402
+
 from a2alib import cli, config as cfgmod, memory, pidfile, state, text as textmod, transport as tmod  # noqa: E402
-from a2alib import held, triage  # noqa: E402
+from a2alib import held  # noqa: E402
 
 READS = ("agent.id", "agent.id_pattern", "memory.bin", "memory.db", "memory.key_dir", "memory.db_passphrase_file",
          "paths.state_dir", "paths.tmp_dir", "transport.kind", "transport.target", "transport.tmux_bin",
@@ -58,6 +68,14 @@ DIGEST_PREFIX = "[A2A digest] "
 CUT_MARK = " [CUT; read it whole: inbox_read.py --id %s]"
 DIGEST_ITEM_MAX_CHARS = 600
 LOG_FIELD_MAX_CHARS = 300
+BODY_SEPARATOR = "\n"
+SHA_PREFIX_CHARS = 12
+TRIAGE_OFF = "none"
+# The actions a2alib.triage.decide returns; tests pin them equal to triage's own constants.
+DELIVER = "deliver"
+DIGEST = "digest"
+NOISE = "noise"
+NO_TRIAGE = (DELIVER, "no-triage")
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 STOP_POLL_SECS = 0.2
 
@@ -82,7 +100,25 @@ def digest_line(items, limit):
 
 
 def log_field(value):
-    return textmod.cut(textmod.scrub(textmod.one_line(value)), LOG_FIELD_MAX_CHARS, "...")
+    return textmod.cut(textmod.one_line(value), LOG_FIELD_MAX_CHARS, "...")
+
+
+def body_meta(message):
+    """Metadata that names a message in a log without any of its text: id, sender, byte length, SHA-256 prefix."""
+    body = (message.title + BODY_SEPARATOR + message.content).encode("utf-8", "surrogatepass")
+    return "id=%s from=%s bytes=%d sha=%s" % (log_field(message.id), log_field(memory.format_sender(message)),
+                                             len(body), hashlib.sha256(body).hexdigest()[:SHA_PREFIX_CHARS])
+
+
+def load_triage(config, runner):
+    """(classify, decide) for the configured hook, or None when triage.kind is none.
+
+    a2alib.triage (and its detector) is imported only when a hook is configured."""
+    if config.triage.kind == TRIAGE_OFF:
+        return None
+    from a2alib import triage  # noqa: PLC0415 - imported only when a hook is configured
+
+    return triage.Triage(config, runner).classify, triage.decide
 
 
 class Deliverer:
@@ -92,7 +128,7 @@ class Deliverer:
         config.require("agent.id", "paths.state_dir")
         self.config, self.runner, self.target, self.now = config, runner, target, now
         self.state_dir = state.private_dir(config.state_dir)
-        self.triage = triage.Triage(config, runner)
+        self.triage = load_triage(config, runner)
         self.timing = config.timing
         self.decisions = {}  # id -> (action, reason): a deferred message is not triaged again
         self.ack_failed = set()  # ids whose refused delete is already logged
@@ -104,8 +140,7 @@ class Deliverer:
     def log(self, event, message=None, reason=""):
         fields = [time.strftime("%Y-%m-%dT%H:%M:%S"), event]
         if message is not None:
-            fields += ["id=" + log_field(message.id), "from=" + log_field(memory.format_sender(message)),
-                       "title=" + log_field(message.title)]
+            fields.append(body_meta(message))
         if reason:
             fields.append("reason=" + log_field(reason))
         state.append_line(self.path(DELIVER_LOG), " ".join(fields))
@@ -177,16 +212,18 @@ class Deliverer:
         if message.id not in self.decisions:
             if len(self.decisions) >= self.timing["seen_max_ids"]:
                 self.decisions.clear()
-            verdict = self.triage.classify(message.title, message.content)
-            self.decisions[message.id] = triage.decide(message, verdict, self.config)
+            if self.triage is None:
+                self.decisions[message.id] = NO_TRIAGE
+            else:
+                classify, decide = self.triage
+                self.decisions[message.id] = decide(message, classify(message.title, message.content), self.config)
         action, reason = self.decisions[message.id]
-        if action == triage.NOISE:
-            state.append_line(self.path(NOISE_LOG), "%s id=%s from=%s title=%s %s" % (
-                time.strftime("%Y-%m-%dT%H:%M:%S"), log_field(message.id), log_field(memory.format_sender(message)),
-                log_field(message.title), reason))
+        if action == NOISE:
+            state.append_line(self.path(NOISE_LOG), "%s %s %s" % (time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                                                 body_meta(message), log_field(reason)))
             self.log("noise", message, reason)
             return True
-        if action == triage.DIGEST:
+        if action == DIGEST:
             if not digest["items"]:
                 digest["since"] = self.now()
             digest["items"].append({"id": message.id, "sender": memory.format_sender(message),

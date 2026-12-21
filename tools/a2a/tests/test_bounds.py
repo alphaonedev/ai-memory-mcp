@@ -95,9 +95,9 @@ class TextBoundTest(unittest.TestCase):
         "whitespace": " \t\n" * (BIG // 3),
     }
 
-    def test_scrub_sanitize_one_line_are_bounded(self):
+    def test_sanitize_and_one_line_are_bounded(self):
         for label, value in self.INPUTS.items():
-            for func in (textmod.scrub, textmod.sanitize, textmod.sanitize_multiline, textmod.one_line):
+            for func in (textmod.sanitize, textmod.sanitize_multiline, textmod.one_line):
                 with self.subTest(input=label, func=func.__name__):
                     self.assertGreaterEqual(len(value), 100_000)
                     self.assertIsInstance(timed(self, func, value), str)
