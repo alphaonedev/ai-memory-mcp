@@ -509,7 +509,6 @@ fn home_dir_or_dot_uses_userprofile_when_home_unset() {
     assert_eq!(p, PathBuf::from("/test-userprofile-only"));
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn macos_default_returns_library_logs_path() {
     // Lines 230-237: macos_default body.
