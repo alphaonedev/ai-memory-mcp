@@ -72,6 +72,7 @@ const SCANNED_FILES: &[&str] = &[
     cli_config_path!("show.rs"),
     cli_config_path!("tests_helpers.rs"),
     cli_config_path!("tests_migrate.rs"),
+    "src/config_redact",
     "src/config_redact.rs",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
@@ -141,6 +142,7 @@ const CLASS_ROOTS: &[&str] = &[
     "src/handlers",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
+    "src/config_redact",
     "src/config_redact.rs",
 ];
 
@@ -159,6 +161,7 @@ const STRICT_LEAK_ECHO_ROOTS: &[&str] = &[
     "src/handlers/",
     "src/daemon_runtime/",
     "src/daemon_runtime.rs",
+    "src/config_redact/",
     "src/config_redact.rs",
 ];
 
@@ -1472,7 +1475,7 @@ fn cleartext_msgs_6583_cli_commands_config() {
 #[test]
 fn cleartext_msgs_6585_config_redact() {
     assert_clean(
-        "src/config_redact.rs",
+        "src/config_redact/config_redact_tests.rs",
         &[
             Site {
                 anchor: "!rendered.contains(secret),",
@@ -1725,6 +1728,10 @@ sibling_cell!(
 sibling_cell!(
     cleartext_msgs_sibling_cli_commands_config_tests_migrate,
     cli_config_path!("tests_migrate.rs")
+);
+sibling_cell!(
+    cleartext_msgs_sibling_config_redact_dir,
+    "src/config_redact"
 );
 sibling_cell!(cleartext_msgs_sibling_config_redact, "src/config_redact.rs");
 sibling_cell!(
