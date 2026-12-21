@@ -1103,7 +1103,6 @@
    "import <module> .state": 1,
    "import <module> dataclasses": 1,
    "import <module> hashlib": 1,
-   "import <module> json": 1,
    "import <module> os": 1,
    "import <module> stat": 1,
    "literal <module> Assign.value '.json'": 1,

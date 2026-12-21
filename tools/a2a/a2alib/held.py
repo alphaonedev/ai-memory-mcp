@@ -11,7 +11,6 @@ corrupt copy or index is an error, never a message.
 
 import dataclasses
 import hashlib
-import json
 import os
 import stat
 
