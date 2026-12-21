@@ -921,20 +921,36 @@ fn init_forensic_audit(
     // generate nothing: these verbs write no ledger row (see
     // `is_key_provisioning_verb`), so there is nothing here to sign.
     // #9562 — a non-writer `wake-hub` mode touches no key material at all.
+    // #10802 — when AI_MEMORY_AUDIT_SIGNING_KEY_FILE is set, every non-keyless
+    // command uses that single store-scoped daemon audit key instead of the
+    // per-bot `<agent_id>.priv` key, with zero silent fallback on error.
     let (signing_key, generated) = match key_setup {
         BootKeySetup::Skip => (None, None),
-        BootKeySetup::LoadOnly => (
-            ai_memory::governance::audit::load_daemon_signing_key(&agent_id).unwrap_or(None),
-            None,
-        ),
+        BootKeySetup::LoadOnly => {
+            if let Some(shared) = ai_memory::governance::audit::load_shared_audit_signing_key()? {
+                (Some(shared), None)
+            } else {
+                (
+                    ai_memory::governance::audit::load_daemon_signing_key(&agent_id)
+                        .unwrap_or(None),
+                    None,
+                )
+            }
+        }
         // #10291 / #10318 — the refusal text is computed from the error's
         // state (a not-durable key is not "unwritable"), in the library so
         // a test pins it.
-        BootKeySetup::Ensure => ai_memory::governance::audit::boot_signing_key(
-            &agent_id,
-            ai_memory::governance::audit::ensure_daemon_signing_key(&agent_id),
-            ledger_writer,
-        )?,
+        BootKeySetup::Ensure => {
+            if let Some(shared) = ai_memory::governance::audit::load_shared_audit_signing_key()? {
+                (Some(shared), None)
+            } else {
+                ai_memory::governance::audit::boot_signing_key(
+                    &agent_id,
+                    ai_memory::governance::audit::ensure_daemon_signing_key(&agent_id),
+                    ledger_writer,
+                )?
+            }
+        }
     };
     if let Some(ai_memory::identity::keypair::EnsureOutcome::Generated { pub_path }) = &generated {
         let notice =

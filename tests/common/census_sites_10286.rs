@@ -1077,6 +1077,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "7a8aad68eb2ae0fb4500fb69e347ea86",
         "705a28be98461bff822ab9101b77e233",
         "efd232e7a2b780d012c31a936396fbe8",
+        "efd232e7a2b780d012c31a936396fbe8",
     ]),
     ("src/identity/session_signer_tests.rs", &[
         "c63395e015becce7403cd39d060792d5",
@@ -2756,8 +2757,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("tests/it_sqlite_a2a_coord/signed_events_domain_cutoff_10074.rs", &[
         "03226bb38ddffcc8eda3eb9bbe0dc353",
         "03226bb38ddffcc8eda3eb9bbe0dc353",
-        "1906cd197b42041da0342ca066cb5c51",
-        "98a7c1beb64b1f02e1c05fc280bd9693",
+        "767f82032df6099c59b7657cd606c7c0",
+        "e96d4508328d23dd598677ff1b779cd2",
+        "c6fd0a45af1ebfdc7d1a97e7e92e7239",
+        "bda7f6f40f95bb16d6574d848090c105",
     ]),
     ("tests/it_sqlite_a2a_coord/signed_events_fresh_store_signs_3354.rs", &[
         "370049616cde8cf3c85d0d272b19a5f7",

@@ -45,6 +45,12 @@ pub(super) const AUDIT_WATERMARK_PAYLOAD_VERSION: i64 = 1;
 /// [`maybe_record_audit_watermark`]).
 pub const WATERMARK_INTERVAL: i64 = 64;
 
+/// Env override for the shared store-scoped daemon audit signing-key file
+/// (#10802): raw 32-byte Ed25519 secret key, owner-only `0600` (`O_NOFOLLOW` +
+/// `fstat` discipline matching `#9926`). Decouples `DAEMON_AUDIT_KEY` from
+/// per-bot `AI_MEMORY_AGENT_ID` in multi-bot shared-SQLite deployments.
+pub const AUDIT_SIGNING_KEY_FILE_ENV: &str = "AI_MEMORY_AUDIT_SIGNING_KEY_FILE";
+
 /// Env override for the audit-witness PRIVATE-key custody directory.
 /// Distinct from [`crate::identity::keypair::KEY_DIR_ENV`] so the witness
 /// signer's custody is physically separable from the daemon signer's.

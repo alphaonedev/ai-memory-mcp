@@ -159,7 +159,7 @@ pub use canonical::{
     payload_hash,
 };
 pub(crate) use canonical::{SIGNED_EVENTS_TRACE_TARGET, hex_lower, signing_input_bytes};
-pub use chain_verify::{ChainVerificationReport, verify_chain};
+pub use chain_verify::{ChainVerificationReport, SignatureFailureDetail, verify_chain};
 #[cfg(feature = "sal-postgres")]
 pub(crate) use cutoff_mint::{
     AnchorDue, ExistingCutoff, MintStep, commit_pg_mint, finish_mint, mint_step,
