@@ -17,6 +17,15 @@
             ]
           },
           "citations": {},
+          "cited_memory_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "confidence": {
             "format": "double",
             "type": [
@@ -74,6 +83,12 @@
             "format": "int64",
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "recall_id": {
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -1128,6 +1143,21 @@
         "properties": {
           "agent_id": {
             "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cited_memory_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "recall_id": {
             "type": [
               "string",
               "null"

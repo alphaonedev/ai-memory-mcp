@@ -416,30 +416,29 @@ pub fn parse_cite_batch(params: &serde_json::Value) -> Option<(String, Vec<Strin
     Some((recall_id, out))
 }
 
-/// Best-effort wrapper around [`mark_consumed`] used by the
+/// Best-effort wrapper around [`mark_consumed_guarded`] used by the
 /// `handle_store` / `handle_link` hot paths: parses the cite batch,
 /// invokes the SQL update, and logs (rather than propagates) any
 /// substrate error. The recall ledger MUST NOT block the underlying
 /// write — it's an audit trail, not a precondition.
+///
+/// #10803 / #1705: `consuming_agent` MUST be the server-resolved or
+/// attested caller identity (`None` when unbound/unauthenticated), never
+/// raw `params["agent_id"]`.
 pub fn try_mark_consumed_from_params(
     conn: &Connection,
     params: &serde_json::Value,
     consumed_by: &str,
+    consuming_agent: Option<&str>,
 ) {
     let Some((recall_id, ids)) = parse_cite_batch(params) else {
         return;
     };
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-    // #1705 — the citing agent (this store/link request's `agent_id`) gates
-    // the flip via [`mark_consumed_guarded`]: a row only flips when its
-    // stamped `agent_id` is NULL (legacy / unbound) or equals this agent,
-    // so a replayed `recall_id` cited by a different agent cannot pump
-    // another agent's consumed signal.
-    let consuming_agent = params
-        .get("agent_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    // #1705 / #10803 — gate the flip on the server-resolved caller identity
+    // (never raw `params["agent_id"]`): a row only flips when its stamped
+    // `agent_id` is NULL (legacy / unbound) or equals `consuming_agent`.
+    let consuming_agent = consuming_agent.map(str::trim).filter(|s| !s.is_empty());
     if let Err(e) = mark_consumed_guarded(conn, &recall_id, &refs, consumed_by, consuming_agent) {
         tracing::warn!(
             target: "observations",

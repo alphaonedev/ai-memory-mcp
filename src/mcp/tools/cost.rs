@@ -66,7 +66,8 @@ impl McpTool for CostTool {
          metered namespaces ordered most-expensive first. Reports deterministic cl100k content-token \
          metering (`tokens_written`, `tokens_recalled`, `micro_usd`, `usd`) plus optional \
          caller-reported LLM spend attribution (`model`, `estimated_usd_micros`) when attached in \
-         memory metadata. Pure read — stays live under record-stop."
+         memory metadata. Recall tokens/cost derive from recall_observations; recall never mutates \
+         token_cost_counters (#1953). Pure read — stays live under record-stop."
     }
 
     fn input_schema() -> Value {

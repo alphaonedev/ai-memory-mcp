@@ -119,7 +119,7 @@ fn gap3_store_or_link_cite_flips_consumed_true() {
         "recall_id": "r1",
         "cited_memory_ids": ["m1", "m3"],
     });
-    observations::try_mark_consumed_from_params(&conn, &params_value, "consumer");
+    observations::try_mark_consumed_from_params(&conn, &params_value, "consumer", None);
 
     let rows = observations::list_observations(
         &conn,
@@ -625,4 +625,204 @@ fn gap3_recall_observations_mcp_tool_filters_compose() {
         !written.is_empty(),
         "recall must write one observation per candidate"
     );
+}
+
+#[test]
+fn issue_10803_store_and_link_schemas_advertise_recall_id_and_cited_memory_ids() {
+    let defs = ai_memory::mcp::tool_definitions();
+    let tools = defs["tools"].as_array().expect("tools array");
+    for tool_name in ["memory_store", "memory_link"] {
+        let tool = tools
+            .iter()
+            .find(|t| t["name"].as_str() == Some(tool_name))
+            .unwrap_or_else(|| panic!("{tool_name} must exist in tools/list"));
+        let props = tool["inputSchema"]["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{tool_name}.inputSchema.properties must be object"));
+        assert!(
+            props.contains_key("recall_id"),
+            "{tool_name} schema must advertise recall_id (#10803)"
+        );
+        let cited = props.get("cited_memory_ids").unwrap_or_else(|| {
+            panic!("{tool_name} schema must advertise cited_memory_ids (#10803)")
+        });
+        let cited_type = &cited["type"];
+        let accepts_array = cited_type.as_str() == Some("array")
+            || cited_type
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("array")));
+        assert!(
+            accepts_array,
+            "{tool_name}.cited_memory_ids must accept array, got {cited}"
+        );
+        assert_eq!(
+            cited["items"]["type"].as_str(),
+            Some("string"),
+            "{tool_name}.cited_memory_ids items must be string, got {cited}"
+        );
+    }
+}
+
+#[test]
+fn issue_10803_store_and_link_mark_consumed_uses_resolved_caller_and_blocks_spoof() {
+    use ai_memory::config::ResolvedTtl;
+    use ai_memory::identity::test_agent_id::AgentIdOverride;
+    use ai_memory::mcp::dispatch_handle_link_for_test;
+    use ai_memory::mcp::tools::handle_store_for_tests;
+    use serde_json::json;
+
+    let conn = fresh_db();
+    let db_path = std::path::Path::new(":memory:");
+    let ttl = ResolvedTtl::default();
+    let call_store = |params: &serde_json::Value| {
+        handle_store_for_tests(
+            &conn, db_path, params, None, None, None, &ttl, false, None, None,
+        )
+    };
+    let base_store = |title: &str| {
+        json!({
+            "title": title,
+            "content": format!("This is the body of {title}, long enough to be meaningful prose."),
+            "namespace": "test-ns-10803",
+            "tier": "mid",
+            "tags": ["tag1"],
+            "priority": 5,
+            "confidence": 0.9,
+            "source": "claude",
+        })
+    };
+
+    // Seed memories owned by ai:alice under her thread-local caller identity.
+    let (src_store_id, src_link_id, tgt_link_id) = {
+        let _alice = AgentIdOverride::set("ai:alice");
+        let s1 = call_store(&base_store("alice-src-store-10803")).expect("alice seed store");
+        let s2 = call_store(&base_store("alice-src-link-10803")).expect("alice seed link src");
+        let s3 = call_store(&base_store("alice-tgt-link-10803")).expect("alice seed link tgt");
+        (
+            s1["id"].as_str().expect("s1 id").to_string(),
+            s2["id"].as_str().expect("s2 id").to_string(),
+            s3["id"].as_str().expect("s3 id").to_string(),
+        )
+    };
+
+    // Stamp recall observations with ai:alice.
+    for (rid, mid) in [
+        ("rec-store-10803", src_store_id.as_str()),
+        ("rec-link-10803", src_link_id.as_str()),
+    ] {
+        observations::record_recall_with_identity(
+            &conn,
+            rid,
+            &[Candidate {
+                memory_id: mid,
+                retriever: "hybrid",
+                rank: 1,
+                score: 0.9,
+            }],
+            Some("ai:alice"),
+            Some("test-ns-10803"),
+        )
+        .expect("record alice observation");
+    }
+
+    let is_consumed = |rid: &str| -> (bool, Option<String>) {
+        let rows = observations::list_observations(
+            &conn,
+            observations::ObservationScope::All,
+            Some(rid),
+            None,
+            None,
+            None,
+            10,
+        )
+        .expect("list obs");
+        assert_eq!(rows.len(), 1);
+        (rows[0].consumed, rows[0].consumed_by_memory_id.clone())
+    };
+
+    // Unset caller spoofing params["agent_id"] = "ai:alice" must NOT flip either row.
+    {
+        let _unset = AgentIdOverride::unset();
+        let mut spoof_store = base_store("spoof-store-unset-10803");
+        spoof_store["agent_id"] = json!("ai:alice");
+        spoof_store["recall_id"] = json!("rec-store-10803");
+        spoof_store["cited_memory_ids"] = json!([src_store_id]);
+        call_store(&spoof_store).expect("unset spoof store");
+        assert_eq!(is_consumed("rec-store-10803"), (false, None));
+
+        dispatch_handle_link_for_test(
+            &conn,
+            db_path,
+            &json!({
+                "source_id": src_link_id,
+                "target_id": tgt_link_id,
+                "relation": "related_to",
+                "agent_id": "ai:alice",
+                "recall_id": "rec-link-10803",
+                "cited_memory_ids": [src_link_id],
+            }),
+            None,
+        )
+        .expect("unset spoof link");
+        assert_eq!(is_consumed("rec-link-10803"), (false, None));
+    }
+
+    // Attested ai:bob spoofing params["agent_id"] = "ai:alice" must NOT flip either row.
+    {
+        let _bob = AgentIdOverride::set("ai:bob");
+        let mut bob_store = base_store("spoof-store-bob-10803");
+        bob_store["agent_id"] = json!("ai:alice");
+        bob_store["recall_id"] = json!("rec-store-10803");
+        bob_store["cited_memory_ids"] = json!([src_store_id]);
+        let _ = call_store(&bob_store);
+        assert_eq!(is_consumed("rec-store-10803"), (false, None));
+
+        let _ = dispatch_handle_link_for_test(
+            &conn,
+            db_path,
+            &json!({
+                "source_id": src_link_id,
+                "target_id": tgt_link_id,
+                "relation": "related_to",
+                "agent_id": "ai:alice",
+                "recall_id": "rec-link-10803",
+                "cited_memory_ids": [src_link_id],
+            }),
+            None,
+        );
+        assert_eq!(is_consumed("rec-link-10803"), (false, None));
+    }
+
+    // Attested ai:alice with NO params["agent_id"] flips BOTH store and link observations.
+    {
+        let _alice = AgentIdOverride::set("ai:alice");
+        let mut alice_store = base_store("alice-consumer-store-10803");
+        assert!(
+            alice_store.get("agent_id").is_none(),
+            "alice_store must omit params.agent_id"
+        );
+        alice_store["recall_id"] = json!("rec-store-10803");
+        alice_store["cited_memory_ids"] = json!([src_store_id]);
+        let alice_stored = call_store(&alice_store).expect("alice consuming store");
+        let alice_stored_id = alice_stored["id"].as_str().expect("stored id").to_string();
+        assert_eq!(
+            is_consumed("rec-store-10803"),
+            (true, Some(alice_stored_id))
+        );
+
+        dispatch_handle_link_for_test(
+            &conn,
+            db_path,
+            &json!({
+                "source_id": src_link_id,
+                "target_id": tgt_link_id,
+                "relation": "related_to",
+                "recall_id": "rec-link-10803",
+                "cited_memory_ids": [src_link_id],
+            }),
+            None,
+        )
+        .expect("alice consuming link");
+        assert_eq!(is_consumed("rec-link-10803"), (true, Some(src_link_id)));
+    }
 }
