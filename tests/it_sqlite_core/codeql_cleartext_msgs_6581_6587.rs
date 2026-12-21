@@ -56,6 +56,11 @@ macro_rules! cli_config_path {
     };
 }
 
+/// Lifted federation-wire modules (#10749) kept under the same cleartext-msg
+/// and secret-binding scan coverage as the federation surface.
+const LIFTED_CHECKPOINT_RESERVED_KIND: &str = concat!("src", "/checkpoints/reserved_kind.rs");
+const LIFTED_REFLECTION_ORIGIN_DTO: &str = concat!("src", "/models/reflection_origin_dto.rs");
+
 /// Files whose assertion messages get the full secret-binding check.
 const SCANNED_FILES: &[&str] = &[
     "src/cli/agents.rs",
@@ -117,6 +122,8 @@ const SCANNED_FILES: &[&str] = &[
     concat!("src", "/cli/rules/commands_tests.rs"),
     concat!("src", "/cli/rules/signing_tests.rs"),
     concat!("src", "/cli/rules/keygen_tests.rs"),
+    LIFTED_CHECKPOINT_RESERVED_KIND,
+    LIFTED_REFLECTION_ORIGIN_DTO,
 ];
 
 /// Roots (directories or files) over which the class rule holds. Widening
@@ -125,6 +132,8 @@ const SCANNED_FILES: &[&str] = &[
 const CLASS_ROOTS: &[&str] = &[
     "src/cli",
     "src/federation",
+    LIFTED_CHECKPOINT_RESERVED_KIND,
+    LIFTED_REFLECTION_ORIGIN_DTO,
     "src/handlers",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
@@ -140,6 +149,8 @@ const CLASS_ROOTS: &[&str] = &[
 const STRICT_LEAK_ECHO_ROOTS: &[&str] = &[
     "src/cli/",
     "src/federation/",
+    LIFTED_CHECKPOINT_RESERVED_KIND,
+    LIFTED_REFLECTION_ORIGIN_DTO,
     "src/handlers/",
     "src/daemon_runtime/",
     "src/daemon_runtime.rs",

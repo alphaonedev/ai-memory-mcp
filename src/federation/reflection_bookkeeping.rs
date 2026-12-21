@@ -54,7 +54,6 @@
 use crate::models::field_names;
 use anyhow::{Context, Result};
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::models::Memory;
@@ -67,29 +66,7 @@ pub const REFLECTION_ORIGIN_KEY: &str = "reflection_origin";
 
 /// v0.7.0 L2-2 — structured record returned by [`reflection_origin`].
 /// Mirrors the wire shape of the `memory_reflection_origin` MCP tool.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReflectionOrigin {
-    /// The id of the memory the record describes.
-    pub memory_id: String,
-    /// `sender_agent_id` from the push envelope that delivered the row.
-    /// `None` for locally authored reflections (no peer_origin stamp).
-    pub peer_origin: Option<String>,
-    /// `metadata.agent_id` — the original signer (NHI). May differ from
-    /// `peer_origin` when an intermediate peer re-broadcasts a row it
-    /// itself received from upstream.
-    pub signing_agent: Option<String>,
-    /// `reflection_depth` the row carried in transit. Always populated
-    /// when the row is a reflection (depth > 0).
-    pub original_depth: i32,
-    /// Snapshot of the local `effective_max_reflection_depth` at the
-    /// moment this row was first imported. `None` when the row was
-    /// authored locally (no import event to anchor against).
-    pub local_depth_at_arrival: Option<u32>,
-    /// `true` if the row is a reflection (depth > 0) regardless of
-    /// import path; lets callers handle a non-reflection lookup with
-    /// a clean response shape rather than a 404.
-    pub is_reflection: bool,
-}
+pub use crate::models::reflection_origin_dto::ReflectionOrigin;
 
 /// v0.7.0 L2-2 — non-destructive metadata patch: stamps
 /// `metadata.reflection_origin = { peer_origin, original_depth,

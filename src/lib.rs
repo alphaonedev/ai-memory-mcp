@@ -1324,6 +1324,7 @@ pub fn build_router_with_timeout(
     app_state: handlers::AppState,
     request_timeout: std::time::Duration,
 ) -> axum::Router {
+    crate::write_events::ensure_store_notify_hooks_installed();
     let monitoring_state = handlers::monitoring::AccessState::new(api_key_state.clone());
     use axum::{
         extract::DefaultBodyLimit,

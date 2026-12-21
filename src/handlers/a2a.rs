@@ -762,6 +762,7 @@ async fn store_message(
     text: &str,
     stamp: &serde_json::Map<String, Value>,
 ) -> A2aResult<(String, bool)> {
+    crate::write_events::ensure_store_notify_hooks_installed();
     #[cfg(feature = "sal")]
     if is_postgres(app) {
         let ctx = crate::store::CallerContext::for_agent(agent);

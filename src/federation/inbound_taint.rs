@@ -53,32 +53,7 @@ const META_KEY_DERIVED_FROM: &str = "derived_from";
 
 /// Operations routed through `MemoryStore::inbound_taint_op` so both SQLite
 /// and PostgreSQL share one narrow trait surface.
-#[derive(Debug, Clone, Copy)]
-pub enum InboundTaintOp<'a> {
-    /// Return `Some(contaminated_ancestor_id)` if `memory_id` has any locally
-    /// `contaminated` provenance ancestor (checking `extra_parents` plus local
-    /// `memory_links` up to [`LINEAGE_MAX_DEPTH`]).
-    FindContaminatedAncestor {
-        memory_id: &'a str,
-        extra_parents: &'a [String],
-    },
-    /// Stamp `memory_id` (and any of its local provenance descendants)
-    /// `Contaminated` with `contaminated_from`. Returns `Some(memory_id)` if
-    /// `memory_id` was stamped, `None` otherwise.
-    StampContaminated {
-        memory_id: &'a str,
-        contaminated_from: &'a str,
-    },
-    /// After applying an inbound link `(source_id -> target_id, relation)`,
-    /// if `relation` is a provenance edge and `target_id` is locally
-    /// `contaminated`, stamp `source_id` and its local provenance descendants.
-    /// Returns `Some(source_id)` if `source_id` was stamped, `None` otherwise.
-    PropagateLink {
-        source_id: &'a str,
-        target_id: &'a str,
-        relation: &'a str,
-    },
-}
+pub use crate::models::reflection_origin_dto::InboundTaintOp;
 
 /// Returns `true` iff `relation` is in the provenance subset
 /// `P = {derived_from, reflects_on, derives_from}`.

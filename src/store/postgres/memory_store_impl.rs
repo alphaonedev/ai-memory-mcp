@@ -1770,7 +1770,7 @@ impl crate::store::MemoryStoreCognition for PostgresStore {
     async fn get_reflection_origin(
         &self,
         id: &str,
-    ) -> StoreResult<Option<crate::federation::reflection_bookkeeping::ReflectionOrigin>> {
+    ) -> StoreResult<Option<crate::store::ReflectionOrigin>> {
         self.get_reflection_origin_inner(id).await
     }
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod action;
+pub mod agent_notified;
 pub mod audit;
 pub mod audit_stage;
 pub mod capture_turn;
@@ -24,6 +25,7 @@ pub mod recall_filters;
 pub mod recall_request;
 pub mod record_stop_consts;
 pub mod reflection;
+pub mod reflection_origin_dto;
 pub mod replicated_version;
 pub mod routine;
 pub(crate) mod sal_pure;

@@ -249,7 +249,7 @@ impl SqliteStore {
         let transcript_id = transcript_id.to_string();
         self.with_read(move |conn| {
             let transcript_id = transcript_id.as_str();
-            crate::transcripts::storage::fetch(conn, transcript_id).map_err(box_err)
+            crate::storage::sqlite_transcript_fetch::fetch(conn, transcript_id).map_err(box_err)
         })
         .await
     }

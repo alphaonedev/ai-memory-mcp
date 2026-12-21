@@ -257,6 +257,7 @@ pub fn run_mcp_server(
     crate::identity::set_admin_agent_ids(crate::daemon_runtime::resolve_admin_agent_ids(
         app_config.admin.as_ref(),
     ));
+    crate::write_events::ensure_store_notify_hooks_installed();
 
     // #1583 (SEC, MED) — install the substrate `GOVERNANCE_PRE_WRITE`
     // agent-action gate on the MCP write surface. Pre-#1583 the hook

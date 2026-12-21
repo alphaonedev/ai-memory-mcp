@@ -53,6 +53,7 @@
 pub(crate) mod sal_a2a;
 pub(crate) mod sal_attest;
 pub(crate) mod sal_embed;
+pub(crate) mod sal_notify_hooks;
 pub(crate) mod sal_portability_dto;
 pub(crate) mod sal_quarantine;
 pub(crate) mod sal_reflect;
@@ -198,9 +199,9 @@ pub(crate) type ArchivedMemoryRow = crate::portability::read::ArchivedMemoryRow;
 #[cfg(feature = "sal")]
 pub(crate) type Transcript = crate::transcripts::storage::Transcript;
 #[cfg(feature = "sal")]
-pub(crate) type ReflectionOrigin = crate::federation::reflection_bookkeeping::ReflectionOrigin;
+pub(crate) type ReflectionOrigin = crate::models::reflection_origin_dto::ReflectionOrigin;
 #[cfg(feature = "sal")]
-pub(crate) type InboundTaintOp<'a> = crate::federation::inbound_taint::InboundTaintOp<'a>;
+pub(crate) type InboundTaintOp<'a> = crate::models::reflection_origin_dto::InboundTaintOp<'a>;
 #[cfg(feature = "sal")]
 pub(crate) type PruneReport = crate::curator::reports::PruneReport;
 

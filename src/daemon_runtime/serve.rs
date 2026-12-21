@@ -125,6 +125,7 @@ pub(super) fn init_banner_hooks_and_reload(
 
     // #8444 r2: the Agent Card URL is configured or daemon-derived, never from headers.
     crate::a2a::init_card_base_url(tls_explicit, &addr);
+    crate::write_events::ensure_store_notify_hooks_installed();
     tracing::info!("database: {}", db_path_display(db_path));
 
     // v1.0.0 #2166 — SIGHUP live `[llm]` reload. On unix, install a SIGHUP

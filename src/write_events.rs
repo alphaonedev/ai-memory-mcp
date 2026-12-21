@@ -206,27 +206,7 @@ pub fn consolidated(
 }
 
 /// v1.0.0 #3465 — everything the `agent_notified` emitters need.
-///
-/// [`Self::content`] is the notification BODY. It is passed in so the
-/// emitter can DIGEST it, and it is the only place a body is ever
-/// handed to this module: neither the wake frame nor the webhook
-/// details block can carry it, because neither struct has a field for
-/// it. That is the control — "never the body" is a property of the
-/// types, not of every call site remembering.
-#[derive(Debug, Clone, Copy)]
-pub struct AgentNotified<'a> {
-    /// Inbox owner the notification was delivered to.
-    pub recipient_agent_id: &'a str,
-    /// Authenticated sender, as resolved by the originating surface.
-    pub sender_agent_id: &'a str,
-    /// Id of the durable inbox row that was just committed.
-    pub inbox_row_id: &'a str,
-    /// Namespace the row landed in (`_messages/<agent>` on the MCP
-    /// lane, `_inbox/<agent>` on the SAL lane).
-    pub namespace: &'a str,
-    /// The notification body — digested here, never emitted.
-    pub content: &'a str,
-}
+pub use crate::models::agent_notified::AgentNotified;
 
 /// `sha256:<hex>` over a notification body.
 fn content_digest(content: &str) -> String {
@@ -381,6 +361,25 @@ pub fn link_event_origin(conn: &Connection, source_id: &str) -> (String, Option<
         }
         _ => (crate::DEFAULT_NAMESPACE.to_string(), None),
     }
+}
+
+/// Install the L4 `agent_notified` callbacks into L3 `store::sal_notify_hooks`
+/// (idempotent first-writer-wins `OnceLock`, #10749).
+pub(crate) fn ensure_store_notify_hooks_installed() {
+    crate::store::sal_notify_hooks::register_notify_event_hooks(
+        crate::store::sal_notify_hooks::NotifyEventHooks {
+            on_wake: agent_notified_wake,
+            on_sqlite_notify: agent_notified,
+        },
+    );
+}
+
+/// Public zero-arg initializer for library callers and integration tests that
+/// construct a `MemoryStore` directly without going through `serve` / `mcp` /
+/// `build_router_with_timeout`. Accepts no caller-supplied callbacks; installs
+/// only the crate-internal `write_events` emitters (idempotent, #10749).
+pub fn init_store_notify_hooks() {
+    ensure_store_notify_hooks_installed();
 }
 
 #[cfg(test)]

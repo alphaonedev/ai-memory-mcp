@@ -826,7 +826,7 @@ impl PostgresStore {
             (Ok(s), Ok(t)) => (s, t),
             (Err(e), _) | (_, Err(e)) => {
                 tracing::warn!(
-                    target: crate::notification::invalidation::TRACE_TARGET,
+                    target: crate::models::layer_consts::INVALIDATION_TRACE_TARGET,
                     invalidated_id = %link.target_id,
                     invalidating_id = %link.source_id,
                     "contaminated auto-stamp skipped: kind probe failed: {e}"
@@ -863,7 +863,7 @@ impl PostgresStore {
             .await
         {
             tracing::warn!(
-                target: crate::notification::invalidation::TRACE_TARGET,
+                target: crate::models::layer_consts::INVALIDATION_TRACE_TARGET,
                 invalidated_id = %link.target_id,
                 invalidating_id = %link.source_id,
                 "contaminated auto-stamp failed: {e}"

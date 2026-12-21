@@ -2484,3 +2484,11 @@ ruling, ratified under adversarial review.
 - path: src/handlers/federation_receive/attestation.rs
 - path: src/handlers/federation_receive/wire_types.rs
 - path: src/handlers/federation_signing_check/verify.rs
+
+### Amendment 2026-12-20
+
+- path: src/checkpoints/reserved_kind.rs
+- path: src/federation/inbound_taint.rs
+- path: src/federation/receive_auth/transition.rs
+- path: src/federation/reflection_bookkeeping.rs
+- path: src/models/reflection_origin_dto.rs
