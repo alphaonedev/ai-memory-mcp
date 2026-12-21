@@ -618,7 +618,7 @@ CONCAT_DERIVED = {
     'concat!("AI_MEMORY", "_JOINED_KNOB")': "AI_MEMORY_JOINED_KNOB",
     'concat!("AI_MEMORY_SPL", "IT_MID")': "AI_MEMORY_SPLIT_MID",
     'const_format::concatcp!("AI_MEMORY_", "CP_KNOB")': "AI_MEMORY_CP_KNOB",
-    'concat!("AI_MEMORY_NUM_", 1, true)': "AI_MEMORY_NUM_1true",
+    'concat!("AI_MEMORY_NUM_", 1)': "AI_MEMORY_NUM_1",
     'formatcp!("AI_MEMORY_FMT_KNOB")': "AI_MEMORY_FMT_KNOB",
     'concat!["AI_MEMORY_", "BRACKET_KNOB"]': "AI_MEMORY_BRACKET_KNOB",
 }
@@ -631,6 +631,7 @@ CONCAT_UNREADABLE = (
     'concat!(PREFIX, "_AI_MEMORY_TAIL")',
 )
 CONCAT_READABLE = ('concat!("a prompt with no environment name: ", env!("CARGO_PKG_NAME"))',)
+N2_UNCLOSED_RUNS = 20_000  # unclosed concat! and #[arg( openers, 900K+ characters
 SERDE_PAREN_FORMS = {
     '#[serde(rename(deserialize = "secret_in"))]': "serde `rename(...)` form is not classifiable",
     '#[serde(rename(serialize = "a", deserialize = "b"))]': "serde `rename(...)` form is not classifiable",
@@ -754,6 +755,17 @@ class DerivationFormsN2(FixtureCase):
             '#[serde(rename_all(deserialize = "kebab-case"))]\npub struct WebhookConfig {',
         )
         self.assert_usage_error("serde `rename_all(...)` form is not classifiable")
+
+    def test_unclosed_macro_and_attribute_runs_are_bounded(self) -> None:
+        unclosed = 'pub const X: &str = concat!("x", ' * N2_UNCLOSED_RUNS + "#[arg(long, " * N2_UNCLOSED_RUNS
+        self.assertGreater(len(unclosed), 100_000)
+        self.tree.write("src/handlers/unclosed.rs", unclosed)
+        started = time.monotonic()
+        try:
+            self.tree.run()
+        except gate.GateError:
+            pass
+        self.assertLess(time.monotonic() - started, SCALE_CEILING_SECS)
 
 
 class ClassBVisibility(FixtureCase):

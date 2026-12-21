@@ -176,7 +176,13 @@ PATH_CONST_EXPR_RE = re.compile(r"(?:([\w:]*)::)?([A-Z][A-Z0-9_]*)")
 IDENT_CALL_RE = re.compile(r"\b([a-z_][a-z0-9_]*)\s*(?:::\s*<[^<>]*>\s*)?\(")
 ENV_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])AI_MEMORY_([A-Z0-9_]*)")
 ENV_CALL_RE = re.compile(r"\benv\s*::\s*(?:var|var_os)\s*\(\s*\"([^\"\\]*)\"")
-CLAP_ENV_RE = re.compile(r"\benv\s*=\s*\"([^\"\\]*)\"")
+CLAP_ATTR_RE = re.compile(r"#\s*!?\s*\[\s*(?:arg|clap|command)\s*\(")
+CLAP_ENV_ARG_RE = re.compile(r"env\b\s*(=(?!=))?\s*")
+CONCAT_MACRO_RE = re.compile(r"\b(concat|concatcp|formatcp)\s*!\s*([(\[{])")
+LITERAL_ARG_SKEL_RE = re.compile(r"(?:r#*)?\"\s*\"#*")
+SCALAR_ARG_RE = re.compile(r"-?[0-9][0-9_]*|true|false")
+ENV_NAME_MARK = "AI_MEMORY"
+SERDE_PAREN_RE = re.compile(r"\b(rename_all|rename|alias)\s*\(")
 ENV_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 TYPE_DEF_RE = re.compile(r"\b(struct|enum)\s+([A-Za-z_]\w*)")
 MANUAL_DESERIALIZE_RE = re.compile(r"\bimpl\s*<[^>]*>\s*(?:[\w:]*::)?Deserialize\s*<[^>]*>\s*for\s+([A-Za-z_]\w*)")
@@ -762,17 +768,35 @@ def split_attrs(rust: RustFile, start: int, end: int) -> tuple[list[str], int]:
     return attrs, pos
 
 
-def attr_group(attrs: list[str], group_re: re.Pattern[str]) -> tuple[dict[str, str], set[str]]:
+def attr_group(attrs: list[str], group_re: re.Pattern[str], where: str = "") -> tuple[dict[str, str], set[str]]:
+    values, words, _ = attr_group_all(attrs, group_re, where)
+    return values, words
+
+
+def attr_group_all(
+    attrs: list[str], group_re: re.Pattern[str], where: str = ""
+) -> tuple[dict[str, str], set[str], list[tuple[str, str]]]:
+    """First value per key, bare words, and every (key, value) pair in order.
+
+    A serde group that spells `rename(...)`, `rename_all(...)` or `alias(...)`
+    is refused: the key-value reader would read its inner pairs as other keys.
+    """
     values: dict[str, str] = {}
     words: set[str] = set()
+    pairs: list[tuple[str, str]] = []
     for attr in attrs:
         for group in group_re.finditer(attr):
             inner = attr[group.end() : attr.rfind(")")]
+            if group_re is SERDE_GROUP_RE:
+                paren = SERDE_PAREN_RE.search(STRING_LITERAL_RE.sub('""', inner))
+                if paren is not None:
+                    raise GateError(f"{where}: serde `{paren.group(1)}(...)` form is not classifiable")
             for key_value in ATTR_KV_RE.finditer(inner):
                 values.setdefault(key_value.group(1), key_value.group(2))
+                pairs.append((key_value.group(1), key_value.group(2)))
             stripped = ATTR_KV_RE.sub(" ", inner)
             words |= set(ATTR_WORD_RE.findall(stripped))
-    return values, words
+    return values, words, pairs
 
 
 @dataclass
@@ -1109,28 +1133,124 @@ def walk_args(model: SourceModel, struct: TypeDef, path: list[str], seen: set[st
 # --- environment variables ---------------------------------------------------------
 
 
+def env_literal_items(model: SourceModel, rust: RustFile, pos: int, body: str) -> None:
+    for found in ENV_TOKEN_RE.finditer(body):
+        tail = found.group(1)
+        after = body[found.end() : found.end() + 1]
+        if after == "{" or (after.isalnum() and not after.isupper()):
+            raise GateError(f"{rust.rel}:{rust.line(pos)}: environment name literal `{echo(body)}` is not classifiable")
+        name = ENV_NAME_PREFIX + tail
+        kind = "env_prefix" if not tail or tail.endswith("_") else "env_var"
+        model.items.add(Item(kind, name))
+
+
+def add_env_name(model: SourceModel, rust: RustFile, pos: int, name: str) -> None:
+    if not ENV_NAME_RE.fullmatch(name):
+        raise GateError(f"{rust.rel}:{rust.line(pos)}: environment name `{echo(name)}` is not classifiable")
+    model.items.add(Item("env_prefix" if name.endswith("_") else "env_var", name))
+
+
+def top_level_args(skel: str, start: int, end: int) -> list[tuple[int, int]]:
+    """Trimmed (start, end) spans of the comma-separated arguments in skel[start:end]; linear."""
+    spans: list[tuple[int, int]] = []
+    depth = 0
+    piece = start
+    for pos in range(start, end + 1):
+        char = skel[pos] if pos < end else ","
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            left, right = piece, pos
+            while left < right and skel[left].isspace():
+                left += 1
+            while right > left and skel[right - 1].isspace():
+                right -= 1
+            if left < right:
+                spans.append((left, right))
+            piece = pos + 1
+    return spans
+
+
+def literal_arg(rust: RustFile, literal_at: dict[int, str], span: tuple[int, int]) -> str | None:
+    """The text a concat-style macro takes from one argument, or None when it is not a literal."""
+    start, end = span
+    if start in literal_at and LITERAL_ARG_SKEL_RE.fullmatch(rust.skel[start:end]):
+        return literal_at[start]
+    if SCALAR_ARG_RE.fullmatch(rust.code[start:end]):
+        return rust.code[start:end]
+    return None
+
+
+def concat_env_names(model: SourceModel, rust: RustFile, literal_at: dict[int, str]) -> set[int]:
+    """Derive names built by concat!/concatcp!/formatcp! whole; return the literal positions consumed.
+
+    A macro with a non-literal argument whose literal text names `AI_MEMORY`
+    is refused: the name it builds cannot be read. A macro that starts inside
+    an earlier one is part of that one's argument and is not read again, which
+    keeps the scan linear even with unclosed brackets.
+    """
+    consumed: set[int] = set()
+    covered = -1
+    for found in CONCAT_MACRO_RE.finditer(rust.skel):
+        if found.start() <= covered:
+            continue
+        open_pos = found.start(2)
+        close = match_close(rust.skel, open_pos)
+        covered = close
+        texts: list[str] = []
+        literal_only = True
+        for span in top_level_args(rust.skel, open_pos + 1, close):
+            text = literal_arg(rust, literal_at, span)
+            if text is None:
+                literal_only = False
+            else:
+                texts.append(text)
+                consumed.add(span[0])
+        joined = "".join(texts)
+        if not literal_only:
+            if ENV_NAME_MARK in joined or any(ENV_NAME_MARK in text for text in texts):
+                raise GateError(
+                    f"{rust.rel}:{rust.line(found.start())}: `{found.group(1)}!` builds an environment name"
+                    " from a non-literal argument"
+                )
+            continue
+        env_literal_items(model, rust, found.start(), joined)
+    return consumed
+
+
+def clap_env_names(model: SourceModel, rust: RustFile, literal_at: dict[int, str]) -> None:
+    """Read `env = "NAME"` from clap attributes; a bare or non-literal `env` is refused."""
+    covered = -1
+    for found in CLAP_ATTR_RE.finditer(rust.skel):
+        if found.start() <= covered:
+            continue
+        open_pos = found.end() - 1
+        close = match_close(rust.skel, open_pos)
+        covered = close
+        for start, end in top_level_args(rust.skel, open_pos + 1, close):
+            arg = CLAP_ENV_ARG_RE.match(rust.skel, start, end)
+            if arg is None or (arg.group(1) is None and arg.end() != end):
+                continue
+            value = (arg.end(), end)
+            if arg.group(1) is None or literal_arg(rust, literal_at, value) is None or value[0] not in literal_at:
+                raise GateError(f"{rust.rel}:{rust.line(start)}: clap `env` without a literal name is not classifiable")
+            add_env_name(model, rust, start, literal_at[value[0]])
+
+
 def derive_env(model: SourceModel) -> None:
     for rust in model.files.values():
+        literal_at = dict(rust.literals)
+        consumed = concat_env_names(model, rust, literal_at)
         for pos, body in rust.literals:
-            for found in ENV_TOKEN_RE.finditer(body):
-                tail = found.group(1)
-                after = body[found.end() : found.end() + 1]
-                if after == "{" or (after.isalnum() and not after.isupper()):
-                    raise GateError(
-                        f"{rust.rel}:{rust.line(pos)}: environment name literal `{echo(body)}` is not classifiable"
-                    )
-                name = ENV_NAME_PREFIX + tail
-                kind = "env_prefix" if not tail or tail.endswith("_") else "env_var"
-                model.items.add(Item(kind, name))
-        for pattern in (ENV_CALL_RE, CLAP_ENV_RE):
-            # Match on the skeleton (literal contents blanked) so a call spelled
-            # inside a string is not a call; read the name from the code text.
-            for found in pattern.finditer(rust.skel):
-                name = rust.code[found.start(1) : found.end(1)]
-                if not ENV_NAME_RE.fullmatch(name):
-                    raise GateError(f"{rust.rel}:{rust.line(found.start())}: environment name `{echo(name)}` is not classifiable")
-                kind = "env_prefix" if name.endswith("_") else "env_var"
-                model.items.add(Item(kind, name))
+            if pos not in consumed:
+                env_literal_items(model, rust, pos, body)
+        clap_env_names(model, rust, literal_at)
+        # Match on the skeleton (literal contents blanked) so a call spelled
+        # inside a string is not a call; read the name from the code text.
+        for found in ENV_CALL_RE.finditer(rust.skel):
+            add_env_name(model, rust, found.start(), rust.code[found.start(1) : found.end(1)])
 
 
 # --- configuration keys --------------------------------------------------------------
@@ -1162,7 +1282,7 @@ def deserializable_struct(model: SourceModel, definition: TypeDef) -> bool:
     derives = " ".join(DERIVE_RE.findall(definition.attrs))
     if "Deserialize" not in derives:
         return False
-    _, words = attr_group([definition.attrs], SERDE_GROUP_RE)
+    _, words = attr_group([definition.attrs], SERDE_GROUP_RE, definition.rust.rel)
     return not (words & {"from", "try_from", "transparent"})
 
 
@@ -1176,12 +1296,12 @@ def wire_fields(model: SourceModel, definition: TypeDef, depth: int = 0) -> list
     """Deserialized top-level fields of a struct (flatten expanded)."""
     if depth > MAX_TYPE_DEPTH:
         raise GateError(f"{definition.rust.rel}: struct nesting deeper than {MAX_TYPE_DEPTH} at {definition.name}")
-    struct_values, struct_words = attr_group([definition.attrs], SERDE_GROUP_RE)
+    struct_values, struct_words = attr_group([definition.attrs], SERDE_GROUP_RE, definition.rust.rel)
     rule = struct_values.get("rename_all")
     struct_default = "default" in struct_words
     result: list[WireField] = []
     for item in struct_fields(definition):
-        values, words = attr_group(item.attrs, SERDE_GROUP_RE)
+        values, words = attr_group(item.attrs, SERDE_GROUP_RE, definition.rust.rel)
         _, schema_words = attr_group(item.attrs, SCHEMARS_GROUP_RE)
         if words & {"skip", "skip_deserializing"} or "skip" in schema_words:
             continue
@@ -1200,10 +1320,10 @@ def wire_fields(model: SourceModel, definition: TypeDef, depth: int = 0) -> list
 def walk_config(model: SourceModel, definition: TypeDef, prefix: str, depth: int, trail: tuple[str, ...]) -> None:
     if depth > MAX_TYPE_DEPTH or definition.name in trail:
         raise GateError(f"{definition.rust.rel}: configuration struct cycle or depth at {prefix or definition.name}")
-    struct_values, _ = attr_group([definition.attrs], SERDE_GROUP_RE)
+    struct_values, _ = attr_group([definition.attrs], SERDE_GROUP_RE, definition.rust.rel)
     rule = struct_values.get("rename_all")
     for item in struct_fields(definition):
-        values, words = attr_group(item.attrs, SERDE_GROUP_RE)
+        values, words, pairs = attr_group_all(item.attrs, SERDE_GROUP_RE, definition.rust.rel)
         if words & {"skip", "skip_deserializing"}:
             continue
         shape = type_shape(item.type_text)
@@ -1217,12 +1337,15 @@ def walk_config(model: SourceModel, definition: TypeDef, prefix: str, depth: int
                 raise GateError(f"{definition.rust.rel}: cannot resolve the flattened type {shape.base}")
             walk_config(model, target, prefix, depth + 1, trail + (definition.name,))
             continue
-        key = values.get("rename") or rename_field(item.name, rule)
-        full = f"{prefix}.{key}" if prefix else key
-        if target is not None and deserializable_struct(model, target):
-            walk_config(model, target, full + shape.suffix, depth + 1, trail + (definition.name,))
-        else:
-            model.items.add(Item("config_key", full))
+        # The key a field is written under, then every serde alias it is also read under.
+        keys = [values.get("rename") or rename_field(item.name, rule)]
+        keys += [value for name, value in pairs if name == "alias"]
+        for key in keys:
+            full = f"{prefix}.{key}" if prefix else key
+            if target is not None and deserializable_struct(model, target):
+                walk_config(model, target, full + shape.suffix, depth + 1, trail + (definition.name,))
+            else:
+                model.items.add(Item("config_key", full))
 
 
 def derive_config(model: SourceModel) -> None:
