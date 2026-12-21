@@ -295,19 +295,15 @@ async fn create_memory_postgres(
         Err(resp) => return resp,
     };
     let resolved_title = match on_conflict_mode {
-        crate::mcp::tools::OnConflictMode::Error => {
-            match app
-                .store
-                .find_by_title_namespace(&body.title, &body.namespace, Some(agent_id))
-                .await
-            {
-                Ok(Some(existing_id)) => {
-                    return conflict_409_response(&body.title, &body.namespace, &existing_id);
-                }
-                Ok(None) => body.title.clone(),
-                Err(e) => return store_err_to_response(e),
-            }
-        }
+        crate::mcp::tools::OnConflictMode::Error => match app
+            .store
+            .find_by_title_namespace(&body.title, &body.namespace, Some(agent_id))
+            .await
+        {
+            Ok(Some(id)) => return conflict_409_response(&body.title, &body.namespace, &id),
+            Ok(None) => body.title.clone(),
+            Err(e) => return store_err_to_response(e),
+        },
         crate::mcp::tools::OnConflictMode::Version => match app
             .store
             .next_versioned_title(&body.title, &body.namespace)
@@ -390,64 +386,19 @@ async fn create_memory_postgres(
     if let Err(resp) = postgres_stages::check_pg_quota(app, &ctx, &mem).await {
         return resp;
     }
-    // #2771 — under `on_conflict=error`, use fail-closed no-overwrite insert.
     let store_error_mode = matches!(on_conflict_mode, crate::mcp::tools::OnConflictMode::Error);
-    let store_fut: std::pin::Pin<
-        Box<dyn std::future::Future<Output = crate::store::StoreResult<String>> + Send>,
-    > = if store_error_mode {
-        Box::pin(app.store.store_with_embedding_no_overwrite(
-            &ctx,
-            &mem,
-            embedding.as_deref(),
-            embedding_space.as_deref(),
-        ))
-    } else {
-        Box::pin(app.store.store_with_embedding(
-            &ctx,
-            &mem,
-            embedding.as_deref(),
-            embedding_space.as_deref(),
-        ))
-    };
-    // #1480 / ADR-0001 — pipeline peer broadcast with local write; local failure discards quorum.
-    let (id, quorum_outcome) = match app.federation.as_ref() {
-        Some(fed) => {
-            tracing::debug!(
-                target: crate::federation::SYNC_TRACE_TARGET,
-                memory_id = %mem.id,
-                namespace = %mem.namespace,
-                peer_count = fed.peer_count(),
-                backend = "postgres",
-                "create_memory_postgres: pipelining broadcast_store_quorum with local write",
-            );
-            let mem_echo = mem.clone();
-            let shipped = embed::shipped_embedding(app, &mem.id, embedding.as_deref());
-            let (store_res, quorum_res) = tokio::join!(
-                store_fut,
-                crate::federation::broadcast_store_quorum_with_embedding(
-                    fed,
-                    &mem_echo,
-                    shipped.as_ref(),
-                )
-            );
-            match store_res {
-                Ok(id) => (id, Some(quorum_res)),
-                Err(e) => return create_pg_store_err_to_response(e, &mem.title, &mem.namespace),
-            }
-        }
-        None => {
-            tracing::debug!(
-                target: crate::federation::SYNC_TRACE_TARGET,
-                memory_id = %mem.id,
-                namespace = %mem.namespace,
-                backend = "postgres",
-                "create_memory_postgres: federation disabled — skipping broadcast",
-            );
-            match store_fut.await {
-                Ok(id) => (id, None),
-                Err(e) => return create_pg_store_err_to_response(e, &mem.title, &mem.namespace),
-            }
-        }
+    let (id, quorum_outcome) = match postgres_stages::store_and_broadcast_pg(
+        app,
+        &ctx,
+        &mem,
+        embedding.as_deref(),
+        embedding_space.as_deref(),
+        store_error_mode,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(e) => return create_pg_store_err_to_response(e, &mem.title, &mem.namespace),
     };
     let (embed_status, receipt_quorum) = match postgres_stages::emit_pg_post_commit_and_quorum(
         app,
@@ -560,32 +511,7 @@ async fn create_memory_write(
         if let Some(snap) =
             crate::swarm_guard::global_guard().record_write(&ns_for_guard, est_tokens)
         {
-            #[cfg(feature = "sal")]
-            if matches!(app.storage_backend, StorageBackend::Postgres) {
-                crate::swarm_guard::emit_trip_audit_pg(&snap);
-            } else if let Err(e) = super::transport::db_op(app.db.clone(), move |lock| {
-                crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(&lock.0, &snap);
-            })
-            .await
-            {
-                tracing::warn!(
-                    target: super::transport::DB_OP_TRACE_TARGET,
-                    error = %e,
-                    "create_memory: swarm_guard trip audit could not be dispatched"
-                );
-            }
-            #[cfg(not(feature = "sal"))]
-            if let Err(e) = super::transport::db_op(app.db.clone(), move |lock| {
-                crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(&lock.0, &snap);
-            })
-            .await
-            {
-                tracing::warn!(
-                    target: super::transport::DB_OP_TRACE_TARGET,
-                    error = %e,
-                    "create_memory: swarm_guard trip audit could not be dispatched"
-                );
-            }
+            sqlite_stages::emit_swarm_guard_trip_audit(&app, snap).await;
         }
     }
     response
@@ -697,15 +623,13 @@ async fn create_memory_write_admitted(
         Ok(lock) => lock,
         Err(resp) => return resp,
     };
-    // Contradiction probe — best-effort (#3712 viewer-scoped).
-    let contradictions =
-        db::find_contradictions(&lock.0, &mem.title, &mem.namespace, Some(&agent_id))
-            .unwrap_or_default();
-    let contradiction_ids: Vec<String> = contradictions
-        .iter()
-        .filter(|c| c.id != mem.id)
-        .map(|c| c.id.clone())
-        .collect();
+    let contradiction_ids = sqlite_stages::find_non_self_contradictions(
+        &lock.0,
+        &mem.title,
+        &mem.namespace,
+        &agent_id,
+        &mem.id,
+    );
     // #519 — proactive contradiction detection.
     if !body.force
         && let Some(ref qe) = embedding
@@ -738,15 +662,8 @@ async fn create_memory_write_admitted(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    // #8907 X-3 — upsert over a live row with no embedder reports status.
-    let embed_status = if app.embedder.as_ref().as_ref().is_none()
-        && actual_id != mem.id
-        && !matches!(db::get_embedding(&lock.0, &actual_id), Ok(Some(_)))
-    {
-        crate::embeddings::no_embedder_status()
-    } else {
-        embed_status
-    };
+    let embed_status =
+        sqlite_stages::upsert_embed_status(&app, &lock.0, &actual_id, &mem.id, embed_status);
     drop(lock);
 
     let auto_tag_outcome = try_enqueue_auto_tag(
@@ -778,23 +695,11 @@ async fn create_memory_write_admitted(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::embeddings::EmbedStatus;
     use crate::models::Tier;
     use axum::http::{HeaderMap, HeaderValue};
     use serde_json::json;
 
-    #[test]
-    fn resolve_create_metadata_strips_caller_content_principal_8443() {
-        let mut body = make_body("forged");
-        body.metadata = json!({"content_principal": "owner", "k": "v"});
-        let meta = resolve_create_metadata("ai:alice", &body)
-            .unwrap_or_else(|_| panic!("create metadata refused"));
-        assert!(meta.get("content_principal").is_none(), "{meta}");
-        assert_eq!(meta["k"], json!("v"));
-        assert_eq!(meta["agent_id"], json!("ai:alice"));
-    }
-
-    fn make_body(title: &str) -> CreateMemory {
+    pub(super) fn make_body(title: &str) -> CreateMemory {
         CreateMemory {
             tier: Tier::Long,
             namespace: "test-ns".to_string(),
@@ -877,109 +782,7 @@ mod tests {
         assert_eq!(aid, "ai:from-header");
         assert_eq!(metadata["agent_id"], json!("ai:from-header"));
     }
-
-    #[test]
-    fn stage1_agent_id_synthesised_when_no_source_supplied() {
-        let body = make_body("title-4");
-        let headers = HeaderMap::new();
-        let (aid, metadata) = resolve_create_agent_id(&headers, &body).expect("resolve ok");
-        assert!(
-            aid.starts_with("anonymous:req-"),
-            "synthesised agent_id must follow the `anonymous:req-<uuid8>` shape; got {aid}"
-        );
-        assert_eq!(metadata["agent_id"], json!(aid));
-    }
-
-    #[test]
-    fn stage2_conflict_error_mode_returns_409_when_title_exists() {
-        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
-        let mut seed = Memory::default();
-        seed.title = "dup-title".to_string();
-        seed.namespace = "ns-x".to_string();
-        seed.tier = Tier::Long;
-        seed.content = "seed content".to_string();
-        seed.source = "test".to_string();
-        seed.created_at = Utc::now().to_rfc3339();
-        seed.updated_at = seed.created_at.clone();
-        db::insert(&conn, &seed).expect("seed insert ok");
-        let mut body = make_body("dup-title");
-        body.namespace = "ns-x".to_string();
-        use crate::mcp::tools::OnConflictMode;
-        let err = resolve_create_conflict_title(&conn, &body, OnConflictMode::Error, None)
-            .expect_err("must return CONFLICT");
-        assert_eq!(err.status(), StatusCode::CONFLICT);
-    }
-
-    #[test]
-    fn stage2_conflict_version_mode_picks_a_free_suffix() {
-        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
-        let mut seed = Memory::default();
-        seed.title = "vers-title".to_string();
-        seed.namespace = "ns-v".to_string();
-        seed.tier = Tier::Long;
-        seed.content = "seed".to_string();
-        seed.source = "test".to_string();
-        seed.created_at = Utc::now().to_rfc3339();
-        seed.updated_at = seed.created_at.clone();
-        db::insert(&conn, &seed).expect("seed insert ok");
-        let mut body = make_body("vers-title");
-        body.namespace = "ns-v".to_string();
-        use crate::mcp::tools::OnConflictMode;
-        let resolved = resolve_create_conflict_title(&conn, &body, OnConflictMode::Version, None)
-            .expect("version path returns Ok");
-        assert_ne!(resolved, "vers-title");
-        assert!(
-            resolved.starts_with("vers-title"),
-            "versioned title must preserve the original base; got {resolved}"
-        );
-    }
-
-    #[test]
-    fn stage2_conflict_merge_mode_passes_title_through_unchanged() {
-        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
-        let body = make_body("merge-title");
-        use crate::mcp::tools::OnConflictMode;
-        let resolved = resolve_create_conflict_title(&conn, &body, OnConflictMode::Merge, None)
-            .expect("merge path returns Ok");
-        assert_eq!(resolved, "merge-title");
-    }
-
-    #[test]
-    fn stage3_embed_no_embedder_reports_indexed() {
-        let (vec, status): (Option<Vec<f32>>, EmbedStatus) = (None, EmbedStatus::Indexed);
-        assert!(vec.is_none());
-        assert!(matches!(status, EmbedStatus::Indexed));
-        assert!(
-            !status.is_degraded(),
-            "Indexed must NOT be classified as degraded by `is_degraded` — the \
-             create_memory response branch on `embed_status` keys on this"
-        );
-    }
-
-    #[test]
-    fn validation_empty_title_short_circuits_with_bad_request() {
-        let body = make_body("");
-        let err = validate::RequestValidator::validate_create(&body)
-            .expect_err("empty title must fail validation");
-        let msg = err.to_string();
-        assert!(
-            !msg.is_empty(),
-            "validator error must carry a message for the 400 envelope"
-        );
-    }
-
-    #[test]
-    fn insert_governance_refusal_downcasts_to_403_envelope() {
-        let refusal = crate::storage::GovernanceRefusal {
-            reason: "test rule forbids store".to_string(),
-        };
-        let wrapped: anyhow::Error = anyhow::anyhow!(refusal.clone());
-        let downcast: Option<&crate::storage::GovernanceRefusal> = wrapped.downcast_ref();
-        assert!(
-            downcast.is_some(),
-            "GovernanceRefusal must round-trip through anyhow::Error \
-             so insert_create_with_quota's downcast can map to 403"
-        );
-        assert_eq!(downcast.unwrap().reason, refusal.reason);
-    }
 }
+
+#[cfg(test)]
+mod create_tests;
