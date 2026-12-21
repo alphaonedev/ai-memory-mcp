@@ -142,7 +142,9 @@ mod tests {
     #[test]
     fn unset_slot_is_noop_and_first_writer_wins() {
         let slot = NotifyHookSlot::new();
-        let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = crate::storage::open_unmigrated(&dir.path().join("hook-log.db"))
+            .expect("armed unmigrated sqlite");
         conn.execute(
             "CREATE TABLE hook_log (tag TEXT NOT NULL, row_id TEXT NOT NULL)",
             [],
@@ -247,7 +249,9 @@ mod tests {
         let ev = sample_event("row-unset-warn");
 
         // Missing subscriptions table: probe is false, emits nothing.
-        let bare = rusqlite::Connection::open_in_memory().expect("bare sqlite");
+        let bare_dir = tempfile::tempdir().expect("tempdir");
+        let bare = crate::storage::open_unmigrated(&bare_dir.path().join("bare.db"))
+            .expect("armed bare sqlite");
         assert!(!has_active_subscription(&bare));
 
         // Real schema with 0 active subscriptions: probe is false, emits nothing.

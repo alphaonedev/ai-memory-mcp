@@ -511,6 +511,7 @@ fn should_archive(
 
 pub(crate) use crate::store::sal_transcript::zstd_compress;
 
+#[cfg(test)]
 pub(crate) use crate::store::sal_transcript::zstd_decompress;
 
 // -----------------------------------------------------------------

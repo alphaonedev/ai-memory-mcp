@@ -2540,4 +2540,3 @@ ruling, ratified under adversarial review.
 ### Amendment 2026-12-21
 
 - path: src/checkpoints/reserved_kind.rs
-- path: src/models/reflection_origin_dto.rs
