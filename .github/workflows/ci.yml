@@ -1010,6 +1010,9 @@ jobs:
       # (scripts/test/ is outside the discovery root above).
       - name: Patch applier and generator tests (#9965/#9982/#9983)
         run: python3 -I -m unittest discover -s scripts/test -p 'test_apply_age_patch_9965.py'
+      # #10784 - the A2A helper tools (tools/a2a/) and their invariant suite.
+      - name: A2A helper tools unit tests (#10784)
+        run: python3 -I -m unittest discover -s tools/a2a/tests -t tools/a2a
       # #8174 - decide the Check tiers post-cls (#8328). The github.* contexts come in through
       # env, never inlined into the run: body.
       - id: legs
