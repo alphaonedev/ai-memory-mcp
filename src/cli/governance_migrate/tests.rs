@@ -367,3 +367,67 @@ fn parse_with_governance_but_bogus_inner_returns_err() {
     let res = parse_legacy_governance(raw);
     assert!(res.is_err());
 }
+
+#[test]
+fn read_existing_err_formats_context_with_path() {
+    let err = read_existing_err(
+        Path::new("cfg/out.toml"),
+        std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+    );
+    let msg = err.to_string();
+    assert!(msg.contains("read existing output"), "{msg}");
+    assert!(msg.contains("cfg/out.toml"), "{msg}");
+}
+
+#[cfg(unix)]
+#[test]
+fn read_existing_nofollow_rejects_non_dir_parent_and_directory() {
+    let env = TestEnv::fresh();
+    let root = env.db_path.parent().unwrap();
+    let file_parent = root.join("not-a-dir");
+    std::fs::write(&file_parent, b"file").unwrap();
+
+    // Opening beneath a regular file yields ENOTDIR (neither ELOOP nor NotFound).
+    let err = read_existing_nofollow(&file_parent.join("child.toml"))
+        .err()
+        .expect("ENOTDIR must error");
+    assert!(err.to_string().contains("read existing output"), "{err:#}");
+
+    // Opening a directory succeeds on Unix, then fails the is_file() guard.
+    let err = read_existing_nofollow(root)
+        .err()
+        .expect("directory must be refused");
+    assert!(
+        err.to_string()
+            .contains("refusing to read non-regular file"),
+        "{err:#}"
+    );
+}
+
+#[test]
+fn run_with_default_config_in_resolves_path_without_panicking() {
+    let mut env = TestEnv::fresh();
+    let a = MigrateToPermissionsArgs {
+        dry_run: true,
+        config_out: None,
+        config_in: None,
+    };
+    let mut o = env.output();
+    // Succeeds if a default config exists, or errors cleanly resolving/reading it.
+    if let Err(err) = run(a, &mut o) {
+        let msg = err.to_string();
+        assert!(
+            msg.contains("no HOME") || msg.contains("read config"),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
+fn run_with_paths_errors_when_input_missing() {
+    let mut env = TestEnv::fresh();
+    let missing = env.db_path.parent().unwrap().join("missing-input.toml");
+    let mut o = env.output();
+    let err = run_with_paths(&missing, None, true, &mut o).unwrap_err();
+    assert!(err.to_string().contains("read config"), "{err:#}");
+}
