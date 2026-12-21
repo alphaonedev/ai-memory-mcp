@@ -8,115 +8,11 @@ use serde_json::Value;
 
 use super::{
     ContentPrincipal, FRAME_SLOT, FrameBoundary, FrameCollision, META_CONTENT_PRINCIPAL,
-    bind_frame_label, fill_role_grounding, fold_principals, imitates_principal, label_source,
-    pick_boundary, same_principal, set_content_principal, stored_principal,
-    strip_content_principal,
+    bind_frame_label, fill_role_grounding, fold_principals, label_source, pick_boundary,
+    set_content_principal, strip_content_principal,
 };
 
-/// The explicit foreign marker of one source: a valid foreign
-/// `content_principal`, else `shared_from_agent_id`, else
-/// `imported_from_agent_id`. A stored `owner` is not a marker.
-fn explicit_marker(metadata: &Value) -> Option<ContentPrincipal> {
-    if let Some(p) = stored_principal(metadata) {
-        return Some(p);
-    }
-    ["shared_from_agent_id", "imported_from_agent_id"]
-        .iter()
-        .find_map(|k| metadata.get(k).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ContentPrincipal::from_agent_id_or_unknown)
-}
-
-pub(crate) fn author_of(metadata: &Value) -> Option<&str> {
-    metadata
-        .get("agent_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-/// Derive the owner and the effective principal of every source (issue #8443,
-/// code M3). Nothing is read as owner content merely because a key is absent.
-///
-/// * A source with an explicit foreign marker keeps it.
-/// * The owner is exactly `owner_hint` (the bound caller principal, never
-///   content). With no hint there is NO owner: it is never guessed from the
-///   sources, not even from a lone author (sec M2), so every unmarked source
-///   is foreign under its author.
-/// * An unmarked source authored by someone other than the owner (compared
-///   exactly, [`same_principal`]) is foreign, with its author as principal.
-#[must_use]
-pub fn effective_principals(
-    metadatas: &[&Value],
-    owner_hint: Option<&str>,
-) -> (Option<String>, Vec<Option<ContentPrincipal>>) {
-    effective_principals_with(metadatas, owner_hint, None)
-}
-
-/// [`effective_principals`] for a substrate pass that writes the formed row
-/// under its own `writer` id (issue #8443, code M1). `owner_hint` is the
-/// NAMESPACE OWNER, never the writer: the writer is only the author of record.
-///
-/// * A source authored by the owner OR by the `writer` is owner content (the
-///   substrate acts for the owner; a row the writer formed earlier carries its
-///   own lineage in its marker, which still wins).
-/// * With no namespace owner known the owner is NOT guessed from the sources
-///   (that would launder a lone foreign author): every unmarked source whose
-///   author is not the writer is foreign under its author.
-/// * A marker that imitates the owner (equal without regard to case) is read
-///   as `unknown`, exactly as in [`effective_principals`]; this only demotes.
-#[must_use]
-pub fn effective_principals_with(
-    metadatas: &[&Value],
-    owner_hint: Option<&str>,
-    writer: Option<&str>,
-) -> (Option<String>, Vec<Option<ContentPrincipal>>) {
-    let markers: Vec<Option<ContentPrincipal>> =
-        metadatas.iter().map(|m| explicit_marker(m)).collect();
-    let hint = owner_hint.map(str::trim).filter(|h| !h.is_empty());
-    let writer = writer.map(str::trim).filter(|w| !w.is_empty());
-    // Only a reserved sentinel is a trusted writer: a caller cannot claim a
-    // reserved id, so a row authored by it is substrate-formed. Any other
-    // writer id is treated as an ordinary (foreign) author (#8443 sec S1).
-    let writer = writer.filter(|w| crate::validate::RESERVED_AGENT_IDS.contains(w));
-    // Invariant 1 (sec M2): the owner is the bound principal or nobody.
-    let owner: Option<String> = hint.map(str::to_string);
-    let principals = metadatas
-        .iter()
-        .zip(markers)
-        .map(|(m, marker)| {
-            if let Some(mark) = marker {
-                // A marker naming the owner is content that claims its own
-                // receiver: never owner, never the owner's name (#8443). A
-                // case variant of the owner is the same imitation.
-                return Some(
-                    if owner
-                        .as_deref()
-                        .is_some_and(|o| imitates_principal(mark.as_str(), o))
-                    {
-                        ContentPrincipal::unknown()
-                    } else {
-                        mark
-                    },
-                );
-            }
-            match author_of(m) {
-                Some(a)
-                    if owner.as_deref().is_some_and(|o| same_principal(o, a))
-                        || writer.is_some_and(|w| same_principal(w, a)) =>
-                {
-                    None
-                }
-                Some(a) => Some(ContentPrincipal::from_agent_id_or_unknown(a)),
-                // No (or an empty) author and no marker: whose content this is
-                // is unknowable, so it is never owner content (#8443 sec S4).
-                None => Some(ContentPrincipal::unknown()),
-            }
-        })
-        .collect();
-    (owner, principals)
-}
+pub use crate::models::role_grounding_core::{effective_principals, effective_principals_with};
 
 /// Build the grounded summariser input for a set of source memories: the owner
 /// principal (exactly `owner_hint`, never from content) and the labelled
