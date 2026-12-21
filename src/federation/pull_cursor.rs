@@ -305,29 +305,12 @@ impl PullCursorTracker {
                 // mirrors the origin's state (the row wins last-writer-wins
                 // here exactly as it does there).
                 self.outcome.future_skew_applied += 1;
-                tracing::warn!(
-                    target: crate::federation::constants::SCOPE_TRACE_TARGET,
-                    peer = %peer,
-                    memory_id = ?memory_id,
-                    updated_at = ?ts,
-                    bound = %self.admit_ceiling_str,
-                    "pull: row timestamp leads this node's clock by more than {PULL_CURSOR_FUTURE_SKEW_SECS}s; \
-                     applied on the sequence walk, the cursor does not read it (#9082)"
-                );
+                tracing::warn!(target: crate::federation::constants::SCOPE_TRACE_TARGET, peer = %peer, memory_id = ?memory_id, updated_at = ?ts, bound = %self.admit_ceiling_str, "pull: row timestamp leads this node's clock by more than {PULL_CURSOR_FUTURE_SKEW_SECS}s; applied on the sequence walk, the cursor does not read it (#9082)");
                 return RowAdmission::Admit;
             }
             self.outcome.future_skew += 1;
             self.block(ts);
-            tracing::warn!(
-                target: crate::federation::constants::SCOPE_TRACE_TARGET,
-                peer = %peer,
-                memory_id = ?memory_id,
-                updated_at = ?ts,
-                bound = %self.admit_ceiling_str,
-                outcome = OUTCOME_DEFERRED_FUTURE_SKEW,
-                "pull: row timestamp leads this node's clock by more than {PULL_CURSOR_FUTURE_SKEW_SECS}s; \
-                 not applied, cursor held below it (#8743)"
-            );
+            tracing::warn!(target: crate::federation::constants::SCOPE_TRACE_TARGET, peer = %peer, memory_id = ?memory_id, updated_at = ?ts, bound = %self.admit_ceiling_str, outcome = OUTCOME_DEFERRED_FUTURE_SKEW, "pull: row timestamp leads this node's clock by more than {PULL_CURSOR_FUTURE_SKEW_SECS}s; not applied, cursor held below it (#8743)");
             return RowAdmission::FutureSkew;
         }
         RowAdmission::Admit
@@ -348,24 +331,11 @@ impl PullCursorTracker {
         reason: RefusalReason,
     ) {
         if reason == RefusalReason::HoldStalled {
-            tracing::error!(
-                target: crate::federation::constants::SCOPE_TRACE_TARGET,
-                peer = %peer,
-                memory_id = ?memory_id,
-                updated_at = ?ts,
-                reason = reason.label(),
-                "pull: row failed to apply in {PULL_HOLD_STALL_PASSES} windows that applied other rows; \
-                 refused and recorded, the cursor passes it (#8788)"
-            );
+            tracing::error!(target: crate::federation::constants::SCOPE_TRACE_TARGET, peer = %peer, memory_id = ?memory_id, updated_at = ?ts, reason = reason.label(), "pull: row failed to apply in {PULL_HOLD_STALL_PASSES} windows that applied other rows; refused and recorded, the cursor passes it (#8788)");
         } else {
-            tracing::warn!(
-                target: crate::federation::constants::SCOPE_TRACE_TARGET,
-                peer = %peer,
-                memory_id = ?memory_id,
-                updated_at = ?ts,
-                reason = reason.label(),
-                "pull: row refused and recorded; not applied, the cursor passes it (#8788/#8789)"
-            );
+            const M_PULL_04: &str =
+                "pull: row refused and recorded; not applied, the cursor passes it (#8788/#8789)";
+            tracing::warn!(target: crate::federation::constants::SCOPE_TRACE_TARGET, peer = %peer, memory_id = ?memory_id, updated_at = ?ts, reason = reason.label(), "{M_PULL_04}");
         }
         crate::metrics::registry()
             .federation_pull_rows_refused_total
@@ -491,6 +461,8 @@ impl PullCursorTracker {
                     .max_delivered
                     .as_deref()
                     .is_some_and(|m| candidate >= m);
+            const M_PULL_05: &str =
+                "pull: refusing peer-advertised next_since cursor (#2718/#8743)";
             match self.accept(candidate).and_then(|()| {
                 if page_cut {
                     Err("full page: at or past the newest delivered row (tie group may continue)")
@@ -499,13 +471,9 @@ impl PullCursorTracker {
                 }
             }) {
                 Ok(()) => advance = Some(candidate.to_string()),
-                Err(reason) => tracing::warn!(
-                    target: crate::federation::constants::SCOPE_TRACE_TARGET,
-                    peer = %peer,
-                    candidate = ?candidate,
-                    reason,
-                    "pull: refusing peer-advertised next_since cursor (#2718/#8743)"
-                ),
+                Err(reason) => {
+                    tracing::warn!(target: crate::federation::constants::SCOPE_TRACE_TARGET, peer = %peer, candidate = ?candidate, reason, "{M_PULL_05}")
+                }
             }
         }
         if advance.is_none() {
@@ -552,13 +520,8 @@ impl PullCursorTracker {
         let advance = if rewalk {
             0
         } else if next_seq < effective_after {
-            tracing::warn!(
-                target: crate::federation::constants::SCOPE_TRACE_TARGET,
-                peer = %peer,
-                next_seq,
-                effective_after,
-                "pull: refusing a next_seq below the walked after_seq (#9082)"
-            );
+            const M_PULL_06: &str = "pull: refusing a next_seq below the walked after_seq (#9082)";
+            tracing::warn!(target: crate::federation::constants::SCOPE_TRACE_TARGET, peer = %peer, next_seq, effective_after, "{M_PULL_06}");
             effective_after
         } else if self.min_blocker.is_some() {
             effective_after
@@ -580,31 +543,9 @@ impl PullCursorTracker {
 /// names every count.
 pub(crate) fn log_pull_outcome(label: &str, peer: &str, outcome: &PullOutcome) {
     if outcome.is_complete() {
-        tracing::info!(
-            peer_id = %peer,
-            rows = outcome.returned,
-            "{label}: pull: {peer} ok ({} row(s) returned)",
-            outcome.returned
-        );
+        tracing::info!(peer_id = %peer, rows = outcome.returned, "{label}: pull: {peer} ok ({} row(s) returned)", outcome.returned);
     } else {
-        tracing::warn!(
-            target: crate::federation::constants::SCOPE_TRACE_TARGET,
-            peer_id = %peer,
-            returned = outcome.returned,
-            applied = outcome.applied,
-            deferred = outcome.deferred,
-            future_skew = outcome.future_skew,
-            refused = outcome.refused.len(),
-            held = outcome.held,
-            "{label}: pull: {peer} incomplete ({} returned, {} applied, {} deferred, {} {OUTCOME_DEFERRED_FUTURE_SKEW}, \
-             {} refused, held={}) (#8743/#8788)",
-            outcome.returned,
-            outcome.applied,
-            outcome.deferred,
-            outcome.future_skew,
-            outcome.refused.len(),
-            outcome.held
-        );
+        tracing::warn!(target: crate::federation::constants::SCOPE_TRACE_TARGET, peer_id = %peer, returned = outcome.returned, applied = outcome.applied, deferred = outcome.deferred, future_skew = outcome.future_skew, refused = outcome.refused.len(), held = outcome.held, "{label}: pull: {peer} incomplete ({} returned, {} applied, {} deferred, {} {OUTCOME_DEFERRED_FUTURE_SKEW}, {} refused, held={}) (#8743/#8788)", outcome.returned, outcome.applied, outcome.deferred, outcome.future_skew, outcome.refused.len(), outcome.held);
     }
 }
 
@@ -675,12 +616,8 @@ pub(crate) fn apply_sync_cycle_window(
             ) {
                 Ok(root) => root,
                 Err(e) => {
-                    tracing::warn!(
-                        target: crate::federation::inbound_taint::TRACE_TARGET,
-                        memory_id = %to_insert.id,
-                        error = %e,
-                        "sync-daemon pull: ancestor taint check failed"
-                    );
+                    const M_PULL_09: &str = "sync-daemon pull: ancestor taint check failed";
+                    tracing::warn!(target: crate::federation::inbound_taint::TRACE_TARGET, memory_id = %to_insert.id, error = %e, "{M_PULL_09}");
                     None
                 }
             };
@@ -697,13 +634,9 @@ pub(crate) fn apply_sync_cycle_window(
                             conn, &actual_id, root,
                         )
                 {
-                    tracing::warn!(
-                        target: crate::federation::inbound_taint::TRACE_TARGET,
-                        memory_id = %actual_id,
-                        contaminated_from = %root,
-                        error = %e,
-                        "sync-daemon pull: post-apply ancestor taint stamp failed"
-                    );
+                    const M_PULL_10: &str =
+                        "sync-daemon pull: post-apply ancestor taint stamp failed";
+                    tracing::warn!(target: crate::federation::inbound_taint::TRACE_TARGET, memory_id = %actual_id, contaminated_from = %root, error = %e, "{M_PULL_10}");
                 }
                 tracker.applied(&mem.updated_at, &mem.id);
             }
@@ -769,25 +702,11 @@ pub(crate) fn record_apply_failure(
     err: &impl std::fmt::Display,
 ) {
     if permanent {
-        tracing::warn!(
-            target: crate::federation::constants::SCOPE_TRACE_TARGET,
-            peer = %peer,
-            memory_id = %memory_id,
-            updated_at = %row_ts,
-            error = %err,
-            "{label}: permanent apply refusal; recording and advancing cursor (#10407)"
-        );
+        tracing::warn!(target: crate::federation::constants::SCOPE_TRACE_TARGET, peer = %peer, memory_id = %memory_id, updated_at = %row_ts, error = %err, "{label}: permanent apply refusal; recording and advancing cursor (#10407)");
         tracker.refused(peer, memory_id, Some(row_ts), RefusalReason::PermanentApply);
     } else {
         tracker.deferred(row_ts, memory_id);
-        tracing::warn!(
-            target: crate::federation::constants::SCOPE_TRACE_TARGET,
-            peer = %peer,
-            memory_id = %memory_id,
-            error = %err,
-            "{label}: non-durable apply — holding the cursor so the \
-             un-applied row is re-pulled next cycle (#2714 row-loss guard)"
-        );
+        tracing::warn!(target: crate::federation::constants::SCOPE_TRACE_TARGET, peer = %peer, memory_id = %memory_id, error = %err, "{label}: non-durable apply — holding the cursor so the un-applied row is re-pulled next cycle (#2714 row-loss guard)");
     }
 }
 
@@ -795,13 +714,8 @@ pub(crate) fn record_apply_failure(
 /// [`RefusalReason::InvalidMemory`] refusal (the error names the field, never
 /// the content).
 pub(crate) fn log_invalid_memory(peer: &str, memory_id: &str, e: &impl std::fmt::Display) {
-    tracing::warn!(
-        target: crate::federation::constants::SCOPE_TRACE_TARGET,
-        peer = %peer,
-        memory_id = ?memory_id,
-        error = %e,
-        "pull: row failed field validation (#8789)"
-    );
+    const M_PULL_13: &str = "pull: row failed field validation (#8789)";
+    tracing::warn!(target: crate::federation::constants::SCOPE_TRACE_TARGET, peer = %peer, memory_id = ?memory_id, error = %e, "{M_PULL_13}");
 }
 
 #[cfg(test)]

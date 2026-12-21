@@ -30,11 +30,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v75 ddl", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v75 applied (#1859: memory_links.source_cid / \
-             target_cid — additive lineage-DAG content-id mirror)"
-        );
+        const M_MIG_01: &str = "schema migration v75 applied (#1859: memory_links.source_cid / target_cid — additive lineage-DAG content-id mirror)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_01}");
         Ok(())
     }
 
@@ -65,11 +62,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v76 ddl", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v76 applied (#1828: agent_lineage — identity-lineage \
-             succession chain, rotation-survival core)"
-        );
+        const M_MIG_02: &str = "schema migration v76 applied (#1828: agent_lineage — identity-lineage succession chain, rotation-survival core)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_02}");
         Ok(())
     }
 
@@ -120,11 +114,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v77 ddl", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v77 applied (#1869: recall_observations.folded — \
-             recall-purity fold ledger state)"
-        );
+        const M_MIG_03: &str = "schema migration v77 applied (#1869: recall_observations.folded — recall-purity fold ledger state)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_03}");
         Ok(())
     }
 
@@ -156,11 +147,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v78 ddl", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v78 applied (#1870: model_attestations — \
-             loader/operator model-family attestation substrate)"
-        );
+        const M_MIG_04: &str = "schema migration v78 applied (#1870: model_attestations — loader/operator model-family attestation substrate)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_04}");
         Ok(())
     }
 
@@ -195,12 +183,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v79 ddl", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v79 applied (#1942/#1941/#1945/#1834: \
-             crypto-core stage 2 — kind_provenance + claim-bitemporal \
-             valid_from/valid_until + agent_subkey_certs)"
-        );
+        const M_MIG_05: &str = "schema migration v79 applied (#1942/#1941/#1945/#1834: crypto-core stage 2 — kind_provenance + claim-bitemporal valid_from/valid_until + agent_subkey_certs)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_05}");
         Ok(())
     }
 
@@ -228,11 +212,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v80 ddl", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v80 applied (#1949: agent_lineage custody_class + \
-             suspected_compromise_from_seq + revocation reason)"
-        );
+        const M_MIG_06: &str = "schema migration v80 applied (#1949: agent_lineage custody_class + suspected_compromise_from_seq + revocation reason)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_06}");
         Ok(())
     }
 
@@ -263,11 +244,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v81 ddl", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v81 applied (#1831 G17: agent_lineage guardian_set_id + \
-             recovery_threshold)"
-        );
+        const M_MIG_07: &str = "schema migration v81 applied (#1831 G17: agent_lineage guardian_set_id + recovery_threshold)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_07}");
         Ok(())
     }
 
@@ -296,11 +274,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v82 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v82 applied (#2024: skill retire/unretire columns \
-             are sqlite-only; postgres ships no skills table — version-stamp no-op)"
-        );
+        const M_MIG_08: &str = "schema migration v82 applied (#2024: skill retire/unretire columns are sqlite-only; postgres ships no skills table — version-stamp no-op)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_08}");
         Ok(())
     }
 
@@ -343,11 +318,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v83 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v83 applied (#2044: agent_api_keys per-agent \
-             principal-binding table)"
-        );
+        const M_MIG_09: &str = "schema migration v83 applied (#2044: agent_api_keys per-agent principal-binding table)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_09}");
         Ok(())
     }
 
@@ -373,11 +345,8 @@ impl PostgresStore {
         tx.commit()
             .await
             .map_err(|e| to_store_err("commit v84 migration", e))?;
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v84 applied (#2167: embedding_space provenance \
-             column on memories + archived_memories)"
-        );
+        const M_MIG_10: &str = "schema migration v84 applied (#2167: embedding_space provenance column on memories + archived_memories)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_10}");
         Ok(())
     }
 
@@ -405,11 +374,8 @@ impl PostgresStore {
         tx.commit()
             .await
             .map_err(|e| to_store_err("commit v85 migration", e))?;
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v85 applied (#2035: valid_from/valid_until \
-             claim-bitemporal columns on archived_memories)"
-        );
+        const M_MIG_11: &str = "schema migration v85 applied (#2035: valid_from/valid_until claim-bitemporal columns on archived_memories)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_11}");
         Ok(())
     }
 
@@ -469,11 +435,8 @@ impl PostgresStore {
         tx.commit()
             .await
             .map_err(|e| to_store_err("commit v86 migration", e))?;
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v86 applied (#1834 pre-ship 3x7: claim \
-             valid-time renderings canonicalized to fixed UTC)"
-        );
+        const M_MIG_12: &str = "schema migration v86 applied (#1834 pre-ship 3x7: claim valid-time renderings canonicalized to fixed UTC)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_12}");
         Ok(())
     }
 
@@ -497,11 +460,8 @@ impl PostgresStore {
         tx.commit()
             .await
             .map_err(|e| to_store_err("commit v87 migration", e))?;
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v87 applied (#2333 FBL-03: archived_memories.\
-             kind_provenance archive-column parity)"
-        );
+        const M_MIG_13: &str = "schema migration v87 applied (#2333 FBL-03: archived_memories.kind_provenance archive-column parity)";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_13}");
         Ok(())
     }
 
@@ -548,13 +508,8 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit v88 migration", e))?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            indexes_valid = built.valid,
-            indexes_total = LIST_ORDER_INDEXES.len(),
-            "schema migration v88 applied (#2578: v56 composite list/archive \
-             ordering indexes on postgres)"
-        );
+        const M_MIG_14: &str = "schema migration v88 applied (#2578: v56 composite list/archive ordering indexes on postgres)";
+        tracing::info!(target: TRACE_TARGET, indexes_valid = built.valid, indexes_total = LIST_ORDER_INDEXES.len(), "{M_MIG_14}");
         Ok(())
     }
 
@@ -643,12 +598,8 @@ impl PostgresStore {
         )
         .await?;
 
-        tracing::info!(
-            target: TRACE_TARGET,
-            "schema migration v89 applied (#2392: fold tags into the stored \
-             generated tsv tsvector + reindex memories_tsv_gin; cross-backend \
-             FTS parity with sqlite memories_fts(title, content, tags))"
-        );
+        const M_MIG_15: &str = "schema migration v89 applied (#2392: fold tags into the stored generated tsv tsvector + reindex memories_tsv_gin; cross-backend FTS parity with sqlite memories_fts(title, content, tags))";
+        tracing::info!(target: TRACE_TARGET, "{M_MIG_15}");
         Ok(())
     }
 }
