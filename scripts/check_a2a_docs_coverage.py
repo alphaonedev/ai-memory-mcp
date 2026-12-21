@@ -1473,14 +1473,46 @@ def parameter_rows(section: Section) -> list[tuple[str, str]] | None:
     return rows
 
 
-def handler_requires(rust: RustFile, name: str) -> bool:
+FN_DEF_RE = re.compile(r"\bfn\s+([A-Za-z_]\w*)\s*[<(]")
+CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+
+
+def handler_scope(rust: RustFile, tool: str) -> str:
+    """Source text of the tool's own handler plus the same-file functions it calls.
+
+    decision: scope the required check to `handle_<tool>` (and its `_with_*`
+    variants) plus one level of same-file callees over the whole file because a
+    check in a sibling tool's handler was charged to the wrong tool. A file with
+    no `handle_<tool>` function falls back to the whole file, so a `no` cell is
+    still refused wherever the file holds a check.
+    """
+    suffix = re.escape(tool.removeprefix("memory_"))
+    handler_re = re.compile(r"\bfn\s+handle_" + suffix + r"(?:_with_\w+)?\s*[<(]")
+    starts = [found.start() for found in handler_re.finditer(rust.skel)]
+    if not starts:
+        return rust.code
+    defs: dict[str, int] = {}
+    for found in FN_DEF_RE.finditer(rust.skel):
+        defs.setdefault(found.group(1), found.start())
+    spans = [(start, item_end(rust.skel, start)) for start in starts]
+    seen = {start for start in starts}
+    for start, end in list(spans):
+        for call in CALL_RE.finditer(rust.skel, start, end):
+            callee = defs.get(call.group(1))
+            if callee is not None and callee not in seen:
+                seen.add(callee)
+                spans.append((callee, item_end(rust.skel, callee)))
+    return "\n".join(rust.code[start:end] for start, end in spans)
+
+
+def handler_requires(scope: str, name: str) -> bool:
     upper = re.escape(name.upper())
     pattern = re.compile(
         r"require_\w*\s*\(\s*[\w.&]+\s*,\s*(?:[\w:]*::)?param_names::" + upper + r"\b"
         r'|"' + re.escape(name) + r' is required'
         r"|`" + re.escape(name) + r"` is required"
     )
-    return pattern.search(rust.code) is not None
+    return pattern.search(scope) is not None
 
 
 def parameter_problems(model: SourceModel, item: Item, section: Section) -> list[str]:
@@ -1503,6 +1535,7 @@ def parameter_problems(model: SourceModel, item: Item, section: Section) -> list
     for name, cell in rows:
         documented.setdefault(name, cell)
     problems: list[str] = []
+    scope = handler_scope(rust, item.name)
     missing = sorted(set(fields) - set(documented))
     extra = sorted(set(documented) - set(fields))
     if missing:
@@ -1521,9 +1554,9 @@ def parameter_problems(model: SourceModel, item: Item, section: Section) -> list
             continue
         if cell == "yes":
             problems.append(f"{where}: the schema makes it optional but the table says `yes`")
-        elif cell == HANDLER_REQUIRED_CELL and not handler_requires(rust, name):
+        elif cell == HANDLER_REQUIRED_CELL and not handler_requires(scope, name):
             problems.append(f"{where}: the table says `yes (handler)` but the tool source has no required check for it")
-        elif cell == "no" and handler_requires(rust, name):
+        elif cell == "no" and handler_requires(scope, name):
             problems.append(f"{where}: the handler refuses a missing value but the table says `no`")
     return problems
 
