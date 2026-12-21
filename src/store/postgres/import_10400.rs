@@ -23,11 +23,11 @@ use super::{
     PgLinkWrite, PostgresStore, SQL_SELECT_MEMORY_ROW_BY_ID, pg_store_prepare, to_store_err,
 };
 use crate::models::{GovernanceDecision, Memory, field_names};
-use crate::portability::atom_columns;
-use crate::portability::dto::AtomColumnsDto;
-use crate::portability::link_restore::{
+use crate::store::sal_portability::atom_columns_pure as atom_columns;
+use crate::store::sal_portability::link_restore_pure::{
     LinkReceipt, LinkRestoreGates, LinkRestoreOutcome, LinkTable, RestoredLink,
 };
+use crate::store::sal_portability_dto::AtomColumnsDto;
 use crate::store::{
     AdminImportOutcome, AdminImportRequest, CallerContext, GovernedAction,
     MemoryStoreGovernance as _, MemoryStoreIdentity as _, StoreError, StoreResult,
@@ -195,7 +195,7 @@ impl PostgresStore {
                      landed claimed — {cause} (#3421)"
                 );
             }
-            crate::portability::import::normalise_import_overlay(&mut mem, false);
+            crate::store::sal_portability::dto_pure::normalise_import_overlay(&mut mem, false);
 
             if let Err(e) = crate::validate::RequestValidator::validate_memory(&mem) {
                 tracing::warn!(
@@ -205,7 +205,7 @@ impl PostgresStore {
                 errors.push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
                 continue;
             }
-            if crate::portability::import::quarantine_if_unverified_import(
+            if crate::store::sal_portability::dto_pure::quarantine_if_unverified_import(
                 &mut mem,
                 quarantine_unverified,
             ) {

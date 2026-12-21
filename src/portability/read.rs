@@ -25,8 +25,7 @@
 use anyhow::{Result, anyhow};
 use rusqlite::Connection;
 
-use crate::identity::lineage::LineageRecord;
-use crate::models::{Memory, Tier, field_names};
+use crate::models::{Tier, field_names};
 use crate::revisions::{RecordKind, RevisionLeaf};
 
 /// One `forget_tombstones` row — the signed erasure receipt (spec §V2-2.3):
@@ -62,17 +61,7 @@ pub struct RevisionRow {
     pub sequence: i64,
 }
 
-/// One exported `agent_lineage` record: the signed key-succession
-/// [`LineageRecord`] plus its detached Ed25519 signature (spec §V2-2.4).
-#[derive(Debug, Clone)]
-pub struct LineageExport {
-    /// The identity this record belongs to (also `record.agent_id`).
-    pub agent_id: String,
-    /// The signed succession/custody/revocation record.
-    pub record: LineageRecord,
-    /// Ed25519 signature over the record's canonical bytes.
-    pub signature: Vec<u8>,
-}
+pub use crate::store::sal_portability::dto_pure::LineageExport;
 
 /// Read EVERY `forget_tombstones` row, ordered deterministically
 /// (`forgotten_at`, then `memory_id`) so the export is byte-stable.
@@ -209,33 +198,7 @@ pub fn read_all_agent_lineage(conn: &Connection) -> Result<Vec<LineageExport>> {
 
 // ── archived_memories (#2571, spec §6.4) ────────────────────────────────────
 
-/// One `archived_memories` row for export (issue #2571) — the v1 spec §6.4
-/// class ("same column set as `memories[]`, plus `archived_at` /
-/// `archive_reason` / `original_tier` / `original_expires_at` /
-/// `embedding` / `embedding_dim`") extended with the v49/#1025
-/// atomisation/entity columns and the v84/v87 `embedding_space` /
-/// `kind_provenance` additions. The live-shaped columns cross through
-/// [`crate::storage::row_to_memory`] — the SAME mapper `export_all` uses for
-/// `memories[]` — so content is DECRYPTED at read time exactly like a live
-/// export (the envelope never carries ciphertext) and `cid` is always
-/// `None`: `archived_memories` never gained the v74 cid columns (content-
-/// addressing is a `memories`-only concept).
-#[derive(Debug, Clone)]
-pub struct ArchivedMemoryRow {
-    /// The live-Memory-shaped columns (decrypted content, typed enums).
-    pub memory: Memory,
-    pub archived_at: String,
-    pub archive_reason: String,
-    pub original_tier: Option<Tier>,
-    pub original_expires_at: Option<String>,
-    pub embedding: Option<Vec<u8>>,
-    pub embedding_dim: Option<i32>,
-    pub embedding_space: Option<String>,
-    pub atomised_into: Option<i64>,
-    pub atom_of: Option<String>,
-    pub mentioned_entity_id: Option<String>,
-    pub kind_provenance: Option<String>,
-}
+pub use crate::store::sal_portability::dto_pure::ArchivedMemoryRow;
 
 /// Read EVERY `archived_memories` row, ordered deterministically
 /// (`archived_at`, then `id`) so the export is byte-stable.
@@ -287,10 +250,9 @@ pub fn read_archived_memory(conn: &Connection, id: &str) -> Result<Option<Archiv
     }
 }
 
-/// Column name for `archived_memories.original_tier` (shared across SQLite/PG archive migration).
-pub(crate) const COL_ORIGINAL_TIER: &str = "original_tier";
-/// Column name for `archived_memories.original_expires_at` (shared across SQLite/PG archive migration).
-pub(crate) const COL_ORIGINAL_EXPIRES_AT: &str = "original_expires_at";
+pub(crate) use crate::store::sal_portability::dto_pure::{
+    COL_ORIGINAL_EXPIRES_AT, COL_ORIGINAL_TIER,
+};
 
 /// The shared `archived_memories` row mapper (one SSOT for the read-all
 /// export path, the #3151 single-row divergence probe, and the #9946 SAL
@@ -443,6 +405,7 @@ pub fn read_all_archived_memory_links(conn: &Connection) -> Result<Vec<ArchivedM
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::Memory;
 
     fn empty_db() -> Connection {
         let dir = tempfile::Builder::new()

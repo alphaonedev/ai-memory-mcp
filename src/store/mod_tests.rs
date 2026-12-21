@@ -140,7 +140,7 @@ impl crate::store::MemoryStoreArchivePortability for MinimalStore {
         &self,
         _ctx: &crate::store::CallerContext,
         _ids: &[String],
-    ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+    ) -> crate::store::StoreResult<Vec<crate::store::sal_portability_dto::AtomColumnsDto>> {
         Err(crate::store::StoreError::UnsupportedCapability {
             capability: "READ_ATOM_COLUMNS".to_string(),
         })
@@ -149,8 +149,8 @@ impl crate::store::MemoryStoreArchivePortability for MinimalStore {
     async fn apply_atom_columns(
         &self,
         _ctx: &crate::store::CallerContext,
-        _entries: &[crate::portability::dto::AtomColumnsDto],
-    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        _entries: &[crate::store::sal_portability_dto::AtomColumnsDto],
+    ) -> crate::store::StoreResult<crate::store::sal_portability_dto::AtomColumnsApplied> {
         Err(crate::store::StoreError::UnsupportedCapability {
             capability: "APPLY_ATOM_COLUMNS".to_string(),
         })
@@ -283,7 +283,7 @@ impl crate::store::MemoryStoreArchivePortability for StalledBackfillStore {
         &self,
         _ctx: &crate::store::CallerContext,
         _ids: &[String],
-    ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+    ) -> crate::store::StoreResult<Vec<crate::store::sal_portability_dto::AtomColumnsDto>> {
         Err(crate::store::StoreError::UnsupportedCapability {
             capability: "READ_ATOM_COLUMNS".to_string(),
         })
@@ -292,8 +292,8 @@ impl crate::store::MemoryStoreArchivePortability for StalledBackfillStore {
     async fn apply_atom_columns(
         &self,
         _ctx: &crate::store::CallerContext,
-        _entries: &[crate::portability::dto::AtomColumnsDto],
-    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        _entries: &[crate::store::sal_portability_dto::AtomColumnsDto],
+    ) -> crate::store::StoreResult<crate::store::sal_portability_dto::AtomColumnsApplied> {
         Err(crate::store::StoreError::UnsupportedCapability {
             capability: "APPLY_ATOM_COLUMNS".to_string(),
         })
@@ -407,7 +407,7 @@ impl crate::store::MemoryStoreArchivePortability for DefaultImplProbeStore {
         &self,
         _ctx: &crate::store::CallerContext,
         _ids: &[String],
-    ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+    ) -> crate::store::StoreResult<Vec<crate::store::sal_portability_dto::AtomColumnsDto>> {
         Err(crate::store::StoreError::UnsupportedCapability {
             capability: "READ_ATOM_COLUMNS".to_string(),
         })
@@ -416,8 +416,8 @@ impl crate::store::MemoryStoreArchivePortability for DefaultImplProbeStore {
     async fn apply_atom_columns(
         &self,
         _ctx: &crate::store::CallerContext,
-        _entries: &[crate::portability::dto::AtomColumnsDto],
-    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        _entries: &[crate::store::sal_portability_dto::AtomColumnsDto],
+    ) -> crate::store::StoreResult<crate::store::sal_portability_dto::AtomColumnsApplied> {
         Err(crate::store::StoreError::UnsupportedCapability {
             capability: "APPLY_ATOM_COLUMNS".to_string(),
         })
@@ -451,7 +451,7 @@ fn shared_sal_guards_and_error_mappers() {
     let err = require_atom_columns_admin(&agent, OP_READ_ATOM_COLUMNS).unwrap_err();
     assert!(matches!(err, StoreError::PermissionDenied { .. }), "{err}");
 
-    let refused = anyhow::Error::new(crate::portability::atom_columns::AtomColumnsRefused {
+    let refused = anyhow::Error::new(crate::store::sal_portability_dto::AtomColumnsRefused {
         reason: "bad sidecar".to_string(),
     });
     match atom_columns_store_err(&refused) {
@@ -626,7 +626,7 @@ async fn backfill_sweep_handles_zero_batch_embed_err_and_write_err() {
             &self,
             _ctx: &CallerContext,
             _ids: &[String],
-        ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        ) -> StoreResult<Vec<crate::store::sal_portability_dto::AtomColumnsDto>> {
             Err(StoreError::UnsupportedCapability {
                 capability: "READ_ATOM_COLUMNS".to_string(),
             })
@@ -634,8 +634,8 @@ async fn backfill_sweep_handles_zero_batch_embed_err_and_write_err() {
         async fn apply_atom_columns(
             &self,
             _ctx: &CallerContext,
-            _entries: &[crate::portability::dto::AtomColumnsDto],
-        ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+            _entries: &[crate::store::sal_portability_dto::AtomColumnsDto],
+        ) -> StoreResult<crate::store::sal_portability_dto::AtomColumnsApplied> {
             Err(StoreError::UnsupportedCapability {
                 capability: "APPLY_ATOM_COLUMNS".to_string(),
             })

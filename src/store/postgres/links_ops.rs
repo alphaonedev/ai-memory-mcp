@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::portability::link_restore::{
+use crate::store::sal_portability::link_restore_pure::{
     LinkAdmission, LinkRestoreGates, LinkRestoreOutcome, LinkTable, RestoredLink,
 };
 

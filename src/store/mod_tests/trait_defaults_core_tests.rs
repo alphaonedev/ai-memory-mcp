@@ -351,7 +351,8 @@ async fn default_apply_remote_deletion_true_on_ok_false_on_notfound() {
             &self,
             _ctx: &crate::store::CallerContext,
             _ids: &[String],
-        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        ) -> crate::store::StoreResult<Vec<crate::store::sal_portability_dto::AtomColumnsDto>>
+        {
             Err(crate::store::StoreError::UnsupportedCapability {
                 capability: "READ_ATOM_COLUMNS".to_string(),
             })
@@ -360,8 +361,8 @@ async fn default_apply_remote_deletion_true_on_ok_false_on_notfound() {
         async fn apply_atom_columns(
             &self,
             _ctx: &crate::store::CallerContext,
-            _entries: &[crate::portability::dto::AtomColumnsDto],
-        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            _entries: &[crate::store::sal_portability_dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<crate::store::sal_portability_dto::AtomColumnsApplied>
         {
             Err(crate::store::StoreError::UnsupportedCapability {
                 capability: "APPLY_ATOM_COLUMNS".to_string(),

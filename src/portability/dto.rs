@@ -20,96 +20,15 @@
 use serde::{Deserialize, Serialize};
 
 use crate::governance::rules_store::Rule;
-use crate::identity::lineage::{CustodyClass, LineageReason, LineageRecord};
 use crate::models::{Memory, Tier};
 use crate::portability::hex_bytes::HexBytes;
 use crate::portability::read::{
-    ArchivedMemoryLinkRow, ArchivedMemoryRow, ForgetTombstone, LineageExport, NamespaceMetaRow,
-    RevisionRow,
+    ArchivedMemoryLinkRow, ArchivedMemoryRow, ForgetTombstone, NamespaceMetaRow, RevisionRow,
 };
 use crate::revisions::{RecordKind, RevisionLeaf};
-use crate::signed_events::SignedEvent;
 use crate::storage::model_attest::ModelAttestation;
 
-/// Error reconstructing a domain row from its DTO on the import path — a
-/// closed-vocabulary slug outside its enum. Fail-closed: never a silent
-/// default.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DtoError {
-    /// A `memory_revisions.kind` slug outside [`RecordKind`].
-    UnknownRevisionKind(String),
-    /// An `agent_lineage.reason` slug outside [`LineageReason`].
-    UnknownLineageReason(String),
-    /// An `agent_lineage.custody_class` slug outside [`CustodyClass`].
-    UnknownCustodyClass(String),
-}
-
-impl std::fmt::Display for DtoError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::UnknownRevisionKind(s) => write!(f, "unknown revision kind {s:?}"),
-            Self::UnknownLineageReason(s) => write!(f, "unknown lineage reason {s:?}"),
-            Self::UnknownCustodyClass(s) => write!(f, "unknown custody class {s:?}"),
-        }
-    }
-}
-
-impl std::error::Error for DtoError {}
-
-// ── signed_events (§V2-2.1) ────────────────────────────────────────────────
-
-/// `signed_events[]` DTO — the V-4 audit chain row. Carries `prev_hash` +
-/// `sequence` + `cause_hash` (the forensic-bundle envelope omits them) so the
-/// destination `verify_audit_trail` can recompute the cross-row chain.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignedEventDto {
-    pub id: String,
-    pub agent_id: String,
-    pub event_type: String,
-    pub payload_hash: HexBytes,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signature: Option<HexBytes>,
-    pub attest_level: String,
-    pub timestamp: String,
-    pub prev_hash: HexBytes,
-    pub sequence: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cause_hash: Option<HexBytes>,
-}
-
-impl From<&SignedEvent> for SignedEventDto {
-    fn from(e: &SignedEvent) -> Self {
-        Self {
-            id: e.id.clone(),
-            agent_id: e.agent_id.clone(),
-            event_type: e.event_type.clone(),
-            payload_hash: HexBytes(e.payload_hash.clone()),
-            signature: e.signature.clone().map(HexBytes),
-            attest_level: e.attest_level.clone(),
-            timestamp: e.timestamp.clone(),
-            prev_hash: HexBytes(e.prev_hash.clone()),
-            sequence: e.sequence,
-            cause_hash: e.cause_hash.clone().map(HexBytes),
-        }
-    }
-}
-
-impl From<SignedEventDto> for SignedEvent {
-    fn from(d: SignedEventDto) -> Self {
-        Self {
-            id: d.id,
-            agent_id: d.agent_id,
-            event_type: d.event_type,
-            payload_hash: d.payload_hash.0,
-            signature: d.signature.map(|h| h.0),
-            attest_level: d.attest_level,
-            timestamp: d.timestamp,
-            prev_hash: d.prev_hash.0,
-            sequence: d.sequence,
-            cause_hash: d.cause_hash.map(|h| h.0),
-        }
-    }
-}
+pub use crate::store::sal_portability::dto_pure::{DtoError, LineageDto, SignedEventDto};
 
 // ── memory_revisions (§V2-2.2) ─────────────────────────────────────────────
 
@@ -215,88 +134,6 @@ impl From<ForgetTombstoneDto> for ForgetTombstone {
 }
 
 // ── agent_lineage (§V2-2.4) ────────────────────────────────────────────────
-
-/// `agent_lineage[]` DTO — a signed key-succession record + its detached
-/// signature. Closed-vocabulary `reason` / `custody_class` cross as their wire
-/// slugs; the optional recovery-quorum bytes cross hex-encoded.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LineageDto {
-    pub agent_id: String,
-    pub epoch: u64,
-    /// [`LineageReason`] wire slug (`genesis`/`rotation`/`recovery`/`revocation`).
-    pub reason: String,
-    pub predecessor_pubkey_b64: String,
-    pub successor_pubkey_b64: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recovery_pubkey_b64: Option<String>,
-    pub not_before: String,
-    pub prev_record_hash: HexBytes,
-    /// [`CustodyClass`] wire slug (`software-file` default).
-    pub custody_class: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suspected_compromise_from_seq: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guardian_set_id: Option<HexBytes>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recovery_threshold: Option<u64>,
-    /// The detached Ed25519 signature over the record's canonical bytes
-    /// (always present — stored ALONGSIDE the record, not signed-in).
-    pub signature: HexBytes,
-}
-
-impl From<&LineageExport> for LineageDto {
-    fn from(l: &LineageExport) -> Self {
-        let r = &l.record;
-        Self {
-            agent_id: r.agent_id.clone(),
-            epoch: r.epoch,
-            reason: r.reason.as_str().to_string(),
-            predecessor_pubkey_b64: r.predecessor_pubkey_b64.clone(),
-            successor_pubkey_b64: r.successor_pubkey_b64.clone(),
-            recovery_pubkey_b64: r.recovery_pubkey_b64.clone(),
-            not_before: r.not_before.clone(),
-            prev_record_hash: HexBytes(r.prev_record_hash.clone()),
-            custody_class: r.custody_class.as_str().to_string(),
-            suspected_compromise_from_seq: r.suspected_compromise_from_seq,
-            guardian_set_id: r.guardian_set_id.clone().map(HexBytes),
-            recovery_threshold: r.recovery_threshold,
-            signature: HexBytes(l.signature.clone()),
-        }
-    }
-}
-
-impl LineageDto {
-    /// Reconstruct the domain [`LineageExport`]. Fail-closed on an unknown
-    /// `reason` or `custody_class` slug.
-    ///
-    /// # Errors
-    /// A closed-vocabulary slug is outside its enum.
-    pub fn try_into_domain(self) -> Result<LineageExport, DtoError> {
-        let reason = LineageReason::from_str(&self.reason)
-            .ok_or_else(|| DtoError::UnknownLineageReason(self.reason.clone()))?;
-        let custody_class = CustodyClass::from_str(&self.custody_class)
-            .ok_or_else(|| DtoError::UnknownCustodyClass(self.custody_class.clone()))?;
-        Ok(LineageExport {
-            agent_id: self.agent_id.clone(),
-            record: LineageRecord {
-                agent_id: self.agent_id,
-                epoch: self.epoch,
-                reason,
-                predecessor_pubkey_b64: self.predecessor_pubkey_b64,
-                successor_pubkey_b64: self.successor_pubkey_b64,
-                recovery_pubkey_b64: self.recovery_pubkey_b64,
-                not_before: self.not_before,
-                prev_record_hash: self.prev_record_hash.0,
-                custody_class,
-                suspected_compromise_from_seq: self.suspected_compromise_from_seq,
-                guardian_set_id: self.guardian_set_id.map(|h| h.0),
-                recovery_threshold: self.recovery_threshold,
-            },
-            signature: self.signature.0,
-        })
-    }
-}
-
 // ── model_attestations (§V2-2.5) ───────────────────────────────────────────
 
 /// `model_attestations[]` DTO — a write-once model-family provenance record.
@@ -619,6 +456,9 @@ impl From<ArchivedMemoryLinkDto> for ArchivedMemoryLinkRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::lineage::{CustodyClass, LineageReason, LineageRecord};
+    use crate::portability::read::LineageExport;
+    use crate::signed_events::SignedEvent;
 
     /// The load-bearing property for every DTO: domain → DTO → JSON → DTO →
     /// domain reproduces the exact bytes, and the JSON carries byte fields as

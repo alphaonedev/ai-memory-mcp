@@ -869,7 +869,7 @@ pub(super) enum PgLinkWrite<'a> {
     /// behind the gate set its lane runs (#10414 F3).
     Restore(
         crate::models::AttestLevel,
-        crate::portability::link_restore::LinkRestoreGates,
+        crate::store::sal_portability::link_restore_pure::LinkRestoreGates,
     ),
 }
 
