@@ -26,9 +26,22 @@ target = "agents:0.0"
 name = "claude-code"
 file = "/srv/example/profiles.toml"
 
+[triage]
+kind = "none"                     # none, jev or command; any failure or doubt delivers
+# command = ["/srv/example/bin/triage"]
+# confidence_floor = 0.8
+# noise_floor = 0.85
+
+[authority]
+senders = []                      # inert until the store attests senders (issue #9345)
+bypass_leads = ["STOP", "BLOCKED", "SECURITY"]
+bypass_priority = 9
+
 [notify]
 priority = 5
 tier = "mid"
 
 [timing]
 pane_limit_chars = 3500
+digest_max_items = 8
+digest_flush_secs = 1800

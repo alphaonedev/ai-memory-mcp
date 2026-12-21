@@ -84,6 +84,13 @@ class ConfigErrorsTest(support.ScratchCase):
              {"profile": {"name": "p"}, "profiles": {"p": {"prompt_patterns": ["x"], "busy_patterns": ["a"] * 33}}}),
             ("profiles.p.busy_patterns must be a list of strings",
              {"profile": {"name": "p"}, "profiles": {"p": {"prompt_patterns": ["x"], "busy_patterns": "a"}}}),
+            ("triage.kind must be one of none, jev, command", {"triage": {"kind": "llm"}}),
+            ("triage.command is required for triage jev", {"triage": {"kind": "jev"}}),
+            ("triage.command is required for triage command", {"triage": {"kind": "command"}}),
+            ("triage.confidence_floor must be a number between 0 and 1",
+             {"triage": {"kind": "none", "confidence_floor": 2}}),
+            ("authority.bypass_priority must be a whole number between 1 and 10",
+             {"authority": {"bypass_priority": 11}}),
             ("timing.settle_secs must be a number between 0 and 60", {"timing": {"settle_secs": 61}}),
             ("timing.enter_tries must be a whole number between 1 and 20", {"timing": {"enter_tries": 1.5}}),
             ("timing.enter_tries must be a whole number between 1 and 20", {"timing": {"enter_tries": True}}),
@@ -103,25 +110,20 @@ class ConfigErrorsTest(support.ScratchCase):
         self.rejects("paths.tmp_dir is under /dev/shm; use a disk-backed directory",
                      paths={"state_dir": str(self.root / "s"), "tmp_dir": str(link / "x")})
 
-    def test_removed_and_unknown_keys_are_refused_by_name(self):
-        # A config written for a build that still read a removed section or key is refused with the exact key it
-        # names; no unknown table or key is ever ignored (#10784: the triage, authority and digest settings are not
-        # part of this loader).
+    def test_jev_needs_tmp_dir(self):
+        self.rejects("paths.tmp_dir is required for triage jev", paths={"state_dir": str(self.root / "s")},
+                     triage={"kind": "jev", "command": ["jev"]})
+
+    def test_unknown_sections_are_refused_by_name(self):
+        # A table this loader does not read is refused with its first key; no unknown table or key is ignored.
         cases = [
-            ("unknown key triage.kind", {"triage": {"kind": "none"}}),
-            ("unknown key triage.command", {"triage": {"command": ["x"]}}),
-            ("unknown key triage.confidence_floor", {"triage": {"confidence_floor": 0.5}}),
-            ("unknown key authority.senders", {"authority": {"senders": ["lead"]}}),
-            ("unknown key authority.bypass_priority", {"authority": {"bypass_priority": 9}}),
-            ("unknown key timing.digest_max_items", {"timing": {"digest_max_items": 8}}),
-            ("unknown key timing.digest_flush_secs", {"timing": {"digest_flush_secs": 60}}),
-            ("unknown key timing.triage_timeout_secs", {"timing": {"triage_timeout_secs": 5}}),
             ("unknown key extra.name", {"extra": {"name": "x"}}),
+            ("unknown key held.kind", {"held": {"kind": "none"}}),
             ("unknown section [extra]", {"extra": {}}),
-            ("unknown section [triage]", {"triage": "none"}),
+            ("unknown section [extra]", {"extra": "none"}),
         ]
         for message, sections in cases:
-            with self.subTest(message=message):
+            with self.subTest(message=message, sections=sections):
                 self.rejects(message, **sections)
 
     def test_no_config_path(self):
@@ -166,7 +168,7 @@ class ConfigErrorsTest(support.ScratchCase):
     def test_defaults(self):
         config = support.make_config(self.root)
         self.assertEqual(config.transport.kind, "stdout")
-        self.assertFalse(hasattr(config, "triage"))
+        self.assertEqual(config.triage.kind, "none")
         self.assertEqual(config.timing, {name: spec[0] for name, spec in cfgmod.TIMING.items()})
         self.assertIsNone(config.profile)
 

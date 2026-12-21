@@ -4,10 +4,11 @@ The ceilings are far above the measured cost (milliseconds) and far below what a
 takes (minutes), so a regression to super-linear matching fails here without making the suite flaky.
 """
 
+import json
 import time
 import unittest
 
-from a2alib import busy, text as textmod
+from a2alib import busy, text as textmod, triage
 
 from tests import support
 
@@ -54,6 +55,33 @@ class PaneBoundTest(unittest.TestCase):
                     self.assertIsInstance(state, busy.PaneState)
 
 
+class TriageBoundTest(unittest.TestCase):
+    def answers(self):
+        padding = "p" * BIG
+        return {
+            "jev-padded": json.dumps({"cls": {"choice": "status", "probabilities": {"status": 0.9}}, "x": padding}),
+            "command-padded": json.dumps({"choice": "noise", "confidence": 0.9, "x": padding}),
+            "nesting": "[" * BIG + "]" * BIG,
+            "garbage": "\xff" * BIG,
+            "many-keys": json.dumps({"k%d" % i: i for i in range(BIG // 8)}),
+        }
+
+    def test_parsers_refuse_oversize_answers_fast(self):
+        for label, answer in self.answers().items():
+            raw = answer.encode("utf-8", "surrogatepass")
+            self.assertGreater(len(raw), triage.MAX_ANSWER_BYTES)
+            for parse in (triage.parse_jev_output, triage.parse_command_output):
+                with self.subTest(input=label, parser=parse.__name__):
+                    self.assertIsNone(timed(self, parse, raw))
+
+    def test_nesting_just_under_the_cap_is_refused_fast(self):
+        depth = triage.MAX_ANSWER_BYTES // 2 - 1
+        raw = ("[" * depth + "]" * depth).encode("ascii")
+        for parse in (triage.parse_jev_output, triage.parse_command_output):
+            with self.subTest(parser=parse.__name__):
+                self.assertIsNone(timed(self, parse, raw))
+
+
 class TextBoundTest(unittest.TestCase):
     INPUTS = {
         "url-schemes": "a://" * (BIG // 4),
@@ -73,3 +101,7 @@ class TextBoundTest(unittest.TestCase):
                 with self.subTest(input=label, func=func.__name__):
                     self.assertGreaterEqual(len(value), 100_000)
                     self.assertIsInstance(timed(self, func, value), str)
+
+    def test_triage_state_is_bounded_and_cut(self):
+        state = timed(self, triage.triage_state, "t" * BIG, "token=" * (BIG // 6))
+        self.assertEqual(len(state), triage.TRIAGE_STATE_CHARS)

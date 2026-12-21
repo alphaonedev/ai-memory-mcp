@@ -5,7 +5,7 @@ import io
 import urllib.error
 
 import restart
-from a2alib import config as cfgmod, transport as tmod
+from a2alib import config as cfgmod, transport as tmod, triage
 
 from tests import support
 
@@ -115,6 +115,11 @@ class WebhookSecretTest(support.ScratchCase):
         self.assertEqual(str(caught.exception), "config error: transport.webhook_url must not carry credentials; "
                                                 "use transport.webhook_token_file or transport.webhook_token_env")
 
+    def test_token_shapes_are_withheld_from_triage(self):
+        for raw in ("token=%s" % SECRET, "Authorization: Bearer %s" % SECRET,
+                    "https://user:%s@host/x" % SECRET, "password: %s" % SECRET):
+            with self.subTest(raw=raw):
+                self.assertTrue(triage.suspicious("title", raw))
 
 
 class Popen:
