@@ -2536,3 +2536,8 @@ ruling, ratified under adversarial review.
 - path: src/federation/reflection_bookkeeping.rs
 - path: src/handlers/federation_signing_check.rs
 - path: src/handlers/federation_signing_check/verify.rs
+
+### Amendment 2026-12-21
+
+- path: src/checkpoints/reserved_kind.rs
+- path: src/models/reflection_origin_dto.rs

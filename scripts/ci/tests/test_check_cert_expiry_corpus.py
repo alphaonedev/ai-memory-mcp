@@ -3624,6 +3624,16 @@ class Ratchet(unittest.TestCase):
         self.assertFalse(ok_dup, msg_dup)
         self.assertIn("DUPLICATE", msg_dup)
 
+    def test_lifted_federation_stems_watched(self):
+        """#6124 / #10749: lifted federation modules and future submodules under their
+        stems remain on the watched section-7 surface."""
+        src = "src"
+        for stem in (f"{src}/checkpoints/reserved_kind", f"{src}/models/reflection_origin_dto"):
+            self.assertTrue(cert.is_watched_path(stem), stem)
+            self.assertTrue(cert.is_watched_path(f"{stem}.rs"), f"{stem}.rs")
+            self.assertTrue(cert.is_watched_path(f"{stem}/sub.rs"), f"{stem}/sub.rs")
+            self.assertFalse(cert.is_watched_path(f"{stem}_other.rs"), f"{stem}_other.rs")
+
 
 FILTER_ENV = "CERT_CORPUS_FILTER"  # comma-separated name prefixes; a debugging and nesting knob
 CASE_PREFIXES = ("case_", "cell_", "test_")

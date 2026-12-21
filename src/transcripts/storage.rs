@@ -29,7 +29,7 @@ pub(crate) use crate::store::sal_transcript::ZSTD_LEVEL;
 /// hostile writer with direct DB access). Surfaced as a constant so a
 /// downstream operator can audit the boundary in a code review without
 /// chasing magic numbers across modules.
-pub use crate::models::subsystem_consts::MAX_DECOMPRESSED_BYTES;
+pub use crate::storage::sqlite_transcript_fetch::MAX_DECOMPRESSED_BYTES;
 
 pub use crate::store::sal_transcript::Transcript;
 
@@ -92,33 +92,7 @@ pub fn store(
     })
 }
 
-/// Fetch + decompress the transcript identified by `id`. Returns
-/// `Ok(None)` when no row matches; callers treat that as "transcript
-/// expired or never existed" and surface a structured error upstream.
-///
-/// # Errors
-///
-/// Returns an error when the row exists but the blob cannot be
-/// decoded (corrupt blob, OOM during decompression) or when the
-/// decompressed bytes are not valid UTF-8.
-pub fn fetch(conn: &Connection, id: &str) -> Result<Option<String>> {
-    let row: Option<Vec<u8>> = conn
-        .query_row(
-            "SELECT content_blob FROM memory_transcripts WHERE id = ?1",
-            params![id],
-            |r| r.get::<_, Vec<u8>>(0),
-        )
-        .optional()
-        .context("SELECT memory_transcripts failed")?;
-
-    let Some(blob) = row else {
-        return Ok(None);
-    };
-
-    let bytes = zstd_decompress(&blob).context("zstd decompression failed")?;
-    let text = String::from_utf8(bytes).context("transcript blob did not decode to valid UTF-8")?;
-    Ok(Some(text))
-}
+pub use crate::storage::sqlite_transcript_fetch::fetch;
 
 /// v0.7.0 I4 — fetch the lightweight metadata for a transcript without
 /// pulling the (potentially multi-MB) decompressed content blob.

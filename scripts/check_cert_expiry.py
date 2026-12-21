@@ -432,6 +432,10 @@ _SEC_MODEL_WATCH_PATHS = frozenset((
     f"{_SRC_DIR}/models/security_floor_flags.rs",
     f"{_SRC_DIR}/models/reflection_cap.rs",
 ))
+_FED_LIFTED_STEMS = (
+    f"{_SRC_DIR}/checkpoints/reserved_kind",
+    f"{_SRC_DIR}/models/reflection_origin_dto",
+)
 _WS_FED_CRATE_SRC = "crates/ai-memory-federation/src"
 _WS_HTTP_FED_PREFIX = "crates/ai-memory-http/src/federation_"
 _WS_HTTP_FED_RECV_STEM = "crates/ai-memory-http/src/handlers/federation_receive"
@@ -461,6 +465,7 @@ def is_watched_path(path):
         or path.startswith("src/federation/")
         or path in _FED_LIFTED_PATHS
         or path in _SEC_MODEL_WATCH_PATHS
+        or any(_matches_stem(path, s) for s in _FED_LIFTED_STEMS)
         or _matches_stem(path, _FED_RECV_STEM)
         or _matches_stem(path, _FED_SIGN_STEM)
         or path == _WS_FED_CRATE_SRC

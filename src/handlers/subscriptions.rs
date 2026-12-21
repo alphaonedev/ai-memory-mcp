@@ -124,6 +124,7 @@ pub async fn notify(
     headers: HeaderMap,
     Json(body): Json<NotifyBody>,
 ) -> impl IntoResponse {
+    crate::write_events::ensure_store_notify_hooks_installed();
     let Some(payload) = body.payload.or(body.content) else {
         return (
             StatusCode::BAD_REQUEST,

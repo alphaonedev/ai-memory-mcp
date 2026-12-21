@@ -61,6 +61,10 @@ macro_rules! cli_config_path {
 const LIFTED_FED_MODEL_DTO: &str = concat!("src", "/models/federation_store_dto.rs");
 const LIFTED_FED_SQLITE_HELPERS: &str = concat!("src", "/storage/sqlite_federation_helpers.rs");
 const LIFTED_FED_STORE_HELPERS: &str = concat!("src", "/store/sal_reflect/fed_helpers.rs");
+/// Lifted federation-wire modules (#10749) kept under the same cleartext-msg
+/// and secret-binding scan coverage as the federation surface.
+const LIFTED_CHECKPOINT_RESERVED_KIND: &str = concat!("src", "/checkpoints/reserved_kind.rs");
+const LIFTED_REFLECTION_ORIGIN_DTO: &str = concat!("src", "/models/reflection_origin_dto.rs");
 
 /// Files whose assertion messages get the full secret-binding check.
 const SCANNED_FILES: &[&str] = &[
@@ -130,6 +134,8 @@ const SCANNED_FILES: &[&str] = &[
     LIFTED_FED_MODEL_DTO,
     LIFTED_FED_SQLITE_HELPERS,
     LIFTED_FED_STORE_HELPERS,
+    LIFTED_CHECKPOINT_RESERVED_KIND,
+    LIFTED_REFLECTION_ORIGIN_DTO,
 ];
 
 /// Roots (directories or files) over which the class rule holds. Widening
@@ -141,6 +147,8 @@ const CLASS_ROOTS: &[&str] = &[
     LIFTED_FED_MODEL_DTO,
     LIFTED_FED_SQLITE_HELPERS,
     LIFTED_FED_STORE_HELPERS,
+    LIFTED_CHECKPOINT_RESERVED_KIND,
+    LIFTED_REFLECTION_ORIGIN_DTO,
     "src/handlers",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
@@ -160,6 +168,8 @@ const STRICT_LEAK_ECHO_ROOTS: &[&str] = &[
     LIFTED_FED_MODEL_DTO,
     LIFTED_FED_SQLITE_HELPERS,
     LIFTED_FED_STORE_HELPERS,
+    LIFTED_CHECKPOINT_RESERVED_KIND,
+    LIFTED_REFLECTION_ORIGIN_DTO,
     "src/handlers/",
     "src/daemon_runtime/",
     "src/daemon_runtime.rs",

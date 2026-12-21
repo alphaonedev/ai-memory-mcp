@@ -21,6 +21,8 @@ use crate::identity::keypair::AgentKeypair;
 use crate::models::{Checkpoint, CheckpointState, ConditionType};
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub(crate) mod reserved_kind;
+
 /// Canonical checkpoint-resolution attestation helpers (re-exported from L1
 /// `crate::identity::checkpoint_attest` so callers stay compatible).
 pub(crate) use crate::identity::checkpoint_attest::resolution_signable;
@@ -445,7 +447,7 @@ pub fn apply_inbound_resolution(
     // unresolvable row PROPAGATES, never a silent "no local row" pass.
     let stored_kind_ns = inbound_checkpoint_stored_kind_ns(conn, &incoming.id)?;
     let stored_ref = stored_kind_ns.as_ref().map(|(k, ns)| (*k, ns.as_str()));
-    if !crate::federation::receive_auth::inbound_checkpoint_kind_authorized(
+    if !reserved_kind::inbound_checkpoint_kind_authorized(
         incoming.condition_type,
         &incoming.namespace,
         stored_ref,

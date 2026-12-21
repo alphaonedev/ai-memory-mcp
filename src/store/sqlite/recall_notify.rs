@@ -147,7 +147,7 @@ impl SqliteStore {
                     payload_bytes,
                 ) {
                     Ok(crate::storage::notify_dedup::KeyedOutcome::Inserted(new_id)) => {
-                        crate::write_events::agent_notified(
+                        crate::store::sal_notify_hooks::emit_agent_notified_sqlite(
                             conn,
                             &path,
                             &crate::models::agent_notified::AgentNotified {
@@ -211,7 +211,7 @@ impl SqliteStore {
                     // #3465 — the row is durable: wake the recipient on the
                     // in-process bus AND fan the `agent_notified` event to
                     // opted-in webhook subscribers.
-                    crate::write_events::agent_notified(
+                    crate::store::sal_notify_hooks::emit_agent_notified_sqlite(
                         conn,
                         &path,
                         &crate::models::agent_notified::AgentNotified {

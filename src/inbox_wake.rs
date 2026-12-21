@@ -406,6 +406,7 @@ pub(crate) fn publish_agent_notified(
 /// durable inbox row is.
 #[must_use]
 pub fn subscribe() -> broadcast::Receiver<InboxEvent> {
+    crate::write_events::ensure_store_notify_hooks_installed();
     bus().subscribe()
 }
 

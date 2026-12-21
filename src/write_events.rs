@@ -364,6 +364,25 @@ pub fn link_event_origin(conn: &Connection, source_id: &str) -> (String, Option<
     }
 }
 
+/// Install the L4 `agent_notified` callbacks into L3 `store::sal_notify_hooks`
+/// (idempotent first-writer-wins `OnceLock`, #10749).
+pub(crate) fn ensure_store_notify_hooks_installed() {
+    crate::store::sal_notify_hooks::register_notify_event_hooks(
+        crate::store::sal_notify_hooks::NotifyEventHooks {
+            on_wake: agent_notified_wake,
+            on_sqlite_notify: agent_notified,
+        },
+    );
+}
+
+/// Public zero-arg initializer for library callers and integration tests that
+/// construct a `MemoryStore` directly without going through `serve` / `mcp` /
+/// `build_router_with_timeout`. Accepts no caller-supplied callbacks; installs
+/// only the crate-internal `write_events` emitters (idempotent, #10749).
+pub fn init_store_notify_hooks() {
+    ensure_store_notify_hooks_installed();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
