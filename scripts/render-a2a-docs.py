@@ -22,8 +22,10 @@ HTML becomes its source URL on the release branch; any other missing target is
 refused. Every scan is one pass over its input.
 
 Usage: ``render-a2a-docs.py`` writes the pages; ``--check`` exits 1 when a
-committed page differs byte for byte from a fresh render. Exit codes: 0 ok,
-1 stale, 2 refused input.
+committed page differs byte for byte from a fresh render or a source has no
+page. Both modes exit 1 on a page (``.html`` or ``.htm``, any case, any
+depth) under docs/a2a that no markdown source renders to; it is named,
+never deleted. Exit codes: 0 ok, 1 stale, 2 refused input.
 """
 
 import argparse
@@ -77,6 +79,8 @@ EXIT_OK = 0
 EXIT_STALE = 1
 EXIT_REFUSED = 2
 DOCS_REL = Path("docs") / "a2a"
+# Suffixes (case folded) GitHub Pages serves as HTML; every such file under DOCS_REL needs a source.
+PAGE_SUFFIXES = frozenset((".html", ".htm"))
 REPO_BLOB_URL = "https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/"
 DESCRIPTION = ("ai-memory agent-to-agent documentation: every MCP tool, HTTP route, CLI verb and setting of the "
                "A2A surface, with security notes and vendor-neutral wiring guides.")
@@ -491,22 +495,48 @@ def main(argv: list[str] | None = None) -> int:
     except (RenderError, OSError, UnicodeDecodeError) as exc:
         wa.err(f"{PREFIX}: refused: {exc}")
         return EXIT_REFUSED
+    try:
+        orphans = orphan_pages(args.root, rendered)
+    except OSError as exc:
+        wa.err(f"{PREFIX}: refused: {exc}")
+        return EXIT_REFUSED
     stale = []
+    missing = []
     for out_path, document in rendered.items():
         relative = out_path.relative_to(args.root).as_posix()
         encoded = document.encode("utf-8")
         if args.check:
-            if not out_path.is_file() or out_path.read_bytes() != encoded:
+            if not out_path.is_file():
+                source = out_path.with_suffix(".md").relative_to(args.root).as_posix()
+                missing.append(f"{PREFIX}: missing page for {source}: {relative}")
+            elif out_path.read_bytes() != encoded:
                 stale.append(relative)
         elif not out_path.is_file() or out_path.read_bytes() != encoded:
             out_path.write_bytes(encoded)
             wa.out(f"{PREFIX}: wrote {relative}")
+    # An orphan is never deleted here: removing a published page is the author's act.
+    for orphan in orphans:
+        wa.out(f"{PREFIX}: orphan page with no markdown source: {orphan}")
+    for line in missing:
+        wa.out(line)
+    if stale:
+        wa.out(f"{PREFIX}: stale: {', '.join(stale)} (run python3 scripts/render-a2a-docs.py)")
+    if orphans or missing or stale:
+        return EXIT_STALE
     if args.check:
-        if stale:
-            wa.out(f"{PREFIX}: stale: {', '.join(stale)} (run python3 scripts/render-a2a-docs.py)")
-            return EXIT_STALE
         wa.out(f"{PREFIX}: ok: {len(rendered)} pages match a fresh render")
     return EXIT_OK
+
+
+def orphan_pages(root: Path, rendered: dict[Path, str]) -> list[str]:
+    """Every page under docs/a2a, at any depth, that no markdown source renders to."""
+    docs = root / DOCS_REL
+    expected = set(rendered)
+    found = []
+    for path in sorted(docs.rglob("*")):
+        if path.suffix.casefold() in PAGE_SUFFIXES and path not in expected and not path.is_dir():
+            found.append(path.relative_to(root).as_posix())
+    return found
 
 
 if __name__ == "__main__":
