@@ -73,7 +73,8 @@ prefix = "ai_memory_"
 item_types = ["functions"]
 
 [parse]
-parse_deps = false
+parse_deps = true
+include = ["ai-memory-ffi"]
 
 # Apple / iOS specific: the .xcframework's umbrella header may
 # `#include` this file from Objective-C, so we add the standard

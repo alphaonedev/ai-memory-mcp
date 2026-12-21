@@ -633,6 +633,10 @@ const LIB_REDENY: &str = "#![deny(clippy::disallowed_methods)]";
 /// `tests/process_start_census_10176.rs` (`OUTSIDE_LAYER_ONE`).
 const OTHER_CRATES: &[(&str, &str)] = &[
     (
+        "crates/ai-memory-ffi",
+        "publish=false Stage-A C-ABI FFI workspace crate; linted separately under --workspace (#10749)",
+    ),
+    (
         "crates/ai-memory-test-support",
         "internal publish=false Stage-A test-support workspace crate; linted separately under --workspace (#10749)",
     ),

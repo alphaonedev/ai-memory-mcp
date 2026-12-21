@@ -42,3 +42,23 @@ fn arch_10_ai_memory_version_pointer_is_stable_across_calls() {
     let p2 = ai_memory::ai_memory_version();
     assert_eq!(p1, p2, "ai_memory_version returned a non-stable pointer");
 }
+
+#[test]
+fn arch_10_ai_memory_version_reexport_matches_ffi_crate() {
+    use std::os::raw::c_char;
+
+    // Root crate re-exports `ai_memory_ffi::ai_memory_version` with identical
+    // function address and `'static` string pointer (#10749).
+    let root_fn: extern "C" fn() -> *const c_char = ai_memory::ai_memory_version;
+    let ffi_fn: extern "C" fn() -> *const c_char = ai_memory_ffi::ai_memory_version;
+    assert_eq!(
+        root_fn as usize, ffi_fn as usize,
+        "root re-export ai_memory::ai_memory_version must resolve to the same symbol as ai_memory_ffi::ai_memory_version",
+    );
+    let root_ptr = ai_memory::ai_memory_version();
+    let ffi_ptr = ai_memory_ffi::ai_memory_version();
+    assert_eq!(
+        root_ptr, ffi_ptr,
+        "root re-export ai_memory::ai_memory_version must return identical pointer to ai_memory_ffi::ai_memory_version",
+    );
+}

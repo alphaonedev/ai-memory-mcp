@@ -131,14 +131,17 @@ jobs:
           # check can react. `set -e` is on (`-eo pipefail` for this step's
           # shell), so empty grep pipelines would normally abort the step;
           # the `|| true` keeps the step alive when no narrative lines exist.
+          drift_file="${RUNNER_TEMP:-.local-runs/tmp}/daemon_drift.txt"
+          mkdir -p "$(dirname "$drift_file")"
           grep -nE 'profile full.*[0-9]+ tools' src/daemon_runtime.rs \
             | grep -vE "profile full.*\*\*${EXPECTED_FULL_COUNT}( advertised| MCP)" \
             | grep -vE "${EXPECTED_CALLABLE_COUNT} callable" \
-            | head -5 > /tmp/daemon_drift.txt || true
-          if [ -s /tmp/daemon_drift.txt ]; then
+            | head -5 > "$drift_file" || true
+          if [ -s "$drift_file" ]; then
             echo "::warning::src/daemon_runtime.rs has 'profile full' tool-count narrative lines; verify they match $EXPECTED_FULL_COUNT / $EXPECTED_CALLABLE_COUNT"
-            cat /tmp/daemon_drift.txt
+            cat "$drift_file"
           fi
+          rm -f "$drift_file"
           # The hard-block remaining is for the v0.6.x stale claim of 43
           # tools (a historical-known-bad marker we never want resurrected).
           if grep -nE 'profile full.*43 tools|43 tools.*profile full|surface 1:1 \(43 tools\)' src/daemon_runtime.rs; then

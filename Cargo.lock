@@ -61,6 +61,7 @@ version = "1.0.2"
 dependencies = [
  "a2a-lf",
  "ai-memory",
+ "ai-memory-ffi",
  "ai-memory-test-support",
  "anyhow",
  "assert_cmd",
@@ -135,6 +136,10 @@ dependencies = [
  "zeroize",
  "zstd",
 ]
+
+[[package]]
+name = "ai-memory-ffi"
+version = "1.0.2"
 
 [[package]]
 name = "ai-memory-test-support"

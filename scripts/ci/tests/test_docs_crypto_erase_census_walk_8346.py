@@ -2190,11 +2190,11 @@ SOURCE_FIELDS = ("path", "git", "registry", "registry-index", "branch", "tag", "
 ALLOWED_PATCHES = {("crates-io", "paste"): {"path": "vendor/paste"}}
 PATCH_STRING = re.compile(r"\"([^\"\\\n]*)\"|'([^'\n]*)'")
 # r13 (security LOW-1): the exact dependency names of the live Cargo.toml per table. A new dependency is a new crate that
-# can supply a proc macro, a path root or a trait; the counts are 65 [dependencies], 14 [dev-dependencies], 0
+# can supply a proc macro, a path root or a trait; the counts are 66 [dependencies], 14 [dev-dependencies], 0
 # [build-dependencies], 1 [target.'cfg(unix)'.dependencies], 1 [target.'cfg(unix)'.dev-dependencies].
 LIVE_DEPENDENCIES = {
     ("dependencies",): frozenset("""
-        a2a-lf ai-memory-test-support anyhow async-trait axum axum-server base64 bitflags blake3 bytes candle-core
+        a2a-lf ai-memory-ffi ai-memory-test-support anyhow async-trait axum axum-server base64 bitflags blake3 bytes candle-core
         candle-nn candle-transformers chacha20poly1305 chrono ciborium clap clap_complete clap_mangen dirs
         ed25519-dalek fs2 futures-core gethostname hex hf-hub hkdf hmac instant-distance notify pem pgvector
         prometheus rand_core rcgen reed-solomon-simd reqwest rusqlite rustls same-file schemars serde serde_json
@@ -2210,14 +2210,15 @@ LIVE_DEPENDENCIES = {
     ("target", "cfg(unix)", "dependencies"): frozenset({"libc"}),
     ("target", "cfg(unix)", "dev-dependencies"): frozenset({"libc"}),
 }
-# The dependencies with a `path` source: the package itself and the internal Stage-A test-support workspace crate.
+# The dependencies with a `path` source: the package itself and the internal Stage-A workspace crates.
 LIVE_PATH_DEPENDENCIES = {
+    ("dependencies", "ai-memory-ffi"): "crates/ai-memory-ffi",
     ("dependencies", "ai-memory-test-support"): "crates/ai-memory-test-support",
     ("dev-dependencies", "ai-memory"): ".",
     ("dev-dependencies", "ai-memory-test-support"): "crates/ai-memory-test-support",
 }
 # Exact pinned Stage-A [workspace] table in Cargo.toml: no `default-members`, `exclude`, or `[workspace.*]` subtables.
-ALLOWED_WORKSPACE_MEMBERS = (".", "crates/ai-memory-test-support")
+ALLOWED_WORKSPACE_MEMBERS = (".", "crates/ai-memory-ffi", "crates/ai-memory-test-support")
 ALLOWED_WORKSPACE_RESOLVER = "3"
 # A dependency field that names another source for the crate, on ANY dependency (not only the pinned crates).
 ANY_SOURCE_FIELDS = ("path", "git", "workspace", "registry", "registry-index")

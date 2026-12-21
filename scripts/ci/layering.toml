@@ -43,6 +43,7 @@ modules = [
 
 # Workspace member crates under `crates/` mapped to their architectural layer (#10749).
 [crates]
+ai-memory-ffi = "L0"
 ai-memory-test-support = "L0"
 
 [[layers]]
