@@ -55,7 +55,7 @@ TOML. A path ending in `.json` is read as JSON instead, with the same tables. An
 | `triage.command` | list of strings | `[]` | the triage program's argv |
 | `triage.confidence_floor` | number 0..1 | 0.8 | a status answer below it is delivered at once |
 | `triage.noise_floor` | number 0..1 | 0.85 | a noise answer at or above it is logged, not typed |
-| `authority.senders` | list of strings | `[]` | attested senders that skip triage |
+| `authority.senders` | list of strings | `[]` | inert until the store attests senders (issue #9345); no sender skips triage |
 | `authority.bypass_leads` | list of strings | `[]` | title leads (whole words, any case) that skip triage |
 | `authority.bypass_priority` | integer 1..10 | none | priorities at or above it skip triage |
 | `notify.priority` | integer 1..10 | 5 | default send priority |
@@ -80,10 +80,15 @@ removed afterwards). With `command` it writes `{"state": ..., "question": ...}` 
 answers badly or is unsure always means "deliver". Status answers are folded into one digest line; noise answers are
 written (scrubbed) to `noise.log` in the state directory.
 
-### Sender trust
+### Sender authority
 
-The sender shown in a notice is the inbox row's `from` field. It is marked ` (claimed)` unless the row says the
-sender was attested. Only an attested sender in `authority.senders` skips triage.
+The sender shown in a notice is the inbox row's `from` field: the `--agent-id` the sender passed to `notify`. The
+store does not attest it (no inbox row field says a sender was verified; issue #9345 tracks a signed `notify`), so
+every sender is shown with ` (claimed)` and authority fails closed: no sender skips triage, whatever
+`authority.senders` lists and whatever extra field a row carries. A row whose `from` disagrees with its `agent_id`,
+`metadata.agent_id` or `from_agent_id` is shown with sender `?`. Title leads and priorities still skip triage
+(`authority.bypass_leads`, `authority.bypass_priority`); a sender can set both, so they only make delivery louder,
+never quieter.
 
 ## Transports, one worked example each
 

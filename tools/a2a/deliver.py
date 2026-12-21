@@ -3,8 +3,8 @@
 
 One program for every target: transport.kind (or --transport) picks tmux on this host, tmux on a peer over ssh, a
 file channel, stdout or a webhook. Per message: an optional triage hook ([triage]) decides deliver now, fold into the
-status digest, or log as noise; any triage failure or doubt means deliver. Authority senders (attested only), title
-leads and high priorities skip triage. A notice is typed only into an idle agent; otherwise the message waits for the
+status digest, or log as noise; any triage failure or doubt means deliver. Title leads and high priorities skip
+triage; no sender does, because the store attests no sender yet (issue #9345) and a sender id is only a claim. A notice is typed only into an idle agent; otherwise the message waits for the
 next round. A message is marked seen only after it is delivered, queued in the digest or logged as noise, so nothing
 is lost when the process stops. Only one deliverer runs per state directory (a lock file).
 
@@ -159,7 +159,7 @@ class Deliverer:
         seen_set = set(seen)
         digest = self.load_digest()
         handled = 0
-        messages = memory.read_inbox(self.runner, self.config, unread_only=True)
+        messages = memory.read_inbox(self.runner, self.config)
         for message in sorted(messages, key=lambda m: (m.created_at, m.id)):
             if message.id in seen_set:
                 continue

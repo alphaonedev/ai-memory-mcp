@@ -3,7 +3,9 @@
 
 Subcommands:
   register   run `ai-memory agents register` for agent.id with agent.type and agent.capabilities
-  inbox      list this agent's inbox (JSON with --format json, else one line per message)
+  inbox      list this agent's inbox (JSON with --format json, else one line per message); every sender is the id
+             the sender claimed, shown "(claimed)", and "attested" is always false: the store attests no sender yet
+             (issue #9345)
   send       send one message with `ai-memory notify` (payload from --payload, --payload-file or stdin)
 
 Exit codes: 0 done, 1 the ai-memory call failed or answered something unusable, 2 config or usage error.
@@ -77,7 +79,7 @@ def main(argv=None, stdout=None, stdin=None):
             memory.run_verb(runner, config, "agents register", memory.register_argv(config))
             stdout.write("registered %s\n" % config.agent_id)
         elif args.command == "inbox":
-            messages = memory.read_inbox(runner, config, unread_only=False, limit=args.limit)
+            messages = memory.read_inbox(runner, config, limit=args.limit)
             if args.format == "json":
                 rows = [{"id": m.id, "sender": m.sender, "attested": m.attested, "title": m.title,
                          "content": m.content, "priority": m.priority, "created_at": m.created_at} for m in messages]

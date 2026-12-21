@@ -138,9 +138,9 @@ class Triage:
 
 
 def bypasses(message, authority):
-    """True when the message goes straight to the pane: an attested authority sender, a title lead, or a priority."""
-    if message.attested and message.sender in authority.senders:
-        return True
+    """True when the message goes straight to the pane: a title lead or a priority.
+
+    authority.senders grants nothing while the store attests no sender: a sender id is only a claim (fail closed)."""
     if authority.lead_re is not None and authority.lead_re.match(message.title):
         return True
     return authority.bypass_priority is not None and message.priority >= authority.bypass_priority

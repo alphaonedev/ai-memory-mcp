@@ -94,7 +94,8 @@ KEYS = {
     "triage.command": "argv list of the triage program (jev and command kinds)",
     "triage.confidence_floor": "an answer below this confidence is no answer (deliver)",
     "triage.noise_floor": "a noise answer at or above this confidence is not typed into the pane",
-    "authority.senders": "attested senders whose messages always go straight to the pane",
+    "authority.senders": "inert until the store attests senders (issue #9345): a sender id is only a claim, so "
+                         "no sender skips triage",
     "authority.bypass_leads": "title leads (whole words, case-insensitive) that always go straight to the pane",
     "authority.bypass_priority": "messages at or above this priority always go straight to the pane",
     "notify.priority": "default notify priority (1..10)",

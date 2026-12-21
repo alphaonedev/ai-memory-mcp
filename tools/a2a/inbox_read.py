@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read this agent's inbox: --list prints one line per message, --id prints one message whole.
 
-The sender shown is the store's authenticated sender; a sender the store did not attest is tagged "(claimed)".
+The sender shown is the id the sender claimed, tagged "(claimed)": the store attests no sender yet (issue #9345).
 Control characters in message text are replaced by spaces (newlines and tabs are kept for --id).
 
 Exit codes: 0 done, 1 the inbox call failed, 2 config or usage error, 3 no message with that id.
@@ -45,7 +45,7 @@ def main(argv=None, stdout=None, stderr=None):
 
     def body(_argv):
         config = cli.load(args)
-        messages = memory.read_inbox(cli.runner_for(config), config, unread_only=False)
+        messages = memory.read_inbox(cli.runner_for(config), config)
         if args.list:
             for message in messages:
                 stdout.write("%s p%d %s: %s\n" % (textmod.one_line(message.id), message.priority,

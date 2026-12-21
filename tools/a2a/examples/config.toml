@@ -33,7 +33,7 @@ kind = "none"                     # none, jev or command; any failure or doubt d
 # noise_floor = 0.85
 
 [authority]
-senders = ["example-conductor"]   # attested senders only
+senders = []                      # inert until the store attests senders (issue #9345)
 bypass_leads = ["STOP", "BLOCKED", "SECURITY"]
 bypass_priority = 9
 
