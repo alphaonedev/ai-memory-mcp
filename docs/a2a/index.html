@@ -1,324 +1,68 @@
-<!--
-  Copyright 2026 AlphaOne LLC
-  SPDX-License-Identifier: Apache-2.0
-  A2A Messaging atlas — notify/inbox + subscribe/webhooks + federation propagation.
--->
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="color-scheme" content="light dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent-to-agent (A2A) documentation | ai-memory</title>
-<meta name="description" content="ai-memory agent-to-agent documentation: every MCP tool, HTTP route and CLI verb, with security notes and vendor-neutral wiring guides.">
-<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/a2a-messaging.html">
+<meta name="description" content="ai-memory agent-to-agent documentation: every MCP tool, HTTP route, CLI verb and setting of the A2A surface, with security notes and vendor-neutral wiring guides.">
 <style>
-:root{--bg:#f4f0e8;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:var(--accent);--p2:#ffb86b;--p3:var(--teal);--good:var(--accent);--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
-*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:5rem}
-body{font-family:var(--font-sans);background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
-a{color:var(--text);text-decoration:none}a:hover{color:var(--p1)}
-code{font-family:var(--font-mono);font-size:.85rem;background:var(--bg-code);padding:.1em .35em;border-radius:4px}
-.container{max-width:var(--max-w);margin:0 auto;padding:0 1.5rem}
-h1,h2,h3{font-weight:700;letter-spacing:-0.02em}h2{font-size:1.6rem;margin-bottom:.5rem;font-family:var(--font-mono)}h3{font-size:1.05rem}
-p{color:var(--text-muted)}
-.topnav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
-.topnav .inner{display:flex;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
-.topnav a{color:var(--text-muted);margin-right:1.25rem}.topnav a:hover{color:var(--text)}
-.topnav .home-link{color:var(--text);font-weight:600}
-.topnav .right{display:flex;gap:1.25rem;flex-wrap:wrap}@media(max-width:800px){.topnav .right{display:none}}
-.hero{padding:4rem 1.5rem 2.5rem;text-align:center;background:radial-gradient(ellipse at center,rgba(176,125,16,0.08),transparent 60%);border-bottom:1px solid var(--border)}
-.hero h1{font-size:clamp(2rem,4.5vw,3.25rem);line-height:1.1;letter-spacing:-0.03em;margin-bottom:1rem}
-.hero .tagline{color:var(--text-muted);font-size:1.05rem;max-width:780px;margin:0 auto 1rem}
-.hero .pills{display:flex;justify-content:center;gap:.5rem;flex-wrap:wrap;margin-top:1.25rem}
-.hero .pill{padding:.4rem 1rem;border:1px solid var(--border-hl);border-radius:999px;font-family:var(--font-mono);font-size:.78rem;color:var(--text-muted)}
-
-section{padding:3.5rem 0;border-bottom:1px solid var(--border)}
-.eyebrow{display:inline-block;font-size:.72rem;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--text-muted);margin-bottom:.5rem;padding:.2rem .6rem;border:1px solid var(--border-hl);border-radius:999px}
-.lede{color:var(--text-muted);font-size:.95rem;max-width:820px;margin-bottom:2rem}
-
-.flow-svg{width:100%;background:var(--bg-card);border:1px solid var(--border);border-radius:14px;padding:1.5rem;margin-bottom:1.5rem}
-
-.tool{background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:1.5rem;margin-bottom:1.25rem;position:relative;overflow:hidden}
-.tool::before{content:"";position:absolute;top:0;left:0;right:0;height:3px;background:var(--p1)}
-.tool.notify::before{background:var(--p2)}
-.tool.subscribe::before{background:var(--p3)}
-.tool.fed::before{background:var(--good)}
-.tool-head{display:flex;align-items:baseline;gap:1rem;flex-wrap:wrap;margin-bottom:.5rem}
-.tool-name{font-family:var(--font-mono);font-size:1.15rem;font-weight:700;color:var(--text)}
-.tool-tag{font-family:var(--font-mono);font-size:.7rem;letter-spacing:.1em;text-transform:uppercase;color:var(--text-muted);padding:.15em .55em;border:1px solid var(--border-hl);border-radius:4px}
-.tool-desc{color:var(--text-muted);font-size:.92rem;margin-bottom:1rem}
-
-.snip{font-family:var(--font-mono);font-size:.78rem;color:var(--text-muted);margin-top:.85rem;padding:.7rem .85rem;background:var(--bg-code);border-radius:6px;line-height:1.55;white-space:pre;overflow-x:auto}
-.snip .ok{color:var(--good)}
-.snip .err{color:var(--bad)}
-.snip .warn{color:var(--gold)}
-.snip .cm{color:var(--text-dim)}
-.snip .key{color:var(--p3)}
-.snip .val{color:var(--p2)}
-.snip .num{color:var(--p1)}
-
-.compare{display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin:1.5rem 0}
-@media(max-width:760px){.compare{grid-template-columns:1fr}}
-.compare-col{background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:1.25rem 1.5rem}
-.compare-col h3{font-family:var(--font-mono);margin-bottom:.85rem}
-.compare-col h3.in{color:var(--p2)}
-.compare-col h3.out{color:var(--p3)}
-.compare-col p{color:var(--text-muted);font-size:.88rem;line-height:1.5}
-
-footer{padding:3rem 1.5rem;text-align:center;font-size:.85rem;color:var(--text-dim);border-top:1px solid var(--border)}
-footer a{color:var(--text-muted)}
-
-/* Grouped dropdown menu (atlas v2) */
-.topnav .menu{position:relative;display:inline-block}
-.topnav .menu-btn{background:none;border:none;color:var(--text-muted);font-family:inherit;font-size:inherit;cursor:pointer;padding:.2rem 0;line-height:1;letter-spacing:0}
-.topnav .menu-btn:hover,.topnav .menu:focus-within .menu-btn{color:var(--text)}
-.topnav .menu-btn.active{color:var(--text)}
-.topnav .menu-btn .caret{opacity:.5;font-size:.7em;margin-left:.2em}
-.topnav .menu-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--bg-card);border:1px solid var(--border-hl);border-radius:8px;padding:.4rem 0;min-width:240px;box-shadow:0 10px 28px rgba(0,0,0,0.5);z-index:60;visibility:hidden;opacity:0;transition:opacity .12s ease,visibility 0s .12s}
-.topnav .menu:focus-within .menu-pane,.topnav .menu:hover .menu-pane{visibility:visible;opacity:1;transition:opacity .12s ease}
-.topnav .menu-pane a{display:block;padding:.5rem 1rem;color:var(--text-muted);font-size:.85rem;margin-right:0;white-space:nowrap;text-decoration:none}
-.topnav .menu-pane a:hover{background:var(--bg-elev);color:var(--text)}
-.topnav .menu-pane a.current{color:var(--p1);background:var(--bg-elev)}
-
-/* Zero-JS mobile nav fallback — visible only when .right collapses */
-.topnav .mnav{display:none;position:relative}
-.topnav .mnav summary{list-style:none;cursor:pointer;color:var(--text-muted);border:1px solid var(--border-hl);border-radius:6px;padding:.3rem .8rem;font-size:.85rem;user-select:none}
-.topnav .mnav summary::-webkit-details-marker{display:none}
-.topnav .mnav[open] summary{color:var(--text);border-color:var(--text-muted)}
-.topnav .mnav-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--bg-card);border:1px solid var(--border-hl);border-radius:8px;padding:.4rem 0;min-width:250px;max-height:72vh;overflow-y:auto;box-shadow:0 10px 28px rgba(0,0,0,0.5);z-index:60}
-.topnav .mnav-pane a{display:block;padding:.45rem 1rem;color:var(--text-muted);font-size:.85rem;margin:0;white-space:nowrap}
-.topnav .mnav-pane a:hover{background:var(--bg-elev);color:var(--text)}
-.topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--font-mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
-@media(max-width:800px){.topnav .mnav{display:block}}
-main{max-width:860px;margin:0 auto;padding:3.2rem 1.5rem 6rem}
-main>h1:first-child{margin-top:0}
-main h1{font-family:var(--disp);font-size:2.15rem;line-height:1.15;letter-spacing:-.025em;margin:1.4em 0 .55em;color:var(--ink);font-weight:800}
-main h2{font-family:var(--disp);font-size:1.5rem;margin:2.3em 0 .75em;padding-bottom:.32em;border-bottom:1px solid var(--line);color:var(--ink);letter-spacing:-.015em;font-weight:700}
-main h3{font-family:var(--disp);font-size:1.22rem;margin:1.9em 0 .55em;color:var(--ink);font-weight:700}
-main h4{font-family:var(--disp);font-size:1.02rem;margin:1.6em 0 .45em;color:var(--ink)}
-main h5,main h6{font-family:var(--mono);font-size:.86rem;margin:1.4em 0 .4em;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.06em}
-main p{margin:.95em 0;color:var(--ink-mid)}
-main ul,main ol{padding-left:1.45em;margin:.95em 0;color:var(--ink-mid)}
-main li{margin:.38em 0}
-main li>ul,main li>ol{margin:.38em 0}
-main strong{color:var(--ink);font-weight:600}
-main code{font-family:var(--mono);font-size:.85em;background:var(--bg2);border:1px solid var(--line-soft);border-radius:5px;padding:.1em .4em;color:var(--ink)}
-main pre{background:var(--bg2);border:1px solid var(--line);border-radius:11px;padding:1.05rem 1.2rem;overflow:auto;margin:1.25em 0;line-height:1.55}
-main pre code{background:none;border:none;padding:0;font-size:.835rem;color:var(--ink)}
-main blockquote{margin:1.3em 0;padding:.7em 1.15em;border-left:3px solid var(--accent);background:var(--panel);border-radius:0 9px 9px 0;color:var(--ink-mid)}
-main blockquote p{margin:.35em 0}
-main blockquote strong{color:var(--accent-ink)}
-main table{border-collapse:collapse;width:100%;margin:1.4em 0;font-size:.91rem;display:block;overflow-x:auto}
-main th,main td{border:1px solid var(--line);padding:.56em .85em;text-align:left;vertical-align:top}
-main th{background:var(--raise);color:var(--ink);font-family:var(--mono);font-size:.78rem;text-transform:uppercase;letter-spacing:.05em;font-weight:600;white-space:nowrap}
-main td{color:var(--ink-mid)}
-main tbody tr:nth-child(2n) td{background:var(--panel)}
-main td code{white-space:nowrap}
-main hr{border:none;border-top:1px solid var(--line);margin:2.4em 0}
-main img{max-width:100%;border-radius:8px}
-main h1,main h2,main h3,main h4{scroll-margin-top:5rem}
-main kbd{font-family:var(--mono);font-size:.8em;background:var(--panel);border:1px solid var(--line-strong);border-radius:5px;padding:.1em .4em;box-shadow:0 1px 0 var(--line-strong)}
+:root{color-scheme:light dark;--fg:#1d1f23;--bg:#ffffff;--muted:#5b6270;--line:#d9dde3;--code:#f3f5f8;--link:#0a58ca}
+@media (prefers-color-scheme:dark){:root{--fg:#e6e8eb;--bg:#14161a;--muted:#a3aab5;--line:#30343b;--code:#1f2228;--link:#7fb0ff}}
+*{box-sizing:border-box}
+body{margin:0;color:var(--fg);background:var(--bg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+a{color:var(--link)}
+nav{border-bottom:1px solid var(--line);padding:.6rem 1.25rem;display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.92rem}
+nav a{text-decoration:none}
+nav a[aria-current]{font-weight:700;color:var(--fg)}
+header.hero{padding:2rem 1.25rem 1rem;max-width:72rem;margin:0 auto}
+header.hero h1{margin:0;font-size:2rem;line-height:1.25}
+main{display:block;max-width:72rem;margin:0 auto;padding:0 1.25rem 3rem}
+h2{margin-top:2.4rem;border-bottom:1px solid var(--line);padding-bottom:.3rem}
+h3{margin-top:2rem}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:.9em}
+code{background:var(--code);padding:.1em .3em;border-radius:4px}
+pre{background:var(--code);padding:.9rem 1rem;border-radius:6px;overflow-x:auto;line-height:1.45}
+pre code{background:none;padding:0}
+table{border-collapse:collapse;display:block;overflow-x:auto;margin:1rem 0}
+th,td{border:1px solid var(--line);padding:.35rem .6rem;text-align:left;vertical-align:top}
+th{background:var(--code)}
+blockquote{margin:1rem 0;padding:.2rem 1rem;border-left:4px solid var(--line);color:var(--muted)}
+footer{border-top:1px solid var(--line);padding:1rem 1.25rem;color:var(--muted);font-size:.85rem;text-align:center}
 </style>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
-<link rel="stylesheet" href="../assets/site-theme.css">
 </head>
 <body>
-
-<nav class="topnav">
-  <div class="inner">
-    <a class="home-link" href="../">ai-memory <span style="opacity:.5">▸ A2A Messaging</span></a>
-    <div class="right">
-      <a href="../at-a-glance.html" style="color:var(--accent)">Atlas</a>
-      <a href="../whats-new-v10.html" style="color:var(--accent-ink);font-weight:600">What's new</a>
-      <div class="menu">
-        <button class="menu-btn">Audiences<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="../for-everyone.html">For Everyone</a>
-          <a href="../audience/decision-maker.html">Decision Maker</a>
-          <a href="../audience/developer.html">Developer</a>
-          <a href="../audience/operator.html">Operator</a>
-          <a href="../feature-matrix.html">Feature Matrix</a>
-          <a href="../data-flow.html">Data Flow</a>
-          <a href="../integrations.html">Integrations</a>
-          <a href="../import-history.html">Import History</a>
-          <a href="../release-pipeline.html">Release Pipeline</a>
-        </div>
-      </div>
-      <div class="menu">
-        <button class="menu-btn active">Features<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="../memory-tiers.html">Memory Tiers</a>
-          <a href="../memory-rules.html">Memory Rules</a>
-          <a href="../ttl-controls.html">TTL Controls</a>
-          <a href="../archival.html">Archival</a>
-          <a href="../encryption.html">Encryption</a>
-          <a href="../crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
-          <a href="../hierarchies.html">Hierarchies</a>
-          <a href="../knowledge-graph.html">Knowledge Graph</a>
-          <a href="../autonomous.html">Autonomous</a>
-          <a href="../a2a-messaging.html" class="current">A2A Messaging</a>
-          <a href="../a2a-integration.html">Integrate an Agent</a>
-          <a href="../lifecycle.html">Lifecycle</a>
-          <a href="../performance.html">Performance</a>
-          <a href="../agent-identity.html">Agent Identity (NHI)</a>
-          <a href="../zero-touch-trust.html">Zero-Touch Trust</a>
-        </div>
-      </div>
-      <div class="menu">
-        <button class="menu-btn">Architectures<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="../architectures.html">Overview</a>
-          <a href="../singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
-          <a href="../enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
-          <a href="../architectures-t1.html">T1 — Single Agent</a>
-          <a href="../architectures-t2.html">T2 — Many Agents</a>
-          <a href="../architectures-t3.html">T3 — Multi-Node Cluster</a>
-          <a href="../architectures-t4.html">T4 — Data-Center Swarm</a>
-          <a href="../architectures-t5.html">T5 — Global Hive</a>
-          <a href="../reference-architecture/">Grand Slam — 3-Region Hive</a>
-          <a href="../reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
-          <a href="../reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
-        </div>
-      </div>
-      <div class="menu">
-        <button class="menu-btn">Internals<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="../configuration.html">Configuration (config.toml)</a>
-          <a href="../schema.html">Schema</a>
-          <a href="../types.html">Types</a>
-          <a href="../validators.html">Validators</a>
-          <a href="../governance.html">Governance</a>
-          <a href="../batman-active-mode.html">Batman Mode</a>
-          <a href="../batman-mode.html">Batman Mode Security Guide</a>
-          <a href="../tracing.html">Tracing</a>
-          <a href="../spec/v1.html">Portability Spec v1</a>
-        </div>
-      </div>
-      <div class="menu">
-        <button class="menu-btn">Evidence<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="../evidence.html">Frozen Claims</a>
-          <a href="../evidence/">Evidence Hub (campaigns)</a>
-          <a href="../performance.html">Performance budgets</a>
-          <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
-        </div>
-      </div>
-      <a href="../credits.html">Credits</a>
-      <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub →</a>
-    </div>
-    <details class="mnav">
-      <summary>Menu</summary>
-      <div class="mnav-pane">
-        <a href="../">Home</a>
-        <a href="../at-a-glance.html">Atlas</a>
-        <a href="../whats-new-v10.html">What's new</a>
-        <div class="mnav-group">Audiences</div>
-        <a href="../for-everyone.html">For Everyone</a>
-        <a href="../audience/decision-maker.html">Decision Maker</a>
-        <a href="../audience/developer.html">Developer</a>
-        <a href="../audience/operator.html">Operator</a>
-        <a href="../feature-matrix.html">Feature Matrix</a>
-        <a href="../data-flow.html">Data Flow</a>
-        <a href="../integrations.html">Integrations</a>
-        <a href="../import-history.html">Import History</a>
-        <a href="../release-pipeline.html">Release Pipeline</a>
-        <div class="mnav-group">Features</div>
-        <a href="../memory-tiers.html">Memory Tiers</a>
-        <a href="../memory-rules.html">Memory Rules</a>
-        <a href="../ttl-controls.html">TTL Controls</a>
-        <a href="../archival.html">Archival</a>
-        <a href="../encryption.html">Encryption</a>
-        <a href="../crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
-        <a href="../hierarchies.html">Hierarchies</a>
-        <a href="../knowledge-graph.html">Knowledge Graph</a>
-        <a href="../autonomous.html">Autonomous</a>
-        <a href="../a2a-messaging.html">A2A Messaging</a>
-          <a href="../a2a-integration.html">Integrate an Agent</a>
-        <a href="../lifecycle.html">Lifecycle</a>
-        <a href="../performance.html">Performance</a>
-        <a href="../agent-identity.html">Agent Identity (NHI)</a>
-        <a href="../zero-touch-trust.html">Zero-Touch Trust</a>
-        <div class="mnav-group">Architectures</div>
-        <a href="../architectures.html">Overview</a>
-        <a href="../singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
-        <a href="../enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
-        <a href="../architectures-t1.html">T1 — Single Agent</a>
-        <a href="../architectures-t2.html">T2 — Many Agents</a>
-        <a href="../architectures-t3.html">T3 — Multi-Node Cluster</a>
-        <a href="../architectures-t4.html">T4 — Data-Center Swarm</a>
-        <a href="../architectures-t5.html">T5 — Global Hive</a>
-        <a href="../reference-architecture/">Grand Slam — 3-Region Hive</a>
-        <a href="../reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
-        <a href="../reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
-        <div class="mnav-group">Internals</div>
-        <a href="../configuration.html">Configuration (config.toml)</a>
-        <a href="../schema.html">Schema</a>
-        <a href="../types.html">Types</a>
-        <a href="../validators.html">Validators</a>
-        <a href="../governance.html">Governance</a>
-        <a href="../batman-active-mode.html">Batman Mode</a>
-        <a href="../batman-mode.html">Batman Mode Security Guide</a>
-        <a href="../tracing.html">Tracing</a>
-        <a href="../spec/v1.html">Portability Spec v1</a>
-        <div class="mnav-group">Evidence</div>
-        <a href="../evidence.html">Frozen Claims</a>
-        <a href="../evidence/">Evidence Hub (campaigns)</a>
-        <a href="../performance.html">Performance budgets</a>
-        <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
-        <div class="mnav-group">More</div>
-        <a href="../credits.html">Credits</a>
-        <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub →</a>
-      </div>
-    </details>
-  </div>
+<nav aria-label="A2A documentation">
+<a href="../index.html">ai-memory</a>
+<a href="../a2a-messaging.html">A2A messaging</a>
+<a href="index.html" aria-current="page">Agent-to-agent (A2A) documentation</a>
+<a href="cli-verbs.html">A2A CLI verbs reference</a>
+<a href="configuration.html">A2A configuration</a>
+<a href="helper-tools.html">A2A helper tools</a>
+<a href="howto.html">Wiring any agent to A2A</a>
+<a href="http-routes.html">A2A HTTP routes reference</a>
+<a href="mcp-tools.html">A2A MCP tools reference</a>
+<a href="security.html">A2A security notes</a>
 </nav>
 <header class="hero"><h1>Agent-to-agent (A2A) documentation</h1></header>
 <main>
-
-<p>ai-memory lets independent AI agents, of any vendor and runtime, share one memory store and coordinate through it: they message each other, hand over work, lock resources, record decisions and recover each other's context. This set documents every A2A surface. It extends the earlier integration guides (<a href="../a2a-integration.html">A2A integration</a>, <a href="../a2a-messaging.html">A2A messaging</a>, <a href="../a2a-harness-integration.html">harness integration</a>, <a href="../coordination.html">coordination</a>); it does not replace them.</p>
+<p>ai-memory lets independent AI agents, of any vendor and runtime, share one memory store and coordinate through it: they message each other, hand over work, lock resources, record decisions and recover each other&#x27;s context. This set documents every A2A surface. It extends the earlier integration guides (<a href="../a2a-integration.html">A2A integration</a>, <a href="../a2a-messaging.html">A2A messaging</a>, <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/a2a-harness-integration.md">harness integration</a>, <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/coordination.md">coordination</a>); it does not replace them.</p>
 <p>Nothing here depends on a particular vendor, terminal multiplexer, host or operating system. Hosts, paths, ports, agent ids and keys appear only as placeholders such as <code>&lt;host&gt;</code>, <code>&lt;port&gt;</code> and <code>&lt;agent-id&gt;</code>.</p>
 <h2 id="pages">Pages</h2>
 <table>
-<thead>
-<tr>
-<th>Page</th>
-<th>What it covers</th>
-</tr>
-</thead>
+<thead><tr><th>Page</th><th>What it covers</th></tr></thead>
 <tbody>
-<tr>
-<td><a href="mcp-tools.html">MCP tools</a></td>
-<td>The 43 agent-to-agent MCP tools, one entry each.</td>
-</tr>
-<tr>
-<td><a href="http-routes.html">HTTP routes</a></td>
-<td>The 31 agent-to-agent HTTP routes, one entry each.</td>
-</tr>
-<tr>
-<td><a href="cli-verbs.html">CLI verbs</a></td>
-<td>The 20 agent-to-agent CLI verbs, one entry each.</td>
-</tr>
-<tr>
-<td><a href="helper-tools.html">Helper tools</a></td>
-<td>The planned <code>tools/a2a/</code> helper package: transports, agent profiles, triage, configuration.</td>
-</tr>
-<tr>
-<td><a href="howto.html">Wiring any agent</a></td>
-<td>A vendor-neutral how-to with worked examples for three runtime shapes.</td>
-</tr>
-<tr>
-<td><a href="security.html">Security</a></td>
-<td>Signing, keys and tokens, what never goes in configuration, injection handling.</td>
-</tr>
-</tbody>
-</table>
-<p>A coverage gate, <code>scripts/check_a2a_docs_coverage.py</code>, derives the surface from source and fails when an item is not documented in these pages. Its manifest is <code>docs/a2a/MANIFEST.txt</code>.</p>
+<tr><td><a href="mcp-tools.html">MCP tools</a></td><td>The 44 agent-to-agent MCP tools, one entry each.</td></tr>
+<tr><td><a href="http-routes.html">HTTP routes</a></td><td>The 32 agent-to-agent HTTP routes, one entry each.</td></tr>
+<tr><td><a href="cli-verbs.html">CLI verbs</a></td><td>The 23 agent-to-agent CLI verbs and their 29 subcommands, one entry each.</td></tr>
+<tr><td><a href="configuration.html">Configuration</a></td><td>The 30 environment variables and 16 configuration keys that change A2A behaviour, one entry each.</td></tr>
+<tr><td><a href="helper-tools.html">Helper tools</a></td><td>The planned <code>tools/a2a/</code> helper package: transports, agent profiles, triage, configuration.</td></tr>
+<tr><td><a href="howto.html">Wiring any agent</a></td><td>A vendor-neutral how-to with worked examples for three runtime shapes.</td></tr>
+<tr><td><a href="security.html">Security</a></td><td>Signing, keys and tokens, what never goes in configuration, injection handling.</td></tr>
+</tbody></table>
+<p>A coverage gate, <code>scripts/check_a2a_docs_coverage.py</code>, derives the surface from source and fails when an item is not documented in these pages. Its manifest is <code>docs/a2a/MANIFEST.txt</code>; every source item that is not in the manifest is listed, with its class and reason, in <code>docs/a2a/EXCLUSIONS.txt</code>.</p>
 <h2 id="concepts">Concepts</h2>
 <p><strong>Identity.</strong> Every caller acts as an agent id such as <code>ai:agent-a</code>. Over HTTP the id is sent in <code>X-Agent-Id</code>; over MCP and the CLI it comes from <code>--agent-id</code> or <code>AI_MEMORY_AGENT_ID</code>. Registering an agent (<code>memory_agent_register</code>) records its type and capabilities. Binding an Ed25519 public key to the id makes its writes attributable; see <a href="security.html">Security</a>.</p>
-<p><strong>Notify and inbox.</strong> <code>memory_notify</code> writes a message into the recipient's inbox namespace. <code>memory_inbox</code> reads it. Messages are ordinary memories, so they are stored, searchable, signed and deduplicated by an optional idempotency key. A same-host wake hub (<code>ai-memory wake-hub</code>) and <code>ai-memory wake-listen</code> can wake a waiting agent without polling; the wake carries no message body.</p>
+<p><strong>Notify and inbox.</strong> <code>memory_notify</code> writes a message into the recipient&#x27;s inbox namespace. <code>memory_inbox</code> reads it. Messages are ordinary memories, so they are stored, searchable, signed and deduplicated by an optional idempotency key. A same-host wake hub (<code>ai-memory wake-hub</code>) and <code>ai-memory wake-listen</code> can wake a waiting agent without polling; the wake carries no message body.</p>
 <p><strong>Signals.</strong> <code>memory_signal_send</code> and its companions carry typed coordination messages (<code>authorize</code>, <code>notify</code>, <code>request</code>, <code>response</code>, <code>broadcast</code>) with threads, acknowledgements and a time to live. Use signals for protocol traffic between agents and notify for human-readable messages.</p>
 <p><strong>Subscriptions.</strong> <code>memory_subscribe</code> registers a webhook for memory events. Deliveries are signed with an HMAC. Failed deliveries are kept in a dead-letter list and can be replayed.</p>
 <p><strong>Leases.</strong> <code>memory_lease_acquire</code>, <code>renew</code>, <code>release</code> and <code>get</code> give one agent exclusive use of a named resource for a bounded time.</p>
@@ -329,76 +73,11 @@ main kbd{font-family:var(--mono);font-size:.8em;background:var(--panel);border:1
 <p><strong>Federation.</strong> Peers replicate with <code>ai-memory sync-daemon</code> and the <code>sync/push</code> and <code>sync/since</code> routes. These are node-to-node and use mutual TLS and per-message signatures, not agent credentials.</p>
 <p><strong>The A2A protocol endpoint.</strong> <code>POST /api/v1/a2a</code> speaks JSON-RPC 2.0 so that external A2A clients can send a message to this daemon and read the task. It is separate from the inbox API and delivers into the same inbox.</p>
 <h2 id="which-interface-should-i-use">Which interface should I use?</h2>
-<ul>
-<li>An agent with an MCP client uses the MCP tools. They need no network setup beyond the MCP server entry.</li>
-<li>A script, a hook or an agent with no MCP client uses the CLI verbs, for example <code>ai-memory notify</code> to send and <code>ai-memory inbox --wait</code> to receive.</li>
-<li>A remote service or another node uses the HTTP routes.</li>
-</ul>
+<ul><li>An agent with an MCP client uses the MCP tools. They need no network setup beyond the MCP server entry.</li><li>A script, a hook or an agent with no MCP client uses the CLI verbs, for example <code>ai-memory notify</code> to send and <code>ai-memory inbox --wait</code> to receive.</li><li>A remote service or another node uses the HTTP routes.</li></ul>
 <p>All three reach the same storage and the same checks.</p>
 <h2 id="reading-an-entry">Reading an entry</h2>
-<p>Each reference entry has the same six parts: Purpose, Parameters, Request, Response, Errors and Auth. Examples are minimal and use placeholders. Where this release's code is the only description of a field, the entry says so rather than inventing detail. A comment beside each entry, invisible on the rendered page, names the source file and line the entry was written from.</p>
+<p>Each reference entry has the same six parts: Purpose, Parameters, Request, Response, Errors and Auth. Examples are minimal and use placeholders. Where this release&#x27;s code is the only description of a field, the entry says so rather than inventing detail. A comment beside each entry, invisible on the rendered page, names the source file and line the entry was written from.</p>
 </main>
-<footer>
-  <p>ai-memory v1.0.0 · Apache 2.0 · A2A flows in <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/handlers/">src/handlers/</a> (notify/inbox) + <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/subscriptions.rs">subscriptions.rs</a> (webhooks)</p>
-  <p style="margin-top:.5rem"><a href="../">← Back to ai-memory</a> · <a href="../at-a-glance.html">Atlas</a> · <a href="../data-flow.html">Data flow</a> · <a href="../encryption.html">Encryption</a></p>
-</footer>
-
-
-<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
-  <div class="am-legal-head">
-    <span class="am-legal-title">Legal &amp; Disclosures</span>
-    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
-  </div>
-  <div class="am-legal-grid">
-    <div class="am-legal-col">
-      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
-      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
-    </div>
-    <div class="am-legal-col">
-      <h5>2. Limitation of Liability, Data Loss/Destruction, Lawful Use &amp; Indemnification (Apache-2.0 &sect;&sect;8&ndash;9)</h5>
-      <p>To the maximum extent permitted by applicable law, in no event and under no legal theory (whether in tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, goodwill, business interruption, system failure, security breach, or any <strong>data loss, data corruption, data erasure, or data destruction</strong> — arising out of or relating to the use, inability to use, or reliance on the software, automated AI agent actions, or documentation, even if advised of the possibility of such damages. By downloading, deploying, or using ai-memory, you assume <strong>sole and full responsibility</strong> for testing, validating, securing, backing up, operating, and ensuring the strictly <strong>lawful use</strong> of every deployment in compliance with all applicable laws and regulations, and — to the fullest extent permitted by applicable law — you agree to <strong>indemnify, defend, and hold harmless</strong> AlphaOne LLC, its officers, affiliates, contributors, and maintainers from and against any claims, damages, liabilities, losses, and expenses arising out of your use, misuse, deployment, data loss or destruction, or violation of applicable law.</p>
-    </div>
-    <div class="am-legal-col">
-      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
-      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
-    </div>
-    <div class="am-legal-col">
-      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
-      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
-    </div>
-    <div class="am-legal-col">
-      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
-      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
-    </div>
-    <div class="am-legal-col">
-      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
-      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
-    </div>
-  </div>
-  <div class="am-legal-foot">
-    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
-    <span class="am-legal-links">
-      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
-      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
-      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
-      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
-    </span>
-  </div>
-</div></section>
-
-<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
-<script>
-(function(){
-  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
-  var b=document.getElementById('am-themetog');
-  if(!b)return;
-  b.addEventListener('click',function(){
-    var c=document.documentElement.getAttribute('data-theme');
-    var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
-    document.documentElement.setAttribute('data-theme',n);
-    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
-  });
-})();
-</script>
+<footer>Generated from <code>docs/a2a/index.md</code> by <code>scripts/render-a2a-docs.py</code>; edit the Markdown, not this page.</footer>
 </body>
 </html>

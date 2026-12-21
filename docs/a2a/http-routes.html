@@ -1,420 +1,124 @@
-<!--
-  Copyright 2026 AlphaOne LLC
-  SPDX-License-Identifier: Apache-2.0
-  A2A Messaging atlas — notify/inbox + subscribe/webhooks + federation propagation.
--->
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="color-scheme" content="light dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A2A HTTP routes reference | ai-memory</title>
-<meta name="description" content="ai-memory agent-to-agent documentation: every MCP tool, HTTP route and CLI verb, with security notes and vendor-neutral wiring guides.">
-<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/a2a-messaging.html">
+<meta name="description" content="ai-memory agent-to-agent documentation: every MCP tool, HTTP route, CLI verb and setting of the A2A surface, with security notes and vendor-neutral wiring guides.">
 <style>
-:root{--bg:#f4f0e8;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:var(--accent);--p2:#ffb86b;--p3:var(--teal);--good:var(--accent);--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
-*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:5rem}
-body{font-family:var(--font-sans);background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
-a{color:var(--text);text-decoration:none}a:hover{color:var(--p1)}
-code{font-family:var(--font-mono);font-size:.85rem;background:var(--bg-code);padding:.1em .35em;border-radius:4px}
-.container{max-width:var(--max-w);margin:0 auto;padding:0 1.5rem}
-h1,h2,h3{font-weight:700;letter-spacing:-0.02em}h2{font-size:1.6rem;margin-bottom:.5rem;font-family:var(--font-mono)}h3{font-size:1.05rem}
-p{color:var(--text-muted)}
-.topnav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
-.topnav .inner{display:flex;justify-content:space-between;max-width:var(--max-w);margin:0 auto;padding:.9rem 1.5rem;font-size:.875rem}
-.topnav a{color:var(--text-muted);margin-right:1.25rem}.topnav a:hover{color:var(--text)}
-.topnav .home-link{color:var(--text);font-weight:600}
-.topnav .right{display:flex;gap:1.25rem;flex-wrap:wrap}@media(max-width:800px){.topnav .right{display:none}}
-.hero{padding:4rem 1.5rem 2.5rem;text-align:center;background:radial-gradient(ellipse at center,rgba(176,125,16,0.08),transparent 60%);border-bottom:1px solid var(--border)}
-.hero h1{font-size:clamp(2rem,4.5vw,3.25rem);line-height:1.1;letter-spacing:-0.03em;margin-bottom:1rem}
-.hero .tagline{color:var(--text-muted);font-size:1.05rem;max-width:780px;margin:0 auto 1rem}
-.hero .pills{display:flex;justify-content:center;gap:.5rem;flex-wrap:wrap;margin-top:1.25rem}
-.hero .pill{padding:.4rem 1rem;border:1px solid var(--border-hl);border-radius:999px;font-family:var(--font-mono);font-size:.78rem;color:var(--text-muted)}
-
-section{padding:3.5rem 0;border-bottom:1px solid var(--border)}
-.eyebrow{display:inline-block;font-size:.72rem;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--text-muted);margin-bottom:.5rem;padding:.2rem .6rem;border:1px solid var(--border-hl);border-radius:999px}
-.lede{color:var(--text-muted);font-size:.95rem;max-width:820px;margin-bottom:2rem}
-
-.flow-svg{width:100%;background:var(--bg-card);border:1px solid var(--border);border-radius:14px;padding:1.5rem;margin-bottom:1.5rem}
-
-.tool{background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:1.5rem;margin-bottom:1.25rem;position:relative;overflow:hidden}
-.tool::before{content:"";position:absolute;top:0;left:0;right:0;height:3px;background:var(--p1)}
-.tool.notify::before{background:var(--p2)}
-.tool.subscribe::before{background:var(--p3)}
-.tool.fed::before{background:var(--good)}
-.tool-head{display:flex;align-items:baseline;gap:1rem;flex-wrap:wrap;margin-bottom:.5rem}
-.tool-name{font-family:var(--font-mono);font-size:1.15rem;font-weight:700;color:var(--text)}
-.tool-tag{font-family:var(--font-mono);font-size:.7rem;letter-spacing:.1em;text-transform:uppercase;color:var(--text-muted);padding:.15em .55em;border:1px solid var(--border-hl);border-radius:4px}
-.tool-desc{color:var(--text-muted);font-size:.92rem;margin-bottom:1rem}
-
-.snip{font-family:var(--font-mono);font-size:.78rem;color:var(--text-muted);margin-top:.85rem;padding:.7rem .85rem;background:var(--bg-code);border-radius:6px;line-height:1.55;white-space:pre;overflow-x:auto}
-.snip .ok{color:var(--good)}
-.snip .err{color:var(--bad)}
-.snip .warn{color:var(--gold)}
-.snip .cm{color:var(--text-dim)}
-.snip .key{color:var(--p3)}
-.snip .val{color:var(--p2)}
-.snip .num{color:var(--p1)}
-
-.compare{display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin:1.5rem 0}
-@media(max-width:760px){.compare{grid-template-columns:1fr}}
-.compare-col{background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:1.25rem 1.5rem}
-.compare-col h3{font-family:var(--font-mono);margin-bottom:.85rem}
-.compare-col h3.in{color:var(--p2)}
-.compare-col h3.out{color:var(--p3)}
-.compare-col p{color:var(--text-muted);font-size:.88rem;line-height:1.5}
-
-footer{padding:3rem 1.5rem;text-align:center;font-size:.85rem;color:var(--text-dim);border-top:1px solid var(--border)}
-footer a{color:var(--text-muted)}
-
-/* Grouped dropdown menu (atlas v2) */
-.topnav .menu{position:relative;display:inline-block}
-.topnav .menu-btn{background:none;border:none;color:var(--text-muted);font-family:inherit;font-size:inherit;cursor:pointer;padding:.2rem 0;line-height:1;letter-spacing:0}
-.topnav .menu-btn:hover,.topnav .menu:focus-within .menu-btn{color:var(--text)}
-.topnav .menu-btn.active{color:var(--text)}
-.topnav .menu-btn .caret{opacity:.5;font-size:.7em;margin-left:.2em}
-.topnav .menu-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--bg-card);border:1px solid var(--border-hl);border-radius:8px;padding:.4rem 0;min-width:240px;box-shadow:0 10px 28px rgba(0,0,0,0.5);z-index:60;visibility:hidden;opacity:0;transition:opacity .12s ease,visibility 0s .12s}
-.topnav .menu:focus-within .menu-pane,.topnav .menu:hover .menu-pane{visibility:visible;opacity:1;transition:opacity .12s ease}
-.topnav .menu-pane a{display:block;padding:.5rem 1rem;color:var(--text-muted);font-size:.85rem;margin-right:0;white-space:nowrap;text-decoration:none}
-.topnav .menu-pane a:hover{background:var(--bg-elev);color:var(--text)}
-.topnav .menu-pane a.current{color:var(--p1);background:var(--bg-elev)}
-
-/* Zero-JS mobile nav fallback — visible only when .right collapses */
-.topnav .mnav{display:none;position:relative}
-.topnav .mnav summary{list-style:none;cursor:pointer;color:var(--text-muted);border:1px solid var(--border-hl);border-radius:6px;padding:.3rem .8rem;font-size:.85rem;user-select:none}
-.topnav .mnav summary::-webkit-details-marker{display:none}
-.topnav .mnav[open] summary{color:var(--text);border-color:var(--text-muted)}
-.topnav .mnav-pane{position:absolute;top:calc(100% + .55rem);right:0;background:var(--bg-card);border:1px solid var(--border-hl);border-radius:8px;padding:.4rem 0;min-width:250px;max-height:72vh;overflow-y:auto;box-shadow:0 10px 28px rgba(0,0,0,0.5);z-index:60}
-.topnav .mnav-pane a{display:block;padding:.45rem 1rem;color:var(--text-muted);font-size:.85rem;margin:0;white-space:nowrap}
-.topnav .mnav-pane a:hover{background:var(--bg-elev);color:var(--text)}
-.topnav .mnav-group{padding:.6rem 1rem .25rem;font-family:var(--font-mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
-@media(max-width:800px){.topnav .mnav{display:block}}
-main{max-width:860px;margin:0 auto;padding:3.2rem 1.5rem 6rem}
-main>h1:first-child{margin-top:0}
-main h1{font-family:var(--disp);font-size:2.15rem;line-height:1.15;letter-spacing:-.025em;margin:1.4em 0 .55em;color:var(--ink);font-weight:800}
-main h2{font-family:var(--disp);font-size:1.5rem;margin:2.3em 0 .75em;padding-bottom:.32em;border-bottom:1px solid var(--line);color:var(--ink);letter-spacing:-.015em;font-weight:700}
-main h3{font-family:var(--disp);font-size:1.22rem;margin:1.9em 0 .55em;color:var(--ink);font-weight:700}
-main h4{font-family:var(--disp);font-size:1.02rem;margin:1.6em 0 .45em;color:var(--ink)}
-main h5,main h6{font-family:var(--mono);font-size:.86rem;margin:1.4em 0 .4em;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.06em}
-main p{margin:.95em 0;color:var(--ink-mid)}
-main ul,main ol{padding-left:1.45em;margin:.95em 0;color:var(--ink-mid)}
-main li{margin:.38em 0}
-main li>ul,main li>ol{margin:.38em 0}
-main strong{color:var(--ink);font-weight:600}
-main code{font-family:var(--mono);font-size:.85em;background:var(--bg2);border:1px solid var(--line-soft);border-radius:5px;padding:.1em .4em;color:var(--ink)}
-main pre{background:var(--bg2);border:1px solid var(--line);border-radius:11px;padding:1.05rem 1.2rem;overflow:auto;margin:1.25em 0;line-height:1.55}
-main pre code{background:none;border:none;padding:0;font-size:.835rem;color:var(--ink)}
-main blockquote{margin:1.3em 0;padding:.7em 1.15em;border-left:3px solid var(--accent);background:var(--panel);border-radius:0 9px 9px 0;color:var(--ink-mid)}
-main blockquote p{margin:.35em 0}
-main blockquote strong{color:var(--accent-ink)}
-main table{border-collapse:collapse;width:100%;margin:1.4em 0;font-size:.91rem;display:block;overflow-x:auto}
-main th,main td{border:1px solid var(--line);padding:.56em .85em;text-align:left;vertical-align:top}
-main th{background:var(--raise);color:var(--ink);font-family:var(--mono);font-size:.78rem;text-transform:uppercase;letter-spacing:.05em;font-weight:600;white-space:nowrap}
-main td{color:var(--ink-mid)}
-main tbody tr:nth-child(2n) td{background:var(--panel)}
-main td code{white-space:nowrap}
-main hr{border:none;border-top:1px solid var(--line);margin:2.4em 0}
-main img{max-width:100%;border-radius:8px}
-main h1,main h2,main h3,main h4{scroll-margin-top:5rem}
-main kbd{font-family:var(--mono);font-size:.8em;background:var(--panel);border:1px solid var(--line-strong);border-radius:5px;padding:.1em .4em;box-shadow:0 1px 0 var(--line-strong)}
+:root{color-scheme:light dark;--fg:#1d1f23;--bg:#ffffff;--muted:#5b6270;--line:#d9dde3;--code:#f3f5f8;--link:#0a58ca}
+@media (prefers-color-scheme:dark){:root{--fg:#e6e8eb;--bg:#14161a;--muted:#a3aab5;--line:#30343b;--code:#1f2228;--link:#7fb0ff}}
+*{box-sizing:border-box}
+body{margin:0;color:var(--fg);background:var(--bg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+a{color:var(--link)}
+nav{border-bottom:1px solid var(--line);padding:.6rem 1.25rem;display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.92rem}
+nav a{text-decoration:none}
+nav a[aria-current]{font-weight:700;color:var(--fg)}
+header.hero{padding:2rem 1.25rem 1rem;max-width:72rem;margin:0 auto}
+header.hero h1{margin:0;font-size:2rem;line-height:1.25}
+main{display:block;max-width:72rem;margin:0 auto;padding:0 1.25rem 3rem}
+h2{margin-top:2.4rem;border-bottom:1px solid var(--line);padding-bottom:.3rem}
+h3{margin-top:2rem}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:.9em}
+code{background:var(--code);padding:.1em .3em;border-radius:4px}
+pre{background:var(--code);padding:.9rem 1rem;border-radius:6px;overflow-x:auto;line-height:1.45}
+pre code{background:none;padding:0}
+table{border-collapse:collapse;display:block;overflow-x:auto;margin:1rem 0}
+th,td{border:1px solid var(--line);padding:.35rem .6rem;text-align:left;vertical-align:top}
+th{background:var(--code)}
+blockquote{margin:1rem 0;padding:.2rem 1rem;border-left:4px solid var(--line);color:var(--muted)}
+footer{border-top:1px solid var(--line);padding:1rem 1.25rem;color:var(--muted);font-size:.85rem;text-align:center}
 </style>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
-<link rel="stylesheet" href="../assets/site-theme.css">
 </head>
 <body>
-
-<nav class="topnav">
-  <div class="inner">
-    <a class="home-link" href="../">ai-memory <span style="opacity:.5">▸ A2A Messaging</span></a>
-    <div class="right">
-      <a href="../at-a-glance.html" style="color:var(--accent)">Atlas</a>
-      <a href="../whats-new-v10.html" style="color:var(--accent-ink);font-weight:600">What's new</a>
-      <div class="menu">
-        <button class="menu-btn">Audiences<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="../for-everyone.html">For Everyone</a>
-          <a href="../audience/decision-maker.html">Decision Maker</a>
-          <a href="../audience/developer.html">Developer</a>
-          <a href="../audience/operator.html">Operator</a>
-          <a href="../feature-matrix.html">Feature Matrix</a>
-          <a href="../data-flow.html">Data Flow</a>
-          <a href="../integrations.html">Integrations</a>
-          <a href="../import-history.html">Import History</a>
-          <a href="../release-pipeline.html">Release Pipeline</a>
-        </div>
-      </div>
-      <div class="menu">
-        <button class="menu-btn active">Features<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="../memory-tiers.html">Memory Tiers</a>
-          <a href="../memory-rules.html">Memory Rules</a>
-          <a href="../ttl-controls.html">TTL Controls</a>
-          <a href="../archival.html">Archival</a>
-          <a href="../encryption.html">Encryption</a>
-          <a href="../crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
-          <a href="../hierarchies.html">Hierarchies</a>
-          <a href="../knowledge-graph.html">Knowledge Graph</a>
-          <a href="../autonomous.html">Autonomous</a>
-          <a href="../a2a-messaging.html" class="current">A2A Messaging</a>
-          <a href="../a2a-integration.html">Integrate an Agent</a>
-          <a href="../lifecycle.html">Lifecycle</a>
-          <a href="../performance.html">Performance</a>
-          <a href="../agent-identity.html">Agent Identity (NHI)</a>
-          <a href="../zero-touch-trust.html">Zero-Touch Trust</a>
-        </div>
-      </div>
-      <div class="menu">
-        <button class="menu-btn">Architectures<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="../architectures.html">Overview</a>
-          <a href="../singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
-          <a href="../enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
-          <a href="../architectures-t1.html">T1 — Single Agent</a>
-          <a href="../architectures-t2.html">T2 — Many Agents</a>
-          <a href="../architectures-t3.html">T3 — Multi-Node Cluster</a>
-          <a href="../architectures-t4.html">T4 — Data-Center Swarm</a>
-          <a href="../architectures-t5.html">T5 — Global Hive</a>
-          <a href="../reference-architecture/">Grand Slam — 3-Region Hive</a>
-          <a href="../reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
-          <a href="../reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
-        </div>
-      </div>
-      <div class="menu">
-        <button class="menu-btn">Internals<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="../configuration.html">Configuration (config.toml)</a>
-          <a href="../schema.html">Schema</a>
-          <a href="../types.html">Types</a>
-          <a href="../validators.html">Validators</a>
-          <a href="../governance.html">Governance</a>
-          <a href="../batman-active-mode.html">Batman Mode</a>
-          <a href="../batman-mode.html">Batman Mode Security Guide</a>
-          <a href="../tracing.html">Tracing</a>
-          <a href="../spec/v1.html">Portability Spec v1</a>
-        </div>
-      </div>
-      <div class="menu">
-        <button class="menu-btn">Evidence<span class="caret">▾</span></button>
-        <div class="menu-pane">
-          <a href="../evidence.html">Frozen Claims</a>
-          <a href="../evidence/">Evidence Hub (campaigns)</a>
-          <a href="../performance.html">Performance budgets</a>
-          <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
-        </div>
-      </div>
-      <a href="../credits.html">Credits</a>
-      <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub →</a>
-    </div>
-    <details class="mnav">
-      <summary>Menu</summary>
-      <div class="mnav-pane">
-        <a href="../">Home</a>
-        <a href="../at-a-glance.html">Atlas</a>
-        <a href="../whats-new-v10.html">What's new</a>
-        <div class="mnav-group">Audiences</div>
-        <a href="../for-everyone.html">For Everyone</a>
-        <a href="../audience/decision-maker.html">Decision Maker</a>
-        <a href="../audience/developer.html">Developer</a>
-        <a href="../audience/operator.html">Operator</a>
-        <a href="../feature-matrix.html">Feature Matrix</a>
-        <a href="../data-flow.html">Data Flow</a>
-        <a href="../integrations.html">Integrations</a>
-        <a href="../import-history.html">Import History</a>
-        <a href="../release-pipeline.html">Release Pipeline</a>
-        <div class="mnav-group">Features</div>
-        <a href="../memory-tiers.html">Memory Tiers</a>
-        <a href="../memory-rules.html">Memory Rules</a>
-        <a href="../ttl-controls.html">TTL Controls</a>
-        <a href="../archival.html">Archival</a>
-        <a href="../encryption.html">Encryption</a>
-        <a href="../crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
-        <a href="../hierarchies.html">Hierarchies</a>
-        <a href="../knowledge-graph.html">Knowledge Graph</a>
-        <a href="../autonomous.html">Autonomous</a>
-        <a href="../a2a-messaging.html">A2A Messaging</a>
-          <a href="../a2a-integration.html">Integrate an Agent</a>
-        <a href="../lifecycle.html">Lifecycle</a>
-        <a href="../performance.html">Performance</a>
-        <a href="../agent-identity.html">Agent Identity (NHI)</a>
-        <a href="../zero-touch-trust.html">Zero-Touch Trust</a>
-        <div class="mnav-group">Architectures</div>
-        <a href="../architectures.html">Overview</a>
-        <a href="../singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
-        <a href="../enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
-        <a href="../architectures-t1.html">T1 — Single Agent</a>
-        <a href="../architectures-t2.html">T2 — Many Agents</a>
-        <a href="../architectures-t3.html">T3 — Multi-Node Cluster</a>
-        <a href="../architectures-t4.html">T4 — Data-Center Swarm</a>
-        <a href="../architectures-t5.html">T5 — Global Hive</a>
-        <a href="../reference-architecture/">Grand Slam — 3-Region Hive</a>
-        <a href="../reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
-        <a href="../reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
-        <div class="mnav-group">Internals</div>
-        <a href="../configuration.html">Configuration (config.toml)</a>
-        <a href="../schema.html">Schema</a>
-        <a href="../types.html">Types</a>
-        <a href="../validators.html">Validators</a>
-        <a href="../governance.html">Governance</a>
-        <a href="../batman-active-mode.html">Batman Mode</a>
-        <a href="../batman-mode.html">Batman Mode Security Guide</a>
-        <a href="../tracing.html">Tracing</a>
-        <a href="../spec/v1.html">Portability Spec v1</a>
-        <div class="mnav-group">Evidence</div>
-        <a href="../evidence.html">Frozen Claims</a>
-        <a href="../evidence/">Evidence Hub (campaigns)</a>
-        <a href="../performance.html">Performance budgets</a>
-        <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/benchmarks/longmemeval/results.md">LongMemEval variants</a>
-        <div class="mnav-group">More</div>
-        <a href="../credits.html">Credits</a>
-        <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub →</a>
-      </div>
-    </details>
-  </div>
+<nav aria-label="A2A documentation">
+<a href="../index.html">ai-memory</a>
+<a href="../a2a-messaging.html">A2A messaging</a>
+<a href="index.html">Agent-to-agent (A2A) documentation</a>
+<a href="cli-verbs.html">A2A CLI verbs reference</a>
+<a href="configuration.html">A2A configuration</a>
+<a href="helper-tools.html">A2A helper tools</a>
+<a href="howto.html">Wiring any agent to A2A</a>
+<a href="http-routes.html" aria-current="page">A2A HTTP routes reference</a>
+<a href="mcp-tools.html">A2A MCP tools reference</a>
+<a href="security.html">A2A security notes</a>
 </nav>
 <header class="hero"><h1>A2A HTTP routes reference</h1></header>
 <main>
-
 <p>Every HTTP route of the agent-to-agent family. Placeholders in angle brackets (<code>&lt;host&gt;</code>, <code>&lt;port&gt;</code>, <code>&lt;agent-id&gt;</code>) stand for values you supply; no real host, key or token appears in these pages. See <a href="mcp-tools.html">MCP tools</a>, <a href="cli-verbs.html">CLI verbs</a> and <a href="security.html">Security</a>.</p>
-<h3 id="post-apiv1notify"><code>POST /api/v1/notify</code></h3>
-<!-- src: src/handlers/subscriptions.rs:150 (handler), src/handlers/subscriptions.rs:76 (NotifyBody) -->
-
-<p><strong>Purpose</strong>: HTTP form of <code>memory_notify</code>: deliver a message to another agent's inbox.</p>
+<h3 id="post-api-v1-notify"><code>POST /api/v1/notify</code></h3>
+<p><strong>Purpose</strong>: HTTP form of <code>memory_notify</code>: deliver a message to another agent&#x27;s inbox.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>target_agent_id</code></td>
-<td>string</td>
-<td>yes</td>
-<td>Recipient.</td>
-</tr>
-<tr>
-<td><code>title</code></td>
-<td>string</td>
-<td>yes</td>
-<td>Subject.</td>
-</tr>
-<tr>
-<td><code>payload</code></td>
-<td>string</td>
-<td>one of</td>
-<td>Body. <code>content</code> is accepted as an alias; one of the two is required.</td>
-</tr>
-<tr>
-<td><code>priority</code></td>
-<td>integer</td>
-<td>no</td>
-<td>Clamped to 1..=10.</td>
-</tr>
-<tr>
-<td><code>tier</code></td>
-<td>string</td>
-<td>no</td>
-<td><code>short</code>, <code>mid</code> or <code>long</code>.</td>
-</tr>
-<tr>
-<td><code>agent_id</code></td>
-<td>string</td>
-<td>no</td>
-<td>Must match the header identity.</td>
-</tr>
-<tr>
-<td><code>why_trace</code></td>
-<td>string</td>
-<td>conditional</td>
-<td>Required when <code>AI_MEMORY_REQUIRE_WHY_TRACE=1</code>.</td>
-</tr>
-<tr>
-<td><code>idempotency_key</code></td>
-<td>string</td>
-<td>no</td>
-<td>1 to 128 characters of <code>A-Za-z0-9._:-</code>.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>target_agent_id</code></td><td>string</td><td>yes</td><td>Recipient.</td></tr>
+<tr><td><code>title</code></td><td>string</td><td>yes</td><td>Subject.</td></tr>
+<tr><td><code>payload</code></td><td>string</td><td>one of</td><td>Body. <code>content</code> is accepted as an alias; one of the two is required.</td></tr>
+<tr><td><code>priority</code></td><td>integer</td><td>no</td><td>Clamped to 1..=10.</td></tr>
+<tr><td><code>tier</code></td><td>string</td><td>no</td><td><code>short</code>, <code>mid</code> or <code>long</code>. Default <code>short</code>.</td></tr>
+<tr><td><code>agent_id</code></td><td>string</td><td>no</td><td>Must match the header identity.</td></tr>
+<tr><td><code>why_trace</code></td><td>string</td><td>conditional</td><td>Required when <code>AI_MEMORY_REQUIRE_WHY_TRACE=1</code>.</td></tr>
+<tr><td><code>idempotency_key</code></td><td>string</td><td>no</td><td>1 to 128 characters of <code>A-Za-z0-9._:-</code>.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/notify&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;target_agent_id&quot;:&quot;ai:agent-b&quot;,&quot;title&quot;:&quot;build finished&quot;,&quot;payload&quot;:&quot;green&quot;}'
+  -d &#x27;{&quot;target_agent_id&quot;:&quot;ai:agent-b&quot;,&quot;title&quot;:&quot;build finished&quot;,&quot;payload&quot;:&quot;green&quot;}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
-<pre><code class="language-json">{&quot;id&quot;: &quot;&lt;memory-id&gt;&quot;, &quot;from&quot;: &quot;ai:agent-a&quot;, &quot;to&quot;: &quot;ai:agent-b&quot;, &quot;namespace&quot;: &quot;_messages/ai:agent-b&quot;, &quot;tier&quot;: &quot;mid&quot;, &quot;delivered_at&quot;: &quot;&lt;rfc3339&gt;&quot;, &quot;title&quot;: &quot;build finished&quot;, &quot;dedup_hit&quot;: false}
+<pre><code class="language-json">{&quot;id&quot;: &quot;&lt;memory-id&gt;&quot;, &quot;from&quot;: &quot;ai:agent-a&quot;, &quot;to&quot;: &quot;ai:agent-b&quot;, &quot;namespace&quot;: &quot;_inbox/ai:agent-b&quot;, &quot;tier&quot;: &quot;short&quot;, &quot;delivered_at&quot;: &quot;&lt;rfc3339&gt;&quot;, &quot;title&quot;: &quot;build finished&quot;, &quot;dedup_hit&quot;: false}
 </code></pre>
 <p><strong>Errors</strong></p>
-<ul>
-<li>201 on a new delivery; 200 with <code>dedup_hit: true</code> on a repeat of the same key.</li>
-<li>400: <code>payload or content is required</code>, an invalid target, an invalid idempotency key, an invalid tier.</li>
-<li>403 <code>AGENT_ID_BODY_MISMATCH</code> when a body <code>agent_id</code> differs from the header identity.</li>
-<li>409 when the same idempotency key arrives with different content; the body carries <code>original_id</code>.</li>
-<li><code>QUOTA_EXCEEDED</code> when the sender is over quota.</li>
-</ul>
+<ul><li>201 on a new delivery; 200 with <code>dedup_hit: true</code> on a repeat of the same key.</li><li>400: <code>payload or content is required</code>, an invalid target, an invalid idempotency key, an invalid tier.</li><li>403 <code>AGENT_ID_BODY_MISMATCH</code> when a body <code>agent_id</code> differs from the header identity.</li><li>409 when the same idempotency key arrives with different content; the body carries <code>original_id</code>.</li><li><code>QUOTA_EXCEEDED</code> when the sender is over quota.</li></ul>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>). The caller is the <code>X-Agent-Id</code> header only; a body <code>agent_id</code> cannot override it (#901).</p>
-<h3 id="get-apiv1inbox"><code>GET /api/v1/inbox</code></h3>
-<!-- src: src/handlers/hook_subscribers.rs:44 (handler), src/handlers/hook_subscribers.rs:35 (InboxQuery) -->
-
+<h3 id="get-api-v1-inbox"><code>GET /api/v1/inbox</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_inbox</code>: list messages addressed to the caller.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>agent_id</code></td>
-<td>string (query)</td>
-<td>no</td>
-<td>Defaults to the caller; a different agent is refused.</td>
-</tr>
-<tr>
-<td><code>unread_only</code></td>
-<td>boolean (query)</td>
-<td>no</td>
-<td>Accepted; narrows nothing (#3730).</td>
-</tr>
-<tr>
-<td><code>limit</code></td>
-<td>integer (query)</td>
-<td>no</td>
-<td>Default 50, capped at 500.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>agent_id</code></td><td>string (query)</td><td>no</td><td>Defaults to the caller; a different agent is refused.</td></tr>
+<tr><td><code>unread_only</code></td><td>boolean (query)</td><td>no</td><td>Accepted; narrows nothing (#3730).</td></tr>
+<tr><td><code>limit</code></td><td>integer (query)</td><td>no</td><td>Default 50, capped at 500.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X GET &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/inbox?limit=20&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot;
 </code></pre>
 <p><strong>Response</strong></p>
-<pre><code class="language-json">{&quot;agent_id&quot;: &quot;ai:agent-a&quot;, &quot;namespace&quot;: &quot;_messages/ai:agent-a&quot;, &quot;count&quot;: 0, &quot;unread_count&quot;: 0, &quot;unread_only&quot;: false, &quot;messages&quot;: []}
+<pre><code class="language-json">{&quot;agent_id&quot;: &quot;ai:agent-a&quot;, &quot;namespace&quot;: &quot;_inbox/ai:agent-a&quot;, &quot;count&quot;: 0, &quot;unread_count&quot;: 0, &quot;unread_only&quot;: false, &quot;messages&quot;: []}
 </code></pre>
 <p><strong>Errors</strong></p>
-<ul>
-<li>403 when the query <code>agent_id</code> names another agent (identity check runs first, #2096).</li>
-<li>500 on a storage error.</li>
-</ul>
+<ul><li>403 when the query <code>agent_id</code> names another agent (identity check runs first, #2096).</li><li>500 on a storage error.</li></ul>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="get-apiv1inboxstream"><code>GET /api/v1/inbox/stream</code></h3>
-<!-- src: src/handlers/inbox_stream.rs:88 -->
-
+<h3 id="post-api-v1-session-start"><code>POST /api/v1/session/start</code></h3>
+<p><strong>Purpose</strong>: HTTP form of <code>memory_session_start</code>: the recent memories an agent loads when its session starts, read from the configured store (SQLite or PostgreSQL).</p>
+<p><strong>Parameters</strong></p>
+<table>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td><code>namespace</code></td><td>string (body)</td><td>no</td><td>Only this namespace. Omitted: every readable namespace, with <code>_inbox/*</code> and <code>_agents</code> withheld.</td></tr>
+<tr><td><code>limit</code></td><td>integer (body)</td><td>no</td><td>Default 10, capped at 50.</td></tr>
+<tr><td><code>agent_id</code></td><td>string (body)</td><td>no</td><td>Caller id when no <code>X-Agent-Id</code> header is sent. When both are sent they must match.</td></tr>
+</tbody></table>
+<p><strong>Request</strong></p>
+<pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/session/start&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
+  -d &#x27;{&quot;namespace&quot;: &quot;project-a&quot;, &quot;limit&quot;: 10}&#x27;
+</code></pre>
+<p><strong>Response</strong></p>
+<pre><code class="language-json">{&quot;memories&quot;: [{&quot;id&quot;: &quot;&lt;memory-id&gt;&quot;, &quot;title&quot;: &quot;release plan&quot;, &quot;tier&quot;: &quot;long&quot;, &quot;namespace&quot;: &quot;project-a&quot;}], &quot;count&quot;: 1, &quot;mode&quot;: &quot;session_start&quot;, &quot;session_id&quot;: &quot;&lt;uuid&gt;&quot;}
+</code></pre>
+<p><strong>Errors</strong></p>
+<ul><li>400 <code>invalid agent_id</code> when the body <code>agent_id</code> fails validation.</li><li>400 <code>agent_id body parameter does not match X-Agent-Id header</code>.</li><li>400 when <code>namespace</code> is invalid or the read-governance check refuses the caller (the error text says why).</li><li>403 when the named agent is not the proven principal under the enforcing identity mode, or the presented key is not bound to that agent (<code>attested_identity_required</code>).</li><li>500 on a storage error.</li></ul>
+<p><strong>Auth</strong></p>
+<p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>). Only rows the caller may read are returned. The <code>session_id</code> is advisory and not stored.</p>
+<h3 id="get-api-v1-inbox-stream"><code>GET /api/v1/inbox/stream</code></h3>
 <p><strong>Purpose</strong>: Server-sent events that wake a recipient when a message arrives. The stream carries wake metadata only, never message bodies; fetch the message with <code>GET /api/v1/inbox</code>.</p>
 <p><strong>Parameters</strong></p>
 <p>None.</p>
@@ -429,126 +133,47 @@ data: {&quot;...wake metadata...&quot;}
 : keepalive
 </code></pre>
 <p><strong>Errors</strong></p>
-<ul>
-<li>403 <code>attested_identity_required</code> when identity enforcement is on and the principal is only claimed, not attested (#2154).</li>
-<li>A <code>lagged</code> frame is sent when the subscriber fell more than <code>INBOX_WAKE_BROADCAST_CAPACITY</code> behind; re-read the inbox when you see it.</li>
-<li>A keepalive comment is sent every 15 seconds.</li>
-</ul>
+<ul><li>403 <code>attested_identity_required</code> when identity enforcement is on and the principal is only claimed, not attested (#2154).</li><li>A <code>lagged</code> frame is sent when the subscriber fell more than <code>INBOX_WAKE_BROADCAST_CAPACITY</code> behind; re-read the inbox when you see it.</li><li>A keepalive comment is sent every 15 seconds.</li></ul>
 <p><strong>Auth</strong></p>
-<p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>). Identity is decided once when the stream opens and only that recipient's frames are sent.</p>
-<h3 id="post-apiv1subscriptions"><code>POST /api/v1/subscriptions</code></h3>
-<!-- src: src/handlers/subscriptions.rs:457 (handler), src/handlers/subscriptions.rs:436 (SubscribeBody) -->
-
+<p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>). Identity is decided once when the stream opens and only that recipient&#x27;s frames are sent.</p>
+<h3 id="post-api-v1-subscriptions"><code>POST /api/v1/subscriptions</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_subscribe</code>: register a webhook.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>url</code></td>
-<td>string</td>
-<td>one of</td>
-<td>Webhook URL. <code>url</code> or <code>namespace</code> is required.</td>
-</tr>
-<tr>
-<td><code>events</code></td>
-<td>string</td>
-<td>no</td>
-<td>Comma list or <code>*</code>.</td>
-</tr>
-<tr>
-<td><code>secret</code></td>
-<td>string</td>
-<td>conditional</td>
-<td>Per-subscription HMAC key; required when no server-wide <code>[hooks.subscription] hmac_secret</code> exists.</td>
-</tr>
-<tr>
-<td><code>namespace_filter</code></td>
-<td>string</td>
-<td>no</td>
-<td>Namespace filter.</td>
-</tr>
-<tr>
-<td><code>agent_filter</code></td>
-<td>string</td>
-<td>no</td>
-<td>Agent filter.</td>
-</tr>
-<tr>
-<td><code>namespace</code></td>
-<td>string</td>
-<td>no</td>
-<td>Namespace shape used by the S33 clients.</td>
-</tr>
-<tr>
-<td><code>agent_id</code></td>
-<td>string</td>
-<td>no</td>
-<td>Must equal the caller.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>url</code></td><td>string</td><td>one of</td><td>Webhook URL. <code>url</code> or <code>namespace</code> is required.</td></tr>
+<tr><td><code>events</code></td><td>string</td><td>no</td><td>Comma list or <code>*</code>.</td></tr>
+<tr><td><code>secret</code></td><td>string</td><td>conditional</td><td>Per-subscription HMAC key; required when no server-wide <code>[hooks.subscription] hmac_secret</code> exists.</td></tr>
+<tr><td><code>namespace_filter</code></td><td>string</td><td>no</td><td>Namespace filter.</td></tr>
+<tr><td><code>agent_filter</code></td><td>string</td><td>no</td><td>Agent filter.</td></tr>
+<tr><td><code>namespace</code></td><td>string</td><td>no</td><td>Namespace shape used by the S33 clients.</td></tr>
+<tr><td><code>agent_id</code></td><td>string</td><td>no</td><td>Must equal the caller.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/subscriptions&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;url&quot;:&quot;https://hooks.example.invalid/ai-memory&quot;,&quot;events&quot;:&quot;*&quot;,&quot;secret&quot;:&quot;&lt;hmac-secret&gt;&quot;}'
+  --data-binary @&lt;body-file&gt;
 </code></pre>
+<p>The body file holds <code>{&quot;url&quot;:&quot;https://hooks.example.invalid/ai-memory&quot;,&quot;events&quot;:&quot;*&quot;,&quot;secret&quot;:&quot;&lt;hmac-secret&gt;&quot;}</code> and is readable only by its owner. A secret written into the command line (<code>-d &#x27;{...&quot;secret&quot;:...}&#x27;</code>) is visible to every user of the host in the process list; reading the body from a file keeps it out of argv. To avoid a per-subscription secret altogether, set the server-wide <code>[hooks.subscription] hmac_secret</code> (see <a href="configuration.html">Configuration</a>) and leave <code>secret</code> out.</p>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;id&quot;: &quot;&lt;subscription-id&gt;&quot;, &quot;url&quot;: &quot;https://hooks.example.invalid/ai-memory&quot;, &quot;events&quot;: &quot;*&quot;, &quot;created_by&quot;: &quot;ai:agent-a&quot;}
 </code></pre>
 <p><strong>Errors</strong></p>
-<ul>
-<li>201 on create.</li>
-<li>400 <code>url or namespace is required</code>.</li>
-<li>400 when neither a per-subscription secret nor the server-wide HMAC secret is set.</li>
-<li>403 <code>SUBSCRIBE_REQUIRES_IDENTITY</code> (<code>code: IDENTITY_REQUIRED</code>) for an anonymous caller (#3775).</li>
-<li>403 <code>AGENT_ID_BODY_MISMATCH</code> when the body <code>agent_id</code> differs from the caller.</li>
-</ul>
+<ul><li>201 on create.</li><li>400 <code>url or namespace is required</code>.</li><li>400 when neither a per-subscription secret nor the server-wide HMAC secret is set.</li><li>403 <code>SUBSCRIBE_REQUIRES_IDENTITY</code> (<code>code: IDENTITY_REQUIRED</code>) for an anonymous caller (#3775).</li><li>403 <code>AGENT_ID_BODY_MISMATCH</code> when the body <code>agent_id</code> differs from the caller.</li></ul>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="delete-apiv1subscriptions"><code>DELETE /api/v1/subscriptions</code></h3>
-<!-- src: src/handlers/subscriptions.rs:798 (handler), src/handlers/subscriptions.rs:788 (UnsubscribeQuery) -->
-
+<h3 id="delete-api-v1-subscriptions"><code>DELETE /api/v1/subscriptions</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_unsubscribe</code>.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>id</code></td>
-<td>string (query)</td>
-<td>one of</td>
-<td>Subscription id.</td>
-</tr>
-<tr>
-<td><code>agent_id</code></td>
-<td>string (query)</td>
-<td>with namespace</td>
-<td>Must match the caller (#874).</td>
-</tr>
-<tr>
-<td><code>namespace</code></td>
-<td>string (query)</td>
-<td>with agent_id</td>
-<td>Namespace of the subscription.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>id</code></td><td>string (query)</td><td>one of</td><td>Subscription id.</td></tr>
+<tr><td><code>agent_id</code></td><td>string (query)</td><td>with namespace</td><td>Must match the caller (#874).</td></tr>
+<tr><td><code>namespace</code></td><td>string (query)</td><td>with agent_id</td><td>Namespace of the subscription.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X DELETE &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/subscriptions?id=&lt;subscription-id&gt;&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot;
@@ -557,38 +182,17 @@ data: {&quot;...wake metadata...&quot;}
 <pre><code class="language-json">{&quot;id&quot;: &quot;&lt;subscription-id&gt;&quot;, &quot;removed&quot;: true}
 </code></pre>
 <p><strong>Errors</strong></p>
-<ul>
-<li>400 <code>id or (agent_id, namespace) required</code>.</li>
-<li>403 <code>AGENT_ID_QUERY_MISMATCH</code> for a query <code>agent_id</code> that differs from the caller.</li>
-<li>403 <code>NOT_OWNER</code> for another owner's subscription (#3407).</li>
-<li><code>removed: false</code> for an unknown id.</li>
-<li>The postgres backend adds <code>storage_backend: "postgres"</code>.</li>
-</ul>
+<ul><li>400 <code>id or (agent_id, namespace) required</code>.</li><li>403 <code>AGENT_ID_QUERY_MISMATCH</code> for a query <code>agent_id</code> that differs from the caller.</li><li>403 <code>NOT_OWNER</code> for another owner&#x27;s subscription (#3407).</li><li><code>removed: false</code> for an unknown id.</li><li>The postgres backend adds <code>storage_backend: &quot;postgres&quot;</code>.</li></ul>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="get-apiv1subscriptions"><code>GET /api/v1/subscriptions</code></h3>
-<!-- src: src/handlers/subscriptions.rs:1043 (handler), src/handlers/subscriptions.rs:1038 (ListSubscriptionsQuery) -->
-
+<h3 id="get-api-v1-subscriptions"><code>GET /api/v1/subscriptions</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_list_subscriptions</code>. Secrets are never returned.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>agent_id</code></td>
-<td>string (query)</td>
-<td>no</td>
-<td>Must match the caller.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>agent_id</code></td><td>string (query)</td><td>no</td><td>Must match the caller.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X GET &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/subscriptions&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot;
@@ -600,93 +204,43 @@ data: {&quot;...wake metadata...&quot;}
 <p>403 when the query <code>agent_id</code> names another agent.</p>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="post-apiv1a2a"><code>POST /api/v1/a2a</code></h3>
-<!-- src: src/handlers/a2a.rs:95 (handler), src/a2a.rs (protocol layer) -->
-
-<p><strong>Purpose</strong>: A2A protocol endpoint (JSON-RPC 2.0). An external A2A client sends a message to this daemon and receives a task. <code>SendMessage</code> is answered synchronously and delivers the message text to the caller's inbox with the subject <code>A2A SendMessage</code>.</p>
+<h3 id="post-api-v1-a2a"><code>POST /api/v1/a2a</code></h3>
+<p><strong>Purpose</strong>: A2A protocol endpoint (JSON-RPC 2.0). An external A2A client sends a message to this daemon and receives a task. <code>SendMessage</code> is answered synchronously and delivers the message text to the caller&#x27;s inbox with the subject <code>A2A SendMessage</code>.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>A2A-Version</code></td>
-<td>header</td>
-<td>no</td>
-<td>Absent or <code>1.0</code>. Anything else gives -32009 (HTTP 400).</td>
-</tr>
-<tr>
-<td><code>Content-Type</code></td>
-<td>header</td>
-<td>yes</td>
-<td><code>application/json</code>.</td>
-</tr>
-<tr>
-<td><code>method</code></td>
-<td>string</td>
-<td>yes</td>
-<td><code>SendMessage</code>, <code>GetTask</code>, <code>ListTasks</code> or <code>CancelTask</code>.</td>
-</tr>
-<tr>
-<td><code>params</code></td>
-<td>object</td>
-<td>yes</td>
-<td>Method parameters; see below.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>A2A-Version</code></td><td>header</td><td>no</td><td>Absent or <code>1.0</code>. Anything else gives -32009 (HTTP 400).</td></tr>
+<tr><td><code>Content-Type</code></td><td>header</td><td>yes</td><td><code>application/json</code>.</td></tr>
+<tr><td><code>method</code></td><td>string</td><td>yes</td><td><code>SendMessage</code>, <code>GetTask</code>, <code>ListTasks</code> or <code>CancelTask</code>.</td></tr>
+<tr><td><code>params</code></td><td>object</td><td>yes</td><td>Method parameters; see below.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/a2a&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
   -H &quot;A2A-Version: 1.0&quot; \
-  -d '{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1,&quot;method&quot;:&quot;SendMessage&quot;,&quot;params&quot;:{&quot;message&quot;:{&quot;messageId&quot;:&quot;m-1&quot;,&quot;role&quot;:&quot;ROLE_USER&quot;,&quot;parts&quot;:[{&quot;text&quot;:&quot;hello&quot;}]}}}'
+  -d &#x27;{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1,&quot;method&quot;:&quot;SendMessage&quot;,&quot;params&quot;:{&quot;message&quot;:{&quot;messageId&quot;:&quot;m-1&quot;,&quot;role&quot;:&quot;ROLE_USER&quot;,&quot;parts&quot;:[{&quot;text&quot;:&quot;hello&quot;}]}}}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;jsonrpc&quot;: &quot;2.0&quot;, &quot;id&quot;: 1, &quot;result&quot;: {&quot;task&quot;: {&quot;id&quot;: &quot;&lt;task-id&gt;&quot;, &quot;status&quot;: {&quot;state&quot;: &quot;TASK_STATE_COMPLETED&quot;}}}}
 </code></pre>
 <p><strong>Errors</strong></p>
-<p>JSON-RPC error codes: -32700 parse error and -32600 invalid request (HTTP 200 with an error envelope); -32601 method not found (404); -32602 invalid params; -32603 internal (500); -32001 task not found (404, also for another caller's task); -32002 task not cancelable; -32003 push notification not supported; -32004 unsupported operation (streaming, subscribe, extended card, a follow-up to a terminal task, a concurrent change); -32005 content type not supported (a file, url or raw part); -32009 version not supported (400). HTTP 401 for an unauthenticated caller.</p>
+<p>JSON-RPC error codes: -32700 parse error and -32600 invalid request (HTTP 200 with an error envelope); -32601 method not found (404); -32602 invalid params; -32603 internal (500); -32001 task not found (404, also for another caller&#x27;s task); -32002 task not cancelable; -32003 push notification not supported; -32004 unsupported operation (streaming, subscribe, extended card, a follow-up to a terminal task, a concurrent change); -32005 content type not supported (a file, url or raw part); -32009 version not supported (400). HTTP 401 for an unauthenticated caller.</p>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>). Each caller sees only its own tasks.</p>
 <p>Methods:</p>
 <table>
-<thead>
-<tr>
-<th>Method</th>
-<th>Behaviour</th>
-</tr>
-</thead>
+<thead><tr><th>Method</th><th>Behaviour</th></tr></thead>
 <tbody>
-<tr>
-<td><code>SendMessage</code></td>
-<td>Requires <code>message.messageId</code> (at most 128 characters), <code>message.role</code> and a non-empty <code>message.parts</code>. <code>contextId</code> and <code>taskId</code> are optional labels (at most 128 characters). Text and data parts are accepted; data is serialised to JSON text. Returns the completed task.</td>
-</tr>
-<tr>
-<td><code>GetTask</code></td>
-<td>Returns one task; <code>historyLength</code> must not be negative.</td>
-</tr>
-<tr>
-<td><code>ListTasks</code></td>
-<td><code>pageSize</code> defaults to 50 and is capped at 100.</td>
-</tr>
-<tr>
-<td><code>CancelTask</code></td>
-<td>Cancels a task that is not yet terminal.</td>
-</tr>
-</tbody>
-</table>
-<p>Task states are <code>TASK_STATE_SUBMITTED</code>, <code>TASK_STATE_WORKING</code>, <code>TASK_STATE_COMPLETED</code>, <code>TASK_STATE_FAILED</code> and <code>TASK_STATE_CANCELED</code>. The wire types come from the <code>a2a-lf</code> crate. The exact <code>role</code> enum spelling is defined by that crate; check a live response before relying on the example above.</p>
-<h3 id="get-well-knownagent-cardjson"><code>GET /.well-known/agent-card.json</code></h3>
-<!-- src: src/handlers/a2a.rs:86 -->
-
-<p><strong>Purpose</strong>: The daemon's A2A agent card. It is NOT public: it sits behind the same authentication as the other routes. The card URL comes from <code>AI_MEMORY_PUBLIC_URL</code>, or the daemon's own scheme and bind address; the <code>Host</code> and <code>X-Forwarded-Proto</code> headers are never consulted.</p>
+<tr><td><code>SendMessage</code></td><td>Requires <code>message.messageId</code> (at most 128 characters), <code>message.role</code> and a non-empty <code>message.parts</code>. <code>contextId</code> and <code>taskId</code> are optional labels (at most 128 characters). Text and data parts are accepted; data is serialised to JSON text. Returns the completed task.</td></tr>
+<tr><td><code>GetTask</code></td><td>Returns one task; <code>historyLength</code> must not be negative.</td></tr>
+<tr><td><code>ListTasks</code></td><td><code>pageSize</code> defaults to 50 and is capped at 100.</td></tr>
+<tr><td><code>CancelTask</code></td><td>Cancels a task that is not yet terminal.</td></tr>
+</tbody></table>
+<p>Task states are <code>TASK_STATE_SUBMITTED</code>, <code>TASK_STATE_WORKING</code>, <code>TASK_STATE_COMPLETED</code>, <code>TASK_STATE_FAILED</code> and <code>TASK_STATE_CANCELED</code>. The wire types come from the <code>a2a-lf</code> crate. <code>message.role</code> is <code>ROLE_USER</code> or <code>ROLE_AGENT</code>; a missing or unspecified role is -32602 <code>message.role is required</code> (<code>src/a2a.rs:555</code>). A completed task carries the stored memory receipt as an artifact and <code>metadata.storage</code> <code>ai-memory-inbox</code>.</p>
+<h3 id="get-well-known-agent-card-json"><code>GET /.well-known/agent-card.json</code></h3>
+<p><strong>Purpose</strong>: The daemon&#x27;s A2A agent card. It is NOT public: it sits behind the same authentication as the other routes. The card URL comes from <code>AI_MEMORY_PUBLIC_URL</code>, or the daemon&#x27;s own scheme and bind address; the <code>Host</code> and <code>X-Forwarded-Proto</code> headers are never consulted.</p>
 <p><strong>Parameters</strong></p>
 <p>None.</p>
 <p><strong>Request</strong></p>
@@ -701,237 +255,96 @@ data: {&quot;...wake metadata...&quot;}
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
 <p>The card fields beyond the URL come from the <code>a2a-lf</code> crate types; the example shows only the fields this repository sets deliberately.</p>
-<h3 id="post-apiv1actionsidtransition"><code>POST /api/v1/actions/{id}/transition</code></h3>
-<!-- src: src/handlers/coordination.rs:129 (handler), src/handlers/coordination.rs:51 (ActionTransitionRequest) -->
-
+<h3 id="post-api-v1-actions-id-transition"><code>POST /api/v1/actions/{id}/transition</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_action_transition</code>.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>id</code></td>
-<td>string (path)</td>
-<td>yes</td>
-<td>Action id.</td>
-</tr>
-<tr>
-<td><code>to</code></td>
-<td>string</td>
-<td>yes</td>
-<td>Target state.</td>
-</tr>
-<tr>
-<td><code>claimed_by</code></td>
-<td>string</td>
-<td>no</td>
-<td>Claiming agent.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>id</code></td><td>string (path)</td><td>yes</td><td>Action id.</td></tr>
+<tr><td><code>to</code></td><td>string</td><td>yes</td><td>Target state.</td></tr>
+<tr><td><code>claimed_by</code></td><td>string</td><td>no</td><td>Claiming agent.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/actions/&lt;action-id&gt;/transition&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;to&quot;:&quot;claimed&quot;,&quot;claimed_by&quot;:&quot;ai:agent-a&quot;}'
+  -d &#x27;{&quot;to&quot;:&quot;claimed&quot;,&quot;claimed_by&quot;:&quot;ai:agent-a&quot;}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;action&quot;: {&quot;id&quot;: &quot;&lt;action-id&gt;&quot;, &quot;state&quot;: &quot;claimed&quot;}}
 </code></pre>
 <p><strong>Errors</strong></p>
-<ul>
-<li>400 <code>invalid action state: &lt;state&gt;</code>.</li>
-<li>202 with <code>quorum_met: false</code> when federation quorum is not reached; the local write is NOT rolled back (ADR-0001).</li>
-</ul>
+<ul><li>400 <code>invalid action state: &lt;state&gt;</code>.</li><li>202 with <code>quorum_met: false</code> when federation quorum is not reached; the local write is NOT rolled back (ADR-0001).</li></ul>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="post-apiv1signals"><code>POST /api/v1/signals</code></h3>
-<!-- src: src/handlers/coordination.rs:263 (handler), src/handlers/coordination.rs:65 (SendSignalRequest) -->
-
+<h3 id="post-api-v1-signals"><code>POST /api/v1/signals</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_signal_send</code>. The sender is the authenticated caller and the signal is signed with the daemon keypair before insert.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>namespace</code></td>
-<td>string</td>
-<td>yes</td>
-<td>Namespace.</td>
-</tr>
-<tr>
-<td><code>subject</code></td>
-<td>string</td>
-<td>no</td>
-<td>Subject.</td>
-</tr>
-<tr>
-<td><code>to_agent</code></td>
-<td>string</td>
-<td>no</td>
-<td>Recipient; omit to broadcast.</td>
-</tr>
-<tr>
-<td><code>body</code></td>
-<td>object</td>
-<td>no</td>
-<td>JSON body.</td>
-</tr>
-<tr>
-<td><code>signal_type</code></td>
-<td>string</td>
-<td>no</td>
-<td><code>authorize</code>, <code>notify</code>, <code>request</code>, <code>response</code> or <code>broadcast</code>.</td>
-</tr>
-<tr>
-<td><code>in_reply_to</code></td>
-<td>string</td>
-<td>no</td>
-<td>Signal being answered.</td>
-</tr>
-<tr>
-<td><code>correlation_id</code></td>
-<td>string</td>
-<td>no</td>
-<td>Thread id.</td>
-</tr>
-<tr>
-<td><code>reference_ids</code></td>
-<td>array of string</td>
-<td>no</td>
-<td>Related ids.</td>
-</tr>
-<tr>
-<td><code>ttl_secs</code></td>
-<td>integer</td>
-<td>no</td>
-<td>Time to live.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>namespace</code></td><td>string</td><td>yes</td><td>Namespace.</td></tr>
+<tr><td><code>subject</code></td><td>string</td><td>no</td><td>Subject.</td></tr>
+<tr><td><code>to_agent</code></td><td>string</td><td>no</td><td>Recipient; omit to broadcast.</td></tr>
+<tr><td><code>body</code></td><td>object</td><td>no</td><td>JSON body.</td></tr>
+<tr><td><code>signal_type</code></td><td>string</td><td>no</td><td><code>authorize</code>, <code>notify</code>, <code>request</code>, <code>response</code> or <code>broadcast</code>.</td></tr>
+<tr><td><code>in_reply_to</code></td><td>string</td><td>no</td><td>Signal being answered.</td></tr>
+<tr><td><code>correlation_id</code></td><td>string</td><td>no</td><td>Thread id.</td></tr>
+<tr><td><code>reference_ids</code></td><td>array of string</td><td>no</td><td>Related ids.</td></tr>
+<tr><td><code>ttl_secs</code></td><td>integer</td><td>no</td><td>Time to live.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/signals&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;namespace&quot;:&quot;team/alpha&quot;,&quot;to_agent&quot;:&quot;ai:agent-b&quot;,&quot;signal_type&quot;:&quot;request&quot;,&quot;subject&quot;:&quot;review please&quot;}'
+  -d &#x27;{&quot;namespace&quot;:&quot;team/alpha&quot;,&quot;to_agent&quot;:&quot;ai:agent-b&quot;,&quot;signal_type&quot;:&quot;request&quot;,&quot;subject&quot;:&quot;review please&quot;}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;id&quot;: &quot;&lt;signal-id&gt;&quot;, &quot;signal&quot;: {&quot;id&quot;: &quot;&lt;signal-id&gt;&quot;, &quot;namespace&quot;: &quot;team/alpha&quot;}}
 </code></pre>
 <p><strong>Errors</strong></p>
-<ul>
-<li>400 for an unknown <code>signal_type</code> (#3226).</li>
-<li>202 with <code>quorum_met: false</code> when federation quorum is not reached (no rollback).</li>
-</ul>
+<ul><li>400 for an unknown <code>signal_type</code> (#3226).</li><li>202 with <code>quorum_met: false</code> when federation quorum is not reached (no rollback).</li></ul>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="post-apiv1checkpointsidresolve"><code>POST /api/v1/checkpoints/{id}/resolve</code></h3>
-<!-- src: src/handlers/coordination.rs:780 (handler), src/handlers/coordination.rs:103 (CheckpointResolveHttpRequest) -->
-
-<p><strong>Purpose</strong>: HTTP form of <code>memory_checkpoint_resolve</code>. The resolver is the node principal and the resolution is signed with the daemon's active keypair.</p>
+<h3 id="post-api-v1-checkpoints-id-resolve"><code>POST /api/v1/checkpoints/{id}/resolve</code></h3>
+<p><strong>Purpose</strong>: HTTP form of <code>memory_checkpoint_resolve</code>. The resolver is the node principal and the resolution is signed with the daemon&#x27;s active keypair.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>id</code></td>
-<td>string (path)</td>
-<td>yes</td>
-<td>Checkpoint id.</td>
-</tr>
-<tr>
-<td><code>state</code></td>
-<td>string</td>
-<td>yes</td>
-<td><code>resolved</code> or <code>rejected</code>.</td>
-</tr>
-<tr>
-<td><code>resolved_by</code></td>
-<td>string</td>
-<td>no</td>
-<td>Claim; must match the node principal.</td>
-</tr>
-<tr>
-<td><code>resolution</code></td>
-<td>object</td>
-<td>no</td>
-<td>Resolution body.</td>
-</tr>
-<tr>
-<td><code>resolution_note</code></td>
-<td>string</td>
-<td>no</td>
-<td>Note.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>id</code></td><td>string (path)</td><td>yes</td><td>Checkpoint id.</td></tr>
+<tr><td><code>state</code></td><td>string</td><td>yes</td><td><code>resolved</code> or <code>rejected</code>.</td></tr>
+<tr><td><code>resolved_by</code></td><td>string</td><td>no</td><td>Claim; must match the node principal.</td></tr>
+<tr><td><code>resolution</code></td><td>object</td><td>no</td><td>Resolution body.</td></tr>
+<tr><td><code>resolution_note</code></td><td>string</td><td>no</td><td>Note.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/checkpoints/&lt;checkpoint-id&gt;/resolve&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;state&quot;:&quot;resolved&quot;,&quot;resolution_note&quot;:&quot;approved&quot;}'
+  -d &#x27;{&quot;state&quot;:&quot;resolved&quot;,&quot;resolution_note&quot;:&quot;approved&quot;}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;checkpoint&quot;: {&quot;id&quot;: &quot;&lt;checkpoint-id&gt;&quot;, &quot;state&quot;: &quot;resolved&quot;}, &quot;attest_level&quot;: &quot;&lt;level&gt;&quot;}
 </code></pre>
 <p><strong>Errors</strong></p>
-<ul>
-<li>400 for a malformed <code>resolved_by</code>.</li>
-<li>403 <code>acting_identity_mismatch</code> when <code>resolved_by</code> differs from the node principal.</li>
-<li>202 with <code>quorum_met: false</code> when federation quorum is not reached.</li>
-<li>Receiving peers enforce <code>AI_MEMORY_FED_REQUIRE_CHECKPOINT_SIG</code> (#2391).</li>
-</ul>
+<ul><li>400 for a malformed <code>resolved_by</code>.</li><li>403 <code>acting_identity_mismatch</code> when <code>resolved_by</code> differs from the node principal.</li><li>202 with <code>quorum_met: false</code> when federation quorum is not reached.</li><li>Receiving peers enforce <code>AI_MEMORY_FED_REQUIRE_CHECKPOINT_SIG</code> (#2391).</li></ul>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="post-apiv1capture_turn"><code>POST /api/v1/capture_turn</code></h3>
-<!-- src: src/handlers/capture_turn.rs:111 -->
-
+<h3 id="post-api-v1-capture_turn"><code>POST /api/v1/capture_turn</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_capture_turn</code>, with the same body fields. Returns a write receipt.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>(body)</code></td>
-<td>object</td>
-<td>yes</td>
-<td>Same fields as <code>memory_capture_turn</code>.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>(body)</code></td><td>object</td><td>yes</td><td>Same fields as <code>memory_capture_turn</code>.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/capture_turn&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;host_session_id&quot;:&quot;&lt;session-id&gt;&quot;,&quot;host_turn_index&quot;:1,&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;hello&quot;}'
+  -d &#x27;{&quot;host_session_id&quot;:&quot;&lt;session-id&gt;&quot;,&quot;host_turn_index&quot;:1,&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;hello&quot;}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;memory_id&quot;: &quot;&lt;memory-id&gt;&quot;, &quot;dedup_hit&quot;: false, &quot;layer&quot;: &quot;L4&quot;, &quot;agent_id&quot;: &quot;ai:agent-a&quot;, &quot;attest_level&quot;: &quot;self_signed&quot;, &quot;elapsed_ms&quot;: 4}
@@ -940,46 +353,21 @@ data: {&quot;...wake metadata...&quot;}
 <p>As <code>memory_capture_turn</code>, for example <code>HOST_PUBKEY_NOT_ENROLLED</code> for an unenrolled host key.</p>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="post-apiv1share"><code>POST /api/v1/share</code></h3>
-<!-- src: src/handlers/share.rs:50 (handler), src/handlers/share.rs:26 (ShareBody) -->
-
+<h3 id="post-api-v1-share"><code>POST /api/v1/share</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_share</code>.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>source_memory_id</code></td>
-<td>string</td>
-<td>yes</td>
-<td>Memory to copy.</td>
-</tr>
-<tr>
-<td><code>target_agent_id</code></td>
-<td>string</td>
-<td>yes</td>
-<td>Recipient.</td>
-</tr>
-<tr>
-<td><code>why_trace</code></td>
-<td>string</td>
-<td>conditional</td>
-<td>Required when <code>AI_MEMORY_REQUIRE_WHY_TRACE=1</code>.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>source_memory_id</code></td><td>string</td><td>yes</td><td>Memory to copy.</td></tr>
+<tr><td><code>target_agent_id</code></td><td>string</td><td>yes</td><td>Recipient.</td></tr>
+<tr><td><code>why_trace</code></td><td>string</td><td>conditional</td><td>Required when <code>AI_MEMORY_REQUIRE_WHY_TRACE=1</code>.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/share&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;source_memory_id&quot;:&quot;&lt;memory-id&gt;&quot;,&quot;target_agent_id&quot;:&quot;ai:agent-b&quot;}'
+  -d &#x27;{&quot;source_memory_id&quot;:&quot;&lt;memory-id&gt;&quot;,&quot;target_agent_id&quot;:&quot;ai:agent-b&quot;}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;shared_memory_id&quot;: &quot;&lt;memory-id&gt;&quot;, &quot;source_memory_id&quot;: &quot;&lt;memory-id&gt;&quot;, &quot;target_agent_id&quot;: &quot;ai:agent-b&quot;, &quot;from_agent_id&quot;: &quot;ai:agent-a&quot;}
@@ -988,40 +376,20 @@ data: {&quot;...wake metadata...&quot;}
 <p>A caller acting for another agent is refused by the identity check (#3379). An unknown source memory is <code>source memory &lt;id&gt; not found</code>.</p>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="post-apiv1quotastatus"><code>POST /api/v1/quota/status</code></h3>
-<!-- src: src/handlers/admin.rs:830 (handler), src/handlers/admin.rs:816 (QuotaStatusBody) -->
-
+<h3 id="post-api-v1-quota-status"><code>POST /api/v1/quota/status</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_quota_status</code>.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>agent_id</code></td>
-<td>string</td>
-<td>no</td>
-<td>Must be the caller unless the caller is an admin.</td>
-</tr>
-<tr>
-<td><code>namespace</code></td>
-<td>string</td>
-<td>no</td>
-<td>Namespace filter.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>agent_id</code></td><td>string</td><td>no</td><td>Must be the caller unless the caller is an admin.</td></tr>
+<tr><td><code>namespace</code></td><td>string</td><td>no</td><td>Namespace filter.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/quota/status&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;agent_id&quot;:&quot;ai:agent-a&quot;}'
+  -d &#x27;{&quot;agent_id&quot;:&quot;ai:agent-a&quot;}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;agent_id&quot;: &quot;ai:agent-a&quot;, &quot;namespace&quot;: &quot;global&quot;, &quot;quota&quot;: {}}
@@ -1030,46 +398,21 @@ data: {&quot;...wake metadata...&quot;}
 <p>403 when a non-admin asks about another agent (#2138). Omitting <code>agent_id</code> returns the full table and is admin-gated.</p>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="post-apiv1agents"><code>POST /api/v1/agents</code></h3>
-<!-- src: src/handlers/admin.rs:112 (handler), src/handlers/namespace.rs:1281 (RegisterAgentBody) -->
-
+<h3 id="post-api-v1-agents"><code>POST /api/v1/agents</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_agent_register</code>.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>agent_id</code></td>
-<td>string</td>
-<td>yes</td>
-<td>Agent identity.</td>
-</tr>
-<tr>
-<td><code>agent_type</code></td>
-<td>string</td>
-<td>yes</td>
-<td><code>human</code>, <code>system</code> or <code>ai:&lt;name&gt;</code>.</td>
-</tr>
-<tr>
-<td><code>capabilities</code></td>
-<td>array of string</td>
-<td>no</td>
-<td>Capability tags.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>agent_id</code></td><td>string</td><td>yes</td><td>Agent identity.</td></tr>
+<tr><td><code>agent_type</code></td><td>string</td><td>yes</td><td><code>human</code>, <code>system</code> or <code>ai:&lt;name&gt;</code>.</td></tr>
+<tr><td><code>capabilities</code></td><td>array of string</td><td>no</td><td>Capability tags.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/agents&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;agent_id&quot;:&quot;ai:agent-a&quot;,&quot;agent_type&quot;:&quot;ai:example&quot;,&quot;capabilities&quot;:[&quot;coder&quot;]}'
+  -d &#x27;{&quot;agent_id&quot;:&quot;ai:agent-a&quot;,&quot;agent_type&quot;:&quot;ai:example&quot;,&quot;capabilities&quot;:[&quot;coder&quot;]}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;registered&quot;: true, &quot;agent_id&quot;: &quot;ai:agent-a&quot;, &quot;agent_type&quot;: &quot;ai:example&quot;, &quot;capabilities&quot;: [&quot;coder&quot;]}
@@ -1078,9 +421,7 @@ data: {&quot;...wake metadata...&quot;}
 <p>400 for an invalid <code>agent_id</code> or <code>agent_type</code> (<code>validate_agent_id</code>, <code>validate_agent_type</code>).</p>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="get-apiv1agents"><code>GET /api/v1/agents</code></h3>
-<!-- src: src/handlers/admin.rs:754 -->
-
+<h3 id="get-api-v1-agents"><code>GET /api/v1/agents</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_agent_list</code>. Admin only.</p>
 <p><strong>Parameters</strong></p>
 <p>None.</p>
@@ -1095,227 +436,115 @@ data: {&quot;...wake metadata...&quot;}
 <p>403 for a non-admin caller (<code>require_admin</code>, #946).</p>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>). Admin required.</p>
-<h3 id="put-apiv1agentsidpubkey"><code>PUT /api/v1/agents/{id}/pubkey</code></h3>
-<!-- src: src/handlers/admin.rs:462 (handler), src/handlers/namespace.rs:1244 (BindAgentPubkeyBody) -->
-
+<h3 id="put-api-v1-agents-id-pubkey"><code>PUT /api/v1/agents/{id}/pubkey</code></h3>
 <p><strong>Purpose</strong>: Bind an Ed25519 public key to an agent so its writes become attributable. Needs a single-use challenge from the challenge route and a proof of possession.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>id</code></td>
-<td>string (path)</td>
-<td>yes</td>
-<td>Agent id.</td>
-</tr>
-<tr>
-<td><code>pubkey_b64</code></td>
-<td>string</td>
-<td>yes</td>
-<td>Ed25519 public key, 32 bytes, base64.</td>
-</tr>
-<tr>
-<td><code>nonce</code></td>
-<td>string</td>
-<td>yes</td>
-<td>Nonce from the challenge response. An empty nonce fails closed.</td>
-</tr>
-<tr>
-<td><code>proof_b64</code></td>
-<td>string</td>
-<td>yes</td>
-<td>Signature over the challenge by the matching private key.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>id</code></td><td>string (path)</td><td>yes</td><td>Agent id.</td></tr>
+<tr><td><code>pubkey_b64</code></td><td>string</td><td>yes</td><td>Ed25519 public key, 32 bytes, base64.</td></tr>
+<tr><td><code>nonce</code></td><td>string</td><td>yes</td><td>Nonce from the challenge response. An empty nonce fails closed.</td></tr>
+<tr><td><code>proof_b64</code></td><td>string</td><td>yes</td><td>Signature over the challenge by the matching private key.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X PUT &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/agents/&lt;agent-id&gt;/pubkey&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;pubkey_b64&quot;:&quot;&lt;public-key&gt;&quot;,&quot;nonce&quot;:&quot;&lt;nonce&gt;&quot;,&quot;proof_b64&quot;:&quot;&lt;proof&gt;&quot;}'
+  -d &#x27;{&quot;pubkey_b64&quot;:&quot;&lt;public-key&gt;&quot;,&quot;nonce&quot;:&quot;&lt;nonce&gt;&quot;,&quot;proof_b64&quot;:&quot;&lt;proof&gt;&quot;}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;bound&quot;: true, &quot;agent_id&quot;: &quot;&lt;agent-id&gt;&quot;}
 </code></pre>
 <p><strong>Errors</strong></p>
-<p>Refusals, in gate order: the caller must be a valid bind principal, then input validation, then the proof gate. The proof is accepted only for first bootstrap or a same-key reassertion; a different replacement key goes through the lineage succession path (<code>ai-memory identity succeed</code>). The response field names are defined in <code>src/handlers/admin.rs</code>; confirm against a live response.</p>
+<p>Refusals, in gate order:</p>
+<ul><li>403 when the caller is not an admin bound to its key (the bind principal check).</li><li>400 <code>{&quot;error&quot;: &quot;&lt;reason&gt;&quot;}</code> when the agent id or <code>pubkey_b64</code> fails validation.</li><li>403 <code>pubkey bind refused: binding authorization failed</code> for every proof failure: unknown, expired or consumed nonce, a nonce issued for another agent or key, or a bad signature. The wire does not say which check failed; the nonce is consumed either way.</li><li>403 with the same message when the agent already has a different key: the proof is accepted only for first bootstrap or a same-key reassertion, and a replacement key goes through the lineage succession path (<code>ai-memory identity succeed</code>).</li><li>500 on a storage error.</li></ul>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="post-apiv1agentsidpubkeychallenge"><code>POST /api/v1/agents/{id}/pubkey/challenge</code></h3>
-<!-- src: src/handlers/admin.rs:704 (handler), src/handlers/namespace.rs:1275 (BindAgentPubkeyChallengeBody) -->
-
+<h3 id="post-api-v1-agents-id-pubkey-challenge"><code>POST /api/v1/agents/{id}/pubkey/challenge</code></h3>
 <p><strong>Purpose</strong>: Issue a single-use challenge for binding a public key.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>id</code></td>
-<td>string (path)</td>
-<td>yes</td>
-<td>Agent id.</td>
-</tr>
-<tr>
-<td><code>pubkey_b64</code></td>
-<td>string</td>
-<td>yes</td>
-<td>Public key about to be bound.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>id</code></td><td>string (path)</td><td>yes</td><td>Agent id.</td></tr>
+<tr><td><code>pubkey_b64</code></td><td>string</td><td>yes</td><td>Public key about to be bound.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/agents/&lt;agent-id&gt;/pubkey/challenge&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;pubkey_b64&quot;:&quot;&lt;public-key&gt;&quot;}'
+  -d &#x27;{&quot;pubkey_b64&quot;:&quot;&lt;public-key&gt;&quot;}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
-<pre><code class="language-json">{&quot;nonce&quot;: &quot;&lt;nonce&gt;&quot;, &quot;challenge&quot;: &quot;&lt;challenge&gt;&quot;}
+<pre><code class="language-json">{&quot;agent_id&quot;: &quot;&lt;agent-id&gt;&quot;, &quot;pubkey_b64&quot;: &quot;&lt;public-key&gt;&quot;, &quot;nonce&quot;: &quot;&lt;nonce&gt;&quot;, &quot;expires_at&quot;: &quot;&lt;rfc3339&gt;&quot;, &quot;transcript_b64&quot;: &quot;&lt;base64 transcript to sign&gt;&quot;}
 </code></pre>
+<p>The signer signs the bytes of <code>transcript_b64</code> (URL-safe base64, no padding) and sends the signature as <code>proof_b64</code> with this <code>nonce</code> to <code>PUT /api/v1/agents/{id}/pubkey</code>.</p>
 <p><strong>Errors</strong></p>
-<p>The bind principal is checked first. The response field names are defined in <code>src/handlers/admin.rs</code>; confirm against a live response.</p>
+<ul><li>403 when the caller is not an admin bound to its key (checked first).</li><li>400 <code>{&quot;error&quot;: &quot;&lt;reason&gt;&quot;}</code> when the agent id or <code>pubkey_b64</code> fails validation.</li><li>500 when the challenge cannot be stored.</li></ul>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="post-apiv1agentsidapi-key"><code>POST /api/v1/agents/{id}/api-key</code></h3>
-<!-- src: src/handlers/agent_api_key.rs:1173 (handler), src/handlers/agent_api_key.rs:528 (MintApiKeyBody) -->
-
-<p><strong>Purpose</strong>: Mint a per-agent API key, or bind an operator-supplied token's digest. Admin only. The token is returned exactly once.</p>
+<h3 id="post-api-v1-agents-id-api-key"><code>POST /api/v1/agents/{id}/api-key</code></h3>
+<p><strong>Purpose</strong>: Mint a per-agent API key, or bind an operator-supplied token&#x27;s digest. Admin only. The token is returned exactly once.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>id</code></td>
-<td>string (path)</td>
-<td>yes</td>
-<td>Registered agent id.</td>
-</tr>
-<tr>
-<td><code>token</code></td>
-<td>string</td>
-<td>no</td>
-<td>Operator-supplied token, at least 32 bytes. Absent means a fresh token is minted server-side. Only its sha256 is stored.</td>
-</tr>
-<tr>
-<td><code>approve_pending_id</code></td>
-<td>string</td>
-<td>no</td>
-<td>Apply a previously queued mint.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>id</code></td><td>string (path)</td><td>yes</td><td>Registered agent id.</td></tr>
+<tr><td><code>token</code></td><td>string</td><td>no</td><td>Operator-supplied token, at least 32 bytes. Absent means a fresh token is minted server-side. Only its sha256 is stored.</td></tr>
+<tr><td><code>approve_pending_id</code></td><td>string</td><td>no</td><td>Apply a previously queued mint.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/agents/&lt;agent-id&gt;/api-key&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{}'
+  -d &#x27;{}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
-<pre><code class="language-json">{&quot;agent_id&quot;: &quot;&lt;agent-id&gt;&quot;, &quot;token&quot;: &quot;&lt;returned-once&gt;&quot;}
+<p>A server-side mint (no <code>token</code> in the body) returns <code>token</code> and <code>note</code>; a bind of an operator-supplied token returns the same object without them.</p>
+<pre><code class="language-json">{&quot;agent_id&quot;: &quot;&lt;agent-id&gt;&quot;, &quot;bound&quot;: true, &quot;key_fingerprint&quot;: &quot;&lt;first-12-hex-of-sha256&gt;&quot;, &quot;effective&quot;: &quot;immediately&quot;, &quot;token&quot;: &quot;&lt;returned-once&gt;&quot;, &quot;note&quot;: &quot;this token is returned exactly once and is never stored in raw form; only its sha256 digest is persisted. Capture it now or mint another.&quot;}
+</code></pre>
+<p>When governance requires a second approver the request is queued:</p>
+<pre><code class="language-json">{&quot;agent_id&quot;: &quot;&lt;agent-id&gt;&quot;, &quot;status&quot;: &quot;pending_approval&quot;, &quot;pending_id&quot;: &quot;&lt;pending-id&gt;&quot;, &quot;reason&quot;: &quot;&lt;reason&gt;&quot;, &quot;empties_registry&quot;: false, &quot;message&quot;: &quot;&lt;how to approve&gt;&quot;}
 </code></pre>
 <p><strong>Errors</strong></p>
-<p>Checks run in this order: admin (generic 403); agent id validity (400); key-bound admin (#8535); a protected transport, meaning loopback or in-process TLS (403 <code>TRANSPORT_REFUSAL</code>); body parse (an unknown field gives 400); rate limit of 10 per 60 seconds per admin (429 with <code>Retry-After: 60</code>); the target must be registered (404 <code>TARGET_NOT_REGISTERED</code>); a supplied token shorter than 32 bytes (400 <code>TOKEN_TOO_SHORT</code> with <code>min_token_bytes</code>). When governance requires approval the request is queued and 202 is returned.</p>
+<p>Checks run in this order. Every error body is <code>{&quot;error&quot;: &quot;&lt;wire string&gt;&quot;}</code> unless noted.</p>
+<ul><li>403: the caller is not an admin (generic refusal).</li><li>400: the agent id is invalid.</li><li>403: the admin is not key-bound (#8535).</li><li>403 <code>credential_transport_not_confidential</code>: the transport is not protected (loopback or in-process TLS).</li><li>400 <code>invalid request body</code>: the body does not parse, or has an unknown field. The body is never echoed.</li><li>429 <code>rate_limited</code> with <code>Retry-After: 60</code>: more than 10 mints per 60 seconds from one admin.</li><li>404 <code>agent_not_registered</code>: the target agent is not registered.</li><li>400 <code>token too short</code> with <code>min_token_bytes: 32</code>: a supplied token shorter than 32 bytes.</li><li>409 <code>api_key_already_bound</code> with <code>key_fingerprint</code>: the supplied token is already bound to a different agent. The other agent is never named.</li><li>202: the request is queued for approval (body above).</li></ul>
 <p><strong>Auth</strong></p>
-<p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>). Admin required, over a protected transport. The response is sent with <code>Cache-Control: no-store</code>. The audit record never holds the raw token. The exact response field names are set in <code>src/handlers/agent_api_key.rs</code>.</p>
-<h3 id="post-apiv1agentsidapi-keyrevoke"><code>POST /api/v1/agents/{id}/api-key/revoke</code></h3>
-<!-- src: src/handlers/agent_api_key.rs:1435 (handler), src/handlers/agent_api_key.rs:556 (RevokeApiKeyBody) -->
-
+<p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>). Admin required, over a protected transport. The response is sent with <code>Cache-Control: no-store</code>. The audit record never holds the raw token.</p>
+<h3 id="post-api-v1-agents-id-api-key-revoke"><code>POST /api/v1/agents/{id}/api-key/revoke</code></h3>
 <p><strong>Purpose</strong>: Revoke every API key bound to an agent, immediately or through the approval gate. Admin only. Unlike mint, revoke does not require the target to be registered.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>id</code></td>
-<td>string (path)</td>
-<td>yes</td>
-<td>Agent id.</td>
-</tr>
-<tr>
-<td><code>approve_pending_id</code></td>
-<td>string</td>
-<td>no</td>
-<td>Apply a previously queued revoke. The body accepts no other field.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>id</code></td><td>string (path)</td><td>yes</td><td>Agent id.</td></tr>
+<tr><td><code>approve_pending_id</code></td><td>string</td><td>no</td><td>Apply a previously queued revoke. The body accepts no other field.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/agents/&lt;agent-id&gt;/api-key/revoke&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{}'
+  -d &#x27;{}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
-<pre><code class="language-json">{&quot;agent_id&quot;: &quot;&lt;agent-id&gt;&quot;, &quot;revoked&quot;: true}
+<pre><code class="language-json">{&quot;agent_id&quot;: &quot;&lt;agent-id&gt;&quot;, &quot;revoked&quot;: true, &quot;bindings_removed&quot;: 1, &quot;effective&quot;: &quot;immediately&quot;}
 </code></pre>
+<p>A revoke that would remove the last enrolled key, or that governance sends for approval, is queued and answered with 202 and the same <code>pending_approval</code> object as the mint route, with <code>empties_registry</code> set when it would empty the registry.</p>
 <p><strong>Errors</strong></p>
-<p>The agent id is validated first; an unknown body field is a 400; a non-admin is refused. A header-claimed admin is not verified (#8535). The exact response field names are set in <code>src/handlers/agent_api_key.rs</code>.</p>
+<ul><li>403: the caller is not an admin, or is a header-claimed admin that is not key-bound (#8535).</li><li>400: the agent id is invalid.</li><li>400 <code>invalid request body</code>: an unknown body field or a body that does not parse.</li><li>409 <code>revoke_would_empty_registry</code>: an approved revoke that would now empty the enrolled registry at apply time.</li><li>409 <code>pending_action_already_decided</code>: the <code>approve_pending_id</code> row was already decided.</li><li>500: the enrolled key set could not be read; the revoke is refused rather than guessed.</li></ul>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>). Admin required. The request carries no secret.</p>
-<h3 id="get-apiv1pending"><code>GET /api/v1/pending</code></h3>
-<!-- src: src/handlers/governance.rs:49 (handler), src/handlers/governance.rs:34 (PendingListQuery) -->
-
+<h3 id="get-api-v1-pending"><code>GET /api/v1/pending</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_pending_list</code>.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>status</code></td>
-<td>string (query)</td>
-<td>no</td>
-<td>Status filter.</td>
-</tr>
-<tr>
-<td><code>namespace</code></td>
-<td>string (query)</td>
-<td>no</td>
-<td>Namespace filter.</td>
-</tr>
-<tr>
-<td><code>limit</code></td>
-<td>integer (query)</td>
-<td>no</td>
-<td>Default 100, capped at 1000.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>status</code></td><td>string (query)</td><td>no</td><td>Status filter.</td></tr>
+<tr><td><code>namespace</code></td><td>string (query)</td><td>no</td><td>Namespace filter.</td></tr>
+<tr><td><code>limit</code></td><td>integer (query)</td><td>no</td><td>Default 100, capped at 1000.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X GET &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/pending?status=pending&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot;
@@ -1327,86 +556,48 @@ data: {&quot;...wake metadata...&quot;}
 <p>403 from the identity check (#2096). Rows are post-filtered to the requester (#958).</p>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="post-apiv1pendingidapprove"><code>POST /api/v1/pending/{id}/approve</code></h3>
-<!-- src: src/handlers/governance.rs:190 (handler) -->
-
+<h3 id="post-api-v1-pending-id-approve"><code>POST /api/v1/pending/{id}/approve</code></h3>
 <p><strong>Purpose</strong>: Approve a pending governance action over HTTP. Requires the approval HMAC.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>id</code></td>
-<td>string (path)</td>
-<td>yes</td>
-<td>Pending id.</td>
-</tr>
-<tr>
-<td><code>approvals</code></td>
-<td>array of object</td>
-<td>no</td>
-<td>Optional R40 signatures <code>[{"pubkey":"&lt;b64&gt;","signature":"&lt;b64&gt;"}]</code>.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>id</code></td><td>string (path)</td><td>yes</td><td>Pending id.</td></tr>
+<tr><td><code>approvals</code></td><td>array of object</td><td>no</td><td>Optional R40 signatures <code>[{&quot;pubkey&quot;:&quot;&lt;b64&gt;&quot;,&quot;signature&quot;:&quot;&lt;b64&gt;&quot;}]</code>.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/pending/&lt;pending-id&gt;/approve&quot; \
   -H &quot;X-Agent-Id: &lt;approver-id&gt;&quot; \
   -H &quot;X-AI-Memory-Timestamp: &lt;epoch-seconds&gt;&quot; \
   -H &quot;X-AI-Memory-Signature: sha256=&lt;hex&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{}'
+  --data-binary @&lt;body-file&gt;
 </code></pre>
+<p>The signature covers the exact body bytes, so the body is sent from a file with <code>--data-binary</code>: <code>-d</code> strips newlines and carriage returns and the server would then hash different bytes than the signer did.</p>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;approved&quot;: true, &quot;id&quot;: &quot;&lt;pending-id&gt;&quot;}
 </code></pre>
 <p><strong>Errors</strong></p>
-<ul>
-<li>A non-empty body that is not JSON is refused before the HMAC is checked (#8546, #8563).</li>
-<li>Missing or invalid signature: refused.</li>
-<li>202 while a signed quorum is unmet.</li>
-<li>403 and 404 for refused or unknown rows.</li>
-</ul>
+<ul><li>A non-empty body that is not JSON is refused before the HMAC is checked (#8546, #8563).</li><li>Missing or invalid signature: refused.</li><li>202 while a signed quorum is unmet.</li><li>403 and 404 for refused or unknown rows.</li></ul>
 <p><strong>Auth</strong></p>
 <p>Requires an HMAC signature: <code>X-AI-Memory-Signature: sha256=&lt;hex&gt;</code> and <code>X-AI-Memory-Timestamp: &lt;epoch-seconds&gt;</code>, plus <code>X-Agent-Id: &lt;approver&gt;</code>. The key is the server-wide <code>[hooks.subscription] hmac_secret</code>; when it is unset every request is refused. The signature layout is described under <code>POST /api/v1/approvals/{pending_id}</code>. Under identity enforcement the signing approver must also be the credential-bound principal (#8495).</p>
-<h3 id="post-apiv1pendingidreject"><code>POST /api/v1/pending/{id}/reject</code></h3>
-<!-- src: src/handlers/governance.rs:549 (handler) -->
-
+<h3 id="post-api-v1-pending-id-reject"><code>POST /api/v1/pending/{id}/reject</code></h3>
 <p><strong>Purpose</strong>: Reject a pending governance action over HTTP. Requires the approval HMAC.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>id</code></td>
-<td>string (path)</td>
-<td>yes</td>
-<td>Pending id.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>id</code></td><td>string (path)</td><td>yes</td><td>Pending id.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/pending/&lt;pending-id&gt;/reject&quot; \
   -H &quot;X-Agent-Id: &lt;approver-id&gt;&quot; \
   -H &quot;X-AI-Memory-Timestamp: &lt;epoch-seconds&gt;&quot; \
   -H &quot;X-AI-Memory-Signature: sha256=&lt;hex&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{}'
+  --data-binary @&lt;body-file&gt;
 </code></pre>
+<p>The signature covers the exact body bytes, so the body is sent from a file with <code>--data-binary</code>: <code>-d</code> strips newlines and carriage returns and the server would then hash different bytes than the signer did.</p>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;rejected&quot;: true, &quot;id&quot;: &quot;&lt;pending-id&gt;&quot;}
 </code></pre>
@@ -1414,93 +605,43 @@ data: {&quot;...wake metadata...&quot;}
 <p>As approve: non-JSON body refused first, signature required, 400 for an invalid id, 403 and 404 for refused or unknown rows.</p>
 <p><strong>Auth</strong></p>
 <p>Requires an HMAC signature: <code>X-AI-Memory-Signature: sha256=&lt;hex&gt;</code> and <code>X-AI-Memory-Timestamp: &lt;epoch-seconds&gt;</code>, plus <code>X-Agent-Id: &lt;approver&gt;</code>. The key is the server-wide <code>[hooks.subscription] hmac_secret</code>; when it is unset every request is refused. The signature layout is described under <code>POST /api/v1/approvals/{pending_id}</code>. Under identity enforcement the signing approver must also be the credential-bound principal (#8495).</p>
-<h3 id="post-apiv1approvalspending_id"><code>POST /api/v1/approvals/{pending_id}</code></h3>
-<!-- src: src/handlers/approvals.rs:572 (handler), src/handlers/approvals.rs:62 (ApprovalRequestBody) -->
-
+<h3 id="post-api-v1-approvals-pending_id"><code>POST /api/v1/approvals/{pending_id}</code></h3>
 <p><strong>Purpose</strong>: The signed approval endpoint: approve or deny a pending action with an HMAC-signed request.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>pending_id</code></td>
-<td>string (path)</td>
-<td>yes</td>
-<td>Pending id.</td>
-</tr>
-<tr>
-<td><code>decision</code></td>
-<td>string</td>
-<td>yes</td>
-<td><code>approve</code> or <code>deny</code>.</td>
-</tr>
-<tr>
-<td><code>remember</code></td>
-<td>string</td>
-<td>no</td>
-<td><code>once</code> (default) or <code>session</code>. <code>forever</code> is a 400 (#3394).</td>
-</tr>
-<tr>
-<td><code>approvals</code></td>
-<td>array of object</td>
-<td>no</td>
-<td>R40 signatures <code>{pubkey, signature}</code>.</td>
-</tr>
-<tr>
-<td><code>X-AI-Memory-Signature</code></td>
-<td>header</td>
-<td>yes</td>
-<td><code>sha256=&lt;hex&gt;</code>.</td>
-</tr>
-<tr>
-<td><code>X-AI-Memory-Timestamp</code></td>
-<td>header</td>
-<td>yes</td>
-<td>Unix epoch seconds, within 300 seconds in the past and 60 seconds in the future.</td>
-</tr>
-<tr>
-<td><code>X-Agent-Id</code></td>
-<td>header</td>
-<td>yes</td>
-<td>The approver.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>pending_id</code></td><td>string (path)</td><td>yes</td><td>Pending id.</td></tr>
+<tr><td><code>decision</code></td><td>string</td><td>yes</td><td><code>approve</code> or <code>deny</code>.</td></tr>
+<tr><td><code>remember</code></td><td>string</td><td>no</td><td><code>once</code> (default) or <code>session</code>. <code>forever</code> is a 400 (#3394).</td></tr>
+<tr><td><code>approvals</code></td><td>array of object</td><td>no</td><td>R40 signatures <code>{pubkey, signature}</code>.</td></tr>
+<tr><td><code>X-AI-Memory-Signature</code></td><td>header</td><td>yes</td><td><code>sha256=&lt;hex&gt;</code>.</td></tr>
+<tr><td><code>X-AI-Memory-Timestamp</code></td><td>header</td><td>yes</td><td>Unix epoch seconds, within 300 seconds in the past and 60 seconds in the future.</td></tr>
+<tr><td><code>X-Agent-Id</code></td><td>header</td><td>yes</td><td>The approver.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/approvals/&lt;pending-id&gt;&quot; \
   -H &quot;X-Agent-Id: &lt;approver-id&gt;&quot; \
   -H &quot;X-AI-Memory-Timestamp: &lt;epoch-seconds&gt;&quot; \
   -H &quot;X-AI-Memory-Signature: sha256=&lt;hex&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;decision&quot;:&quot;approve&quot;,&quot;remember&quot;:&quot;once&quot;}'
+  --data-binary @&lt;body-file&gt;
 </code></pre>
+<p>The signature covers the exact body bytes, so the body is sent from a file with <code>--data-binary</code>: <code>-d</code> strips newlines and carriage returns and the server would then hash different bytes than the signer did.</p>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;approved&quot;: true, &quot;id&quot;: &quot;&lt;pending-id&gt;&quot;}
 </code></pre>
+<p><strong>Signing</strong></p>
+<p><code>X-AI-Memory-Signature</code> is <code>sha256=</code> followed by the lowercase hex HMAC-SHA256 of the string <code>&lt;timestamp&gt;.POST.&lt;n&gt;:&lt;pending_id&gt;@&lt;m&gt;:&lt;approver&gt;.&lt;body&gt;</code>, where <code>&lt;timestamp&gt;</code> is the <code>X-AI-Memory-Timestamp</code> value, <code>&lt;n&gt;</code> and <code>&lt;m&gt;</code> are the byte lengths of the pending id and of the approver id, <code>&lt;approver&gt;</code> is the <code>X-Agent-Id</code> value and <code>&lt;body&gt;</code> is the exact request body. The HMAC key is the SHA-256 digest of the server-wide <code>[hooks.subscription] hmac_secret</code>. A signature over the older layout <code>&lt;timestamp&gt;.POST.&lt;pending_id&gt;.&lt;body&gt;</code> does not bind the approver and is refused with <code>legacy_unbound_approver</code> (#8495). Each signature is accepted once.</p>
 <p><strong>Errors</strong></p>
-<ul>
-<li>401: missing or invalid signature, no server HMAC secret, stale timestamp, or a replayed nonce (single use within 300 seconds); <code>legacy_unbound_approver</code> for a v1 signature.</li>
-<li>400: invalid body, invalid id, <code>remember=forever</code>, a non-UTF-8 or repeated <code>X-Agent-Id</code> header (#9616).</li>
-<li>202 <code>{approved: false, status: "pending", ...}</code> while a signed quorum is unmet.</li>
-<li>403 <code>signed_approval_rejected</code> for a refused signature quorum.</li>
-<li>500 <code>approved but execution failed</code> when the approved action fails to run.</li>
-</ul>
+<ul><li>401: missing or invalid signature, no server HMAC secret, stale timestamp, or a replayed nonce (single use within 300 seconds); <code>legacy_unbound_approver</code> for a v1 signature.</li><li>400: invalid body, invalid id, <code>remember=forever</code>, a non-UTF-8 or repeated <code>X-Agent-Id</code> header (#9616).</li><li>202 <code>{approved: false, status: &quot;pending&quot;, ...}</code> while a signed quorum is unmet.</li><li>403 <code>signed_approval_rejected</code> for a refused signature quorum.</li><li>500 <code>approved but execution failed</code> when the approved action fails to run.</li></ul>
 <p><strong>Auth</strong></p>
 <p>Requires an HMAC signature: <code>X-AI-Memory-Signature: sha256=&lt;hex&gt;</code> and <code>X-AI-Memory-Timestamp: &lt;epoch-seconds&gt;</code>, plus <code>X-Agent-Id: &lt;approver&gt;</code>. The key is the server-wide <code>[hooks.subscription] hmac_secret</code>; when it is unset every request is refused. The signature layout is described under <code>POST /api/v1/approvals/{pending_id}</code>. Under identity enforcement the signing approver must also be the credential-bound principal (#8495).</p>
 <p>Signature layout (version 2, #8495): HMAC-SHA256 keyed on the SHA-256 of <code>[hooks.subscription] hmac_secret</code>, over the string</p>
 <pre><code class="language-text">&lt;timestamp&gt;.&lt;METHOD&gt;.&lt;n&gt;:&lt;pending_id&gt;@&lt;m&gt;:&lt;X-Agent-Id&gt;.&lt;body&gt;
 </code></pre>
 <p>where <code>&lt;n&gt;</code> and <code>&lt;m&gt;</code> are the decimal byte lengths of <code>pending_id</code> and the approver id (#8546). The postgres backend dispatches through the storage abstraction layer (#1618).</p>
-<h3 id="get-apiv1approvalsstream"><code>GET /api/v1/approvals/stream</code></h3>
-<!-- src: src/handlers/approvals.rs:1159 -->
-
+<h3 id="get-api-v1-approvals-stream"><code>GET /api/v1/approvals/stream</code></h3>
 <p><strong>Purpose</strong>: Server-sent events for approval activity: <code>approval_requested</code> and <code>approval_decided</code>. Filtered to the tenant of the <code>X-Agent-Id</code> captured when the stream opened.</p>
 <p><strong>Parameters</strong></p>
 <p>None.</p>
@@ -1518,152 +659,69 @@ data: {&quot;...&quot;: &quot;...&quot;}
 <p>403 from the identity check when the stream opens (#2154). A keepalive comment is sent every 15 seconds.</p>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>). Behind the API key middleware only.</p>
-<h3 id="post-apiv1syncpush"><code>POST /api/v1/sync/push</code></h3>
-<!-- src: src/handlers/federation_receive.rs:2578 (handler), :2325 (SyncPushBody) -->
-
+<h3 id="post-api-v1-sync-push"><code>POST /api/v1/sync/push</code></h3>
 <p><strong>Purpose</strong>: Federation: a peer pushes memories, links and deletions to this node. Used by <code>ai-memory sync-daemon</code>; not for agents.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>sender_agent_id</code></td>
-<td>string</td>
-<td>yes</td>
-<td>Claimed id of the pushing peer; attested against the <code>x-peer-id</code> header (#238).</td>
-</tr>
-<tr>
-<td><code>sender_clock</code></td>
-<td>object</td>
-<td>no</td>
-<td>Vector clock; used for skew detection.</td>
-</tr>
-<tr>
-<td><code>sender_wall_clock</code></td>
-<td>string</td>
-<td>no</td>
-<td>RFC 3339; observability only.</td>
-</tr>
-<tr>
-<td><code>sender_policy_seq</code></td>
-<td>integer</td>
-<td>no</td>
-<td>Governance policy sequence; a push behind the receiver's policy is refused (#1947).</td>
-</tr>
-<tr>
-<td><code>memories, links, deletions</code></td>
-<td>arrays</td>
-<td>no</td>
-<td>The data. Field details are in <code>SyncPushBody</code>.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>sender_agent_id</code></td><td>string</td><td>yes</td><td>Claimed id of the pushing peer; attested against the <code>x-peer-id</code> header (#238).</td></tr>
+<tr><td><code>sender_clock</code></td><td>object</td><td>no</td><td>Vector clock; used for skew detection.</td></tr>
+<tr><td><code>sender_wall_clock</code></td><td>string</td><td>no</td><td>RFC 3339; observability only.</td></tr>
+<tr><td><code>sender_policy_seq</code></td><td>integer</td><td>no</td><td>Governance policy sequence; a push behind the receiver&#x27;s policy is refused (#1947).</td></tr>
+<tr><td><code>memories, links, deletions</code></td><td>arrays</td><td>no</td><td>The data. Field details are in <code>SyncPushBody</code>.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/sync/push&quot; \
   -H &quot;X-Peer-Id: &lt;peer-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;sender_agent_id&quot;:&quot;&lt;peer-id&gt;&quot;,&quot;memories&quot;:[],&quot;links&quot;:[],&quot;deletions&quot;:[]}'
+  -d &#x27;{&quot;sender_agent_id&quot;:&quot;&lt;peer-id&gt;&quot;,&quot;memories&quot;:[],&quot;links&quot;:[],&quot;deletions&quot;:[]}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
-<pre><code class="language-json">{&quot;applied&quot;: 0}
+<pre><code class="language-json">{&quot;applied&quot;: 0, &quot;deleted&quot;: 0, &quot;archived&quot;: 0, &quot;restored&quot;: 0, &quot;links_applied&quot;: 0, &quot;pendings_applied&quot;: 0, &quot;pending_decisions_applied&quot;: 0, &quot;signals_applied&quot;: 0, &quot;action_transitions_applied&quot;: 0, &quot;checkpoints_applied&quot;: 0, &quot;checkpoints_conflicted&quot;: 0, &quot;namespace_meta_applied&quot;: 0, &quot;namespace_meta_cleared&quot;: 0, &quot;namespace_meta_refused&quot;: 0, &quot;noop&quot;: 0, &quot;merge_barrier_dropped&quot;: 0, &quot;skipped&quot;: 0, &quot;quota_refused&quot;: 0, &quot;attestation_rejections&quot;: [], &quot;dry_run&quot;: false, &quot;receiver_agent_id&quot;: &quot;&lt;receiver-id&gt;&quot;, &quot;receiver_clock&quot;: {}, &quot;durability_class&quot;: &quot;&lt;class&gt;&quot;, &quot;fsync&quot;: &quot;&lt;mode&gt;&quot;}
 </code></pre>
+<p>Every count is per lane. <code>durability_class</code> and <code>fsync</code> come from the write receipt (<code>src/write_receipt.rs</code>); <code>quorum_acks</code> and <code>quorum_n</code> are added when the push fanned out to a quorum. The postgres receiver also returns <code>unsupported_on_postgres</code> (0: every lane round-trips through the storage layer, #3075), <code>storage_backend: &quot;postgres&quot;</code> and a <code>note</code>.</p>
 <p><strong>Errors</strong></p>
-<p>Per-message signature failure, a peer identity mismatch or a stale policy is refused. The postgres receiver reports <code>unsupported_on_postgres</code> counts for the collections it does not apply. The response keys are set by <code>sync_push_write</code>; confirm against a live response.</p>
+<ul><li>400 for a malformed body (<code>malformed sync_push body: ...</code>), an invalid <code>sender_agent_id</code>, or a collection over the daemon&#x27;s maximum page size (<code>sync_push limited to N &lt;collection&gt; per request</code>).</li><li>401 <code>x_peer_id_not_in_allowlist</code> when the peer is not in the allowlist.</li><li>429 <code>QUOTA_EXCEEDED</code> with <code>x-quota-reset-at</code> and <code>x-quota-limit</code> headers; rows applied before the refusal stay committed and are counted in <code>applied_before_refusal</code>.</li><li>500 <code>durability receipt unavailable; write may have completed</code> when the write landed but its receipt could not be built.</li><li>A per-message signature failure, a peer identity mismatch or a stale policy is refused before any write.</li></ul>
 <p><strong>Auth</strong></p>
 <p>Federation peer authentication: mutual TLS plus the <code>X-Peer-Id</code> cross-check, and per-message Ed25519 signatures. Returns a write receipt. See <a href="security.html">Security</a>.</p>
-<h3 id="get-apiv1syncsince"><code>GET /api/v1/sync/since</code></h3>
-<!-- src: src/handlers/federation_sync_since.rs:350 (handler), src/handlers/federation_receive.rs:2546 (SyncSinceQuery) -->
-
+<h3 id="get-api-v1-sync-since"><code>GET /api/v1/sync/since</code></h3>
 <p><strong>Purpose</strong>: Federation: a peer pulls changes made after a point in time.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>since</code></td>
-<td>string (query)</td>
-<td>yes</td>
-<td>Return rows with <code>updated_at</code> after this time.</td>
-</tr>
-<tr>
-<td><code>limit</code></td>
-<td>integer (query)</td>
-<td>no</td>
-<td>Default 500.</td>
-</tr>
-<tr>
-<td><code>peer</code></td>
-<td>string (query)</td>
-<td>no</td>
-<td>Peer id.</td>
-</tr>
-<tr>
-<td><code>after_seq</code></td>
-<td>integer (query)</td>
-<td>no</td>
-<td>Sequence cursor (#9082); a negative or malformed value is a 400.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>since</code></td><td>string (query)</td><td>no</td><td>RFC 3339. Return rows with <code>updated_at</code> after this time; absent means a full snapshot.</td></tr>
+<tr><td><code>limit</code></td><td>integer (query)</td><td>no</td><td>Default 500, clamped to the daemon&#x27;s maximum page size (default 1000).</td></tr>
+<tr><td><code>peer</code></td><td>string (query)</td><td>no</td><td>Peer id.</td></tr>
+<tr><td><code>after_seq</code></td><td>integer (query)</td><td>no</td><td>Sequence cursor (#9082); a negative or malformed value is a 400.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/sync/since?since=2026-01-01T00:00:00Z&amp;limit=100&quot; \
   -H &quot;X-Peer-Id: &lt;peer-id&gt;&quot;
 </code></pre>
 <p><strong>Response</strong></p>
-<pre><code class="language-json">{&quot;memories&quot;: [], &quot;links&quot;: []}
+<pre><code class="language-json">{&quot;count&quot;: 0, &quot;limit&quot;: 100, &quot;updated_since&quot;: &quot;2026-01-01T00:00:00Z&quot;, &quot;earliest_updated_at&quot;: null, &quot;latest_updated_at&quot;: null, &quot;next_since&quot;: null, &quot;memories&quot;: [], &quot;rewind_intents&quot;: [], &quot;fleet_record_stops&quot;: [], &quot;excluded_for_scope&quot;: 0, &quot;excluded_for_scope_private&quot;: 0, &quot;scope_status&quot;: &quot;scoped&quot;}
 </code></pre>
+<p><code>next_since</code> is the cursor for the next pull. With <code>after_seq</code> the page also carries <code>after_seq</code>, <code>next_seq</code> and <code>seq_epoch</code>, and <code>next_since</code> is null. <code>scope_status</code> is <code>scoped</code>, <code>legacy_bypass</code>, or, for a refused pull that returns an empty page, <code>outbound_scope_deny</code> or <code>no_allowlist_default_deny</code>.</p>
 <p><strong>Errors</strong></p>
-<p>400 for a bad <code>after_seq</code>. The request signature covers method, path and query (#1031); the client certificate is cross-checked against <code>X-Peer-Id</code> (#2045). The response keys are set in <code>federation_sync_since.rs</code>; confirm against a live response.</p>
+<ul><li>400 when <code>since</code> is not an RFC 3339 timestamp (the error names the <code>since</code> parameter).</li><li>400 when <code>after_seq</code> is negative or not a decimal integer (the error names the <code>after_seq</code> parameter).</li><li>400 for a malformed <code>X-Agent-Id</code> header, or when <code>peer</code> or <code>X-Agent-Id</code> names a peer other than the authenticated one.</li><li>Refused when the request signature (over method, path and query, #1031) does not verify or the client certificate does not match <code>X-Peer-Id</code> (#2045).</li><li>500 on a storage error.</li></ul>
 <p><strong>Auth</strong></p>
 <p>Federation peer authentication, as for <code>POST /api/v1/sync/push</code>.</p>
-<h3 id="post-apiv1memory_subscription_replay"><code>POST /api/v1/memory_subscription_replay</code></h3>
-<!-- src: src/handlers/route_1111.rs:1891 -->
-
+<h3 id="post-api-v1-memory_subscription_replay"><code>POST /api/v1/memory_subscription_replay</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_subscription_replay</code>.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>subscription_id</code></td>
-<td>string</td>
-<td>yes</td>
-<td>Subscription id.</td>
-</tr>
-<tr>
-<td><code>since</code></td>
-<td>string</td>
-<td>yes</td>
-<td>RFC 3339 inclusive lower bound.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>subscription_id</code></td><td>string</td><td>yes</td><td>Subscription id.</td></tr>
+<tr><td><code>since</code></td><td>string</td><td>yes</td><td>RFC 3339 inclusive lower bound.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/memory_subscription_replay&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;subscription_id&quot;:&quot;&lt;subscription-id&gt;&quot;,&quot;since&quot;:&quot;2026-01-01T00:00:00Z&quot;}'
+  -d &#x27;{&quot;subscription_id&quot;:&quot;&lt;subscription-id&gt;&quot;,&quot;since&quot;:&quot;2026-01-01T00:00:00Z&quot;}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;subscription_id&quot;: &quot;&lt;subscription-id&gt;&quot;, &quot;count&quot;: 0, &quot;events&quot;: []}
@@ -1672,40 +730,20 @@ data: {&quot;...&quot;: &quot;...&quot;}
 <p>403 for a subscription the caller does not own (#1115).</p>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="post-apiv1memory_subscription_dlq_list"><code>POST /api/v1/memory_subscription_dlq_list</code></h3>
-<!-- src: src/handlers/route_1111.rs:1929 -->
-
+<h3 id="post-api-v1-memory_subscription_dlq_list"><code>POST /api/v1/memory_subscription_dlq_list</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_subscription_dlq_list</code>.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>subscription_id</code></td>
-<td>string</td>
-<td>no</td>
-<td>Subscription id.</td>
-</tr>
-<tr>
-<td><code>limit</code></td>
-<td>integer</td>
-<td>no</td>
-<td>Maximum rows.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>subscription_id</code></td><td>string</td><td>no</td><td>Subscription id.</td></tr>
+<tr><td><code>limit</code></td><td>integer</td><td>no</td><td>Maximum rows.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/memory_subscription_dlq_list&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;limit&quot;:50}'
+  -d &#x27;{&quot;limit&quot;:50}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;count&quot;: 0, &quot;limit&quot;: 50, &quot;entries&quot;: []}
@@ -1714,70 +752,40 @@ data: {&quot;...&quot;: &quot;...&quot;}
 <p>Non-admin callers see only their own rows (#1118).</p>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
-<h3 id="post-apiv1memory_swarm_rewind"><code>POST /api/v1/memory_swarm_rewind</code></h3>
-<!-- src: src/handlers/swarm_rewind_http.rs:113 -->
-
+<h3 id="post-api-v1-memory_swarm_rewind"><code>POST /api/v1/memory_swarm_rewind</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_swarm_rewind</code>: the same JSON body.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>(body)</code></td>
-<td>object</td>
-<td>yes</td>
-<td>Same fields as <code>memory_swarm_rewind</code>.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>(body)</code></td><td>object</td><td>yes</td><td>Same fields as <code>memory_swarm_rewind</code>.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/memory_swarm_rewind&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;to&quot;:&quot;&lt;root-memory-id&gt;&quot;,&quot;dry_run&quot;:true}'
+  -d &#x27;{&quot;to&quot;:&quot;&lt;root-memory-id&gt;&quot;,&quot;dry_run&quot;:true}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;root_id&quot;: &quot;&lt;root-memory-id&gt;&quot;, &quot;dry_run&quot;: true, &quot;descendants_total&quot;: 0}
 </code></pre>
 <p><strong>Errors</strong></p>
-<p>403 for a non-admin caller. The issuer recorded in the signed event is the admin gate's resolved principal.</p>
+<p>403 for a non-admin caller. The issuer recorded in the signed event is the admin gate&#x27;s resolved principal.</p>
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>). Admin required.</p>
-<h3 id="post-apiv1memory_check_agent_action"><code>POST /api/v1/memory_check_agent_action</code></h3>
-<!-- src: src/handlers/route_1111.rs:1993 -->
-
+<h3 id="post-api-v1-memory_check_agent_action"><code>POST /api/v1/memory_check_agent_action</code></h3>
 <p><strong>Purpose</strong>: HTTP form of <code>memory_check_agent_action</code>. Writes one <code>governance.check</code> audit row per call.</p>
 <p><strong>Parameters</strong></p>
 <table>
-<thead>
-<tr>
-<th>Name</th>
-<th>Type</th>
-<th>Required</th>
-<th>Description</th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
 <tbody>
-<tr>
-<td><code>(body)</code></td>
-<td>object</td>
-<td>yes</td>
-<td>Same fields as <code>memory_check_agent_action</code>.</td>
-</tr>
-</tbody>
-</table>
+<tr><td><code>(body)</code></td><td>object</td><td>yes</td><td>Same fields as <code>memory_check_agent_action</code>.</td></tr>
+</tbody></table>
 <p><strong>Request</strong></p>
 <pre><code class="language-bash">curl -X POST &quot;https://&lt;host&gt;:&lt;port&gt;/api/v1/memory_check_agent_action&quot; \
   -H &quot;X-Agent-Id: &lt;agent-id&gt;&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;kind&quot;:&quot;command&quot;,&quot;command&quot;:&quot;ls&quot;}'
+  -d &#x27;{&quot;kind&quot;:&quot;command&quot;,&quot;command&quot;:&quot;ls&quot;}&#x27;
 </code></pre>
 <p><strong>Response</strong></p>
 <pre><code class="language-json">{&quot;decision&quot;: &quot;Allow&quot;, &quot;kind&quot;: &quot;command&quot;, &quot;agent_id&quot;: &quot;ai:agent-a&quot;}
@@ -1787,67 +795,6 @@ data: {&quot;...&quot;: &quot;...&quot;}
 <p><strong>Auth</strong></p>
 <p>Send <code>X-Agent-Id: &lt;agent-id&gt;</code> for the caller identity. When the daemon runs with an API key, also send it as <code>X-API-Key: &lt;api-key&gt;</code> or <code>Authorization: Bearer &lt;token&gt;</code> (placeholders only; see <a href="security.html">Security</a>).</p>
 </main>
-<footer>
-  <p>ai-memory v1.0.0 · Apache 2.0 · A2A flows in <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/handlers/">src/handlers/</a> (notify/inbox) + <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/src/subscriptions.rs">subscriptions.rs</a> (webhooks)</p>
-  <p style="margin-top:.5rem"><a href="../">← Back to ai-memory</a> · <a href="../at-a-glance.html">Atlas</a> · <a href="../data-flow.html">Data flow</a> · <a href="../encryption.html">Encryption</a></p>
-</footer>
-
-
-<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
-  <div class="am-legal-head">
-    <span class="am-legal-title">Legal &amp; Disclosures</span>
-    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
-  </div>
-  <div class="am-legal-grid">
-    <div class="am-legal-col">
-      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
-      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
-    </div>
-    <div class="am-legal-col">
-      <h5>2. Limitation of Liability, Data Loss/Destruction, Lawful Use &amp; Indemnification (Apache-2.0 &sect;&sect;8&ndash;9)</h5>
-      <p>To the maximum extent permitted by applicable law, in no event and under no legal theory (whether in tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, goodwill, business interruption, system failure, security breach, or any <strong>data loss, data corruption, data erasure, or data destruction</strong> — arising out of or relating to the use, inability to use, or reliance on the software, automated AI agent actions, or documentation, even if advised of the possibility of such damages. By downloading, deploying, or using ai-memory, you assume <strong>sole and full responsibility</strong> for testing, validating, securing, backing up, operating, and ensuring the strictly <strong>lawful use</strong> of every deployment in compliance with all applicable laws and regulations, and — to the fullest extent permitted by applicable law — you agree to <strong>indemnify, defend, and hold harmless</strong> AlphaOne LLC, its officers, affiliates, contributors, and maintainers from and against any claims, damages, liabilities, losses, and expenses arising out of your use, misuse, deployment, data loss or destruction, or violation of applicable law.</p>
-    </div>
-    <div class="am-legal-col">
-      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
-      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
-    </div>
-    <div class="am-legal-col">
-      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
-      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
-    </div>
-    <div class="am-legal-col">
-      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
-      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
-    </div>
-    <div class="am-legal-col">
-      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
-      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
-    </div>
-  </div>
-  <div class="am-legal-foot">
-    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
-    <span class="am-legal-links">
-      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
-      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
-      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
-      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
-    </span>
-  </div>
-</div></section>
-
-<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
-<script>
-(function(){
-  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
-  var b=document.getElementById('am-themetog');
-  if(!b)return;
-  b.addEventListener('click',function(){
-    var c=document.documentElement.getAttribute('data-theme');
-    var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
-    document.documentElement.setAttribute('data-theme',n);
-    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
-  });
-})();
-</script>
+<footer>Generated from <code>docs/a2a/http-routes.md</code> by <code>scripts/render-a2a-docs.py</code>; edit the Markdown, not this page.</footer>
 </body>
 </html>

@@ -1,3 +1,7 @@
+---
+published: false
+---
+
 # Wiring any agent to A2A
 
 A vendor-neutral recipe for connecting an agent to ai-memory so it can send and receive messages. Three runtime shapes follow; pick the one your agent matches. Reference for every command is in [CLI verbs](cli-verbs.md), [MCP tools](mcp-tools.md) and [HTTP routes](http-routes.md). Back to the [overview](index.md).

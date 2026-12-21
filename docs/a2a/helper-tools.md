@@ -1,3 +1,7 @@
+---
+published: false
+---
+
 # A2A helper tools
 
 > **Status: planned interface.** The helper tools are being moved into this repository as a Python package, `tools/a2a/`, by issue #10784 (a separate change). Until that package and its `tools/a2a/README.md` merge, this page describes the agreed design and is not a reference for shipped behaviour. The coverage gate will require one documented section per helper tool as soon as helper tools appear in the manifest. The built-in surfaces in the [reference pages](index.md) are available today and are the supported way to send and receive.

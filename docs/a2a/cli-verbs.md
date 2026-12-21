@@ -1,3 +1,7 @@
+---
+published: false
+---
+
 # A2A CLI verbs reference
 
 Every command-line verb of the agent-to-agent family. Global flags such as `--db`, `--agent-id` and `--json` are described in the main CLI reference. See [MCP tools](mcp-tools.md), [HTTP routes](http-routes.md) and [Security](security.md).
@@ -131,9 +135,346 @@ Invalid ids or types are refused; `bind-api-key` refuses an argv token and a re-
 
 Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
 
+#### `ai-memory agents list`
+
+<!-- src: src/cli/agents.rs:35 -->
+
+**Purpose**: List the registered agents. This is the default when `agents` is given no subcommand.
+
+**Parameters**
+
+None beyond the global flags.
+
+**Request**
+
+```bash
+ai-memory agents list
+```
+
+**Response**
+
+```text
+<n> registered agents, one line per agent (id, type, capabilities); or `no registered agents`.
+```
+
+**Errors**
+
+A database that cannot be opened is reported with its error.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory agents register`
+
+<!-- src: src/cli/agents.rs:37 -->
+
+**Purpose**: Register an agent id in the roster so it can bind keys and receive messages.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | yes | The agent id to register. |
+| `--agent-type` | string | yes | `human`, `system` or `ai:<name>`; any `ai:<name>` is accepted. |
+| `--capabilities` | comma list | no | Capability tags. Default: empty. |
+
+**Request**
+
+```bash
+ai-memory agents register --agent-id ai:agent-a --agent-type ai:example --capabilities coder
+```
+
+**Response**
+
+```text
+registered ai:agent-a (type=ai:example, capabilities=coder)
+With --json: {"registered":true,"id":...,"agent_id":...,"agent_type":...,"capabilities":[...]}
+```
+
+**Errors**
+
+An invalid agent id or agent type is refused with the validation error.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory agents bind-key`
+
+<!-- src: src/cli/agents.rs:63 -->
+
+**Purpose**: Bind an Ed25519 public key to a registered agent, with proof that the caller holds the private key. Bound keys are kept in the append-only key history.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | yes | A registered agent id. |
+| `--pubkey` | base64 | yes | The public key, base64 URL-safe without padding or standard. |
+| `--proof-file` | path | no | A JSON proof `{nonce, expires_at, signature_b64}` from an offline signer (see `bind-challenge`). Without it the local private key is used. |
+
+**Request**
+
+```bash
+ai-memory agents bind-key --agent-id ai:agent-a --pubkey <pubkey-b64>
+```
+
+**Response**
+
+```text
+bound pubkey for ai:agent-a
+With --json: {"bound":true,"agent_id":...,"agent_pubkey":...}
+```
+
+**Errors**
+
+Refused when the agent is not registered, when the local keypair is public-only (pass `--proof-file`), when the local private key does not match `--pubkey`, or when the proof does not verify. A different replacement key must go through `identity succeed`.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory agents bind-challenge`
+
+<!-- src: src/cli/agents.rs:91 -->
+
+**Purpose**: Issue a bind challenge for an offline signer: the nonce, its expiry and the exact transcript to sign for `bind-key --proof-file`.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | yes | A registered agent id. |
+| `--pubkey` | base64 | yes | The public key the proof will bind. |
+
+**Request**
+
+```bash
+ai-memory agents bind-challenge --agent-id ai:agent-a --pubkey <pubkey-b64>
+```
+
+**Response**
+
+```text
+nonce:         <nonce>
+expires_at:    <rfc3339>
+transcript_b64: <base64 bytes to sign>
+```
+
+**Errors**
+
+An invalid agent id or public key is refused with the validation error.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory agents revoke-subkey-cert`
+
+<!-- src: src/cli/agents.rs:105 -->
+
+**Purpose**: Revoke an enrolled sub-key certificate. One-way and idempotent.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--cert-id` | string | yes | The `b3:` certificate id. |
+
+**Request**
+
+```bash
+ai-memory agents revoke-subkey-cert --cert-id <b3-cert-id>
+```
+
+**Response**
+
+```text
+revoked subkey cert <id>
+or: subkey cert <id> was already revoked or is not enrolled
+With --json: {"revoked":bool,"cert_id":...}
+```
+
+**Errors**
+
+A database error is reported; an unknown id is not an error.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory agents revoke-key`
+
+<!-- src: src/cli/agents.rs:115 -->
+
+**Purpose**: Revoke the agent's bound public key. Idempotent. A later replacement must use lineage succession or guardian recovery.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | yes | an agent id (validated). |
+
+**Request**
+
+```bash
+ai-memory agents revoke-key --agent-id ai:agent-a
+```
+
+**Response**
+
+```text
+revoked pubkey for ai:agent-a
+With --json: {"revoked":true,"agent_id":...}
+```
+
+**Errors**
+
+An invalid agent id is refused with the validation error.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory agents bind-api-key`
+
+<!-- src: src/cli/agents.rs:133 -->
+
+**Purpose**: Bind an HTTP API key to an agent. The store keeps only `sha256(token)`; the daemon picks the binding up within its refresh window, with no restart.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | yes | an agent id (validated). |
+| `--token-file` | path | no | A 0600 file holding the token. The flag wins over `AI_MEMORY_AGENT_API_KEY_FILE`, which names the same kind of file. |
+| `--store-url` | URL | no | A remote store; needs a build with `--features sal`. |
+
+**Request**
+
+```bash
+ai-memory agents bind-api-key --agent-id ai:agent-a --token-file <path-to-0600-token-file>
+```
+
+**Response**
+
+```text
+bound api-key for ai:agent-a (sha256=<digest>); live within the daemon's refresh window (#3418)
+With --json: {"bound":true,"agent_id":...,"token_sha256":...}
+```
+
+**Errors**
+
+`--token` on the command line is refused, because argv is world-readable. Refused with no token file, with an empty token, with a token whose digest is already bound to a different agent, and with `--store-url` on a build without the `sal` feature. Re-binding the same token to the same agent is a no-op success.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory agents revoke-api-key`
+
+<!-- src: src/cli/agents.rs:178 -->
+
+**Purpose**: Revoke every API key bound to an agent.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | yes | an agent id (validated). |
+| `--store-url` | URL | no | A remote store; needs a build with `--features sal`. |
+
+**Request**
+
+```bash
+ai-memory agents revoke-api-key --agent-id ai:agent-a
+```
+
+**Response**
+
+```text
+revoked <n> api-key binding(s) for ai:agent-a; live within the daemon's refresh window (#3418)
+With --json: {"revoked":true,"agent_id":...,"bindings_removed":n}
+```
+
+**Errors**
+
+An invalid agent id, or `--store-url` on a build without the `sal` feature, is refused.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory agents enroll-subkey-cert`
+
+<!-- src: src/cli/agents.rs:210 -->
+
+**Purpose**: Enroll a sub-key certificate, verified under the principal's bound root key.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--file` | path | yes | A JSON certificate `{principal, instance_key_id, model_version_ref, not_before, not_after, cert_signature}`. |
+
+**Request**
+
+```bash
+ai-memory agents enroll-subkey-cert --file <cert.json>
+```
+
+**Response**
+
+```text
+enrolled sub-key cert <id> for <principal>
+With --json: {"enrolled":true,"id":...,"principal":...}
+```
+
+**Errors**
+
+`principal '<p>' has no bound root key` (run `agents bind-key` first); `cert verification failed: ...`; `cert file missing string field <k>`.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory agents subkey-certs`
+
+<!-- src: src/cli/agents.rs:217 -->
+
+**Purpose**: List enrolled sub-key certificates.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--principal` | string | no | Only this principal's certificates. |
+
+**Request**
+
+```bash
+ai-memory agents subkey-certs --principal ai:agent-a
+```
+
+**Response**
+
+```text
+<n> sub-key certificate(s), one line each; or `no sub-key certificates`.
+```
+
+**Errors**
+
+A database error is reported.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
 ### `ai-memory pending`
 
-<!-- src: src/cli/agents.rs:237 (PendingArgs), :243 (actions) -->
+<!-- src: src/cli/agents.rs:237 -->
+<!-- src: src/cli/agents.rs:243 -->
 
 **Purpose**: Review governance actions that wait for approval. CLI form of `memory_pending_list`, `memory_pending_approve` and `memory_pending_reject`.
 
@@ -169,11 +510,112 @@ An unknown id, a self-approval or an unmet quorum is refused with the error text
 
 Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
 
+#### `ai-memory pending list`
+
+<!-- src: src/cli/agents.rs:245 -->
+
+**Purpose**: List governance actions waiting for a decision.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--status` | string | no | Filter by status, for example `pending`. |
+| `--limit` | integer | no | Maximum rows. Default 100. |
+
+**Request**
+
+```bash
+ai-memory pending list --status pending
+```
+
+**Response**
+
+```text
+<n> pending action(s), one line each; or `no pending actions`.
+```
+
+**Errors**
+
+A database error is reported.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory pending approve`
+
+<!-- src: src/cli/agents.rs:252 -->
+
+**Purpose**: Approve a pending action; when the quorum is met the action is executed.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `id` | positional | yes | The pending action id. |
+| `--approval` | PUBKEY_B64:SIG_B64 | no | Repeatable. Required for a governance-escalated action (m-of-n quorum); each signature signs the approval bytes of this id. |
+
+**Request**
+
+```bash
+ai-memory pending approve <pending-id>
+```
+
+**Response**
+
+```text
+approved + executed: <id> (by <agent>)
+or: approval recorded: <id> (<votes>/<quorum> consensus, not yet met)
+or: signed approval recorded: <id> (<n>/<m> signers, quorum not yet met)
+```
+
+**Errors**
+
+An unknown id is refused as not found; a missing, forged or unenrolled signature is refused; an approval the governance rules reject prints the reason and exits 1.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory pending reject`
+
+<!-- src: src/cli/agents.rs:270 -->
+
+**Purpose**: Reject a pending action.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `id` | positional | yes | The pending action id. |
+
+**Request**
+
+```bash
+ai-memory pending reject <pending-id>
+```
+
+**Response**
+
+```text
+rejected: <id> (by <agent>)
+With --json: {"rejected":true,"id":...,"decided_by":...}
+```
+
+**Errors**
+
+`pending action not found or already decided: <id>` (exit 1); a rejection the governance rules refuse is reported with the reason.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
 ### `ai-memory identity`
 
 <!-- src: src/cli/identity.rs:139 -->
 
-**Purpose**: Manage an agent's local signing keys. The key directory is `--key-dir` or `AI_MEMORY_KEY_DIR`; the Linux default is under `~/.config/ai-memory/keys/`.
+**Purpose**: Manage an agent's local signing keys. The key directory is the global `--key-dir` flag or the key-directory environment variable (see [Configuration](configuration.md)); the Linux default is under `~/.config/ai-memory/keys/`. Each subcommand is described below.
 
 **Parameters**
 
@@ -212,7 +654,425 @@ generate prints the new key's public identity; private key files are written wit
 
 Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
 
-The flags of the lineage and recovery subcommands are defined in `src/cli/identity.rs`; run `ai-memory identity <subcommand> --help` for the exact set.
+#### `ai-memory identity hub-cache`
+
+<!-- src: src/cli/identity_hub_cache.rs:12 -->
+<!-- src: src/cli/identity.rs:156 -->
+
+**Purpose**: Write the public wake-hub allowlist cache. The snapshot is complete: a principal left out is revoked.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--include-agent` | agent id | no | Repeatable. Principals to keep; none revokes everyone. |
+| `--out` | path | yes | The cache file `wake-hub --allowlist` reads. Written atomically, mode 0600. |
+| `--store-url` | URL | no | Store to read; the standard store URL channels take precedence. |
+| `--daemon-producer` | flag | no | Also publish the `wake-hub-producer` row bound to this host's `daemon` public key. Omit it on the next refresh to revoke. |
+
+**Request**
+
+```bash
+ai-memory identity hub-cache --include-agent ai:agent-a --out <allowlist.json>
+```
+
+**Response**
+
+```text
+Nothing on stdout; the audited snapshot is written to --out.
+```
+
+**Errors**
+
+A reserved principal passed to `--include-agent` is refused, naming `--daemon-producer`; source, audit and write failures stop the run without publishing stale data.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md). The file holds public keys only.
+
+#### `ai-memory identity generate`
+
+<!-- src: src/cli/identity.rs:160 -->
+
+**Purpose**: Generate an Ed25519 keypair under the key directory (private 0600, public 0644).
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | no | The key's agent id. Default: the resolved agent id. |
+| `--force` | flag | no | Overwrite an existing keypair (a rotation with no lineage record). |
+
+**Request**
+
+```bash
+ai-memory identity generate --agent-id ai:agent-a
+```
+
+**Response**
+
+```text
+generated keypair for ai:agent-a
+  key_dir = <dir>
+  pub_b64 = <public key>
+With --force over an existing key: rotated keypair for ..., plus archived_prior_pub = <path>
+```
+
+**Errors**
+
+Refused when a keypair for the id exists and `--force` is not given.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md). Private key files never leave the key directory and are never printed.
+
+#### `ai-memory identity import`
+
+<!-- src: src/cli/identity.rs:183 -->
+
+**Purpose**: Import a keypair, or a public key alone, from raw 32-byte files.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | yes | The id to save the key under. |
+| `--pub` | path | yes | A 32-byte raw Ed25519 public key. |
+| `--priv` | path | no | A 32-byte raw Ed25519 private key; omit it to import a public-only key. |
+
+**Request**
+
+```bash
+ai-memory identity import --agent-id ai:agent-b --pub <agent-b.pub>
+```
+
+**Response**
+
+```text
+imported keypair for ai:agent-b, with key_dir and pub_b64 lines. Importing the identical key again is a no-op.
+```
+
+**Errors**
+
+Importing a different key over an existing one is refused: `refusing to overwrite existing keypair with a different key ... rotate via ai-memory identity succeed instead`.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md). Private key files never leave the key directory and are never printed.
+
+#### `ai-memory identity delegate`
+
+<!-- src: src/cli/identity.rs:203 -->
+<!-- src: src/cli/identity_delegate.rs:39 -->
+
+**Purpose**: Mint a scoped `a2a-hub/join/v1` delegation: a short-lived certificate, signed by the agent's enrolled key, that lets one fresh key join one named wake hub as this agent and do nothing else.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--store-url` | URL | no | Identity store; the standard channels take precedence. |
+| `--agent-id` | string | no | Default: the resolved agent id. |
+| `--scope` | string | no | Only `a2a-hub` is minted. Default `a2a-hub`. |
+| `--hub-id` | string | no | The hub the delegation is valid at. Default `ai-memory-wake-hub`. |
+| `--ttl-secs` | integer | no | Lifetime in seconds, bounded by the delegation maximum. Default 3600. |
+| `--out` | path | no | Bundle path. Default `<key-dir>/<agent-id>.a2a-hub.json`; always 0600. |
+
+**Request**
+
+```bash
+ai-memory identity delegate --agent-id ai:agent-a --hub-id ai-memory-wake-hub
+```
+
+**Response**
+
+```text
+minted a2a-hub delegation
+  agent:      <agent>
+  hub:        <hub>
+  scope:      a2a-hub
+  valid:      <not_before> .. <not_after>
+  bundle:     <path> (0600)
+```
+
+**Errors**
+
+An unknown scope is refused; `local key does not match the current enrolled delegation issuer`; a bundle path that is not 0600 is refused before the private key is written.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md). The bundle carries the delegated private key, never the enrolled one.
+
+#### `ai-memory identity list`
+
+<!-- src: src/cli/identity.rs:230 -->
+
+**Purpose**: List every keypair in the key directory. Private keys are never loaded.
+
+**Parameters**
+
+None beyond the global flags.
+
+**Request**
+
+```bash
+ai-memory identity list
+```
+
+**Response**
+
+```text
+<n> keypair(s) in <dir>, one line per id; or `no keypairs in <dir>`.
+```
+
+**Errors**
+
+An unreadable key directory is reported.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory identity export-pub`
+
+<!-- src: src/cli/identity.rs:235 -->
+
+**Purpose**: Print an agent's public key as URL-safe base64 without padding.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | yes | The key's agent id. |
+
+**Request**
+
+```bash
+ai-memory identity export-pub --agent-id ai:agent-a
+```
+
+**Response**
+
+```text
+<public key base64>
+```
+
+**Errors**
+
+A missing key for the id is reported.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory identity enroll-lineage`
+
+<!-- src: src/cli/identity.rs:246 -->
+
+**Purpose**: Enroll an identity lineage: the epoch-0 self-signed genesis record anchored in the agent's current keypair, stored with its signed-event witness. The agent must be registered first.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | no | Default: the resolved agent id. |
+| `--recovery-pubkey` | base64 | no | A recovery public key committed into the genesis record. |
+
+**Request**
+
+```bash
+ai-memory identity enroll-lineage --agent-id ai:agent-a
+```
+
+**Response**
+
+```text
+enrolled identity lineage for ai:agent-a (epoch 0)
+```
+
+**Errors**
+
+Refused when the agent is not registered or has no local keypair.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory identity succeed`
+
+<!-- src: src/cli/identity.rs:261 -->
+
+**Purpose**: Rotate the keypair with a signed succession: the retiring key signs the handoff before it is replaced, so the identity survives the rotation. Needs an enrolled lineage.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | no | Default: the resolved agent id. |
+
+**Request**
+
+```bash
+ai-memory identity succeed --agent-id ai:agent-a
+```
+
+**Response**
+
+```text
+The new head key is printed with its key_dir, pub_b64 and the archived prior public key.
+```
+
+**Errors**
+
+Refused when no lineage is enrolled.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md). Private key files never leave the key directory and are never printed.
+
+#### `ai-memory identity register-recovery-key`
+
+<!-- src: src/cli/identity.rs:271 -->
+
+**Purpose**: Register or replace the cold recovery public key by appending a self-succession record that carries the new commitment.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | no | Default: the resolved agent id. |
+| `--recovery-pubkey` | base64 | yes | The recovery public key. |
+
+**Request**
+
+```bash
+ai-memory identity register-recovery-key --recovery-pubkey <recovery-pub-b64>
+```
+
+**Response**
+
+```text
+The new head record is printed (head_pub_b64).
+```
+
+**Errors**
+
+Refused when no lineage is enrolled or the key does not decode.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory identity recover-prepare`
+
+<!-- src: src/cli/identity.rs:286 -->
+
+**Purpose**: Phase 1 of the M-of-N recovery: mint the recovery record that hands a lost head to a fresh key, and print the challenge each guardian signs offline.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | no | The identity being recovered. |
+| `--successor-pubkey` | base64 | yes | Public key of the fresh primary key. |
+| `--from-seq` | integer | no | Also date a suspected compromise from this witness sequence. |
+| `--recovery-pubkey` | base64 | no | Register a new recovery key on the fresh head. |
+
+**Request**
+
+```bash
+ai-memory identity recover-prepare --agent-id ai:agent-a --successor-pubkey <new-pub-b64>
+```
+
+**Response**
+
+```text
+  not_before   = <rfc3339>
+  challenge_b64 = <challenge>
+```
+
+**Errors**
+
+Refused when no lineage is enrolled or a key does not decode. Pass `not_before` unchanged to `recover`.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory identity sign-recovery`
+
+<!-- src: src/cli/identity.rs:308 -->
+
+**Purpose**: Guardian side of the recovery: sign the challenge with this guardian's key. Needs no database.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | no | The guardian's own key label. Default: the resolved agent id. |
+| `--challenge` | base64 | yes | The challenge from `recover-prepare`. |
+
+**Request**
+
+```bash
+ai-memory identity sign-recovery --agent-id ai:guardian-a --challenge <challenge-b64>
+```
+
+**Response**
+
+```text
+  <guardian_pubkey_b64>:<signature_b64>
+```
+
+**Errors**
+
+Refused when the guardian has no private key or the challenge does not decode.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md). Private key files never leave the key directory and are never printed.
+
+#### `ai-memory identity recover`
+
+<!-- src: src/cli/identity.rs:333 -->
+
+**Purpose**: Phase 2 of the recovery: verify the guardian quorum before any write, then install the fresh key and commit the lineage record, key history and attestation in one transaction.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--agent-id` | string | no | The identity being recovered. |
+| `--successor-pubkey` | base64 | yes | The same key given to `recover-prepare`. |
+| `--not-before` | RFC3339 | yes | The `not_before` value `recover-prepare` printed. |
+| `--from-seq` | integer | no | The same value given to `recover-prepare`, if any. |
+| `--recovery-pubkey` | base64 | no | The same value given to `recover-prepare`, if any. |
+| `--successor-key-id` | string | no | Key label holding the fresh keypair; by default the key directory is searched for it. |
+| `--verify-only` | flag | no | Always refused on recovery, with no change. |
+| `--attestation` | PUBKEY_B64:SIG_B64 | yes | Repeatable, once per guardian; M distinct enrolled guardians are needed. |
+
+**Request**
+
+```bash
+ai-memory identity recover --agent-id ai:agent-a --successor-pubkey <new-pub-b64> --not-before <rfc3339> --attestation <guardian-pub>:<sig> --attestation <guardian-pub>:<sig>
+```
+
+**Response**
+
+```text
+RECOVERED identity <id> to a fresh head via M-of-N guardian quorum (epoch <n>)
+  head_pub_b64 = <new public key>
+  archived_prior_pub = <path>
+With --json: {"recovered":true,"agent_id":...,"epoch":n,...,"guardians_presented":m}
+```
+
+**Errors**
+
+`no --attestation presented`; an unmet quorum, a forged or unenrolled guardian, `--verify-only`, or a missing fresh private key is refused before any database or anchor change.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md). Private key files never leave the key directory and are never printed.
 
 ### `ai-memory keys`
 
@@ -248,7 +1108,138 @@ status prints the state of the key set.
 
 **Errors**
 
-`prune` asks for confirmation unless `--yes` is given.
+`prune` only previews unless `--yes` is given; each subcommand's refusals are listed below.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory keys init`
+
+<!-- src: src/cli/keys.rs:31 -->
+
+**Purpose**: Create every key role the deployment needs that is absent, repair a role whose private half survives, and refuse before any write when a private half is lost. Prints what to back up and what to distribute.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--host` | string | no | Bind host the local TLS certificate must cover. |
+| `--dry-run` | flag | no | Print the plan without writing. |
+| `--recovery-key-out` | path | no | Create the deployment recovery keypair; its private half goes to this 0600 file, to be moved off the node. |
+
+**Request**
+
+```bash
+ai-memory keys init --dry-run
+```
+
+**Response**
+
+```text
+The plan per role, then the BACK UP and DISTRIBUTE lists; any role still missing is listed under STILL MISSING with the command that fixes it.
+```
+
+**Errors**
+
+Refused, before any write, when a private half is lost or a recovery key is already enrolled and `--recovery-key-out` is given.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md). Private key files never leave the key directory and are never printed.
+
+#### `ai-memory keys status`
+
+<!-- src: src/cli/keys.rs:48 -->
+
+**Purpose**: Show the state of every key role for the resolved agent id, what is missing, and the command that fixes it. Writes nothing.
+
+**Parameters**
+
+None beyond the global flags.
+
+**Request**
+
+```bash
+ai-memory keys status
+```
+
+**Response**
+
+```text
+One line per role with its state, and a `fix:` command for each missing role.
+```
+
+**Errors**
+
+A key registry on PostgreSQL needs a build with `sal-postgres`.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+#### `ai-memory keys recover`
+
+<!-- src: src/cli/keys.rs:52 -->
+
+**Purpose**: Restore a lost at-rest key from its recovery escrow with the off-node recovery private file. Sealed rows are untouched and open again once the key is back.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--recovery-key` | path | yes | The recovery private file `keys init --recovery-key-out` wrote (0600). A file only, never argv. |
+| `--agent` | string | no | The agent whose key to restore. Default: the resolved agent id. |
+
+**Request**
+
+```bash
+ai-memory keys recover --recovery-key <recovery-private-file>
+```
+
+**Response**
+
+```text
+keys recover: restored <key path> from its escrow; the rows sealed under it open again
+```
+
+**Errors**
+
+Refused when the file does not open the escrow or no escrow exists.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md). Private key files never leave the key directory and are never printed.
+
+#### `ai-memory keys prune`
+
+<!-- src: src/cli/keys.rs:62 -->
+
+**Purpose**: Preview orphan key files; nothing is deleted without `--yes`.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--dry-run` | flag | no | List candidates only. Conflicts with `--yes`. |
+| `--include-public-only` | flag | no | Also list enrolled public-only peer and guardian keys. |
+| `--yes` | flag | no | Remove the selected unregistered key files. |
+
+**Request**
+
+```bash
+ai-memory keys prune --dry-run
+```
+
+**Response**
+
+```text
+One line per candidate file; with `--yes`, one line per removed file.
+```
+
+**Errors**
+
+`key registry database does not exist; refusing key pruning`; `--dry-run` with `--yes` is refused by the argument parser.
 
 **Auth**
 
@@ -435,7 +1426,7 @@ Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGE
 |---|---|---|---|
 | `--peers` | string | yes | Comma list of peer URLs. |
 | `--interval` | integer | no | Seconds between passes, default 2, minimum 1. |
-| `--api-key` | string | no | Peer API key. This is a command-line secret and is visible in the process list; prefer the environment or a config file and see [Security](security.md). |
+| `--api-key` | string | no | Peer API key, sent to each peer as `X-API-Key`. It is accepted on the command line only: there is no environment variable and no config key for it today ([#10791](https://github.com/alphaonedev/ai-memory-mcp/issues/10791)). A command-line value is visible to every user of the host in the process list. To avoid it, authenticate to peers with a mutual-TLS client certificate (`--client-cert`, `--client-key`, `--ca-cert`) instead. See [Security](security.md). |
 | `--batch-size` | integer | no | Default 500. |
 | `--client-cert, --client-key` | path | no | mTLS client certificate and key; give both. |
 | `--insecure-skip-server-verify` | flag | no | DANGEROUS: skips server certificate verification. |
@@ -809,3 +1800,122 @@ Storage errors are printed to standard error.
 
 Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
 
+### `ai-memory boot`
+
+<!-- src: src/cli/boot.rs:156 -->
+<!-- src: src/cli/boot.rs:112 -->
+
+**Purpose**: Print the session-start memory context for a hook or wrapper. Safe to run with no arguments. The CLI form of the session start that `memory_session_start` serves over MCP.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--namespace` | string | no | Default: inferred from the working directory (git remote name, then directory name, then `global`). |
+| `--limit` | integer | no | Maximum memories, clamped to 1..50. Default 10. |
+| `--budget-tokens` | integer | no | Approximate token budget; 0 disables it. Default 4096. |
+| `--format` | string | no | `text`, `json` or `toon`. Default `text`. |
+| `--no-header` | flag | no | Omit the `# ai-memory boot context` header. |
+| `--quiet` | flag | no | Exit 0 with empty output when the database is unavailable or empty. |
+| `--cwd` | path | no | Directory used for namespace inference. |
+
+**Request**
+
+```bash
+ai-memory boot --quiet --limit 10
+```
+
+**Response**
+
+```text
+# ai-memory boot context (...)
+- [tier/id] title (ns=..., p=..., age)
+```
+
+**Errors**
+
+Without `--quiet`, a database error goes to stderr and stdout holds the header only.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md). Hooks should pass `--quiet` so a failed boot never blocks the agent's first turn.
+
+### `ai-memory wrap`
+
+<!-- src: src/cli/wrap.rs:129 -->
+<!-- src: src/cli/wrap.rs:72 -->
+
+**Purpose**: Run another agent CLI with the boot context delivered as its system message.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `agent` | positional | yes | The agent CLI to run; it is looked up on `PATH`. |
+| `--system-flag` | string | no | Deliver the message with this flag. |
+| `--system-env` | string | no | Deliver the message in this environment variable. |
+| `--message-file-flag` | string | no | Write the message to a temporary file and pass it with this flag. |
+| `--no-boot` | flag | no | Skip the boot call. |
+| `--limit` | integer | no | Forwarded to `boot --limit`. Default 10. |
+| `--budget-tokens` | integer | no | Forwarded to `boot --budget-tokens`. Default 4096. |
+| `trailing` | arguments | no | Passed to the agent CLI after `--`. |
+
+**Request**
+
+```bash
+ai-memory wrap <agent-cli> -- <agent arguments>
+```
+
+**Response**
+
+```text
+The wrapped agent's own output; wrap exits with the agent's exit code.
+```
+
+**Errors**
+
+The three delivery flags conflict with each other; an agent CLI not found on `PATH` is reported.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).
+
+### `ai-memory recover-previous-session`
+
+<!-- src: src/cli/commands/recover_previous_session.rs:54 -->
+
+**Purpose**: Recover turns a crashed session never stored: read the host transcript and store the lost turns as memories.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `--host` | string | no | Transcript layout to read. Default `auto`, the newest transcript of any supported host. |
+| `--transcript` | path | no | Read this transcript file instead. |
+| `--since` | RFC3339 | no | Only lines at or after this time. Default: after the agent's last stored memory. |
+| `--namespace` | string | no | Namespace for the recovered memories. |
+| `--limit` | integer | no | Maximum transcript lines per run. Default 100. |
+| `--dry-run` | flag | no | Report without writing. |
+| `--quiet` | flag | no | Compact report for hook chaining. |
+| `--json` | flag | no | Print the report as JSON. |
+| `--store-url` | URL | no | Recover into a PostgreSQL store. |
+
+**Request**
+
+```bash
+ai-memory recover-previous-session --quiet
+```
+
+**Response**
+
+```text
+A report: lines read, memories created and lines skipped; with --json, the report object.
+```
+
+**Errors**
+
+An unknown `--host` or an unreadable `--transcript` is refused.
+
+**Auth**
+
+Runs as the agent id given by the global `--agent-id` flag or the `AI_MEMORY_AGENT_ID` environment variable, against the local database (`--db`) or, where noted, a remote store (`--store-url`). The CLI is trusted local access: it is not authenticated over a network. See [Security](security.md).

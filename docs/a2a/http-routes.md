@@ -1,10 +1,15 @@
+---
+published: false
+---
+
 # A2A HTTP routes reference
 
 Every HTTP route of the agent-to-agent family. Placeholders in angle brackets (`<host>`, `<port>`, `<agent-id>`) stand for values you supply; no real host, key or token appears in these pages. See [MCP tools](mcp-tools.md), [CLI verbs](cli-verbs.md) and [Security](security.md).
 
 ### `POST /api/v1/notify`
 
-<!-- src: src/handlers/subscriptions.rs:150 (handler), src/handlers/subscriptions.rs:76 (NotifyBody) -->
+<!-- src: src/handlers/subscriptions.rs:150 -->
+<!-- src: src/handlers/subscriptions.rs:76 -->
 
 **Purpose**: HTTP form of `memory_notify`: deliver a message to another agent's inbox.
 
@@ -16,7 +21,7 @@ Every HTTP route of the agent-to-agent family. Placeholders in angle brackets (`
 | `title` | string | yes | Subject. |
 | `payload` | string | one of | Body. `content` is accepted as an alias; one of the two is required. |
 | `priority` | integer | no | Clamped to 1..=10. |
-| `tier` | string | no | `short`, `mid` or `long`. |
+| `tier` | string | no | `short`, `mid` or `long`. Default `short`. |
 | `agent_id` | string | no | Must match the header identity. |
 | `why_trace` | string | conditional | Required when `AI_MEMORY_REQUIRE_WHY_TRACE=1`. |
 | `idempotency_key` | string | no | 1 to 128 characters of `A-Za-z0-9._:-`. |
@@ -35,7 +40,7 @@ curl -X POST "https://<host>:<port>/api/v1/notify" \
 **Response**
 
 ```json
-{"id": "<memory-id>", "from": "ai:agent-a", "to": "ai:agent-b", "namespace": "_messages/ai:agent-b", "tier": "mid", "delivered_at": "<rfc3339>", "title": "build finished", "dedup_hit": false}
+{"id": "<memory-id>", "from": "ai:agent-a", "to": "ai:agent-b", "namespace": "_inbox/ai:agent-b", "tier": "short", "delivered_at": "<rfc3339>", "title": "build finished", "dedup_hit": false}
 ```
 
 
@@ -53,7 +58,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `GET /api/v1/inbox`
 
-<!-- src: src/handlers/hook_subscribers.rs:44 (handler), src/handlers/hook_subscribers.rs:35 (InboxQuery) -->
+<!-- src: src/handlers/hook_subscribers.rs:44 -->
+<!-- src: src/handlers/hook_subscribers.rs:35 -->
 
 **Purpose**: HTTP form of `memory_inbox`: list messages addressed to the caller.
 
@@ -77,7 +83,7 @@ curl -X GET "https://<host>:<port>/api/v1/inbox?limit=20" \
 **Response**
 
 ```json
-{"agent_id": "ai:agent-a", "namespace": "_messages/ai:agent-a", "count": 0, "unread_count": 0, "unread_only": false, "messages": []}
+{"agent_id": "ai:agent-a", "namespace": "_inbox/ai:agent-a", "count": 0, "unread_count": 0, "unread_only": false, "messages": []}
 ```
 
 
@@ -89,6 +95,52 @@ curl -X GET "https://<host>:<port>/api/v1/inbox?limit=20" \
 **Auth**
 
 Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with an API key, also send it as `X-API-Key: <api-key>` or `Authorization: Bearer <token>` (placeholders only; see [Security](security.md)).
+
+### `POST /api/v1/session/start`
+
+<!-- src: src/handlers/hook_subscribers.rs:1494 -->
+<!-- src: src/handlers/hook_subscribers.rs:1485 -->
+<!-- src: src/handlers/routes.rs:117 -->
+
+**Purpose**: HTTP form of `memory_session_start`: the recent memories an agent loads when its session starts, read from the configured store (SQLite or PostgreSQL).
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `namespace` | string (body) | no | Only this namespace. Omitted: every readable namespace, with `_inbox/*` and `_agents` withheld. |
+| `limit` | integer (body) | no | Default 10, capped at 50. |
+| `agent_id` | string (body) | no | Caller id when no `X-Agent-Id` header is sent. When both are sent they must match. |
+
+
+**Request**
+
+```bash
+curl -X POST "https://<host>:<port>/api/v1/session/start" \
+  -H "Content-Type: application/json" \
+  -H "X-Agent-Id: <agent-id>" \
+  -d '{"namespace": "project-a", "limit": 10}'
+```
+
+
+**Response**
+
+```json
+{"memories": [{"id": "<memory-id>", "title": "release plan", "tier": "long", "namespace": "project-a"}], "count": 1, "mode": "session_start", "session_id": "<uuid>"}
+```
+
+
+**Errors**
+
+- 400 `invalid agent_id` when the body `agent_id` fails validation.
+- 400 `agent_id body parameter does not match X-Agent-Id header`.
+- 400 when `namespace` is invalid or the read-governance check refuses the caller (the error text says why).
+- 403 when the named agent is not the proven principal under the enforcing identity mode, or the presented key is not bound to that agent (`attested_identity_required`).
+- 500 on a storage error.
+
+**Auth**
+
+Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with an API key, also send it as `X-API-Key: <api-key>` or `Authorization: Bearer <token>` (placeholders only; see [Security](security.md)). Only rows the caller may read are returned. The `session_id` is advisory and not stored.
 
 ### `GET /api/v1/inbox/stream`
 
@@ -131,7 +183,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `POST /api/v1/subscriptions`
 
-<!-- src: src/handlers/subscriptions.rs:457 (handler), src/handlers/subscriptions.rs:436 (SubscribeBody) -->
+<!-- src: src/handlers/subscriptions.rs:457 -->
+<!-- src: src/handlers/subscriptions.rs:436 -->
 
 **Purpose**: HTTP form of `memory_subscribe`: register a webhook.
 
@@ -154,8 +207,10 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 curl -X POST "https://<host>:<port>/api/v1/subscriptions" \
   -H "X-Agent-Id: <agent-id>" \
   -H "Content-Type: application/json" \
-  -d '{"url":"https://hooks.example.invalid/ai-memory","events":"*","secret":"<hmac-secret>"}'
+  --data-binary @<body-file>
 ```
+
+The body file holds `{"url":"https://hooks.example.invalid/ai-memory","events":"*","secret":"<hmac-secret>"}` and is readable only by its owner. A secret written into the command line (`-d '{..."secret":...}'`) is visible to every user of the host in the process list; reading the body from a file keeps it out of argv. To avoid a per-subscription secret altogether, set the server-wide `[hooks.subscription] hmac_secret` (see [Configuration](configuration.md)) and leave `secret` out.
 
 
 **Response**
@@ -179,7 +234,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `DELETE /api/v1/subscriptions`
 
-<!-- src: src/handlers/subscriptions.rs:798 (handler), src/handlers/subscriptions.rs:788 (UnsubscribeQuery) -->
+<!-- src: src/handlers/subscriptions.rs:798 -->
+<!-- src: src/handlers/subscriptions.rs:788 -->
 
 **Purpose**: HTTP form of `memory_unsubscribe`.
 
@@ -221,7 +277,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `GET /api/v1/subscriptions`
 
-<!-- src: src/handlers/subscriptions.rs:1043 (handler), src/handlers/subscriptions.rs:1038 (ListSubscriptionsQuery) -->
+<!-- src: src/handlers/subscriptions.rs:1043 -->
+<!-- src: src/handlers/subscriptions.rs:1038 -->
 
 **Purpose**: HTTP form of `memory_list_subscriptions`. Secrets are never returned.
 
@@ -257,7 +314,7 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `POST /api/v1/a2a`
 
-<!-- src: src/handlers/a2a.rs:95 (handler), src/a2a.rs (protocol layer) -->
+<!-- src: src/handlers/a2a.rs:95 -->
 
 **Purpose**: A2A protocol endpoint (JSON-RPC 2.0). An external A2A client sends a message to this daemon and receives a task. `SendMessage` is answered synchronously and delivers the message text to the caller's inbox with the subject `A2A SendMessage`.
 
@@ -306,7 +363,7 @@ Methods:
 | `ListTasks` | `pageSize` defaults to 50 and is capped at 100. |
 | `CancelTask` | Cancels a task that is not yet terminal. |
 
-Task states are `TASK_STATE_SUBMITTED`, `TASK_STATE_WORKING`, `TASK_STATE_COMPLETED`, `TASK_STATE_FAILED` and `TASK_STATE_CANCELED`. The wire types come from the `a2a-lf` crate. The exact `role` enum spelling is defined by that crate; check a live response before relying on the example above.
+Task states are `TASK_STATE_SUBMITTED`, `TASK_STATE_WORKING`, `TASK_STATE_COMPLETED`, `TASK_STATE_FAILED` and `TASK_STATE_CANCELED`. The wire types come from the `a2a-lf` crate. `message.role` is `ROLE_USER` or `ROLE_AGENT`; a missing or unspecified role is -32602 `message.role is required` (`src/a2a.rs:555`). A completed task carries the stored memory receipt as an artifact and `metadata.storage` `ai-memory-inbox`.
 
 ### `GET /.well-known/agent-card.json`
 
@@ -346,7 +403,8 @@ The card fields beyond the URL come from the `a2a-lf` crate types; the example s
 
 ### `POST /api/v1/actions/{id}/transition`
 
-<!-- src: src/handlers/coordination.rs:129 (handler), src/handlers/coordination.rs:51 (ActionTransitionRequest) -->
+<!-- src: src/handlers/coordination.rs:129 -->
+<!-- src: src/handlers/coordination.rs:51 -->
 
 **Purpose**: HTTP form of `memory_action_transition`.
 
@@ -387,7 +445,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `POST /api/v1/signals`
 
-<!-- src: src/handlers/coordination.rs:263 (handler), src/handlers/coordination.rs:65 (SendSignalRequest) -->
+<!-- src: src/handlers/coordination.rs:263 -->
+<!-- src: src/handlers/coordination.rs:65 -->
 
 **Purpose**: HTTP form of `memory_signal_send`. The sender is the authenticated caller and the signal is signed with the daemon keypair before insert.
 
@@ -434,7 +493,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `POST /api/v1/checkpoints/{id}/resolve`
 
-<!-- src: src/handlers/coordination.rs:780 (handler), src/handlers/coordination.rs:103 (CheckpointResolveHttpRequest) -->
+<!-- src: src/handlers/coordination.rs:780 -->
+<!-- src: src/handlers/coordination.rs:103 -->
 
 **Purpose**: HTTP form of `memory_checkpoint_resolve`. The resolver is the node principal and the resolution is signed with the daemon's active keypair.
 
@@ -517,7 +577,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `POST /api/v1/share`
 
-<!-- src: src/handlers/share.rs:50 (handler), src/handlers/share.rs:26 (ShareBody) -->
+<!-- src: src/handlers/share.rs:50 -->
+<!-- src: src/handlers/share.rs:26 -->
 
 **Purpose**: HTTP form of `memory_share`.
 
@@ -557,7 +618,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `POST /api/v1/quota/status`
 
-<!-- src: src/handlers/admin.rs:830 (handler), src/handlers/admin.rs:816 (QuotaStatusBody) -->
+<!-- src: src/handlers/admin.rs:830 -->
+<!-- src: src/handlers/admin.rs:816 -->
 
 **Purpose**: HTTP form of `memory_quota_status`.
 
@@ -596,7 +658,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `POST /api/v1/agents`
 
-<!-- src: src/handlers/admin.rs:112 (handler), src/handlers/namespace.rs:1281 (RegisterAgentBody) -->
+<!-- src: src/handlers/admin.rs:112 -->
+<!-- src: src/handlers/routes.rs:16 -->
 
 **Purpose**: HTTP form of `memory_agent_register`.
 
@@ -670,7 +733,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `PUT /api/v1/agents/{id}/pubkey`
 
-<!-- src: src/handlers/admin.rs:462 (handler), src/handlers/namespace.rs:1244 (BindAgentPubkeyBody) -->
+<!-- src: src/handlers/admin.rs:462 -->
+<!-- src: src/handlers/routes.rs:18 -->
 
 **Purpose**: Bind an Ed25519 public key to an agent so its writes become attributable. Needs a single-use challenge from the challenge route and a proof of possession.
 
@@ -703,7 +767,13 @@ curl -X PUT "https://<host>:<port>/api/v1/agents/<agent-id>/pubkey" \
 
 **Errors**
 
-Refusals, in gate order: the caller must be a valid bind principal, then input validation, then the proof gate. The proof is accepted only for first bootstrap or a same-key reassertion; a different replacement key goes through the lineage succession path (`ai-memory identity succeed`). The response field names are defined in `src/handlers/admin.rs`; confirm against a live response.
+Refusals, in gate order:
+
+- 403 when the caller is not an admin bound to its key (the bind principal check).
+- 400 `{"error": "<reason>"}` when the agent id or `pubkey_b64` fails validation.
+- 403 `pubkey bind refused: binding authorization failed` for every proof failure: unknown, expired or consumed nonce, a nonce issued for another agent or key, or a bad signature. The wire does not say which check failed; the nonce is consumed either way.
+- 403 with the same message when the agent already has a different key: the proof is accepted only for first bootstrap or a same-key reassertion, and a replacement key goes through the lineage succession path (`ai-memory identity succeed`).
+- 500 on a storage error.
 
 **Auth**
 
@@ -711,7 +781,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `POST /api/v1/agents/{id}/pubkey/challenge`
 
-<!-- src: src/handlers/admin.rs:704 (handler), src/handlers/namespace.rs:1275 (BindAgentPubkeyChallengeBody) -->
+<!-- src: src/handlers/admin.rs:704 -->
+<!-- src: src/handlers/routes.rs:23 -->
 
 **Purpose**: Issue a single-use challenge for binding a public key.
 
@@ -736,13 +807,17 @@ curl -X POST "https://<host>:<port>/api/v1/agents/<agent-id>/pubkey/challenge" \
 **Response**
 
 ```json
-{"nonce": "<nonce>", "challenge": "<challenge>"}
+{"agent_id": "<agent-id>", "pubkey_b64": "<public-key>", "nonce": "<nonce>", "expires_at": "<rfc3339>", "transcript_b64": "<base64 transcript to sign>"}
 ```
+
+The signer signs the bytes of `transcript_b64` (URL-safe base64, no padding) and sends the signature as `proof_b64` with this `nonce` to `PUT /api/v1/agents/{id}/pubkey`.
 
 
 **Errors**
 
-The bind principal is checked first. The response field names are defined in `src/handlers/admin.rs`; confirm against a live response.
+- 403 when the caller is not an admin bound to its key (checked first).
+- 400 `{"error": "<reason>"}` when the agent id or `pubkey_b64` fails validation.
+- 500 when the challenge cannot be stored.
 
 **Auth**
 
@@ -750,7 +825,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `POST /api/v1/agents/{id}/api-key`
 
-<!-- src: src/handlers/agent_api_key.rs:1173 (handler), src/handlers/agent_api_key.rs:528 (MintApiKeyBody) -->
+<!-- src: src/handlers/agent_api_key.rs:1173 -->
+<!-- src: src/handlers/agent_api_key.rs:528 -->
 
 **Purpose**: Mint a per-agent API key, or bind an operator-supplied token's digest. Admin only. The token is returned exactly once.
 
@@ -775,22 +851,42 @@ curl -X POST "https://<host>:<port>/api/v1/agents/<agent-id>/api-key" \
 
 **Response**
 
+A server-side mint (no `token` in the body) returns `token` and `note`; a bind of an operator-supplied token returns the same object without them.
+
 ```json
-{"agent_id": "<agent-id>", "token": "<returned-once>"}
+{"agent_id": "<agent-id>", "bound": true, "key_fingerprint": "<first-12-hex-of-sha256>", "effective": "immediately", "token": "<returned-once>", "note": "this token is returned exactly once and is never stored in raw form; only its sha256 digest is persisted. Capture it now or mint another."}
+```
+
+When governance requires a second approver the request is queued:
+
+```json
+{"agent_id": "<agent-id>", "status": "pending_approval", "pending_id": "<pending-id>", "reason": "<reason>", "empties_registry": false, "message": "<how to approve>"}
 ```
 
 
 **Errors**
 
-Checks run in this order: admin (generic 403); agent id validity (400); key-bound admin (#8535); a protected transport, meaning loopback or in-process TLS (403 `TRANSPORT_REFUSAL`); body parse (an unknown field gives 400); rate limit of 10 per 60 seconds per admin (429 with `Retry-After: 60`); the target must be registered (404 `TARGET_NOT_REGISTERED`); a supplied token shorter than 32 bytes (400 `TOKEN_TOO_SHORT` with `min_token_bytes`). When governance requires approval the request is queued and 202 is returned.
+Checks run in this order. Every error body is `{"error": "<wire string>"}` unless noted.
+
+- 403: the caller is not an admin (generic refusal).
+- 400: the agent id is invalid.
+- 403: the admin is not key-bound (#8535).
+- 403 `credential_transport_not_confidential`: the transport is not protected (loopback or in-process TLS).
+- 400 `invalid request body`: the body does not parse, or has an unknown field. The body is never echoed.
+- 429 `rate_limited` with `Retry-After: 60`: more than 10 mints per 60 seconds from one admin.
+- 404 `agent_not_registered`: the target agent is not registered.
+- 400 `token too short` with `min_token_bytes: 32`: a supplied token shorter than 32 bytes.
+- 409 `api_key_already_bound` with `key_fingerprint`: the supplied token is already bound to a different agent. The other agent is never named.
+- 202: the request is queued for approval (body above).
 
 **Auth**
 
-Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with an API key, also send it as `X-API-Key: <api-key>` or `Authorization: Bearer <token>` (placeholders only; see [Security](security.md)). Admin required, over a protected transport. The response is sent with `Cache-Control: no-store`. The audit record never holds the raw token. The exact response field names are set in `src/handlers/agent_api_key.rs`.
+Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with an API key, also send it as `X-API-Key: <api-key>` or `Authorization: Bearer <token>` (placeholders only; see [Security](security.md)). Admin required, over a protected transport. The response is sent with `Cache-Control: no-store`. The audit record never holds the raw token.
 
 ### `POST /api/v1/agents/{id}/api-key/revoke`
 
-<!-- src: src/handlers/agent_api_key.rs:1435 (handler), src/handlers/agent_api_key.rs:556 (RevokeApiKeyBody) -->
+<!-- src: src/handlers/agent_api_key.rs:1435 -->
+<!-- src: src/handlers/agent_api_key.rs:556 -->
 
 **Purpose**: Revoke every API key bound to an agent, immediately or through the approval gate. Admin only. Unlike mint, revoke does not require the target to be registered.
 
@@ -815,13 +911,20 @@ curl -X POST "https://<host>:<port>/api/v1/agents/<agent-id>/api-key/revoke" \
 **Response**
 
 ```json
-{"agent_id": "<agent-id>", "revoked": true}
+{"agent_id": "<agent-id>", "revoked": true, "bindings_removed": 1, "effective": "immediately"}
 ```
+
+A revoke that would remove the last enrolled key, or that governance sends for approval, is queued and answered with 202 and the same `pending_approval` object as the mint route, with `empties_registry` set when it would empty the registry.
 
 
 **Errors**
 
-The agent id is validated first; an unknown body field is a 400; a non-admin is refused. A header-claimed admin is not verified (#8535). The exact response field names are set in `src/handlers/agent_api_key.rs`.
+- 403: the caller is not an admin, or is a header-claimed admin that is not key-bound (#8535).
+- 400: the agent id is invalid.
+- 400 `invalid request body`: an unknown body field or a body that does not parse.
+- 409 `revoke_would_empty_registry`: an approved revoke that would now empty the enrolled registry at apply time.
+- 409 `pending_action_already_decided`: the `approve_pending_id` row was already decided.
+- 500: the enrolled key set could not be read; the revoke is refused rather than guessed.
 
 **Auth**
 
@@ -829,7 +932,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `GET /api/v1/pending`
 
-<!-- src: src/handlers/governance.rs:49 (handler), src/handlers/governance.rs:34 (PendingListQuery) -->
+<!-- src: src/handlers/governance.rs:49 -->
+<!-- src: src/handlers/governance.rs:34 -->
 
 **Purpose**: HTTP form of `memory_pending_list`.
 
@@ -867,7 +971,7 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `POST /api/v1/pending/{id}/approve`
 
-<!-- src: src/handlers/governance.rs:190 (handler) -->
+<!-- src: src/handlers/governance.rs:190 -->
 
 **Purpose**: Approve a pending governance action over HTTP. Requires the approval HMAC.
 
@@ -887,8 +991,10 @@ curl -X POST "https://<host>:<port>/api/v1/pending/<pending-id>/approve" \
   -H "X-AI-Memory-Timestamp: <epoch-seconds>" \
   -H "X-AI-Memory-Signature: sha256=<hex>" \
   -H "Content-Type: application/json" \
-  -d '{}'
+  --data-binary @<body-file>
 ```
+
+The signature covers the exact body bytes, so the body is sent from a file with `--data-binary`: `-d` strips newlines and carriage returns and the server would then hash different bytes than the signer did.
 
 
 **Response**
@@ -911,7 +1017,7 @@ Requires an HMAC signature: `X-AI-Memory-Signature: sha256=<hex>` and `X-AI-Memo
 
 ### `POST /api/v1/pending/{id}/reject`
 
-<!-- src: src/handlers/governance.rs:549 (handler) -->
+<!-- src: src/handlers/governance.rs:549 -->
 
 **Purpose**: Reject a pending governance action over HTTP. Requires the approval HMAC.
 
@@ -930,8 +1036,10 @@ curl -X POST "https://<host>:<port>/api/v1/pending/<pending-id>/reject" \
   -H "X-AI-Memory-Timestamp: <epoch-seconds>" \
   -H "X-AI-Memory-Signature: sha256=<hex>" \
   -H "Content-Type: application/json" \
-  -d '{}'
+  --data-binary @<body-file>
 ```
+
+The signature covers the exact body bytes, so the body is sent from a file with `--data-binary`: `-d` strips newlines and carriage returns and the server would then hash different bytes than the signer did.
 
 
 **Response**
@@ -951,7 +1059,8 @@ Requires an HMAC signature: `X-AI-Memory-Signature: sha256=<hex>` and `X-AI-Memo
 
 ### `POST /api/v1/approvals/{pending_id}`
 
-<!-- src: src/handlers/approvals.rs:572 (handler), src/handlers/approvals.rs:62 (ApprovalRequestBody) -->
+<!-- src: src/handlers/approvals.rs:572 -->
+<!-- src: src/handlers/approvals.rs:62 -->
 
 **Purpose**: The signed approval endpoint: approve or deny a pending action with an HMAC-signed request.
 
@@ -976,8 +1085,10 @@ curl -X POST "https://<host>:<port>/api/v1/approvals/<pending-id>" \
   -H "X-AI-Memory-Timestamp: <epoch-seconds>" \
   -H "X-AI-Memory-Signature: sha256=<hex>" \
   -H "Content-Type: application/json" \
-  -d '{"decision":"approve","remember":"once"}'
+  --data-binary @<body-file>
 ```
+
+The signature covers the exact body bytes, so the body is sent from a file with `--data-binary`: `-d` strips newlines and carriage returns and the server would then hash different bytes than the signer did.
 
 
 **Response**
@@ -986,6 +1097,10 @@ curl -X POST "https://<host>:<port>/api/v1/approvals/<pending-id>" \
 {"approved": true, "id": "<pending-id>"}
 ```
 
+
+**Signing**
+
+`X-AI-Memory-Signature` is `sha256=` followed by the lowercase hex HMAC-SHA256 of the string `<timestamp>.POST.<n>:<pending_id>@<m>:<approver>.<body>`, where `<timestamp>` is the `X-AI-Memory-Timestamp` value, `<n>` and `<m>` are the byte lengths of the pending id and of the approver id, `<approver>` is the `X-Agent-Id` value and `<body>` is the exact request body. The HMAC key is the SHA-256 digest of the server-wide `[hooks.subscription] hmac_secret`. A signature over the older layout `<timestamp>.POST.<pending_id>.<body>` does not bind the approver and is refused with `legacy_unbound_approver` (#8495). Each signature is accepted once.
 
 **Errors**
 
@@ -1046,7 +1161,8 @@ Send `X-Agent-Id: <agent-id>` for the caller identity. When the daemon runs with
 
 ### `POST /api/v1/sync/push`
 
-<!-- src: src/handlers/federation_receive.rs:2578 (handler), :2325 (SyncPushBody) -->
+<!-- src: src/handlers/federation_receive.rs:2578 -->
+<!-- src: src/handlers/federation_receive.rs:2325 -->
 
 **Purpose**: Federation: a peer pushes memories, links and deletions to this node. Used by `ai-memory sync-daemon`; not for agents.
 
@@ -1074,13 +1190,19 @@ curl -X POST "https://<host>:<port>/api/v1/sync/push" \
 **Response**
 
 ```json
-{"applied": 0}
+{"applied": 0, "deleted": 0, "archived": 0, "restored": 0, "links_applied": 0, "pendings_applied": 0, "pending_decisions_applied": 0, "signals_applied": 0, "action_transitions_applied": 0, "checkpoints_applied": 0, "checkpoints_conflicted": 0, "namespace_meta_applied": 0, "namespace_meta_cleared": 0, "namespace_meta_refused": 0, "noop": 0, "merge_barrier_dropped": 0, "skipped": 0, "quota_refused": 0, "attestation_rejections": [], "dry_run": false, "receiver_agent_id": "<receiver-id>", "receiver_clock": {}, "durability_class": "<class>", "fsync": "<mode>"}
 ```
+
+Every count is per lane. `durability_class` and `fsync` come from the write receipt (`src/write_receipt.rs`); `quorum_acks` and `quorum_n` are added when the push fanned out to a quorum. The postgres receiver also returns `unsupported_on_postgres` (0: every lane round-trips through the storage layer, #3075), `storage_backend: "postgres"` and a `note`.
 
 
 **Errors**
 
-Per-message signature failure, a peer identity mismatch or a stale policy is refused. The postgres receiver reports `unsupported_on_postgres` counts for the collections it does not apply. The response keys are set by `sync_push_write`; confirm against a live response.
+- 400 for a malformed body (`malformed sync_push body: ...`), an invalid `sender_agent_id`, or a collection over the daemon's maximum page size (`sync_push limited to N <collection> per request`).
+- 401 `x_peer_id_not_in_allowlist` when the peer is not in the allowlist.
+- 429 `QUOTA_EXCEEDED` with `x-quota-reset-at` and `x-quota-limit` headers; rows applied before the refusal stay committed and are counted in `applied_before_refusal`.
+- 500 `durability receipt unavailable; write may have completed` when the write landed but its receipt could not be built.
+- A per-message signature failure, a peer identity mismatch or a stale policy is refused before any write.
 
 **Auth**
 
@@ -1088,7 +1210,8 @@ Federation peer authentication: mutual TLS plus the `X-Peer-Id` cross-check, and
 
 ### `GET /api/v1/sync/since`
 
-<!-- src: src/handlers/federation_sync_since.rs:350 (handler), src/handlers/federation_receive.rs:2546 (SyncSinceQuery) -->
+<!-- src: src/handlers/federation_sync_since.rs:350 -->
+<!-- src: src/handlers/federation_receive.rs:2546 -->
 
 **Purpose**: Federation: a peer pulls changes made after a point in time.
 
@@ -1096,8 +1219,8 @@ Federation peer authentication: mutual TLS plus the `X-Peer-Id` cross-check, and
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `since` | string (query) | yes | Return rows with `updated_at` after this time. |
-| `limit` | integer (query) | no | Default 500. |
+| `since` | string (query) | no | RFC 3339. Return rows with `updated_at` after this time; absent means a full snapshot. |
+| `limit` | integer (query) | no | Default 500, clamped to the daemon's maximum page size (default 1000). |
 | `peer` | string (query) | no | Peer id. |
 | `after_seq` | integer (query) | no | Sequence cursor (#9082); a negative or malformed value is a 400. |
 
@@ -1113,13 +1236,19 @@ curl "https://<host>:<port>/api/v1/sync/since?since=2026-01-01T00:00:00Z&limit=1
 **Response**
 
 ```json
-{"memories": [], "links": []}
+{"count": 0, "limit": 100, "updated_since": "2026-01-01T00:00:00Z", "earliest_updated_at": null, "latest_updated_at": null, "next_since": null, "memories": [], "rewind_intents": [], "fleet_record_stops": [], "excluded_for_scope": 0, "excluded_for_scope_private": 0, "scope_status": "scoped"}
 ```
+
+`next_since` is the cursor for the next pull. With `after_seq` the page also carries `after_seq`, `next_seq` and `seq_epoch`, and `next_since` is null. `scope_status` is `scoped`, `legacy_bypass`, or, for a refused pull that returns an empty page, `outbound_scope_deny` or `no_allowlist_default_deny`.
 
 
 **Errors**
 
-400 for a bad `after_seq`. The request signature covers method, path and query (#1031); the client certificate is cross-checked against `X-Peer-Id` (#2045). The response keys are set in `federation_sync_since.rs`; confirm against a live response.
+- 400 when `since` is not an RFC 3339 timestamp (the error names the `since` parameter).
+- 400 when `after_seq` is negative or not a decimal integer (the error names the `after_seq` parameter).
+- 400 for a malformed `X-Agent-Id` header, or when `peer` or `X-Agent-Id` names a peer other than the authenticated one.
+- Refused when the request signature (over method, path and query, #1031) does not verify or the client certificate does not match `X-Peer-Id` (#2045).
+- 500 on a storage error.
 
 **Auth**
 

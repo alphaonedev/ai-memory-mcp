@@ -1,12 +1,17 @@
+---
+published: false
+---
+
 # A2A MCP tools reference
 
 Every MCP tool of the agent-to-agent family at this release. Each entry gives the purpose, parameters, a request and response example, errors, and the authentication and signing requirements. Source line cites sit in HTML comments beside each entry. See also the [overview](index.md), the [HTTP routes](http-routes.md) and the [CLI verbs](cli-verbs.md).
 
 ### `memory_notify`
 
-<!-- src: src/mcp/tools/notify.rs:636 (impl), src/mcp/tools/notify.rs:602 (request struct) -->
+<!-- src: src/mcp/tools/notify.rs:636 -->
+<!-- src: src/mcp/tools/notify.rs:602 -->
 
-**Purpose**: Deliver a message to another agent. The message is stored as a memory in the recipient's inbox namespace `_messages/<target>`; the sender is the caller.
+**Purpose**: Deliver a message to another agent. The message is stored as a memory in the recipient's inbox namespace `_inbox/<target>`; the sender is the caller.
 
 **Parameters**
 
@@ -16,7 +21,7 @@ Every MCP tool of the agent-to-agent family at this release. Each entry gives th
 | `title` | string | yes | Subject line, at most 200 characters. |
 | `payload` | string | yes | Message body. |
 | `priority` | integer | no | Default 5; clamped to 1..=10. |
-| `tier` | string | no | `short` (expires after 6 hours), `mid` (7 days) or `long` (no expiry). |
+| `tier` | string | no | `short` (expires after 6 hours), `mid` (7 days) or `long` (no expiry). Default `short`. |
 | `why_trace` | string | conditional | Required when `AI_MEMORY_REQUIRE_WHY_TRACE=1`. |
 | `idempotency_key` | string | no | 1 to 128 characters from `A-Za-z0-9._:-`. A repeat returns the first delivery's id with `dedup_hit: true`. |
 
@@ -41,8 +46,8 @@ Every MCP tool of the agent-to-agent family at this release. Each entry gives th
   "id": "<memory-id>",
   "from": "ai:agent-a",
   "to": "ai:agent-b",
-  "namespace": "_messages/ai:agent-b",
-  "tier": "mid",
+  "namespace": "_inbox/ai:agent-b",
+  "tier": "short",
   "delivered_at": "<rfc3339>",
   "title": "build finished",
   "dedup_hit": false
@@ -62,9 +67,10 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_inbox`
 
-<!-- src: src/mcp/tools/notify.rs:676 (impl), src/mcp/tools/notify.rs:657 (request struct) -->
+<!-- src: src/mcp/tools/notify.rs:676 -->
+<!-- src: src/mcp/tools/notify.rs:657 -->
 
-**Purpose**: List messages addressed to an agent, newest first, from `_messages/<agent_id>`. There is no read flag: a message is handled by `memory_delete` (never with `--hard`).
+**Purpose**: List messages addressed to an agent, newest first, from `_inbox/<agent_id>`. There is no read flag: a message is handled by `memory_delete` (never with `--hard`).
 
 **Parameters**
 
@@ -89,7 +95,7 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 ```json
 {
   "agent_id": "ai:agent-b",
-  "namespace": "_messages/ai:agent-b",
+  "namespace": "_inbox/ai:agent-b",
   "count": 1,
   "unread_count": 1,
   "unread_only": false,
@@ -100,7 +106,7 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
       "title": "build finished",
       "payload": "branch green, ready for review",
       "priority": 5,
-      "tier": "mid",
+      "tier": "short",
       "created_at": "<rfc3339>",
       "from_agent_id": "ai:agent-a",
       "target_agent_id": "ai:agent-b"
@@ -121,9 +127,63 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 Each message also carries `subject-key`, `content`, `namespace`, `metadata`, `updated_at`, `access_count` and `agent_id`.
 
+### `memory_session_start`
+
+<!-- src: src/mcp/tools/session_start.rs:40 -->
+<!-- src: src/mcp/tools/session_start.rs:191 -->
+
+**Purpose**: Load the recent memories an agent needs at the start of a session, so it begins with its own context. An agent calls it once when it starts; the CLI form is `ai-memory boot` and the HTTP form is `POST /api/v1/session/start`.
+
+**Parameters**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `namespace` | string | no | Only this namespace. Omitted: every namespace the caller may read, with the substrate namespaces `_inbox/*` and `_agents` withheld. |
+| `limit` | integer | no | Default 10, capped at 50. |
+| `format` | string | no | `json`, `toon` or `toon_compact`. Default `toon_compact`. |
+| `agent_id` | string | no | Actor for the read-governance check when the session has no resolved identity; the resolved caller wins when present. |
+
+
+**Request**
+
+```json
+{
+  "namespace": "project-a",
+  "limit": 10,
+  "format": "json"
+}
+```
+
+
+**Response**
+
+```json
+{
+  "memories": [
+    {"id": "<memory-id>", "title": "release plan", "tier": "long", "namespace": "project-a", "priority": 8}
+  ],
+  "count": 1,
+  "mode": "session_start"
+}
+```
+
+
+**Errors**
+
+- An invalid `namespace` is refused with the validation error.
+- `session_start denied by governance: <reason>` when a read-action rule refuses the caller.
+- Storage errors are returned as the tool error text.
+
+**Auth**
+
+Runs as the MCP session's agent identity, and returns only rows that identity may read: other agents' `scope=private` rows are filtered out. Under the multi-tenant posture (`AI_MEMORY_AGENT_ID`) any identity-bearing parameter is bound to the session identity, and a mismatch is refused. See [Security](security.md).
+
+With an LLM configured the response also carries a `summary` (or `summary_degraded` when the summary failed), and a namespace with a standard carries it as a separate field. Near-duplicate rows are clustered; a representative row carries `similar_count`.
+
 ### `memory_agent_register`
 
-<!-- src: src/mcp/tools/agent.rs:198 (impl), src/mcp/tools/agent.rs:168 (request struct) -->
+<!-- src: src/mcp/tools/agent.rs:198 -->
+<!-- src: src/mcp/tools/agent.rs:168 -->
 
 **Purpose**: Register an agent identity in the roster. The `agent_id` is claimed, not attested: it proves nothing until a key is bound (see the `agents` CLI verb).
 
@@ -223,7 +283,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_subscribe`
 
-<!-- src: src/mcp/tools/subscribe.rs:49 (impl), src/mcp/tools/subscribe.rs:20 (request struct) -->
+<!-- src: src/mcp/tools/subscribe.rs:49 -->
+<!-- src: src/mcp/tools/subscribe.rs:20 -->
 
 **Purpose**: Register a webhook that receives memory events. Deliveries are signed with HMAC-SHA256 in the `X-Ai-Memory-Signature` header. The secret is stored hashed only.
 
@@ -360,7 +421,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_subscription_replay`
 
-<!-- src: src/mcp/tools/subscribe.rs:358 (impl), src/mcp/tools/subscribe.rs:346 (request struct) -->
+<!-- src: src/mcp/tools/subscribe.rs:358 -->
+<!-- src: src/mcp/tools/subscribe.rs:346 -->
 
 **Purpose**: List the deliveries of one subscription since a point in time, so a consumer can find what it missed. `ack` and `failed` are terminal; `pending` older than the 60 second settle window means a lost terminal write (#3659, #3735).
 
@@ -405,7 +467,9 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_subscription_dlq_list`
 
-<!-- src: src/mcp/tools/pending.rs:612 (tool), src/mcp/tools/pending.rs:599 (request struct), src/mcp/tools/pending.rs:182 (handler) -->
+<!-- src: src/mcp/tools/pending.rs:612 -->
+<!-- src: src/mcp/tools/pending.rs:599 -->
+<!-- src: src/mcp/tools/pending.rs:182 -->
 
 **Purpose**: List dead-lettered webhook deliveries: deliveries that exhausted their retries.
 
@@ -449,7 +513,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_signal_send`
 
-<!-- src: src/mcp/tools/signal.rs:691 (impl), src/mcp/tools/signal.rs:598 (request struct) -->
+<!-- src: src/mcp/tools/signal.rs:691 -->
+<!-- src: src/mcp/tools/signal.rs:598 -->
 
 **Purpose**: Send a structured, signed signal to one agent or broadcast it to a namespace. Signals form threads through `correlation_id` and `in_reply_to`.
 
@@ -458,8 +523,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `namespace` | string | yes | Namespace the signal lives in. |
-| `from_agent` | string | yes (schema) | Required by the schema but IGNORED: authorship is bound to the signing key (#3171, #2996). |
-| `subject` | string | no | Short subject. |
+| `from_agent` | string | yes | Required by the schema but IGNORED: authorship is bound to the signing key (#3171, #2996). |
+| `subject` | string | yes | Short subject. Required by the schema (#10800 tracks the split of required fields). |
 | `to_agent` | string | no | Recipient. Omit for a namespace broadcast. A blank recipient is refused (#4408). |
 | `body` | object | no | JSON body. |
 | `signal_type` | string | no | One of `authorize`, `notify`, `request`, `response`, `broadcast` (default `notify`). An invalid value is refused. |
@@ -566,7 +631,7 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `namespace` | string | no | Restrict to a namespace. |
+| `namespace` | string | yes | Namespace to read. A missing or blank value is refused (`namespace is required`). |
 | `to_agent` | string | no | Defaults to the caller. |
 | `limit` | integer | no | Maximum rows. |
 
@@ -691,7 +756,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_share`
 
-<!-- src: src/mcp/tools/share.rs:296 (impl), src/mcp/tools/share.rs:276 (request struct) -->
+<!-- src: src/mcp/tools/share.rs:296 -->
+<!-- src: src/mcp/tools/share.rs:276 -->
 
 **Purpose**: Copy one of your memories to another agent. The copy lands in `_shared/<from>→<to>/` with provenance.
 
@@ -737,7 +803,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_quota_status`
 
-<!-- src: src/mcp/tools/quota_status.rs:124 (impl), src/mcp/tools/quota_status.rs:106 (request struct) -->
+<!-- src: src/mcp/tools/quota_status.rs:124 -->
+<!-- src: src/mcp/tools/quota_status.rs:106 -->
 
 **Purpose**: Read quota usage. The response shape depends on which parameters are given.
 
@@ -785,7 +852,8 @@ Shapes: both parameters give `{agent_id, namespace, quota}`; `agent_id` alone gi
 
 ### `memory_action_create`
 
-<!-- src: src/mcp/tools/action.rs:817 (tool), src/mcp/tools/action.rs:44 (handler) -->
+<!-- src: src/mcp/tools/action.rs:817 -->
+<!-- src: src/mcp/tools/action.rs:44 -->
 
 **Purpose**: Create a unit of work (an action) in a namespace. Actions form a dependency graph and move through a state machine; agents claim them with leases.
 
@@ -842,7 +910,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_action_get`
 
-<!-- src: src/mcp/tools/action.rs:839 (tool), src/mcp/tools/action.rs:126 (handler) -->
+<!-- src: src/mcp/tools/action.rs:839 -->
+<!-- src: src/mcp/tools/action.rs:126 -->
 
 **Purpose**: Fetch one action by id.
 
@@ -884,7 +953,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_action_transition`
 
-<!-- src: src/mcp/tools/action.rs:861 (tool), src/mcp/tools/action.rs:152 (handler) -->
+<!-- src: src/mcp/tools/action.rs:861 -->
+<!-- src: src/mcp/tools/action.rs:152 -->
 
 **Purpose**: Move an action to a new state. States: `pending`, `claimed`, `in_progress`, `done`, `failed`, `abandoned`.
 
@@ -931,7 +1001,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_action_list`
 
-<!-- src: src/mcp/tools/action.rs:883 (tool), src/mcp/tools/action.rs:251 (handler) -->
+<!-- src: src/mcp/tools/action.rs:883 -->
+<!-- src: src/mcp/tools/action.rs:251 -->
 
 **Purpose**: List actions, optionally filtered by namespace and state.
 
@@ -979,7 +1050,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_action_add_edge`
 
-<!-- src: src/mcp/tools/action.rs:905 (tool), src/mcp/tools/action.rs:285 (handler) -->
+<!-- src: src/mcp/tools/action.rs:905 -->
+<!-- src: src/mcp/tools/action.rs:285 -->
 
 **Purpose**: Add a typed dependency edge between two actions. Types: `requires`, `unlocks`, `blocks`, `gated_by`, `sibling`.
 
@@ -1022,7 +1094,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_action_edges`
 
-<!-- src: src/mcp/tools/action.rs:927 (tool), src/mcp/tools/action.rs:354 (handler) -->
+<!-- src: src/mcp/tools/action.rs:927 -->
+<!-- src: src/mcp/tools/action.rs:354 -->
 
 **Purpose**: List the edges of one action.
 
@@ -1067,7 +1140,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_action_frontier`
 
-<!-- src: src/mcp/tools/action.rs:949 (tool), src/mcp/tools/action.rs:388 (handler) -->
+<!-- src: src/mcp/tools/action.rs:949 -->
+<!-- src: src/mcp/tools/action.rs:388 -->
 
 **Purpose**: List the actions that are ready to start: pending actions that no unfinished action blocks.
 
@@ -1075,7 +1149,7 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `namespace` | string | no | Namespace filter. |
+| `namespace` | string | yes | Namespace to read. A missing or blank value is refused (`namespace is required`). |
 | `limit` | integer | no | Default 20. |
 
 
@@ -1113,7 +1187,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_action_next`
 
-<!-- src: src/mcp/tools/action.rs:976 (tool), src/mcp/tools/action.rs:422 (handler) -->
+<!-- src: src/mcp/tools/action.rs:976 -->
+<!-- src: src/mcp/tools/action.rs:422 -->
 
 **Purpose**: Pick the next ready action for an agent.
 
@@ -1121,7 +1196,7 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `namespace` | string | no | Namespace filter. |
+| `namespace` | string | yes | Namespace to read. A missing or blank value is refused (`namespace is required`). |
 | `agent_id` | string | no | Agent the pick is for. |
 
 
@@ -1157,7 +1232,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_lease_acquire`
 
-<!-- src: src/mcp/tools/action.rs:998 (tool), src/mcp/tools/action.rs:504 (handler) -->
+<!-- src: src/mcp/tools/action.rs:998 -->
+<!-- src: src/mcp/tools/action.rs:504 -->
 
 **Purpose**: Take the single-holder lease on an action for a time-to-live. A lapsed lease is swept, and an action still in `claimed` returns to `pending` (#2419).
 
@@ -1205,7 +1281,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_lease_renew`
 
-<!-- src: src/mcp/tools/action.rs:1022 (tool), src/mcp/tools/action.rs:573 (handler) -->
+<!-- src: src/mcp/tools/action.rs:1022 -->
+<!-- src: src/mcp/tools/action.rs:573 -->
 
 **Purpose**: Extend a lease the caller holds. The holder is bound to the caller under multi-tenant (#3361).
 
@@ -1252,7 +1329,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_lease_release`
 
-<!-- src: src/mcp/tools/action.rs:1049 (tool), src/mcp/tools/action.rs:614 (handler) -->
+<!-- src: src/mcp/tools/action.rs:1049 -->
+<!-- src: src/mcp/tools/action.rs:614 -->
 
 **Purpose**: Release a lease early.
 
@@ -1293,7 +1371,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_lease_get`
 
-<!-- src: src/mcp/tools/action.rs:1074 (tool), src/mcp/tools/action.rs:638 (handler) -->
+<!-- src: src/mcp/tools/action.rs:1074 -->
+<!-- src: src/mcp/tools/action.rs:638 -->
 
 **Purpose**: Read the current lease on an action.
 
@@ -1336,7 +1415,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_checkpoint_create`
 
-<!-- src: src/mcp/tools/checkpoint.rs:586 (tool), src/mcp/tools/checkpoint.rs:34 (handler) -->
+<!-- src: src/mcp/tools/checkpoint.rs:586 -->
+<!-- src: src/mcp/tools/checkpoint.rs:34 -->
 
 **Purpose**: Create a checkpoint: a gate that holds a workflow until it is resolved by an approval, an external signal, a predicate or a deadline.
 
@@ -1388,7 +1468,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_checkpoint_resolve`
 
-<!-- src: src/mcp/tools/checkpoint.rs:608 (tool), src/mcp/tools/checkpoint.rs:189 (handler) -->
+<!-- src: src/mcp/tools/checkpoint.rs:608 -->
+<!-- src: src/mcp/tools/checkpoint.rs:189 -->
 
 **Purpose**: Resolve or reject a checkpoint. The resolution is signed with the node keypair when one is available, and the response reports the attestation level.
 
@@ -1398,8 +1479,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 |---|---|---|---|
 | `id` | string | yes | Checkpoint id. |
 | `state` | string | yes | `resolved` or `rejected`. |
-| `resolved_by` | string | no | Resolver claim. |
-| `resolution` | object | no | Resolution body. |
+| `resolved_by` | string | yes | Resolver agent id, validated as an agent id. It must be the caller unless a valid `signature` from the named resolver's enrolled key is given. |
+| `resolution` | string | no | Structured resolution payload, as a string. |
 | `resolution_note` | string | no | Free-text note. |
 | `signature` | string | no | Detached Ed25519 signature, URL-safe base64 (epoch-advance lane). |
 | `resolved_at` | string | no | RFC 3339 resolution time. |
@@ -1440,7 +1521,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_checkpoint_query`
 
-<!-- src: src/mcp/tools/checkpoint.rs:630 (tool), src/mcp/tools/checkpoint.rs:416 (handler) -->
+<!-- src: src/mcp/tools/checkpoint.rs:630 -->
+<!-- src: src/mcp/tools/checkpoint.rs:416 -->
 
 **Purpose**: List checkpoints, optionally filtered.
 
@@ -1448,7 +1530,7 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `namespace` | string | no | Namespace filter. |
+| `namespace` | string | yes | Namespace to read. |
 | `condition_type` | string | no | Condition type filter. |
 | `state` | string | no | State filter. |
 | `limit` | integer | no | Maximum rows. |
@@ -1488,7 +1570,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_checkpoint_verify`
 
-<!-- src: src/mcp/tools/checkpoint.rs:652 (tool), src/mcp/tools/checkpoint.rs:460 (handler) -->
+<!-- src: src/mcp/tools/checkpoint.rs:652 -->
+<!-- src: src/mcp/tools/checkpoint.rs:460 -->
 
 **Purpose**: Verify the signature on a resolved checkpoint.
 
@@ -1531,7 +1614,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_routine_create`
 
-<!-- src: src/mcp/tools/routine.rs:438 (tool), src/mcp/tools/routine.rs:46 (handler) -->
+<!-- src: src/mcp/tools/routine.rs:438 -->
+<!-- src: src/mcp/tools/routine.rs:46 -->
 
 **Purpose**: Create a routine: a reusable template that expands into a set of actions when run. Placeholders use `{{param}}`.
 
@@ -1541,8 +1625,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 |---|---|---|---|
 | `namespace` | string | yes | Namespace. |
 | `name` | string | yes | Routine name. |
-| `template` | object | yes | Template with `{{param}}` placeholders. |
-| `parameters` | object | no | Parameter declarations. |
+| `template` | object | no | Action and edge declarations with `{{param}}` placeholders. Defaults to `{}`. |
+| `parameters` | array of string | no | Declared parameter names. Defaults to `[]`. |
 | `created_by` | string | no | Creating agent. |
 | `metadata` | object | no | Free-form metadata. |
 
@@ -1587,7 +1671,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_routine_freeze`
 
-<!-- src: src/mcp/tools/routine.rs:460 (tool), src/mcp/tools/routine.rs:140 (handler) -->
+<!-- src: src/mcp/tools/routine.rs:460 -->
+<!-- src: src/mcp/tools/routine.rs:140 -->
 
 **Purpose**: Freeze a routine so its template can no longer change, and attest it.
 
@@ -1630,7 +1715,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_routine_run`
 
-<!-- src: src/mcp/tools/routine.rs:482 (tool), src/mcp/tools/routine.rs:208 (handler) -->
+<!-- src: src/mcp/tools/routine.rs:482 -->
+<!-- src: src/mcp/tools/routine.rs:208 -->
 
 **Purpose**: Run a frozen routine with arguments, creating the actions its template describes.
 
@@ -1638,8 +1724,9 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `routine_id` | string | yes | Routine id (the legacy alias `id` is accepted). |
-| `arguments` | object | no | Values for the template parameters. |
+| `routine_id` | string | yes | Routine id. |
+| `arguments` | object | yes | `{{param}} -> value` bindings substituted into the template. |
+| `id` | string | no | Legacy alias for `routine_id` (#3171); prefer `routine_id`. |
 
 
 **Request**
@@ -1679,7 +1766,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_routine_status`
 
-<!-- src: src/mcp/tools/routine.rs:504 (tool), src/mcp/tools/routine.rs:305 (handler) -->
+<!-- src: src/mcp/tools/routine.rs:504 -->
+<!-- src: src/mcp/tools/routine.rs:305 -->
 
 **Purpose**: Read one routine run.
 
@@ -1687,7 +1775,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `run_id` | string | yes | Run id (the alias `id` is accepted). |
+| `run_id` | string | yes | Run id. |
+| `id` | string | no | Legacy alias for `run_id` (#3171); prefer `run_id`. |
 
 
 **Request**
@@ -1721,7 +1810,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_routine_list`
 
-<!-- src: src/mcp/tools/routine.rs:526 (tool), src/mcp/tools/routine.rs:330 (handler) -->
+<!-- src: src/mcp/tools/routine.rs:526 -->
+<!-- src: src/mcp/tools/routine.rs:330 -->
 
 **Purpose**: List routines.
 
@@ -1729,7 +1819,7 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `namespace` | string | no | Namespace filter. |
+| `namespace` | string | yes | Namespace to read. |
 | `state` | string | no | `draft` or `frozen`. |
 | `limit` | integer | no | Maximum rows. |
 
@@ -1768,7 +1858,9 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_check_agent_action`
 
-<!-- src: src/mcp/tools/check_agent_action.rs:333 (tool), :280 (request struct), :50 (handler) -->
+<!-- src: src/mcp/tools/check_agent_action.rs:333 -->
+<!-- src: src/mcp/tools/check_agent_action.rs:280 -->
+<!-- src: src/mcp/tools/check_agent_action.rs:50 -->
 
 **Purpose**: Ask the governance rules whether an action would be allowed, without performing it. Read-only. Rule mutation is not available over MCP; use `ai-memory rules --sign` or the signed HTTP admin endpoints. The CLI form is `ai-memory governance check-action`.
 
@@ -1785,7 +1877,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 | `scheme` | string | no | URL scheme. |
 | `binary` | string | no | Binary name. |
 | `args` | array of string | no | Binary arguments. |
-| `custom_kind` | string | no | Custom kind name (alias `kind_inner`). |
+| `custom_kind` | string | no | Custom kind name, for `kind=custom`. |
+| `kind_inner` | string | no | Legacy alias for `custom_kind` (#3171); prefer `custom_kind`. |
 | `agent_id` | string | no | Agent the check is evaluated for. |
 
 
@@ -1822,7 +1915,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_pending_list`
 
-<!-- src: src/mcp/tools/pending.rs:33 (tool), src/mcp/tools/pending.rs:286 (handler) -->
+<!-- src: src/mcp/tools/pending.rs:33 -->
+<!-- src: src/mcp/tools/pending.rs:286 -->
 
 **Purpose**: List governance actions waiting for approval.
 
@@ -1869,7 +1963,9 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_pending_approve`
 
-<!-- src: src/mcp/tools/pending.rs:96 (tool), src/mcp/tools/pending.rs:71 (request struct), src/mcp/tools/pending.rs:411 (handler) -->
+<!-- src: src/mcp/tools/pending.rs:96 -->
+<!-- src: src/mcp/tools/pending.rs:71 -->
+<!-- src: src/mcp/tools/pending.rs:411 -->
 
 **Purpose**: Approve a pending governance action. The approver is bound to the session identity under multi-tenant; a self-approval or an unregistered approver is refused and written to the audit chain.
 
@@ -1919,7 +2015,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_pending_reject`
 
-<!-- src: src/mcp/tools/pending.rs:135 (tool), src/mcp/tools/pending.rs:117 (request struct) -->
+<!-- src: src/mcp/tools/pending.rs:135 -->
+<!-- src: src/mcp/tools/pending.rs:117 -->
 
 **Purpose**: Reject a pending governance action. The response carries `rejected: true`.
 
@@ -1963,7 +2060,8 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_capture_turn`
 
-<!-- src: src/mcp/tools/capture_turn.rs:219 (tool), :107 (request struct) -->
+<!-- src: src/mcp/tools/capture_turn.rs:219 -->
+<!-- src: src/mcp/tools/capture_turn.rs:107 -->
 
 **Purpose**: Record one conversation turn from an agent host as a memory. Idempotent on `(host_session_id, host_turn_index)`. The signed form lets a host vouch for its own turns.
 
@@ -2026,7 +2124,9 @@ Runs as the MCP session's agent identity. Under the multi-tenant posture (`AI_ME
 
 ### `memory_swarm_rewind`
 
-<!-- src: src/mcp/tools/swarm_rewind.rs:72 (tool), :30 (request struct), :212 (handler) -->
+<!-- src: src/mcp/tools/swarm_rewind.rs:72 -->
+<!-- src: src/mcp/tools/swarm_rewind.rs:30 -->
+<!-- src: src/mcp/tools/swarm_rewind.rs:212 -->
 
 **Purpose**: Mark everything derived from a bad root or checkpoint as contaminated, reversibly, and append ONE signed `swarm.rewind` event. Idempotent. Refused while the record plane is stopped or when the root is already tombstoned or quarantined.
 

@@ -1,3 +1,7 @@
+---
+published: false
+---
+
 # A2A security notes
 
 How the agent-to-agent surfaces authenticate, sign and protect data, and what an integrator must do. Back to the [overview](index.md).
@@ -11,7 +15,7 @@ How the agent-to-agent surfaces authenticate, sign and protect data, and what an
 
 ## Signing
 
-- Every write is attributable to an agent. Agents bind an Ed25519 public key with `PUT /api/v1/agents/{id}/pubkey`, after a single-use challenge and a proof of possession. Local keys are created with `ai-memory identity generate`; private key files are mode 0600 in the key directory (`--key-dir` or `AI_MEMORY_KEY_DIR`).
+- Every write is attributable to an agent. Agents bind an Ed25519 public key with `PUT /api/v1/agents/{id}/pubkey`, after a single-use challenge and a proof of possession. Local keys are created with `ai-memory identity generate`; private key files are mode 0600 in the key directory (`--key-dir` or the key-directory environment variable; see [Configuration](configuration.md)).
 - Signals, checkpoint resolutions and federation messages are signed. Receivers can require signatures (for example `AI_MEMORY_FED_REQUIRE_CHECKPOINT_SIG`).
 - Webhook deliveries carry an HMAC so receivers can verify the sender. The approval endpoint requires an HMAC over method, pending id, approver id, timestamp and body; stale timestamps and replayed nonces are refused.
 
@@ -19,7 +23,7 @@ How the agent-to-agent surfaces authenticate, sign and protect data, and what an
 
 - Never put a key, token, secret or password in a tracked file, an example, a log or a command line. The documentation checker `scripts/check-docs-no-argv-secrets.py` rejects docs examples that pass a secret as a command-line value.
 - Command-line arguments are visible to other users of the host through the process list. `ai-memory agents bind-api-key` therefore refuses `--token` and reads the token from `--token-file` or the file named by `AI_MEMORY_AGENT_API_KEY_FILE`.
-- Two flags still take a secret on the command line: `ai-memory subscribe --secret` and `ai-memory sync-daemon --api-key`. Prefer the server-wide `[hooks.subscription] hmac_secret` for webhook signing, and supply the peer key from a protected configuration file or the environment, until those flags gain a file form.
+- Two flags still take a secret on the command line only, with no file, environment or config-file form today ([#10791](https://github.com/alphaonedev/ai-memory-mcp/issues/10791)): `ai-memory subscribe --secret` and `ai-memory sync-daemon --api-key`. While a process runs, its arguments are visible to every user of the host. For webhook signing, set the server-wide `[hooks.subscription] hmac_secret` and leave `--secret` out. For peer sync, authenticate with a mutual-TLS client certificate (`--client-cert`, `--client-key`, `--ca-cert`) instead of `--api-key`.
 - A minted API key is shown exactly once, over a protected transport (loopback or TLS), with `Cache-Control: no-store`. Only its SHA-256 digest is stored and audited.
 - Keep secret files mode 0600 and out of version control. Rotate by minting a new key and revoking the old one.
 

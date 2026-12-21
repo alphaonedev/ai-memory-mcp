@@ -1,3 +1,7 @@
+---
+published: false
+---
+
 # Agent-to-agent (A2A) documentation
 
 ai-memory lets independent AI agents, of any vendor and runtime, share one memory store and coordinate through it: they message each other, hand over work, lock resources, record decisions and recover each other's context. This set documents every A2A surface. It extends the earlier integration guides ([A2A integration](../a2a-integration.md), [A2A messaging](../a2a-messaging.html), [harness integration](../a2a-harness-integration.md), [coordination](../coordination.md)); it does not replace them.
@@ -8,14 +12,15 @@ Nothing here depends on a particular vendor, terminal multiplexer, host or opera
 
 | Page | What it covers |
 |---|---|
-| [MCP tools](mcp-tools.md) | The 43 agent-to-agent MCP tools, one entry each. |
-| [HTTP routes](http-routes.md) | The 31 agent-to-agent HTTP routes, one entry each. |
-| [CLI verbs](cli-verbs.md) | The 20 agent-to-agent CLI verbs, one entry each. |
+| [MCP tools](mcp-tools.md) | The 44 agent-to-agent MCP tools, one entry each. |
+| [HTTP routes](http-routes.md) | The 32 agent-to-agent HTTP routes, one entry each. |
+| [CLI verbs](cli-verbs.md) | The 23 agent-to-agent CLI verbs and their 29 subcommands, one entry each. |
+| [Configuration](configuration.md) | The 30 environment variables and 16 configuration keys that change A2A behaviour, one entry each. |
 | [Helper tools](helper-tools.md) | The planned `tools/a2a/` helper package: transports, agent profiles, triage, configuration. |
 | [Wiring any agent](howto.md) | A vendor-neutral how-to with worked examples for three runtime shapes. |
 | [Security](security.md) | Signing, keys and tokens, what never goes in configuration, injection handling. |
 
-A coverage gate, `scripts/check_a2a_docs_coverage.py`, derives the surface from source and fails when an item is not documented in these pages. Its manifest is `docs/a2a/MANIFEST.txt`.
+A coverage gate, `scripts/check_a2a_docs_coverage.py`, derives the surface from source and fails when an item is not documented in these pages. Its manifest is `docs/a2a/MANIFEST.txt`; every source item that is not in the manifest is listed, with its class and reason, in `docs/a2a/EXCLUSIONS.txt`.
 
 ## Concepts
 
