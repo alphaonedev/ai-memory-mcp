@@ -31,7 +31,7 @@ pub(super) mod tool_schema;
 mod ack_barrier;
 mod audit_bridge;
 mod backfill;
-mod governance_gates;
+pub(crate) mod governance_gates;
 mod namespace_standard;
 mod protocol;
 mod read_only_tools;

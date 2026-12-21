@@ -10,6 +10,19 @@ use crate::autonomy::AutonomyLlm;
 use anyhow::Result;
 use std::sync::Mutex;
 
+/// Build a [`ConsolidationPass`] with an explicit allow-all gate for unit
+/// tests that exercise merge/clustering behavior rather than gate refusal
+/// (`ConsolidationPass::new` itself fails closed per #2637).
+pub(super) fn new_pass<'a>(
+    store: &'a dyn MemoryStore,
+    llm: &'a dyn AutonomyLlm,
+    dry_run: bool,
+) -> ConsolidationPass<'a> {
+    ConsolidationPass::new(store, llm, dry_run).with_pre_compaction_gate(std::sync::Arc::new(
+        |_: &[String], _: &serde_json::Value| Ok(()),
+    ))
+}
+
 /// Deterministic LLM stub mirroring `ReflectionPass::tests::StubLlm`.
 struct StubLlm {
     summary: String,

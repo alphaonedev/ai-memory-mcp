@@ -307,9 +307,9 @@ fn forensic_bundle_tampered_file_exits_2() {
     {
         let mut stdout = Vec::<u8>::new();
         let mut stderr = Vec::<u8>::new();
-        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        let out = CliOutput::from_std(&mut stdout, &mut stderr);
         let _ = ai_memory::identity::test_key_dir::install(); // #9185: export may mint the daemon key
-        let code = fb::run_export(&db_path, &export_args, &mut out).expect("export");
+        let code = fb::run_export(&db_path, &export_args, out.stdout).expect("export");
         assert_eq!(code, 0, "export must succeed on clean DB");
     }
     assert!(bundle_path.exists(), "bundle must exist after export");
@@ -331,8 +331,8 @@ fn forensic_bundle_tampered_file_exits_2() {
     };
     let mut stdout = Vec::<u8>::new();
     let mut stderr = Vec::<u8>::new();
-    let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
-    let code = fb::run_verify(&verify_args, &mut out).expect("run_verify");
+    let out = CliOutput::from_std(&mut stdout, &mut stderr);
+    let code = fb::run_verify(&verify_args, out.stdout).expect("run_verify");
     let stdout_s = String::from_utf8(stdout).unwrap();
     assert_eq!(
         code, 2,
@@ -370,9 +370,9 @@ fn forensic_bundle_clean_exits_0() {
     {
         let mut stdout = Vec::<u8>::new();
         let mut stderr = Vec::<u8>::new();
-        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        let out = CliOutput::from_std(&mut stdout, &mut stderr);
         let _ = ai_memory::identity::test_key_dir::install(); // #9185: export may mint the daemon key
-        let code = fb::run_export(&db_path, &export_args, &mut out).expect("export");
+        let code = fb::run_export(&db_path, &export_args, out.stdout).expect("export");
         assert_eq!(code, 0);
     }
 
@@ -381,7 +381,7 @@ fn forensic_bundle_clean_exits_0() {
     };
     let mut stdout = Vec::<u8>::new();
     let mut stderr = Vec::<u8>::new();
-    let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
-    let code = fb::run_verify(&verify_args, &mut out).expect("run_verify");
+    let out = CliOutput::from_std(&mut stdout, &mut stderr);
+    let code = fb::run_verify(&verify_args, out.stdout).expect("run_verify");
     assert_eq!(code, 0, "clean bundle must still exit 0 post-#709");
 }

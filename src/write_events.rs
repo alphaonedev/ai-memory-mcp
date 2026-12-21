@@ -311,13 +311,13 @@ pub fn agent_notified(conn: &Connection, db_path: &Path, ev: &AgentNotified<'_>)
 /// to go through the `AppState`-scoped SAL scan — the same split every
 /// other postgres write already has.
 #[cfg(feature = "sal")]
-pub async fn agent_notified_webhook_postgres(
-    app: &crate::handlers::AppState,
-    ev: &AgentNotified<'_>,
-) {
+pub async fn agent_notified_webhook_postgres<'a, F, Fut>(ev: &AgentNotified<'a>, dispatch: F)
+where
+    F: FnOnce(&'static str, &'a str, &'a str, Option<&'a str>, Option<serde_json::Value>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let details = agent_notified_details(ev);
-    crate::handlers::dispatch_event_postgres(
-        app,
+    dispatch(
         webhook_events::AGENT_NOTIFIED,
         ev.inbox_row_id,
         ev.namespace,

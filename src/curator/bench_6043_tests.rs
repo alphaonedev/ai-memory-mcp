@@ -758,8 +758,10 @@ async fn run_flow(
     };
     let candidates = store.list(&ctx, &filter).await?;
     let started = Instant::now();
+    let g = std::sync::Arc::new(|_: &[String], _: &serde_json::Value| Ok(()));
     let report = ConsolidationPass::new(store, llm, false)
         .with_cosine_threshold(threshold)
+        .with_pre_compaction_gate(g)
         .run(&candidates)
         .await?;
     let wall_ms = started.elapsed().as_millis();

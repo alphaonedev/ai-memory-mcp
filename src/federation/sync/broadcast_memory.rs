@@ -343,7 +343,7 @@ pub async fn broadcast_delete_batch_quorum(
     ids: &[String],
     namespaces: &crate::federation::outbound_scope::policy::ItemNamespaces,
 ) -> Result<AckTracker, QuorumError> {
-    if ids.len() > crate::handlers::MAX_BULK_SIZE {
+    if ids.len() > crate::models::config_defaults::MAX_BULK_SIZE {
         return Err(QuorumError::LocalWriteFailed {
             detail: DELETE_BATCH_TOO_LARGE.to_string(),
         });

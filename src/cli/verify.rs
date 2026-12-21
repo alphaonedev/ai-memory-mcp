@@ -35,10 +35,9 @@
 //!   packet serialised as ONE JSON document (the `--cid` sweep is its
 //!   optional `cid_sweep` field).
 
-mod chain;
+pub(crate) use crate::forensic::chain_verify::{chain, report};
 mod cid_sweep;
 mod print;
-mod report;
 
 #[cfg(test)]
 mod test_helpers;

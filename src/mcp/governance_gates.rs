@@ -372,3 +372,52 @@ pub fn install_pre_event_enforce_gate_for_tests(
     let registry = crate::hooks::ExecutorRegistry::from_hooks(&all_hooks);
     set_pre_event_enforce_gate(all_hooks, mode, required, registry);
 }
+
+/// Production [`crate::curator::compaction::PreCompactionGate`] backed by the
+/// existing process-global `PRE_EVENT_ENFORCE_GATE` (zero static moves).
+#[cfg(feature = "sal")]
+pub struct McpPreCompactionGate;
+
+#[cfg(feature = "sal")]
+impl crate::curator::compaction::PreCompactionGate for McpPreCompactionGate {
+    fn check(&self, namespaces: &[String], payload: &serde_json::Value) -> Result<(), String> {
+        consult_pre_event_gate(
+            crate::hooks::events::HookEvent::PreCompaction,
+            namespaces.to_vec(),
+            payload.clone(),
+        )
+    }
+}
+
+/// Construct the production `PreCompaction` gate adapter for L5 callers
+/// invoking `curator::compaction::ConsolidationPass` or `curator::run_*`.
+#[cfg(feature = "sal")]
+#[must_use]
+pub(crate) fn pre_compaction_gate()
+-> std::sync::Arc<dyn crate::curator::compaction::PreCompactionGate> {
+    std::sync::Arc::new(McpPreCompactionGate)
+}
+
+#[cfg(all(test, feature = "sal"))]
+mod pre_compaction_gate_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_pre_compaction_gate_matches_consult_pre_event_gate() {
+        // Without mutating the process-global OnceLock (which cannot be reset
+        // across sibling lib tests), confirm McpPreCompactionGate produces the
+        // exact same verdict as consult_pre_event_gate(HookEvent::PreCompaction, ..).
+        let ns = vec!["ns".to_string()];
+        let payload = serde_json::json!({ "pass": "consolidation" });
+        let direct = consult_pre_event_gate(
+            crate::hooks::events::HookEvent::PreCompaction,
+            ns.clone(),
+            payload.clone(),
+        );
+        let via_trait = pre_compaction_gate().check(&ns, &payload);
+        assert_eq!(via_trait, direct);
+        if !pre_event_gate_installed() {
+            assert_eq!(via_trait, Ok(()));
+        }
+    }
+}

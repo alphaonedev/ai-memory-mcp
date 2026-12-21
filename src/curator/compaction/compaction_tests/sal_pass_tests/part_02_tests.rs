@@ -296,7 +296,7 @@ async fn fault_run(
         stored: Mutex::new(Vec::new()),
     };
     let llm = StubLlm::new("synthesized summary");
-    let report = ConsolidationPass::new(&fault, &llm, false)
+    let report = super::new_pass(&fault, &llm, false)
         .run(&candidates)
         .await
         .unwrap();
@@ -367,7 +367,7 @@ async fn run_real_mode_consolidates_cluster() {
     let conn = conn_of(&store);
     let candidates = seed_two_dupes(&conn);
     let llm = StubLlm::new("synthesised consolidation");
-    let pass = ConsolidationPass::new(&store, &llm, false /* real */);
+    let pass = super::new_pass(&store, &llm, false /* real */);
 
     let out = pass.run(&candidates).await.unwrap();
     assert!(out.clusters_formed >= 1);
@@ -516,7 +516,7 @@ async fn run_owner_authored_cluster_carries_no_principal_8443() {
     let conn = conn_of(&store);
     let cands = seed_authored_cluster(&store, &conn, &["ai:owner", "ai:owner"], "ai:owner").await;
     let llm = probe();
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let out = pass.run(&cands).await.unwrap();
     assert_eq!(out.memories_consolidated, 2, "{:?}", out.errors);
     let seen = llm.seen.lock().unwrap();
@@ -537,7 +537,7 @@ async fn run_foreign_and_mixed_clusters_keep_their_principal_8443() {
     let conn = conn_of(&store);
     let cands = seed_authored_cluster(&store, &conn, &["ai:eve", "ai:eve"], "ai:owner").await;
     let llm = probe();
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     pass.run(&cands).await.unwrap();
     assert_eq!(consolidated_principal(&conn).as_deref(), Some("ai:eve"));
 
@@ -545,7 +545,7 @@ async fn run_foreign_and_mixed_clusters_keep_their_principal_8443() {
     let conn = conn_of(&store);
     let cands = seed_authored_cluster(&store, &conn, &["ai:owner", "ai:eve"], "ai:owner").await;
     let llm = probe();
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let out = pass.run(&cands).await.unwrap();
     // #8758: cross-owner clusters are partitioned and never merged.
     assert_eq!(out.memories_consolidated, 0);
@@ -590,7 +590,7 @@ async fn run_pre_compaction_deny_aborts_the_merge_2637() {
     // refuses (mirrors a required-but-absent hook → stringified 503 Deny).
     let fired = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let fired_probe = std::sync::Arc::clone(&fired);
-    let deny_gate: PreCompactionGate =
+    let deny_gate: std::sync::Arc<dyn PreCompactionGate> =
         std::sync::Arc::new(move |namespaces: &[String], _payload: &serde_json::Value| {
             fired_probe.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             // The gate is scoped to the cluster's substrate-resolved
@@ -601,8 +601,7 @@ async fn run_pre_compaction_deny_aborts_the_merge_2637() {
                 .to_string())
         });
 
-    let pass =
-        ConsolidationPass::new(&store, &llm, false /* real */).with_pre_compaction_gate(deny_gate);
+    let pass = super::new_pass(&store, &llm, false /* real */).with_pre_compaction_gate(deny_gate);
 
     let out = pass.run(&candidates).await.unwrap();
 
@@ -674,7 +673,7 @@ async fn run_real_mode_persists_reversible_rollback_entry() {
     let conn = conn_of(&store);
     let candidates = seed_two_dupes(&conn);
     let llm = StubLlm::new("synthesised consolidation");
-    let pass = ConsolidationPass::new(&store, &llm, false /* real */);
+    let pass = super::new_pass(&store, &llm, false /* real */);
 
     let out = pass.run(&candidates).await.unwrap();
     assert_eq!(out.memories_consolidated, 2);
@@ -825,7 +824,7 @@ async fn clustering_membership_parity_with_autonomy() {
 
     // SAL side (async) → set of id-sets.
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, true);
+    let pass = super::new_pass(&store, &llm, true);
     let sal_sets: BTreeSet<BTreeSet<String>> = pass
         .cluster(&cands)
         .await

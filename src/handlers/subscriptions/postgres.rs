@@ -23,6 +23,19 @@ pub(super) struct NotifyReceiptCtx<'a> {
     pub(super) requested_tier: Option<Tier>,
 }
 
+/// Shared L5 wrapper bridging `write_events::agent_notified_webhook_postgres`
+/// to `handlers::dispatch_event_postgres` without growing `handlers/a2a.rs`.
+#[cfg(feature = "sal")]
+pub(crate) async fn dispatch_agent_notified_postgres(
+    app: &AppState,
+    ev: &crate::write_events::AgentNotified<'_>,
+) {
+    crate::write_events::agent_notified_webhook_postgres(ev, |event, id, ns, agent_id, details| {
+        crate::handlers::dispatch_event_postgres(app, event, id, ns, agent_id, details)
+    })
+    .await;
+}
+
 /// #8487 — the postgres `dedup_hit` answer: 200 with the ORIGINAL row's tier
 /// and timestamp (falling back to the requested tier and now when the row
 /// cannot be re-read), and `dedup_hit: true`.
@@ -66,7 +79,7 @@ pub(super) async fn notify_fanout_and_receipt(
     // have. Both halves derive the same correlation id from the row
     // id, so the two lanes name the same wake.
     let namespace = crate::inbox_namespace(delivery.recipient);
-    crate::write_events::agent_notified_webhook_postgres(
+    dispatch_agent_notified_postgres(
         app,
         &crate::write_events::AgentNotified {
             recipient_agent_id: delivery.recipient,

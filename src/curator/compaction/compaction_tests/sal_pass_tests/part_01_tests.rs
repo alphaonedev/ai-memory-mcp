@@ -11,7 +11,7 @@ use crate::store::MemoryStoreBatchEmbed;
 fn pass_name_is_consolidation() {
     let (store, _dir) = open_db();
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     assert_eq!(pass.name(), "consolidation");
 }
 
@@ -23,7 +23,7 @@ async fn cluster_without_stored_embeddings_does_not_merge_1774() {
     // Jaccard lexical overlap alone.
     let (store, _dir) = open_db();
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let m1 = make_memory_full(
         "a",
         "ns",
@@ -51,7 +51,7 @@ async fn cluster_without_stored_embeddings_does_not_merge_1774() {
 async fn cluster_empty_returns_no_groups() {
     let (store, _dir) = open_db();
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let clusters = pass.cluster(&[]).await;
     assert!(clusters.is_empty());
 }
@@ -60,7 +60,7 @@ async fn cluster_empty_returns_no_groups() {
 fn eligible_accepts_valid_cluster() {
     let (store, _dir) = open_db();
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let m1 = make_memory_full("a", "ns", "t1", "c1", Tier::Long, 5);
     let m2 = make_memory_full("b", "ns", "t2", "c2", Tier::Long, 5);
     assert!(pass.eligible(&[m1, m2]));
@@ -70,7 +70,7 @@ fn eligible_accepts_valid_cluster() {
 fn eligible_rejects_singleton_via_pass() {
     let (store, _dir) = open_db();
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let m = make_memory_full("a", "ns", "t", "c", Tier::Long, 5);
     assert!(!pass.eligible(&[m]));
 }
@@ -79,7 +79,7 @@ fn eligible_rejects_singleton_via_pass() {
 fn eligible_rejects_reserved_namespace_via_pass() {
     let (store, _dir) = open_db();
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let m1 = make_memory_full("a", "_curator", "t", "c", Tier::Long, 5);
     let m2 = make_memory_full("b", "_curator", "t", "c", Tier::Long, 5);
     assert!(!pass.eligible(&[m1, m2]));
@@ -89,7 +89,7 @@ fn eligible_rejects_reserved_namespace_via_pass() {
 fn eligible_rejects_mixed_ns_via_pass() {
     let (store, _dir) = open_db();
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let m1 = make_memory_full("a", "ns1", "t", "c", Tier::Long, 5);
     let m2 = make_memory_full("b", "ns2", "t", "c", Tier::Long, 5);
     assert!(!pass.eligible(&[m1, m2]));
@@ -99,7 +99,7 @@ fn eligible_rejects_mixed_ns_via_pass() {
 fn summarize_returns_consolidated_memory() {
     let (store, _dir) = open_db();
     let llm = StubLlm::new("synthesised summary");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let m1 = make_memory_full("a", "ns", "First", "c1", Tier::Mid, 3);
     let m2 = make_memory_full("b", "ns", "Second", "c2", Tier::Long, 7);
     let summary = pass.summarize(&[m1, m2]).unwrap();
@@ -116,7 +116,7 @@ fn summarize_returns_consolidated_memory() {
 fn summarize_empty_cluster_errors() {
     let (store, _dir) = open_db();
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let err = pass.summarize(&[]).unwrap_err().to_string();
     assert!(err.contains("empty cluster"));
 }
@@ -125,7 +125,7 @@ fn summarize_empty_cluster_errors() {
 async fn persist_dry_run_is_noop() {
     let (store, _dir) = open_db();
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, true /* dry_run */);
+    let pass = super::new_pass(&store, &llm, true /* dry_run */);
     let summary = make_memory_full("s", "ns", "t", "c", Tier::Mid, 5);
     // dry_run=true → persist short-circuits regardless of sources.
     pass.persist(&summary, &["x".to_string(), "y".to_string()])
@@ -137,7 +137,7 @@ async fn persist_dry_run_is_noop() {
 async fn persist_empty_sources_is_noop() {
     let (store, _dir) = open_db();
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let summary = make_memory_full("s", "ns", "t", "c", Tier::Mid, 5);
     pass.persist(&summary, &[]).await.unwrap();
 }
@@ -147,7 +147,7 @@ async fn persist_writes_consolidated_memory() {
     let (store, _dir) = open_db();
     let conn = conn_of(&store);
     let llm = StubLlm::new("synth");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     // Insert two source memories.
     let m1 = make_memory_full(
         &uuid::Uuid::new_v4().to_string(),
@@ -199,7 +199,7 @@ async fn persist_writes_consolidated_memory() {
 async fn verify_missing_id_returns_error() {
     let (store, _dir) = open_db();
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let err = pass
         .verify("no-such-id".to_string())
         .await
@@ -213,7 +213,7 @@ async fn verify_existing_id_ok() {
     let (store, _dir) = open_db();
     let conn = conn_of(&store);
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let m = make_memory_full(
         &uuid::Uuid::new_v4().to_string(),
         "ns",
@@ -279,7 +279,7 @@ async fn cluster_reads_stored_embeddings_and_applies_cosine_gate() {
     )
     .unwrap();
 
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let clusters = pass.cluster(&[m1, m2]).await;
     assert!(
         clusters.is_empty(),
@@ -301,7 +301,7 @@ async fn persist_propagates_db_consolidate_failure() {
     // empty title — consolidate will fail on the missing source rows.
     let (store, _dir) = open_db();
     let llm = StubLlm::new("S");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let summary = make_memory_full("s", "ns", "[consolidated] x", "c", Tier::Mid, 5);
     // Non-existent source IDs → consolidate should error.
     let res = pass
@@ -324,7 +324,7 @@ async fn run_dry_run_counts_eligible_without_writing() {
     let conn = conn_of(&store);
     let candidates = seed_two_dupes(&conn);
     let llm = StubLlm::new("synth");
-    let pass = ConsolidationPass::new(&store, &llm, true /* dry_run */);
+    let pass = super::new_pass(&store, &llm, true /* dry_run */);
 
     let out = pass.run(&candidates).await.unwrap();
     assert!(out.clusters_formed >= 1, "should form ≥1 cluster");
@@ -418,7 +418,7 @@ async fn issue_4045_4046_matrix(store: &dyn MemoryStore, edit: bool, summary: &s
     };
     let stub = StubLlm::new(summary);
     let llm: &dyn AutonomyLlm = if edit { &editor } else { &stub };
-    let report = ConsolidationPass::new(store, llm, false)
+    let report = super::new_pass(store, llm, false)
         .run(&candidates)
         .await
         .unwrap();
@@ -506,7 +506,7 @@ async fn issue_4046_empty_summary_preserves_sources() {
         let conn = conn_of(&store);
         let candidates = seed_two_dupes(&conn);
         let llm = StubLlm::new(summary);
-        let report = ConsolidationPass::new(&store, &llm, false)
+        let report = super::new_pass(&store, &llm, false)
             .run(&candidates)
             .await
             .unwrap();
@@ -761,10 +761,8 @@ async fn compaction_helpers_and_fault_paths() {
     assert_eq!(tier_rank(&Tier::Short), 0);
     assert_eq!(tier_rank(&Tier::Mid), 1);
     assert_eq!(tier_rank(&Tier::Long), 2);
-    let gate = super::super::production_pre_compaction_gate();
-    assert!(gate(&["ns".to_string()], &serde_json::json!({})).is_ok());
     let (s0, cands0) = seed_pair(&dir, "s0.db");
-    let p0 = ConsolidationPass::new(&s0, &ok_llm, false).with_cosine_threshold(0.8);
+    let p0 = super::new_pass(&s0, &ok_llm, false).with_cosine_threshold(0.8);
     assert!((p0.cosine_threshold - 0.8).abs() < f32::EPSILON);
     assert!(!p0.eligible(&cands0[..1]));
     let mut reserved = cands0.clone();
@@ -781,14 +779,14 @@ async fn compaction_helpers_and_fault_paths() {
         fail_verify_backend: false,
         corrupt_lifecycle_on_get: false,
     };
-    let r1 = ConsolidationPass::new(&fs1, &ok_llm, false)
+    let r1 = super::new_pass(&fs1, &ok_llm, false)
         .run(&cands1)
         .await
         .unwrap();
     assert_eq!(r1.clusters_formed, 0);
 
     let (s2, cands2) = seed_pair(&dir, "s2.db");
-    let r2 = ConsolidationPass::new(&s2, &FailingSummarizeLlm, false)
+    let r2 = super::new_pass(&s2, &FailingSummarizeLlm, false)
         .run(&cands2)
         .await
         .unwrap();
@@ -803,7 +801,7 @@ async fn compaction_helpers_and_fault_paths() {
         fail_verify_backend: false,
         corrupt_lifecycle_on_get: false,
     };
-    let r3 = ConsolidationPass::new(&fs3, &ok_llm, false)
+    let r3 = super::new_pass(&fs3, &ok_llm, false)
         .run(&cands3)
         .await
         .unwrap();
@@ -822,7 +820,7 @@ async fn compaction_helpers_and_fault_paths() {
         fail_verify_backend: false,
         corrupt_lifecycle_on_get: false,
     };
-    let r4 = ConsolidationPass::new(&fs4, &ok_llm, false)
+    let r4 = super::new_pass(&fs4, &ok_llm, false)
         .run(&cands4)
         .await
         .unwrap();
@@ -842,7 +840,7 @@ async fn compaction_helpers_and_fault_paths() {
         fail_verify_backend: true,
         corrupt_lifecycle_on_get: false,
     };
-    let err_v = ConsolidationPass::new(&fs5, &ok_llm, false)
+    let err_v = super::new_pass(&fs5, &ok_llm, false)
         .verify("any-id".to_string())
         .await
         .unwrap_err()
@@ -858,7 +856,7 @@ async fn compaction_helpers_and_fault_paths() {
         fail_verify_backend: false,
         corrupt_lifecycle_on_get: true,
     };
-    let err_lc = ConsolidationPass::new(&fs6, &ok_llm, false)
+    let err_lc = super::new_pass(&fs6, &ok_llm, false)
         .run(&cands6)
         .await
         .unwrap_err()

@@ -159,12 +159,34 @@ pub(super) fn init_banner_hooks_and_reload(
             const M_SRV_03: &str =
                 "SIGHUP [llm] hot-reload armed — send SIGHUP to reload config.toml [llm] (#2166)";
             tracing::info!("{M_SRV_03}");
+            struct DaemonLlmClientBuilder;
+            impl crate::reload::LlmClientBuilder for DaemonLlmClientBuilder {
+                fn build<'a>(
+                    &'a self,
+                    feature_tier: crate::config::FeatureTier,
+                    cfg: &'a crate::config::AppConfig,
+                    db_path: &'a std::path::Path,
+                ) -> std::pin::Pin<
+                    Box<
+                        dyn std::future::Future<Output = Option<crate::llm::OllamaClient>>
+                            + Send
+                            + 'a,
+                    >,
+                > {
+                    Box::pin(crate::daemon_runtime::build_llm_client(
+                        feature_tier,
+                        cfg,
+                        db_path,
+                    ))
+                }
+            }
             while hup.recv().await.is_some() {
                 crate::reload::reload_http_llm(
                     &reload_llm,
                     &reload_models,
                     reload_tier,
                     &reload_db,
+                    &DaemonLlmClientBuilder,
                 )
                 .await;
             }
