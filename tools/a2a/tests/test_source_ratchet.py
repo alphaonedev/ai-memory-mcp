@@ -198,6 +198,144 @@ class MutantTest(support.ScratchCase):
         (self.tree / "send_file.py").unlink()
         self.red("send_file.py: allowlisted file does not exist")
 
+    def red_site(self, *prefixes):
+        """Each prefix is `<file>: <site>`; the ratchet must report that site as new or as over its listed count."""
+        failures = check_tree(self.tree, self.allowlist)
+        for prefix in prefixes:
+            self.assertTrue(any(line == prefix or line.startswith(prefix + " ") for line in failures),
+                            "%r not reported in %r" % (prefix, failures))
+        return failures
+
+    # Reuse of allowlisted fragments: a site is a (file, enclosing scope, AST node kind, value) and is counted.
+
+    def test_join_reuses_allowed_fragments(self):
+        self.append("a2alib/config.py", "\nDEFAULT_STATE = '/'.join(('', 'tmp'))\n")
+        self.red_site("a2alib/config.py: literal <module> Tuple.elts 'tmp'",
+                      "a2alib/config.py: call <module> <Constant>.join")
+
+    def test_join_forms_a_host(self):
+        self.append("a2alib/state.py", "\nHOST = '.'.join(('dev', 'run'))\n")
+        self.red_site("a2alib/state.py: literal <module> Tuple.elts 'dev'",
+                      "a2alib/state.py: call <module> <Constant>.join")
+
+    def test_concat_of_allowed_values(self):
+        self.append("a2alib/config.py",
+                    "\nASSEMBLED = '  %s  %s' + ' (absent, down or unsure always means deliver)'\n")
+        self.red_site("a2alib/config.py: literal <module> BinOp.left '  %s  %s'",
+                      "a2alib/config.py: op <module> BinOp.Add")
+
+    def test_same_value_again_in_the_same_scope(self):
+        self.append("a2alib/config.py", '\nDEFAULT_TIER_AGAIN = "mid"\n')
+        self.red("a2alib/config.py: literal <module> Assign.value 'mid' appears 2 times; the allowlist has 1")
+
+    # Assembly with no new literal at all: concatenation, f-string, join, %, format, arithmetic.
+
+    def test_concat_of_names(self):
+        self.append("a2alib/config.py", "\nJOINED = DEFAULT_SSH_BIN + DEFAULT_TMUX_BIN\n")
+        self.red_site("a2alib/config.py: op <module> BinOp.Add")
+
+    def test_fstring_of_names(self):
+        self.append("a2alib/config.py", '\nJOINED = f"{DEFAULT_SSH_BIN}{DEFAULT_TMUX_BIN}"\n')
+        self.red_site("a2alib/config.py: op <module> JoinedStr")
+
+    def test_join_of_names(self):
+        self.append("a2alib/config.py", "\nJOINED = DEFAULT_SSH_BIN.join(SECTIONS)\n")
+        self.red_site("a2alib/config.py: call <module> DEFAULT_SSH_BIN.join")
+
+    def test_percent_of_names(self):
+        self.append("a2alib/config.py", "\nJOINED = DEFAULT_SSH_BIN % DEFAULT_TMUX_BIN\n")
+        self.red_site("a2alib/config.py: op <module> BinOp.Mod")
+
+    def test_format_of_names(self):
+        self.append("a2alib/config.py", "\nJOINED = DEFAULT_SSH_BIN.format(DEFAULT_TMUX_BIN)\n")
+        self.red_site("a2alib/config.py: call <module> DEFAULT_SSH_BIN.format")
+
+    def test_port_arithmetic(self):
+        self.append("a2alib/transport.py", "\nPORT = 1024 * 8 + 1000\n")
+        self.red_site("a2alib/transport.py: literal <module> BinOp.right 1000",
+                      "a2alib/transport.py: op <module> BinOp.Mult")
+
+    def test_port_arithmetic_of_names(self):
+        self.append("a2alib/config.py", "\nPORT = MAX_PATTERNS * MAX_PATTERN_CHARS\n")
+        self.red_site("a2alib/config.py: op <module> BinOp.Mult")
+
+    # Every tracked file is covered, tests and examples included; only the bytecode cache is skipped.
+
+    def test_example_python_file(self):
+        self.append("examples/peers.py", 'HOST = "node-2.lan"\n')
+        self.red("examples/peers.py: file is not in the allowlist",
+                 "examples/peers.py: literal <module> Assign.value 'node-2.lan' is not in the allowlist")
+
+    def test_example_hosts_file(self):
+        self.append("examples/hosts.py", 'HOST = "node-2.lan"\n')
+        self.red("examples/hosts.py: file is not in the allowlist",
+                 "examples/hosts.py: literal <module> Assign.value 'node-2.lan' is not in the allowlist")
+
+    def test_example_config_line(self):
+        self.append("examples/config.toml", '\npeer = "node-2.lan"\n')
+        self.red("examples/config.toml: line peer = \"node-2.lan\" is not in the allowlist")
+
+    def test_readme_line(self):
+        self.append("README.md", "\nThe lead lives on node-2.lan.\n")
+        self.red("README.md: line The lead lives on node-2.lan. is not in the allowlist")
+
+    def test_test_tree_file(self):
+        self.append("tests/peers.py", 'PEER_HOST = "node-2.lan"\n')
+        self.red("tests/peers.py: file is not in the allowlist",
+                 "tests/peers.py: literal <module> Assign.value 'node-2.lan' is not in the allowlist")
+
+    def test_source_in_bytecode_cache(self):
+        self.append("a2alib/__pycache__/hosts.py", 'HOST = "node-2.lan"\n')
+        self.red("a2alib/__pycache__/hosts.py: file in a bytecode cache directory is not interpreter bytecode")
+
+    def test_shipped_module_imports_test_tree(self):
+        self.append("tests/peers.py", 'PEER_HOST = "node-2.lan"\n')
+        self.append("deliver.py", "\nfrom tests.peers import PEER_HOST\nimport tests.support\n")
+        self.red("deliver.py: shipped module imports tests.peers.PEER_HOST from the test or example tree",
+                 "deliver.py: shipped module imports tests.support from the test or example tree",
+                 "deliver.py: import <module> tests.peers.PEER_HOST is not in the allowlist")
+
+    # Process and network spawning: refused outright, and every call site is allowlisted besides.
+
+    def test_os_system(self):
+        self.append("a2alib/transport.py", "\ndef ring(cmd):\n    os.system(cmd)\n")
+        self.red("a2alib/transport.py: call os.system in ring is never allowed",
+                 "a2alib/transport.py: call ring os.system is not in the allowlist")
+
+    def test_os_popen(self):
+        self.append("a2alib/proc.py", "\ndef ring(cmd):\n    return os.popen(cmd).read()\n")
+        self.red("a2alib/proc.py: call os.popen in ring is never allowed",
+                 "a2alib/proc.py: call ring os.popen is not in the allowlist")
+
+    def test_shell_true(self):
+        self.append("a2alib/proc.py", "\ndef ring(argv):\n    return subprocess.run(argv, shell=True)\n")
+        self.red("a2alib/proc.py: shell= in ring is never allowed",
+                 "a2alib/proc.py: literal ring keyword[shell].value True is not in the allowlist")
+
+    def test_shell_from_a_name(self):
+        self.append("a2alib/proc.py", "\ndef ring(argv, flag):\n    return subprocess.run(argv, shell=flag)\n")
+        self.red("a2alib/proc.py: shell= in ring is never allowed")
+
+    def test_eval(self):
+        self.append("a2alib/triage.py", "\ndef judge(text):\n    return eval(text)\n")
+        self.red("a2alib/triage.py: call eval in judge is never allowed",
+                 "a2alib/triage.py: call judge eval is not in the allowlist")
+
+    def test_exec(self):
+        self.append("a2alib/busy.py", "\ndef judge(text):\n    exec(text)\n")
+        self.red("a2alib/busy.py: call exec in judge is never allowed",
+                 "a2alib/busy.py: call judge exec is not in the allowlist")
+
+    def test_alias_of_a_spawning_call(self):
+        self.append("restart.py", "\nRUN = os.system\n\ndef go(cmd):\n    RUN(cmd)\n")
+        self.red("restart.py: call go RUN is not in the allowlist")
+
+    def test_socket_outside_the_webhook_module(self):
+        self.append("deliver.py", "\nimport socket\nfrom socket import create_connection\n")
+        self.red("deliver.py: import socket in <module> is allowed only in a2alib/transport.py",
+                 "deliver.py: import socket.create_connection in <module> is allowed only in a2alib/transport.py",
+                 "deliver.py: import <module> socket is not in the allowlist")
+
 
 if __name__ == "__main__":
     unittest.main()
