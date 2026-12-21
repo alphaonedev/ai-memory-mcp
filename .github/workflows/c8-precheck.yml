@@ -268,6 +268,8 @@ jobs:
         run: bash scripts/check-docs-vs-ssot.sh
       - name: Reject private home paths in documentation (#8493)
         run: python3 -I scripts/ci/check_docs_private_paths.py
+      - name: A2A documentation covers every MCP tool, route and CLI verb (#10784)
+        run: python3 -I scripts/check_a2a_docs_coverage.py
       - name: Vendor-neutral provider wording in documentation
         run: python3 -I scripts/ci/check_no_cn_ai_vendor.py
       - name: Self-test the vendor-neutral wording gate
