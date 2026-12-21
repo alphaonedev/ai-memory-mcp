@@ -154,8 +154,9 @@ class RendererFixture(unittest.TestCase):
 
     def render(self, body: str, name: str = "index.md", head: str = PAGE_HEAD):
         (self.docs / name).write_text(head + body + "\n", encoding="utf-8")
-        proc = run_renderer(self.root)
         html_path = self.docs / Path(name).with_suffix(".html")
+        html_path.unlink(missing_ok=True)
+        proc = run_renderer(self.root)
         page = html_path.read_text(encoding="utf-8") if proc.returncode == EXIT_OK else None
         return proc, page
 
@@ -233,7 +234,7 @@ class ProbeTable(RendererFixture):
 class Bounds(RendererFixture):
     def test_100k_line_document_renders_under_the_ceiling(self):
         unit = ("paragraph with `code` and **bold** and [link](#probe) text",
-                "| `a` | b |", "- item `x`", "``` ` `` ``` ` `` ``` ` ``",
+                "| `a` | b |", "- item `x`", "x ``` ` `` ``` ` `` ``` ` ``",
                 "[" * 40 + "](" * 40 + "**" * 40, "")
         body = "\n".join(unit[index % len(unit)] if index % len(unit) != 1 else "plain row | text"
                          for index in range(LARGE_DOC_LINES))
