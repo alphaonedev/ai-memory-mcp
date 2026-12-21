@@ -1,0 +1,34 @@
+# Example A2A tools config. Copy it, fill in your own values, and pass it with --config or A2A_CONFIG.
+# Every value here is a placeholder: nothing in the tools' source names a host, a path, an id or a secret.
+# Run any tool with --help to see the keys it reads.
+
+[agent]
+id = "example-agent"              # any id your fleet uses; no prefix is forced
+type = "agent"
+capabilities = ["coder"]
+# id_pattern = '[A-Za-z0-9][A-Za-z0-9:._@-]{0,127}'
+
+[memory]
+bin = "ai-memory"                 # a name on PATH or an absolute path
+db = "/srv/example/a2a.db"
+# key_dir = "/srv/example/keys"
+# db_passphrase_file = "/srv/example/db.passphrase"
+
+[paths]
+state_dir = "/srv/example/a2a-state"
+tmp_dir = "/srv/example/a2a-tmp"  # disk-backed; /tmp, /var/tmp, /dev/shm and /run are refused
+
+[transport]
+kind = "tmux"                     # file, stdout, tmux, tmux-ssh or webhook (see README.md)
+target = "agents:0.0"
+
+[profile]
+name = "claude-code"
+file = "/srv/example/profiles.toml"
+
+[notify]
+priority = 5
+tier = "mid"
+
+[timing]
+pane_limit_chars = 3500
