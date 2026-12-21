@@ -598,6 +598,164 @@ class CfgEvaluationN1(FixtureCase):
         self.assertLess(time.monotonic() - started, SCALE_CEILING_SECS)
 
 
+# N2: every derivation form is classified or is a finding (exit 2), never skipped.
+# Expected outcomes are written out by hand, never computed by the gate.
+CLAP_ENV_FINDING = "clap `env` without a literal name is not classifiable"
+CLAP_ENV_UNREADABLE = (
+    "#[arg(long, env)]",
+    "#[arg(env, long)]",
+    "#[arg(long, env = ENV_NAME)]",
+    "#[clap(long, env)]",
+    "#[arg(long,\n        env,\n    )]",
+    '#[arg(long, env = concat!("AI_MEMORY_", "X"))]',
+)
+CLAP_ENV_READABLE = (
+    '#[arg(long, help = "reads env, then env = x")]',
+    "#[arg(long, environment_hint = true)]",
+)
+CONCAT_DERIVED = {
+    'concat!("AI_MEMORY_", "SPLIT_KNOB")': "AI_MEMORY_SPLIT_KNOB",
+    'concat!("AI_MEMORY", "_JOINED_KNOB")': "AI_MEMORY_JOINED_KNOB",
+    'concat!("AI_MEMORY_SPL", "IT_MID")': "AI_MEMORY_SPLIT_MID",
+    'const_format::concatcp!("AI_MEMORY_", "CP_KNOB")': "AI_MEMORY_CP_KNOB",
+    'concat!("AI_MEMORY_NUM_", 1, true)': "AI_MEMORY_NUM_1true",
+    'formatcp!("AI_MEMORY_FMT_KNOB")': "AI_MEMORY_FMT_KNOB",
+    'concat!["AI_MEMORY_", "BRACKET_KNOB"]': "AI_MEMORY_BRACKET_KNOB",
+}
+CONCAT_PIECES_NOT_ITEMS = ("env_prefix AI_MEMORY_", "env_var AI_MEMORY_SPL")
+CONCAT_FINDING = "builds an environment name from a non-literal argument"
+CONCAT_UNREADABLE = (
+    'concatcp!("AI_MEMORY_", SUFFIX)',
+    'concat!("AI_MEMORY", env!("X"))',
+    'formatcp!("AI_MEMORY_{}", SUFFIX)',
+    'concat!(PREFIX, "_AI_MEMORY_TAIL")',
+)
+CONCAT_READABLE = ('concat!("a prompt with no environment name: ", env!("CARGO_PKG_NAME"))',)
+SERDE_PAREN_FORMS = {
+    '#[serde(rename(deserialize = "secret_in"))]': "serde `rename(...)` form is not classifiable",
+    '#[serde(rename(serialize = "a", deserialize = "b"))]': "serde `rename(...)` form is not classifiable",
+    '#[serde(alias("old"))]': "serde `alias(...)` form is not classifiable",
+}
+
+
+class DerivationFormsN2(FixtureCase):
+    """N2: bare clap env, concat!-built names and serde aliases are derived or refused."""
+
+    def run_variant(self, rel: str, old: str, new: str) -> tuple[Tree, Exception | None, list[str]]:
+        tree = Tree()
+        tree.replace(rel, old, new)
+        try:
+            _code, failures, _ = tree.run()
+        except gate.GateError as error:
+            return tree, error, []
+        return tree, None, failures
+
+    def test_unreadable_clap_env_is_a_finding(self) -> None:
+        for form in CLAP_ENV_UNREADABLE:
+            with self.subTest(form=form):
+                tree, error, failures = self.run_variant(
+                    "src/cli/agents.rs", '#[arg(long, env = "AI_MEMORY_AGENT_ID")]', form
+                )
+                tree.close()
+                self.assertIsNotNone(error, failures)
+                self.assertIn(CLAP_ENV_FINDING, str(error))
+                self.assertIn("src/cli/agents.rs:", str(error))
+
+    def test_readable_clap_attributes_are_not_findings(self) -> None:
+        for form in CLAP_ENV_READABLE:
+            with self.subTest(form=form):
+                tree, error, failures = self.run_variant(
+                    "src/cli/agents.rs", "#[arg(long)]\n    pub agent_id: String", form + "\n    pub agent_id: String"
+                )
+                tree.close()
+                self.assertIsNone(error)
+                self.assertEqual(failures, [])
+
+    def test_let_binding_named_env_is_not_clap(self) -> None:
+        self.tree.replace("src/mcp/tools/notify.rs", "    Ok(ns)\n", "    let env = 3;\n    let _ = env == 3;\n    Ok(ns)\n")
+        code, failures, _ = self.tree.run()
+        self.assertEqual(failures, [])
+        self.assertEqual(code, gate.EXIT_OK)
+
+    def test_concat_names_are_derived_whole(self) -> None:
+        for form, name in CONCAT_DERIVED.items():
+            with self.subTest(form=form):
+                tree, error, failures = self.run_variant(
+                    "src/handlers/routes.rs", "\n", f"\npub const BUILT: &str = {form};\n"
+                )
+                tree.close()
+                self.assertIsNone(error)
+                self.assertIn(f"source item not in manifest or exclusions: env_var {name}", failures)
+                for piece in CONCAT_PIECES_NOT_ITEMS:
+                    self.assertNotIn(f"source item not in manifest or exclusions: {piece}", failures)
+
+    def test_concat_with_a_non_literal_argument_is_a_finding(self) -> None:
+        for form in CONCAT_UNREADABLE:
+            with self.subTest(form=form):
+                tree, error, failures = self.run_variant(
+                    "src/handlers/routes.rs", "\n", f"\npub const BUILT: &str = {form};\n"
+                )
+                tree.close()
+                self.assertIsNotNone(error, failures)
+                self.assertIn(CONCAT_FINDING, str(error))
+                self.assertIn("src/handlers/routes.rs:2", str(error))
+
+    def test_concat_without_an_environment_name_is_not_a_finding(self) -> None:
+        for form in CONCAT_READABLE:
+            with self.subTest(form=form):
+                tree, error, failures = self.run_variant(
+                    "src/handlers/routes.rs", "\n", f"\npub const BUILT: &str = {form};\n"
+                )
+                tree.close()
+                self.assertIsNone(error)
+                self.assertEqual(failures, [])
+
+    def test_serde_alias_is_a_config_key(self) -> None:
+        self.tree.replace(
+            "src/config.rs",
+            "    pub secret_file: Option<String>,\n",
+            '    #[serde(alias = "secret_path", alias = "secret_location")]\n'
+            "    pub secret_file: Option<String>,\n"
+            '    #[serde(default)]\n    #[serde(rename = "renamed_key", alias = "legacy_key")]\n'
+            "    pub other: Option<String>,\n",
+        )
+        code, failures, _ = self.tree.run()
+        self.assertEqual(code, gate.EXIT_FAIL)
+        expected = {
+            "source item not in manifest or exclusions: config_key webhook.secret_path",
+            "source item not in manifest or exclusions: config_key webhook.secret_location",
+            "source item not in manifest or exclusions: config_key webhook.renamed_key",
+            "source item not in manifest or exclusions: config_key webhook.legacy_key",
+        }
+        self.assertEqual(set(failures), expected)
+
+    def test_serde_alias_on_a_table_field_names_every_nested_key(self) -> None:
+        self.tree.replace(
+            "src/config.rs",
+            "    pub webhook: Option<WebhookConfig>,\n",
+            '    #[serde(alias = "hook")]\n    pub webhook: Option<WebhookConfig>,\n',
+        )
+        self.assert_fails_with("source item not in manifest or exclusions: config_key hook.secret_file")
+
+    def test_serde_paren_forms_are_findings(self) -> None:
+        for form, fragment in SERDE_PAREN_FORMS.items():
+            with self.subTest(form=form):
+                tree, error, failures = self.run_variant(
+                    "src/config.rs",
+                    "    pub secret_file: Option<String>,\n",
+                    f"    {form}\n    pub secret_file: Option<String>,\n",
+                )
+                tree.close()
+                self.assertIsNotNone(error, failures)
+                self.assertIn(fragment, str(error))
+        self.tree.replace(
+            "src/config.rs",
+            "pub struct WebhookConfig {",
+            '#[serde(rename_all(deserialize = "kebab-case"))]\npub struct WebhookConfig {',
+        )
+        self.assert_usage_error("serde `rename_all(...)` form is not classifiable")
+
+
 class ClassBVisibility(FixtureCase):
     """Class B: only what a reader sees counts as documented."""
 
