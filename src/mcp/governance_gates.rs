@@ -380,12 +380,13 @@ pub struct McpPreCompactionGate;
 
 #[cfg(feature = "sal")]
 impl crate::curator::compaction::PreCompactionGate for McpPreCompactionGate {
-    fn check(&self, namespaces: &[String], payload: &serde_json::Value) -> Result<(), String> {
+    fn check(&self, namespaces: &[String], payload: &serde_json::Value) -> anyhow::Result<()> {
         consult_pre_event_gate(
             crate::hooks::events::HookEvent::PreCompaction,
             namespaces.to_vec(),
             payload.clone(),
         )
+        .map_err(|e| anyhow::anyhow!(e))
     }
 }
 
@@ -399,25 +400,4 @@ pub(crate) fn pre_compaction_gate()
 }
 
 #[cfg(all(test, feature = "sal"))]
-mod pre_compaction_gate_tests {
-    use super::*;
-
-    #[test]
-    fn mcp_pre_compaction_gate_matches_consult_pre_event_gate() {
-        // Without mutating the process-global OnceLock (which cannot be reset
-        // across sibling lib tests), confirm McpPreCompactionGate produces the
-        // exact same verdict as consult_pre_event_gate(HookEvent::PreCompaction, ..).
-        let ns = vec!["ns".to_string()];
-        let payload = serde_json::json!({ "pass": "consolidation" });
-        let direct = consult_pre_event_gate(
-            crate::hooks::events::HookEvent::PreCompaction,
-            ns.clone(),
-            payload.clone(),
-        );
-        let via_trait = pre_compaction_gate().check(&ns, &payload);
-        assert_eq!(via_trait, direct);
-        if !pre_event_gate_installed() {
-            assert_eq!(via_trait, Ok(()));
-        }
-    }
-}
+mod pre_compaction_gate_tests;

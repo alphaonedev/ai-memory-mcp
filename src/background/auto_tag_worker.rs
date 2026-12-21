@@ -234,10 +234,15 @@ async fn apply_auto_tag_job<R: AutoTagRuntime>(app: &R, job: AutoTagJob) {
 
     let applied = if app.is_postgres() {
         #[cfg(feature = "sal")]
-        crate::models::runtime_types::StorageBackend::Postgres => {
+        {
             apply_tags_postgres(app, &job, &tags).await
         }
-        _ => apply_tags_sqlite(app, &job, &tags).await,
+        #[cfg(not(feature = "sal"))]
+        {
+            apply_tags_sqlite(app, &job, &tags).await
+        }
+    } else {
+        apply_tags_sqlite(app, &job, &tags).await
     };
     if applied {
         crate::metrics::inc_autotag_applied();

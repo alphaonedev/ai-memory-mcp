@@ -2403,7 +2403,7 @@ fn the_layer_one_inputs_are_pinned_10176() {
     names.sort();
     assert_eq!(
         names,
-        ["audit-exceptions.toml", "audit.toml"],
+        ["audit-exceptions.toml", "audit.toml", "config.toml"],
         "#10176: .cargo/ files"
     );
 }

@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 
-use crate::models::EvictionEvent;
+use crate::models::eviction_event::EvictionEvent;
 
 /// Tracing target for the HNSW eviction worker (#1558 tracing-target SSOT).
 const EVICTION_TRACE_TARGET: &str = "hnsw.eviction";

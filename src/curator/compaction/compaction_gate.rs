@@ -18,14 +18,14 @@ pub const PRE_COMPACTION_GATE_UNWIRED: &str =
 /// Seam consulted before a destructive hard-DELETE consolidation merge.
 pub trait PreCompactionGate: Send + Sync {
     /// Return `Ok(())` to allow the destructive merge or `Err(reason)` to abort it.
-    fn check(&self, namespaces: &[String], payload: &serde_json::Value) -> Result<(), String>;
+    fn check(&self, namespaces: &[String], payload: &serde_json::Value) -> anyhow::Result<()>;
 }
 
 impl<F> PreCompactionGate for F
 where
-    F: Fn(&[String], &serde_json::Value) -> Result<(), String> + Send + Sync,
+    F: Fn(&[String], &serde_json::Value) -> anyhow::Result<()> + Send + Sync,
 {
-    fn check(&self, namespaces: &[String], payload: &serde_json::Value) -> Result<(), String> {
+    fn check(&self, namespaces: &[String], payload: &serde_json::Value) -> anyhow::Result<()> {
         self(namespaces, payload)
     }
 }
@@ -35,8 +35,8 @@ where
 pub struct FailClosedPreCompactionGate;
 
 impl PreCompactionGate for FailClosedPreCompactionGate {
-    fn check(&self, _namespaces: &[String], _payload: &serde_json::Value) -> Result<(), String> {
-        Err(PRE_COMPACTION_GATE_UNWIRED.to_string())
+    fn check(&self, _namespaces: &[String], _payload: &serde_json::Value) -> anyhow::Result<()> {
+        Err(anyhow::anyhow!(PRE_COMPACTION_GATE_UNWIRED))
     }
 }
 
@@ -55,7 +55,8 @@ mod tests {
         let gate = default_pre_compaction_gate();
         let err = gate
             .check(&["ns".to_string()], &serde_json::json!({}))
-            .expect_err("unwired pre_compaction gate must fail closed (#2637)");
+            .expect_err("unwired pre_compaction gate must fail closed (#2637)")
+            .to_string();
         assert!(err.contains("fail-closed"), "got: {err}");
         assert!(err.contains("#2637"), "got: {err}");
     }

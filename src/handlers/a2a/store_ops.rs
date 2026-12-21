@@ -172,7 +172,7 @@ pub(super) async fn store_message(
             )
             .await
             .map_err(|e| store_failure(&e))?;
-        crate::write_events::agent_notified_webhook_postgres(
+        crate::handlers::subscriptions::postgres::dispatch_agent_notified_postgres(
             app,
             &crate::write_events::AgentNotified {
                 recipient_agent_id: agent,

@@ -70,7 +70,6 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::models::cli_output::CliOutput;
 mod build;
 mod envelopes;
 mod signing;

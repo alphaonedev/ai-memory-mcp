@@ -1520,8 +1520,8 @@ const ENV_ROWS: &[(&str, usize, &str)] = &[
     ),
     (
         "scripts/ci/tests/test_census_rows_10286.py",
-        1,
-        "#10299 Python bound fixture: the literal each generated constant binds",
+        2,
+        "#10299/#10301 Python bound fixtures: literal constant binding + nested .cargo/config.toml proptest env refusal test",
     ),
     (
         "tests/common/census_config_10301.json",

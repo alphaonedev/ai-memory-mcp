@@ -147,7 +147,7 @@
     "path": "src/wake_client/session/session_tests.rs",
     "role": "Unit tests split verbatim from src/wake_client/session.rs (#3578/#3641/#3470); cfg(test)-only, no production code.",
     "mode": "rust-production-tokens",
-    "sha256": "a660881b0fc3e8a265400a5d612a29eb04e76ff56c7a79b20f5ab38092162557"
+    "sha256": "8f6f96f681bc7e43867726743971d324f60abfaa5f2ffed59272f14024cf7b83"
   },
   {
     "path": "src/wake_sink/boot.rs",

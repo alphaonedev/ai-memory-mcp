@@ -596,9 +596,10 @@ async fn run_pre_compaction_deny_aborts_the_merge_2637() {
             // The gate is scoped to the cluster's substrate-resolved
             // namespace, never a caller-supplied key.
             assert_eq!(namespaces, ["ns"], "gate scoped to the cluster ns");
-            Err("refused by hooks.enforce gate (code 503): \
+            Err(anyhow::anyhow!(
+                "refused by hooks.enforce gate (code 503): \
                  pre_compaction REQUIRED but NO enabled hook"
-                .to_string())
+            ))
         });
 
     let pass = super::new_pass(&store, &llm, false /* real */).with_pre_compaction_gate(deny_gate);

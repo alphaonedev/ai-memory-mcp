@@ -3398,7 +3398,7 @@ const NON_RUST: &[NonRustRow] = &[
     },
     NonRustRow {
         path: "scripts/check-test-keydir-mode.py",
-        mentions: 12,
+        mentions: 11,
         reason: TOOLING,
     },
     NonRustRow {
