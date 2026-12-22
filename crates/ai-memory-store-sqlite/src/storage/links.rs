@@ -18,60 +18,115 @@ pub fn create_link(
     create_link_signed(conn, source_id, target_id, relation, None).map(|_| ())
 }
 
-/// #10816 / #8913 — Atomically insert `winner supersedes loser`, demote loser
-/// (`priority = 1`, `confidence = 0.1`), and refresh winner's TTL inside a
-/// single `BEGIN IMMEDIATE` write transaction (`in_write_txn` for `#4116`
-/// deferred-escalation rollback) or a named savepoint when already inside an
-/// outer transaction. Fails closed if `record_stop` is active or if the loser
-/// row is missing.
+/// #10816 / #8913 — Atomically insert `winner supersedes loser`, apply `mode`
+/// to the loser (`Demote`: `priority = 1`, `confidence = 0.1`; `Archive`:
+/// snapshot `memory_links` into `archived_memory_links`, archive with
+/// `archive_reason = "superseded"`, and remove from live `memories`), and
+/// refresh winner's TTL inside a single `BEGIN IMMEDIATE` write transaction
+/// (`in_write_txn` for `#4116` deferred-escalation rollback) or a named
+/// savepoint when already inside an outer transaction. Fails closed if
+/// `record_stop` is active or if the loser row is missing.
 ///
 /// # Errors
 ///
 /// Returns any error raised by the `record_stop` gate, link insert, loser
-/// demotion (including missing loser), winner TTL touch, or commit.
+/// demotion/archive (including missing loser), winner TTL touch, or commit.
 pub fn resolve_link_atomic(
     conn: &Connection,
     winner_id: &str,
     loser_id: &str,
+    mode: crate::models::ResolveMode,
     short_extend: i64,
     mid_extend: i64,
-) -> Result<()> {
+) -> Result<crate::models::ResolveOutcome> {
+    resolve_link_atomic_signed(
+        conn,
+        winner_id,
+        loser_id,
+        mode,
+        None,
+        short_extend,
+        mid_extend,
+    )
+}
+
+/// #10816 — Signed variant of [`resolve_link_atomic`] for callers with an
+/// active Ed25519 keypair (MCP, HTTP, and SAL `MemoryStore::resolve_link_atomic`).
+///
+/// # Errors
+///
+/// Returns any error raised by the `record_stop` gate, link insert/signing,
+/// loser demotion/archive (including missing loser), winner TTL touch, or commit.
+pub fn resolve_link_atomic_signed(
+    conn: &Connection,
+    winner_id: &str,
+    loser_id: &str,
+    mode: crate::models::ResolveMode,
+    keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    short_extend: i64,
+    mid_extend: i64,
+) -> Result<crate::models::ResolveOutcome> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
     connection::in_write_txn(conn, || {
         // Reuses the allowlisted `#7559` savepoint guard (`LinkSavepoint`);
         // SQLite stacks nested same-name savepoints LIFO, so `create_link`'s
         // inner savepoint releases cleanly inside this outer frame.
         let savepoint = link_savepoint::LinkSavepoint::open(conn)?;
-        let res = (|| -> Result<()> {
-            create_link(
+        let res = (|| -> Result<crate::models::ResolveOutcome> {
+            let attest_level = create_link_signed(
                 conn,
                 winner_id,
                 loser_id,
                 crate::models::MemoryLinkRelation::Supersedes.as_str(),
+                keypair,
             )?;
-            let (found, _) = update(
-                conn,
-                loser_id,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(1),
-                Some(0.1),
-                None,
-                None,
-            )?;
-            if !found {
-                anyhow::bail!("resolve_link_atomic loser memory not found");
-            }
+            let (loser_demoted, loser_archived) = match mode {
+                crate::models::ResolveMode::Demote => {
+                    let (found, _) = update(
+                        conn,
+                        loser_id,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(crate::models::RESOLVE_DEMOTE_PRIORITY),
+                        Some(crate::models::RESOLVE_DEMOTE_CONFIDENCE),
+                        None,
+                        None,
+                    )?;
+                    if !found {
+                        anyhow::bail!("resolve_link_atomic loser memory not found");
+                    }
+                    (true, false)
+                }
+                crate::models::ResolveMode::Archive => {
+                    // `archive_memory_no_tx` snapshots `memory_links` (including
+                    // the freshly-inserted `supersedes` edge) into
+                    // `archived_memory_links` BEFORE the cascade DELETE.
+                    let archived = archive_memory_no_tx(
+                        conn,
+                        loser_id,
+                        Some(crate::models::field_names::ARCHIVE_REASON_SUPERSEDED),
+                    )?;
+                    if !archived {
+                        anyhow::bail!("resolve_link_atomic loser memory not found");
+                    }
+                    (false, true)
+                }
+            };
             touch(conn, winner_id, short_extend, mid_extend)?;
-            Ok(())
+            Ok(crate::models::ResolveOutcome {
+                attest_level,
+                mode,
+                loser_demoted,
+                loser_archived,
+            })
         })();
         match res {
-            Ok(()) => {
+            Ok(outcome) => {
                 savepoint.release()?;
-                Ok(())
+                Ok(outcome)
             }
             Err(e) => Err(savepoint.abort(e)),
         }

@@ -83,6 +83,8 @@ pub const MEMORIES_ID_LINEAGE: &str = "/api/v1/memories/{id}/lineage";
 /// (SQLite + PostgreSQL parity, authenticated caller required, record-stop gated).
 pub const MEMORIES_ID_CORROBORATE: &str = "/api/v1/memories/{id}/corroborate";
 pub const MEMORIES_ID_PROMOTE: &str = "/api/v1/memories/{id}/promote";
+/// #10816 — atomic resolve (`winner supersedes loser` + demote/archive loser + winner TTL touch).
+pub const MEMORIES_RESOLVE: &str = "/api/v1/memories/resolve";
 pub const MEMORY_ATOMISE: &str = "/api/v1/memory_atomise";
 pub const MEMORY_CALIBRATE_CONFIDENCE: &str = "/api/v1/memory_calibrate_confidence";
 pub const MEMORY_CHECK_AGENT_ACTION: &str = "/api/v1/memory_check_agent_action";

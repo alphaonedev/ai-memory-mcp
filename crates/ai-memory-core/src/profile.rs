@@ -180,6 +180,7 @@ impl Family {
             | tn::MEMORY_ENTITY_GET_BY_ALIAS
             | tn::MEMORY_GET_TAXONOMY
             | tn::MEMORY_REPLAY
+            | tn::MEMORY_RESOLVE
             | tn::MEMORY_VERIFY
             | tn::MEMORY_FIND_PATHS
             | tn::MEMORY_LINEAGE => Some(Self::Graph),

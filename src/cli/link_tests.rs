@@ -236,6 +236,7 @@ fn test_resolve_creates_supersedes_link() {
     let args = ResolveArgs {
         winner_id: winner.clone(),
         loser_id: loser.clone(),
+        archive: false,
     };
     {
         let mut out = env.output();
@@ -261,6 +262,7 @@ fn test_resolve_demotes_loser_priority_and_confidence() {
     let args = ResolveArgs {
         winner_id: winner,
         loser_id: loser.clone(),
+        archive: false,
     };
     {
         let mut out = env.output();
@@ -286,6 +288,7 @@ fn test_resolve_touches_winner() {
     let args = ResolveArgs {
         winner_id: winner.clone(),
         loser_id: loser,
+        archive: false,
     };
     {
         let mut out = env.output();
@@ -313,6 +316,7 @@ fn test_resolve_self_resolve_validation_error() {
     let args = ResolveArgs {
         winner_id: only.clone(),
         loser_id: only,
+        archive: false,
     };
     let mut out = env.output();
     let err = cmd_resolve(&db, &args, false, &mut out).unwrap_err();
@@ -358,6 +362,7 @@ fn test_resolve_missing_ids_create_link_error() {
     let args = ResolveArgs {
         winner_id: "nonexistent-winner-id".into(),
         loser_id: "nonexistent-loser-id".into(),
+        archive: false,
     };
     let mut out = env.output();
     let res = cmd_resolve(&db, &args, false, &mut out);
@@ -388,6 +393,7 @@ fn test_resolve_update_failure_propagates() {
     let args = ResolveArgs {
         winner_id: winner,
         loser_id: loser,
+        archive: false,
     };
     let mut out = env.output();
     let res = cmd_resolve(&db, &args, false, &mut out);
@@ -421,6 +427,7 @@ fn test_resolve_touch_failure_propagates() {
     let args = ResolveArgs {
         winner_id: winner,
         loser_id: loser,
+        archive: false,
     };
     let mut out = env.output();
     let res = cmd_resolve(&db, &args, true, &mut out);
@@ -480,6 +487,7 @@ fn test_resolve_json_output_broken_pipe_propagates() {
     let args = ResolveArgs {
         winner_id: winner,
         loser_id: loser,
+        archive: false,
     };
     let mut failing = FailingWriter;
     let mut stderr: Vec<u8> = Vec::new();
@@ -500,6 +508,7 @@ fn test_resolve_human_output_broken_pipe_propagates() {
     let args = ResolveArgs {
         winner_id: winner,
         loser_id: loser,
+        archive: false,
     };
     let mut failing = FailingWriter;
     let mut stderr: Vec<u8> = Vec::new();

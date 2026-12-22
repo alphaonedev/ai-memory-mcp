@@ -66,6 +66,7 @@ pub fn registered_tools() -> Vec<RegisteredTool> {
         RegisteredTool::of::<crate::link::GetLinksTool>(),
         RegisteredTool::of::<crate::verify::VerifyTool>(),
         RegisteredTool::of::<crate::replay::ReplayTool>(),
+        RegisteredTool::of::<crate::resolve::ResolveTool>(),
         RegisteredTool::of::<crate::reflect::ReflectTool>(),
         RegisteredTool::of::<crate::export_reflection::ExportReflectionTool>(),
         RegisteredTool::of::<crate::persona::PersonaTool>(),

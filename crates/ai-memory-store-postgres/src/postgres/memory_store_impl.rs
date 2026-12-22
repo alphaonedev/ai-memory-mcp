@@ -155,6 +155,28 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
         self.link_signed_inner(ctx, link, keypair).await
     }
 
+    async fn resolve_link_atomic(
+        &self,
+        ctx: &CallerContext,
+        winner_id: &str,
+        loser_id: &str,
+        mode: ai_memory_core::models::ResolveMode,
+        keypair: Option<&ai_memory_security::identity::keypair::AgentKeypair>,
+        short_extend: i64,
+        mid_extend: i64,
+    ) -> StoreResult<ai_memory_core::models::ResolveOutcome> {
+        self.resolve_link_atomic_inner(
+            ctx,
+            winner_id,
+            loser_id,
+            mode,
+            keypair,
+            short_extend,
+            mid_extend,
+        )
+        .await
+    }
+
     async fn restore_link(
         &self,
         ctx: &CallerContext,

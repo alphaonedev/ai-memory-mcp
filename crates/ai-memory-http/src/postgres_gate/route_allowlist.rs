@@ -133,6 +133,7 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         ("POST", p) if memory_corroborate_path(p) => true,
         ("GET", crate::handlers::routes::SEARCH) => true,
         ("POST", crate::handlers::routes::LINKS) => true,
+        ("POST", crate::handlers::routes::MEMORIES_RESOLVE) => true,
         ("GET", p) if links_id_path(p) => true,
         // Wave-3 continuation — list_pending (read-only).
         ("GET", crate::handlers::routes::PENDING) => true,
@@ -617,6 +618,7 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         ("POST", crate::handlers::routes::MEMORY_SWARM_REWIND) => true,
         // Links.
         ("POST", crate::handlers::routes::LINKS) => true,
+        ("POST", crate::handlers::routes::MEMORIES_RESOLVE) => true,
         ("DELETE", crate::handlers::routes::LINKS) => true,
         // Namespaces (qs form).
         ("GET", crate::handlers::routes::NAMESPACES) => true,

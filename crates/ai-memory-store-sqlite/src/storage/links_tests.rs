@@ -172,8 +172,15 @@ fn resolve_link_atomic_rolls_back_supersedes_edge_on_demotion_failure_10816() {
     )
     .expect("install fault trigger");
 
-    let err = resolve_link_atomic(&conn, "win-10816", "lose-10816", 3600, 86400)
-        .expect_err("demotion failure must fail resolve_link_atomic");
+    let err = resolve_link_atomic(
+        &conn,
+        "win-10816",
+        "lose-10816",
+        crate::models::ResolveMode::Demote,
+        3600,
+        86400,
+    )
+    .expect_err("demotion failure must fail resolve_link_atomic");
     assert!(
         err.to_string().contains("constraint violation"),
         "unexpected error: {err}"
@@ -206,8 +213,17 @@ fn resolve_link_atomic_rolls_back_supersedes_edge_on_demotion_failure_10816() {
 
     conn.execute_batch("DROP TRIGGER fail_loser_demote_10816;")
         .expect("drop trigger");
-    resolve_link_atomic(&conn, "win-10816", "lose-10816", 3600, 86400)
-        .expect("atomic resolve succeeds");
+    let outcome = resolve_link_atomic(
+        &conn,
+        "win-10816",
+        "lose-10816",
+        crate::models::ResolveMode::Demote,
+        3600,
+        86400,
+    )
+    .expect("atomic resolve succeeds");
+    assert!(outcome.loser_demoted);
+    assert!(!outcome.loser_archived);
 
     let edge_count_ok: i64 = conn
         .query_row(
@@ -272,7 +288,15 @@ fn test_resolve_touch_failure_propagates_10816() {
     .expect("install touch fault trigger");
 
     assert!(
-        resolve_link_atomic(&conn, "win-touch-10816", "lose-touch-10816", 3600, 86400).is_err()
+        resolve_link_atomic(
+            &conn,
+            "win-touch-10816",
+            "lose-touch-10816",
+            crate::models::ResolveMode::Demote,
+            3600,
+            86400
+        )
+        .is_err()
     );
 
     let edge_count: i64 = conn
@@ -336,7 +360,15 @@ fn resolve_link_atomic_rolls_back_inside_outer_txn_10816() {
 
     conn.execute_batch("BEGIN IMMEDIATE;").expect("outer begin");
     assert!(
-        resolve_link_atomic(&conn, "win-outer-10816", "lose-outer-10816", 3600, 86400).is_err()
+        resolve_link_atomic(
+            &conn,
+            "win-outer-10816",
+            "lose-outer-10816",
+            crate::models::ResolveMode::Demote,
+            3600,
+            86400
+        )
+        .is_err()
     );
     conn.execute_batch("COMMIT;").expect("outer commit");
 
@@ -352,4 +384,182 @@ fn resolve_link_atomic_rolls_back_inside_outer_txn_10816() {
         edge_count, 0,
         "savepoint must roll back dangling edge inside outer tx"
     );
+}
+
+#[test]
+fn resolve_link_atomic_archive_preserves_edge_and_rolls_back_10816() {
+    let (_dir, conn) = fresh_conn("resolve-archive-10816-");
+    let winner = crate::models::Memory {
+        id: "win-arch-10816".into(),
+        namespace: "global".into(),
+        title: "winner".into(),
+        content: "canonical truth".into(),
+        tier: crate::models::Tier::Mid,
+        created_at: "2026-07-14T00:00:00+00:00".into(),
+        updated_at: "2026-07-14T00:00:00+00:00".into(),
+        ..crate::models::Memory::default()
+    };
+    let loser = crate::models::Memory {
+        id: "lose-arch-10816".into(),
+        namespace: "global".into(),
+        title: "loser".into(),
+        content: "superseded truth".into(),
+        tier: crate::models::Tier::Mid,
+        priority: 4,
+        confidence: 0.9,
+        created_at: "2026-07-14T00:00:00+00:00".into(),
+        updated_at: "2026-07-14T00:00:00+00:00".into(),
+        ..crate::models::Memory::default()
+    };
+    crate::storage::insert(&conn, &winner).expect("insert winner");
+    crate::storage::insert(&conn, &loser).expect("insert loser");
+
+    // Fault on winner touch must roll back the archive AND the edge snapshot.
+    conn.execute_batch(
+        "CREATE TRIGGER fail_arch_touch_10816
+         BEFORE UPDATE ON memories
+         WHEN NEW.id = 'win-arch-10816'
+         BEGIN
+             SELECT RAISE(ABORT, 'injected archive touch failure');
+         END;",
+    )
+    .expect("install trigger");
+    assert!(
+        resolve_link_atomic(
+            &conn,
+            "win-arch-10816",
+            "lose-arch-10816",
+            crate::models::ResolveMode::Archive,
+            3600,
+            86400
+        )
+        .is_err()
+    );
+    assert!(
+        crate::storage::get(&conn, "lose-arch-10816")
+            .expect("get loser")
+            .is_some()
+    );
+    let arch_after_fail: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM archived_memories WHERE id = 'lose-arch-10816'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count archived");
+    assert_eq!(
+        arch_after_fail, 0,
+        "touch failure must roll back loser archive"
+    );
+    let snap_after_fail: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM archived_memory_links
+             WHERE source_id = 'win-arch-10816' AND target_id = 'lose-arch-10816'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count snapshot");
+    assert_eq!(
+        snap_after_fail, 0,
+        "touch failure must roll back edge snapshot"
+    );
+
+    conn.execute_batch("DROP TRIGGER fail_arch_touch_10816;")
+        .expect("drop trigger");
+    let outcome = resolve_link_atomic(
+        &conn,
+        "win-arch-10816",
+        "lose-arch-10816",
+        crate::models::ResolveMode::Archive,
+        3600,
+        86400,
+    )
+    .expect("archive resolve succeeds");
+    assert!(!outcome.loser_demoted);
+    assert!(outcome.loser_archived);
+    assert_eq!(outcome.mode, crate::models::ResolveMode::Archive);
+
+    assert!(
+        crate::storage::get(&conn, "lose-arch-10816")
+            .expect("get loser")
+            .is_none()
+    );
+    let reason: String = conn
+        .query_row(
+            "SELECT archive_reason FROM archived_memories WHERE id = 'lose-arch-10816'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("archive reason");
+    assert_eq!(
+        reason,
+        crate::models::field_names::ARCHIVE_REASON_SUPERSEDED
+    );
+    let preserved_edge: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM archived_memory_links
+             WHERE source_id = 'win-arch-10816' AND target_id = 'lose-arch-10816'
+               AND relation = 'supersedes'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count preserved edge");
+    assert_eq!(
+        preserved_edge, 1,
+        "supersedes edge must survive in archived_memory_links"
+    );
+    let winner_after = crate::storage::get(&conn, "win-arch-10816")
+        .expect("get winner")
+        .expect("winner present");
+    assert_eq!(winner_after.access_count, 1);
+}
+
+#[test]
+fn supersession_drift_counts_only_live_undemoted_targets_10816() {
+    let (_dir, conn) = fresh_conn("drift-10816-");
+    let mk = |id: &str, priority: i32, confidence: f64, state: crate::models::LifecycleState| {
+        crate::models::Memory {
+            id: id.into(),
+            namespace: "global".into(),
+            title: id.into(),
+            content: "body".into(),
+            tier: crate::models::Tier::Mid,
+            priority,
+            confidence,
+            lifecycle_state: state,
+            created_at: "2026-07-14T00:00:00+00:00".into(),
+            updated_at: "2026-07-14T00:00:00+00:00".into(),
+            ..crate::models::Memory::default()
+        }
+    };
+    crate::storage::insert(
+        &conn,
+        &mk("w1", 5, 0.9, crate::models::LifecycleState::Active),
+    )
+    .unwrap();
+    crate::storage::insert(
+        &conn,
+        &mk("t-drift", 3, 0.9, crate::models::LifecycleState::Active),
+    )
+    .unwrap();
+    crate::storage::insert(
+        &conn,
+        &mk("t-demoted", 1, 0.1, crate::models::LifecycleState::Active),
+    )
+    .unwrap();
+    crate::storage::insert(
+        &conn,
+        &mk("t-done", 5, 0.9, crate::models::LifecycleState::Done),
+    )
+    .unwrap();
+    create_link(&conn, "w1", "t-drift", "supersedes").unwrap();
+    create_link(&conn, "w1", "t-demoted", "supersedes").unwrap();
+    create_link(&conn, "w1", "t-done", "supersedes").unwrap();
+
+    assert_eq!(crate::storage::count_supersession_drift(&conn).unwrap(), 1);
+    let sample = crate::storage::list_supersession_drift_sample(&conn, 5).unwrap();
+    assert_eq!(sample.len(), 1);
+    assert_eq!(sample[0].winner_id, "w1");
+    assert_eq!(sample[0].target_id, "t-drift");
+    assert_eq!(sample[0].priority, 3);
 }

@@ -892,6 +892,53 @@ pub struct SyncStateEntry {
     pub last_pulled_at: String,
 }
 
+/// #10816 — Canonical demotion floor applied to the loser row by
+/// `resolve_link_atomic` when running in [`ResolveMode::Demote`].
+pub const RESOLVE_DEMOTE_PRIORITY: i32 = 1;
+/// #10816 — Canonical demotion confidence floor applied to the loser row by
+/// `resolve_link_atomic` when running in [`ResolveMode::Demote`].
+pub const RESOLVE_DEMOTE_CONFIDENCE: f64 = 0.1;
+
+/// #10816 — Disposition applied to the superseded loser memory inside
+/// `resolve_link_atomic` (shared across CLI, MCP, HTTP, SQLite, and Postgres).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolveMode {
+    /// Keep the loser live with `priority = 1` and `confidence = 0.1`.
+    #[default]
+    Demote,
+    /// Snapshot the loser's `memory_links` (including the newly created
+    /// `supersedes` edge) into `archived_memory_links`, archive the loser row
+    /// under `archive_reason = "superseded"`, and remove it from live
+    /// `memories`.
+    Archive,
+}
+
+impl ResolveMode {
+    /// Canonical lowercase wire string for this disposition.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Demote => "demote",
+            Self::Archive => "archive",
+        }
+    }
+}
+
+/// #10816 — Result returned by atomic resolve across SQLite and Postgres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolveOutcome {
+    /// Attestation level stored on the `supersedes` edge (preserved verbatim
+    /// in `archived_memory_links` when `mode == ResolveMode::Archive`).
+    pub attest_level: &'static str,
+    /// Disposition applied to the loser row.
+    pub mode: ResolveMode,
+    /// `true` when the loser row was demoted in place.
+    pub loser_demoted: bool,
+    /// `true` when the loser row was archived and removed from live `memories`.
+    pub loser_archived: bool,
+}
+
 // -----------------------------------------------------------------
 // L0.7-2 Tier A — LinkBody alias + AttestLevel + VectorClock coverage
 // -----------------------------------------------------------------

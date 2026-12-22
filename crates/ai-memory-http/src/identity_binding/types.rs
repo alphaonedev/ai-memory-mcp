@@ -25,6 +25,14 @@ impl From<axum::http::HeaderMap> for IdentityHeaders {
     }
 }
 
+impl IdentityHeaders {
+    /// Returns `true` when the TLS acceptor attached a verified client-cert agent binding.
+    #[must_use]
+    pub(crate) fn has_cert_agent(&self) -> bool {
+        self.cert_agent.is_some()
+    }
+}
+
 impl std::ops::Deref for IdentityHeaders {
     type Target = axum::http::HeaderMap;
 

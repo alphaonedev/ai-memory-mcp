@@ -24,6 +24,9 @@ pub struct ResolveArgs {
     pub winner_id: String,
     /// ID of the memory that loses (superseded)
     pub loser_id: String,
+    /// Archive the superseded loser (preserving links in archived_memory_links) instead of demoting in place
+    #[arg(long)]
+    pub archive: bool,
 }
 
 /// #3036 — resolve the active edge-signing keypair for the CLI `link`
@@ -217,12 +220,18 @@ pub fn cmd_resolve(
         &args.loser_id,
         crate::models::MemoryLinkRelation::Supersedes.as_str(),
     )?;
-    // #10816 / #8913 — run supersedes link + loser demote + winner TTL touch
+    let mode = if args.archive {
+        models::ResolveMode::Archive
+    } else {
+        models::ResolveMode::Demote
+    };
+    // #10816 / #8913 — run supersedes link + loser demote/archive + winner TTL touch
     // inside one BEGIN IMMEDIATE transaction BEFORE post-commit hooks fire.
-    db::resolve_link_atomic(
+    let outcome = db::resolve_link_atomic(
         &conn,
         &args.winner_id,
         &args.loser_id,
+        mode,
         models::SHORT_TTL_EXTEND_SECS,
         models::MID_TTL_EXTEND_SECS,
     )?;
@@ -268,12 +277,21 @@ pub fn cmd_resolve(
         writeln!(
             out.stdout,
             "{}",
-            serde_json::json!({"resolved": true, "winner": args.winner_id, "loser": args.loser_id})
+            serde_json::json!({
+                "resolved": true,
+                "winner": args.winner_id,
+                "loser": args.loser_id,
+                "mode": outcome.mode.as_str(),
+                (models::field_names::LOSER_DEMOTED): outcome.loser_demoted,
+                (models::field_names::LOSER_ARCHIVED): outcome.loser_archived,
+                (models::field_names::ATTEST_LEVEL): outcome.attest_level,
+            })
         )?;
     } else {
         writeln!(
             out.stdout,
-            "resolved: {} supersedes {}",
+            "resolved ({}): {} supersedes {}",
+            outcome.mode.as_str(),
             color::long(&args.winner_id),
             color::dim(&args.loser_id)
         )?;

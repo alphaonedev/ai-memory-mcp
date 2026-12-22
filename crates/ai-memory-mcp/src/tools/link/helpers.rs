@@ -34,7 +34,7 @@ const TARGET_LOOKUP_FAILED: &str = "memory_link target lookup failed";
 /// the QUAL-7 ceiling while preserving `Result<_, String>` propagation
 /// for Gate 7 derived `MCP_FNS` tracking).
 #[must_use]
-pub(super) struct GatePassed;
+pub(crate) struct GatePassed;
 
 /// v0.7.0 L1-2 (#659) — anti-cycle guard for `reflects_on` edges.
 ///
@@ -133,7 +133,7 @@ pub(super) fn check_reflection_cycle(
 /// left to `db::create_link_signed`'s FK error (more actionable).
 /// #9466 sibling — a FAILED target read refuses; it is never "no
 /// target row" (which skipped this gate).
-pub(super) fn check_link_owner_and_target_gates(
+pub(crate) fn check_link_owner_and_target_gates(
     conn: &rusqlite::Connection,
     target_id: &str,
     relation: &str,
@@ -195,7 +195,7 @@ pub(super) fn check_link_owner_and_target_gates(
 /// logs and continues so a single malformed dependent row can't
 /// block the rest of the fan-out. Test coverage lives in
 /// `tests/notification.rs` and the module's `#[cfg(test)]`.
-pub(super) fn run_post_link_hooks(
+pub(crate) fn run_post_link_hooks(
     conn: &rusqlite::Connection,
     source_id: &str,
     target_id: &str,

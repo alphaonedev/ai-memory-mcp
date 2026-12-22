@@ -332,6 +332,34 @@ impl SqliteStore {
         .await
     }
 
+    pub(super) async fn resolve_link_atomic_impl(
+        &self,
+        _ctx: &CallerContext,
+        winner_id: &str,
+        loser_id: &str,
+        mode: crate::models::ResolveMode,
+        keypair: Option<&crate::identity::keypair::AgentKeypair>,
+        short_extend: i64,
+        mid_extend: i64,
+    ) -> StoreResult<crate::models::ResolveOutcome> {
+        let winner_id = winner_id.to_string();
+        let loser_id = loser_id.to_string();
+        let keypair = keypair.cloned();
+        self.with_write(move |conn| {
+            db::resolve_link_atomic_signed(
+                conn,
+                &winner_id,
+                &loser_id,
+                mode,
+                keypair.as_ref(),
+                short_extend,
+                mid_extend,
+            )
+            .map_err(box_err)
+        })
+        .await
+    }
+
     /// v0.7.0 ARCH-2 followup (FX-C2) — per-anchor edge probe. Thin
     /// delegate to the legacy `db::get_links` free-function so the
     /// behaviour is byte-identical to the pre-trait sqlite path

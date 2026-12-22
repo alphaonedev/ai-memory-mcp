@@ -5,6 +5,7 @@
 
 #[path = "link/helpers.rs"]
 mod helpers;
+pub(crate) use helpers::{check_link_owner_and_target_gates, run_post_link_hooks};
 
 use crate::models::field_names;
 use crate::param_names;

@@ -33,6 +33,9 @@ pub(super) const GRAPH_TOOLS: &[&str] = &[
     // v0.7.0 I4 — traverses memory_transcript_links (I2) to
     // reconstruct the source-transcript chain for a memory.
     tn::MEMORY_REPLAY,
+    // #10816 — atomically link winner supersedes loser, demote or archive
+    // loser, and refresh winner's TTL.
+    tn::MEMORY_RESOLVE,
     // v0.7 H4 — re-verifies a stored link's Ed25519
     // signature on demand, returning attest_level.
     tn::MEMORY_VERIFY,

@@ -50,6 +50,10 @@ use crate::models::{
 // canonical HTTP status. The error-prefix constants live alongside the
 // typed enum so the Display impl and the prefix tokens stay in lockstep.
 pub mod cost_sqlite;
+mod doctor_supersession_10816;
+pub use doctor_supersession_10816::{
+    SupersessionDriftRow, count_supersession_drift, list_supersession_drift_sample,
+};
 pub mod egress_audit;
 mod error;
 pub mod execute_owner_8577;
@@ -695,7 +699,7 @@ pub use link_validate::{StoredMemoryCid, read_memory_cid, read_memory_cid_presen
 pub use links::{
     LinkClaimWindow, LinkVerifyRecord, create_link, create_link_inbound, create_link_signed,
     create_link_signed_with_window, delete_link, get_link_for_verify, get_links,
-    resolve_link_atomic, strongest_attest_level_for_source,
+    resolve_link_atomic, resolve_link_atomic_signed, strongest_attest_level_for_source,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use list_search::hierarchy_cache_clear_for_tests;

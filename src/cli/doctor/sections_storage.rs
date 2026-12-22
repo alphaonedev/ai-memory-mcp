@@ -642,3 +642,68 @@ impl DiagnosticProbe for CorpusLifecycleProbe<'_> {
         section_corpus_lifecycle_1965(self.0)
     }
 }
+
+/// `#10816` — doctor section surfacing live, undemoted targets of `supersedes` edges.
+pub(super) const SECTION_SUPERSESSION_DRIFT: &str = "Supersession Drift (#10816)";
+
+const SUPERSESSION_DRIFT_SAMPLE_LIMIT: usize = 5;
+const FACT_UNDEMOTED_SUPERSEDES_TARGETS: &str = "undemoted_supersedes_targets";
+
+pub(super) fn section_supersession_drift_10816(conn: &rusqlite::Connection) -> ReportSection {
+    let mut facts = Vec::new();
+    let mut severity = Severity::Info;
+    let mut note: Option<String> = None;
+
+    match crate::storage::count_supersession_drift(conn) {
+        Ok(0) => {
+            facts.push((FACT_UNDEMOTED_SUPERSEDES_TARGETS.into(), "0".into()));
+        }
+        Ok(count) => {
+            severity = Severity::Warning;
+            facts.push((FACT_UNDEMOTED_SUPERSEDES_TARGETS.into(), count.to_string()));
+            if let Ok(samples) = crate::storage::list_supersession_drift_sample(
+                conn,
+                SUPERSESSION_DRIFT_SAMPLE_LIMIT,
+            ) {
+                for row in samples {
+                    facts.push((
+                        format!("drift[{}->{}]", row.winner_id, row.target_id),
+                        format!(
+                            "state={} priority={} confidence={:.2}",
+                            row.lifecycle_state, row.priority, row.confidence
+                        ),
+                    ));
+                }
+            }
+            append_note(
+                &mut note,
+                "live memories with priority > 1 or confidence > 0.2 are still targeted by a \
+                 `supersedes` edge. Run `ai-memory resolve <winner_id> <target_id>` (or \
+                 `--archive`) to demote or archive them atomically.",
+            );
+        }
+        Err(e) => {
+            severity = Severity::Warning;
+            facts.push((
+                FACT_UNDEMOTED_SUPERSEDES_TARGETS.into(),
+                format!("error: {e}"),
+            ));
+        }
+    }
+
+    ReportSection {
+        name: SECTION_SUPERSESSION_DRIFT.into(),
+        severity,
+        facts,
+        note,
+    }
+}
+
+/// Probe for [`section_supersession_drift_10816`].
+pub(super) struct SupersessionDriftProbe<'a>(pub(super) &'a rusqlite::Connection);
+
+impl DiagnosticProbe for SupersessionDriftProbe<'_> {
+    fn run(&self) -> ReportSection {
+        section_supersession_drift_10816(self.0)
+    }
+}

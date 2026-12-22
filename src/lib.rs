@@ -1367,6 +1367,10 @@ pub fn build_router_with_timeout(
             post(handlers::load_family_handler),
         )
         .route(handlers::routes::LINKS, post(handlers::create_link))
+        .route(
+            handlers::routes::MEMORIES_RESOLVE,
+            post(handlers::resolve_memory),
+        )
         .route(handlers::routes::LINKS, delete(handlers::delete_link))
         .route(handlers::routes::LINKS_ID, get(handlers::get_links))
         // v0.9.0 G13-mem (#1859) — derivation lineage-DAG walk

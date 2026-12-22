@@ -155,6 +155,7 @@ mod pin_tests {
         assert_eq!(MEMORY_REFLECT, "memory_reflect");
         assert_eq!(MEMORY_REFLECTION_ORIGIN, "memory_reflection_origin");
         assert_eq!(MEMORY_REPLAY, "memory_replay");
+        assert_eq!(MEMORY_RESOLVE, "memory_resolve");
         assert_eq!(MEMORY_ROUTINE_CREATE, "memory_routine_create");
         assert_eq!(MEMORY_ROUTINE_FREEZE, "memory_routine_freeze");
         assert_eq!(MEMORY_ROUTINE_LIST, "memory_routine_list");
@@ -512,6 +513,9 @@ mod d1_6_987_tests {
         // #10646 (2026-12-06, G-03b) — memory_corroborate: independent
         // multi-writer / cross-family corroboration gate.
         "memory_corroborate",
+        // #10816 (2026-12-22) — memory_resolve: atomic supersedes link +
+        // loser demote/archive + winner TTL touch.
+        "memory_resolve",
     ];
 
     /// Per-tool `inputSchema.properties` REMOVALS allowed against the

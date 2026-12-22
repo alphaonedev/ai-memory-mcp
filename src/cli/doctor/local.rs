@@ -463,6 +463,7 @@ pub(super) fn run_local_with_hooks(
     let embed_space_probe = sections_storage::EmbeddingSpaceCensusProbe(&conn);
     let recall_cov_probe = sections_storage::RecallIndexCoverageProbe(&conn);
     let corpus_life_probe = sections_storage::CorpusLifecycleProbe(&conn);
+    let supersession_drift_probe = sections_storage::SupersessionDriftProbe(&conn);
     probe::run_probes(
         &[
             &identity_probe,
@@ -472,6 +473,7 @@ pub(super) fn run_local_with_hooks(
             &embed_space_probe,
             &recall_cov_probe,
             &corpus_life_probe,
+            &supersession_drift_probe,
         ],
         &mut sections,
     );

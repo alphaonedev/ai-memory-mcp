@@ -126,6 +126,29 @@ impl crate::store::MemoryStoreCore for SqliteStore {
         self.link_signed_impl(_ctx, link, keypair).await
     }
 
+    async fn resolve_link_atomic(
+        &self,
+        ctx: &CallerContext,
+        winner_id: &str,
+        loser_id: &str,
+        mode: crate::models::ResolveMode,
+        keypair: Option<&crate::identity::keypair::AgentKeypair>,
+        short_extend: i64,
+        mid_extend: i64,
+    ) -> StoreResult<crate::models::ResolveOutcome> {
+        self.gate_record_stop()?;
+        self.resolve_link_atomic_impl(
+            ctx,
+            winner_id,
+            loser_id,
+            mode,
+            keypair,
+            short_extend,
+            mid_extend,
+        )
+        .await
+    }
+
     async fn get_links_for_anchor(&self, anchor_id: &str) -> StoreResult<Vec<MemoryLink>> {
         self.get_links_for_anchor_impl(anchor_id).await
     }

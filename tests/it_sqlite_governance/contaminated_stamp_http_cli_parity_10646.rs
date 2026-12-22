@@ -346,6 +346,7 @@ fn cli_resolve_reflection_supersedes_stamps_descendants_and_demotes_loser() {
         &ResolveArgs {
             winner_id: winner,
             loser_id: loser.clone(),
+            archive: false,
         },
         true,
         &mut out,

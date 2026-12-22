@@ -33,7 +33,7 @@ pub(super) fn audit_emit_for_mcp_dispatch(
         tool_names::MEMORY_UPDATE => crate::audit::AuditAction::Update,
         tool_names::MEMORY_PROMOTE => crate::audit::AuditAction::Promote,
         tool_names::MEMORY_FORGET => crate::audit::AuditAction::Forget,
-        tool_names::MEMORY_LINK => crate::audit::AuditAction::Link,
+        tool_names::MEMORY_LINK | tool_names::MEMORY_RESOLVE => crate::audit::AuditAction::Link,
         tool_names::MEMORY_CONSOLIDATE => crate::audit::AuditAction::Consolidate,
         tool_names::MEMORY_PENDING_APPROVE => crate::audit::AuditAction::Approve,
         tool_names::MEMORY_PENDING_REJECT => crate::audit::AuditAction::Reject,

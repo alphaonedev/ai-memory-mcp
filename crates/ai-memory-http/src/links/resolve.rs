@@ -1,0 +1,456 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! `#10816` — `POST /api/v1/memories/resolve` HTTP handler (SQLite + PG parity).
+//!
+//! Atomically inserts `winner_id supersedes loser_id`, either demotes
+//! (`priority = 1, confidence = 0.1`) or archives (`archive_reason =
+//! "superseded"`, preserving edges in `archived_memory_links`) the loser, and
+//! refreshes the winner's TTL in a single database transaction.
+
+use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
+use serde_json::json;
+
+use crate::db;
+use crate::handlers::AppState;
+#[cfg(feature = "sal")]
+use crate::handlers::StorageBackend;
+use crate::handlers::identity_binding::IdentityHeaders;
+#[cfg(feature = "sal")]
+use crate::handlers::store_err_to_response;
+use crate::identity::sentinels;
+use crate::models::{
+    MID_TTL_EXTEND_SECS, MemoryLinkRelation, ResolveMode, SHORT_TTL_EXTEND_SECS, field_names,
+};
+use crate::validate;
+
+const ALLOWED_RESOLVE_FIELDS: &[&str] = &["winner_id", "loser_id", "mode"];
+const SUPERSEDES_REL: &str = MemoryLinkRelation::Supersedes.as_str();
+
+fn parse_resolve_body(
+    raw: &serde_json::Value,
+) -> Result<(String, String, ResolveMode), ResponseError> {
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| ResponseError::BadRequest(json!({"error": "expected JSON object body"})))?;
+
+    let mut unknown: Vec<String> = obj
+        .keys()
+        .filter(|k| !ALLOWED_RESOLVE_FIELDS.contains(&k.as_str()))
+        .cloned()
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort();
+        return Err(ResponseError::BadRequest(
+            json!({"error": super::helpers::ERR_UNKNOWN_FIELD, "fields": unknown}),
+        ));
+    }
+
+    let req_str = |key: &str| -> Result<String, ResponseError> {
+        match obj.get(key) {
+            Some(serde_json::Value::String(s)) if !s.is_empty() => Ok(s.clone()),
+            Some(serde_json::Value::String(_)) | None => Err(ResponseError::BadRequest(
+                json!({"error": format!("missing or empty field `{key}`")}),
+            )),
+            Some(_) => Err(ResponseError::BadRequest(
+                json!({"error": format!("invalid type for field `{key}`: expected string")}),
+            )),
+        }
+    };
+    let winner_id = req_str("winner_id")?;
+    let loser_id = req_str("loser_id")?;
+    let mode = match obj.get("mode") {
+        None | Some(serde_json::Value::Null) => ResolveMode::Demote,
+        Some(serde_json::Value::String(s)) if s == ResolveMode::Demote.as_str() => {
+            ResolveMode::Demote
+        }
+        Some(serde_json::Value::String(s)) if s == ResolveMode::Archive.as_str() => {
+            ResolveMode::Archive
+        }
+        Some(serde_json::Value::String(s)) => {
+            return Err(ResponseError::BadRequest(json!({
+                "error": "invalid_mode",
+                "got": s,
+                "allowed": [ResolveMode::Demote.as_str(), ResolveMode::Archive.as_str()],
+            })));
+        }
+        Some(_) => {
+            return Err(ResponseError::BadRequest(
+                json!({"error": "invalid type for field `mode`: expected string"}),
+            ));
+        }
+    };
+    Ok((winner_id, loser_id, mode))
+}
+
+#[derive(Debug)]
+enum ResponseError {
+    BadRequest(serde_json::Value),
+}
+
+/// `POST /api/v1/memories/resolve` — atomically record `winner supersedes loser`,
+/// demote or archive the loser, and extend the winner's TTL.
+#[allow(clippy::too_many_lines)]
+pub async fn resolve_memory(
+    State(app): State<AppState>,
+    headers: IdentityHeaders,
+    Json(raw): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    // Consult the PreLink enforcement gate across BOTH endpoint namespaces.
+    let endpoint_ids: Vec<String> = [raw.get("winner_id"), raw.get("loser_id")]
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let link_namespaces =
+        crate::handlers::create::resolve_pre_event_namespaces(&app, &headers, &endpoint_ids).await;
+    if let Some(resp) = crate::handlers::create::http_pre_event_gate(
+        crate::hooks::HookEvent::PreLink,
+        link_namespaces,
+        raw.clone(),
+    ) {
+        return resp;
+    }
+
+    let (winner_id, loser_id, mode) = match parse_resolve_body(&raw) {
+        Ok(parsed) => parsed,
+        Err(ResponseError::BadRequest(body)) => {
+            return (StatusCode::BAD_REQUEST, Json(body)).into_response();
+        }
+    };
+
+    if let Err(e) =
+        validate::RequestValidator::validate_link_triple(&winner_id, &loser_id, SUPERSEDES_REL)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+
+    // #2125 / #10040 — enforce bound per-agent identity before any DB probe or write.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        "resolve_memory",
+    ) {
+        return resp;
+    }
+    if crate::identity::attest::require_agent_attestation_for(
+        crate::identity::attest::WriteSurface::HttpDirect,
+    ) && !matches!(
+        app.http_identity_mode,
+        crate::config::HttpIdentityMode::Enforce
+    ) && !headers.has_cert_agent()
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                "error": crate::handlers::errors::ATTESTATION_FAILED_MSG,
+            })),
+        )
+            .into_response();
+    }
+
+    let caller = match crate::handlers::parity::resolve_caller_agent_id(None, &headers, None) {
+        Ok(c) => c,
+        Err(err) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response();
+        }
+    };
+
+    #[cfg(feature = "sal")]
+    if matches!(app.storage_backend, StorageBackend::Postgres) {
+        let ctx = match crate::handlers::parity::http_caller_ctx_checked(&headers, None) {
+            Ok(ctx) => ctx,
+            Err(refusal) => return refusal,
+        };
+        // Pre-check winner visibility so hidden rows return 404 identically to absent rows.
+        if caller != sentinels::DAEMON_PRINCIPAL
+            && let Err(e) = app.store.get(&ctx, &winner_id).await
+        {
+            return match e {
+                crate::store::StoreError::NotFound { .. } => {
+                    crate::handlers::parity::not_visible_refusal(
+                        crate::handlers::parity::RefusedResource::SourceMemory(&winner_id),
+                    )
+                }
+                other => store_err_to_response(other),
+            };
+        }
+        return match app
+            .store
+            .resolve_link_atomic(
+                &ctx,
+                &winner_id,
+                &loser_id,
+                mode,
+                app.active_keypair.as_ref().as_ref(),
+                SHORT_TTL_EXTEND_SECS,
+                MID_TTL_EXTEND_SECS,
+            )
+            .await
+        {
+            Ok(outcome) => {
+                if crate::audit::is_enabled() {
+                    crate::audit::emit(crate::audit::EventBuilder::new(
+                        crate::audit::AuditAction::Link,
+                        crate::audit::actor(sentinels::AI_HTTP, "http_body", None),
+                        crate::audit::target_memory(
+                            winner_id.clone(),
+                            String::new(),
+                            Some(format!(
+                                "{loser_id} -> {SUPERSEDES_REL} ({})",
+                                mode.as_str()
+                            )),
+                            None,
+                            None,
+                        ),
+                    ));
+                }
+                if let Ok(m) = app.store.get(&ctx, &winner_id).await {
+                    let owner = m
+                        .metadata
+                        .get("agent_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    let details =
+                        serde_json::to_value(crate::subscriptions::LinkCreatedEventDetails {
+                            target_id: loser_id.clone(),
+                            relation: SUPERSEDES_REL.to_string(),
+                        })
+                        .ok();
+                    crate::handlers::dispatch_event_postgres(
+                        &app,
+                        crate::subscriptions::webhook_events::MEMORY_LINK_CREATED,
+                        &winner_id,
+                        &m.namespace,
+                        owner.as_deref(),
+                        details,
+                    )
+                    .await;
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "resolved": true,
+                        "winner_id": winner_id,
+                        "loser_id": loser_id,
+                        "relation": SUPERSEDES_REL,
+                        "mode": outcome.mode.as_str(),
+                        (field_names::LOSER_DEMOTED): outcome.loser_demoted,
+                        (field_names::LOSER_ARCHIVED): outcome.loser_archived,
+                        (field_names::ATTEST_LEVEL): outcome.attest_level,
+                    })),
+                )
+                    .into_response()
+            }
+            Err(e) => store_err_to_response(e),
+        };
+    }
+
+    let lock = app.db.lock().await;
+    let load_visible =
+        |id: &str, resource: crate::handlers::parity::RefusedResource<'_>| match db::get(
+            &lock.0, id,
+        ) {
+            Ok(Some(m))
+                if caller == sentinels::DAEMON_PRINCIPAL
+                    || crate::visibility::is_readable_on_query(
+                        &m,
+                        Some(&caller),
+                        Some(&m.namespace),
+                    ) =>
+            {
+                Ok(m)
+            }
+            Ok(_) => Err(crate::handlers::parity::not_visible_refusal(resource)),
+            Err(e) => {
+                tracing::error!("resolve_memory: lookup failed: {e}");
+                Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": crate::errors::msg::INTERNAL_SERVER_ERROR})),
+                )
+                    .into_response())
+            }
+        };
+    let winner_mem = match load_visible(
+        &winner_id,
+        crate::handlers::parity::RefusedResource::SourceMemory(&winner_id),
+    ) {
+        Ok(m) => m,
+        Err(resp) => return resp,
+    };
+    let loser_mem = match load_visible(
+        &loser_id,
+        crate::handlers::parity::RefusedResource::Memory(&loser_id),
+    ) {
+        Ok(m) => m,
+        Err(resp) => return resp,
+    };
+
+    // #1786 / #1929 — caller must own BOTH winner and loser (daemon principal exempt).
+    if caller != sentinels::DAEMON_PRINCIPAL {
+        if !crate::identity::owner_stamp::metadata_admits_mutation(
+            &winner_mem.metadata,
+            &winner_id,
+            &caller,
+            true,
+            crate::identity::owner_stamp::MutationSite::sqlite(
+                crate::identity::owner_stamp::funnel::LINK,
+            ),
+        ) {
+            return crate::handlers::parity::owner_gate_refusal(
+                crate::errors::msg::CALLER_NOT_SOURCE_MEMORY_OWNER,
+                Some(caller.as_str()),
+                crate::handlers::parity::RefusedResource::SourceMemory(&winner_id),
+            );
+        }
+        if !crate::identity::owner_stamp::metadata_admits_mutation(
+            &loser_mem.metadata,
+            &loser_id,
+            &caller,
+            false,
+            crate::identity::owner_stamp::MutationSite::sqlite(
+                crate::identity::owner_stamp::funnel::LINK,
+            ),
+        ) {
+            return crate::handlers::parity::owner_gate_refusal(
+                crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY,
+                Some(caller.as_str()),
+                crate::handlers::parity::RefusedResource::Memory(&loser_id),
+            );
+        }
+    }
+
+    if !caller.is_empty()
+        && let Err(e) = crate::storage::quotas_sqlite::check_and_record(
+            &lock.0,
+            &caller,
+            &winner_mem.namespace,
+            crate::quotas::QuotaOp::Link,
+        )
+    {
+        return match e {
+            crate::quotas::QuotaCheckError::Quota(qe) => {
+                crate::handlers::errors::quota_exceeded_response(&qe)
+            }
+            crate::quotas::QuotaCheckError::Sql(se) => {
+                tracing::error!("resolve_memory: quota substrate error: {se}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": crate::errors::msg::QUOTA_CHECK_FAILED})),
+                )
+                    .into_response()
+            }
+        };
+    }
+
+    let outcome = match db::resolve_link_atomic_signed(
+        &lock.0,
+        &winner_id,
+        &loser_id,
+        mode,
+        app.active_keypair.as_ref().as_ref(),
+        SHORT_TTL_EXTEND_SECS,
+        MID_TTL_EXTEND_SECS,
+    ) {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            if !caller.is_empty() {
+                let _ = crate::quotas::refund_op(
+                    &lock.0,
+                    &caller,
+                    &winner_mem.namespace,
+                    crate::quotas::QuotaOp::Link,
+                );
+            }
+            return crate::handlers::errors::handler_error_500(&e);
+        }
+    };
+
+    // Post-commit webhook fanout + #3324 contamination hook.
+    let owner = winner_mem
+        .metadata
+        .get("agent_id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let details = serde_json::to_value(crate::subscriptions::LinkCreatedEventDetails {
+        target_id: loser_id.clone(),
+        relation: SUPERSEDES_REL.to_string(),
+    })
+    .ok();
+    crate::subscriptions::dispatch_event_with_details(
+        &lock.0,
+        crate::subscriptions::webhook_events::MEMORY_LINK_CREATED,
+        &winner_id,
+        &winner_mem.namespace,
+        owner.as_deref(),
+        &lock.1,
+        details,
+    );
+    let _ = crate::storage::contamination_marker::stamp_on_reflection_supersedes_sqlite(
+        &lock.0,
+        &winner_id,
+        &loser_id,
+        SUPERSEDES_REL,
+        crate::storage::StampAuthority::Caller(&caller),
+    );
+    if crate::audit::is_enabled() {
+        crate::audit::emit(crate::audit::EventBuilder::new(
+            crate::audit::AuditAction::Link,
+            crate::audit::actor(sentinels::AI_HTTP, "http_body", None),
+            crate::audit::target_memory(
+                winner_id.clone(),
+                winner_mem.namespace.clone(),
+                Some(format!(
+                    "{loser_id} -> {SUPERSEDES_REL} ({})",
+                    mode.as_str()
+                )),
+                None,
+                None,
+            ),
+        ));
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "resolved": true,
+            "winner_id": winner_id,
+            "loser_id": loser_id,
+            "relation": SUPERSEDES_REL,
+            "mode": outcome.mode.as_str(),
+            (field_names::LOSER_DEMOTED): outcome.loser_demoted,
+            (field_names::LOSER_ARCHIVED): outcome.loser_archived,
+            (field_names::ATTEST_LEVEL): outcome.attest_level,
+        })),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_resolve_body_rejects_unknown_and_bad_mode_10816() {
+        assert!(
+            parse_resolve_body(&json!({"winner_id": "a", "loser_id": "b", "extra": 1})).is_err()
+        );
+        assert!(
+            parse_resolve_body(&json!({"winner_id": "a", "loser_id": "b", "mode": "drop"}))
+                .is_err()
+        );
+        let (w, l, m) = parse_resolve_body(&json!({"winner_id": "a", "loser_id": "b"})).unwrap();
+        assert_eq!((w.as_str(), l.as_str(), m), ("a", "b", ResolveMode::Demote));
+        let (_, _, m2) =
+            parse_resolve_body(&json!({"winner_id": "a", "loser_id": "b", "mode": "archive"}))
+                .unwrap();
+        assert_eq!(m2, ResolveMode::Archive);
+    }
+}

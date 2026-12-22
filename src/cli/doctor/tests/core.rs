@@ -178,8 +178,10 @@ fn local_run_on_empty_db_produces_nineteen_sections_3582_3124() {
     // #4199 — "Forensic audit log (#4199)" renders before the database open.
     // #4285 note: "Corrupt governance standards (#4285)" is UNCONDITIONAL
     // (a sqlite census right after "Governance"; a postgres twin is added
-    // only on a `postgres://` deployment), so the sqlite count is 26.
-    assert_eq!(report.sections.len(), 26);
+    // only on a `postgres://` deployment). #10816 added the unconditional
+    // "Supersession Drift (#10816)" lint right after Corpus Lifecycle, so
+    // the sqlite count is 27.
+    assert_eq!(report.sections.len(), 27);
     let names: Vec<&str> = report.sections.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,
@@ -198,6 +200,7 @@ fn local_run_on_empty_db_produces_nineteen_sections_3582_3124() {
             "Embedding Space Census (#2167)",
             "Recall Index Coverage (#1964)",
             "Corpus Lifecycle (#1965)",
+            sections_storage::SECTION_SUPERSESSION_DRIFT,
             SECTION_UNSTAMPED_OWNERS,
             "Recall",
             "Governance",
@@ -792,5 +795,68 @@ fn embedding_space_census_warns_on_heterogeneous_corpus_2167() {
             .as_deref()
             .unwrap_or_default()
             .contains("reembed")
+    );
+}
+
+#[test]
+fn supersession_drift_section_warns_until_resolved_10816() {
+    let dir = tempfile::Builder::new()
+        .prefix("doc-drift-10816-")
+        .tempdir()
+        .expect("tempdir");
+    let path = dir.path().join("mem.db");
+    let conn = db::open(&path).expect("open db");
+    let winner = crate::models::Memory {
+        id: "w-doc".into(),
+        namespace: "global".into(),
+        title: "winner".into(),
+        content: "canonical".into(),
+        tier: crate::models::Tier::Mid,
+        priority: 5,
+        confidence: 0.9,
+        created_at: "2026-07-14T00:00:00+00:00".into(),
+        updated_at: "2026-07-14T00:00:00+00:00".into(),
+        ..crate::models::Memory::default()
+    };
+    let loser = crate::models::Memory {
+        id: "l-doc".into(),
+        namespace: "global".into(),
+        title: "loser".into(),
+        content: "stale".into(),
+        tier: crate::models::Tier::Mid,
+        priority: 3,
+        confidence: 0.9,
+        created_at: "2026-07-14T00:00:00+00:00".into(),
+        updated_at: "2026-07-14T00:00:00+00:00".into(),
+        ..crate::models::Memory::default()
+    };
+    db::insert(&conn, &winner).unwrap();
+    db::insert(&conn, &loser).unwrap();
+    db::create_link(&conn, "w-doc", "l-doc", "supersedes").unwrap();
+
+    let warn = sections_storage::section_supersession_drift_10816(&conn);
+    assert_eq!(warn.severity, Severity::Warning);
+    assert!(
+        warn.facts
+            .iter()
+            .any(|(k, v)| k == "undemoted_supersedes_targets" && v == "1")
+    );
+    assert!(warn.facts.iter().any(|(k, _)| k == "drift[w-doc->l-doc]"));
+
+    db::resolve_link_atomic(
+        &conn,
+        "w-doc",
+        "l-doc",
+        crate::models::ResolveMode::Demote,
+        3600,
+        86400,
+    )
+    .unwrap();
+    let ok = sections_storage::section_supersession_drift_10816(&conn);
+    assert_eq!(ok.severity, Severity::Info);
+    assert!(
+        ok.facts
+            .iter()
+            .any(|(k, v)| k == "undemoted_supersedes_targets" && v == "0")
     );
 }

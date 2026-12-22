@@ -343,6 +343,37 @@ pub trait MemoryStoreCore: Send + Sync {
         Ok(crate::models::AttestLevel::Unsigned.as_str())
     }
 
+    /// #10816 — Atomically record `winner_id supersedes loser_id`, either
+    /// demote (`priority = 1, confidence = 0.1`) or archive (`archive_reason =
+    /// "superseded"`, preserving edges in `archived_memory_links`) the loser,
+    /// and refresh the winner's TTL inside a single database transaction.
+    ///
+    /// Fails closed with `UnsupportedCapability` on adapters that do not
+    /// implement atomic resolve.
+    async fn resolve_link_atomic(
+        &self,
+        ctx: &CallerContext,
+        winner_id: &str,
+        loser_id: &str,
+        mode: crate::models::ResolveMode,
+        keypair: Option<&crate::identity::keypair::AgentKeypair>,
+        short_extend: i64,
+        mid_extend: i64,
+    ) -> StoreResult<crate::models::ResolveOutcome> {
+        let _ = (
+            ctx,
+            winner_id,
+            loser_id,
+            mode,
+            keypair,
+            short_extend,
+            mid_extend,
+        );
+        Err(StoreError::UnsupportedCapability {
+            capability: "RESOLVE_LINK_ATOMIC".to_string(),
+        })
+    }
+
     /// #10388 / #10393 — restore one exported link: the ONE attestation rule
     /// ([`crate::store::LinkAdmission::admit`]) decides
     /// the level this destination proves, then the adapter's ONE link write

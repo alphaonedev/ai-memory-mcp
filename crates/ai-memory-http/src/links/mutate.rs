@@ -49,7 +49,7 @@ pub async fn delete_link(
     if let Some(unknown) = unknown_link_body_fields(&raw) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({"error": "unknown_field", "fields": unknown})),
+            Json(json!({"error": super::helpers::ERR_UNKNOWN_FIELD, "fields": unknown})),
         )
             .into_response();
     }

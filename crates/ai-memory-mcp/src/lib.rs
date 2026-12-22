@@ -325,6 +325,8 @@ mod pending;
 mod promote;
 #[path = "tools/quota_status.rs"]
 mod quota_status;
+#[path = "tools/resolve.rs"]
+mod resolve;
 // v0.7.0 (issue #691) — substrate-level agent-action rules engine.
 #[path = "tools/check_agent_action.rs"]
 mod check_agent_action;
