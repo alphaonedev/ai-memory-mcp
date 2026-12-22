@@ -101,31 +101,68 @@ pub struct StoreResponse {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Request payload for `POST /api/v1/recall`.
+/// Combined response envelope returned by `GET /api/v1/memories/{id}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryDetail {
+    pub memory: Memory,
+    #[serde(default)]
+    pub links: Vec<MemoryLink>,
+}
+
+/// Response envelope returned by `GET /api/v1/links/{id}`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LinksResponse {
+    #[serde(default)]
+    pub links: Vec<MemoryLink>,
+}
+
+/// Request payload for `POST /api/v1/recall` matching the live daemon `RecallBody`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RecallRequest {
-    pub query: String,
+    pub context: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
+    /// Comma-separated tag filter string matching daemon `RecallBody::tags`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget_tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence_tier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_score: Option<f64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tiers: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_archived: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verbose_provenance: Option<bool>,
 }
 
-/// Recall response envelope.
+/// One memory item returned inside [`RecallResponse::memories`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScoredMemory {
+    #[serde(default)]
+    pub score: Option<f64>,
+    #[serde(flatten)]
+    pub memory: Memory,
+}
+
+/// Recall response envelope matching the live daemon (`{"count": N, "memories": [...]}`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecallResponse {
     #[serde(default)]
-    pub results: Vec<Value>,
+    pub count: usize,
+    #[serde(default)]
+    pub memories: Vec<ScoredMemory>,
     #[serde(default)]
     pub format: Option<String>,
     #[serde(default)]
@@ -172,7 +209,7 @@ pub struct ListResponse {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Memory link returned by `GET /api/v1/links/{id}`.
+/// Memory link returned by `GET /api/v1/links/{id}` and `GET /api/v1/memories/{id}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryLink {
     #[serde(default)]
@@ -234,19 +271,23 @@ pub struct JwsSignature {
 /// Google / LF A2A v1.0.1 Agent Card.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentCard {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Value>,
-    #[serde(default, rename = "supportedInterfaces")]
+    #[serde(
+        default,
+        rename = "supportedInterfaces",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub supported_interfaces: Vec<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signatures: Vec<JwsSignature>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,

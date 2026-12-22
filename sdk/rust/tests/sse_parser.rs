@@ -50,6 +50,29 @@ fn parses_events_across_arbitrary_byte_splits_and_line_endings() {
 }
 
 #[test]
+fn keepalive_comments_do_not_accumulate_frame_bytes() {
+    let mut parser = SseParser::new(32);
+    for _ in 0..200 {
+        let evs = parser.push(b": keepalive\n").expect("heartbeat accepted");
+        assert_eq!(evs, []);
+    }
+    let evs = parser
+        .push(b"id: 1\ndata: ok\n\n")
+        .expect("event after keepalives");
+    assert_eq!(
+        evs,
+        vec![SseEvent::Message {
+            seq: 1,
+            event: "message".into(),
+            data: "ok".into(),
+        }]
+    );
+
+    // Single oversized comment line is still bounded fail-closed.
+    assert!(parser.push(&[b':'; 33]).is_err());
+}
+
+#[test]
 fn parses_lagged_watermark_and_rejects_malformed_frames() {
     let mut parser = SseParser::new(1024);
     let lagged = parser
@@ -78,7 +101,6 @@ fn parses_lagged_watermark_and_rejects_malformed_frames() {
         }]
     );
 
-    // Unknown field + retry + field without colon + NUL id are handled cleanly.
     let ignored = parser
         .push(b"retry: 100\nfoo\nid: bad\0id\n\n")
         .expect("ignored empty frame");

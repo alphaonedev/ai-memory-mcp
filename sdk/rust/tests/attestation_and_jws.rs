@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 
 use ai_memory_sdk::{
-    AgentCard, AgentSigningKey, DOMAIN_SEPARATION_TAG, JwsSignature, SecretString,
+    AgentCard, AgentSigningKey, DOMAIN_SEPARATION_TAG, JwsSignature, SecretBytes, SecretString,
     agent_card_signing_payload, attestation_fields, canonical_cbor_write, canonicalize_created_at,
-    content_sha256, jcs_canonicalize, rfc3339_now, sign_agent_card_detached,
-    verify_agent_card_signatures, verify_signature,
+    content_sha256, jcs_canonicalize, parse_json_no_duplicate_keys, rfc3339_now,
+    sign_agent_card_detached, verify_agent_card_bytes, verify_agent_card_signatures,
+    verify_signature,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -66,7 +67,6 @@ fn golden_vector_canonical_cbor_and_rfc8032_test3() {
     );
     assert_eq!(hex::encode(&cbor), v.canonical_cbor_hex);
 
-    // RFC 8032 section 7.1 TEST 3.
     let seed = hex::decode(&v.rfc8032_test3.seed).expect("seed hex");
     let expected_pk = hex::decode(&v.rfc8032_test3.public_key).expect("pk hex");
     let msg = hex::decode(&v.rfc8032_test3.message).expect("msg hex");
@@ -81,9 +81,8 @@ fn golden_vector_canonical_cbor_and_rfc8032_test3() {
     assert_eq!(sig.as_slice(), expected_sig.as_slice());
 
     let pk_arr: [u8; 32] = expected_pk.try_into().expect("32 bytes");
-    verify_signature(&pk_arr, &msg, &sig).expect("valid signature");
+    verify_signature(&pk_arr, &msg, &sig).expect("valid strict signature");
 
-    // Deterministic attestation_fields matches manual signing over golden CBOR.
     let (ts_out, sig_b64) = attestation_fields(
         &key,
         &v.agent_id,
@@ -118,18 +117,27 @@ fn canonical_cbor_handles_longer_strings() {
         &hash,
     );
     assert!(cbor.len() > 350);
-    assert_eq!(cbor[0], 0xa7); // map(7)
+    assert_eq!(cbor[0], 0xa7);
 }
 
 #[test]
-fn created_at_canonicalization_and_now() {
+fn created_at_matches_daemon_autosi_3422() {
+    // Strictly 0, 3, or 6 fractional digits (SecondsFormat::AutoSi, NO trim_end_matches('0')).
     assert_eq!(
         canonicalize_created_at("2026-07-28T12:00:00Z").expect("Z"),
         "2026-07-28T12:00:00+00:00"
     );
     assert_eq!(
-        canonicalize_created_at("2026-07-28T12:00:00.123400999Z").expect("micros"),
-        "2026-07-28T12:00:00.1234+00:00"
+        canonicalize_created_at("2026-07-28T12:00:00.000000999Z").expect("0 frac"),
+        "2026-07-28T12:00:00+00:00"
+    );
+    assert_eq!(
+        canonicalize_created_at("2026-07-28T12:00:00.100000Z").expect("3 frac"),
+        "2026-07-28T12:00:00.100+00:00"
+    );
+    assert_eq!(
+        canonicalize_created_at("2026-07-28T12:00:00.123400999Z").expect("6 frac"),
+        "2026-07-28T12:00:00.123400+00:00"
     );
     assert_eq!(
         canonicalize_created_at("2026-07-28T07:00:00-05:00").expect("offset"),
@@ -139,6 +147,12 @@ fn created_at_canonicalization_and_now() {
 
     let now = rfc3339_now();
     assert!(now.ends_with("+00:00"));
+    if let Some((_, frac)) = now.strip_suffix("+00:00").unwrap().split_once('.') {
+        assert!(
+            matches!(frac.len(), 3 | 6),
+            "AutoSi frac len must be 3 or 6, got {now}"
+        );
+    }
     assert_eq!(canonicalize_created_at(&now).expect("roundtrip"), now);
 }
 
@@ -153,6 +167,11 @@ fn secret_types_redact_debug_and_validate_inputs() {
     let secret_dbg = format!("{secret:?}");
     assert!(!secret_dbg.contains("super-secret"));
     assert!(secret_dbg.contains("redacted"));
+
+    let secret_bytes = SecretBytes::new(b"-----BEGIN PRIVATE KEY-----secret".to_vec());
+    let sb_dbg = format!("{secret_bytes:?}");
+    assert!(!sb_dbg.contains("PRIVATE KEY"));
+    assert!(sb_dbg.contains("redacted"));
 
     assert!(AgentSigningKey::from_bytes(&[1u8; 31]).is_err());
     let mut bad_pk = [0u8; 32];
@@ -187,21 +206,39 @@ fn trusted_map(kid: &str, key: &AgentSigningKey) -> BTreeMap<String, [u8; 32]> {
 }
 
 #[test]
-fn jcs_canonicalize_sorts_keys_and_rejects_floats() {
+fn jcs_and_agent_card_skip_serializing_and_duplicate_key_rejection() {
     let val = json!({
         "b": 2,
         "a": [true, false, null, -5, 42],
         "c": "hi\x08\x0c\r\x01"
     });
     let bytes = jcs_canonicalize(&val).expect("integer JCS");
-    let text = String::from_utf8(bytes).expect("utf8");
     assert_eq!(
-        text,
+        String::from_utf8(bytes).expect("utf8"),
         r#"{"a":[true,false,null,-5,42],"b":2,"c":"hi\b\f\r\u0001"}"#
     );
-
     assert!(jcs_canonicalize(&json!({ "score": 0.5 })).is_err());
     assert!(jcs_canonicalize(&json!({ "score": 1.0 })).is_err());
+
+    // Sparse AgentCard omits None and empty Vec fields.
+    let sparse = AgentCard {
+        name: Some("sparse".into()),
+        description: None,
+        version: None,
+        capabilities: None,
+        supported_interfaces: Vec::new(),
+        skills: Vec::new(),
+        signatures: Vec::new(),
+        extra: BTreeMap::new(),
+    };
+    let encoded = serde_json::to_value(&sparse).expect("serialize");
+    assert_eq!(encoded, json!({ "name": "sparse" }));
+
+    // Duplicate keys rejected at top level, nested object, and inside arrays.
+    assert!(parse_json_no_duplicate_keys(br#"{"a":1,"a":2}"#).is_err());
+    assert!(parse_json_no_duplicate_keys(br#"{"outer":{"k":1,"k":2}}"#).is_err());
+    assert!(parse_json_no_duplicate_keys(br#"[{"x":1,"x":2}]"#).is_err());
+    assert!(parse_json_no_duplicate_keys(br#"{"a":1} trailing"#).is_err());
 }
 
 #[test]
@@ -215,7 +252,12 @@ fn detached_jws_accepts_valid_b64_false_and_standard_payload() {
     let kids = verify_agent_card_signatures(&card, &trusted).expect("verify b64:false");
     assert_eq!(kids, vec!["k-2026-01"]);
 
-    // Also verify standard detached payload (b64 omitted -> true).
+    let raw = serde_json::to_vec(&card).expect("raw json");
+    let (decoded, raw_kids) = verify_agent_card_bytes(&raw, &trusted).expect("verify raw bytes");
+    assert_eq!(decoded.name.as_deref(), Some("ai-memory"));
+    assert_eq!(raw_kids, vec!["k-2026-01"]);
+
+    // Standard detached payload (b64 omitted -> true).
     let payload = agent_card_signing_payload(&card).expect("payload");
     let protected = URL_SAFE_NO_PAD
         .encode(serde_json::to_vec(&json!({ "alg": "EdDSA", "kid": "k-2026-01" })).expect("hdr"));
@@ -231,15 +273,12 @@ fn detached_jws_accepts_valid_b64_false_and_standard_payload() {
 }
 
 #[test]
-fn detached_jws_rejects_all_downgrade_and_header_injection_attacks() {
+fn detached_jws_rejects_all_downgrade_rfc7797_and_header_attacks() {
     let key = AgentSigningKey::from_seed([0x22; 32]);
     let trusted = trusted_map("k-good", &key);
     let base_card = sample_card();
 
-    // Empty kid rejected on signing helper.
     assert!(sign_agent_card_detached(&base_card, "", &key).is_err());
-
-    // Empty signatures[] rejected.
     assert!(verify_agent_card_signatures(&base_card, &trusted).is_err());
 
     let valid_sig = sign_agent_card_detached(&base_card, "k-good", &key).expect("sign");
@@ -248,7 +287,23 @@ fn detached_jws_rejects_all_downgrade_and_header_injection_attacks() {
     tampered.signatures = vec![valid_sig.clone()];
     assert!(verify_agent_card_signatures(&tampered, &trusted).is_err());
 
-    // Header variations that must fail closed.
+    // Duplicate key in raw card body and in protected header JSON.
+    let dup_card = format!(
+        r#"{{"name":"a","name":"b","signatures":[{{"protected":"{}","signature":"{}"}}]}}"#,
+        valid_sig.protected, valid_sig.signature
+    );
+    assert!(verify_agent_card_bytes(dup_card.as_bytes(), &trusted).is_err());
+
+    let dup_hdr = URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","alg":"EdDSA","kid":"k-good"}"#);
+    let mut dup_hdr_card = base_card.clone();
+    dup_hdr_card.signatures = vec![JwsSignature {
+        protected: dup_hdr,
+        signature: valid_sig.signature.clone(),
+        header: None,
+    }];
+    assert!(verify_agent_card_signatures(&dup_hdr_card, &trusted).is_err());
+
+    // Header variations that must fail closed (incl. null key headers + RFC 7797 rules).
     let bad_headers = [
         json!({ "alg": "none", "kid": "k-good" }),
         json!({ "alg": "HS256", "kid": "k-good" }),
@@ -256,11 +311,17 @@ fn detached_jws_rejects_all_downgrade_and_header_injection_attacks() {
         json!({ "alg": "EdDSA" }),
         json!({ "alg": "EdDSA", "kid": "" }),
         json!({ "alg": "EdDSA", "kid": "k-unknown" }),
-        json!({ "alg": "EdDSA", "kid": "k-good", "jwk": { "kty": "OKP" } }),
-        json!({ "alg": "EdDSA", "kid": "k-good", "jku": "https://evil.example/jwks" }),
-        json!({ "alg": "EdDSA", "kid": "k-good", "x5u": "https://evil.example/cert" }),
-        json!({ "alg": "EdDSA", "kid": "k-good", "x5c": ["AAAA"] }),
+        json!({ "alg": "EdDSA", "kid": "k-good", "jwk": null }),
+        json!({ "alg": "EdDSA", "kid": "k-good", "jku": null }),
+        json!({ "alg": "EdDSA", "kid": "k-good", "x5u": null }),
+        json!({ "alg": "EdDSA", "kid": "k-good", "x5c": null }),
+        json!({ "alg": "EdDSA", "kid": "k-good", "x5t": null }),
+        json!({ "alg": "EdDSA", "kid": "k-good", "x5t#S256": null }),
+        json!({ "alg": "EdDSA", "kid": "k-good", "crit": [] }),
         json!({ "alg": "EdDSA", "kid": "k-good", "crit": ["exp"] }),
+        json!({ "alg": "EdDSA", "kid": "k-good", "crit": ["b64"] }),
+        json!({ "alg": "EdDSA", "kid": "k-good", "b64": false }),
+        json!({ "alg": "EdDSA", "kid": "k-good", "b64": "false", "crit": ["b64"] }),
     ];
     for hdr in bad_headers {
         let mut card = base_card.clone();
@@ -275,11 +336,26 @@ fn detached_jws_rejects_all_downgrade_and_header_injection_attacks() {
         );
     }
 
-    // Unprotected header injection must fail closed.
-    for forbidden in ["jwk", "jku", "x5u", "x5c", "alg"] {
+    // Raw `"header": null` and non-object `"header"` must fail closed.
+    let null_hdr_raw = format!(
+        r#"{{"name":"ai-memory","signatures":[{{"protected":"{}","signature":"{}","header":null}}]}}"#,
+        valid_sig.protected, valid_sig.signature
+    );
+    assert!(verify_agent_card_bytes(null_hdr_raw.as_bytes(), &trusted).is_err());
+
+    let mut non_obj_hdr = base_card.clone();
+    let mut bad_entry = valid_sig.clone();
+    bad_entry.header = Some(json!("not-an-object"));
+    non_obj_hdr.signatures = vec![bad_entry];
+    assert!(verify_agent_card_signatures(&non_obj_hdr, &trusted).is_err());
+
+    // Forbidden unprotected header keys.
+    for forbidden in [
+        "jwk", "jku", "x5u", "x5c", "x5t", "x5t#S256", "alg", "kid", "b64", "crit",
+    ] {
         let mut card = base_card.clone();
         let mut sig = valid_sig.clone();
-        sig.header = Some(json!({ forbidden: "injected" }));
+        sig.header = Some(json!({ forbidden: null }));
         card.signatures = vec![sig];
         assert!(
             verify_agent_card_signatures(&card, &trusted).is_err(),
@@ -287,7 +363,6 @@ fn detached_jws_rejects_all_downgrade_and_header_injection_attacks() {
         );
     }
 
-    // Invalid base64url and short signature bytes.
     let mut bad_b64 = base_card.clone();
     bad_b64.signatures = vec![JwsSignature {
         protected: "!!!".into(),
@@ -312,7 +387,6 @@ fn detached_jws_rejects_all_downgrade_and_header_injection_attacks() {
     }];
     assert!(verify_agent_card_signatures(&short_sig, &trusted).is_err());
 
-    // Float inside AgentCard fails closed.
     let mut float_card = base_card;
     float_card.extra.insert("weight".into(), json!(1.25));
     assert!(sign_agent_card_detached(&float_card, "k-good", &key).is_err());

@@ -25,7 +25,7 @@ type BoxByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + 
 pub struct SseConfig {
     /// Initial monotonic cursor passed as `Last-Event-ID` if `Some`.
     pub last_event_id: Option<u64>,
-    /// Maximum number of reconnect attempts after a transient drop.
+    /// Maximum number of consecutive reconnect attempts after drops.
     pub max_reconnects: usize,
     /// Base delay before reconnecting (doubles up to `max_backoff`).
     pub base_backoff: Duration,
@@ -112,6 +112,7 @@ impl SseParser {
     }
 
     fn flush_line(&mut self) -> Result<Option<SseEvent>, SdkError> {
+        let line_len = self.line_buf.len();
         let line = std::str::from_utf8(&self.line_buf)
             .map_err(|_| SdkError::Stream("SSE line was not valid UTF-8".into()))?
             .to_owned();
@@ -121,7 +122,9 @@ impl SseParser {
             return self.dispatch_event();
         }
         if line.starts_with(':') {
-            // Comment / heartbeat frame.
+            // Comment / heartbeat frame: release its bytes so idle keepalives
+            // never accumulate against max_frame_bytes (`SDK-S7`/`C6`).
+            self.frame_bytes = self.frame_bytes.saturating_sub(line_len);
             return Ok(None);
         }
         let (field, raw_val) = match line.split_once(':') {
@@ -207,6 +210,7 @@ pub struct SseStream {
     config: SseConfig,
     last_seq: Option<u64>,
     reconnects_used: usize,
+    saw_read_error: bool,
     parser: SseParser,
     pending: VecDeque<SseEvent>,
     body: Option<BoxByteStream>,
@@ -246,6 +250,7 @@ impl SseStream {
             config,
             last_seq,
             reconnects_used: 0,
+            saw_read_error: false,
             parser,
             pending: VecDeque::new(),
             body: None,
@@ -277,7 +282,8 @@ impl SseStream {
                 .map_err(|_| SdkError::Stream("invalid Last-Event-ID value".into()))?;
             req = req.header("last-event-id", val);
         }
-        let resp = self.client.send_checked(req).await?;
+        // SDK-S6: streaming calls omit the per-request read timeout so idle streams stay alive.
+        let resp = self.client.send_stream_checked(req).await?;
         self.parser = SseParser::new(self.config.max_frame_bytes);
         self.body = Some(Box::pin(resp.bytes_stream()));
         Ok(())
@@ -286,12 +292,17 @@ impl SseStream {
     /// Receive the next [`SseEvent`], transparently reconnecting with
     /// `Last-Event-ID` up to `config.max_reconnects` on stream EOF or read error.
     ///
-    /// Returns `Ok(None)` only when reconnects are exhausted after clean EOF.
+    /// - Resets `reconnects_used` after delivering a valid event (`SDK-S7`/`C6`).
+    /// - Deduplicates replayed message frames where `seq == last_seq` and fails
+    ///   closed on strictly regressive `seq < last_seq`.
+    /// - Returns `Ok(None)` when reconnects are exhausted after clean EOF, and
+    ///   `Err(SdkError::Stream)` when exhausted after a mid-stream read error.
     ///
     /// # Errors
     ///
-    /// Returns [`SdkError::Stream`] on malformed frames, or transport/redirect
-    /// errors if reconnect fails.
+    /// Returns [`SdkError::Stream`] on malformed frames, regressive `seq`, or
+    /// read error exhaustion; propagates transport/redirect/API errors if
+    /// reconnect fails.
     pub async fn next_event(&mut self) -> Result<Option<SseEvent>, SdkError> {
         loop {
             if let Some(ev) = self.pending.pop_front() {
@@ -302,17 +313,29 @@ impl SseStream {
                     Some(Ok(bytes)) => {
                         let events = self.parser.push(&bytes)?;
                         for ev in events {
-                            self.record_seq(&ev);
-                            self.pending.push_back(ev);
+                            if self.accept_event(&ev)? {
+                                self.reconnects_used = 0;
+                                self.saw_read_error = false;
+                                self.pending.push_back(ev);
+                            }
                         }
                         continue;
                     }
-                    Some(Err(_)) | None => {
+                    Some(Err(_)) => {
+                        self.saw_read_error = true;
+                        self.body = None;
+                    }
+                    None => {
                         self.body = None;
                     }
                 }
             }
             if self.reconnects_used >= self.config.max_reconnects {
+                if self.saw_read_error {
+                    return Err(SdkError::Stream(
+                        "SSE stream read error persisted after max_reconnects".into(),
+                    ));
+                }
                 return Ok(None);
             }
             let exp = u32::try_from(self.reconnects_used.min(16)).unwrap_or(16);
@@ -330,10 +353,21 @@ impl SseStream {
         }
     }
 
-    fn record_seq(&mut self, ev: &SseEvent) {
+    fn accept_event(&mut self, ev: &SseEvent) -> Result<bool, SdkError> {
         match ev {
             SseEvent::Message { seq, .. } => {
-                self.last_seq = Some(self.last_seq.map_or(*seq, |prev| prev.max(*seq)));
+                if let Some(prev) = self.last_seq {
+                    if *seq == prev {
+                        return Ok(false);
+                    }
+                    if *seq < prev {
+                        return Err(SdkError::Stream(format!(
+                            "non-monotonic SSE seq {seq} < last_seq {prev}"
+                        )));
+                    }
+                }
+                self.last_seq = Some(*seq);
+                Ok(true)
             }
             SseEvent::Lagged {
                 seq,
@@ -342,6 +376,7 @@ impl SseStream {
             } => {
                 let watermark = seq.unwrap_or(*min_retained_seq).max(*min_retained_seq);
                 self.last_seq = Some(self.last_seq.map_or(watermark, |prev| prev.max(watermark)));
+                Ok(true)
             }
         }
     }

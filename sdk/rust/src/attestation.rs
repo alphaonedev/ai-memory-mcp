@@ -11,7 +11,7 @@ use std::fmt;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, FixedOffset, Timelike as _, Utc};
-use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use sha2::{Digest as _, Sha256};
 use zeroize::ZeroizeOnDrop;
 
@@ -95,7 +95,7 @@ pub fn verify_signature(
     let vk = VerifyingKey::from_bytes(public_key_bytes)
         .map_err(|_| SdkError::Attestation("invalid ed25519 public key".into()))?;
     let sig = Signature::from_bytes(sig_bytes);
-    vk.verify(message, &sig)
+    vk.verify_strict(message, &sig)
         .map_err(|_| SdkError::Attestation("ed25519 signature verification failed".into()))
 }
 
@@ -183,9 +183,15 @@ pub fn canonical_cbor_write(
     out
 }
 
+fn truncate_to_microseconds(dt: DateTime<Utc>) -> DateTime<Utc> {
+    let truncated_nanos = (dt.nanosecond() / 1_000) * 1_000;
+    dt.with_nanosecond(truncated_nanos).unwrap_or(dt)
+}
+
 /// Canonicalize an RFC 3339 timestamp to the storage-stable form required by
-/// both SQLite and PostgreSQL (`#3422`): UTC with `+00:00` offset and
-/// microsecond truncation.
+/// both SQLite and PostgreSQL (`#3422`): UTC with `+00:00` offset, floored to
+/// microseconds, rendered with `chrono`'s `SecondsFormat::AutoSi` (strictly
+/// `0`, `3`, or `6` fractional digits).
 ///
 /// # Errors
 ///
@@ -194,34 +200,14 @@ pub fn canonicalize_created_at(value: &str) -> Result<String, SdkError> {
     let parsed: DateTime<FixedOffset> = DateTime::parse_from_rfc3339(value).map_err(|_| {
         SdkError::Attestation("created_at must be a valid RFC 3339 timestamp".into())
     })?;
-    let utc = parsed.to_utc();
-    let micros = utc.nanosecond() / 1_000;
-    if micros == 0 {
-        Ok(utc.format("%Y-%m-%dT%H:%M:%S+00:00").to_string())
-    } else {
-        let trimmed = format!("{micros:06}");
-        let trimmed = trimmed.trim_end_matches('0');
-        Ok(format!(
-            "{}.{}{}",
-            utc.format("%Y-%m-%dT%H:%M:%S"),
-            trimmed,
-            "+00:00"
-        ))
-    }
+    Ok(truncate_to_microseconds(parsed.to_utc()).to_rfc3339())
 }
 
-/// Current UTC timestamp formatted via [`canonicalize_created_at`].
+/// Current UTC timestamp formatted via [`canonicalize_created_at`] (`AutoSi`,
+/// strictly `0`, `3`, or `6` fractional digits, `+00:00`).
 #[must_use]
 pub fn rfc3339_now() -> String {
-    let utc = Utc::now();
-    let micros = utc.nanosecond() / 1_000;
-    if micros == 0 {
-        utc.format("%Y-%m-%dT%H:%M:%S+00:00").to_string()
-    } else {
-        let trimmed = format!("{micros:06}");
-        let trimmed = trimmed.trim_end_matches('0');
-        format!("{}.{}+00:00", utc.format("%Y-%m-%dT%H:%M:%S"), trimmed)
-    }
+    truncate_to_microseconds(Utc::now()).to_rfc3339()
 }
 
 /// Sign a `SignableWrite` envelope and return `(canonical_created_at, signature_b64)`.

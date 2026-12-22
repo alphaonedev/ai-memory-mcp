@@ -31,16 +31,19 @@ pub use attestation::{
     AgentSigningKey, DOMAIN_SEPARATION_TAG, KEY_OR_DIGEST_LEN, attestation_fields,
     canonical_cbor_write, canonicalize_created_at, content_sha256, rfc3339_now, verify_signature,
 };
-pub use client::{Client, ClientBuilder, DEFAULT_TIMEOUT, SecretString};
+pub use client::{
+    Client, ClientBuilder, DEFAULT_TIMEOUT, MAX_ERROR_BODY_BYTES, MAX_JSON_BODY_BYTES, SecretBytes,
+    SecretString,
+};
 pub use error::SdkError;
 pub use jws::{
-    agent_card_signing_payload, jcs_canonicalize, sign_agent_card_detached,
-    verify_agent_card_signatures,
+    agent_card_signing_payload, jcs_canonicalize, parse_json_no_duplicate_keys,
+    sign_agent_card_detached, verify_agent_card_bytes, verify_agent_card_signatures,
 };
 pub use models::{
     AgentCard, Capabilities, DEFAULT_MEMORY_KIND, DEFAULT_NAMESPACE, JsonRpcErrorObj,
-    JsonRpcRequest, JsonRpcResponse, JwsSignature, LinkRequest, ListQuery, ListResponse, Memory,
-    MemoryLink, RecallRequest, RecallResponse, SearchQuery, SearchResponse, SseEvent, Stats,
-    StoreRequest, StoreResponse, Task, TaskState,
+    JsonRpcRequest, JsonRpcResponse, JwsSignature, LinkRequest, LinksResponse, ListQuery,
+    ListResponse, Memory, MemoryDetail, MemoryLink, RecallRequest, RecallResponse, ScoredMemory,
+    SearchQuery, SearchResponse, SseEvent, Stats, StoreRequest, StoreResponse, Task, TaskState,
 };
 pub use sse::{SseConfig, SseParser, SseStream};

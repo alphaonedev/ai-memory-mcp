@@ -11,8 +11,8 @@ use crate::client::Client;
 use crate::error::SdkError;
 use crate::models::{
     Capabilities, DEFAULT_MEMORY_KIND, DEFAULT_NAMESPACE, LinkRequest, ListQuery, ListResponse,
-    Memory, MemoryLink, RecallRequest, RecallResponse, SearchQuery, SearchResponse, Stats,
-    StoreRequest, StoreResponse,
+    MemoryLink, RecallRequest, RecallResponse, SearchQuery, SearchResponse, Stats, StoreRequest,
+    StoreResponse,
 };
 
 impl Client {
@@ -103,12 +103,12 @@ impl Client {
         self.send_json(req).await
     }
 
-    /// Fetch a single memory by id via `GET /api/v1/memories/{id}`.
+    /// Fetch a single memory and its visible links via `GET /api/v1/memories/{id}`.
     ///
     /// # Errors
     ///
     /// Returns [`SdkError::InvalidInput`] on empty/slash-containing `id`, or API/transport errors.
-    pub async fn get(&self, id: &str) -> Result<Memory, SdkError> {
+    pub async fn get(&self, id: &str) -> Result<crate::models::MemoryDetail, SdkError> {
         validate_path_segment("id", id)?;
         let req = self.request(Method::GET, &format!("/api/v1/memories/{id}"))?;
         self.send_json(req).await
@@ -169,7 +169,7 @@ impl Client {
         self.send_json(req).await
     }
 
-    /// Retrieve graph links for a memory via `GET /api/v1/links/{id}`.
+    /// Retrieve graph links for a memory via `GET /api/v1/links/{id}` (`{"links":[...]}`).
     ///
     /// # Errors
     ///
@@ -177,7 +177,8 @@ impl Client {
     pub async fn links(&self, id: &str) -> Result<Vec<MemoryLink>, SdkError> {
         validate_path_segment("id", id)?;
         let req = self.request(Method::GET, &format!("/api/v1/links/{id}"))?;
-        self.send_json(req).await
+        let resp: crate::models::LinksResponse = self.send_json(req).await?;
+        Ok(resp.links)
     }
 
     /// Create a graph link between two memories via `POST /api/v1/links`.
