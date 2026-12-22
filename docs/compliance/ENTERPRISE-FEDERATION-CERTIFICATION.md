@@ -2768,5 +2768,6 @@ ruling, ratified under adversarial review.
 - path: src/federation/wire_consts.rs
 
 ### Amendment 2026-12-22
+
 - path: crates/ai-memory-federation/src/lib.rs
 - path: crates/ai-memory-federation/src/wire_consts.rs
