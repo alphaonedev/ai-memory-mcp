@@ -1,0 +1,1704 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Epoch Continuity — ai-memory and open-ended agent runs</title>
+  <meta name="description" content="Architectural analysis of how ai-memory v1.0.x (v1.1.0 docs / v1.2.0 4-gap closure) supports weeks-long or unbounded agent continuity, published v1.0.1 benchmarks, first-party dogfooding history, and the conditions that make it hold.">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23070b12'/><circle cx='16' cy='16' r='8' fill='none' stroke='%236ee7ff' stroke-width='2'/><circle cx='16' cy='16' r='3' fill='%233ddea8'/></svg>">
+  <meta property="og:title" content="Epoch Continuity">
+  <style>
+    :root {
+      --bg: #070b12;
+      --bg-2: #0c121c;
+      --panel: #101826;
+      --panel-2: #152033;
+      --line: #24344a;
+      --line-strong: #35506c;
+      --text: #e7eef7;
+      --muted: #93a6bb;
+      --faint: #6d8196;
+      --cyan: #6ee7ff;
+      --cyan-dim: #1a4a58;
+      --steel: #8fb4dc;
+      --emerald: #3ddea8;
+      --emerald-dim: #143d32;
+      --amber: #f0b429;
+      --amber-dim: #4a3810;
+      --rose: #ff7b7b;
+      --rose-dim: #4a1d22;
+      --sans: "Avenir Next", "Segoe UI", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
+      --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+      --max: 1180px;
+      --radius: 14px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+    }
+
+    body {
+      margin: 0;
+      background:
+        radial-gradient(1200px 500px at 10% -10%, rgba(110, 231, 255, 0.08), transparent 55%),
+        radial-gradient(900px 420px at 100% 0%, rgba(61, 222, 168, 0.05), transparent 50%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 16.5px;
+      line-height: 1.55;
+      letter-spacing: 0.01em;
+    }
+
+    a { color: var(--cyan); text-underline-offset: 3px; }
+    a:hover { color: #b8f4ff; }
+    a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible {
+      outline: 2px solid var(--cyan);
+      outline-offset: 3px;
+    }
+
+    .skip {
+      position: absolute;
+      left: 12px;
+      top: -40px;
+      background: var(--cyan);
+      color: #041018;
+      padding: 8px 12px;
+      z-index: 20;
+      font-weight: 700;
+    }
+    .skip:focus { top: 12px; }
+
+    .wrap { width: min(var(--max), calc(100% - 32px)); margin: 0 auto; }
+
+    header.site {
+      border-bottom: 1px solid var(--line);
+      background: rgba(7, 11, 18, 0.88);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      backdrop-filter: blur(10px);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 58px;
+    }
+    .brand {
+      font-family: var(--mono);
+      font-size: 12px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--cyan);
+      text-decoration: none;
+    }
+    .nav nav { display: flex; flex-wrap: wrap; gap: 14px; }
+    .nav nav a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 13px;
+      font-family: var(--mono);
+    }
+    .nav nav a:hover { color: var(--text); }
+
+    .hero { padding: 56px 0 28px; }
+    .kicker {
+      font-family: var(--mono);
+      font-size: 12px;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--steel);
+      margin: 0 0 14px;
+    }
+    h1 {
+      font-size: clamp(32px, 5vw, 56px);
+      line-height: 1.05;
+      letter-spacing: -0.03em;
+      margin: 0 0 18px;
+      font-weight: 650;
+      max-width: 16ch;
+    }
+    .lede {
+      max-width: 68ch;
+      color: var(--muted);
+      font-size: 18px;
+      margin: 0 0 28px;
+    }
+
+    .verdict {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+    .card {
+      background: linear-gradient(180deg, var(--panel), var(--bg-2));
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+    }
+    .verdict h2 {
+      margin: 0 0 10px;
+      font-size: 22px;
+      letter-spacing: -0.02em;
+      color: var(--emerald);
+    }
+    .verdict p { margin: 0; color: var(--text); }
+    .caveat {
+      border-color: #5a4314;
+      background: linear-gradient(180deg, #1a160c, #120f0a);
+    }
+    .caveat strong { color: var(--amber); }
+
+    .def {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin: 8px 0 12px;
+    }
+    .def h3, .section h2, .diagram-head h2 {
+      margin: 0 0 8px;
+      font-size: 22px;
+      letter-spacing: -0.02em;
+    }
+    .def p, .section p { margin: 0; color: var(--muted); }
+    .def strong, .section strong { color: var(--text); }
+
+    section { padding: 42px 0; scroll-margin-top: 78px; }
+    .hero { scroll-margin-top: 78px; }
+    .section-label {
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--cyan);
+      margin: 0 0 8px;
+    }
+
+    .diagram {
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: #0a1018;
+      overflow: hidden;
+    }
+    .diagram-head {
+      padding: 20px 22px 8px;
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      align-items: flex-start;
+    }
+    .diagram-head p { margin: 0; color: var(--muted); max-width: 72ch; }
+    .badge {
+      flex: none;
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      border: 1px solid var(--line-strong);
+      color: var(--steel);
+      padding: 6px 8px;
+      border-radius: 999px;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      padding: 12px 22px 4px;
+    }
+    button, .btn {
+      appearance: none;
+      border: 1px solid var(--line-strong);
+      background: var(--panel-2);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      padding: 8px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--cyan); }
+    button[aria-pressed="true"], button.primary {
+      background: #12303a;
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+    button.danger {
+      border-color: #7a3a3a;
+      color: #ffc9c9;
+    }
+    select {
+      appearance: none;
+      border: 1px solid var(--line-strong);
+      background: var(--panel-2);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 8px 12px;
+      border-radius: 8px;
+    }
+    .speed { display: flex; gap: 6px; }
+
+    .scrub {
+      padding: 8px 22px 6px;
+      display: grid;
+      gap: 6px;
+    }
+    .scrub label {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--cyan);
+    }
+    .ticks {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--faint);
+    }
+
+    .telemetry {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      padding: 12px 22px 8px;
+    }
+    .meter {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .meter .name {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--faint);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .meter .pair {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .meter .val {
+      font-family: var(--mono);
+      font-size: 18px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    .meter .who { font-size: 11px; color: var(--muted); }
+    .bad { color: var(--rose); }
+    .good { color: var(--emerald); }
+    .mid { color: var(--amber); }
+
+    .tracks {
+      display: grid;
+      gap: 12px;
+      padding: 8px 22px 22px;
+    }
+    .track {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--panel);
+      padding: 14px;
+    }
+    .track.comp { border-color: #5a3030; }
+    .track.mem { border-color: #1d4d40; }
+    .track-top {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      align-items: baseline;
+      margin-bottom: 10px;
+    }
+    .track h3 { margin: 0; font-size: 16px; }
+    .track .status {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      text-align: right;
+    }
+
+    .window {
+      display: grid;
+      grid-template-columns: repeat(16, 1fr);
+      gap: 4px;
+      min-height: 54px;
+    }
+    .cell {
+      height: 22px;
+      border-radius: 3px;
+      background: #1a2738;
+      border: 1px solid #24364c;
+    }
+    .cell.fact { background: #1d4e63; border-color: #2f7f96; }
+    .cell.id { background: #3a4d22; border-color: #7ea34a; }
+    .cell.fail { background: #4a3810; border-color: #c4922a; }
+    .cell.sum { background: #3a3348; border-color: #7d7394; }
+    .cell.forge { background: #5a1d24; border-color: #ff7b7b; }
+    .cell.gone { background: #141414; border-color: #2a2a2a; opacity: 0.45; }
+    .cell.recall { background: #12382e; border-color: #3ddea8; }
+
+    .epoch-row {
+      display: flex;
+      gap: 6px;
+      overflow: hidden;
+      min-height: 54px;
+      align-items: stretch;
+    }
+    .epoch {
+      flex: 1 1 0;
+      min-width: 0;
+      border: 1px solid #245246;
+      background: #10241e;
+      border-radius: 6px;
+      padding: 6px 7px;
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--emerald);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .epoch.active { outline: 1px solid var(--cyan); }
+    .epoch .bar {
+      height: 6px;
+      background: #1a3d34;
+      border-radius: 99px;
+      overflow: hidden;
+    }
+    .epoch .bar > i {
+      display: block;
+      height: 100%;
+      background: var(--emerald);
+      width: 0%;
+    }
+
+    .events {
+      margin: 10px 0 0;
+      padding: 0;
+      list-style: none;
+      display: grid;
+      gap: 4px;
+    }
+    .events li {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      padding-left: 12px;
+      position: relative;
+    }
+    .events li::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--line-strong);
+      position: absolute;
+      left: 0;
+      top: 6px;
+    }
+    .events li.on { color: var(--text); }
+    .events li.on::before { background: var(--cyan); }
+    .track.comp .events li.on::before { background: var(--amber); }
+
+    .note {
+      margin: 0 22px 18px;
+      color: var(--faint);
+      font-size: 13px;
+    }
+
+    .lifecycle {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 14px;
+      padding: 8px 22px 18px;
+    }
+    .stage-svg, .cache-panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      min-height: 420px;
+    }
+    .stage-svg { position: relative; }
+    .stage-svg svg { width: 100%; height: auto; display: block; }
+    .step-list {
+      list-style: none;
+      margin: 0;
+      padding: 12px 14px 16px;
+      display: grid;
+      gap: 8px;
+    }
+    .step-list li {
+      display: grid;
+      grid-template-columns: 28px 1fr;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 13.5px;
+    }
+    .step-list li b {
+      font-family: var(--mono);
+      color: var(--steel);
+      font-weight: 650;
+    }
+    .step-list li.active { color: var(--text); }
+    .step-list li.active b { color: var(--cyan); }
+
+    .cache-panel { padding: 14px; }
+    .cache-panel h3 { margin: 0 0 8px; font-size: 16px; }
+    .prefix {
+      display: grid;
+      gap: 4px;
+      margin: 12px 0;
+    }
+    .block {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 7px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: #132033;
+      color: var(--steel);
+    }
+    .block.stable { border-color: #2a6d7a; color: var(--cyan); background: #102830; }
+    .block.mut { border-color: #8a3a3a; color: #ffc9c9; background: #2a1418; }
+    .block.dead { border-color: #5a3030; color: #c98989; background: #1a1012; text-decoration: line-through; }
+    .block.tail { border-color: #2f6a52; color: var(--emerald); background: #10241c; }
+    .cache-readout {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .cache-readout strong { color: var(--text); }
+
+    .swarm-wrap { padding: 8px 22px 18px; }
+    .swarm-stage {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      position: relative;
+    }
+    .swarm-stage svg { width: 100%; height: auto; display: block; }
+    .swarm-mobile, .life-mobile { display: none; }
+    .life-mobile {
+      list-style: none;
+      margin: 0;
+      padding: 8px 4px 4px;
+    }
+    .life-mobile li {
+      display: grid;
+      grid-template-columns: 36px 1fr;
+      gap: 10px;
+      align-items: center;
+      padding: 10px 8px;
+      border-left: 2px solid var(--line);
+      margin-left: 16px;
+      color: var(--muted);
+    }
+    .life-mobile li.active {
+      color: var(--text);
+      border-left-color: var(--cyan);
+    }
+    .life-mobile b {
+      font-family: var(--mono);
+      color: var(--cyan);
+    }
+    .swarm-mobile {
+      padding: 14px;
+      gap: 10px;
+    }
+    .swarm-mobile .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .wnode, .hubcard {
+      border: 1px solid var(--line-strong);
+      border-radius: 10px;
+      padding: 10px;
+      background: #132033;
+      text-align: center;
+      font-family: var(--mono);
+      font-size: 13px;
+    }
+    .wnode span, .hubcard span {
+      display: block;
+      color: var(--muted);
+      font-family: var(--sans);
+      font-size: 12px;
+      margin-top: 2px;
+    }
+    .wnode.active { border-color: var(--cyan); }
+    .wnode.dead { border-color: var(--rose); background: #2a1418; }
+    .wnode.new { border-color: var(--emerald); background: #102820; }
+    .hubcard {
+      border-color: var(--cyan);
+      text-align: left;
+    }
+    .hubcard.hot { border-color: var(--emerald); background: #102820; }
+    .hubcard strong { display: block; margin-bottom: 6px; color: var(--cyan); font-family: var(--sans); }
+    .swarm-log {
+      margin-top: 10px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      color: var(--muted);
+      min-height: 3.2em;
+    }
+    .swarm-log strong { color: var(--text); }
+
+    .cards {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .ev h3 { margin: 0 0 6px; font-size: 16px; }
+    .ev .src {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--faint);
+      margin-bottom: 8px;
+    }
+    .ev p { margin: 0; color: var(--muted); font-size: 14.5px; }
+    .ev .fig { color: var(--text); }
+
+    .caps {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .cap {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: var(--panel);
+    }
+    .cap code, .mono { font-family: var(--mono); font-size: 12.5px; color: var(--cyan); }
+    .cap p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14.5px;
+    }
+    th, td {
+      text-align: left;
+      vertical-align: top;
+      padding: 12px 10px;
+      border-bottom: 1px solid var(--line);
+    }
+    th {
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--faint);
+      font-weight: 600;
+    }
+    td { color: var(--muted); }
+    td:first-child { color: var(--text); width: 28%; }
+
+    .conditions {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+      margin-top: 16px;
+    }
+    .cond {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px;
+      background: var(--panel);
+    }
+    .cond b {
+      display: block;
+      font-family: var(--mono);
+      color: var(--cyan);
+      font-size: 12px;
+      margin-bottom: 6px;
+    }
+    .cond span { color: var(--muted); font-size: 13.5px; }
+
+    footer {
+      border-top: 1px solid var(--line);
+      padding: 28px 0 40px;
+      color: var(--faint);
+      font-size: 13px;
+    }
+    footer p { margin: 0 0 8px; }
+
+    .sr {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+    }
+
+    @media (max-width: 900px) {
+      .verdict, .def, .lifecycle, .cards, .caps { grid-template-columns: 1fr; }
+      .telemetry { grid-template-columns: 1fr 1fr; }
+      .conditions { grid-template-columns: 1fr 1fr; }
+      .nav { flex-direction: column; align-items: flex-start; padding: 10px 0; }
+      h1 { max-width: none; }
+      .diagram-head { flex-direction: column; }
+      .window { grid-template-columns: repeat(8, 1fr); }
+      .stage-svg { min-height: 0; border: 0; background: transparent; }
+      .stage-svg svg { display: none; }
+      .life-mobile { display: block; }
+      .swarm-stage svg { display: none; }
+      .swarm-mobile { display: grid; }
+      .cache-panel { min-height: 0; }
+      .lifecycle { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 560px) {
+      .telemetry, .conditions { grid-template-columns: 1fr; }
+      .wrap { width: min(var(--max), calc(100% - 20px)); }
+      table, thead, tbody, th, td, tr { display: block; }
+      th { display: none; }
+      td { width: auto !important; border-bottom: 0; padding: 4px 0; }
+      tr { border-bottom: 1px solid var(--line); padding: 10px 0; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site">
+    <div class="wrap nav">
+      <a class="brand" href="#top">Epoch Continuity</a>
+      <nav aria-label="Sections">
+        <a href="#simulator">Simulator</a>
+        <a href="#lifecycle">Epoch loop</a>
+        <a href="#swarm">Swarm</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#dogfood">Dogfooding</a>
+        <a href="#evidence">Evidence</a>
+        <a href="#gaps">Gaps</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="wrap hero" id="top">
+      <p class="kicker">Architectural analysis · ai-memory v1.0.x · v1.1.0 docs / v1.2.0 4-gap closure · <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10819">#10819</a></p>
+      <h1>Weeks, or open-ended. With conditions.</h1>
+      <p class="lede">Compression-only agents hit a practical ceiling around 24–72 hours. ai-memory removes the requirement that one context window carry the entire run — if the harness stops compressing one transcript forever and runs short, clean epochs over durable, actively curated state.</p>
+
+      <div class="verdict">
+        <article class="card">
+          <h2>Yes — materially longer (weeks or operationally indefinite continuity), with conditions.</h2>
+          <p>Unbounded continuity means no built-in context-window ceiling. Runtime stays open-ended and is limited by hardware, budget, external verifiers, active memory hygiene, and operator intent, rather than by transcript compression decay.</p>
+        </article>
+        <article class="card caveat">
+          <p><strong>Published benchmarks vs. remaining gap:</strong> <a href="benchmarks.html">ai-memory v1.0.1</a> already publishes <strong>DolphinBench 78.00% (468/600) / 77.33% (464/600) validated</strong> across 13,539 multi-year sessions, <strong>96.4% LongMemEval-S R@5</strong>, 100% SQLite/PG 19.0 parity across 8 Tier-1/Tier-2 suites, and 44 bare-metal Linux/macOS legs. Only a live multi-day wall-clock / post-compaction runtime benchmark remains planned for v1.2.0 (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/6043">#6043</a> / <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/7254">#7254</a>).</p>
+        </article>
+      </div>
+
+      <div class="def" style="margin-bottom:16px">
+        <article class="card">
+          <h3>1. SQLite (<span class="mono">ai-memory v1.0.x</span> endpoint MCP)</h3>
+          <p><strong>Weeks to operationally indefinite</strong> for a <strong>single agent</strong> using clean 1–4h context epochs — all tools (<span class="mono">memory_offload</span>/<span class="mono">deref</span>, <span class="mono">memory_capture_turn</span>, <span class="mono">memory_action_frontier</span>, <span class="mono">memory_lease_*</span>, <span class="mono">memory_checkpoint_*</span>) work today. Bounded only by single-node disk/SQLite write concurrency and harness discipline (epoch resets, external verifiers, pruning/supersession).</p>
+        </article>
+        <article class="card">
+          <h3>2. Enterprise PostgreSQL Data Tier (<span class="mono">v1.0.x</span> PG 19 + AGE 1.7.0 + pgvector 1.0.0)</h3>
+          <p><strong>Weeks to operationally indefinite</strong> for <strong>multi-agent clusters/swarms</strong> over HTTPS on durable store, recall, <span class="mono">session/start</span>, <span class="mono">capture_turn</span>, signals, action transitions, and checkpoint resolution — with the <strong>4 v1.2.0 gaps</strong> as friction today (workarounds needed for <span class="mono">action_frontier</span>/<span class="mono">lease_*</span>/<span class="mono">memory_offload</span> over HTTP, no Frame prefix-cache snapshots, recency-only boot, and no live multi-day wall-clock runtime benchmark yet).</p>
+        </article>
+      </div>
+
+      <div class="def">
+        <article class="card">
+          <h3>What fails</h3>
+          <p>A single growing transcript, repeatedly summarized into a summary of a summary. Exact IDs, constraints, and failed attempts decay. Exploration collapses. Cache prefixes churn. Forged approvals can survive flattened compaction. Multi-week stores drown in stale noise without hygiene. A crash wipes the window.</p>
+        </article>
+        <article class="card">
+          <h3>What holds</h3>
+          <p>Short epochs of about 1–4 hours, or one milestone. Structured writes + active hygiene (atomic supersession, parked-note review, consolidation). SHA-256 offload. An external verifier. A clean context reset. Bounded, trust-delimited recall pinned in the uncached tail. Shared durable state so a replacement worker can resume.</p>
+        </article>
+      </div>
+    </div>
+
+    <section id="simulator">
+      <div class="wrap">
+        <p class="section-label">Diagram 01</p>
+        <div class="diagram" id="simRoot">
+          <div class="diagram-head">
+            <div>
+              <h2>Compression-only ceiling vs. epoch-reset continuity</h2>
+              <p>Two tracks, one clock. Scrub Hour 0 → 24h → 72h → Week 1 → Week 4 → ∞. The compression track decays. The ai-memory track resets and continues.</p>
+            </div>
+            <span class="badge">Illustrative model</span>
+          </div>
+
+          <div class="controls">
+            <button type="button" id="playBtn" aria-pressed="true">Pause</button>
+            <button type="button" id="resetBtn">Reset</button>
+            <div class="speed" role="group" aria-label="Playback speed">
+              <button type="button" data-speed="1" aria-pressed="true">1×</button>
+              <button type="button" data-speed="2" aria-pressed="false">2×</button>
+              <button type="button" data-speed="4" aria-pressed="false">4×</button>
+            </div>
+          </div>
+
+          <div class="scrub">
+            <label for="scrubber"><span>Timeline</span><span id="timeLabel">Hour 0</span></label>
+            <input id="scrubber" type="range" min="0" max="1000" value="0" step="1" aria-valuetext="Hour 0">
+            <div class="ticks" aria-hidden="true">
+              <span>Hour 0</span><span>24h</span><span>72h</span><span>Week 1</span><span>Week 4</span><span>∞</span>
+            </div>
+          </div>
+
+          <div class="telemetry" aria-live="polite">
+            <div class="meter">
+              <div class="name">Signal retention</div>
+              <div class="pair">
+                <div><div class="val good" id="mSigC">Intact</div><div class="who">Compression</div></div>
+                <div><div class="val good" id="mSigM">Held</div><div class="who">ai-memory</div></div>
+              </div>
+            </div>
+            <div class="meter">
+              <div class="name">Exploration headroom</div>
+              <div class="pair">
+                <div><div class="val mid" id="mExpC">58%</div><div class="who">Compression · LOrE</div></div>
+                <div><div class="val good" id="mExpM">Local</div><div class="who">Short epochs</div></div>
+              </div>
+            </div>
+            <div class="meter">
+              <div class="name">Crash survivability</div>
+              <div class="pair">
+                <div><div class="val good" id="mCrashC">Window</div><div class="who">Compression</div></div>
+                <div><div class="val good" id="mCrashM">Durable</div><div class="who">ai-memory</div></div>
+              </div>
+            </div>
+            <div class="meter">
+              <div class="name">Cache prefix stability</div>
+              <div class="pair">
+                <div><div class="val mid" id="mCacheC">Churn</div><div class="who">54–68% spend</div></div>
+                <div><div class="val good" id="mCacheM">Stable</div><div class="who">Uncached tail</div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="tracks">
+            <article class="track comp">
+              <div class="track-top">
+                <h3>Compression-only · 24–72h ceiling</h3>
+                <div class="status" id="compStatus">Context filling</div>
+              </div>
+              <div class="window" id="compWindow" aria-hidden="true"></div>
+              <ul class="events" id="compEvents">
+                <li data-at="0.08">Context fills toward the window limit.</li>
+                <li data-at="0.16">First compaction: summary replaces verbatim history.</li>
+                <li data-at="0.24">Summary-of-summary. Exact IDs and constraints decay.</li>
+                <li data-at="0.30">Exploration collapses: 58% → &lt;5% (LOrE).</li>
+                <li data-at="0.34">Cache-write prefix churn: 54–68% of input spend (Frames).</li>
+                <li data-at="0.38">Forged approval survives flattened compaction: 87–100%.</li>
+                <li data-at="0.42">Crash or restart wipes the window.</li>
+              </ul>
+            </article>
+
+            <article class="track mem">
+              <div class="track-top">
+                <h3>ai-memory epoch-reset · unbounded continuity</h3>
+                <div class="status" id="memStatus">Epoch 1 · clean context</div>
+              </div>
+              <div class="epoch-row" id="epochRow" aria-hidden="true"></div>
+              <ul class="events" id="memEvents">
+                <li data-at="0.05">Short clean epoch, about 1–4 hours or one milestone.</li>
+                <li data-at="0.12">Structured writes + active hygiene: Goal, Decision + citations, Failed Attempt + reason, atomic supersession (#10816), review_due_at (#10817).</li>
+                <li data-at="0.18">memory_offload stores verbatim bytes under a SHA-256 ref_id (SQLite MCP/CLI today; PG/HTTP in v1.2.0). memory_capture_turn keeps raw history outside the prompt.</li>
+                <li data-at="0.26">External verifier gate, then attested memory_checkpoint_*.</li>
+                <li data-at="0.32">Clean context reset. Bounded, trust-delimited memory_recall (budget_tokens, valid_at) sits in the uncached tail.</li>
+                <li data-at="0.42">Same crash. Durable state remains. A fresh epoch boots from recall.</li>
+                <li data-at="0.70">Epoch N. Signal quality stays flat. Cost stays bounded.</li>
+              </ul>
+            </article>
+          </div>
+          <p class="note">Counters are an architectural illustration keyed to the cited papers. They are not a measured multi-day ai-memory run. Source design: <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10819">#10819</a>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="lifecycle">
+      <div class="wrap">
+        <p class="section-label">Diagram 02</p>
+        <div class="diagram">
+          <div class="diagram-head">
+            <div>
+              <h2>Five-step epoch lifecycle and prompt-cache prefix stability</h2>
+              <p>Compression stays inside the epoch. Durable state leaves the window. The next boot keeps the cached prefix byte-stable and places recall in the uncached tail.</p>
+            </div>
+            <span class="badge">Packet flow</span>
+          </div>
+          <div class="controls">
+            <button type="button" id="lifePlay" aria-pressed="true">Pause loop</button>
+            <button type="button" id="modeMut" aria-pressed="false">Mutating cached prefix</button>
+            <button type="button" id="modeStable" class="primary" aria-pressed="true">Byte-stable prefix + uncached tail</button>
+          </div>
+          <div class="lifecycle">
+            <div>
+              <ol class="life-mobile" id="lifeMobile" aria-hidden="true">
+                <li data-step="0"><b>01</b><span>Short epoch</span></li>
+                <li data-step="1"><b>02</b><span>Structured write</span></li>
+                <li data-step="2"><b>03</b><span>Verifier gate</span></li>
+                <li data-step="3"><b>04</b><span>Clean reset</span></li>
+                <li data-step="4"><b>05</b><span>Cache-stable boot</span></li>
+              </ol>
+              <div class="stage-svg">
+                <svg id="lifeSvg" viewBox="0 0 640 420" role="img" aria-labelledby="lifeTitle lifeDesc">
+                  <title id="lifeTitle">Five-step epoch lifecycle</title>
+                  <desc id="lifeDesc">A packet travels through short epoch execution, structured write, verifier gate, clean reset, and cache-stable boot.</desc>
+                  <defs>
+                    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                      <path d="M 0 0 L 10 5 L 0 10 z" fill="#6ee7ff"></path>
+                    </marker>
+                  </defs>
+                  <path id="lifePath" d="M320 58 C 470 58, 560 120, 560 210 C 560 310, 470 362, 320 362 C 170 362, 80 310, 80 210 C 80 120, 170 58, 320 58" fill="none" stroke="#24344a" stroke-width="2"></path>
+                  <g id="lifeNodes"></g>
+                  <circle id="packet" r="7" fill="#6ee7ff">
+                    <animateMotion id="packetMotion" dur="10s" repeatCount="indefinite" rotate="auto">
+                      <mpath href="#lifePath"></mpath>
+                    </animateMotion>
+                  </circle>
+                </svg>
+              </div>
+              <ol class="step-list" id="stepList">
+                <li data-step="0"><b>01</b><span>Short epoch execution. Compression, if any, stays inside the epoch.</span></li>
+                <li data-step="1"><b>02</b><span>Structured write + active hygiene (<span class="mono">#10816</span> atomic supersession, <span class="mono">#10817</span> parked review), SHA-256 <span class="mono">memory_offload</span> / <span class="mono">memory_deref</span> (SQLite MCP/CLI today; PG/HTTP v1.2.0), and <span class="mono">memory_capture_turn</span>.</span></li>
+                <li data-step="2"><b>03</b><span>External verifier gate and attested <span class="mono">memory_checkpoint_*</span>.</span></li>
+                <li data-step="3"><b>04</b><span>Clean context reset. The transcript does not cross the epoch boundary.</span></li>
+                <li data-step="4"><b>05</b><span>Cache-stable, trust-delimited boot: <span class="mono">memory_session_start</span> / <span class="mono">ai-memory boot</span>, then bounded <span class="mono">memory_recall</span> wrapped in untrusted-data delimiters inside the uncached tail (or a fixed snapshot).</span></li>
+              </ol>
+            </div>
+            <aside class="cache-panel" aria-live="polite">
+              <h3 id="cacheTitle">Byte-stable prefix + uncached tail</h3>
+              <p class="cache-readout" id="cacheCopy">The cached prefix stays byte-identical across turns. Recalled state is appended after the cache breakpoint, so a memory update does not rewrite the prefix.</p>
+              <div class="prefix" id="prefixBlocks"></div>
+              <p class="cache-readout" id="cacheStats"></p>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="swarm">
+      <div class="wrap">
+        <p class="section-label">Diagram 03</p>
+        <div class="diagram">
+          <div class="diagram-head">
+            <div>
+              <h2>Stateless-worker swarm on shared federated memory</h2>
+              <p>Workers are disposable. Goal, frontier, failed attempts, and signed provenance live in ai-memory. A crash, rate-limit, or model swap replaces the worker. The work stays.</p>
+            </div>
+            <span class="badge">Hive continuity</span>
+          </div>
+          <div class="controls">
+            <label class="sr" for="failMode">Failure mode</label>
+            <select id="failMode" aria-label="Failure mode">
+              <option value="crash">Worker crash</option>
+              <option value="rate">Rate-limit</option>
+              <option value="swap">Model swap</option>
+            </select>
+            <button type="button" class="danger" id="crashBtn">Simulate Worker Crash / Rate-Limit / Model Swap</button>
+            <button type="button" id="swarmReset">Reset swarm</button>
+          </div>
+          <div class="swarm-wrap">
+            <div class="swarm-stage">
+              <svg id="swarmSvg" viewBox="0 0 920 520" role="img" aria-labelledby="swarmTitle swarmDesc">
+                <title id="swarmTitle">Stateless workers around shared ai-memory</title>
+                <desc id="swarmDesc">Four workers read and write a shared federated store. A failure preserves durable state and a replacement worker resumes the frontier.</desc>
+              </svg>
+              <div class="swarm-mobile" id="swarmMobile" aria-hidden="true"></div>
+            </div>
+            <p class="swarm-log" id="swarmLog" aria-live="polite"><strong>Idle.</strong> Four workers share one federated store. Press the failure control to terminate the active worker and watch a replacement resume.</p>
+            <p class="note" style="margin-left:0">Aligned with <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10707">#10707</a> and Salesforce <a href="https://arxiv.org/abs/2612.31265">arXiv:2612.31265</a>: a shared workspace raised scores up to 2×; explicit ownership and stopping rules cut tokens by more than 33%.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmarks" class="section">
+      <div class="wrap">
+        <p class="section-label">Published v1.0.0 GA &amp; v1.0.1 (Patch 1) benchmarks</p>
+        <h2>Peer-reviewable bare-metal &amp; multi-year continuity results</h2>
+        <p style="color:var(--muted);max-width:74ch">Published with binary SHA-256 manifests, deterministic seeds, and quiet-host enforcement (<span class="mono">load1 &lt; 2.0</span>) in the <a href="benchmarks.html">Reproducible Benchmarks Suite</a> (<a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/benchmarks/v1.0.0-ga-benchmark-suite.md">v1.0.0-ga-benchmark-suite.md</a>). A live multi-day wall-clock runtime / post-compaction survival benchmark remains planned for v1.2.0 (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/6043">#6043</a> / <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/7254">#7254</a>).</p>
+        <div class="cards" style="margin-top:18px">
+          <article class="card ev">
+            <div class="src">Official DolphinBench · 13,539 sessions · 600 tasks · $0.00 memory-layer spend</div>
+            <h3>Multi-year simulated workplace continuity</h3>
+            <p><span class="fig">78.00% (468/600)</span> raw · <span class="fig">77.33% (464/600)</span> official <span class="mono">harness.export_submission --check</span> validated archive across Morgan (84.50% / 85.00%), Alex (76.50% / 75.50%), and Riley (73.00% / 71.50%) using <span class="mono">openai/gpt-5.6-luna</span> + local <span class="mono">all-MiniLM-L6-v2</span> embeddings (leaderboard context: Mem0 70.67%, Hindsight 69.50%, Honcho 68.50%, Built-in 65.70%, Supermemory 59.20%).</p>
+          </article>
+          <article class="card ev">
+            <div class="src">44 quiet-metal Linux x86_64 &amp; macOS arm64 legs · v1.0.1</div>
+            <h3>SQLite &amp; PostgreSQL 19.0 scaling</h3>
+            <p>SQLite 1K / 10K recall P95: <span class="fig">5.46 ms / 19.89 ms</span> Linux (<span class="fig">2.56 ms / 9.83 ms</span> macOS). Tuned PG 19.0 10K recall P95: <span class="fig">17.27 ms</span> Linux (<span class="fig">11.67 ms</span> P50) / <span class="fig">3.84 ms</span> macOS (<span class="fig">3.37 ms</span> P50) at <span class="fig">100% R@5</span> (<span class="fig">8.9×</span> faster than v1.0.0). PG 19.0 1K / 10K store P95: <span class="fig">7.06 ms / 10.34 ms</span> Linux (<span class="fig">8.84 ms / 9.50 ms</span> macOS).</p>
+          </article>
+          <article class="card ev">
+            <div class="src">Batman Active Mode (asi-hard) · Native Rust Ed25519 attest_sign</div>
+            <h3>Cryptographic attestation overhead</h3>
+            <p>Fail-closed <span class="mono">HTTP 403</span> on unsigned writes. Store P95 delta <span class="fig">+8.404 ms</span> Linux (sign mean <span class="fig">+0.48 ms</span>) / <span class="fig">+4.33 ms</span> P50 macOS (<span class="fig">25.6× / 35×</span> faster than v1.0.0 Python signer); recall P95 delta <span class="fig">+2.779 ms</span> Linux / <span class="fig">+0.016 ms</span> macOS.</p>
+          </article>
+          <article class="card ev">
+            <div class="src">LongMemEval-S + 8 Tier-1 / Tier-2 deterministic parity suites</div>
+            <h3>100% SQLite &amp; PostgreSQL 19.0 quality parity</h3>
+            <p><span class="fig">96.4% LongMemEval-S R@5</span> (482/500, $0 keyword tier) plus <span class="fig">1.000 (100%)</span> SQLite/PG parity across LoCoMo (24 Qs), PrecisionMemBench (40 Qs), PersonaMem v2 (48 traits, 100% stale suppression), BEAM (137,742 tokens / 100% needle recall at 33.5K–34.3K tok/s SQLite &amp; 12.7K–20.3K tok/s PG), STATE-Bench (450 workflows / 2,700 turns, 0% stale leak), LifeBench, LegalBench-RAG, and BrowseComp-Plus (30 multi-hop KG chains).</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="dogfood" class="section">
+      <div class="wrap">
+        <p class="section-label">First-party production dogfooding history · 2026-11-26 → 2026-12-22</p>
+        <h2>Observed multi-week sessions wired into live ai-memory</h2>
+        <p style="color:var(--muted);max-width:74ch">Between <strong style="color:var(--text)">2026-11-26 and 2026-12-22</strong>, our primary Linux engineering fleet node ran <strong style="color:var(--text)">31 multi-day (&ge; 24h) Antigravity agent sessions</strong> continuously wired into live <span class="mono">ai-memory</span> services (<span class="mono">ai-memory-hive</span>, <span class="mono">ai-memory-team-serve</span>, <span class="mono">ai-memory-team-hub</span>, <span class="mono">ai-memory-curator</span>), executing <strong style="color:var(--text)">819 commits</strong> and shipping <strong style="color:var(--text)">3 production releases</strong> (<span class="mono">v1.0.0</span> GA, <span class="mono">v1.0.1</span> Patch 1, <span class="mono">v1.0.2</span> Patch 2, plus <span class="mono">v1.0.3</span> RC in CI).</p>
+
+        <article class="card caveat" style="margin-top:14px">
+          <p><strong>Honesty boundary (operational evidence — not a controlled benchmark):</strong> These figures are first-party production dogfooding telemetry, not a controlled laboratory benchmark. Continuity across weeks relied on <span class="mono">ai-memory</span> <strong>together with</strong> session compaction/handoff artifacts, git/GitHub state, and clean process restarts resumed from durable external state — directly validating the architecture on this page.</p>
+        </article>
+
+        <div class="card" style="margin-top:16px; overflow-x:auto">
+          <h3 style="margin:0 0 10px;font-size:17px">Session duration distribution (31 sessions &ge; 24h)</h3>
+          <table>
+            <thead>
+              <tr><th>Duration bucket</th><th>Count</th><th>Span range</th><th>Representative roles</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>&ge; 14 days (Multi-Week)</strong></td>
+                <td><strong style="color:var(--emerald)">12</strong></td>
+                <td><span class="mono">17.8 – 21.0 days</span> (427.5 – 504.9 h)</td>
+                <td>Main Release Conductor (21.0d, active) + 11 Swarm / Worker lanes (17.8–18.1d)</td>
+              </tr>
+              <tr>
+                <td><strong>7 – 14 days</strong></td>
+                <td><strong>1</strong></td>
+                <td><span class="mono">11.8 days</span> (284.1 h)</td>
+                <td>Long-lived engineering worker lane</td>
+              </tr>
+              <tr>
+                <td><strong>3 – 7 days</strong></td>
+                <td><strong>7</strong></td>
+                <td><span class="mono">5.7 – 6.1 days</span> (136.6 – 146.1 h)</td>
+                <td>Dual-Neon adversarial reviewers (<span class="mono">p0-rev-code</span> / <span class="mono">p0-rev-sec</span>), PG/CI/codemod workers</td>
+              </tr>
+              <tr>
+                <td><strong>1 – 3 days</strong></td>
+                <td><strong>11</strong></td>
+                <td><span class="mono">2.6 – 2.7 days</span> (62.7 – 64.5 h)</td>
+                <td>Pre-GA sprint swarm workers (<span class="mono">v1.0.0</span> push)</td>
+              </tr>
+              <tr>
+                <td><strong>Total (&ge; 24h)</strong></td>
+                <td><strong style="color:var(--cyan)">31</strong></td>
+                <td><span class="mono">2.6 – 21.0 days</span></td>
+                <td><strong>180,295+ logged agent steps across 3 production releases</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card" style="margin-top:16px; overflow-x:auto">
+          <h3 style="margin:0 0 10px;font-size:17px">Top long-running sessions (verified transcript spans)</h3>
+          <table>
+            <thead>
+              <tr><th>Session prefix</th><th>Role</th><th>Duration</th><th>Active window (UTC)</th><th>Logged steps</th><th>Transcript</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="mono">05fe1f41</span></td>
+                <td>Main Conductor (<span class="mono">v1.0.0</span> GA → <span class="mono">v1.0.3</span> RC)</td>
+                <td><strong style="color:var(--emerald)">21.0d (504.9h)</strong></td>
+                <td><span class="mono">2026-12-01 → 2026-12-22</span> <em>(active)</em></td>
+                <td><span class="mono">44,954</span></td>
+                <td><span class="mono">52.8 MB</span></td>
+              </tr>
+              <tr>
+                <td><span class="mono">5251aca6</span></td>
+                <td>Swarm Worker Lane</td>
+                <td><strong>18.1d (435.1h)</strong></td>
+                <td><span class="mono">2026-12-04 → 2026-12-22</span></td>
+                <td><span class="mono">2,101</span></td>
+                <td><span class="mono">3.7 MB</span></td>
+              </tr>
+              <tr>
+                <td><span class="mono">f5792cbf</span></td>
+                <td>Swarm Worker Lane</td>
+                <td><strong>18.1d (435.1h)</strong></td>
+                <td><span class="mono">2026-12-04 → 2026-12-22</span></td>
+                <td><span class="mono">1,996</span></td>
+                <td><span class="mono">3.3 MB</span></td>
+              </tr>
+              <tr>
+                <td><span class="mono">1e863901</span></td>
+                <td>Swarm Worker Lane</td>
+                <td><strong>18.1d (434.5h)</strong></td>
+                <td><span class="mono">2026-12-04 → 2026-12-22</span></td>
+                <td><span class="mono">3,132</span></td>
+                <td><span class="mono">5.4 MB</span></td>
+              </tr>
+              <tr>
+                <td><span class="mono">c4967835</span></td>
+                <td>Swarm Worker Lane</td>
+                <td><strong>18.1d (434.5h)</strong></td>
+                <td><span class="mono">2026-12-04 → 2026-12-22</span></td>
+                <td><span class="mono">3,077</span></td>
+                <td><span class="mono">5.3 MB</span></td>
+              </tr>
+              <tr>
+                <td><span class="mono">003145af..9499f900</span> (7)</td>
+                <td>Swarm Worker Cohort</td>
+                <td><strong>17.8d (427.5–427.6h)</strong></td>
+                <td><span class="mono">2026-12-04 → 2026-12-22</span></td>
+                <td><span class="mono">1,672 – 3,556</span> each</td>
+                <td><span class="mono">2.4 – 5.1 MB</span></td>
+              </tr>
+              <tr>
+                <td><span class="mono">46092266</span></td>
+                <td>Long-Lived Worker Lane</td>
+                <td><strong>11.8d (284.1h)</strong></td>
+                <td><span class="mono">2026-12-04 → 2026-12-16</span></td>
+                <td><span class="mono">3,704</span></td>
+                <td><span class="mono">2.7 MB</span></td>
+              </tr>
+              <tr>
+                <td><span class="mono">7bd41e7f</span></td>
+                <td>Dual-Neon Code Reviewer (<span class="mono">p0-rev-code</span>)</td>
+                <td><strong>6.1d (146.1h)</strong></td>
+                <td><span class="mono">2026-12-16 → 2026-12-22</span></td>
+                <td><span class="mono">6,070</span></td>
+                <td><span class="mono">10.7 MB</span></td>
+              </tr>
+              <tr>
+                <td><span class="mono">a39b5234</span></td>
+                <td>Dual-Neon Security Reviewer (<span class="mono">p0-rev-sec</span>)</td>
+                <td><strong>6.1d (146.0h)</strong></td>
+                <td><span class="mono">2026-12-16 → 2026-12-22</span></td>
+                <td><span class="mono">5,935</span></td>
+                <td><span class="mono">10.2 MB</span></td>
+              </tr>
+              <tr>
+                <td><span class="mono">0422372e</span></td>
+                <td>PG Pool Engineering Worker (<span class="mono">p2-pgpool-eng</span>)</td>
+                <td><strong>5.8d (139.8h)</strong></td>
+                <td><span class="mono">2026-12-16 → 2026-12-22</span></td>
+                <td><span class="mono">8,265</span></td>
+                <td><span class="mono">13.8 MB</span></td>
+              </tr>
+              <tr>
+                <td><span class="mono">4ee40e5d</span></td>
+                <td>CI Speed Worker (<span class="mono">p0-ci-speed</span>)</td>
+                <td><strong>5.8d (139.8h)</strong></td>
+                <td><span class="mono">2026-12-16 → 2026-12-22</span></td>
+                <td><span class="mono">6,169</span></td>
+                <td><span class="mono">10.4 MB</span></td>
+              </tr>
+              <tr>
+                <td><span class="mono">97dbd671</span></td>
+                <td>Codemod R2 Worker (<span class="mono">p2-codemod-r2</span>)</td>
+                <td><strong>5.7d (136.6h)</strong></td>
+                <td><span class="mono">2026-12-16 → 2026-12-22</span></td>
+                <td><span class="mono">5,537</span></td>
+                <td><span class="mono">9.5 MB</span></td>
+              </tr>
+              <tr>
+                <td><span class="mono">33bde90b</span></td>
+                <td>Pre-GA Engineering Session</td>
+                <td><strong>5.7d (136.6h)</strong></td>
+                <td><span class="mono">2026-11-26 → 2026-12-02</span></td>
+                <td><span class="mono">5,462</span></td>
+                <td><span class="mono">10.9 MB</span></td>
+              </tr>
+              <tr>
+                <td><span class="mono">16431671..9300ad2c</span> (11)</td>
+                <td><span class="mono">v1.0.0</span> GA Sprint Swarm Cohort</td>
+                <td><strong>2.6–2.7d (62.7–64.5h)</strong></td>
+                <td><span class="mono">2026-12-01 → 2026-12-04</span></td>
+                <td><span class="mono">3,035 – 9,584</span> each</td>
+                <td><span class="mono">4.4 – 16.0 MB</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="evidence" class="section">
+      <div class="wrap">
+        <p class="section-label">Research evidence</p>
+        <h2>What the cited work actually measured</h2>
+        <p style="color:var(--muted);max-width:70ch">These figures come from the linked papers and the OpenAI oversight note. They describe agent harness failure modes. They are not ai-memory duration results.</p>
+        <div class="cards" style="margin-top:18px">
+          <article class="card ev">
+            <div class="src"><a href="https://arxiv.org/abs/2610.29869">arXiv:2610.29869</a> · Compaction Laundering</div>
+            <h3>Forged approvals survive flattened compaction</h3>
+            <p><span class="fig">87–100%</span> of forged approvals survive compaction in harnesses that flatten roles into text labels, versus <span class="fig">0%</span> in role-typed harnesses.</p>
+          </article>
+          <article class="card ev">
+            <div class="src"><a href="https://arxiv.org/abs/2612.25352v2">arXiv:2612.25352v2</a> · Google Frames</div>
+            <h3>Cache writes dominate input spend</h3>
+            <p><span class="fig">206,753</span> calls across <span class="fig">14,022</span> sessions. <span class="fig">89.9%</span> cache hits. The <span class="fig">9.3%</span> cache writes drove <span class="fig">54–68%</span> of input spend. Byte-stable prefixes raised first-call cache reads from <span class="fig">16.3%</span> to <span class="fig">72.9%</span> (<span class="fig">−61%</span> first-call cost). File pinning cut whole-turn cost by <span class="fig">40%</span>. Full-history compaction itself was about <span class="fig">0.8–1%</span> of cache-write spend.</p>
+          </article>
+          <article class="card ev">
+            <div class="src"><a href="https://arxiv.org/abs/2612.13552">arXiv:2612.13552</a> · LOrE</div>
+            <h3>Exploration contracts as context grows</h3>
+            <p>New exploration directions fall from <span class="fig">58%</span> to <span class="fig">&lt;5%</span> as context grows.</p>
+          </article>
+          <article class="card ev">
+            <div class="src"><a href="https://arxiv.org/abs/2611.18856">arXiv:2611.18856</a> · Google/DeepMind SIM</div>
+            <h3>Failed attempts transfer across models</h3>
+            <p>Keeping rationale, predicted versus observed outcomes, and failed attempts lifted Claude→Gemini transfer from <span class="fig">68.41</span> to <span class="fig">84.75</span>. Across ten coding runs the paired gain was <span class="fig">+2.36</span>, <span class="fig">p = 0.003</span>.</p>
+          </article>
+          <article class="card ev">
+            <div class="src"><a href="https://openai.com/index/human-oversight-of-ai-research/">OpenAI · Codex oversight</a></div>
+            <h3>Design decisions outrun recall</h3>
+            <p>Codex design decisions grew <span class="fig">16×</span>. Researchers recalled critical decisions correctly only <span class="fig">51%</span> of the time.</p>
+          </article>
+          <article class="card ev">
+            <div class="src"><a href="https://arxiv.org/abs/2612.31265">arXiv:2612.31265</a> · Salesforce swarm study</div>
+            <h3>Shared workspace and stopping rules</h3>
+            <p>A shared workspace raised scores by up to <span class="fig">2×</span>. Explicit ownership and stopping rules cut tokens by more than <span class="fig">33%</span>.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="substrate" class="section">
+      <div class="wrap">
+        <p class="section-label">Verified v1.0.x substrate &amp; v1.1.0 enablers</p>
+        <h2>What the shipping substrate provides</h2>
+        <p style="color:var(--muted);max-width:72ch">Code-verified against live workspace source (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10819#issuecomment-7963495663">technical audit</a>). Source: <a href="https://github.com/alphaonedev/ai-memory-mcp">ai-memory</a>.</p>
+        <div class="caps" style="margin-top:18px">
+          <article class="cap"><code>PostgreSQL 19 + Apache AGE 1.7.0 + pgvector 1.0.0</code><p>Certified federated enterprise store, or SQLite on the endpoint, with live <span class="mono">(title, namespace)</span> deduplication.</p></article>
+          <article class="cap"><code>memory_recall</code><p><span class="mono">budget_tokens</span>, bitemporal <span class="mono">valid_at</span>, optional <span class="mono">min_score</span>, <span class="mono">citations</span>, <span class="mono">source_uri</span>, typed kinds.</p></article>
+          <article class="cap"><code>memory_offload / memory_deref</code><p>SHA-256 verified, zstd-compressed, default 1 MiB cap, chained into <span class="mono">signed_events</span>. <strong>SQLite MCP/CLI today</strong>; PG SAL + HTTP routes tracked for v1.2.0.</p></article>
+          <article class="cap"><code>memory_capture_turn</code><p>Idempotent turn capture (SQLite + PG/HTTP-supported) so raw history stays outside the prompt.</p></article>
+          <article class="cap"><code>memory_lineage</code><p>Bounded <strong>5-hop query depth</strong> (<span class="mono">LINEAGE_MAX_DEPTH = 5</span>, fail-closed above 5), backed by a 256-hop internal write-time cycle-check DFS guard.</p></article>
+          <article class="cap"><code>memory_replay · memory_verify · swarm_rewind</code><p>Forensic replay, signature verification, and <span class="mono">taint</span>/<span class="mono">quarantine</span> + <span class="mono">swarm_rewind</span> remediation.</p></article>
+          <article class="cap"><code>Ed25519 signed_events + row_attestations</code><p>Append-only hash chain and per-row attribution. <em>Caveat:</em> proves write provenance and at-rest integrity, not trustworthiness of external text — pair with harness trust-tier delimiting.</p></article>
+          <article class="cap"><code>v1.0.4 / v1.1.0 continuity enablers (built)</code><p><a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10816">#10816</a> atomic supersession + drift lint, <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10817">#10817</a> proactive <span class="mono">review_due_at</span> + <span class="mono">parked_review</span>, <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10806">#10806</a> outcome-gated skills, <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10813">#10813</a> millisecond push-plane A2A gRPC/SSE.</p></article>
+        </div>
+
+        <div class="conditions" aria-label="Required architectural conditions">
+          <div class="cond"><b>01 Epochs</b><span>Keep compression inside ~1–4h or one milestone.</span></div>
+          <div class="cond"><b>02 Writes + Hygiene</b><span>Persist Goal, Decision, Failed Attempt, Step; supersede obsolete rows (#10816) and schedule parked reviews (#10817).</span></div>
+          <div class="cond"><b>03 Verifier</b><span>Close a milestone only after an external check passes.</span></div>
+          <div class="cond"><b>04 Reset</b><span>Start a clean context. Do not carry the compacted transcript.</span></div>
+          <div class="cond"><b>05 Trust-Delimited Boot</b><span>Bounded recall wrapped in untrusted-data delimiters inside the uncached tail or a fixed snapshot.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="gaps" class="section">
+      <div class="wrap">
+        <p class="section-label">Release split · v1.1.0 docs &amp; enablers vs. v1.2.0 4-gap closure</p>
+        <h2>Where the architecture is not finished</h2>
+        <p style="color:var(--muted);max-width:74ch">Tracking issue: <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10819">#10819</a> · Code audit: <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10819#issuecomment-7963495663">audit comment</a> · Source assessment: <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/4404#issuecomment-7962351457">#4404</a>. <strong style="color:var(--text)">v1.1.0 GA</strong> ships the Reference Architecture docs + already-built continuity enablers (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10816">#10816</a>, <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10817">#10817</a>, <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10765">#10765</a>/<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10806">#10806</a>, <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10813">#10813</a>) without slipping GA; the <strong style="color:var(--text)">4 remaining subsystems</strong> below are scoped cleanly for <strong style="color:var(--text)">v1.2.0</strong>.</p>
+        <div class="card" style="margin-top:16px; overflow-x:auto">
+          <table>
+            <thead>
+              <tr><th>Gap / Requirement</th><th>Verified current state &amp; target milestone</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>1. PostgreSQL / HTTP coordination &amp; offload parity <span class="mono">(v1.2.0)</span></td>
+                <td>Primary enterprise gap. Action creation, <span class="mono">memory_action_frontier</span> / <span class="mono">memory_action_next</span>, and <span class="mono">memory_lease_*</span> run only on stdio MCP (SQLite-only). HTTP + PG allowlist expose <span class="mono">POST /api/v1/actions/{id}/transition</span>, <span class="mono">POST /api/v1/checkpoints/{id}/resolve</span>, and <span class="mono">POST /api/v1/signals</span>; the CLI has no action/lease/checkpoint subcommands and <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/9922">#9922</a> (MCP-over-HTTP bridge) is open. <strong>Also SQLite-only today:</strong> <span class="mono">memory_offload</span> / <span class="mono">memory_deref</span> (<span class="mono">offloaded_blobs</span> exists in PG migrations, with zero PG SAL methods or HTTP routes yet).</td>
+              </tr>
+              <tr>
+                <td>2. Byte-stable recall snapshot ("Frame") API <span class="mono">(v1.2.0)</span></td>
+                <td>No deterministic, content-addressed read-only snapshot API (pinned memory IDs + <span class="mono">snapshot_seq</span> watermark + canonical serialization + SHA-256 hash) exists yet. <em>Architecture boundary:</em> <span class="mono">ai-memory</span> owns the deterministic snapshot substrate; the agent harness strictly owns KV-cache prefix vs. tail placement.</td>
+              </tr>
+              <tr>
+                <td>3. Structured task-state epoch boot <span class="mono">(v1.2.0)</span></td>
+                <td><span class="mono">memory_session_start</span> and <span class="mono">ai-memory boot</span> are recency-ordered (plus <span class="mono">parked_review</span> in v1.1.0 via <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10817">#10817</a>), not yet a structured epoch handoff bundle (goal/constraints, active decisions, failed-attempt receipts, open next work).</td>
+              </tr>
+              <tr>
+                <td>4. Live multi-day / post-compaction runtime benchmark <span class="mono">(v1.2.0)</span></td>
+                <td>While v1.0.1 already publishes multi-year simulated workplace continuity (DolphinBench 78.00% / 77.33% validated across 13,539 sessions), LongMemEval-S 96.4% R@5, 8 Tier-1/Tier-2 parity suites, and 44 bare-metal legs, a dedicated live multi-day wall-clock "key-fact survival after compaction" runtime benchmark is planned under <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/6043">#6043</a> / <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/7254">#7254</a>.</td>
+              </tr>
+              <tr>
+                <td>Multi-week memory pollution &amp; epistemic decay <span class="mono">(operational)</span></td>
+                <td>At 50–200 writes/epoch × 6 epochs/day × 30 days (9,000–36,000 rows), recency boot + vector recall will drown in stale noise unless active hygiene runs continuously: atomic supersession (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10816">#10816</a>), parked-note review (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10817">#10817</a>), outcome-gated skill rollback (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10806">#10806</a>), and scheduled consolidation/archival.</td>
+              </tr>
+              <tr>
+                <td>Indirect prompt injection ("memory laundering") <span class="mono">(security)</span></td>
+                <td>Ed25519 signatures and SHA-256 verification protect write attribution and at-rest integrity, not semantic safety of persisted external text. Harnesses must enforce role-typed trust delimiters; operators remediate poisoned state via <span class="mono">taint</span>/<span class="mono">quarantine</span> + <span class="mono">swarm_rewind</span>.</td>
+              </tr>
+              <tr>
+                <td>External verifier gating &amp; isolation scale</td>
+                <td>Memory preserves wrong conclusions as readily as right ones without external verifier gates. PostgreSQL RLS (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/2647">#2647</a>, closed → consolidated into <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/6085">#6085</a> v1.x backlog) is deferred; federation is measured at N=2..50 single-host and 2 cross-host (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/2921">#2921</a>, closed). <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/8278">#8278</a> federation E2E content encryption is completed.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <p>Epoch Continuity is an architectural exhibit aligned with <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10819">ai-memory #10819</a> (v1.1.0 docs / v1.2.0 4-gap closure). Unbounded continuity means no built-in context-window ceiling.</p>
+      <p>Published benchmarks: <a href="benchmarks.html">Reproducible Benchmarks Suite</a> (DolphinBench 78.00% / 77.33% validated across 13,539 sessions, LongMemEval-S 96.4% R@5, 44 bare-metal SQLite &amp; PG 19.0 legs). Operational dogfooding telemetry (31 sessions &ge; 24h, up to 21.0d) is labeled separately from controlled benchmarks.</p>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      /* ---------- Simulator ---------- */
+      const scrubber = document.getElementById("scrubber");
+      const playBtn = document.getElementById("playBtn");
+      const resetBtn = document.getElementById("resetBtn");
+      const timeLabel = document.getElementById("timeLabel");
+      const compWindow = document.getElementById("compWindow");
+      const epochRow = document.getElementById("epochRow");
+      const compStatus = document.getElementById("compStatus");
+      const memStatus = document.getElementById("memStatus");
+
+      const marks = [
+        { t: 0, label: "Hour 0" },
+        { t: 0.15, label: "24h" },
+        { t: 0.30, label: "72h" },
+        { t: 0.50, label: "Week 1" },
+        { t: 0.75, label: "Week 4" },
+        { t: 1, label: "∞" }
+      ];
+
+      let t = 0;
+      let playing = !reduce;
+      let speed = 1;
+      let last = performance.now();
+
+      function labelFor(x) {
+        if (x >= 0.995) return "∞ · open-ended";
+        if (x < 0.15) return "Hour " + Math.round((x / 0.15) * 24);
+        if (x < 0.30) return Math.round(24 + ((x - 0.15) / 0.15) * 48) + "h";
+        if (x < 0.50) return "Day " + (3 + Math.round(((x - 0.30) / 0.20) * 4));
+        if (x < 0.75) return "Week " + (1 + ((x - 0.50) / 0.25) * 3).toFixed(1);
+        return "Week 4+ · approaching open-ended";
+      }
+
+      function clamp(n, a, b) { return Math.max(a, Math.min(b, n)); }
+
+      function compModel(x) {
+        const crashed = x >= 0.42;
+        let signal = "Intact";
+        if (x > 0.16) signal = "Decaying";
+        if (x > 0.30) signal = "Eroded";
+        if (crashed) signal = "Lost";
+
+        let explore = "58%";
+        if (x >= 0.30) explore = "<5%";
+        else if (x > 0.16) explore = "Falling";
+
+        return {
+          signal,
+          explore,
+          crash: crashed ? "Wiped" : "Window",
+          cache: x < 0.16 ? "Warm" : "Churn",
+          status: crashed ? "Crashed · window wiped" :
+            x > 0.38 ? "Forged approval retained in summary" :
+            x > 0.30 ? "Exploration collapsed" :
+            x > 0.24 ? "Summary-of-summary" :
+            x > 0.16 ? "Compacted" : "Context filling"
+        };
+      }
+
+      function memModel(x) {
+        const epoch = 1 + Math.floor(x * 18);
+        const crashed = x >= 0.42 && x < 0.48;
+        return {
+          signal: "Held",
+          explore: "Local",
+          crash: crashed ? "Handoff" : "Durable",
+          cache: "Stable",
+          epoch,
+          status: crashed ? "Worker down · state held in ai-memory" :
+            "Epoch " + epoch + " · clean context"
+        };
+      }
+
+      function renderCells(x) {
+        const crashed = x >= 0.42;
+        const compacted = x >= 0.16;
+        const forged = x >= 0.38 && !crashed;
+        const cells = [];
+        for (let i = 0; i < 16; i++) {
+          let cls = "cell";
+          if (crashed) cls += " gone";
+          else if (forged && i === 11) cls += " forge";
+          else if (compacted && i < 10) cls += " sum";
+          else if (i % 5 === 0) cls += " id";
+          else if (i % 4 === 0) cls += " fail";
+          else if (x > 0.04 || i < Math.floor(x * 40)) cls += " fact";
+          cells.push('<span class="' + cls + '"></span>');
+        }
+        compWindow.innerHTML = cells.join("");
+      }
+
+      function renderEpochs(x) {
+        const epoch = 1 + Math.floor(x * 18);
+        const shown = [];
+        const start = Math.max(1, epoch - 5);
+        for (let e = start; e <= epoch; e++) {
+          const active = e === epoch;
+          const fill = active ? Math.round(((x * 18) % 1) * 100) : 100;
+          shown.push(
+            '<div class="epoch' + (active ? " active" : "") + '"><span>E' + e +
+            '</span><span class="bar"><i style="width:' + fill + '%"></i></span><span>reset</span></div>'
+          );
+        }
+        if (x > 0.92) {
+          shown.push('<div class="epoch"><span>E' + (epoch + 1) + '…</span><span class="bar"><i style="width:20%"></i></span><span>∞</span></div>');
+        }
+        epochRow.innerHTML = shown.join("");
+      }
+
+      function markEvents(list, x) {
+        list.querySelectorAll("li").forEach(function (li) {
+          li.classList.toggle("on", x + 0.001 >= Number(li.dataset.at));
+        });
+      }
+
+      function renderSim() {
+        const c = compModel(t);
+        const m = memModel(t);
+        const lab = labelFor(t);
+        timeLabel.textContent = lab;
+        scrubber.value = String(Math.round(t * 1000));
+        scrubber.setAttribute("aria-valuetext", lab);
+
+        document.getElementById("mSigC").textContent = c.signal;
+        document.getElementById("mSigM").textContent = m.signal;
+        document.getElementById("mSigC").className = "val " + (c.signal === "Intact" ? "good" : c.signal === "Lost" ? "bad" : "mid");
+        document.getElementById("mExpC").textContent = c.explore;
+        document.getElementById("mExpM").textContent = m.explore;
+        document.getElementById("mCrashC").textContent = c.crash;
+        document.getElementById("mCrashM").textContent = m.crash;
+        document.getElementById("mCacheC").textContent = c.cache;
+        document.getElementById("mCacheM").textContent = m.cache;
+        document.getElementById("mCrashC").className = "val " + (c.crash === "Wiped" ? "bad" : "good");
+        document.getElementById("mCacheC").className = "val " + (c.cache === "Churn" ? "mid" : "good");
+
+        compStatus.textContent = c.status;
+        memStatus.textContent = m.status;
+        renderCells(t);
+        renderEpochs(t);
+        markEvents(document.getElementById("compEvents"), t);
+        markEvents(document.getElementById("memEvents"), t);
+      }
+
+      function setPlaying(on) {
+        playing = on;
+        playBtn.textContent = on ? "Pause" : "Play";
+        playBtn.setAttribute("aria-pressed", on ? "true" : "false");
+      }
+
+      playBtn.addEventListener("click", function () { setPlaying(!playing); });
+      resetBtn.addEventListener("click", function () {
+        t = 0;
+        renderSim();
+      });
+      document.querySelectorAll("[data-speed]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          speed = Number(btn.dataset.speed);
+          document.querySelectorAll("[data-speed]").forEach(function (b) {
+            b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+          });
+        });
+      });
+      scrubber.addEventListener("input", function () {
+        t = Number(scrubber.value) / 1000;
+        setPlaying(false);
+        renderSim();
+      });
+
+      document.getElementById("simRoot").addEventListener("keydown", function (e) {
+        if (e.code === "Space" && e.target === playBtn) return;
+        if (e.code === "Space" && e.target.tagName !== "INPUT" && e.target.tagName !== "BUTTON") {
+          e.preventDefault();
+          setPlaying(!playing);
+        }
+      });
+
+      function tick(now) {
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        if (playing) {
+          t += dt * speed * 0.035;
+          if (t >= 1) { t = 1; setPlaying(false); }
+          renderSim();
+        }
+        requestAnimationFrame(tick);
+      }
+
+      setPlaying(playing);
+      renderSim();
+      requestAnimationFrame(tick);
+
+      /* ---------- Lifecycle ---------- */
+      const nodes = [
+        { x: 320, y: 58, n: "01", label: "Short epoch" },
+        { x: 548, y: 168, n: "02", label: "Structured write" },
+        { x: 470, y: 340, n: "03", label: "Verifier gate" },
+        { x: 170, y: 340, n: "04", label: "Clean reset" },
+        { x: 92, y: 168, n: "05", label: "Cache-stable boot" }
+      ];
+      const lifeNodes = document.getElementById("lifeNodes");
+      nodes.forEach(function (nd) {
+        const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+        const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        c.setAttribute("cx", nd.x);
+        c.setAttribute("cy", nd.y);
+        c.setAttribute("r", "28");
+        c.setAttribute("fill", "#102033");
+        c.setAttribute("stroke", "#6ee7ff");
+        c.setAttribute("stroke-width", "1.5");
+        const tx = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        tx.setAttribute("x", nd.x);
+        tx.setAttribute("y", nd.y + 4);
+        tx.setAttribute("text-anchor", "middle");
+        tx.setAttribute("fill", "#e7eef7");
+        tx.setAttribute("font-family", "ui-monospace, Menlo, Consolas, monospace");
+        tx.setAttribute("font-size", "12");
+        tx.textContent = nd.n;
+        const lb = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        const below = nd.y > 200;
+        lb.setAttribute("x", nd.x);
+        lb.setAttribute("y", below ? nd.y + 48 : nd.y - 38);
+        lb.setAttribute("text-anchor", "middle");
+        lb.setAttribute("fill", "#93a6bb");
+        lb.setAttribute("font-family", "Avenir Next, Segoe UI, sans-serif");
+        lb.setAttribute("font-size", "12");
+        lb.textContent = nd.label;
+        g.appendChild(c);
+        g.appendChild(tx);
+        g.appendChild(lb);
+        lifeNodes.appendChild(g);
+      });
+
+      const packetMotion = document.getElementById("packetMotion");
+      const lifePlay = document.getElementById("lifePlay");
+      let lifeOn = !reduce;
+      function setLife(on) {
+        lifeOn = on;
+        lifePlay.textContent = on ? "Pause loop" : "Play loop";
+        lifePlay.setAttribute("aria-pressed", on ? "true" : "false");
+        const svg = document.getElementById("lifeSvg");
+        if (on) svg.unpauseAnimations();
+        else svg.pauseAnimations();
+      }
+      lifePlay.addEventListener("click", function () { setLife(!lifeOn); });
+      if (reduce) setLife(false);
+
+      let stepIdx = 0;
+      setInterval(function () {
+        if (!lifeOn) return;
+        stepIdx = (stepIdx + 1) % 5;
+        document.querySelectorAll("#stepList li, #lifeMobile li").forEach(function (li) {
+          li.classList.toggle("active", Number(li.dataset.step) === stepIdx);
+        });
+      }, 2000);
+      document.querySelector('#stepList li[data-step="0"]').classList.add("active");
+      document.querySelector('#lifeMobile li[data-step="0"]').classList.add("active");
+
+      const modeMut = document.getElementById("modeMut");
+      const modeStable = document.getElementById("modeStable");
+      function renderCache(stable) {
+        modeMut.setAttribute("aria-pressed", stable ? "false" : "true");
+        modeStable.setAttribute("aria-pressed", stable ? "true" : "false");
+        modeMut.classList.toggle("primary", !stable);
+        modeStable.classList.toggle("primary", stable);
+        const title = document.getElementById("cacheTitle");
+        const copy = document.getElementById("cacheCopy");
+        const stats = document.getElementById("cacheStats");
+        const box = document.getElementById("prefixBlocks");
+        if (stable) {
+          title.textContent = "Byte-stable prefix + uncached tail";
+          copy.textContent = "System blocks stay byte-identical. Bounded memory_recall is placed after the cache breakpoint, in the uncached tail, or held as a fixed snapshot until the next epoch boundary.";
+          box.innerHTML = [
+            '<div class="block stable">Cached prefix · system + tools · byte-stable</div>',
+            '<div class="block stable">Cached prefix · epoch boot snapshot</div>',
+            '<div class="block tail">Uncached tail · memory_recall · budget_tokens · valid_at</div>',
+            '<div class="block tail">Uncached tail · current turn</div>'
+          ].join("");
+          stats.innerHTML = "Frames: first-call cache reads <strong>16.3% → 72.9%</strong> (−61% first-call cost). File pinning <strong>−40%</strong> whole-turn cost.";
+        } else {
+          title.textContent = "Mutating cached prefix";
+          copy.textContent = "A memory digest rewritten inside the cached prefix changes bytes near the front. Every downstream token is invalidated and rewritten.";
+          box.innerHTML = [
+            '<div class="block mut">Cached prefix · memory digest rewritten</div>',
+            '<div class="block dead">Invalidated · prior conversation tokens</div>',
+            '<div class="block dead">Invalidated · tool results</div>',
+            '<div class="block dead">Invalidated · current turn</div>'
+          ].join("");
+          stats.innerHTML = "Frames: a <strong>1,513-byte</strong> edit invalidated <strong>262k</strong> tokens. Cache writes were 9.3% of tokens and <strong>54–68%</strong> of input spend. Full-history compaction itself was about <strong>0.8–1%</strong> of cache-write spend.";
+        }
+      }
+      modeMut.addEventListener("click", function () { renderCache(false); });
+      modeStable.addEventListener("click", function () { renderCache(true); });
+      renderCache(true);
+
+      /* ---------- Swarm ---------- */
+      const swarmSvg = document.getElementById("swarmSvg");
+      const swarmLog = document.getElementById("swarmLog");
+      const workers = [
+        { id: "W1", x: 150, y: 110 },
+        { id: "W2", x: 770, y: 110 },
+        { id: "W3", x: 150, y: 400 },
+        { id: "W4", x: 770, y: 400 }
+      ];
+
+      function el(name, attrs, text) {
+        const n = document.createElementNS("http://www.w3.org/2000/svg", name);
+        Object.keys(attrs || {}).forEach(function (k) { n.setAttribute(k, attrs[k]); });
+        if (text) n.textContent = text;
+        return n;
+      }
+
+      function drawSwarm(state) {
+        while (swarmSvg.firstChild) swarmSvg.removeChild(swarmSvg.firstChild);
+        swarmSvg.appendChild(el("rect", { x: 0, y: 0, width: 920, height: 520, fill: "#101826" }));
+
+        const hub = { x: 460, y: 250 };
+        workers.forEach(function (w) {
+          const dead = state.dead === w.id;
+          swarmSvg.appendChild(el("line", {
+            x1: w.x, y1: w.y, x2: hub.x, y2: hub.y,
+            stroke: dead ? "#5a3030" : "#2a6d7a",
+            "stroke-width": dead ? 1 : 1.6,
+            "stroke-dasharray": dead ? "4 5" : "0"
+          }));
+        });
+        if (state.replacement) {
+          swarmSvg.appendChild(el("line", {
+            x1: state.replacement.x, y1: state.replacement.y, x2: hub.x, y2: hub.y,
+            stroke: "#3ddea8", "stroke-width": 2
+          }));
+        }
+
+        swarmSvg.appendChild(el("rect", {
+          x: 286, y: 158, width: 348, height: 188, rx: 14,
+          fill: state.highlight ? "#102820" : "#0d1a28",
+          stroke: state.highlight ? "#3ddea8" : "#6ee7ff",
+          "stroke-width": state.highlight ? 2.4 : 1.5
+        }));
+        const lines = [
+          ["ai-memory · federated", 188, "#6ee7ff"],
+          ["PostgreSQL 19 + Apache AGE 1.7.0", 214, "#93a6bb"],
+          ["pgvector 1.0.0 · signed_events chain", 236, "#93a6bb"],
+          ["row_attestations · swarm_rewind", 258, "#93a6bb"],
+          ["memory_lineage · 5-hop (256 cycle guard)", 280, "#93a6bb"],
+          ["offload: SQLite today · PG HTTP v1.2.0", 302, "#93a6bb"]
+        ];
+        lines.forEach(function (row) {
+          swarmSvg.appendChild(el("text", {
+            x: 460, y: row[1], "text-anchor": "middle",
+            fill: row[2],
+            "font-family": row[1] === 188 ? "Avenir Next, Segoe UI, sans-serif" : "ui-monospace, Menlo, Consolas, monospace",
+            "font-size": row[1] === 188 ? "15" : "12"
+          }, row[0]));
+        });
+
+        function drawWorker(w, kind) {
+          const fill = kind === "dead" ? "#2a1418" : kind === "new" ? "#102820" : "#132033";
+          const stroke = kind === "dead" ? "#ff7b7b" : kind === "new" ? "#3ddea8" : (state.active === w.id ? "#6ee7ff" : "#35506c");
+          swarmSvg.appendChild(el("rect", {
+            x: w.x - 54, y: w.y - 28, width: 108, height: 56, rx: 10,
+            fill: fill, stroke: stroke, "stroke-width": 1.6
+          }));
+          swarmSvg.appendChild(el("text", {
+            x: w.x, y: w.y - 4, "text-anchor": "middle", fill: "#e7eef7",
+            "font-family": "ui-monospace, Menlo, Consolas, monospace", "font-size": "13"
+          }, w.id));
+          swarmSvg.appendChild(el("text", {
+            x: w.x, y: w.y + 14, "text-anchor": "middle", fill: "#93a6bb",
+            "font-family": "Avenir Next, Segoe UI, sans-serif", "font-size": "11"
+          }, kind === "dead" ? "terminated" : kind === "new" ? "replacement" : (state.active === w.id ? "active" : "idle")));
+        }
+
+        workers.forEach(function (w) {
+          drawWorker(w, state.dead === w.id ? "dead" : "live");
+        });
+        if (state.replacement) drawWorker(state.replacement, "new");
+
+        if (!reduce && state.pulse) {
+          const p = el("circle", { r: 5, fill: "#6ee7ff" });
+          const motion = el("animateMotion", { dur: "2.2s", repeatCount: "indefinite", path: "M150 138 L250 188" });
+          p.appendChild(motion);
+          swarmSvg.appendChild(p);
+        }
+
+        const mobile = document.getElementById("swarmMobile");
+        function nodeHtml(id, kind, label) {
+          return '<div class="wnode ' + kind + '"><div>' + id + '</div><span>' + label + '</span></div>';
+        }
+        const w2kind = state.dead === "W2" ? "dead" : (state.active === "W2" ? "active" : "");
+        const w2label = state.dead === "W2" ? "terminated" : (state.active === "W2" ? "active" : "idle");
+        let html = '<div class="row">' +
+          nodeHtml("W1", "", "idle") +
+          nodeHtml("W2", w2kind, w2label) +
+          "</div>";
+        html += '<div class="hubcard' + (state.highlight ? " hot" : "") + '"><strong>ai-memory · federated</strong>' +
+          "<span>PostgreSQL 19 + Apache AGE 1.7.0 + pgvector 1.0.0</span>" +
+          "<span>Ed25519 signed_events · row_attestations · swarm_rewind</span>" +
+          "<span>memory_lineage 5-hop (256 cycle guard) · offload PG HTTP v1.2.0</span></div>";
+        html += '<div class="row">' + nodeHtml("W3", "", "idle") + nodeHtml("W4", "", "idle") + "</div>";
+        if (state.replacement) {
+          html += nodeHtml("W5", "new", "replacement · resumed frontier");
+        } else if (state.dead && state.dead !== "W2") {
+          html += nodeHtml(state.dead, "dead", "terminated");
+        }
+        mobile.innerHTML = html;
+      }
+
+      let swarmState = { active: "W2", dead: null, replacement: null, highlight: false, pulse: true };
+      drawSwarm(swarmState);
+
+      const failCopy = {
+        crash: "Worker crash",
+        rate: "Rate-limit interruption",
+        swap: "Model swap"
+      };
+
+      document.getElementById("crashBtn").addEventListener("click", function () {
+        const mode = document.getElementById("failMode").value;
+        const victim = swarmState.replacement ? swarmState.replacement.id : "W2";
+        swarmState = { active: null, dead: victim, replacement: null, highlight: true, pulse: false };
+        drawSwarm(swarmState);
+        swarmLog.innerHTML = "<strong>" + failCopy[mode] + ".</strong> " + victim + " stops mid-task. Goal, frontier, failed attempts, and signed provenance remain in ai-memory.";
+
+        window.setTimeout(function () {
+          const replacement = { id: "W5", x: 770, y: 250 };
+          swarmState = { active: "W5", dead: victim, replacement: replacement, highlight: true, pulse: !reduce };
+          drawSwarm(swarmState);
+          swarmLog.innerHTML = "<strong>Replacement boot.</strong> W5 recalls the frontier with bounded memory_recall and resumes. No transcript from " + victim + " is required.";
+        }, reduce ? 0 : 1400);
+      });
+
+      document.getElementById("swarmReset").addEventListener("click", function () {
+        swarmState = { active: "W2", dead: null, replacement: null, highlight: false, pulse: true };
+        drawSwarm(swarmState);
+        swarmLog.innerHTML = "<strong>Idle.</strong> Four workers share one federated store. Press the failure control to terminate the active worker and watch a replacement resume.";
+      });
+    })();
+  </script>
+</body>
+</html>
