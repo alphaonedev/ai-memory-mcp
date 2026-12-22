@@ -122,12 +122,6 @@ fn unset_slot_warns_metadata_only_when_subscriptions_active() {
 
     #[derive(Clone)]
     struct BufWriter(Arc<Mutex<Vec<u8>>>);
-
-    if crate::sandboxed_child::run_env_isolated_child_or_spawn(
-        "sal_notify_hooks_tests::unset_slot_warns_metadata_only_when_subscriptions_active",
-    ) {
-        return;
-    }
     impl std::io::Write for BufWriter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             self.0
@@ -145,6 +139,12 @@ fn unset_slot_warns_metadata_only_when_subscriptions_active() {
         fn make_writer(&'a self) -> Self::Writer {
             self.clone()
         }
+    }
+
+    if crate::sandboxed_child::run_env_isolated_child_or_spawn(
+        "sal_notify_hooks_tests::unset_slot_warns_metadata_only_when_subscriptions_active",
+    ) {
+        return;
     }
 
     let slot = NotifyHookSlot::new();
