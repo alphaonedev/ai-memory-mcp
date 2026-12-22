@@ -8,7 +8,7 @@
 use ai_memory::identity::hub_cache::daemon_producer_entry;
 use ai_memory::identity::hub_delegation::{DelegationWire, sign_hub_delegation};
 use ai_memory::models::wake_hub_allowlist::DAEMON_KEY_DIR_AUTHORITY;
-use ai_memory::wake_hub::RootBindAuthority;
+use ai_memory::wake_hub::delegation_verifier::RootBindAuthority;
 use ed25519_dalek::SigningKey;
 
 const NB: &str = "2026-09-03T11:00:00Z";

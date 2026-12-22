@@ -141,7 +141,7 @@ mod tests {
         );
         assert!(
             !err.contains("[security]"),
-            "stale [security] reference must be gone, got: {err}"
+            "stale [security] reference must be gone"
         );
     }
 }

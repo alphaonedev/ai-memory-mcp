@@ -87,7 +87,7 @@ const SCANNED_FILES: &[&str] = &[
     fed_path!("tests/quorum_broadcast.rs"),
     fed_path!("tests/quorum_drift_retry.rs"),
     fed_path!("tests/config_and_mtls.rs"),
-    fed_path!("tests/catchup.rs"),
+    "tests/it_sqlite_federation/federation_catchup_tests.rs",
     "src/cli/boot.rs",
     cli_boot_path!("manifest.rs"),
     cli_boot_path!("query.rs"),
@@ -1781,7 +1781,7 @@ sibling_cell!(
 );
 sibling_cell!(
     cleartext_msgs_sibling_federation_tests_catchup,
-    fed_path!("tests/catchup.rs")
+    "tests/it_sqlite_federation/federation_catchup_tests.rs"
 );
 sibling_cell!(cleartext_msgs_sibling_cli_boot, "src/cli/boot.rs");
 sibling_cell!(

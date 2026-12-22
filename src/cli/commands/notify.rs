@@ -410,7 +410,10 @@ mod tests {
         let inbox =
             crate::mcp::handle_inbox(&conn, &json!({"agent_id": "ai:bob"}), None, Some("ai:bob"))
                 .expect("read inbox");
-        assert_eq!(inbox["messages"][0]["payload"].as_str(), Some(secret_body));
+        assert!(
+            inbox["messages"][0]["payload"].as_str() == Some(secret_body),
+            "inbox payload must match body file content"
+        );
     }
 
     #[test]
@@ -474,7 +477,10 @@ mod tests {
             .expect_err("oversized file must fail");
             let msg = err.to_string();
             assert!(msg.contains("exceeds maximum size"), "got: {msg}");
-            assert!(!msg.contains(sentinel), "must not leak body: {msg}");
+            assert!(
+                !msg.contains(sentinel),
+                "over-cap refusal must not leak body content"
+            );
         }
 
         let stdin_args = NotifyArgs {
@@ -494,7 +500,10 @@ mod tests {
             .expect_err("oversized stdin must fail");
             let msg = err.to_string();
             assert!(msg.contains("exceeds maximum size"), "got: {msg}");
-            assert!(!msg.contains(sentinel), "must not leak body: {msg}");
+            assert!(
+                !msg.contains(sentinel),
+                "over-cap refusal must not leak body content"
+            );
         }
         assert!(
             !db.exists(),

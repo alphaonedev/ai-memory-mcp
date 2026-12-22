@@ -80,9 +80,6 @@ use pending::PendingStore;
 use routing::Router;
 
 pub(crate) mod allowlist_cache;
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub use self::allowlist_cache::RootBindAuthority;
 /// v1.0.0 #3504 — the live hub's store-free allowlist resolver: the
 /// permission-checked, inode/mtime-keyed reuse of the parsed snapshot that
 /// [`delegation_verifier::AllowlistCache`] represents, plus the snapshot-age
