@@ -120,9 +120,10 @@ fn b_truncated_scan_increments_the_metric_2592() {
 #[test]
 fn c_dispatch_path_checks_the_scan_against_the_ceiling_2592() {
     let src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/handlers/subscriptions.rs"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/ai-memory-http/src/subscriptions.rs"),
     )
-    .expect("read src/handlers/subscriptions.rs");
+    .expect("read crates/ai-memory-http/src/subscriptions.rs");
     let start = src
         .find("pub async fn dispatch_event_postgres(")
         .expect("dispatch_event_postgres must exist");

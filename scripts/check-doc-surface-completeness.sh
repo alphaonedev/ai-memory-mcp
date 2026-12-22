@@ -366,7 +366,7 @@ def norm_path(p):
     return p
 
 
-routes_rs = read("src/handlers/routes.rs")
+routes_rs = read("crates/ai-memory-http/src/routes.rs") or read("src/handlers/routes.rs")
 api_doc = read("docs/API_REFERENCE.md") or ""
 if routes_rs:
     consts = re.findall(r'pub const [A-Z0-9_]+: &str = "(/[^"]*)"', routes_rs)

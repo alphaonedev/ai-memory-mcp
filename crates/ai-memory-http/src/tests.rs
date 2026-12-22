@@ -22,8 +22,7 @@ mod federation_sync;
 mod forget_and_power;
 #[path = "tests/governance_and_pending_edge.rs"]
 mod governance_and_pending_edge;
-#[path = "tests/harness.rs"]
-mod harness;
+pub(super) use crate::test_harness as harness;
 #[path = "tests/kg_and_taxonomy.rs"]
 mod kg_and_taxonomy;
 #[path = "tests/lineage_and_archive.rs"]

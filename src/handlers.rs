@@ -38,5 +38,5 @@ pub use ai_memory_http::{
 pub use ai_memory_http::{fed_env_test_lock, test_harness};
 
 #[cfg(test)]
-#[path = "http_root_tests/fault_store_and_corpus.rs"]
+#[path = "http_root_tests/fault_store_and_corpus_tests.rs"]
 mod fault_store_and_corpus_root_tests;

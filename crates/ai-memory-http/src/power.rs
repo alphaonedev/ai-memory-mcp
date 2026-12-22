@@ -639,7 +639,7 @@ pub async fn get_taxonomy(
         // are summed before their parents. Since BTreeMap orders by
         // string, walk in reverse-sorted order.
         // First pass: seed each node's subtree_count = own_count.
-        for (_k, v) in nodes.iter_mut() {
+        for v in nodes.values_mut() {
             v.1 = v.0;
         }
         // Second pass: collect parent->child pairs, then accumulate.

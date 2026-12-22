@@ -1960,9 +1960,8 @@ const DECOMPOSED_HANDLER_DIR_CEILINGS: &[(&str, usize, usize)] = &[
 
 #[test]
 fn qual_10_decomposed_handler_submodules_stay_bounded() {
-    let handlers_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src")
-        .join("handlers");
+    let handlers_root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/ai-memory-http/src");
     let mut violations = Vec::new();
     for (subdir, min_files, max_lines) in DECOMPOSED_HANDLER_DIR_CEILINGS {
         let dir = handlers_root.join(subdir);

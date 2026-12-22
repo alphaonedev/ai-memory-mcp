@@ -262,7 +262,7 @@ const ALLOW: &[Allow] = &[
     handlers_test_allow!("delete_link_owner_9466.rs"),
     handlers_test_allow!("export_import_and_unsub.rs"),
     allow(
-        "src/http_root_tests/fault_store_and_corpus.rs",
+        "src/http_root_tests/fault_store_and_corpus_tests.rs",
         HeaderName,
         AnyNonZero,
         "cfg(test) moved out of ai-memory-http for build_router",

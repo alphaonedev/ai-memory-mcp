@@ -160,7 +160,7 @@ pub(crate) fn build_create_memory(
         // #1411 — Form 4 fact provenance threaded through from the body.
         citations: body.citations.clone(),
         source_uri: body.source_uri.clone(),
-        source_span: body.source_span.clone(),
+        source_span: body.source_span,
         confidence_source: body.resolved_confidence_source(),
         confidence_signals: None,
         confidence_decayed_at: None,

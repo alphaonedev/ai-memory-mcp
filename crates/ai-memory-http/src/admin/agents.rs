@@ -243,7 +243,7 @@ pub async fn register_agent(
             tier: Tier::Long,
             namespace: crate::models::AGENTS_NAMESPACE.to_string(),
             title: crate::models::agent_registration_title(&body.agent_id),
-            content: format!("agent registration for {}", &body.agent_id),
+            content: format!("agent registration for {}", body.agent_id),
             tags: vec!["_agent_registration".to_string()],
             priority: 5,
             confidence: 1.0,

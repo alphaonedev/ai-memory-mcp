@@ -24,10 +24,12 @@ fn a_supplied_token_must_be_at_least_as_strong_as_a_minted_one() {
     // The bar itself, and the floor it may never be lowered past. A
     // future "just for this integration" loosening below 128 bits is
     // exactly how a strength check becomes theatre.
-    assert!(
-        MIN_SUPPLIED_TOKEN_BYTES >= SUPPLIED_TOKEN_FLOOR_BYTES,
-        "the supplied-token minimum was lowered below the {SUPPLIED_TOKEN_FLOOR_BYTES}-byte floor"
-    );
+    const {
+        assert!(
+            MIN_SUPPLIED_TOKEN_BYTES >= SUPPLIED_TOKEN_FLOOR_BYTES,
+            "the supplied-token minimum was lowered below the floor"
+        );
+    }
     assert!(!supplied_token_meets_minimum(""));
     assert!(!supplied_token_meets_minimum("a"));
     assert!(!supplied_token_meets_minimum(

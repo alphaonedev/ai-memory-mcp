@@ -56,8 +56,12 @@ pub async fn delete_memory(
     // payload used to be `{"id": id}` with no namespace at all, so every
     // namespace-scoped `pre_delete` hook was silently skipped. Resolved through
     // the SAL trait (sqlite + postgres parity), and only when the gate is armed.
-    let delete_namespaces =
-        crate::handlers::create::resolve_pre_event_namespaces(&app, &headers, &[id.clone()]).await;
+    let delete_namespaces = crate::handlers::create::resolve_pre_event_namespaces(
+        &app,
+        &headers,
+        std::slice::from_ref(&id),
+    )
+    .await;
     if let Some(resp) = crate::handlers::create::http_pre_event_gate(
         crate::hooks::HookEvent::PreDelete,
         delete_namespaces,

@@ -18,7 +18,6 @@
 // 250-line budget. Test scaffolds get the same allowance as the
 // production files they pin (no need to chunk a test setup helper into
 // per-step closures); tracked alongside the parent #650 follow-up.
-#![allow(clippy::too_many_lines)]
 
 use crate::db;
 use crate::handlers::*;
@@ -169,6 +168,12 @@ impl PermissiveFedEnv {
             _guard: guard,
             prev,
         }
+    }
+}
+
+impl Default for PermissiveFedEnv {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

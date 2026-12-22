@@ -353,7 +353,7 @@ fn authority_layer_calls_the_named_refusal_before_next_run_9341() {
 
 #[test]
 fn no_handler_uses_the_silent_anonymous_invalid_fallback_9342() {
-    let dir = root().join("src/handlers");
+    let dir = root().join("crates/ai-memory-http/src");
     let mut offenders = Vec::new();
     let mut stack = vec![dir];
     while let Some(d) = stack.pop() {
@@ -624,7 +624,7 @@ fn claim_reading_fns(prod: &str) -> BTreeSet<String> {
 
 fn handler_files() -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let mut stack = vec![root().join("src/handlers")];
+    let mut stack = vec![root().join("crates/ai-memory-http/src")];
     while let Some(d) = stack.pop() {
         for entry in fs::read_dir(&d).expect("read_dir") {
             let p = entry.expect("entry").path();

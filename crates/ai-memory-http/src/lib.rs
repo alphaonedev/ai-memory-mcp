@@ -49,9 +49,31 @@
 
 #![recursion_limit = "512"]
 #![deny(unsafe_code)]
-#![allow(clippy::pedantic, clippy::all)]
 #![deny(clippy::disallowed_methods)]
 #![allow(unused_imports)]
+// #10749 Wave 6b — narrow legacy lint allowances inherited from `src/lib.rs`
+// prior to crate extraction (do NOT re-introduce blanket `clippy::all`).
+// Correctness/hygiene lints such as `duplicate_mod`, `duplicated_attributes`,
+// `assertions_on_constants`, `new_without_default`, `clone_on_copy`,
+// `for_kv_map`, `len_zero`, `let_and_return`, `manual_contains`,
+// `needless_lifetimes`, `cloned_ref_to_slice_refs`, and
+// `useless_borrows_in_formatting` remain enforced.
+#![allow(clippy::pedantic)]
+#![allow(
+    clippy::await_holding_lock,       // test-only std::sync::MutexGuard across .await
+    clippy::collapsible_if,           // legacy nested guards (incl. cert-watched federation_*)
+    clippy::doc_lazy_continuation,    // legacy rustdoc prose wrapping
+    clippy::doc_overindented_list_items,
+    clippy::err_expect,               // legacy cert-watched federation_signing_check tests
+    clippy::items_after_test_module,  // pre-existing inline #[cfg(test)] block in errors.rs
+    clippy::large_enum_variant,       // fed_fanout enum layout
+    clippy::needless_borrow,          // legacy cert-watched federation_receive refs
+    clippy::needless_option_as_deref, // legacy cert-watched federation_receive/push_memories
+    clippy::question_mark,            // legacy early-return style
+    clippy::result_large_err,         // axum::response::Response error type across 67 handlers
+    clippy::too_many_arguments,       // legacy internal signatures (incl. verify.rs)
+    clippy::type_complexity,          // axum extractor / handler helper tuples
+)]
 
 // Shared L0/L1/L2/L3 constants re-exported under crate::.
 pub(crate) const HEADER_API_KEY: &str = "x-api-key";

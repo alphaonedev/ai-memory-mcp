@@ -105,7 +105,7 @@ crates/ai-memory-http/src/federation_receive/tests/mod.rs	QUARANTINE_METRIC_LOCK
 crates/ai-memory-http/src/federation_signing_check.rs	BUNDLE	once: value computed once; no lock is held after init (v0.7.0 FED-P2d — process-wide federation trust bundle, loaded once from the environment on first verify and ...)
 crates/ai-memory-http/src/identity_binding.rs	CERT_PROVEN_PRINCIPAL	lock: shared state or crate type; guards data or test serialisation, not the store-url environment
 crates/ai-memory-http/src/links/verify.rs	WARN_ONCE	once: value computed once; no lock is held after init (#2032 LM3 (v1.0.0, 5-agent vote `4d3ea1c5`) — WARN-carrier for the `[verify] require_nonce` secure-default ...)
-crates/ai-memory-http/src/mod.rs	LOCK	lock: lib serialisation lock in a file that writes no env variable (#1789 — ONE shared test lock serialising every test that mutates the federation peer-enrollment env vars ...)
+crates/ai-memory-http/src/lib.rs	LOCK	lock: lib serialisation lock in a file that writes no env variable (#1789 — ONE shared test lock serialising every test that mutates the federation peer-enrollment env vars ...)
 crates/ai-memory-http/src/read_pool.rs	REGISTRY	lock: shared state behind a lock; guards data, not the process environment (Process-global registry:)
 crates/ai-memory-http/src/tests/harness.rs	APPROVE_HMAC_TEST_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (S5-C1 fix campaign (2026-05-13):)
 crates/ai-memory-http/src/tests/harness.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock

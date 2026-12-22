@@ -1,8 +1,6 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-#![allow(clippy::too_many_lines)]
-
 //! ≤600-LOC target.
 //!
 //! Functions in this module:

@@ -267,7 +267,7 @@ async fn update_memory_write(
                 // Re-fetch through the trait so the response payload
                 // mirrors the legacy SQLite path's "return the updated
                 // row" wire shape.
-                let response_body = match app.store.get(&ctx, &id).await {
+                match app.store.get(&ctx, &id).await {
                     Ok(mem) => {
                         let embed_status = if content_patched {
                             pg_reembed_after_update(&app, &ctx, &mem).await
@@ -326,8 +326,7 @@ async fn update_memory_write(
                         }
                         Json(json!({"updated": true, "id": id})).into_response()
                     }
-                };
-                response_body
+                }
             }
             Err(e) => {
                 // FBL-12 residual (#2378) — refund the growth charge when

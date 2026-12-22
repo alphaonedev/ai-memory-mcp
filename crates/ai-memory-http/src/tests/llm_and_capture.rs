@@ -365,7 +365,7 @@ async fn http_tools_list_returns_200_with_tools_array_l9() {
     );
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(
-        names.iter().any(|n| *n == "memory_capabilities"),
+        names.contains(&"memory_capabilities"),
         "always-on `memory_capabilities` must appear in tools/list"
     );
 }

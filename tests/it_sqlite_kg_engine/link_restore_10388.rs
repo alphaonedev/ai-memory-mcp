@@ -1420,8 +1420,8 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
         !loop_callers.is_empty(),
         "the admin import no longer calls the link loops"
     );
-    let admin =
-        std::fs::read_to_string(root.join("src/handlers/admin/import.rs")).expect("admin.rs");
+    let admin = std::fs::read_to_string(root.join("crates/ai-memory-http/src/admin/import.rs"))
+        .expect("admin.rs");
     let start = admin
         .find("pub async fn import_memories(")
         .expect("import_memories");
@@ -1454,7 +1454,7 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
             continue;
         }
         assert_eq!(
-            rel, "src/handlers/admin/import.rs",
+            rel, "crates/ai-memory-http/src/admin/import.rs",
             "a link loop is called outside the admin import"
         );
         assert!(
@@ -1469,7 +1469,7 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
         );
         for (rel, at) in &import_rows_callers {
             assert_eq!(
-                rel, "src/handlers/admin/import.rs",
+                rel, "crates/ai-memory-http/src/admin/import.rs",
                 "import_rows (which restores links) is called outside the admin import"
             );
             assert!(

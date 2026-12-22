@@ -665,7 +665,7 @@ async fn http_import_memories_skips_invalid_rows() {
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     // Valid row imported = 1; errors array contains the invalid row.
     assert_eq!(v["imported"], serde_json::json!(1));
-    assert!(v["errors"].as_array().unwrap().len() >= 1);
+    assert!(!v["errors"].as_array().unwrap().is_empty());
 }
 
 // ---- get_stats / get_taxonomy / sync_push pending+meta paths ----

@@ -54,12 +54,12 @@ pub(super) struct RecallExecParams<'a> {
 /// hybrid ordering with the mode UNCHANGED (never wrong, never a 500) —
 /// the same degrade posture as an embed failure. No `unwrap()` on the join
 /// handle (ERRORS-06).
-pub(super) async fn maybe_apply_rerank_on_blocking_pool<'m>(
+pub(super) async fn maybe_apply_rerank_on_blocking_pool(
     reranker: Option<std::sync::Arc<crate::reranker::BatchedReranker>>,
-    mode: &'m str,
+    mode: &str,
     context: String,
     pairs: Vec<(crate::models::Memory, f64)>,
-) -> (Vec<(crate::models::Memory, f64)>, &'m str) {
+) -> (Vec<(crate::models::Memory, f64)>, &str) {
     let Some(rr) = reranker else {
         return (pairs, mode);
     };

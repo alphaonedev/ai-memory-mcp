@@ -51,8 +51,12 @@ pub async fn promote_memory(
     // #1924 (CWE-288) — consult the PRE-PROMOTE enforcement gate before the
     // tier-promotion write (HTTP parity with the MCP gate).
     // #2390 (N9) — the promoted row's namespace (see the `pre_delete` note).
-    let promote_namespaces =
-        crate::handlers::create::resolve_pre_event_namespaces(&app, &headers, &[id.clone()]).await;
+    let promote_namespaces = crate::handlers::create::resolve_pre_event_namespaces(
+        &app,
+        &headers,
+        std::slice::from_ref(&id),
+    )
+    .await;
     if let Some(resp) = crate::handlers::create::http_pre_event_gate(
         crate::hooks::HookEvent::PrePromote,
         promote_namespaces,
