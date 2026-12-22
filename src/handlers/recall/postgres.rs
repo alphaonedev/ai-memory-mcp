@@ -57,20 +57,21 @@ pub(super) async fn execute_postgres_recall(
             .unwrap_or(crate::identity::sentinels::DAEMON_PRINCIPAL)
             .to_string(),
     );
-    let mut filter = crate::store::Filter {
-        namespace: namespace.map(str::to_string),
-        limit,
-        // v1.0.0 #2167 §3 — stamp the active embedder fingerprint so
+    let mut filter = {
+        let mut __f = crate::store::Filter::default();
+        __f.namespace = namespace.map(str::to_string);
+        __f.limit = limit;
+        __f.// v1.0.0 #2167 §3 — stamp the active embedder fingerprint so
         // the SAL recall gate (sqlite comparator / postgres `AND
         // embedding_space = $fp` predicate) never scores a foreign or
         // unverified vector. Only meaningful when we embedded a query.
-        active_embedding_space: query_emb.as_ref().and_then(|_| {
+        active_embedding_space = query_emb.as_ref().and_then(|_| {
             app.embedder
                 .as_ref()
                 .as_ref()
                 .map(|e| e.space_fingerprint())
-        }),
-        ..Default::default()
+        });
+        __f
     };
     // v0.7.0 (issue #518) — splice `recall_scope.tier` when the
     // caller passed `session_default=true` and omitted an

@@ -277,6 +277,15 @@ pub fn store_err_to_response(e: crate::store::StoreError) -> Response {
                 crate::errors::msg::INTERNAL_SERVER_ERROR.to_string(),
             )
         }
+        // #10749 Wave 3: `StoreError` is `#[non_exhaustive]` across the
+        // `ai-memory-sal` crate boundary; handle any future variant fail-closed.
+        _ => {
+            tracing::error!("unhandled store error variant: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::errors::msg::INTERNAL_SERVER_ERROR.to_string(),
+            )
+        }
     };
     (status, Json(json!({"error": msg}))).into_response()
 }

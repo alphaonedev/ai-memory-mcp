@@ -202,11 +202,12 @@ pub(super) async fn count_ns(store: &dyn MemoryStore, ctx: &CallerContext, ns: &
     let mut offset = 0usize;
     let mut total = 0usize;
     loop {
-        let f = Filter {
-            namespace: Some(ns.to_string()),
-            limit: crate::storage::LIST_MAX_LIMIT,
-            offset,
-            ..Filter::default()
+        let f = {
+            let mut __f = Filter::default();
+            __f.namespace = Some(ns.to_string());
+            __f.limit = crate::storage::LIST_MAX_LIMIT;
+            __f.offset = offset;
+            __f
         };
         let page = store.list(ctx, &f).await.expect("list page");
         let n = page.len();

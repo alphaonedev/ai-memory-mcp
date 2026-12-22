@@ -81,21 +81,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "d44ee9d250790f9ba5d9b1ef45fcc0f0",
         "5ddeda4237f3b9488b1896dbf7e7fe76",
     ]),
-    ("crates/ai-memory-ml/src/embeddings.rs", &[
-        "4841b47f2ad5c2249e6508c91f98d959",
-        "674acfab181c37667143d69af4092519",
-        "674acfab181c37667143d69af4092519",
-        "138f23f7d749caa3b0f2ded88d72ede0",
-        "fb9897e86ca5d82781b0228125956fa3",
-    ]),
-    ("crates/ai-memory-ml/src/llm.rs", &[
-        "3cd3215da72bbe7c017f058132319393",
-        "6593acf831f3c9c4225b11aea1a43d2b",
-    ]),
-    ("crates/ai-memory-ml/src/reranker.rs", &[
-        "279d3f33831c7f9e48599d5a13a0fe33",
-        "5c78c8612245111eb6acb250f69f1d56",
-    ]),
     ("crates/ai-memory-security/src/agent_key_file.rs", &[
         "77db6a75783e4d07a78325d14c379f22",
         "77db6a75783e4d07a78325d14c379f22",
@@ -386,7 +371,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "2b489940ec9ae32d0717adbc93b9e643",
         "61f0f13e3b24fa671b156b640f6d2f11",
         "be4ca8b58c25fefc459e2eab2a6d485c",
-        "25123071d72f8825915a5e935c8698fe",
+        "0b38e8d8322a200802a43a6f2c9a4d4c",
         "f394fe97bd83b546b844d4d3da94807b",
         "10a53fbe61d1bbc27b5f1837f9141328",
         "d39a95c756c0069142ae29993de67b64",
@@ -1092,6 +1077,13 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/daemon_runtime_10292_tests.rs", &[
         "a6580e9398086bbe8cfed890ef918f89",
     ]),
+    ("src/embeddings.rs", &[
+        "4841b47f2ad5c2249e6508c91f98d959",
+        "674acfab181c37667143d69af4092519",
+        "674acfab181c37667143d69af4092519",
+        "138f23f7d749caa3b0f2ded88d72ede0",
+        "fb9897e86ca5d82781b0228125956fa3",
+    ]),
     ("src/enterprise_federation_posture.rs", &[
         "61f539b71bdb88701e919003a442bda5",
         "d43bab67a6067075ae06061c45c39033",
@@ -1245,6 +1237,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "f177c03f9ad4d72d80f4d4b63cc81f85",
         "63a42e553d4977f3f9ab5636550c15d4",
         "d861b9fd57b7767e53859c2576ce8a6e",
+    ]),
+    ("src/llm.rs", &[
+        "3cd3215da72bbe7c017f058132319393",
+        "6593acf831f3c9c4225b11aea1a43d2b",
     ]),
     ("src/log_paths.rs", &[
         "6e226757abbbee1ed19aff65dba0989e",
@@ -1412,6 +1408,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ]),
     ("src/recover/nag.rs", &[
         "157ccf7e32bc7bd4c0309465ed230c2b",
+    ]),
+    ("src/reranker.rs", &[
+        "279d3f33831c7f9e48599d5a13a0fe33",
+        "5c78c8612245111eb6acb250f69f1d56",
     ]),
     ("src/storage/escalation_frame_reporting_8184_tests.rs", &[
         "ebe2900f3f65dbed0528e518c0653cfa",

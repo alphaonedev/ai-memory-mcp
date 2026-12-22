@@ -63,7 +63,7 @@ dependencies = [
  "ai-memory-a2a",
  "ai-memory-core",
  "ai-memory-ffi",
- "ai-memory-ml",
+ "ai-memory-sal",
  "ai-memory-security",
  "ai-memory-test-support",
  "anyhow",
@@ -186,36 +186,30 @@ name = "ai-memory-ffi"
 version = "1.0.2"
 
 [[package]]
-name = "ai-memory-ml"
+name = "ai-memory-sal"
 version = "1.0.2"
 dependencies = [
+ "ai-memory-a2a",
  "ai-memory-core",
  "ai-memory-security",
- "ai-memory-test-support",
  "anyhow",
+ "async-trait",
+ "axum",
  "base64 0.22.1",
- "candle-core",
- "candle-nn",
- "candle-transformers",
+ "bitflags",
+ "chrono",
+ "ciborium",
  "ed25519-dalek",
  "hex",
- "hf-hub",
- "instant-distance",
- "rand_core 0.6.4",
- "reqwest",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "thiserror 2.0.18",
  "time",
- "tokenizers 0.22.2",
- "tokio",
  "tracing",
- "tracing-subscriber",
  "uuid",
- "wiremock",
- "zeroize",
+ "zstd",
 ]
 
 [[package]]

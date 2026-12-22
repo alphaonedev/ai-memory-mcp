@@ -36,15 +36,13 @@ pub use crate::store::sal_portability::link_restore_pure::{
     LinkWrite, MIGRATION_UNATTRIBUTED_ACTOR, RestoredLink, cap_link_warnings,
 };
 
-impl<'a> RestoredLink<'a> {
-    /// The row of an archived bundle link.
-    #[must_use]
-    pub fn of_archived(link: &'a ArchivedMemoryLinkDto) -> Self {
-        Self {
-            claim: crate::portability::archived_link_claim::imported_link_claim_of_archived(link),
-            source_cid: link.source_cid.as_deref(),
-            target_cid: link.target_cid.as_deref(),
-        }
+/// The row of an archived bundle link (free function for `#10749` Wave 3 orphan-impl cleanliness).
+#[must_use]
+pub fn restored_link_of_archived<'a>(link: &'a ArchivedMemoryLinkDto) -> RestoredLink<'a> {
+    RestoredLink {
+        claim: crate::portability::archived_link_claim::imported_link_claim_of_archived(link),
+        source_cid: link.source_cid.as_deref(),
+        target_cid: link.target_cid.as_deref(),
     }
 }
 

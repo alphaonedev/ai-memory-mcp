@@ -202,7 +202,7 @@ const ALLOW: &[Allow] = &[
         "comparison that refuses a caller equal to the sentinel",
     ),
     allow(
-        "src/store/sal_signals.rs",
+        "crates/ai-memory-sal/src/sal_signals.rs",
         Sentinel,
         Exactly(1),
         "comparison that excludes the sentinel from calibration",
@@ -440,7 +440,7 @@ const ALLOW: &[Allow] = &[
         "message text: `(agent-id shape)` of a certificate subject",
     ),
     allow(
-        "src/store/sal_signals.rs",
+        "crates/ai-memory-sal/src/sal_signals.rs",
         HeaderName,
         Exactly(1),
         "message text",

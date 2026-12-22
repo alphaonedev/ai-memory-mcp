@@ -335,11 +335,12 @@ mod inbox_contract_tests {
         let rows = store
             .list(
                 &ctx,
-                &crate::store::Filter {
-                    namespace: Some(canonical.clone()),
-                    limit: 100,
-                    ..Default::default()
-                },
+                &{
+            let mut __f = crate::store::Filter::default();
+            __f.namespace = Some(canonical.clone());
+            __f.limit = 100;
+            __f
+        },
             )
             .await
             .unwrap();
@@ -347,11 +348,12 @@ mod inbox_contract_tests {
         let denied = store
             .list(
                 &CallerContext::for_agent("ai:other-3401"),
-                &crate::store::Filter {
-                    namespace: Some(canonical.clone()),
-                    limit: 100,
-                    ..Default::default()
-                },
+                &{
+            let mut __f = crate::store::Filter::default();
+            __f.namespace = Some(canonical.clone());
+            __f.limit = 100;
+            __f
+        },
             )
             .await
             .unwrap();

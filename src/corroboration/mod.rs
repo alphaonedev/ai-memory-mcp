@@ -249,33 +249,7 @@ pub fn apply_update_corroboration_policy(
     outcome
 }
 
-impl From<crate::storage::StorageError> for CorroborationError {
-    fn from(err: crate::storage::StorageError) -> Self {
-        match err {
-            crate::storage::StorageError::RecordStopped { .. }
-            | crate::storage::StorageError::RecordStopIndeterminate { .. }
-            | crate::storage::StorageError::AuditTrailUnavailable { .. }
-            | crate::storage::StorageError::SchemaAheadOfBinary { .. } => Self::RecordStopped {
-                reason: err.to_string(),
-            },
-            other => Self::Storage(other.to_string()),
-        }
-    }
-}
-
-#[cfg(feature = "sal")]
-impl From<crate::store::StoreError> for CorroborationError {
-    fn from(err: crate::store::StoreError) -> Self {
-        match err {
-            crate::store::StoreError::Stopped { .. }
-            | crate::store::StoreError::AuditTrailUnavailable { .. }
-            | crate::store::StoreError::SchemaAheadOfBinary { .. } => Self::RecordStopped {
-                reason: err.to_string(),
-            },
-            other => Self::Storage(other.to_string()),
-        }
-    }
-}
+// `From<StorageError>` and `From<StoreError>` for `CorroborationError` moved to `ai_memory_sal::sal_signals` (#10749 Wave 3).
 
 /// Atomically corroborate a memory on SQLite:
 ///

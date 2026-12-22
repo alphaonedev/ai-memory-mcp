@@ -95,50 +95,7 @@ pub use crate::store::sal_schema::{
     SchemaAheadOfBinary, SchemaStamp, SchemaStampZeroed, SchemaVersionPoisoned,
 };
 
-impl SchemaStamp {
-    /// v1.0.0 #2564 — the version this stamp authorises the caller to operate
-    /// at, or a typed refusal.
-    ///
-    /// This is the accessor every WRITE funnel uses. [`Self::version`] cannot
-    /// express "this reading is not a permission", so a caller that reached
-    /// for it got `0` for a zeroed stamp and marched into the full-ladder
-    /// replay — the illegal state was representable. This method makes it
-    /// unrepresentable: there is no path from [`Self::Zeroed`] to an `i64`
-    /// here.
-    ///
-    /// # Errors
-    ///
-    /// [`SchemaStampZeroed`] when the stamp is [`Self::Zeroed`].
-    pub fn operable_version(
-        self,
-        backend: &'static str,
-        target: &str,
-    ) -> Result<i64, SchemaStampZeroed> {
-        match self {
-            Self::Fresh => Ok(0),
-            Self::Known(v) => Ok(v),
-            Self::Zeroed(observed) => {
-                let supported = crate::storage::migrations::current_schema_version();
-                let refusal = SchemaStampZeroed {
-                    observed,
-                    supported,
-                    backend,
-                    target: target.to_string(),
-                    detail: render_zeroed(observed, supported, backend, target),
-                };
-                tracing::warn!(
-                    target: TRACE_TARGET,
-                    observed,
-                    backend,
-                    target,
-                    "schema-stamp guard REFUSED an open — the recorded schema version is \
-                     zero/negative on a database that is provably not fresh"
-                );
-                Err(refusal)
-            }
-        }
-    }
-}
+// `impl SchemaStamp::operable_version` and `render_zeroed` moved to `ai_memory_sal::sal_schema` (#10749 Wave 3).
 
 /// v1.0.0 #2564 — the typed refusal for a ZEROED (or negative, or deleted)
 /// schema stamp on a populated database.
@@ -148,24 +105,6 @@ impl SchemaStamp {
 /// says "your stamp row was destroyed — restore it or restore a snapshot"), and
 /// the diagnostic verbs downcast on the concrete type to say which.
 /// Render the operator-facing refusal for a zeroed / negative stamp.
-fn render_zeroed(observed: i64, supported: i64, backend: &str, target: &str) -> String {
-    format!(
-        "database schema stamp is INVALID: {target} ({backend}) records schema version \
-         {observed}, but the database is provably NOT a fresh one — it holds durable rows \
-         AND carries schema structure no version-0 database ever had. A `schema_version` \
-         row that was deleted, zeroed or set negative reads as 0, which would replay the \
-         ENTIRE v1 -> v{supported} migration ladder over your populated data — with the \
-         pre-migration safety snapshot SUPPRESSED, because that snapshot is gated on a \
-         non-zero stamp. Refusing to operate it. `ai-memory backup` STILL WORKS against \
-         this database (it copies the bytes through the read-oriented funnel without \
-         migrating them) — snapshot it before doing anything else; `ai-memory boot` and \
-         `ai-memory doctor` report this refusal by name rather than an opaque open \
-         failure. To proceed: restore the correct `schema_version` row (the version this \
-         database was last migrated to), or restore a snapshot taken before the stamp \
-         was lost (#2564)."
-    )
-}
-
 /// v1.0.0 #2564 — recover the zeroed-stamp verdict from an `anyhow` chain, the
 /// [`schema_ahead_of`] twin, so `boot` / `doctor` / `backup` can report the
 /// drift instead of dying with an opaque open failure.
@@ -265,69 +204,8 @@ pub fn gate_live_sqlite_write(
 /// Deliberately a SEPARATE type from [`SchemaAheadOfBinary`] (the plausible
 /// newer-schema downgrade the #2445 guard handles) for the same reason
 /// [`SchemaStampZeroed`] is: the two failures need DIFFERENT operator actions.
-/// A downgrade says "run a newer binary, or restore a pre-upgrade snapshot" —
-/// but a FABRICATED version (`2147483647`) was written by no binary and has no
-/// snapshot, so those remediations are dead ends. This one names the
-/// operator-gated repair verb (`ai-memory doctor --repair-schema-version <N>`,
-/// snapshot-first) that RESTAMPS the ledger to a correct value — the recovery
-/// path the plain DENY lacks. The diagnostic verbs downcast on the concrete
-/// type to say which.
-impl SchemaVersionPoisoned {
-    /// Build the refusal for `observed`, rendering the operator message and
-    /// filling `max`/`supported` from the live ladder constants.
-    #[must_use]
-    pub fn new(observed: i64, backend: &'static str, target: &str) -> Self {
-        let max = crate::storage::migrations::MAX_SCHEMA_VERSION;
-        let supported = crate::storage::migrations::current_schema_version();
-        Self {
-            observed,
-            max,
-            supported,
-            backend,
-            target: target.to_string(),
-            detail: render_poisoned(observed, max, supported, backend, target),
-        }
-    }
-}
-
-/// Render the operator-facing refusal for a poisoned (out-of-band) stamp.
-///
-/// The remediation is BACKEND-AWARE: on sqlite it names the first-party repair
-/// verb (which restamps the local file, snapshot-first); on postgres — where
-/// the ledger is SHARED across the cluster and the CLI deliberately refuses to
-/// write the served store (#2572) — it names the admin `DELETE` that removes
-/// the out-of-band row so the `MAX(version)` read drops back to a real value.
-fn render_poisoned(observed: i64, max: i64, supported: i64, backend: &str, target: &str) -> String {
-    let remediation = if backend == BACKEND_POSTGRES {
-        format!(
-            "This shared postgres ledger cannot be repaired through the CLI (which refuses to \
-             write a served store, #2572): remove the out-of-band row with an admin connection \
-             — `DELETE FROM schema_version WHERE version > {supported};` — so `MAX(version)` \
-             reads a real value again, then restart the fleet. New out-of-band writes are \
-             rejected at the boundary by the `schema_version` CHECK once this database has \
-             migrated."
-        )
-    } else {
-        format!(
-            "To repair: `ai-memory doctor --repair-schema-version <N>` restamps this database to \
-             version <N> (SNAPSHOT-FIRST — it writes a sibling backup before touching the \
-             stamp), where <N> is the version this database was last migrated to (at most \
-             {supported}, the tip this binary understands)."
-        )
-    };
-    format!(
-        "database schema stamp is POISONED: {target} ({backend}) records schema version \
-         {observed}, which is ABOVE the maximum any real migration ladder can reach \
-         (v{max}). No ai-memory binary ever wrote this — it is a fabricated / corrupted \
-         `schema_version` value (an unconstrained integer let one be written), NOT a database \
-         from a newer binary, so \"run a newer binary\" and \"restore a pre-upgrade snapshot\" \
-         cannot recover it. Refusing to operate it — treating it as a downgrade would replay \
-         nothing and leave every daemon reading this ledger locked out. Reads still work: \
-         `ai-memory backup` continues to operate against this database, so snapshot it before \
-         doing anything else. {remediation} On postgres this schema is SHARED by every daemon \
-         on the cluster (#2555)."
-    )
-}
+/// `impl SchemaVersionPoisoned` and its renderer now live in
+/// `ai_memory_sal::sal_schema` (`#10749` Wave 3).
 
 /// v1.0.0 #2555 — recover the poisoned-ledger verdict from an `anyhow` chain,
 /// the [`schema_ahead_of`] / [`schema_stamp_zeroed`] twin, so `boot` / `doctor`

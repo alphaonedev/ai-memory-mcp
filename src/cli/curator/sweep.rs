@@ -244,10 +244,11 @@ pub(super) async fn store_backed_consolidation_sweep(
         if nsc.namespace.starts_with('_') {
             continue;
         }
-        let filter = Filter {
-            namespace: Some(nsc.namespace.clone()),
-            limit: cap,
-            ..Default::default()
+        let filter = {
+            let mut __f = Filter::default();
+            __f.namespace = Some(nsc.namespace.clone());
+            __f.limit = cap;
+            __f
         };
         match store.list(&ctx, &filter).await {
             Ok(rows) => {

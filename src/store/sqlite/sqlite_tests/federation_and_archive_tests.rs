@@ -278,9 +278,10 @@ async fn recall_hybrid_keyword_fallback_no_embedding() {
         "indigo elephant chess fts5 token recall test",
     );
     store.store(&ctx, &mem).await.expect("store");
-    let filter = Filter {
-        limit: 10,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::default();
+        __f.limit = 10;
+        __f
     };
     let hits = store
         .recall_hybrid(&ctx, "elephant", None, &filter)
@@ -303,15 +304,11 @@ async fn recall_hybrid_skip_access_ledger_writes_nothing() {
     );
     store.store(&ctx, &mem).await.expect("store");
     let recorded = store
-        .recall_hybrid(
-            &ctx,
-            "elephant",
-            None,
-            &Filter {
-                limit: 10,
-                ..Filter::default()
-            },
-        )
+        .recall_hybrid(&ctx, "elephant", None, &{
+            let mut __f = Filter::default();
+            __f.limit = 10;
+            __f
+        })
         .await
         .expect("default recall records the ledger");
     assert!(!recorded.is_empty(), "default recall must hit the row");
@@ -332,16 +329,12 @@ async fn recall_hybrid_skip_access_ledger_writes_nothing() {
         "default recall_hybrid writes one observation per returned row"
     );
     store
-        .recall_hybrid(
-            &ctx,
-            "elephant",
-            None,
-            &Filter {
-                limit: 10,
-                skip_access_ledger: true,
-                ..Filter::default()
-            },
-        )
+        .recall_hybrid(&ctx, "elephant", None, &{
+            let mut __f = Filter::default();
+            __f.limit = 10;
+            __f.skip_access_ledger = true;
+            __f
+        })
         .await
         .expect("skipped recall");
     let after_skip = store

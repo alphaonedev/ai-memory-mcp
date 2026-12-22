@@ -449,10 +449,11 @@ async fn atomic_multi_write_bit_matches_consolidate_rollback_1670() {
         .store(&ctx, &test_memory("src-a", "content a"))
         .await
         .expect("seed store");
-    let ns_filter = Filter {
-        namespace: Some("sal-test".to_string()),
-        limit: 100,
-        ..Default::default()
+    let ns_filter = {
+        let mut __f = Filter::default();
+        __f.namespace = Some("sal-test".to_string());
+        __f.limit = 100;
+        __f
     };
     let before = store
         .list(&ctx, &ns_filter)
@@ -633,10 +634,11 @@ async fn list_returns_stored_memories() {
     let ctx = CallerContext::for_agent("alice");
     let mem = test_memory("listme", "content for list query");
     let id = store.store(&ctx, &mem).await.expect("store");
-    let filter = Filter {
-        namespace: Some("sal-test".to_string()),
-        limit: 10,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::default();
+        __f.namespace = Some("sal-test".to_string());
+        __f.limit = 10;
+        __f
     };
     let rows = store.list(&ctx, &filter).await.expect("list");
     assert!(rows.iter().any(|m| m.id == id), "list omitted stored id");
@@ -651,10 +653,11 @@ async fn list_default_limit_when_zero() {
     let ctx = CallerContext::for_agent("alice");
     let mem = test_memory("default-limit", "needs sufficient content for fts");
     store.store(&ctx, &mem).await.expect("store");
-    let filter = Filter {
-        namespace: Some("sal-test".to_string()),
-        limit: 0,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::default();
+        __f.namespace = Some("sal-test".to_string());
+        __f.limit = 0;
+        __f
     };
     let rows = store.list(&ctx, &filter).await.expect("list zero-limit");
     assert!(
@@ -669,9 +672,10 @@ async fn search_finds_keyword_match() {
     let ctx = CallerContext::for_agent("alice");
     let mem = test_memory("searchable", "fts5 token jellyfish for unique grep");
     store.store(&ctx, &mem).await.expect("store");
-    let filter = Filter {
-        limit: 10,
-        ..Filter::default()
+    let filter = {
+        let mut __f = Filter::default();
+        __f.limit = 10;
+        __f
     };
     let hits = store
         .search(&ctx, "jellyfish", &filter)

@@ -252,7 +252,7 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: deprecated-key row",
     ),
     (
-        "src/store/query.rs",
+        "crates/ai-memory-sal/src/query.rs",
         ".get(&self.key)",
         "unrelated: metadata map key",
     ),
@@ -297,7 +297,7 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "unrelated: Ed25519 verifying key",
     ),
     (
-        "src/store/sal_attest.rs",
+        "crates/ai-memory-sal/src/sal_attest.rs",
         "let verifying_key_id = hex::encode(verifying_key.key.as_bytes());",
         "unrelated: Ed25519 verifying key",
     ),

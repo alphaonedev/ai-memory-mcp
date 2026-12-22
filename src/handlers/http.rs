@@ -492,11 +492,9 @@ async fn fetch_namespace_candidates(
         // the namespace regardless of who originally authored it.
         let ctx =
             crate::store::CallerContext::for_admin(crate::identity::sentinels::AI_HTTP_INTERNAL);
-        let filter = crate::store::Filter {
-            namespace: Some(namespace.to_string()),
-            limit: limit + 1,
-            ..crate::store::Filter::default()
-        };
+        let mut filter = crate::store::Filter::default();
+        filter.namespace = Some(namespace.to_string());
+        filter.limit = limit + 1;
         let mems = app
             .store
             .list(&ctx, &filter)

@@ -207,10 +207,11 @@ impl PostgresStore {
         provider: std::sync::Arc<dyn DecisionProvider>,
         abstain_threshold: f64,
     ) -> StoreResult<ContradictionPassReport> {
-        let filter = Filter {
-            namespace: Some(namespace.to_string()),
-            limit: limit.clamp(1, 200),
-            ..Default::default()
+        let filter = {
+            let mut __f = Filter::default();
+            __f.namespace = Some(namespace.to_string());
+            __f.limit = limit.clamp(1, 200);
+            __f
         };
         let memories: Vec<Memory> = self.list(ctx, &filter).await?;
         let mut report = ContradictionPassReport::default();

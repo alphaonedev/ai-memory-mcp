@@ -428,6 +428,7 @@ _FED_SIGN_STEM = f"{_SRC_DIR}/{_FED_SIGN_REL}"
 _FED_LIFTED_REL_PATHS = frozenset((
     "models/federation_store_dto.rs",
     "models/peer_posture.rs",
+    "sal_reflect/fed_helpers.rs",
     "storage/sqlite_federation_helpers.rs",
     "store/sal_reflect/fed_helpers.rs",
 ))

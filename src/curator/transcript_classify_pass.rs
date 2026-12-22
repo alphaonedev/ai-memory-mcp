@@ -147,11 +147,12 @@ impl<'a> TranscriptClassifyPass<'a> {
             // Tag-filter at the store so we only pull recovered rows (the
             // `list` impl honours `tags_any.first()`); cap the pull at the
             // remaining budget.
-            let filter = Filter {
-                namespace: Some(ns.clone()),
-                tags_any: vec![RECOVERED_FROM_TRANSCRIPT_TAG.to_string()],
-                limit: budget,
-                ..Default::default()
+            let filter = {
+                let mut __f = Filter::default();
+                __f.namespace = Some(ns.clone());
+                __f.tags_any = vec![RECOVERED_FROM_TRANSCRIPT_TAG.to_string()];
+                __f.limit = budget;
+                __f
             };
             let memories = match self.store.list(&self.ctx, &filter).await {
                 Ok(v) => v,
