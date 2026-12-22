@@ -1,0 +1,43 @@
+[package]
+name = "ai-memory-sdk"
+version = "1.1.0"
+edition = "2024"
+rust-version = "1.98"
+authors = ["AlphaOne LLC"]
+license = "Apache-2.0"
+publish = false
+description = "Standalone first-party Rust SDK for ai-memory (Memory HTTP API, Ed25519 CBOR attestation, Google/LF A2A v1.0.1 client, and resumable SSE push plane)"
+
+# Standalone workspace so `sdk/rust/` stays decoupled from daemon crates and
+# never pulls daemon internals or `rusqlite`/`sqlx`/`fastembed`/`axum`.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "deny"
+pedantic = "deny"
+disallowed_methods = "deny"
+
+[dependencies]
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", features = ["clock", "serde"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["time", "rt"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "v7"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+axum = { version = "0.8", features = ["json"] }
+hex = "0.4"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
