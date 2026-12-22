@@ -3,10 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fail-closed gate refusing remote stylesheet/font/script origins in docs (#10799).
 
-Scans all tracked ``docs/**/*.html`` and ``docs/**/*.css`` files and exits:
-  - 0: clean (no remote stylesheet, font, preconnect, or script origins)
+Scans all tracked ``docs/**/*.html``, ``docs/**/*.htm``, and ``docs/**/*.css`` files
+and exits:
+  - 0: clean (no remote stylesheet, font, preconnect, prefetch, prerender, script, or embed origins)
   - 1: one or more violations found (printed as ``path:line: reason``)
-  - 2: scanner error or zero files scanned (fail-closed)
+  - 2: scanner error, symlink/path-escape under docs/, invalid UTF-8, or zero files scanned (fail-closed)
 """
 from __future__ import annotations
 
@@ -22,6 +23,9 @@ from urllib.parse import urlsplit
 
 ALLOWED_ORIGINS: frozenset[str] = frozenset()
 
+_HTML_SUFFIXES = ('.html', '.htm')
+_SCANNED_SUFFIXES = ('.html', '.htm', '.css')
+
 CHECKED_LINK_RELS = frozenset({
     'apple-touch-icon',
     'dns-prefetch',
@@ -30,14 +34,16 @@ CHECKED_LINK_RELS = frozenset({
     'manifest',
     'modulepreload',
     'preconnect',
+    'prefetch',
     'preload',
+    'prerender',
     'stylesheet',
 })
 
 _STRIP_CTRL_WS = re.compile(r'[\x00-\x20\x7f]+')
 _CSS_COMMENT_RE = re.compile(r'/\*.*?\*/', re.S)
 _CSS_IMPORT_RE = re.compile(
-    r'@import\s+(?:url\(\s*)?(?:"([^"]+)"|\'([^\']+)\'|([^\s);]+))',
+    r'@import\s*(?:url\(\s*(?:"([^"]+)"|\'([^\']+)\'|([^\s);]+))|(?:"([^"]+)"|\'([^\']+)\'))',
     re.I,
 )
 _CSS_URL_RE = re.compile(
@@ -97,7 +103,10 @@ def check_remote_origin(
 
 
 def _strip_css_comments_preserving_lines(css: str) -> str:
-    return _CSS_COMMENT_RE.sub(lambda m: '\n' * m.group(0).count('\n'), css)
+    return _CSS_COMMENT_RE.sub(
+        lambda m: '\n' * m.group(0).count('\n') if '\n' in m.group(0) else ' ',
+        css,
+    )
 
 
 def scan_css(
@@ -153,10 +162,10 @@ class _HtmlOriginScanner(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         name = tag.lower()
         lineno, _ = self.getpos()
-        attr_map: dict[str, str] = {}
+        attr_map: dict[str, list[str]] = {}
         for k, v in attrs:
             kl = k.lower()
-            attr_map[kl] = v or ''
+            attr_map.setdefault(kl, []).append(v or '')
             if kl == 'style' and v:
                 self.violations.extend(
                     scan_css(
@@ -171,11 +180,18 @@ class _HtmlOriginScanner(HTMLParser):
             self._style_chunks = []
             self._style_start_line = lineno
         elif name == 'link':
-            rels = set(attr_map.get('rel', '').lower().split())
-            if rels & CHECKED_LINK_RELS and 'href' in attr_map:
-                self._check_attr_url('link', 'href', attr_map['href'], lineno)
-        elif name == 'script' and 'src' in attr_map:
-            self._check_attr_url('script', 'src', attr_map['src'], lineno)
+            rels: set[str] = set()
+            for rel_val in attr_map.get('rel', []):
+                rels.update(rel_val.lower().split())
+            if rels & CHECKED_LINK_RELS:
+                for href_val in attr_map.get('href', []):
+                    self._check_attr_url('link', 'href', href_val, lineno)
+        elif name in ('script', 'iframe', 'embed'):
+            for src_val in attr_map.get('src', []):
+                self._check_attr_url(name, 'src', src_val, lineno)
+        elif name == 'object':
+            for data_val in attr_map.get('data', []):
+                self._check_attr_url('object', 'data', data_val, lineno)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
@@ -232,17 +248,36 @@ def scan_html(
 
 
 def _list_tracked_docs_assets(repo_root: Path) -> list[Path]:
-    out = subprocess.check_output(
-        ['git', 'ls-files', '--', 'docs'],
+    raw = subprocess.check_output(
+        ['git', 'ls-files', '-z', '--', 'docs'],
         cwd=repo_root,
-        text=True,
     )
+    entries = [entry.decode('utf-8', errors='strict') for entry in raw.split(b'\0') if entry]
     paths = [
-        repo_root / line
-        for line in out.splitlines()
-        if line.endswith(('.html', '.css'))
+        repo_root / entry
+        for entry in entries
+        if Path(entry).suffix.lower() in _SCANNED_SUFFIXES
     ]
     return sorted(paths)
+
+
+def _validate_safe_docs_path(path: Path, docs_root: Path, docs_real: Path) -> None:
+    try:
+        rel_under_docs = path.relative_to(docs_root)
+    except ValueError as exc:
+        raise RuntimeError(f'docs asset is outside docs/: {path}') from exc
+    cur = docs_root
+    for part in rel_under_docs.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise RuntimeError(f'refusing symlink path under docs/: {cur}')
+    if not path.is_file():
+        raise RuntimeError(f'docs asset is not a regular file: {path}')
+    resolved = path.resolve(strict=True)
+    try:
+        resolved.relative_to(docs_real)
+    except ValueError as exc:
+        raise RuntimeError(f'docs asset resolves outside docs/: {path} -> {resolved}') from exc
 
 
 def scan_repo(
@@ -251,23 +286,35 @@ def scan_repo(
     docs_dir: Path | None = None,
     allowed_origins: frozenset[str] = ALLOWED_ORIGINS,
 ) -> tuple[int, list[Violation]]:
-    """Scan tracked docs HTML/CSS (or ``docs_dir`` when given for unit tests)."""
+    """Scan tracked docs HTML/HTM/CSS (or ``docs_dir`` when given for unit tests)."""
     if docs_dir is not None:
-        paths = sorted(
-            p for p in docs_dir.rglob('*')
-            if p.is_file() and p.suffix.lower() in ('.html', '.css')
-        )
-        base = docs_dir.parent
+        docs_root = docs_dir
+        if docs_root.is_symlink():
+            raise RuntimeError(f'refusing symlink docs root: {docs_root}')
+        docs_real = docs_root.resolve(strict=True)
+        paths: list[Path] = []
+        for entry in docs_root.rglob('*'):
+            if entry.is_symlink():
+                raise RuntimeError(f'refusing symlink path under docs/: {entry}')
+            if entry.is_file() and entry.suffix.lower() in _SCANNED_SUFFIXES:
+                paths.append(entry)
+        paths.sort()
+        base = docs_root.parent
     else:
+        docs_root = repo_root / 'docs'
+        if docs_root.is_symlink():
+            raise RuntimeError(f'refusing symlink docs root: {docs_root}')
+        docs_real = docs_root.resolve(strict=True)
         paths = _list_tracked_docs_assets(repo_root)
         base = repo_root
     if not paths:
         raise RuntimeError('scanned 0 docs HTML/CSS files; refusing to pass')
     violations: list[Violation] = []
     for path in paths:
+        _validate_safe_docs_path(path, docs_root, docs_real)
         rel = path.relative_to(base).as_posix()
-        text = path.read_text(encoding='utf-8', errors='replace')
-        if path.suffix.lower() == '.html':
+        text = path.read_text(encoding='utf-8', errors='strict')
+        if path.suffix.lower() in _HTML_SUFFIXES:
             violations.extend(scan_html(text, rel, allowed_origins=allowed_origins))
         else:
             violations.extend(scan_css(text, rel, allowed_origins=allowed_origins))
