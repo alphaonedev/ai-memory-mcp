@@ -164,6 +164,7 @@ mod write_clock_10416_tests {
     fn fixed_10416_storage_sites_do_not_call_raw_now_to_rfc3339() {
         let needle_utc = concat!("Utc::now().", "to_rfc3339()");
         let needle_now = concat!("now.", "to_rfc3339()");
+        let needle_real = concat!("real.", "to_rfc3339()");
         for (name, src) in [
             (
                 "versioned_update_txn.rs",
@@ -196,7 +197,9 @@ mod write_clock_10416_tests {
                     continue;
                 }
                 assert!(
-                    !line.contains(needle_utc) && !line.contains(needle_now),
+                    !line.contains(needle_utc)
+                        && !line.contains(needle_now)
+                        && !line.contains(needle_real),
                     "#10416 regression: {name}:{} must use WriteClock::now()?.canonical(): {line}",
                     idx + 1
                 );
