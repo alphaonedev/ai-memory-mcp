@@ -572,6 +572,8 @@ class RealTree(unittest.TestCase):
             f"`cargo test --locked -p ai-memory-store-sqlite --lib --features sal`: {REASON_STAGE_IF}",
             "ci.yml: job sal-feature: step 'Test (ai-memory-engine lib)': "
             f"`cargo test --locked -p ai-memory-engine --lib --features sal,sal-postgres`: {REASON_STAGE_IF}",
+            "ci.yml: job sal-feature: step 'Test (ai-memory-federation lib)': "
+            f"`cargo test --locked -p ai-memory-federation --lib --features sal,sal-postgres`: {REASON_STAGE_IF}",
             "ci.yml: job sal-feature: step 'Run lib tests (sal feature)': "
             f"`cargo nextest run --locked --profile ci --no-fail-fast --features sal --lib`: {REASON_STAGE_IF}",
         ])

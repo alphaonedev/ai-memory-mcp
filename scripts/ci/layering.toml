@@ -35,6 +35,7 @@ modules = [
   "daemon_runtime_1579_tests",
   "daemon_runtime_shutdown_tests",
   "failure_hook_tests",
+  "federation_root_tests",
   "test_resolver",
   "test_support",
 ]
@@ -44,6 +45,7 @@ modules = [
 ai-memory-a2a = "L0"
 ai-memory-core = "L0"
 ai-memory-engine = "L4"
+ai-memory-federation = "L4"
 ai-memory-ffi = "L0"
 ai-memory-ml = "L2"
 ai-memory-sal = "L3"

@@ -647,6 +647,8 @@ const OTHER_CRATES: &[(&str, &str)] = &[
     (
         "crates/ai-memory-engine",
         "publish=false Wave-5b L4 engine workspace crate; linted and tested separately under -p ai-memory-engine and --workspace (#10749)",
+        "crates/ai-memory-federation",
+        "publish=false Wave-5a L4a federation workspace crate; linted and tested separately under -p ai-memory-federation and --workspace (#10749)",
     ),
     (
         "crates/ai-memory-ffi",
