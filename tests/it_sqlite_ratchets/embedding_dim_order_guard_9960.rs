@@ -92,6 +92,7 @@ const ALLOWED: &[Row] = &[
         [6, 0, 5, 2, 0, 0, 32],
     ),
     // Declares the policy module.
+    Row("crates/ai-memory-sal/src/lib.rs", [0, 1, 0, 0, 0, 0, 0]),
     Row("src/store/mod.rs", [0, 1, 0, 0, 0, 0, 0]),
     // The conversion's definition and the boot funnel's order-less call.
     Row(pg_path!(".rs"), [1, 2, 1, 0, 0, 0, 0]),

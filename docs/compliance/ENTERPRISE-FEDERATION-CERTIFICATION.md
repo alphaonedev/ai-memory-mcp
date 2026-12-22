@@ -2591,6 +2591,7 @@ ruling, ratified under adversarial review.
 
 ### Amendment 2026-12-22
 
+- path: crates/ai-memory-sal/src/sal_reflect/fed_helpers.rs
 - path: crates/ai-memory-store-sqlite/src/checkpoints/reserved_kind.rs
 - path: crates/ai-memory-store-sqlite/src/storage/sqlite_federation_helpers.rs
 - path: src/checkpoints/reserved_kind.rs

@@ -41,7 +41,7 @@ use token_scan::{ident_offsets, mask};
 /// `(token, &[(file, pinned count, disposition)])`.
 type Ledger = &'static [(&'static str, &'static [(&'static str, usize, &'static str)])];
 
-const STORE_TRAITS: &str = "src/store/traits/federation.rs";
+const STORE_TRAITS: &str = "crates/ai-memory-sal/src/traits/federation.rs";
 const SQLITE_TRAIT_IMPL: &str = "src/store/sqlite/trait_impl.rs";
 const PG_STORE_IMPL: &str = "crates/ai-memory-store-postgres/src/postgres/memory_store_impl.rs";
 

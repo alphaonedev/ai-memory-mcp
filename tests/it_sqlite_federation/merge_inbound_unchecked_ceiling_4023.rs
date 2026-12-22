@@ -54,7 +54,7 @@ const FEDERATION_MERGE: &str = "src/storage/federation_merge.rs";
 /// `(file, pinned count of the bare token `merge_inbound`, disposition)`.
 const ALLOWED: &[(&str, usize, &str)] = &[
     (
-        "src/store/traits/federation.rs",
+        "crates/ai-memory-sal/src/traits/federation.rs",
         1,
         "the `MemoryStoreFederation::merge_inbound` trait declaration",
     ),
