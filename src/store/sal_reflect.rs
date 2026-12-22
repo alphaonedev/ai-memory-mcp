@@ -10,6 +10,7 @@
 use crate::identity::keypair::AgentKeypair;
 use crate::models::Tier;
 
+pub(crate) mod decorrelation_quorum;
 pub(crate) mod fed_helpers;
 
 /// Typed substrate-level error surface for `reflect`.

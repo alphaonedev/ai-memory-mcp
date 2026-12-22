@@ -6,7 +6,6 @@
 //! Hosted under `crate::store::postgres` (#10749 Phase 3C) so Postgres
 //! depends strictly on backend-agnostic SAL leaf primitives
 //! (`crate::store::sal_embed`) rather than `crate::storage::embed_skip`.
-//! Re-exported from `crate::storage::embed_skip::postgres` for compatibility.
 
 use std::collections::HashMap;
 

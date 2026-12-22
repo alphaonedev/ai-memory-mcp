@@ -1,11 +1,13 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Pure write-time reflection decorrelation quorum helpers lifted from
-//! `src/curator/decorrelation_probe.rs` so `storage::reflect` (L3) does not
-//! depend upward on `curator` (L4).
+//! Pure write-time reflection decorrelation quorum helpers hosted under
+//! `store::sal_reflect` (L3 leaf, #10749 Phase 3C) so neither
+//! `storage::reflect` nor `store::postgres` depends upward on `curator` (L4)
+//! or across backends on `storage`.
 //!
-//! `src/curator/decorrelation_probe.rs` retains `pub use` compat shims.
+//! `storage::reflect` and `curator::decorrelation_probe` retain `pub use`
+//! compat shims.
 
 use serde::{Deserialize, Serialize};
 
