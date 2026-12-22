@@ -292,7 +292,7 @@ fn decoder_tokens(source: &str) -> Vec<&str> {
 
 #[test]
 fn public_decoder_body_stays_pure_and_reviewed() {
-    let source = include_str!("../../src/identity/keypair.rs");
+    let source = include_str!("../../src/models/pubkey.rs");
     let expected = include_str!("../fixtures/wake_hub_public_decoder_3578.txt");
     assert_eq!(
         decoder_tokens(source),
@@ -303,7 +303,7 @@ fn public_decoder_body_stays_pure_and_reviewed() {
 
 #[test]
 fn public_decoder_dependencies_stay_public_verification_only() {
-    let t = production_tokens(include_str!("../../src/identity/keypair.rs"));
+    let t = production_tokens(include_str!("../../src/models/pubkey.rs"));
     let expected = [
         "anyhow::Context",
         "anyhow::Result",
