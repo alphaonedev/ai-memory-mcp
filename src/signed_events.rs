@@ -156,7 +156,7 @@ pub use audit_trail::{
 pub use canonical::{
     CHAIN_HEAD_SQL, GENESIS_ROW_SQL, SignedEvent, ZERO_HASH, canonical_chain_bytes,
     compute_cause_hash, daemon_row_signing_input, db_id_from_genesis_parts, genesis_db_id,
-    payload_hash,
+    payload_hash, with_daemon_signature,
 };
 pub(crate) use canonical::{SIGNED_EVENTS_TRACE_TARGET, hex_lower, signing_input_bytes};
 pub use chain_verify::{ChainVerificationReport, SignatureFailureDetail, verify_chain};

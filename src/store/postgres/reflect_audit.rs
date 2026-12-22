@@ -295,7 +295,7 @@ impl PostgresStore {
     /// spawn is never blocked on the audit (M-PANIC-IS-STOP).
     pub async fn emit_spawn_audit(&self, argv0: &str, caller: &str) {
         let ts = Utc::now();
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
+        let event = crate::signed_events::with_daemon_signature(
             crate::spawn_audit::spawn_audit_payload_hash(argv0, caller),
             crate::identity::sentinels::DAEMON_PRINCIPAL.to_string(),
             crate::signed_events::event_types::PROCESS_SPAWN_AUDITED.to_string(),

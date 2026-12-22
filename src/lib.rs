@@ -33,9 +33,9 @@
 // ---------------------------------------------------------------------------
 
 pub const SECS_PER_MINUTE: i64 = 60;
-pub const SECS_PER_HOUR: i64 = 3_600;
-pub const SECS_PER_DAY: i64 = 86_400;
-pub const SECS_PER_WEEK: i64 = 604_800;
+pub use ai_memory_core::SECS_PER_DAY;
+pub use ai_memory_core::SECS_PER_HOUR;
+pub use ai_memory_core::SECS_PER_WEEK;
 
 /// Milliseconds per second — for secs→ms conversions feeding wire/SQL
 /// surfaces that take milliseconds (e.g. postgres `statement_timeout`).
@@ -55,7 +55,7 @@ pub const SCORE_DISPLAY_ROUND_FACTOR: f64 = 1000.0;
 /// ([`reranker::DEFAULT_REFLECTION_MAX_DEPTH_CAP`], a re-export of this).
 /// #1680 — these were previously two independent literal `3`s; hoisted
 /// here so the advertised cap and the governance default can never drift.
-pub const DEFAULT_REFLECTION_MAX_DEPTH_CAP: u32 = 3;
+pub use ai_memory_core::DEFAULT_REFLECTION_MAX_DEPTH_CAP;
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner B finding F-B7) — byte-unit
@@ -275,14 +275,14 @@ pub use crate::models::vocab::META_KEY_AGENT_ID;
 /// can see a memory via hierarchical namespace matching per Task 1.5.
 /// Memories without this key are treated as `"private"` by the query
 /// layer (see `crate::models::namespace::MemoryScope::default()`).
-pub const META_KEY_SCOPE: &str = "scope";
+pub use ai_memory_core::META_KEY_SCOPE;
 
 /// `metadata.governance` — embedded governance policy blob
 /// (`GovernancePolicy::from_metadata`). Read by the substrate
 /// governance engine (`db::enforce_governance`) to evaluate rules
 /// before the canonical write path; honoured by Allow / Deny / Pending
 /// decision tree.
-pub const META_KEY_GOVERNANCE: &str = "governance";
+pub use ai_memory_core::META_KEY_GOVERNANCE;
 
 /// `metadata.imported_from_agent_id` — original NHI claim preserved
 /// when `ai-memory import` restamps `agent_id` with the importing
@@ -295,7 +295,7 @@ pub const META_KEY_IMPORTED_FROM_AGENT_ID: &str = "imported_from_agent_id";
 /// `agent_id`; the original authors stay readable from this array).
 /// Documented at `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity (NHI)" → "Special metadata
 /// keys".
-pub const META_KEY_CONSOLIDATED_FROM_AGENTS: &str = "consolidated_from_agents";
+pub use ai_memory_core::META_KEY_CONSOLIDATED_FROM_AGENTS;
 
 /// `metadata.derived_from` — the source memory ids a consolidation /
 /// reflection row was synthesised from. Preserved across upsert alongside
@@ -379,12 +379,12 @@ pub const META_KEY_MINED_FROM: &str = "mined_from";
 /// represent agent-to-agent shares / notifications. Read by the
 /// canonical visibility predicate `is_visible_to_caller` to permit
 /// the named target to see otherwise-private rows alongside the owner.
-pub const META_KEY_TARGET_AGENT_ID: &str = "target_agent_id";
+pub use ai_memory_core::META_KEY_TARGET_AGENT_ID;
 
 /// `metadata.recipient_agent_id` — the legacy inbox recipient key. Read by
 /// the visibility predicate's legacy-inbox arm (a row in the recipient's
 /// `_inbox/` namespace with no `target_agent_id`) and by `memory_notify`.
-pub const META_KEY_RECIPIENT_AGENT_ID: &str = "recipient_agent_id";
+pub use ai_memory_core::META_KEY_RECIPIENT_AGENT_ID;
 
 /// `metadata.family` — the MCP TOOL-family tag (`core` / `lifecycle` /
 /// `graph` / `governance` / `power` / `meta` / `archive` / `other`, per
@@ -660,7 +660,7 @@ pub const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// rows (governance, quotas, audit). NEVER conflate these — they
 /// are different namespaces with different semantics. The
 /// underscore prefix is the reserved-namespace convention.
-pub const DEFAULT_NAMESPACE: &str = "global";
+pub use ai_memory_core::DEFAULT_NAMESPACE;
 
 /// Canonical operation identifier for the `kg_timeline` surface — the shared
 /// tag used by the HTTP `kg_timeline` handler's #2096 identity gate AND the
@@ -672,12 +672,7 @@ pub(crate) const OP_KG_TIMELINE: &str = "kg_timeline";
 /// the shared tag used by the HTTP handler's #2131 identity gate AND the
 /// postgres SAL adapter's `PermissionDenied` action / `to_store_err` op tag.
 /// Hoisted to one named const (pm-v3.1 no-scattered-literals).
-pub(crate) const OP_CLEAR_NAMESPACE_STANDARD: &str = "clear_namespace_standard";
-/// #3758 — the SET twin: the `PermissionDenied` action tag of the
-/// namespace-standard REBIND gate (a caller may not replace the standard
-/// another agent currently has bound).
-pub(crate) const OP_SET_NAMESPACE_STANDARD: &str = "set_namespace_standard";
-
+pub(crate) use ai_memory_core::OP_CLEAR_NAMESPACE_STANDARD;
 /// Per-user ai-memory data directory name (`~/.ai-memory`) — home of
 /// reflection exports + persona artefacts (#1558 batch 6).
 pub const AI_MEMORY_HOME_DIR_NAME: &str = ".ai-memory";
@@ -698,9 +693,9 @@ pub use crate::quotas::GLOBAL_NAMESPACE;
 /// pre-fix 4 production sites hand-formatted the string
 /// (`format!("_inbox/{target}")`); see [`inbox_namespace`] for the
 /// canonical helper.
-pub const INBOX_NAMESPACE_PREFIX: &str = "_inbox/";
+pub use ai_memory_core::INBOX_NAMESPACE_PREFIX;
 /// Legacy signed inbox namespace, retained through v98 read aliases.
-pub const LEGACY_INBOX_NAMESPACE_PREFIX: &str = "_messages/";
+pub use ai_memory_core::LEGACY_INBOX_NAMESPACE_PREFIX;
 
 /// Build the canonical inbox namespace for a target agent id.
 /// Returns `"_inbox/<target>"` formatted via the

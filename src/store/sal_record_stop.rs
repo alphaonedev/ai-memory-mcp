@@ -68,7 +68,7 @@ pub fn build_attestation(
     let hash = payload_hash(&attestation_payload(action, issued_by, &ts, scope));
     // `cause_hash = None`: the actuation event stands on its own payload
     // (the record-stop request has no distinct triggering-cause row).
-    let event = SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         hash,
         issued_by.to_string(),
         event_type.to_string(),

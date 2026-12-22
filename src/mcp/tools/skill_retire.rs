@@ -39,7 +39,7 @@ use crate::identity::object_owner::{
     MutationPrincipal, authorize_owner_mutation, funnel as object_funnel, stored_owner_metadata,
 };
 use crate::models::field_names;
-use crate::signed_events::{SignedEvent, append_signed_event_no_tx, event_types, payload_hash};
+use crate::signed_events::{append_signed_event_no_tx, event_types, payload_hash};
 
 // ---------------------------------------------------------------------------
 // Shared by-id retire surfacing helper
@@ -303,7 +303,7 @@ pub fn handle_skill_retire(
         "retired_by": caller,
     });
     let event_bytes = serde_json::to_vec(&event_payload).unwrap_or_default();
-    let event = SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         payload_hash(&event_bytes),
         caller.clone(),
         event_type.to_string(),
@@ -526,7 +526,7 @@ pub fn handle_skill_delete(
         "purged_by": caller,
     });
     let event_bytes = serde_json::to_vec(&event_payload).unwrap_or_default();
-    let event = SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         payload_hash(&event_bytes),
         caller.clone(),
         event_types::SKILL_PURGED.to_string(),

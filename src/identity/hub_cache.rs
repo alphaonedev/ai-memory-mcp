@@ -241,7 +241,7 @@ pub fn events(
                     // already fires.
                     && new.readable_prefixes == entry.readable_prefixes
             }) {
-                events.push(crate::signed_events::SignedEvent::with_daemon_signature(
+                events.push(crate::signed_events::with_daemon_signature(
                     hash.clone(),
                     entry.agent_id.clone(),
                     HUB_REVOKE_EVENT.to_owned(),
@@ -255,7 +255,7 @@ pub fn events(
         if previous.is_some_and(|previous| previous.agents.contains(entry)) {
             continue;
         }
-        events.push(crate::signed_events::SignedEvent::with_daemon_signature(
+        events.push(crate::signed_events::with_daemon_signature(
             hash.clone(),
             entry.agent_id.clone(),
             HUB_ALLOW_EVENT.to_owned(),

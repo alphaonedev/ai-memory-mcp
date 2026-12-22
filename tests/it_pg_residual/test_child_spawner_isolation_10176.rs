@@ -638,6 +638,10 @@ const OTHER_CRATES: &[(&str, &str)] = &[
         "publish=false Wave-0 A2A protocol workspace crate; linted and tested separately under -p ai-memory-a2a and --workspace (#10749)",
     ),
     (
+        "crates/ai-memory-core",
+        "publish=false Wave-1 L0 domain core workspace crate; linted and tested separately under -p ai-memory-core and --workspace (#10749)",
+    ),
+    (
         "crates/ai-memory-ffi",
         "publish=false Stage-A C-ABI FFI workspace crate; linted separately under --workspace (#10749)",
     ),

@@ -740,19 +740,23 @@ fn filtered_series_overflow_collapses_both_labels_9996() {
 #[test]
 fn scope_posture_classes_are_exact_9996() {
     assert_eq!(
-        ScopePosture::of(&PeerOutboundScope::Deny),
+        crate::federation::outbound_scope::policy::scope_posture_of(&PeerOutboundScope::Deny),
         ScopePosture::Unscoped
     );
     assert_eq!(
-        ScopePosture::of(&PeerOutboundScope::all_explicit()),
+        crate::federation::outbound_scope::policy::scope_posture_of(
+            &PeerOutboundScope::all_explicit()
+        ),
         ScopePosture::AllNamespaces
     );
     assert_eq!(
-        ScopePosture::of(&scope(&["team/a", "**"])),
+        crate::federation::outbound_scope::policy::scope_posture_of(&scope(&["team/a", "**"])),
         ScopePosture::AllNamespaces
     );
     assert_eq!(
-        ScopePosture::of(&scope(&[concat!("team/a/", "**")])),
+        crate::federation::outbound_scope::policy::scope_posture_of(&scope(&[concat!(
+            "team/a/", "**"
+        )])),
         ScopePosture::Narrowed
     );
     assert_eq!(ScopePosture::Unscoped.as_str(), "unscoped");

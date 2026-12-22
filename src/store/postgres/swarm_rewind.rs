@@ -137,7 +137,7 @@ impl PostgresStore {
             format!("{action_kind}|{id}|{}", ctx.agent_id).as_bytes(),
         );
         let cause = crate::signed_events::compute_cause_hash(&ctx.agent_id, action_kind, id, id);
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
+        let event = crate::signed_events::with_daemon_signature(
             ph,
             ctx.agent_id.clone(),
             action_kind.to_string(),
@@ -1217,7 +1217,7 @@ impl PostgresStore {
             detail: format!("swarm_rewind audit payload: {e}"),
             sqlstate: None,
         })?;
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
+        let event = crate::signed_events::with_daemon_signature(
             crate::signed_events::payload_hash(&payload),
             ctx.agent_id.clone(),
             crate::signed_events::event_types::SWARM_REWIND.to_string(),

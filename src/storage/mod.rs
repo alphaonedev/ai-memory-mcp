@@ -123,6 +123,7 @@ pub use crate::store::sal_types::require_why_trace_enabled;
 /// funnels (after the negative forget-tombstone probe).
 pub mod admission_hook;
 pub(crate) mod connection;
+pub use connection::sqlite_write_durability;
 mod governance_read;
 // Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_types`.
 #[cfg(feature = "sal-postgres")]

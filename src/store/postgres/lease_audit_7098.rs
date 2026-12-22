@@ -38,7 +38,7 @@ pub(super) async fn append_lease_audit_in_tx(
     holder: &str,
 ) -> Result<PendingAuditAnchor, sqlx::Error> {
     let ts = Utc::now();
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         crate::coordination_audit::coordination_payload_hash(&[action_id, holder]),
         holder.to_string(),
         event_type.to_string(),

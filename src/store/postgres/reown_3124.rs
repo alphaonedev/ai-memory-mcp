@@ -151,7 +151,7 @@ impl PostgresStore {
             namespace.unwrap_or(crate::models::vocab::REOWN_ALL_NAMESPACES_TOKEN),
             &payload,
         );
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
+        let event = crate::signed_events::with_daemon_signature(
             ph,
             ctx.agent_id.clone(),
             action_kind.to_string(),

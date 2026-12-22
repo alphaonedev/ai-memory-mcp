@@ -356,7 +356,7 @@ pub(super) async fn apply_memories(
                     // key on the postgres-path quota-refusal audit row.
                     let _ = crate::signed_events::append_signed_event(
                         &conn.0,
-                        &crate::signed_events::SignedEvent::with_daemon_signature(
+                        &crate::signed_events::with_daemon_signature(
                             crate::signed_events::payload_hash(
                                 format!(
                                     "peer={} agent={} limit={} current={} max={}",

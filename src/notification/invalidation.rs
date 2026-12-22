@@ -63,8 +63,6 @@ use crate::models::ConfidenceSource;
 use crate::models::{Memory, MemoryKind, Tier};
 use anyhow::Result;
 use rusqlite::Connection;
-#[cfg(test)]
-use rusqlite::params;
 use serde_json::json;
 
 /// One namespaced notification row to be written into

@@ -256,7 +256,7 @@ pub fn emit_crypto_erase_attestation(
 ) -> Result<()> {
     let signable = crypto_erase_signable_bytes(memory_id, kind, actor, erased_at);
     let payload_hash = crate::signed_events::payload_hash(&signable);
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         payload_hash,
         actor.to_string(),
         crate::signed_events::event_types::SUBSTRATE_CRYPTO_ERASE.to_string(),

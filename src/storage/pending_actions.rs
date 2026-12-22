@@ -381,7 +381,7 @@ pub(super) fn emit_pending_action_event(
     // procurement-grade tamper-evidence claim on the approval audit
     // trail. Falls back to (None, "unsigned") cleanly when no key
     // is installed (legacy posture).
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         crate::signed_events::payload_hash(&cbor),
         agent_id,
         event_type.to_string(),

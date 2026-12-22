@@ -114,7 +114,7 @@ pub(crate) fn build_coordination_event(
     actor: &str,
     identity_parts: &[&str],
 ) -> crate::signed_events::SignedEvent {
-    crate::signed_events::SignedEvent::with_daemon_signature(
+    crate::signed_events::with_daemon_signature(
         coordination_payload_hash(identity_parts),
         actor.to_string(),
         event_type.to_string(),

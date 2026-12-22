@@ -330,7 +330,7 @@ pub fn emit_export_refusal(
     reason: &str,
 ) -> anyhow::Result<()> {
     use crate::signed_events::{
-        SignedEvent, append_signed_event, event_types::EXPORT_FORBIDDEN_CLASS_REFUSED, payload_hash,
+        append_signed_event, event_types::EXPORT_FORBIDDEN_CLASS_REFUSED, payload_hash,
     };
     let preimage = format!(
         "export-forbidden|class={}|artifact={}|reason={}",
@@ -338,7 +338,7 @@ pub fn emit_export_refusal(
         artifact_path,
         reason
     );
-    let event = SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         payload_hash(preimage.as_bytes()),
         agent_id.to_string(),
         EXPORT_FORBIDDEN_CLASS_REFUSED.to_string(),

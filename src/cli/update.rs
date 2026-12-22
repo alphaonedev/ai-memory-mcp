@@ -264,11 +264,13 @@ pub fn run(
         };
         if json_out {
             let mut receipt = serde_json::to_value(&mem)?;
-            crate::write_receipt::WriteDurability::sqlite(&conn)?.attach(&mut receipt)?;
+            crate::storage::connection::synchronous::sqlite_write_durability(&conn)?
+                .attach(&mut receipt)?;
             crate::embeddings::attach_embed_status(&mut receipt, &embed_status);
             writeln!(out.stdout, "{}", serde_json::to_string(&receipt)?)?;
         } else {
-            let durability = crate::write_receipt::WriteDurability::sqlite(&conn)?;
+            let durability =
+                crate::storage::connection::synchronous::sqlite_write_durability(&conn)?;
             writeln!(
                 out.stdout,
                 "updated: {} [{}] {durability}",

@@ -729,7 +729,7 @@ pub(crate) fn emit_trip_audit_sqlite_with<E: std::fmt::Display>(
     let Ok(bytes) = serde_json::to_vec(&payload) else {
         return;
     };
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         crate::signed_events::payload_hash(&bytes),
         "system:swarm-guard".to_string(),
         crate::signed_events::event_types::SWARM_CIRCUIT_BREAKER_TRIPPED.to_string(),

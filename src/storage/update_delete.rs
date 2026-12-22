@@ -466,7 +466,7 @@ pub(crate) fn sever_namespace_standards(conn: &Connection, id: &str) -> Result<u
     // rollback (mirrors the #3290 ordering).
     let signable = namespace_standard_severed_signable_bytes(id, &severed, &now);
     let payload_hash = crate::signed_events::payload_hash(&signable);
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         payload_hash,
         crate::identity::sentinels::DAEMON_PRINCIPAL.to_string(),
         crate::signed_events::event_types::SUBSTRATE_NAMESPACE_STANDARD_SEVERED.to_string(),

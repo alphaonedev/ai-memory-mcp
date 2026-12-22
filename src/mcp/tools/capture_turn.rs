@@ -219,7 +219,7 @@ fn handle_capture_turn_inner(
     auto_index: bool,
 ) -> anyhow::Result<Value> {
     let mut receipt = capture_turn_write(conn, params, caller_agent_id, auto_index)?;
-    crate::write_receipt::WriteDurability::sqlite(conn)?.attach(&mut receipt)?;
+    crate::storage::connection::synchronous::sqlite_write_durability(conn)?.attach(&mut receipt)?;
     Ok(receipt)
 }
 

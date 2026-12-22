@@ -484,7 +484,7 @@ pub(crate) async fn evict_tombstone_and_erase_in_tx(
             .filter(|s| !s.is_empty())
             .unwrap_or(crate::models::vocab::CRYPTO_ERASE_ACTOR_SUBSTRATE);
         let signable = crate::store::sal_types::crypto_erase_signable_bytes(id, kind, actor, &ts);
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
+        let event = crate::signed_events::with_daemon_signature(
             crate::signed_events::payload_hash(&signable),
             actor.to_string(),
             crate::signed_events::event_types::SUBSTRATE_CRYPTO_ERASE.to_string(),
@@ -658,7 +658,7 @@ pub(crate) async fn emit_pending_action_event_in_tx(
     // The audit row's `agent_id` is the decision ACTOR. (The sqlite twin
     // additionally maps the requester-less `pending_action.timed_out` path to
     // the requester; that emit has no postgres caller yet.)
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         crate::signed_events::payload_hash(&cbor),
         decided_by,
         event_type.to_string(),

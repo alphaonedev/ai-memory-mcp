@@ -22,7 +22,7 @@ use sqlx::Row as _;
 use super::{
     PgSignedEventInsert, PostgresStore, pg_append_signed_event_with_chain_in_tx, to_store_err,
 };
-use crate::signed_events::{SignedEvent, event_types, payload_hash};
+use crate::signed_events::{event_types, payload_hash};
 use crate::store::sal_attest::{
     RaiseLinkAttestError, RaiseLinkAttestOutcome, RaiseLinkAttestRequest, RaiseLinkTestFault,
     StoredLinkSnapshot, evaluate_link_raise_candidate,
@@ -185,7 +185,7 @@ impl PostgresStore {
         };
         let now_dt = Utc::now();
         let now_str = now_dt.to_rfc3339();
-        let event = SignedEvent::with_daemon_signature(
+        let event = crate::signed_events::with_daemon_signature(
             payload_hash(&eval.preimage),
             actor,
             event_types::LINK_ATTEST_RAISED.to_string(),

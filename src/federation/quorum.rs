@@ -79,6 +79,12 @@ impl QuorumNotMetPayload {
                 needed: 0,
                 reason: format!("local_write_failed:{detail}"),
             },
+            _ => Self {
+                error: QUORUM_NOT_MET,
+                got: 0,
+                needed: 0,
+                reason: "unknown_quorum_error".to_string(),
+            },
         }
     }
 }

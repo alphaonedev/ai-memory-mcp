@@ -813,15 +813,13 @@ pub fn filtered_series() -> Vec<FilteredSeries> {
 
 pub use crate::models::peer_posture::{PeerScopeRow, ScopePosture};
 
-impl ScopePosture {
-    /// The class of `scope`.
-    #[must_use]
-    pub fn of(scope: &PeerOutboundScope) -> Self {
-        match scope {
-            PeerOutboundScope::Deny => Self::Unscoped,
-            s if s.is_all() => Self::AllNamespaces,
-            PeerOutboundScope::Namespaces(_) => Self::Narrowed,
-        }
+/// The class of `scope`.
+#[must_use]
+pub fn scope_posture_of(scope: &PeerOutboundScope) -> ScopePosture {
+    match scope {
+        PeerOutboundScope::Deny => ScopePosture::Unscoped,
+        s if s.is_all() => ScopePosture::AllNamespaces,
+        PeerOutboundScope::Namespaces(_) => ScopePosture::Narrowed,
     }
 }
 
@@ -841,7 +839,7 @@ pub fn record_boot_scopes<'a>(
     let mut rows = Vec::new();
     for (peer_id, url, scope) in peers {
         let peer_id = peer_id.to_string();
-        let posture = ScopePosture::of(scope);
+        let posture = scope_posture_of(scope);
         if posture == ScopePosture::Unscoped {
             let shown = crate::url_display::url_origin_and_path(url);
             let shown = shown.as_str();

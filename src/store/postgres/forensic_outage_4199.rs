@@ -57,7 +57,7 @@ impl PostgresStore {
             return Ok(false);
         }
         let ts = chrono::Utc::now();
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
+        let event = crate::signed_events::with_daemon_signature(
             key,
             crate::identity::sentinels::DAEMON_PRINCIPAL.to_string(),
             FORENSIC_SINK_UNAVAILABLE.to_string(),

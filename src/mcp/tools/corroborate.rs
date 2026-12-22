@@ -208,7 +208,7 @@ pub fn handle_corroborate(
         "promoted": outcome.promoted,
         (crate::corroboration::CORROBORATION_METADATA_KEY): outcome.record,
     });
-    crate::write_receipt::WriteDurability::sqlite(conn)
+    crate::storage::connection::synchronous::sqlite_write_durability(conn)
         .and_then(|durability| durability.attach(&mut receipt))
         .map_err(|err| {
             tracing::error!(

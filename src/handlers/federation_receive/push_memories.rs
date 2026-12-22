@@ -385,7 +385,7 @@ pub(super) fn apply_inbound_memories(
                     // refusal audit row with the daemon's installed
                     // signing key when one is available. Pre-#1099 the
                     // row always landed unsigned.
-                    &crate::signed_events::SignedEvent::with_daemon_signature(
+                    &crate::signed_events::with_daemon_signature(
                         crate::signed_events::payload_hash(
                             format!(
                                 "peer={} agent={} limit={} current={} max={}",

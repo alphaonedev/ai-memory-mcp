@@ -82,9 +82,7 @@ use std::sync::OnceLock;
 use anyhow::Result;
 use rusqlite::Connection;
 
-use crate::signed_events::{
-    SignedEvent, append_signed_event, event_types::PROCESS_SPAWN_AUDITED, payload_hash,
-};
+use crate::signed_events::{append_signed_event, event_types::PROCESS_SPAWN_AUDITED, payload_hash};
 
 // ---------------------------------------------------------------------------
 // Caller-identity SSOT (M-DOCUMENTED-MAGIC). Each spawn site passes its own
@@ -201,7 +199,7 @@ fn argv0_lossy(program: &OsStr) -> String {
 /// sqlite failure). Callers treat the emission as best-effort and WARN on
 /// error rather than failing the spawn (M-PANIC-IS-STOP: audit never blocks).
 pub fn emit_spawn_audit(conn: &Connection, argv0: &str, caller: &str) -> Result<()> {
-    let event = SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         spawn_audit_payload_hash(argv0, caller),
         crate::identity::sentinels::DAEMON_PRINCIPAL.to_string(),
         PROCESS_SPAWN_AUDITED.to_string(),

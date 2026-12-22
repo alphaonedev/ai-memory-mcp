@@ -173,7 +173,7 @@ impl SqliteStore {
                 id,
                 &format!("{id}|{old_kind}|{new_kind_str}"),
             );
-            let event = crate::signed_events::SignedEvent::with_daemon_signature(
+            let event = crate::signed_events::with_daemon_signature(
                 ph,
                 ctx.agent_id.clone(),
                 action_kind.to_string(),

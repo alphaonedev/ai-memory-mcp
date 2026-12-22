@@ -13,7 +13,8 @@ use super::migrations::{SCHEMA, migrate};
 use super::schema_guard::{BACKEND_SQLITE, SchemaBehindReadOnly, SchemaStamp};
 
 mod pragmas_and_triggers;
-mod synchronous;
+pub(crate) mod synchronous;
+pub use self::synchronous::sqlite_write_durability;
 mod write_txn;
 
 pub use self::pragmas_and_triggers::SQL_FN_RFC3339_EPOCH_MICROS;

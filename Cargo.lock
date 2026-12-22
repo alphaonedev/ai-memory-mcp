@@ -61,6 +61,7 @@ version = "1.0.2"
 dependencies = [
  "ai-memory",
  "ai-memory-a2a",
+ "ai-memory-core",
  "ai-memory-ffi",
  "ai-memory-test-support",
  "anyhow",
@@ -146,6 +147,34 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "ai-memory-core"
+version = "1.0.2"
+dependencies = [
+ "ai-memory-test-support",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "blake3",
+ "chrono",
+ "ed25519-dalek",
+ "hex",
+ "libc",
+ "proptest",
+ "reqwest",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "tempfile",
+ "tiktoken-rs",
+ "tokio",
  "tracing",
  "uuid",
 ]
