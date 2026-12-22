@@ -38,6 +38,7 @@ pub mod owner_stamp;
 pub mod page_limits;
 pub mod peer_posture;
 pub(crate) mod protocol_names;
+pub mod pubkey;
 pub mod pubkey_history;
 pub mod recall_filters;
 pub mod recall_request;
