@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 
 macro_rules! fed_path {
     ($sub:literal) => {
-        concat!("src/federation/", $sub)
+        concat!("crates/ai-memory-federation/src/", $sub)
     };
 }
 
@@ -84,7 +84,7 @@ const SCANNED_FILES: &[&str] = &[
     "crates/ai-memory-security/src/config_redact.rs",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
-    fed_path!("mod.rs"),
+    fed_path!("lib.rs"),
     fed_path!("config.rs"),
     fed_path!("constants.rs"),
     fed_path!("embedding.rs"),
@@ -146,7 +146,7 @@ const SCANNED_FILES: &[&str] = &[
 /// lane: it needs a classification ruling on `token` / `credential` first.
 const CLASS_ROOTS: &[&str] = &[
     "src/cli",
-    "src/federation",
+    "crates/ai-memory-federation/src",
     LIFTED_FED_MODEL_DTO,
     LIFTED_FED_SQLITE_HELPERS,
     LIFTED_FED_STORE_HELPERS,
@@ -166,7 +166,7 @@ const CLASS_ROOTS: &[&str] = &[
 /// content assertion.
 const STRICT_LEAK_ECHO_ROOTS: &[&str] = &[
     "src/cli/",
-    "src/federation/",
+    "crates/ai-memory-federation/src/",
     LIFTED_FED_MODEL_DTO,
     LIFTED_FED_SQLITE_HELPERS,
     LIFTED_FED_STORE_HELPERS,
@@ -369,12 +369,12 @@ const NON_SECRET_WHOLE_NAMES: &[(&str, &str)] = &[(
 /// secret-named segment after it (`cred.private_key`) still taints.
 const NON_SECRET_SCOPED_NAMES: &[(&str, &str, &str)] = &[
     (
-        "src/federation/identity/",
+        "crates/ai-memory-federation/src/identity/",
         "cred",
         "FederationCredential: the public signed claim set (subject id, pubkey, issuer, validity)",
     ),
     (
-        "src/federation/identity/",
+        "crates/ai-memory-federation/src/identity/",
         "credential",
         "SignedCredential::credential(): the public FederationCredential claim set",
     ),
@@ -1758,7 +1758,7 @@ sibling_cell!(
     cleartext_msgs_sibling_daemon_runtime,
     "src/daemon_runtime.rs"
 );
-sibling_cell!(cleartext_msgs_sibling_federation_mod, fed_path!("mod.rs"));
+sibling_cell!(cleartext_msgs_sibling_federation_mod, fed_path!("lib.rs"));
 sibling_cell!(
     cleartext_msgs_sibling_federation_config,
     fed_path!("config.rs")
@@ -2464,7 +2464,7 @@ const PROBE_ROWS: &[ProbeRow] = &[
     },
     ProbeRow {
         id: "Y-6 scoped whole name clears only its root",
-        rel: "src/federation/identity/issuer.rs",
+        rel: "crates/ai-memory-federation/src/identity/issuer.rs",
         src: r#"assert_eq!(cred.issuer_id, "root");"#,
         want: &[],
     },
@@ -2476,10 +2476,10 @@ const PROBE_ROWS: &[ProbeRow] = &[
     },
     ProbeRow {
         id: "Y-6 scoped whole name keeps a later secret segment",
-        rel: "src/federation/identity/issuer.rs",
+        rel: "crates/ai-memory-federation/src/identity/issuer.rs",
         src: "assert_eq!(cred.private_key, k);",
         want: &[
-            "src/federation/identity/issuer.rs:1: `assert_eq!` operand renders secret-valued `private_key`",
+            "crates/ai-memory-federation/src/identity/issuer.rs:1: `assert_eq!` operand renders secret-valued `private_key`",
         ],
     },
     ProbeRow {

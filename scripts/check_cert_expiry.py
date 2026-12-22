@@ -485,6 +485,7 @@ def is_watched_path(path):
     """True iff `path` is on the section 7 federation-wire surface."""
     return (
         path == "src/federation"
+        or path == "src/federation.rs"
         or path.startswith("src/federation/")
         or path in _FED_LIFTED_PATHS
         or path in _SEC_MODEL_WATCH_PATHS

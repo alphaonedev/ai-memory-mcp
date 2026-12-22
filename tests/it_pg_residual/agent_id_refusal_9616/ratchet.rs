@@ -123,7 +123,7 @@ macro_rules! handlers_test_allow {
 /// Every permitted site. Anything not granted here is refused.
 macro_rules! fed_receive_path {
     ($leaf:literal) => {
-        concat!("src/federation/receive/", $leaf)
+        concat!("crates/ai-memory-federation/src/receive/", $leaf)
     };
 }
 
@@ -310,7 +310,7 @@ const ALLOW: &[Allow] = &[
         "outbound request header write extracted from daemon_runtime.rs",
     ),
     allow(
-        "src/federation/sync_daemon_push.rs",
+        "crates/ai-memory-federation/src/sync_daemon_push.rs",
         HeaderName,
         Exactly(1),
         "outbound federation push request header write",

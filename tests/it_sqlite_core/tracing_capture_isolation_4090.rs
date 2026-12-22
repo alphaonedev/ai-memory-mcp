@@ -78,7 +78,7 @@ const HELPERS: &[(&str, &str)] = &[
 /// lands the entry is stale and the census fails (#4327), so the landing unit
 /// must remove it in the same change.
 const PENDING: &[(&str, &str, &str)] = &[(
-    "src/federation/tests/quorum_broadcast.rs",
+    "crates/ai-memory-federation/src/tests/quorum_broadcast.rs",
     "broadcast_emits_entry_line_log_for_track_d_grep",
     "#4088 guard f57aa7e05 rides the lane A federation-wire batch (a watched \
      cert path, not editable outside that batch)",

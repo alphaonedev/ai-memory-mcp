@@ -87,6 +87,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "d44ee9d250790f9ba5d9b1ef45fcc0f0",
         "5ddeda4237f3b9488b1896dbf7e7fe76",
     ]),
+    ("crates/ai-memory-federation/src/receive_auth/flags.rs", &[
+        "0a633fb06134cf7fa0bf2f520f3b8506",
+        "7dacaf18abaacd3b8a52ae842d956caa",
+    ]),
     ("crates/ai-memory-ml/src/embeddings.rs", &[
         "4841b47f2ad5c2249e6508c91f98d959",
         "674acfab181c37667143d69af4092519",
@@ -1130,9 +1134,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("src/failure_hook_tests/mod.rs", &[
         "124f2f498ed99de31d940f972a9aa885",
     ]),
-    ("src/federation/receive_auth/flags.rs", &[
-        "0a633fb06134cf7fa0bf2f520f3b8506",
-        "7dacaf18abaacd3b8a52ae842d956caa",
+    ("src/federation_root_tests/shared_source_tests.rs", &[
+        "d7307c0cf7f95e3156f3d20a4cac8865",
+        "fc509c5a02d92b966a8ed9593f6c40ae",
+        "a62a2350bcb7dd91822851cccef452a8",
     ]),
     ("src/handlers/federation_receive/tests/mod.rs", &[
         "bf510efd058236c0fd26da3415fbd32b",

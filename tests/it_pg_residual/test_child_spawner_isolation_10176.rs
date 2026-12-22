@@ -645,6 +645,10 @@ const OTHER_CRATES: &[(&str, &str)] = &[
         "publish=false Wave-1 L0 domain core workspace crate; linted and tested separately under -p ai-memory-core and --workspace (#10749)",
     ),
     (
+        "crates/ai-memory-federation",
+        "publish=false Wave-5a L4a federation workspace crate; linted and tested separately under -p ai-memory-federation and --workspace (#10749)",
+    ),
+    (
         "crates/ai-memory-ffi",
         "publish=false Stage-A C-ABI FFI workspace crate; linted separately under --workspace (#10749)",
     ),

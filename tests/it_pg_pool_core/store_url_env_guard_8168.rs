@@ -4913,7 +4913,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/handlers/federation_signing_check.rs",
         "BUNDLE",
-        "type=948eda2d src::federation::identity::trust_bundle::TrustBundle=64fb7356",
+        "type=948eda2d crates/ai-memory-federation/src::identity::trust_bundle::TrustBundle=64fb7356",
         r#"Foreign { root: "ed25519_dalek", name: "VerifyingKey" }"#,
         "a TrustBundle whose only foreign leaf is an ed25519 VerifyingKey (key bytes)",
     ),
@@ -7169,27 +7169,57 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "REG",
     ),
     ("crates/ai-memory-store-sqlite/src/erasure/mod.rs", "LOCK"),
-    ("src/federation/freshness.rs", "LOOPS"),
-    ("src/federation/freshness.rs", "TABLE"),
-    ("src/federation/identity/outbound.rs", "GLOBAL"),
-    ("src/federation/identity/resolver.rs", "M"),
-    ("src/federation/outbound_scope/policy.rs", "BOOT_SCOPE_ROWS"),
-    ("src/federation/outbound_scope/policy.rs", "FILTERED_SERIES"),
-    ("src/federation/outbound_scope_serve.rs", "PULL_INDEX_CACHE"),
-    ("src/federation/peer_attestation.rs", "ENV_GUARD"),
-    ("src/federation/peer_posture.rs", "BOOT_REPORT"),
-    (concat!("src", "/federation/peer_reputation.rs"), "TRACKER"),
-    ("src/federation/pull_cursor.rs", "HOLD_STALLS"),
-    ("src/federation/push_dlq/tests.rs", "LOCK"),
-    ("src/federation/push_dlq_cap.rs", "CAP_REFUSALS"),
+    ("crates/ai-memory-federation/src/freshness.rs", "LOOPS"),
+    ("crates/ai-memory-federation/src/freshness.rs", "TABLE"),
     (
-        concat!("src", "/federation/rewind_intent.rs"),
+        "crates/ai-memory-federation/src/identity/outbound.rs",
+        "GLOBAL",
+    ),
+    ("crates/ai-memory-federation/src/identity/resolver.rs", "M"),
+    (
+        "crates/ai-memory-federation/src/outbound_scope/policy.rs",
+        "BOOT_SCOPE_ROWS",
+    ),
+    (
+        "crates/ai-memory-federation/src/outbound_scope/policy.rs",
+        "FILTERED_SERIES",
+    ),
+    (
+        "crates/ai-memory-federation/src/outbound_scope_serve.rs",
+        "PULL_INDEX_CACHE",
+    ),
+    (
+        "crates/ai-memory-federation/src/peer_attestation.rs",
+        "ENV_GUARD",
+    ),
+    (
+        "crates/ai-memory-federation/src/peer_posture.rs",
+        "BOOT_REPORT",
+    ),
+    (
+        "crates/ai-memory-federation/src/peer_reputation.rs",
+        "TRACKER",
+    ),
+    (
+        "crates/ai-memory-federation/src/pull_cursor.rs",
+        "HOLD_STALLS",
+    ),
+    ("crates/ai-memory-federation/src/push_dlq/tests.rs", "LOCK"),
+    (
+        "crates/ai-memory-federation/src/push_dlq_cap.rs",
+        "CAP_REFUSALS",
+    ),
+    (
+        "crates/ai-memory-federation/src/rewind_intent.rs",
         "FLEET_CONTROL_STATE",
     ),
-    ("src/federation/signing.rs", "M"),
-    ("src/federation/sync_daemon_push.rs", "RESCAN"),
+    ("crates/ai-memory-federation/src/signing.rs", "M"),
     (
-        concat!("src", "/federation/sync_daemon_push.rs"),
+        "crates/ai-memory-federation/src/sync_daemon_push.rs",
+        "RESCAN",
+    ),
+    (
+        "crates/ai-memory-federation/src/sync_daemon_push.rs",
         "TIE_CURSORS",
     ),
     (

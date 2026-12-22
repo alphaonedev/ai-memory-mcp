@@ -98,9 +98,9 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
         "temp-dir-then-rename erasure bundle publish: writes shard and manifest inside unique tmp_dir, fsyncs both + tmp_dir, then renames dir (src/erasure/store.rs:420,431)",
     ),
     (
-        "src/federation/erasure_outbox.rs",
+        "crates/ai-memory-federation/src/erasure_outbox.rs",
         1,
-        "erasure-outbox drainability marker sidecar write (src/federation/erasure_outbox.rs:246; reported to conductor)",
+        "erasure-outbox drainability marker sidecar write (crates/ai-memory-federation/src/erasure_outbox.rs:246; reported to conductor)",
     ),
     (
         "src/forensic/bundle.rs",

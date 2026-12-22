@@ -669,9 +669,18 @@ fn verify_matches_the_base_verdicts_10116() {
 /// `.codegraph`, `node_modules` (build and scratch output, never source).
 const VERIFY_COLLECT_SITES_10116: &[(&str, [usize; 4])] = &[
     // Federation wire envelopes carry `Attestation` fields (never a verify-path row read).
-    ("src/federation/pull_cursor.rs", [0, 0, 2, 0]),
-    ("src/federation/receive/legacy.rs", [0, 0, 1, 0]),
-    ("src/federation/receive/sal.rs", [0, 0, 2, 0]),
+    (
+        "crates/ai-memory-federation/src/pull_cursor.rs",
+        [0, 0, 2, 0],
+    ),
+    (
+        "crates/ai-memory-federation/src/receive/legacy.rs",
+        [0, 0, 1, 0],
+    ),
+    (
+        "crates/ai-memory-federation/src/receive/sal.rs",
+        [0, 0, 2, 0],
+    ),
     // The `VerifyInput` slices, imports and tag or key `collect`s (no row read).
     ("src/storage/row_attest/mod.rs", [0, 0, 4, 4]),
     // `SealRecord::of` takes a slice; one `collect` parses a seal line.

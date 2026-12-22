@@ -123,8 +123,9 @@ fn hooks_executor_invokes_wire_check_before_command_spawn() {
 fn federation_sync_invokes_wire_check_before_peer_post() {
     let sync_dir = pathpin::pin_rs_root(
         Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates")
+            .join("ai-memory-federation")
             .join("src")
-            .join("federation")
             .join("sync"),
         5,
     );

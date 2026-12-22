@@ -61,7 +61,10 @@ fn collect_production_sources(dir: &Path, out: &mut Vec<String>) {
         if path.is_dir() {
             // The broadcast fns are DEFINED in src/federation/ and unit-tested
             // in src/federation/mod.rs — neither is a production caller.
-            if path.file_name().is_some_and(|n| n == "federation") {
+            if path
+                .file_name()
+                .is_some_and(|n| n == "federation" || n == "federation_root_tests")
+            {
                 continue;
             }
             collect_production_sources(&path, out);
@@ -81,8 +84,9 @@ fn collect_production_sources(dir: &Path, out: &mut Vec<String>) {
 fn issue_2391_every_broadcast_quorum_fn_has_a_production_caller() {
     let sync_dir = pathpin::pin_rs_root(
         Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates")
+            .join("ai-memory-federation")
             .join("src")
-            .join("federation")
             .join("sync"),
         5,
     );
