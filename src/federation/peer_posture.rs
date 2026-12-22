@@ -22,17 +22,6 @@ fn observation_from_present(present: bool) -> Observation {
     }
 }
 
-impl Report {
-    /// Boot and diagnostics share the refusal for incomplete asi-hard
-    /// observations, including when a usable allowlist itself is present.
-    #[must_use]
-    pub(crate) fn refuses_boot(&self) -> bool {
-        self.verdict == Verdict::Refused
-            || (self.security_posture == SecurityPosture::AsiHard.as_str()
-                && !self.observation_errors.is_empty())
-    }
-}
-
 /// Evaluate supplied facts without reading or changing process state.
 #[must_use]
 pub fn evaluate(

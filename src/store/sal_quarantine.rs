@@ -266,7 +266,7 @@ pub(crate) fn build_decontaminate_signed_event(
         }
         return Ok((event, op_key.signer_key_id(), true));
     }
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         payload_hash,
         agent_id,
         kind.to_string(),

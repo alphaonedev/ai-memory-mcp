@@ -249,6 +249,7 @@ mod sqlite_integrity_call_site_gate_3510;
 )]
 mod sqlite_store_wal_pool_concurrency_10749;
 mod sqlite_write_txn_immediate_gate_5084;
+mod stop_signal_tests;
 mod storage_chain_fbl;
 #[allow(clippy::needless_update)]
 #[allow(

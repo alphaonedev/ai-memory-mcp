@@ -95,6 +95,7 @@ pub mod promote;
 /// in the same transaction as the state change.
 pub mod quarantine;
 pub mod recall;
+pub use recall::recall_request_from_cli_args;
 /// v0.8.0 #1709/#1720 WS-B B2 — `ai-memory reown` subcommand. Rewrite
 /// the `metadata.agent_id` ownership stamp on a namespace's memories
 /// BEFORE enabling `scope=private` visibility filtering (avoids

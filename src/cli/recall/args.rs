@@ -134,52 +134,52 @@ pub struct RecallArgs {
     pub min_score: Option<f64>,
 }
 
-impl crate::models::recall_request::RecallRequest {
-    /// CLI surface: marshal a [`RecallArgs`] (clap-derived) into the
-    /// canonical DTO.
-    #[must_use]
-    pub fn from_cli_args(args: &RecallArgs) -> Self {
-        Self {
-            context: args.context.clone(),
-            namespace: args.namespace.clone(),
-            limit: i64::try_from(args.limit).ok(),
-            tags: args.tags.clone(),
-            since: args.since.clone(),
-            until: args.until.clone(),
-            valid_at: args.valid_at.clone(),
-            as_agent: args.as_agent.clone(),
-            budget_tokens: args.budget_tokens.and_then(|v| i64::try_from(v).ok()),
-            context_tokens: args.context_tokens.clone(),
-            session_default: Some(args.session_default),
-            // v0.7.0 #1257 — CLI parity for the session_id boost
-            // (#518). Pre-#1257 this was hard-coded to `None`, so
-            // a CLI caller could not reach the in-session ring
-            // rerank boost even though MCP / HTTP callers could.
-            session_id: args.session_id.clone(),
-            include_archived: Some(args.include_archived),
-            has_citations: Some(args.has_citations),
-            source_uri_prefix: args.source_uri_prefix.clone(),
-            kinds: args
-                .kind
-                .as_deref()
-                .map(|s| crate::models::recall_request::KindsFilter::Csv(s.to_string())),
-            // v0.7.0 #1098 — CLI parity for the 3 recall flags that
-            // landed on MCP / HTTP at RC. Pre-#1098 these were hard-
-            // coded to `None`, so a CLI caller could not reach the
-            // confidence-tier filter, the verbose-provenance
-            // decoration, or the `toon` response format selector
-            // even though MCP / HTTP callers could.
-            confidence_tier: args.confidence_tier.clone(),
-            verbose_provenance: Some(args.verbose_provenance),
-            // The CLI clap parser supplies a default of `"human"` so
-            // the field is never literally absent at this point;
-            // marshal it through unchanged so the downstream DTO
-            // honours an explicit `--format json` / `--format toon`.
-            format: Some(args.format.clone()),
-            // #3171 — MCP-only read-governance actor; the CLI resolves its
-            // caller from the environment, never from an argument.
-            agent_id: None,
-            min_score: args.min_score,
-        }
+/// CLI surface: marshal a [`RecallArgs`] (clap-derived) into the
+/// canonical DTO.
+#[must_use]
+pub fn recall_request_from_cli_args(
+    args: &RecallArgs,
+) -> crate::models::recall_request::RecallRequest {
+    crate::models::recall_request::RecallRequest {
+        context: args.context.clone(),
+        namespace: args.namespace.clone(),
+        limit: i64::try_from(args.limit).ok(),
+        tags: args.tags.clone(),
+        since: args.since.clone(),
+        until: args.until.clone(),
+        valid_at: args.valid_at.clone(),
+        as_agent: args.as_agent.clone(),
+        budget_tokens: args.budget_tokens.and_then(|v| i64::try_from(v).ok()),
+        context_tokens: args.context_tokens.clone(),
+        session_default: Some(args.session_default),
+        // v0.7.0 #1257 — CLI parity for the session_id boost
+        // (#518). Pre-#1257 this was hard-coded to `None`, so
+        // a CLI caller could not reach the in-session ring
+        // rerank boost even though MCP / HTTP callers could.
+        session_id: args.session_id.clone(),
+        include_archived: Some(args.include_archived),
+        has_citations: Some(args.has_citations),
+        source_uri_prefix: args.source_uri_prefix.clone(),
+        kinds: args
+            .kind
+            .as_deref()
+            .map(|s| crate::models::recall_request::KindsFilter::Csv(s.to_string())),
+        // v0.7.0 #1098 — CLI parity for the 3 recall flags that
+        // landed on MCP / HTTP at RC. Pre-#1098 these were hard-
+        // coded to `None`, so a CLI caller could not reach the
+        // confidence-tier filter, the verbose-provenance
+        // decoration, or the `toon` response format selector
+        // even though MCP / HTTP callers could.
+        confidence_tier: args.confidence_tier.clone(),
+        verbose_provenance: Some(args.verbose_provenance),
+        // The CLI clap parser supplies a default of `"human"` so
+        // the field is never literally absent at this point;
+        // marshal it through unchanged so the downstream DTO
+        // honours an explicit `--format json` / `--format toon`.
+        format: Some(args.format.clone()),
+        // #3171 — MCP-only read-governance actor; the CLI resolves its
+        // caller from the environment, never from an argument.
+        agent_id: None,
+        min_score: args.min_score,
     }
 }

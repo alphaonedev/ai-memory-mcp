@@ -15,7 +15,7 @@ use ai_memory::models::crdt_merge::{
     NODE_LOCAL_LIFECYCLE_STATES, merge_memory, normalise_inbound_node_local_overlay,
 };
 use ai_memory::models::namespace::GovernanceLevel;
-use ai_memory::models::recall_request::{KindsFilter, RecallRequest};
+use ai_memory::models::recall_request::KindsFilter;
 use ai_memory::models::{
     ConfidenceSource, CreateMemory, GovernanceDecision, GovernedAction, LifecycleState, Memory,
     MemoryKind, Tier, UpdateMemory,
@@ -135,7 +135,7 @@ fn from_cli_args_round_trips_all_fields() {
         session_id: Some("sess-1".to_string()),
         min_score: Some(0.35),
     };
-    let req = RecallRequest::from_cli_args(&cli_args);
+    let req = ai_memory::cli::recall_request_from_cli_args(&cli_args);
     assert_eq!(req.context, "hello");
     assert_eq!(req.namespace.as_deref(), Some("ns"));
     assert_eq!(req.limit, Some(7));

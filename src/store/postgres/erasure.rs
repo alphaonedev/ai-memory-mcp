@@ -136,7 +136,7 @@ pub(super) async fn pg_sever_namespace_standards_in_tx(
     let signable =
         crate::models::sal_pure::namespace_standard_severed_signable_bytes(id, &severed, &now_str);
     let payload_hash = crate::signed_events::payload_hash(&signable);
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         payload_hash,
         crate::identity::sentinels::DAEMON_PRINCIPAL.to_string(),
         crate::signed_events::event_types::SUBSTRATE_NAMESPACE_STANDARD_SEVERED.to_string(),
@@ -282,7 +282,7 @@ pub(super) async fn pg_tombstone_and_erase_in_tx(
     let erase_signable =
         crate::store::sal_types::crypto_erase_signable_bytes(id, kind, actor, &now_str);
     let ph = crate::signed_events::payload_hash(&erase_signable);
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         ph,
         actor.to_string(),
         crate::signed_events::event_types::SUBSTRATE_CRYPTO_ERASE.to_string(),

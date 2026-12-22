@@ -197,9 +197,7 @@ pub(super) fn emit_forensic_sink_unavailable_on(
     err: &ForensicTailUnreadable,
     day: &str,
 ) -> Result<bool> {
-    use crate::signed_events::{
-        SignedEvent, append_signed_event, event_types::FORENSIC_SINK_UNAVAILABLE,
-    };
+    use crate::signed_events::{append_signed_event, event_types::FORENSIC_SINK_UNAVAILABLE};
     use rusqlite::OptionalExtension;
     let hash = forensic_outage_key(err, day);
     let newest: Option<Vec<u8>> = conn
@@ -214,7 +212,7 @@ pub(super) fn emit_forensic_sink_unavailable_on(
     if is_duplicate_forensic_outage(newest.as_deref(), &hash) {
         return Ok(false);
     }
-    let event = SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         hash,
         crate::identity::sentinels::DAEMON_PRINCIPAL.to_string(),
         FORENSIC_SINK_UNAVAILABLE.to_string(),

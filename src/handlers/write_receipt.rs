@@ -114,5 +114,6 @@ async fn local(app: &AppState, writer: WriterConnection) -> Result<WriteDurabili
         "active backend durability is unavailable"
     );
     let db = app.db.lock().await;
-    WriteDurability::sqlite(&db.0).context("read active SQLite durability")
+    crate::storage::connection::synchronous::sqlite_write_durability(&db.0)
+        .context("read active SQLite durability")
 }

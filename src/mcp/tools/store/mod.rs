@@ -533,7 +533,7 @@ pub(crate) fn handle_store(
         crate::storage::swarm_guard_stop::emit_trip_audit_sqlite(conn, &snap);
     }
     if federation_forward_url.is_none() {
-        crate::write_receipt::WriteDurability::sqlite(conn)
+        crate::storage::connection::synchronous::sqlite_write_durability(conn)
             .and_then(|durability| durability.attach(&mut receipt))
             .map_err(|error| crate::mcp::error_text::mcp_foreign_err("attach", error))?;
     }

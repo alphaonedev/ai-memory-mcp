@@ -1223,7 +1223,7 @@ fn reachable_sources() -> Vec<PathBuf> {
     let base = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = vec![
         base.join("src/cli/wake_hub.rs"),
-        base.join("src/stop_signal.rs"),
+        base.join("crates/ai-memory-core/src/stop_signal.rs"),
     ];
     let mut hub: Vec<PathBuf> = std::fs::read_dir(base.join("src/wake_hub"))
         .expect("list src/wake_hub")

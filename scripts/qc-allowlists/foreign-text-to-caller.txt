@@ -46,7 +46,7 @@
 # ---- #3713 — MCP tool errors (mcp-error / rpc-error / memory-error under src/mcp) (0 keys; closed) ----
 
 # ---- #3707 — HTTP handler JSON bodies (http-body) + errors.rs From<...> (memory-error) (44 keys) ----
-src/errors.rs:from:memory-error:db=pending:#3707
+crates/ai-memory-core/src/errors.rs:from:memory-error:db=pending:#3707
 src/handlers/capture_turn.rs:capture_turn_write:http-body:db=pending:#3707
 src/handlers/errors.rs:attested_write_admission_response:http-body:db=pending:#3707
 src/handlers/hook_subscribers.rs:clear_namespace_standard_inner:http-body:db=pending:#3707

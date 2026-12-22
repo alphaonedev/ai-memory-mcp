@@ -129,7 +129,8 @@ pub fn enforce(
             // function and its many callers — out of scope for K4.
             // Tracked for a follow-up; the K10 surface remains correct
             // because HTTP/MCP rows DO fire the event.
-            let durability = crate::write_receipt::WriteDurability::sqlite(conn)?;
+            let durability =
+                crate::storage::connection::synchronous::sqlite_write_durability(conn)?;
             if json_out {
                 let mut payload_obj = serde_json::json!({
                     "status": "pending",

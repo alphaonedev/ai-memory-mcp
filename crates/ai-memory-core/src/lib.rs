@@ -1,0 +1,53 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! L0 pure domain models, DTOs, errors, validation, visibility, profiles,
+//! receipts, and leaf utilities for `ai-memory` (#10749 Phase 3C Wave 1).
+
+#![forbid(unsafe_code)]
+// Match root `src/lib.rs` while L0 modules carry pre-existing pedantic/all
+// backlog; the later attribute re-denies `clippy::disallowed_methods` (#10176).
+#![allow(clippy::pedantic, clippy::all)]
+#![deny(clippy::disallowed_methods)]
+
+// Shared L0 constants re-exported at the root of `ai_memory`.
+pub const SECS_PER_HOUR: i64 = 3_600;
+pub const SECS_PER_DAY: i64 = 86_400;
+pub const SECS_PER_WEEK: i64 = 604_800;
+pub const DEFAULT_REFLECTION_MAX_DEPTH_CAP: u32 = 3;
+pub use crate::models::vocab::META_KEY_AGENT_ID;
+pub const META_KEY_CONSOLIDATED_FROM_AGENTS: &str = "consolidated_from_agents";
+pub const META_KEY_SCOPE: &str = "scope";
+pub const META_KEY_GOVERNANCE: &str = "governance";
+pub const META_KEY_TARGET_AGENT_ID: &str = "target_agent_id";
+pub const META_KEY_RECIPIENT_AGENT_ID: &str = "recipient_agent_id";
+pub const DEFAULT_NAMESPACE: &str = "global";
+pub const INBOX_NAMESPACE_PREFIX: &str = "_inbox/";
+pub const LEGACY_INBOX_NAMESPACE_PREFIX: &str = "_messages/";
+pub const OP_CLEAR_NAMESPACE_STANDARD: &str = "clear_namespace_standard";
+pub const OP_SET_NAMESPACE_STANDARD: &str = "set_namespace_standard";
+
+pub mod build_features;
+pub mod claim;
+pub mod color;
+pub mod content_patch;
+pub mod durability;
+pub mod errors;
+pub mod harness;
+pub mod kg;
+pub mod log_paths;
+pub mod models;
+pub mod notify_dedup;
+pub mod parsing;
+pub mod partition;
+pub mod profile;
+pub mod replication;
+pub mod retention;
+pub mod sizes;
+pub mod stop_signal;
+pub mod toon;
+pub mod url_display;
+pub mod validate;
+pub mod visibility;
+pub mod write_receipt;
+pub mod yaml_frontmatter;

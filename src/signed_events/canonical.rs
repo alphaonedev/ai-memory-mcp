@@ -13,66 +13,64 @@ pub(crate) const SIGNED_EVENTS_TRACE_TARGET: &str = "signed_events";
 
 pub use crate::models::signed_event::SignedEvent;
 
-impl SignedEvent {
-    /// v0.7.0 #1099 (SR-1 #4, HIGH) — build a `SignedEvent` that
-    /// consults the process-wide daemon audit signing key (installed
-    /// at boot via [`crate::governance::audit::init`]) and applies it
-    /// to `payload_hash`. When a key is installed, the returned row
-    /// carries `signature: Some(sig_bytes)` + `attest_level:
-    /// "daemon_signed"`; when no key is installed, falls back to
-    /// `signature: None, attest_level: "unsigned"`.
-    ///
-    /// Homogenises every production audit-row writer (pending_action
-    /// approve/reject/timeout, federation.quota_refused on both
-    /// sqlite + postgres paths, governance.check) so a downstream
-    /// auditor sees per-row signatures matching the daemon's
-    /// `VerifyingKey` and the cross-row chain head together.
-    ///
-    /// The other chain columns (`prev_hash`, `sequence`) are left at
-    /// their defaults — [`crate::signed_events::append_signed_event`] fills them at INSERT
-    /// time. Callers MUST NOT pre-populate them.
-    ///
-    /// # v73 (#1822, G5a) — cause-binding
-    ///
-    /// `cause_hash` binds the TRIGGERING CAUSE of the write (see
-    /// [`compute_cause_hash`]). When `Some`, the daemon signs the
-    /// cause-folded digest `SHA-256(payload_hash || 0x1F || cause)`
-    /// (via [`signing_input_bytes`]) so the signature commits to the
-    /// cause as well as the payload; the value is also carried into the
-    /// row's `cause_hash` column (and thus [`canonical_chain_bytes`]).
-    /// When `None`, the daemon signs `payload_hash` verbatim exactly as
-    /// before — every legacy caller passing `None` produces a
-    /// byte-identical signing input and row.
-    #[must_use]
-    pub fn with_daemon_signature(
-        payload_hash: Vec<u8>,
-        agent_id: String,
-        event_type: String,
-        timestamp: String,
-        cause_hash: Option<&[u8]>,
-    ) -> Self {
-        let signing_input = signing_input_bytes(&payload_hash, cause_hash);
-        let (signature, attest_level) = match crate::governance::daemon_signer::sign(
-            crate::governance::daemon_signer::DaemonDomain::EventPayload,
-            &signing_input,
-        ) {
-            Some((sig_bytes, tag)) => (Some(sig_bytes), tag.to_string()),
-            None => (
-                None,
-                crate::models::AttestLevel::Unsigned.as_str().to_string(),
-            ),
-        };
-        SignedEvent {
-            id: uuid::Uuid::new_v4().to_string(),
-            agent_id,
-            event_type,
-            payload_hash,
-            signature,
-            attest_level,
-            timestamp,
-            cause_hash: cause_hash.map(<[u8]>::to_vec),
-            ..SignedEvent::default()
-        }
+/// v0.7.0 #1099 (SR-1 #4, HIGH) — build a `SignedEvent` that
+/// consults the process-wide daemon audit signing key (installed
+/// at boot via [`crate::governance::audit::init`]) and applies it
+/// to `payload_hash`. When a key is installed, the returned row
+/// carries `signature: Some(sig_bytes)` + `attest_level:
+/// "daemon_signed"`; when no key is installed, falls back to
+/// `signature: None, attest_level: "unsigned"`.
+///
+/// Homogenises every production audit-row writer (pending_action
+/// approve/reject/timeout, federation.quota_refused on both
+/// sqlite + postgres paths, governance.check) so a downstream
+/// auditor sees per-row signatures matching the daemon's
+/// `VerifyingKey` and the cross-row chain head together.
+///
+/// The other chain columns (`prev_hash`, `sequence`) are left at
+/// their defaults — [`crate::signed_events::append_signed_event`] fills them at INSERT
+/// time. Callers MUST NOT pre-populate them.
+///
+/// # v73 (#1822, G5a) — cause-binding
+///
+/// `cause_hash` binds the TRIGGERING CAUSE of the write (see
+/// [`compute_cause_hash`]). When `Some`, the daemon signs the
+/// cause-folded digest `SHA-256(payload_hash || 0x1F || cause)`
+/// (via [`signing_input_bytes`]) so the signature commits to the
+/// cause as well as the payload; the value is also carried into the
+/// row's `cause_hash` column (and thus [`canonical_chain_bytes`]).
+/// When `None`, the daemon signs `payload_hash` verbatim exactly as
+/// before — every legacy caller passing `None` produces a
+/// byte-identical signing input and row.
+#[must_use]
+pub fn with_daemon_signature(
+    payload_hash: Vec<u8>,
+    agent_id: String,
+    event_type: String,
+    timestamp: String,
+    cause_hash: Option<&[u8]>,
+) -> SignedEvent {
+    let signing_input = signing_input_bytes(&payload_hash, cause_hash);
+    let (signature, attest_level) = match crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::EventPayload,
+        &signing_input,
+    ) {
+        Some((sig_bytes, tag)) => (Some(sig_bytes), tag.to_string()),
+        None => (
+            None,
+            crate::models::AttestLevel::Unsigned.as_str().to_string(),
+        ),
+    };
+    SignedEvent {
+        id: uuid::Uuid::new_v4().to_string(),
+        agent_id,
+        event_type,
+        payload_hash,
+        signature,
+        attest_level,
+        timestamp,
+        cause_hash: cause_hash.map(<[u8]>::to_vec),
+        ..SignedEvent::default()
     }
 }
 

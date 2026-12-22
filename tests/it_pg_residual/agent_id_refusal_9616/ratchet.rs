@@ -440,7 +440,7 @@ const ALLOW: &[Allow] = &[
         "message text",
     ),
     allow(
-        "src/errors/messages.rs",
+        "crates/ai-memory-core/src/errors/messages.rs",
         HeaderName,
         Exactly(1),
         "message text",

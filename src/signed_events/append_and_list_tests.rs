@@ -242,7 +242,7 @@ fn issue_1925_verify_chain_catches_head_identity_tamper_e2e() {
         crate::governance::audit::init(&dir, Some(sk)).expect("install audit key");
     }
     let conn = fresh_db();
-    let ev = SignedEvent::with_daemon_signature(
+    let ev = crate::signed_events::with_daemon_signature(
         payload_hash(b"head-row"),
         "daemon".to_string(),
         "memory_link.created".to_string(),

@@ -509,7 +509,7 @@ pub fn swarm_rewind_with_options(
             &now,
         )?;
         let hash = crate::signed_events::payload_hash(&payload);
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
+        let event = crate::signed_events::with_daemon_signature(
             hash,
             issued_by.to_string(),
             crate::signed_events::event_types::SWARM_REWIND.to_string(),

@@ -22,7 +22,7 @@ impl SqliteStore {
         &self,
     ) -> StoreResult<crate::write_receipt::WriteDurability> {
         self.with_read(move |conn| {
-            crate::write_receipt::WriteDurability::sqlite(conn).map_err(box_err)
+            crate::storage::connection::synchronous::sqlite_write_durability(conn).map_err(box_err)
         })
         .await
     }

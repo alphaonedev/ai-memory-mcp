@@ -217,7 +217,7 @@ fn tampering_cause_after_signing_is_a_signature_failure() {
         "mem-9",
         "mem-9|obs|decision",
     );
-    let row = SignedEvent::with_daemon_signature(
+    let row = ai_memory::signed_events::with_daemon_signature(
         payload_hash(b"cause-bound-payload"),
         "alice".to_string(),
         "memory.reclassified".to_string(),

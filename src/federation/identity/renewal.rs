@@ -190,7 +190,7 @@ fn emit_renewal_audit(conn: &rusqlite::Connection, claims: &FederationCredential
             "failed to encode canonical CBOR for credential-renewal audit event");
         return;
     }
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         crate::signed_events::payload_hash(&cbor),
         claims.subject_agent_id.clone(),
         crate::signed_events::event_types::FED_CREDENTIAL_RENEWED.to_string(),

@@ -72,7 +72,7 @@ fn missing_signature_fails_closed_unless_attest_level_unsigned() {
     append_signed_event(&conn, &row2).expect("append row2");
 
     // Row 3 (sequence 3): properly daemon-signed (positive control).
-    let row3 = SignedEvent::with_daemon_signature(
+    let row3 = ai_memory::signed_events::with_daemon_signature(
         payload_hash(b"properly-signed"),
         "alice".to_string(),
         "memory_link.created".to_string(),

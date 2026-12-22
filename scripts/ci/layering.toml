@@ -40,12 +40,12 @@ modules = [
   "test_resolver",
   "test_support",
   "tls_bootstrap_not_durable_10310_tests",
-  "toon_principal_cell_8684_tests",
 ]
 
 # Workspace member crates under `crates/` mapped to their architectural layer (#10749).
 [crates]
 ai-memory-a2a = "L0"
+ai-memory-core = "L0"
 ai-memory-ffi = "L0"
 ai-memory-test-support = "L0"
 

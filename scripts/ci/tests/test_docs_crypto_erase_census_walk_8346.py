@@ -2194,7 +2194,7 @@ PATCH_STRING = re.compile(r"\"([^\"\\\n]*)\"|'([^'\n]*)'")
 # [build-dependencies], 1 [target.'cfg(unix)'.dependencies], 1 [target.'cfg(unix)'.dev-dependencies].
 LIVE_DEPENDENCIES = {
     ("dependencies",): frozenset("""
-        ai-memory-a2a ai-memory-ffi ai-memory-test-support anyhow async-trait axum axum-server base64 bitflags blake3 bytes candle-core
+        ai-memory-a2a ai-memory-core ai-memory-ffi ai-memory-test-support anyhow async-trait axum axum-server base64 bitflags blake3 bytes candle-core
         candle-nn candle-transformers chacha20poly1305 chrono ciborium clap clap_complete clap_mangen dirs
         ed25519-dalek fs2 futures-core gethostname hex hf-hub hkdf hmac instant-distance notify pem pgvector
         prometheus rand_core rcgen reed-solomon-simd reqwest rusqlite rustls same-file schemars serde serde_json
@@ -2213,6 +2213,7 @@ LIVE_DEPENDENCIES = {
 # The dependencies with a `path` source: the package itself and the internal Stage-A workspace crates.
 LIVE_PATH_DEPENDENCIES = {
     ("dependencies", "ai-memory-a2a"): "crates/ai-memory-a2a",
+    ("dependencies", "ai-memory-core"): "crates/ai-memory-core",
     ("dependencies", "ai-memory-ffi"): "crates/ai-memory-ffi",
     ("dependencies", "ai-memory-test-support"): "crates/ai-memory-test-support",
     ("dev-dependencies", "ai-memory"): ".",
@@ -2222,6 +2223,7 @@ LIVE_PATH_DEPENDENCIES = {
 ALLOWED_WORKSPACE_MEMBERS = (
     ".",
     "crates/ai-memory-a2a",
+    "crates/ai-memory-core",
     "crates/ai-memory-ffi",
     "crates/ai-memory-test-support",
 )

@@ -7,14 +7,14 @@
 use crate::role_grounding::{ContentPrincipal, PrincipalError, author_of};
 use crate::store::{CallerContext, MemoryStore};
 
-impl ContentPrincipal {
-    /// Principal for the authenticated caller of a SAL call.
-    ///
-    /// # Errors
-    /// See [`ContentPrincipal::from_caller`].
-    pub fn from_caller_context(ctx: &CallerContext) -> Result<Self, PrincipalError> {
-        Self::from_caller(&ctx.agent_id)
-    }
+/// Principal for the authenticated caller of a SAL call.
+///
+/// # Errors
+/// See [`ContentPrincipal::from_caller`].
+pub fn content_principal_from_caller_context(
+    ctx: &CallerContext,
+) -> Result<ContentPrincipal, PrincipalError> {
+    ContentPrincipal::from_caller(&ctx.agent_id)
 }
 
 /// The namespace owner of `namespace` through the SAL: the `metadata.agent_id`

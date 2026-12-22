@@ -93,7 +93,7 @@ impl PostgresStore {
             id,
             &format!("{id}|{old_kind}|{new_kind_str}"),
         );
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
+        let event = crate::signed_events::with_daemon_signature(
             ph,
             ctx.agent_id.clone(),
             action_kind.to_string(),
@@ -338,7 +338,7 @@ impl PostgresStore {
         let ph = crate::signed_events::payload_hash(
             format!("memory.undo_in_place_edit|{id}|{live_version}|{after_version}").as_bytes(),
         );
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
+        let event = crate::signed_events::with_daemon_signature(
             ph,
             caller
                 .unwrap_or(crate::identity::sentinels::AI_OPERATOR)

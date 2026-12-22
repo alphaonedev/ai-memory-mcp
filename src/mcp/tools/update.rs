@@ -27,7 +27,7 @@ pub(super) fn handle_update(
     mcp_client: Option<&str>,
 ) -> Result<Value, String> {
     let mut receipt = handle_update_inner(conn, params, embedder, vector_index, mcp_client)?;
-    crate::write_receipt::WriteDurability::sqlite(conn)
+    crate::storage::connection::synchronous::sqlite_write_durability(conn)
         .and_then(|durability| durability.attach(&mut receipt))
         .map_err(|error| crate::mcp::error_text::mcp_foreign_err("attach", error))?;
     Ok(receipt)

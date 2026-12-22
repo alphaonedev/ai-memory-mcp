@@ -18,7 +18,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::signed_events::{SignedEvent, append_signed_event_no_tx, event_types, payload_hash};
+use crate::signed_events::{append_signed_event_no_tx, event_types, payload_hash};
 use crate::storage::connection::WriteTxn;
 
 pub use crate::store::sal_attest::{
@@ -156,7 +156,7 @@ pub fn raise_link_attestation_with_fault(
         req.actor.clone()
     };
     let now = chrono::Utc::now().to_rfc3339();
-    let event = SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         payload_hash(&eval.preimage),
         actor,
         event_types::LINK_ATTEST_RAISED.to_string(),

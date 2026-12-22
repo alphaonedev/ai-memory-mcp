@@ -85,13 +85,13 @@ pub fn live_synchronous(conn: &Connection) -> Result<SynchronousLevel> {
         .ok_or_else(|| anyhow::anyhow!("PRAGMA synchronous answered {raw}, outside SQLite's 0..=3"))
 }
 
-impl crate::write_receipt::WriteDurability {
-    /// Observe the live SQLite connection, never the configured default.
-    ///
-    /// # Errors
-    /// Fails if the synchronous PRAGMA cannot be read or is unrecognised.
-    pub fn sqlite(conn: &Connection) -> Result<Self> {
-        let level = live_synchronous(conn)?;
-        Ok(Self::local(level.fsync_cadence()))
-    }
+/// Observe the live SQLite connection, never the configured default.
+///
+/// # Errors
+/// Fails if the synchronous PRAGMA cannot be read or is unrecognised.
+pub fn sqlite_write_durability(conn: &Connection) -> Result<crate::write_receipt::WriteDurability> {
+    let level = live_synchronous(conn)?;
+    Ok(crate::write_receipt::WriteDurability::local(
+        level.fsync_cadence(),
+    ))
 }

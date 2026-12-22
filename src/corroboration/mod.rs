@@ -473,7 +473,7 @@ pub fn corroborate_sqlite(
             &input.memory_id,
             &writer_id,
         );
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
+        let event = crate::signed_events::with_daemon_signature(
             crate::signed_events::payload_hash(&payload),
             writer_id.clone(),
             kind.to_string(),

@@ -183,7 +183,7 @@ pub fn operator_dequarantine_with_key_sqlite(
     let ph =
         crate::signed_events::payload_hash(format!("{action_kind}|{id}|{agent_id}").as_bytes());
     let cause = crate::signed_events::compute_cause_hash(agent_id, action_kind, id, id);
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         ph,
         agent_id.to_string(),
         action_kind.to_string(),

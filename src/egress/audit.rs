@@ -27,7 +27,7 @@ pub fn emit_inference_egress_refusal(
     reason: &str,
 ) -> Result<()> {
     use crate::signed_events::{
-        SignedEvent, append_signed_event, event_types::EGRESS_INFERENCE_REFUSED, payload_hash,
+        append_signed_event, event_types::EGRESS_INFERENCE_REFUSED, payload_hash,
     };
     // Canonical pre-image over the non-secret fields.
     let preimage = format!(
@@ -36,7 +36,7 @@ pub fn emit_inference_egress_refusal(
         target,
         reason
     );
-    let event = SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         payload_hash(preimage.as_bytes()),
         agent_id.to_string(),
         EGRESS_INFERENCE_REFUSED.to_string(),

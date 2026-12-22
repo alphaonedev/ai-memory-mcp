@@ -7,7 +7,7 @@
 //! with zero upward `effective_policy -> storage` dependency.
 
 // Single SSOT lifted to L0 `models::security_floor_flags` (`#10749` Wave 4).
-pub use crate::models::security_floor_flags::{
+pub use ai_memory_core::models::security_floor_flags::{
     DEFAULT_DB_SYNCHRONOUS, ENV_DB_SYNCHRONOUS, SynchronousLevel,
 };
 

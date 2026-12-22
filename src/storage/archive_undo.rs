@@ -532,7 +532,7 @@ pub fn undo_in_place_edit(
         )
         .as_bytes(),
     );
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         ph,
         caller
             .unwrap_or(crate::identity::sentinels::AI_OPERATOR)

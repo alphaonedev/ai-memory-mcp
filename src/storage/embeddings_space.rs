@@ -302,7 +302,7 @@ pub(crate) fn reown_in_tx(
         namespace.unwrap_or(REOWN_ALL_NAMESPACES_TOKEN),
         &payload,
     );
-    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+    let event = crate::signed_events::with_daemon_signature(
         ph,
         actor.to_string(),
         action_kind.to_string(),

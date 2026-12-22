@@ -13,7 +13,7 @@ fn sqlite_replication_models_3555() -> anyhow::Result<()> {
     let conn = ai_memory::db::open(&scratch.path().join("models.db"))?;
     for (sync, fsync) in [("NORMAL", "per-checkpoint"), ("FULL", "per-commit")] {
         conn.pragma_update(None, "synchronous", sync)?;
-        assert_replication_models(&WriteDurability::sqlite(&conn)?, fsync)?;
+        assert_replication_models(&ai_memory::storage::sqlite_write_durability(&conn)?, fsync)?;
     }
     Ok(())
 }
