@@ -16,7 +16,6 @@ pub use ai_memory_sal::sal_a2a;
 pub use ai_memory_sal::sal_admission_hook;
 pub use ai_memory_sal::sal_attest;
 pub use ai_memory_sal::sal_curator_reports;
-pub(crate) use ai_memory_sal::sal_embed;
 #[allow(unused_imports)]
 pub(crate) use ai_memory_sal::sal_hooks;
 pub use ai_memory_sal::sal_portability;

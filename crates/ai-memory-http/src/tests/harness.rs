@@ -53,7 +53,7 @@ use uuid::Uuid;
 /// and `tests/g_issue_239_*` exercise the default-enforce posture
 /// in a separate test binary (independent process env), so this
 /// flip does not contaminate the new regression tests.
-static SECURITY_BYPASS_INIT: std::sync::Once = std::sync::Once::new();
+static SECURITY_BYPASS_INIT: ::std::sync::Once = ::std::sync::Once::new();
 #[allow(unsafe_code)]
 fn install_security_bypass_for_legacy_tests() {
     SECURITY_BYPASS_INIT.call_once(|| {

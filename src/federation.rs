@@ -27,6 +27,9 @@ pub use ai_memory_federation::{
     receive, receive_auth, reflection_bookkeeping, rewind_intent, shared_source, signing, sync,
     sync_daemon_push, vector_clock, wire_consts,
 };
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use ai_memory_federation::{applied_wake_test_api, pull_seq_test_api};
 
 #[cfg(test)]
 #[path = "federation_root_tests.rs"]

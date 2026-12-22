@@ -49,11 +49,7 @@ fn span_from(src: &str, needle: &str, end_marker: &str) -> String {
 #[test]
 fn pre_event_gate_does_not_fold_modified_allow_into_allow_2427() {
     let src = read_src("crates/ai-memory-mcp/src/governance_gates.rs");
-    let body = span_from(
-        &src,
-        "pub(crate) fn consult_pre_event_gate(",
-        "\n/// #2390 (N9)",
-    );
+    let body = span_from(&src, "pub fn consult_pre_event_gate(", "\n/// #2390 (N9)");
     assert!(
         !body.contains("ChainResult::Allow | ChainResult::ModifiedAllow(_)"),
         "a discarded hook delta must be distinguishable from a plain Allow:\n{body}"

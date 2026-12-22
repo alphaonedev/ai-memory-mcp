@@ -8,8 +8,6 @@
 //! ([`check_version`]) is enforced on that binding; if a REST binding is ever
 //! added it must call the same check so the gap cannot reappear.
 
-use serde_json::{Map, Value};
-
 pub use ai_memory_a2a::*;
 
 /// System metadata key: the AUTHENTICATED agent id the inbound content is
@@ -17,21 +15,27 @@ pub use ai_memory_a2a::*;
 /// there is a single source of truth for the key.
 pub use crate::role_grounding::META_CONTENT_PRINCIPAL;
 
-/// The system metadata stamped onto the inbox memory at formation:
+/// System metadata stamped onto an inbound A2A inbox memory at formation:
 /// `content_principal` is the AUTHENTICATED agent id (from the credential,
 /// never a header or the body), validated and stamped via #8443
 /// [`crate::role_grounding`], and `a2a_role` is the remote-chosen role label.
 #[must_use]
-pub fn system_stamp(authenticated_agent: &str, role: &str) -> Map<String, Value> {
-    let mut metadata = Value::Object(Map::new());
+pub fn system_stamp(
+    authenticated_agent: &str,
+    role: &str,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut metadata = serde_json::Value::Object(serde_json::Map::new());
     let principal =
         crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(authenticated_agent);
     crate::role_grounding::stamp_content_principal(&mut metadata, &principal);
     let mut m = match metadata {
-        Value::Object(m) => m,
-        _ => Map::new(),
+        serde_json::Value::Object(m) => m,
+        _ => serde_json::Map::new(),
     };
-    m.insert(META_A2A_ROLE.to_string(), Value::String(role.to_string()));
+    m.insert(
+        ai_memory_a2a::META_A2A_ROLE.to_string(),
+        serde_json::Value::String(role.to_string()),
+    );
     m
 }
 

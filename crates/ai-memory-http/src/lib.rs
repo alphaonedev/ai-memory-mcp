@@ -78,18 +78,21 @@
 pub(crate) const HEADER_API_KEY: &str = "x-api-key";
 pub(crate) const SCORE_DISPLAY_ROUND_FACTOR: f64 = 1000.0;
 pub(crate) const META_KEY_FAMILY: &str = "family";
+#[cfg(test)]
+pub(crate) use ai_memory_core::SECS_PER_HOUR;
 pub(crate) use ai_memory_core::{
     DEFAULT_NAMESPACE, HEADER_AI_MEMORY_SIGNATURE, HEADER_AI_MEMORY_TIMESTAMP, META_KEY_AGENT_ID,
-    META_KEY_GOVERNANCE, OP_CLEAR_NAMESPACE_STANDARD, OP_KG_TIMELINE, SECS_PER_HOUR,
-    inbox_namespace,
+    META_KEY_GOVERNANCE, OP_CLEAR_NAMESPACE_STANDARD, OP_KG_TIMELINE, inbox_namespace,
 };
-pub(crate) use ai_memory_ml::{HEADER_CONTENT_TYPE, MIME_JSON};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use ai_memory_ml::HEADER_CONTENT_TYPE;
+pub(crate) use ai_memory_ml::MIME_JSON;
 pub(crate) use ai_memory_security::{HEADER_AGENT_ID, PKG_VERSION};
 
 // Re-export L0 modules under crate::.
 pub(crate) use ai_memory_core::errors;
 pub(crate) use ai_memory_core::models;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) use ai_memory_core::models::workspace_paths;
 pub(crate) use ai_memory_core::notify_dedup;
 pub(crate) use ai_memory_core::profile;
@@ -100,7 +103,7 @@ pub(crate) use ai_memory_core::visibility;
 pub(crate) use ai_memory_core::write_receipt;
 
 // Re-export L1 modules under crate::.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) use ai_memory_core::META_KEY_TARGET_AGENT_ID;
 pub(crate) use ai_memory_security::approvals;
 pub(crate) use ai_memory_security::audit;
@@ -152,7 +155,34 @@ pub(crate) use ai_memory_store_sqlite::storage;
 pub(crate) use ai_memory_store_sqlite::storage as db;
 
 // Re-export L4 engine + federation + L5 mcp modules under crate::.
-pub(crate) use ai_memory_a2a as a2a;
+/// System metadata stamped onto an inbound A2A inbox memory at formation:
+/// `content_principal` is the AUTHENTICATED agent id (from the credential,
+/// never a header or the body), validated and stamped via #8443
+/// [`crate::role_grounding`], and `a2a_role` is the remote-chosen role label.
+#[must_use]
+pub(crate) fn a2a_system_stamp(
+    authenticated_agent: &str,
+    role: &str,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut metadata = serde_json::Value::Object(serde_json::Map::new());
+    let principal =
+        crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(authenticated_agent);
+    crate::role_grounding::stamp_content_principal(&mut metadata, &principal);
+    let mut m = match metadata {
+        serde_json::Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    };
+    m.insert(
+        ai_memory_a2a::META_A2A_ROLE.to_string(),
+        serde_json::Value::String(role.to_string()),
+    );
+    m
+}
+
+pub(crate) mod a2a {
+    pub use crate::a2a_system_stamp as system_stamp;
+    pub use ai_memory_a2a::*;
+}
 pub(crate) use ai_memory_engine::background;
 pub(crate) use ai_memory_engine::boot_cluster;
 pub(crate) use ai_memory_engine::decision;
@@ -591,9 +621,13 @@ pub mod test_harness;
 /// resolve unchanged with zero mass edits.
 pub(crate) mod handlers {
     pub use crate::approvals_http as approvals;
+    #[cfg(any(test, feature = "test-support"))]
+    pub use crate::capture_turn;
     pub use crate::errors_http as errors;
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) use crate::fed_env_test_lock;
+    #[cfg(any(test, feature = "test-support"))]
+    pub use crate::links::*;
     #[cfg(feature = "sal")]
     pub use crate::postgres_gate::*;
     pub use crate::subscriptions_http as subscriptions;
@@ -604,17 +638,18 @@ pub(crate) mod handlers {
         ATTESTATION_REJECTIONS_FIELD, AUTHZ_TRACE_TARGET, HTTP_AUTH_TRACE_TARGET,
         MERGE_BARRIER_DROPPED_FIELD, QUOTA_REFUSED_FIELD, SKIPPED_FIELD,
         UNSUPPORTED_ON_POSTGRES_FIELD, accept_provenance, admin_role, agent_api_key, authority,
-        caller_identity, capability_from_headers, capture_turn, consolidate_federation, create,
-        embed_offload, fed_fanout, federation_receive, federation_signing_check,
-        federation_wire_notes, http, identity_binding, inventory, monitoring, parity,
-        postgres_gate, power, power_consolidation, read_pool, record_stop_http, routes, transport,
-        wire_format,
+        caller_identity, capability_from_headers, consolidate_federation, create, embed_offload,
+        fed_fanout, federation_receive, federation_signing_check, federation_wire_notes, http,
+        identity_binding, inventory, monitoring, parity, postgres_gate, power, power_consolidation,
+        read_pool, record_stop_http, routes, transport, wire_format,
+    };
+    #[cfg(test)]
+    pub use crate::{
+        admin::*, archive::*, bulk::*, create::*, federation_receive::*, federation_sync_since::*,
+        governance_http::*, hook_subscribers::*, kg_http::*, memories::*, memories_query::*,
+        power::*, power_consolidation::*, recall::*, route_1111::*, system::*,
     };
     pub use crate::{
-        admin::*, approvals_http::*, archive::*, bulk::*, create::*, errors_http::*,
-        federation_receive::*, federation_sync_since::*, governance_http::*, hook_subscribers::*,
-        http::*, kg_http::*, links::*, memories::*, memories_query::*, parity::*, power::*,
-        power_consolidation::*, recall::*, route_1111::*, subscriptions_http::*, system::*,
-        transport::*,
+        approvals_http::*, errors_http::*, http::*, parity::*, subscriptions_http::*, transport::*,
     };
 }
