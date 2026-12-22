@@ -379,13 +379,21 @@ mod tests {
         }
     }
 
+    fn write_test_file(path: &Path, content: &str) {
+        use std::io::Write as _;
+        let mut file =
+            crate::storage::snapshot_file::open_new_private_io(path).expect("create test file");
+        file.write_all(content.as_bytes()).expect("write test file");
+        file.sync_all().expect("sync test file");
+    }
+
     #[test]
     fn notify_cli_body_file_happy_path_writes_envelope_10797() {
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         let body_path = db.parent().expect("db parent").join("body.txt");
         let secret_body = "message body from file 10797";
-        std::fs::write(&body_path, secret_body).expect("write body file");
+        write_test_file(&body_path, secret_body);
         let cfg = AppConfig::default();
         let args = NotifyArgs {
             body_file: Some(body_path),
@@ -446,7 +454,7 @@ mod tests {
         oversized.push_str(&"x".repeat(max + 1 - sentinel.len()));
 
         let body_path = db.parent().expect("db parent").join("oversized.txt");
-        std::fs::write(&body_path, &oversized).expect("write oversized");
+        write_test_file(&body_path, &oversized);
         let file_args = NotifyArgs {
             body_file: Some(body_path),
             ..base_args()
@@ -500,7 +508,7 @@ mod tests {
         let dir = db.parent().expect("db parent");
         let real = dir.join("real-body.txt");
         let link = dir.join("link-body.txt");
-        std::fs::write(&real, "secret-via-symlink").expect("write real");
+        write_test_file(&real, "secret-via-symlink");
         std::os::unix::fs::symlink(&real, &link).expect("symlink");
         let args = NotifyArgs {
             body_file: Some(link),

@@ -69,9 +69,12 @@ pub fn run(
 /// container-entrypoint-only variable not read directly by `src/`.
 pub const SYNC_API_KEY_ENV: &str = "AI_MEMORY_SYNC_API_KEY";
 
+/// Shared CLI verb label for `ai-memory sync-daemon` (avoids scattered literals).
+pub(crate) const SYNC_DAEMON_VERB: &str = "sync-daemon";
+
 const SYNC_API_KEY_SPEC: crate::cli::helpers::SecretChannelSpec<'static> =
     crate::cli::helpers::SecretChannelSpec {
-        verb: "sync-daemon",
+        verb: SYNC_DAEMON_VERB,
         argv_flag: "--api-key",
         file_flag: "--api-key-file",
         env_name: SYNC_API_KEY_ENV,

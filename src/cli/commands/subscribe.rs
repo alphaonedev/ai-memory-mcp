@@ -188,16 +188,25 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    fn write_mode_600(path: &Path, content: &str) {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::write(path, content).expect("write secret file");
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+    fn write_test_mode(path: &Path, content: &str, mode: u32) {
+        use std::io::Write as _;
+        let mut file =
+            crate::storage::snapshot_file::open_new_private_io(path).expect("create secret file");
+        file.write_all(content.as_bytes())
+            .expect("write secret file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            file.set_permissions(std::fs::Permissions::from_mode(mode))
+                .expect("chmod on open handle");
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        file.sync_all().expect("sync secret file");
     }
 
-    #[cfg(not(unix))]
     fn write_mode_600(path: &Path, content: &str) {
-        std::fs::write(path, content).expect("write secret file");
+        write_test_mode(path, content, 0o600);
     }
 
     #[test]
@@ -412,15 +421,13 @@ mod tests {
     #[test]
     fn subscribe_cli_secret_file_refuses_lax_perms_symlink_and_bad_env_10791() {
         use std::os::unix::ffi::OsStringExt as _;
-        use std::os::unix::fs::PermissionsExt as _;
 
         let mut env = TestEnv::fresh();
         let db = env.db_path.clone();
         let dir = db.parent().expect("db parent");
 
         let lax = dir.join("lax.key");
-        std::fs::write(&lax, "CANARY_SECRET_10791").expect("write lax");
-        std::fs::set_permissions(&lax, std::fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+        write_test_mode(&lax, "CANARY_SECRET_10791", 0o644);
         let err = cmd_subscribe_with_env(
             &db,
             &SubscribeArgs {

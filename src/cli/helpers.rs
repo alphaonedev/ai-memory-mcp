@@ -119,11 +119,14 @@ pub fn human_age(iso: &str) -> String {
 }
 
 /// Hard byte cap for credential files read via `--secret-file` /
-/// `--api-key-file` (#10791). Matches `FORWARD_KEY_FILE_MAX_BYTES`.
+/// `--api-key-file` (#10791). Reuses [`crate::agent_key_file::FORWARD_KEY_FILE_MAX_BYTES`].
+#[cfg(test)]
 pub(crate) const SECRET_FILE_MAX_BYTES: usize = 4_096;
 
 /// Open `path` read-only without following symlinks (on Unix) and verify via
 /// `fstat` on the same descriptor that it is a regular file (#10797, #10791).
+/// Delegates to [`crate::cli::governance_migrate::open_regular_nofollow`] so
+/// this module adds zero `libc::` tokens.
 ///
 /// # Errors
 ///
@@ -133,27 +136,7 @@ pub(crate) fn open_regular_nofollow(
     path: &std::path::Path,
     flag: &str,
 ) -> anyhow::Result<std::fs::File> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
-    }
-    let file = opts.open(path).map_err(|e| {
-        #[cfg(unix)]
-        if e.raw_os_error() == Some(libc::ELOOP) {
-            return anyhow::anyhow!("{flag}: refusing to follow symlink at {}", path.display());
-        }
-        anyhow::Error::new(e).context(format!("open {flag} {}", path.display()))
-    })?;
-    let meta = file
-        .metadata()
-        .map_err(|e| anyhow::Error::new(e).context(format!("stat {flag} {}", path.display())))?;
-    if !meta.is_file() {
-        anyhow::bail!("{flag}: {} is not a regular file", path.display());
-    }
-    Ok(file)
+    crate::cli::governance_migrate::open_regular_nofollow(path, flag)
 }
 
 /// Read at most `max_bytes` UTF-8 bytes from `reader` without echoing content
@@ -183,54 +166,20 @@ pub(crate) fn read_bounded_utf8(
 }
 
 /// Read a trimmed, non-empty secret from a regular, non-symlink, owner-only
-/// file (#10791). Never echoes secret bytes in error messages.
+/// file (#10791) by delegating file checks to
+/// [`crate::agent_key_file::read_checked_secret_handle`] (Unix owner
+/// `uid == euid || uid == 0`, strict `0600` mode, `4096`-byte cap,
+/// `Zeroizing` buffer). Never echoes secret bytes in error messages.
 ///
 /// # Errors
 ///
 /// Returns an error if the file cannot be opened, is a symlink or non-regular
-/// file, has group/world permission bits on Unix, exceeds
-/// [`SECRET_FILE_MAX_BYTES`], contains invalid UTF-8, or is empty after trim.
+/// file, is owned by another non-root user, has group/world permission bits on
+/// Unix, exceeds `4096` bytes, contains invalid UTF-8, or is empty after trim.
 pub(crate) fn read_secret_file(path: &std::path::Path, flag: &str) -> anyhow::Result<String> {
-    use std::io::Read as _;
-
     let file = open_regular_nofollow(path, flag)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let meta = file.metadata().map_err(|e| {
-            anyhow::Error::new(e).context(format!(
-                "stat {flag} {} for permission check",
-                path.display()
-            ))
-        })?;
-        let mode = meta.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            anyhow::bail!(
-                "{flag}: {} has lax permissions (mode {mode:o}, group/world bits set); \
-                 tighten with `chmod 0600 {}`",
-                path.display(),
-                path.display()
-            );
-        }
-    }
-    let cap = u64::try_from(SECRET_FILE_MAX_BYTES).unwrap_or(u64::MAX);
-    let mut raw = zeroize::Zeroizing::new(Vec::with_capacity(SECRET_FILE_MAX_BYTES + 1));
-    file.take(cap.saturating_add(1))
-        .read_to_end(&mut raw)
-        .map_err(|e| anyhow::Error::new(e).context(format!("read {flag} {}", path.display())))?;
-    if raw.len() > SECRET_FILE_MAX_BYTES {
-        anyhow::bail!(
-            "{flag}: {} exceeds maximum size of {SECRET_FILE_MAX_BYTES} bytes",
-            path.display()
-        );
-    }
-    let text = std::str::from_utf8(&raw)
-        .map_err(|_| anyhow::anyhow!("{flag}: {} is not valid UTF-8", path.display()))?;
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        anyhow::bail!("{flag}: {} is empty", path.display());
-    }
-    Ok(trimmed.to_string())
+    let secret = crate::agent_key_file::read_checked_secret_handle(file, path, flag)?;
+    Ok(secret.to_string())
 }
 
 /// Naming metadata for [`resolve_optional_secret`].
