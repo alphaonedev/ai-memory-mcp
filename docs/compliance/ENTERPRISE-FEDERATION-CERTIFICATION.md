@@ -2819,3 +2819,4 @@ ruling, ratified under adversarial review.
 - path: crates/ai-memory-federation/src/sovereign_gate_e1.rs
 - path: crates/ai-memory-federation/src/sync/broadcast_memory.rs
 - path: crates/ai-memory-federation/src/sync/mod.rs
+- path: crates/ai-memory-federation/src/tests/quorum_broadcast.rs
