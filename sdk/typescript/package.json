@@ -34,6 +34,10 @@
       "types": "./dist/wake.d.ts",
       "import": "./dist/wake.js"
     },
+    "./a2a": {
+      "types": "./dist/a2a.d.ts",
+      "import": "./dist/a2a.js"
+    },
     "./errors": {
       "types": "./dist/errors.d.ts",
       "import": "./dist/errors.js"
