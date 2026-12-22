@@ -59,8 +59,8 @@ dependencies = [
 name = "ai-memory"
 version = "1.0.2"
 dependencies = [
- "a2a-lf",
  "ai-memory",
+ "ai-memory-a2a",
  "ai-memory-ffi",
  "ai-memory-test-support",
  "anyhow",
@@ -135,6 +135,19 @@ dependencies = [
  "x509-parser",
  "zeroize",
  "zstd",
+]
+
+[[package]]
+name = "ai-memory-a2a"
+version = "1.0.2"
+dependencies = [
+ "a2a-lf",
+ "anyhow",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

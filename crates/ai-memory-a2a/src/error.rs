@@ -75,12 +75,12 @@ impl A2aError {
     pub fn internal() -> Self {
         Self::new(error_code::INTERNAL_ERROR, INTERNAL_ERROR_MESSAGE)
     }
-    /// `-32001` TaskNotFound: unknown id AND another caller's id (HTTP 404).
+    /// `-32001` `TaskNotFound`: unknown id AND another caller's id (HTTP 404).
     #[must_use]
     pub fn task_not_found() -> Self {
         Self::new(error_code::TASK_NOT_FOUND, "task not found")
     }
-    /// `-32002` TaskNotCancelable: the task is already terminal.
+    /// `-32002` `TaskNotCancelable`: the task is already terminal.
     #[must_use]
     pub fn task_not_cancelable() -> Self {
         Self::new(
@@ -88,7 +88,7 @@ impl A2aError {
             "task is in a terminal state and cannot be canceled",
         )
     }
-    /// `-32003` PushNotificationNotSupported.
+    /// `-32003` `PushNotificationNotSupported`.
     #[must_use]
     pub fn push_not_supported() -> Self {
         Self::new(
@@ -96,7 +96,7 @@ impl A2aError {
             "push notifications are not supported",
         )
     }
-    /// `-32004` UnsupportedOperation.
+    /// `-32004` `UnsupportedOperation`.
     #[must_use]
     pub fn unsupported_operation() -> Self {
         Self::new(
@@ -104,7 +104,7 @@ impl A2aError {
             "this operation is not supported",
         )
     }
-    /// `-32004` UnsupportedOperation with a caller-actionable message (for
+    /// `-32004` `UnsupportedOperation` with a caller-actionable message (for
     /// example a follow-up to a task already in a terminal state; spec 3.1.1:
     /// terminal tasks "cannot accept further messages"). `message` must never
     /// echo request content.
@@ -137,7 +137,7 @@ impl A2aError {
             "task was modified concurrently and cannot accept this message",
         )
     }
-    /// `-32005` ContentTypeNotSupported (a file part).
+    /// `-32005` `ContentTypeNotSupported` (a file part).
     #[must_use]
     pub fn content_type_not_supported() -> Self {
         Self::new(
@@ -145,7 +145,7 @@ impl A2aError {
             "file parts are not supported; send text or data parts",
         )
     }
-    /// `-32009` VersionNotSupported.
+    /// `-32009` `VersionNotSupported`.
     #[must_use]
     pub fn version_not_supported() -> Self {
         Self::new(

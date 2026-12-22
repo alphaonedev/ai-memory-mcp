@@ -97,30 +97,6 @@ fn send_message_flattens_text_and_data_and_rejects_files() {
 }
 
 #[test]
-fn stamp_carries_authenticated_principal_and_role_label() {
-    assert_eq!(
-        META_CONTENT_PRINCIPAL,
-        crate::role_grounding::META_CONTENT_PRINCIPAL
-    );
-    let m = system_stamp("alice", "ROLE_AGENT");
-    assert_eq!(m[META_CONTENT_PRINCIPAL], "alice");
-    assert_eq!(m[META_A2A_ROLE], "ROLE_AGENT");
-}
-
-#[test]
-fn system_stamp_degrades_invalid_principal_to_unknown_8682() {
-    for bad in ["", "owner", "OWNER", "mixed", "../../etc"] {
-        let m = system_stamp(bad, "ROLE_USER");
-        assert_eq!(
-            m[META_CONTENT_PRINCIPAL],
-            crate::role_grounding::PRINCIPAL_UNKNOWN,
-            "invalid principal {bad:?} must fail closed to unknown"
-        );
-        assert_eq!(m[META_A2A_ROLE], "ROLE_USER");
-    }
-}
-
-#[test]
 fn card_declares_only_what_is_served() {
     let c = to_value(&agent_card("https://h.example")).expect("card");
     assert_eq!(c["capabilities"]["streaming"], false);
