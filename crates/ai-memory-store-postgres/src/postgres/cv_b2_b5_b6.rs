@@ -1,0 +1,631 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! v1.1.0 `v110` (#10765, #10806) — PostgreSQL parity implementation for
+//! `CV-B2` (`memory_payloads` 1:1 `BYTEA` sidecar + validation triggers +
+//! `#10040` attestation fold), `CV-B5` (`sovereign_clearance_grants` +
+//! monotonic `sovereign_class` downgrade trigger), and `CV-B6` (forward-only
+//! append rollback cloning `v1` → new `v3` row with `M-15` refusal).
+
+use std::collections::HashSet;
+
+use chrono::Utc;
+use sqlx::Row as _;
+use uuid::Uuid;
+
+use ai_memory_core::models::payload_encoding::{
+    MemoryPayload, PAYLOAD_DIGEST_LEN, PayloadEncoding, verify_payload_digest,
+};
+use ai_memory_core::models::sovereign_class::ClassificationLevel;
+use ai_memory_core::models::verifier_kind::{QuorumProfile, VerifierKind};
+use ai_memory_sal::sal_v110::{
+    COL_PAYLOAD_BLAKE3_DIGEST, COL_PAYLOAD_ENCODING, COL_SOVEREIGN_CLASS, COL_VERIFIER_KIND,
+    COL_VERIFIER_MODEL_FAMILY, MemoryPayloadRecord, RollbackDecision, SkillEvolutionTarget,
+    SkillOutcomeSample, SkillRollbackPersistence, build_memory_payload_record,
+    compute_payload_attest_fold, evaluate_skill_rollback,
+};
+use ai_memory_sal::{StoreError, StoreResult};
+
+/// Canonical PostgreSQL `v110` DDL twin (`migrations/postgres/0066_v110_cv_b2_b5_b6_storage.sql`).
+pub const MIGRATION_V110_POSTGRES: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0066_v110_cv_b2_b5_b6_storage.sql"
+));
+
+/// Apply schema migration `v110` on PostgreSQL (additive, idempotent).
+///
+/// # Errors
+/// Propagates any `sqlx` transaction or DDL error.
+pub(super) async fn migrate_v110(pool: &sqlx::PgPool) -> StoreResult<()> {
+    debug_assert!(MIGRATION_V110_POSTGRES.contains(COL_PAYLOAD_ENCODING));
+    debug_assert!(MIGRATION_V110_POSTGRES.contains(COL_PAYLOAD_BLAKE3_DIGEST));
+    debug_assert!(MIGRATION_V110_POSTGRES.contains(COL_SOVEREIGN_CLASS));
+    debug_assert!(MIGRATION_V110_POSTGRES.contains(COL_VERIFIER_KIND));
+    debug_assert!(MIGRATION_V110_POSTGRES.contains(COL_VERIFIER_MODEL_FAMILY));
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| super::to_store_err("begin v110 cv_b2_b5_b6 migration tx", e))?;
+    sqlx::raw_sql(MIGRATION_V110_POSTGRES)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| super::to_store_err("apply v110 cv_b2_b5_b6 migration", e))?;
+    super::record_schema_version(&mut tx, 110).await?;
+    tx.commit()
+        .await
+        .map_err(|e| super::to_store_err("commit v110 migration", e))?;
+    tracing::info!(
+        target: super::TRACE_TARGET,
+        "schema migration v110 applied (CV-B2 memory_payloads, CV-B5 sovereign_class trigger, CV-B6 skills/skill_outcomes)"
+    );
+    Ok(())
+}
+
+/// Persist a typed [`MemoryPayload`] and its `v110` metadata onto PostgreSQL
+/// (`CV-B2`), returning the record including its `#10040` attestation fold.
+///
+/// # Errors
+/// Propagates encoding, missing-row, trigger-validation, or `sqlx` errors.
+pub async fn store_memory_payload(
+    pool: &sqlx::PgPool,
+    memory_id: &str,
+    payload: &MemoryPayload,
+    sovereign_class: ClassificationLevel,
+    verifier_kind: Option<VerifierKind>,
+    verifier_model_family: Option<&str>,
+) -> StoreResult<MemoryPayloadRecord> {
+    let rec = build_memory_payload_record(
+        memory_id,
+        payload,
+        sovereign_class,
+        verifier_kind,
+        verifier_model_family,
+    )
+    .map_err(|e| StoreError::InvalidInput {
+        detail: e.to_string(),
+    })?;
+    let vk_i16 = rec.verifier_kind.map(|k| i16::from(k.as_byte()));
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| super::to_store_err("begin store_memory_payload tx", e))?;
+
+    if rec.sidecar_bytes.is_none() {
+        sqlx::query("DELETE FROM memory_payloads WHERE memory_id = $1")
+            .bind(memory_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| super::to_store_err("clear stale memory_payloads row", e))?;
+    }
+
+    let res = sqlx::query(
+        "UPDATE memories SET \
+             content = $1, \
+             payload_encoding = $2, \
+             payload_blake3_digest = $3, \
+             sovereign_class = $4, \
+             verifier_kind = $5, \
+             verifier_model_family = $6 \
+         WHERE id = $7",
+    )
+    .bind(&rec.content_projection)
+    .bind(rec.payload_encoding.as_str())
+    .bind(rec.payload_blake3_digest.as_slice())
+    .bind(rec.sovereign_class.as_str())
+    .bind(vk_i16)
+    .bind(&rec.verifier_model_family)
+    .bind(memory_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| super::to_store_err("update memories v110 payload columns", e))?;
+    if res.rows_affected() == 0 {
+        return Err(StoreError::NotFound {
+            id: memory_id.to_string(),
+        });
+    }
+
+    if let Some(ref bytes) = rec.sidecar_bytes {
+        sqlx::query(
+            "INSERT INTO memory_payloads (memory_id, payload_bytes) VALUES ($1, $2) \
+             ON CONFLICT(memory_id) DO UPDATE SET payload_bytes = EXCLUDED.payload_bytes",
+        )
+        .bind(memory_id)
+        .bind(bytes.as_slice())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| super::to_store_err("upsert memory_payloads row", e))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| super::to_store_err("commit store_memory_payload tx", e))?;
+    Ok(rec)
+}
+
+/// Load and BLAKE3-verify a typed [`MemoryPayload`] from PostgreSQL (`CV-B2`).
+///
+/// # Errors
+/// Propagates `sqlx`, decode, or digest-verification errors.
+pub async fn load_memory_payload(
+    pool: &sqlx::PgPool,
+    memory_id: &str,
+) -> StoreResult<Option<(MemoryPayload, MemoryPayloadRecord)>> {
+    let row = sqlx::query(
+        "SELECT m.content, m.payload_encoding, m.payload_blake3_digest, \
+                m.sovereign_class, m.verifier_kind, m.verifier_model_family, \
+                p.payload_bytes \
+         FROM memories m \
+         LEFT JOIN memory_payloads p ON p.memory_id = m.id \
+         WHERE m.id = $1",
+    )
+    .bind(memory_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| super::to_store_err("load v110 memory payload", e))?;
+
+    let Some(r) = row else {
+        return Ok(None);
+    };
+
+    let content: String = r
+        .try_get(0)
+        .map_err(|e| super::to_store_err("read payload content", e))?;
+    let enc_raw: String = r
+        .try_get(1)
+        .map_err(|e| super::to_store_err("read payload_encoding", e))?;
+    let digest_opt: Option<Vec<u8>> = r
+        .try_get(2)
+        .map_err(|e| super::to_store_err("read payload_blake3_digest", e))?;
+    let class_raw: String = r
+        .try_get(3)
+        .map_err(|e| super::to_store_err("read sovereign_class", e))?;
+    let vk_opt: Option<i16> = r
+        .try_get(4)
+        .map_err(|e| super::to_store_err("read verifier_kind", e))?;
+    let family_opt: Option<String> = r
+        .try_get(5)
+        .map_err(|e| super::to_store_err("read verifier_model_family", e))?;
+    let sidecar_opt: Option<Vec<u8>> = r
+        .try_get(6)
+        .map_err(|e| super::to_store_err("read payload_bytes", e))?;
+
+    let encoding =
+        PayloadEncoding::from_str_strict(&enc_raw).map_err(|e| StoreError::IntegrityFailed {
+            detail: e.to_string(),
+        })?;
+    let sovereign_class = ClassificationLevel::from_str_strict(&class_raw).map_err(|e| {
+        StoreError::IntegrityFailed {
+            detail: e.to_string(),
+        }
+    })?;
+    let verifier_kind = match vk_opt {
+        None => None,
+        Some(v) => {
+            let b = u8::try_from(v).map_err(|_| StoreError::IntegrityFailed {
+                detail: format!("verifier_kind out of u8 range: {v}"),
+            })?;
+            Some(
+                VerifierKind::from_byte(b).map_err(|e| StoreError::IntegrityFailed {
+                    detail: e.to_string(),
+                })?,
+            )
+        }
+    };
+
+    let payload = match encoding {
+        PayloadEncoding::Utf8Text => MemoryPayload::Text(content.clone()),
+        PayloadEncoding::TypedJson => {
+            let bytes = sidecar_opt
+                .clone()
+                .ok_or_else(|| StoreError::IntegrityFailed {
+                    detail: ai_memory_sal::sal_v110::missing_sidecar_error(memory_id),
+                })?;
+            let val: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(|e| StoreError::IntegrityFailed {
+                    detail: format!("invalid typed_json sidecar: {e}"),
+                })?;
+            MemoryPayload::TypedJson(val)
+        }
+        PayloadEncoding::StructuredCbor => {
+            let bytes = sidecar_opt
+                .clone()
+                .ok_or_else(|| StoreError::IntegrityFailed {
+                    detail: ai_memory_sal::sal_v110::missing_sidecar_error(memory_id),
+                })?;
+            MemoryPayload::StructuredCbor(bytes)
+        }
+        PayloadEncoding::BinaryBlob => {
+            let bytes = sidecar_opt
+                .clone()
+                .ok_or_else(|| StoreError::IntegrityFailed {
+                    detail: ai_memory_sal::sal_v110::missing_sidecar_error(memory_id),
+                })?;
+            MemoryPayload::BinaryBlob(bytes)
+        }
+        other => {
+            return Err(StoreError::IntegrityFailed {
+                detail: format!(
+                    "sidecar decode not wired for encoding {} in Wave 2",
+                    other.as_str()
+                ),
+            });
+        }
+    };
+
+    let digest: [u8; PAYLOAD_DIGEST_LEN] = match digest_opt {
+        Some(bytes) => {
+            let arr: [u8; PAYLOAD_DIGEST_LEN] =
+                bytes.try_into().map_err(|_| StoreError::IntegrityFailed {
+                    detail: "stored payload_blake3_digest is not 32 bytes".to_string(),
+                })?;
+            verify_payload_digest(&payload, &arr).map_err(|e| StoreError::IntegrityFailed {
+                detail: e.to_string(),
+            })?;
+            arr
+        }
+        None => payload
+            .blake3_digest()
+            .map_err(|e| StoreError::IntegrityFailed {
+                detail: e.to_string(),
+            })?,
+    };
+    let attestation_fold = compute_payload_attest_fold(encoding, &digest);
+    Ok(Some((
+        payload,
+        MemoryPayloadRecord {
+            memory_id: memory_id.to_string(),
+            payload_encoding: encoding,
+            payload_blake3_digest: digest,
+            attestation_fold,
+            sovereign_class,
+            verifier_kind,
+            verifier_model_family: family_opt,
+            content_projection: content,
+            sidecar_bytes: sidecar_opt,
+        },
+    )))
+}
+
+/// Record a dual-operator clearance grant in PostgreSQL (`CV-B5`).
+///
+/// # Errors
+/// Fails closed if `op1_pubkey == op2_pubkey`, any key is empty, or `audit_event_id` is blank.
+pub async fn record_clearance_grant(
+    pool: &sqlx::PgPool,
+    grant_id: &str,
+    memory_id: &str,
+    target_class: ClassificationLevel,
+    op1_pubkey: &[u8],
+    op2_pubkey: &[u8],
+    audit_event_id: &str,
+) -> StoreResult<()> {
+    if op1_pubkey.is_empty() || op2_pubkey.is_empty() || op1_pubkey == op2_pubkey {
+        return Err(StoreError::InvalidInput {
+            detail: "sovereign clearance grant requires two distinct non-empty operator pubkeys"
+                .to_string(),
+        });
+    }
+    if audit_event_id.trim().is_empty() {
+        return Err(StoreError::InvalidInput {
+            detail: "sovereign clearance grant requires a non-empty audit_event_id".to_string(),
+        });
+    }
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO sovereign_clearance_grants \
+             (id, memory_id, target_class, op1_pubkey, op2_pubkey, audit_event_id, created_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(grant_id)
+    .bind(memory_id)
+    .bind(target_class.as_str())
+    .bind(op1_pubkey)
+    .bind(op2_pubkey)
+    .bind(audit_event_id.trim())
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(|e| super::to_store_err("insert sovereign_clearance_grants row", e))?;
+    Ok(())
+}
+
+/// Append a `D7` outcome row into PostgreSQL `skill_outcomes` (`CV-B6`).
+///
+/// # Errors
+/// Propagates `sqlx` constraint/foreign-key errors.
+#[allow(clippy::too_many_arguments)]
+pub async fn record_skill_outcome(
+    pool: &sqlx::PgPool,
+    outcome_id: &str,
+    skill_id: &str,
+    skill_version: i64,
+    sample: &SkillOutcomeSample,
+    metric_ref: &str,
+    model_generation: &str,
+    suite_tag: i64,
+    signature: Option<&[u8]>,
+) -> StoreResult<()> {
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO skill_outcomes \
+             (id, skill_id, skill_version, verifier_kind, pass, metric_ref, \
+              score_delta_fixed, model_family, family_attested, verifier_pubkey, \
+              model_generation, suite_tag, signature, created_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+    )
+    .bind(outcome_id)
+    .bind(skill_id)
+    .bind(skill_version)
+    .bind(i16::from(sample.verifier_kind.as_byte()))
+    .bind(i16::from(sample.pass))
+    .bind(metric_ref)
+    .bind(sample.score_delta_fixed)
+    .bind(sample.model_family.as_deref())
+    .bind(i16::from(sample.family_attested))
+    .bind(sample.verifier_pubkey.as_slice())
+    .bind(model_generation)
+    .bind(suite_tag)
+    .bind(signature)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(|e| super::to_store_err("insert skill_outcomes row", e))?;
+    Ok(())
+}
+
+/// Forward-only append rollback cloning `v1` → new `v3` row on PostgreSQL (`CV-B6`).
+///
+/// # Errors
+/// Propagates `sqlx` transaction or integrity errors.
+pub async fn append_skill_rollback_v3(
+    pool: &sqlx::PgPool,
+    namespace: &str,
+    name: &str,
+    profile: QuorumProfile,
+    now_epoch_secs: u64,
+    cooldown_secs: u64,
+    clamp_abs_fixed: i64,
+) -> StoreResult<SkillRollbackPersistence> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| super::to_store_err("begin append_skill_rollback_v3 tx", e))?;
+
+    let head = sqlx::query(
+        "SELECT id, operator_signed, quarantined_until \
+         FROM skills \
+         WHERE namespace = $1 AND name = $2 AND superseded_by IS NULL \
+         LIMIT 1 FOR UPDATE",
+    )
+    .bind(namespace)
+    .bind(name)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| super::to_store_err("select current skill head", e))?;
+
+    let Some(h) = head else {
+        return Ok(SkillRollbackPersistence::Refused(
+            RollbackDecision::NoRollbackTarget,
+        ));
+    };
+    let head_id: String = h
+        .try_get(0)
+        .map_err(|e| super::to_store_err("read head id", e))?;
+    let operator_signed: bool = h
+        .try_get::<i16, _>(1)
+        .map_err(|e| super::to_store_err("read operator_signed", e))?
+        != 0;
+    let quarantined_until: Option<u64> = h
+        .try_get::<Option<i64>, _>(2)
+        .map_err(|e| super::to_store_err("read quarantined_until", e))?
+        .and_then(|v| u64::try_from(v).ok());
+
+    let mut visited = HashSet::new();
+    visited.insert(head_id.clone());
+    let prev_opt: Option<String> =
+        sqlx::query_scalar("SELECT id FROM skills WHERE superseded_by = $1 LIMIT 1")
+            .bind(&head_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| super::to_store_err("select skill predecessor", e))?;
+    let rollback_target_id = prev_opt.filter(|p| visited.insert(p.clone()));
+
+    let outcome_rows = sqlx::query(
+        "SELECT verifier_kind, model_family, verifier_pubkey, family_attested, \
+                pass, score_delta_fixed \
+         FROM skill_outcomes \
+         WHERE skill_id = $1 \
+         ORDER BY created_at ASC, id ASC",
+    )
+    .bind(&head_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| super::to_store_err("select skill_outcomes", e))?;
+
+    let mut samples = Vec::with_capacity(outcome_rows.len());
+    for row in outcome_rows {
+        let vk_i16: i16 = row
+            .try_get(0)
+            .map_err(|e| super::to_store_err("read verifier_kind", e))?;
+        let vk_byte = u8::try_from(vk_i16).map_err(|_| StoreError::IntegrityFailed {
+            detail: format!("skill_outcomes.verifier_kind out of range: {vk_i16}"),
+        })?;
+        let verifier_kind =
+            VerifierKind::from_byte(vk_byte).map_err(|e| StoreError::IntegrityFailed {
+                detail: e.to_string(),
+            })?;
+        samples.push(SkillOutcomeSample {
+            verifier_kind,
+            model_family: row
+                .try_get(1)
+                .map_err(|e| super::to_store_err("read model_family", e))?,
+            verifier_pubkey: row
+                .try_get(2)
+                .map_err(|e| super::to_store_err("read verifier_pubkey", e))?,
+            family_attested: row
+                .try_get::<i16, _>(3)
+                .map_err(|e| super::to_store_err("read family_attested", e))?
+                != 0,
+            pass: row
+                .try_get::<i16, _>(4)
+                .map_err(|e| super::to_store_err("read pass", e))?
+                != 0,
+            score_delta_fixed: row
+                .try_get(5)
+                .map_err(|e| super::to_store_err("read score_delta_fixed", e))?,
+        });
+    }
+
+    let decision = evaluate_skill_rollback(
+        &SkillEvolutionTarget {
+            current_skill_id: head_id.clone(),
+            rollback_target_id,
+            operator_signed,
+            quarantined_until_epoch_secs: quarantined_until,
+        },
+        &samples,
+        profile,
+        now_epoch_secs,
+        cooldown_secs,
+        clamp_abs_fixed,
+    );
+
+    let RollbackDecision::EligibleForwardAppend {
+        rollback_of,
+        independent_count,
+        negative_count,
+        net_delta_fixed,
+        quarantine_until_epoch_secs,
+        ..
+    } = decision
+    else {
+        return Ok(SkillRollbackPersistence::Refused(decision));
+    };
+
+    let new_id = Uuid::new_v4().to_string();
+    let created_at = i64::try_from(now_epoch_secs).unwrap_or(i64::MAX);
+    let q_until = i64::try_from(quarantine_until_epoch_secs).unwrap_or(i64::MAX);
+
+    let inserted = sqlx::query(
+        "INSERT INTO skills \
+             (id, namespace, name, description, license, compatibility, \
+              allowed_tools, metadata, body_blob, digest, signature, \
+              signing_agent, created_at, superseded_by, rollback_of, \
+              operator_signed, quarantined_until) \
+         SELECT $1, namespace, name, description, license, compatibility, \
+                allowed_tools, metadata, body_blob, digest, signature, \
+                signing_agent, $2, NULL, id, operator_signed, $3 \
+         FROM skills WHERE id = $4",
+    )
+    .bind(&new_id)
+    .bind(created_at)
+    .bind(q_until)
+    .bind(&rollback_of)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| super::to_store_err("insert rollback skill v3 row", e))?;
+    if inserted.rows_affected() == 0 {
+        return Err(StoreError::NotFound { id: rollback_of });
+    }
+
+    sqlx::query(
+        "INSERT INTO skill_resources \
+             (skill_id, resource_path, resource_kind, content_blob, digest, signature) \
+         SELECT $1, resource_path, resource_kind, content_blob, digest, signature \
+         FROM skill_resources WHERE skill_id = $2",
+    )
+    .bind(&new_id)
+    .bind(&rollback_of)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| super::to_store_err("copy skill_resources to v3", e))?;
+
+    sqlx::query("UPDATE skills SET superseded_by = $1 WHERE id = $2")
+        .bind(&new_id)
+        .bind(&head_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| super::to_store_err("advance v2 superseded_by to v3", e))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| super::to_store_err("commit append_skill_rollback_v3 tx", e))?;
+
+    Ok(SkillRollbackPersistence::RolledBack {
+        new_skill_id: new_id,
+        rollback_of,
+        prior_head_id: head_id,
+        independent_count,
+        negative_count,
+        net_delta_fixed,
+        quarantine_until_epoch_secs,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pg_v110_sql_has_full_sqlite_parity_invariants() {
+        let sql = MIGRATION_V110_POSTGRES;
+        // CV-B2 additive columns & 1:1 BYTEA sidecar (no content rewrite).
+        for needle in [
+            "ADD COLUMN IF NOT EXISTS payload_encoding TEXT NOT NULL DEFAULT 'utf8_text'",
+            "ADD COLUMN IF NOT EXISTS payload_blake3_digest BYTEA",
+            "ADD COLUMN IF NOT EXISTS sovereign_class TEXT NOT NULL DEFAULT 'restricted'",
+            "ADD COLUMN IF NOT EXISTS verifier_kind SMALLINT",
+            "ADD COLUMN IF NOT EXISTS verifier_model_family TEXT",
+            "CREATE TABLE IF NOT EXISTS memory_payloads",
+            "payload_bytes BYTEA NOT NULL",
+            "ON DELETE CASCADE",
+            "memories_v110_validate_insert",
+            "memories_v110_validate_update",
+            "memory_payloads_v110_validate_insert",
+            "memory_payloads_v110_validate_update",
+            // CV-B5 monotonic trigger + dual-operator clearance grant.
+            "CREATE TABLE IF NOT EXISTS sovereign_clearance_grants",
+            "CHECK (op1_pubkey <> op2_pubkey)",
+            "memories_sovereign_class_monotonic_v110",
+            "sovereign_class downgrade refused without dual-operator clearance grant",
+            // CV-B6 parity skills + append-only skill_outcomes.
+            "CREATE TABLE IF NOT EXISTS skills",
+            "rollback_of",
+            "operator_signed",
+            "quarantined_until",
+            "CREATE TABLE IF NOT EXISTS skill_outcomes",
+            "score_delta_fixed BIGINT NOT NULL",
+            "skill_outcomes_no_update_v110",
+            "skill_outcomes_no_delete_v110",
+        ] {
+            assert!(sql.contains(needle), "missing PG v110 parity DDL: {needle}");
+        }
+        // Must NEVER drop or alter `memories.content`.
+        assert!(!sql.contains("ALTER COLUMN content"));
+        assert!(!sql.contains("DROP COLUMN content"));
+    }
+
+    #[test]
+    fn pg_and_sqlite_share_identical_v110_schema_version_and_evaluator() {
+        assert_eq!(super::super::CURRENT_SCHEMA_VERSION, 110);
+        let locked = SkillEvolutionTarget {
+            current_skill_id: "sk-v2".to_string(),
+            rollback_target_id: Some("sk-v1".to_string()),
+            operator_signed: true,
+            quarantined_until_epoch_secs: None,
+        };
+        assert_eq!(
+            evaluate_skill_rollback(
+                &locked,
+                &[],
+                QuorumProfile::HardEnforced,
+                1_000,
+                3_600,
+                10_000
+            ),
+            RollbackDecision::ProtectedConstitutional
+        );
+    }
+}

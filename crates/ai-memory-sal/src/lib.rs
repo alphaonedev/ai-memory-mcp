@@ -118,6 +118,7 @@ pub mod sal_sql_consts;
 pub mod sal_sync_seq;
 pub mod sal_transcript;
 pub mod sal_types;
+pub mod sal_v110;
 pub mod sal_workflows;
 
 #[cfg(feature = "sal")]

@@ -81,6 +81,46 @@ pub async fn broadcast_store_quorum_with_embedding(
             .into_inner());
     }
 
+    // v1.1.0 CV-B5 (#10765): enforce E1 sovereign export gate on rows carrying
+    // explicit sovereign_class/jurisdiction metadata (supports E1 shadow mode).
+    if crate::sovereign_gate_e1::has_explicit_sovereign_classification(mem) {
+        let shadow_mode = crate::sovereign_gate_e1::e1_shadow_mode_enabled();
+        let origin_domain = crate::sovereign_gate_e1::classification_of_memory(mem).jurisdiction;
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        match crate::sovereign_gate_e1::evaluate_e1_memory_export(
+            mem,
+            &origin_domain,
+            "cross-node",
+            ai_memory_core::models::sovereign_class::ClassificationLevel::Restricted,
+            None,
+            now_secs,
+            shadow_mode,
+        ) {
+            Ok(permit) if permit.shadow_would_deny => {
+                tracing::warn!(
+                    target: crate::constants::SYNC_TRACE_TARGET,
+                    memory_id = %mem.id,
+                    "federation::broadcast: E1 sovereign export shadow mode would deny push (CV-B5)"
+                );
+            }
+            Ok(_) => {}
+            Err(refusal) => {
+                tracing::warn!(
+                    target: crate::constants::SYNC_TRACE_TARGET,
+                    memory_id = %mem.id,
+                    reason = refusal.tag(),
+                    "federation::broadcast: E1 sovereign export refused outbound push (CV-B5)"
+                );
+                return Ok(Arc::try_unwrap(tracker)
+                    .expect("tracker has no spawned peer tasks when E1 blocks push")
+                    .into_inner());
+            }
+        }
+    }
+
     let mut body = serde_json::json!({
         (field_names::SENDER_AGENT_ID): config.sender_agent_id,
         "memories": [mem],

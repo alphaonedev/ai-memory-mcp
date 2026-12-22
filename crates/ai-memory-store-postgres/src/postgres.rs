@@ -117,6 +117,7 @@ mod federation_by_id_4447; // #9018 archive-first consolidate source (qual_10 bu
 // #9147 — the receiver lifecycle merge barrier (own module: qual_10 budget).
 mod merge_barrier_9147;
 // #8542 — v109 pending_actions at-rest decision signature (own module: qual_10 budget).
+pub mod cv_b2_b5_b6;
 mod pending_decision_sig_8542;
 // v1.0.0 #3124 R4 — audited `reown` sweep (own module: qual_10 budget).
 pub mod contradiction_10646;
@@ -831,7 +832,11 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
 //       (at-rest daemon Ed25519 signature over stored approval decisions).
 //       Doc twin: migrations/postgres/0065_v109_pending_decision_sig.sql.
 //       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
-const CURRENT_SCHEMA_VERSION: i32 = 109;
+// v110 — #10765/#10806: CV-B2 `memory_payloads` sidecar + additive metadata
+//       columns, CV-B5 `sovereign_clearance_grants` + monotonic trigger,
+//       CV-B6 parity `skills` rollback columns + append-only `skill_outcomes`.
+//       Doc twin: migrations/postgres/0066_v110_cv_b2_b5_b6_storage.sql.
+const CURRENT_SCHEMA_VERSION: i32 = 110;
 
 /// Test-only accessor for [`CURRENT_SCHEMA_VERSION`] used by relocated schema
 /// parity integration tests (`tests/it_pg_pool_parity/postgres_cross_crate_parity_tests.rs`, #10749).

@@ -158,6 +158,7 @@ pub mod atomisation;
 pub mod autonomy;
 pub mod background;
 pub mod boot_cluster;
+pub mod classification_inherit;
 pub mod curator;
 pub mod decision;
 pub mod forensic;

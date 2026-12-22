@@ -352,3 +352,9 @@ pub(super) fn apply_const_arm_8(conn: &Connection) -> Result<()> {
     crate::storage::pending_decision_sig_8542::migrate_v109(conn)?;
     Ok(())
 }
+
+pub(super) fn apply_const_arm_9(conn: &Connection) -> Result<()> {
+    // v110 (#10765, #10806): CV-B2 payload sidecar, CV-B5 monotonic trigger, CV-B6 skill rollback.
+    crate::storage::cv_b2_b5_b6::migrate_v110(conn)?;
+    Ok(())
+}

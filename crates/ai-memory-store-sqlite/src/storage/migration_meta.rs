@@ -535,6 +535,13 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // Additive `ALTER TABLE ... ADD COLUMN` guarded by `PRAGMA table_info`,
     // idempotent, NoLoss. Postgres twin is `PostgresStore::migrate_v109`.
     meta(109, "PENDING_DECISION_SIG", true, true, NoLoss, Sqlite),
+    // v110 (#10765, #10806, v1.1.0): CV-B2 payload metadata + 1:1
+    // `memory_payloads` BLOB sidecar + validation triggers (keeping
+    // `memories.content TEXT NOT NULL DEFAULT ''`), CV-B5 monotonic
+    // `sovereign_class` downgrade refusal trigger + `sovereign_clearance_grants`,
+    // CV-B6 `skills` rollback/protection columns + append-only `skill_outcomes`.
+    // Additive, idempotent, NoLoss. Postgres twin is `PostgresStore::migrate_v110`.
+    meta(110, "CV_B2_B5_B6_STORAGE", true, true, NoLoss, Sqlite),
 ];
 
 /// Look up the metadata for a target schema version.

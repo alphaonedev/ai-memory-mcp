@@ -118,6 +118,8 @@ pub mod rewind_intent;
 pub mod shared_source;
 // v0.7.0 #791 — per-message Ed25519 signing of federation POSTs.
 pub mod signing;
+/// v1.1.0 `CV-B5` (#10765) — E1 sovereign export gate with shadow-mode toggle.
+pub mod sovereign_gate_e1;
 pub mod sync;
 pub mod sync_daemon_push;
 pub mod vector_clock;
