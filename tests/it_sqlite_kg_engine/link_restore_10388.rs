@@ -1349,7 +1349,9 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
     const LINK_RESTORE_RS: &str = "src/portability/link_restore.rs";
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    rust_sources(&root.join("src"), &mut files);
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
+        rust_sources(&ws_src, &mut files);
+    }
     let mut loop_callers = Vec::new();
     let mut import_rows_callers = Vec::new();
     let mut migrate_calls = 0_usize;
@@ -1372,7 +1374,7 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
             let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
             let line = text[line_start..].lines().next().unwrap_or_default().trim();
             let call = &text[at..text.len().min(at + 200)];
-            let in_migrate_phase = rel == "src/migrate.rs"
+            let in_migrate_phase = rel == "crates/ai-memory-store-sqlite/src/migrate.rs"
                 && phase_links.is_some_and(|(start, end)| at > start && at < end)
                 && call
                     .split_once(')')
@@ -1393,7 +1395,8 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
                 let is_def_site = fn_def
                     && (rel == LINK_RESTORE_RS
                         || (name == "restore_links_on_conn("
-                            && rel == "src/storage/portability_link_restore_sqlite.rs"));
+                            && rel
+                                == "crates/ai-memory-store-sqlite/src/storage/portability_link_restore_sqlite.rs"));
                 if !is_def_site {
                     loop_callers.push((rel.clone(), at));
                 }

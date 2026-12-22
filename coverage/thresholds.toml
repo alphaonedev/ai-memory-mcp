@@ -99,7 +99,7 @@ min_line_coverage = 90.0
 "crates/ai-memory-core/src/replication.rs"           = 90    # tier A, measured 98.81, raise to 98 by v0.8.0
 "crates/ai-memory-security/src/signed_events.rs"         = 90    # tier A, measured 97.98, raise to 98 by v0.8.0
 "crates/ai-memory-core/src/sizes.rs"                 = 90    # tier A, measured 100.00
-"storage/migrations.rs"    = 90    # tier A, measured 96.24, raise to 98 by v0.8.0
+"crates/ai-memory-store-sqlite/src/storage/migrations.rs"    = 90    # tier A, measured 96.24, raise to 98 by v0.8.0
 "crates/ai-memory-core/src/toon.rs"                  = 90    # tier A, measured 99.07, raise to 98 by v0.8.0
 "transcripts/mod.rs"       = 90    # tier A, measured 100.00
 "transcripts/storage.rs"   = 90    # tier A, measured 98.57, raise to 98 by v0.8.0
@@ -216,7 +216,7 @@ min_line_coverage = 90.0
 "mcp/tools/subscribe.rs"   = 90    # tier B, measured 97.04 (C-2)
 "mcp/tools/update.rs"      = 90    # tier B, measured 83.33 (CI, post-#884 version+expected_version + #888 edit_source split-write + #885 source_uri thread); uplift TODO — CANARY <0.5pp (#1424)
 "mcp/tools/verify.rs"      = 90    # tier B, measured 96.10
-"migrate.rs"               = 90    # tier B, measured 95.85
+"crates/ai-memory-store-sqlite/src/migrate.rs"               = 90    # tier B, measured 95.85
 "mine.rs"                  = 90    # tier B, measured 99.30
 # auto_tag / detect_contradiction / expand_query intentionally in Tier D below.
 
@@ -249,10 +249,10 @@ min_line_coverage = 90.0
 "hooks/recall.rs"          = 90    # tier C, baseline 7721bb8 measured 82.80 — RECONCILED post-C-4 #699: workspace floor preserved at 82 (C-4 proposed 69 from lib-only; workspace recall integration tests cover the §16 paths). EXCEPTION: L0.7-7 §16 lib-only ceiling (see coverage/policy.md); raise to 92 by v0.8.0. NEVER LOWER below 82 without operator approval per L0.7 playbook §8.
 "crates/ai-memory-security/src/quotas.rs"                = 90    # tier C, post-C-4 measured 95.83 (#699) — EXCEEDED tier-C target
 "crates/ai-memory-ml/src/reranker.rs" = 90    # tier C, measured 84.87 — EXCEPTION: L0.7-4 structural ceiling (see coverage/policy.md)
-"storage/mod.rs"           = 90    # tier C, measured 95.04
-"storage/quotas_sqlite.rs" = 90    # tier C, lifted from quotas.rs (Phase 3A Lane W5-4) — preserves Standing Rule 2 floor
-"storage/reflect.rs"       = 90    # tier C, measured 95.72 — EXCEPTION: L0.7-4 structural ceiling (see coverage/policy.md)
-"storage/model_attest.rs"  = 98    # tier C, NEW MODULE (2026-07-04, #1870 §25.3 S1 model_attestations store): measured 99.42
+"crates/ai-memory-store-sqlite/src/storage/mod.rs"           = 90    # tier C, measured 95.04
+"crates/ai-memory-store-sqlite/src/storage/quotas_sqlite.rs" = 90    # tier C, lifted from quotas.rs (Phase 3A Lane W5-4) — preserves Standing Rule 2 floor
+"crates/ai-memory-store-sqlite/src/storage/reflect.rs"       = 90    # tier C, measured 95.72 — EXCEPTION: L0.7-4 structural ceiling (see coverage/policy.md)
+"crates/ai-memory-store-sqlite/src/storage/model_attest.rs"  = 98    # tier C, NEW MODULE (2026-07-04, #1870 §25.3 S1 model_attestations store): measured 99.42
 "subscriptions.rs"         = 90    # tier C, measured 95.22 post-#1148 cfg-ignore on Windows DNS test + profile recalibration (was 97.13/96)
 
 # ----- Tier D (target >=85%, LLM-bound — documented rationale) -----
@@ -269,7 +269,7 @@ min_line_coverage = 90.0
 "crates/ai-memory-core/src/harness.rs"               = 90    # tier E, measured 99.17
 "crates/ai-memory-ml/src/hnsw.rs" = 90    # tier E, measured 96.27
 "crates/ai-memory-ml/src/hnsw/eviction.rs" = 90    # tier E, measured 100.00 (59/59; #4605/#4607 single-line tracing calls)
-"storage/connection.rs"    = 90    # tier E, measured 96.72
+"crates/ai-memory-store-sqlite/src/storage/connection.rs"    = 90    # tier E, measured 96.72
 "crates/ai-memory-sal/src/lib.rs" = 90    # tier E, measured 93.30 (remapped from store/mod.rs, #10749 Wave 3)
 "store/postgres.rs"        = 79    # RECALIBRATED 2026-06-12 to measured 80.48% (floor=measured-0.5) after the cov_ga2 GA backfill campaign (~358 behavioral tests, +67pp from historical 13.64); residual is structural (fault-injection Err=>500 arms / LLM bodies / embedder-gated / #519 dead-code / SSE stream) — see coverage/policy.md §"GA-2026-06-12 recalibration". Ratchet up toward 90 post-ship.
 "store/sqlite.rs"          = 90    # tier E, measured 97.81

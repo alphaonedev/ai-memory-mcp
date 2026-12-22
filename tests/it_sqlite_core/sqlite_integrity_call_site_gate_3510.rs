@@ -68,7 +68,7 @@ const PRAGMA_MARKER: &str = "\"PRAGMA integrity_check";
 
 /// The ONE module allowed to issue the PRAGMA — the shared whole-database
 /// check every product surface routes through.
-const CANONICAL_MODULE: &str = "src/storage/sqlite_integrity.rs";
+const CANONICAL_MODULE: &str = "crates/ai-memory-store-sqlite/src/storage/sqlite_integrity.rs";
 
 /// Sanctioned sites outside [`CANONICAL_MODULE`], as `(path, fn name)`.
 ///

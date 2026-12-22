@@ -102,17 +102,17 @@ const LEDGER: Ledger = &[
         "create_link_inbound",
         &[
             (
-                "src/storage/links.rs",
+                "crates/ai-memory-store-sqlite/src/storage/links.rs",
                 1,
                 "the unchecked `db::create_link_inbound` definition",
             ),
             (
-                "src/storage/mod.rs",
+                "crates/ai-memory-store-sqlite/src/storage/mod.rs",
                 1,
                 "pub use re-export of `db::create_link_inbound` from `storage::links`",
             ),
             (
-                "src/storage/federation_by_id_4447.rs",
+                "crates/ai-memory-store-sqlite/src/storage/federation_by_id_4447.rs",
                 1,
                 "`create_link_inbound_authorized` delegates after its in-tx re-check",
             ),

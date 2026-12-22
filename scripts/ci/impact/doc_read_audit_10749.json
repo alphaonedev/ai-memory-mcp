@@ -410,7 +410,7 @@
       ]
     },
     {
-      "rust_file": "src/storage/connection.rs",
+      "rust_file": "crates/ai-memory-store-sqlite/src/storage/connection.rs",
       "status": "kept_rust_coupled",
       "bucket": "read_set_src",
       "docs_read_count": 1,
@@ -424,7 +424,7 @@
       ]
     },
     {
-      "rust_file": "src/storage/reflect_seal_txn_10408_tests.rs",
+      "rust_file": "crates/ai-memory-store-sqlite/src/storage/reflect_seal_txn_10408_tests.rs",
       "status": "kept_rust_coupled",
       "bucket": "read_set_src",
       "docs_read_count": 1,
@@ -437,7 +437,7 @@
       ]
     },
     {
-      "rust_file": "src/storage/row_attest/tests.rs",
+      "rust_file": "crates/ai-memory-store-sqlite/src/storage/row_attest/tests.rs",
       "status": "kept_rust_coupled",
       "bucket": "read_set_src",
       "docs_read_count": 5,

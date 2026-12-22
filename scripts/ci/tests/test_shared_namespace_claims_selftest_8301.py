@@ -146,7 +146,7 @@ class SharedNamespaceSelfTest8301(unittest.TestCase):
         text = _gate_text()
         self.assertEqual(text.count("self-test ABORT: migrations.rs missing or empty at $B"), 2)
         self.assertIn("''|*[!0-9]*|0)", text)
-        self.assertIn('git show "$B:src/storage/migrations.rs" >', text)
+        self.assertIn('git show "$B:crates/ai-memory-store-sqlite/src/storage/migrations.rs" >', text)
 
     def test_fixture_names_are_per_run_and_cleaned_by_trap(self):
         text = _gate_text()

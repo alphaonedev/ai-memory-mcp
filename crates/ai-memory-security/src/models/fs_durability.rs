@@ -8,6 +8,7 @@
 //! Zero `rusqlite`/`sqlx` dependencies and zero process-global statics (test
 //! seams live in `crate::durability::snapshot_fs::seam`, referenced only under
 //! `#[cfg(any(test, feature = "test-support"))]`). Both `src/store/sal_snapshot_file.rs` and
+//! `src/storage/snapshot_file.rs` re-export these items so existing callers
 //! compile unchanged.
 
 use anyhow::{Context, Result};

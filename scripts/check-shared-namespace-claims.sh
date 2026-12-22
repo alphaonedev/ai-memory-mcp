@@ -19,7 +19,7 @@
 #                   with different physical schemas, unreachable after the
 #                   fact. Caught by a status line crossing a desk. CRITICAL.
 #   CEILING TABLE   fix/2462-2463 and gates/3688-recurring-classes both wrote
-#                   ("src/storage/migrations.rs", 7_440); #3655-v3 wrote 7_400.
+#                   ("crates/ai-memory-store-sqlite/src/storage/migrations.rs", 7_440); #3655-v3 wrote 7_400.
 #                   The IDENTICAL pair is the dangerous half: git takes it in
 #                   silence. The merge result measured 7378, so BOTH candidate
 #                   values pass and the ceiling gate cannot tell you which one
@@ -93,7 +93,7 @@ RUNG = re.compile(r'^migrations/(sqlite|postgres)/(\d{4})_v(\d+)_[^/]+\.sql$')
 def schema_claims(ref, mb):
     """versions this branch NEWLY claims (const bumps beyond merge-base; rungs added)."""
     out = {'const': {}, 'rungs': []}
-    for ad, path, rx in (('sqlite','src/storage/migrations.rs',CONST_SQLITE), ('pg','src/store/postgres.rs',CONST_PG)):
+    for ad, path, rx in (('sqlite','crates/ai-memory-store-sqlite/src/storage/migrations.rs',CONST_SQLITE), ('pg','src/store/postgres.rs',CONST_PG)):
         m0 = rx.search(show(mb, path) or ''); m1 = rx.search(show(ref, path) or '')
         if m0 and m1 and m1.group(1) != m0.group(1): out['const'][ad] = int(m1.group(1))
     added = git('diff', '--name-only', '--diff-filter=A', f'{mb}..{ref}', '--', 'migrations').split()
@@ -102,7 +102,7 @@ def schema_claims(ref, mb):
         if m:
             body = show(ref, p); out['rungs'].append((m.group(1), int(m.group(2)), int(m.group(3)), p, hashlib.sha256(body.encode()).hexdigest()[:12]))
     return out
-TUPLE = re.compile(r'\("(src/[^"]+\.rs)", *([0-9_]+)\)')
+TUPLE = re.compile(r'\(\s*"((?:crates/[^"/]+/)?src/[^"]+\.rs)",\s*([0-9_]+),?\s*\)')
 def ceiling_table(ref):
     s = (
         show(ref, 'tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs')
@@ -128,7 +128,7 @@ for c in cands:
     claims[c] = {'mb': mb, 'schema': schema_claims(c, mb), 'ceil': ceiling_claims(c, mb), 'issue': issue_of(c)}
 
 # ---------- 1. schema version namespace ----------------------------------------
-base_sqlite = CONST_SQLITE.search(show(base,'src/storage/migrations.rs') or ''); base_v = int(base_sqlite.group(1)) if base_sqlite else None
+base_sqlite = CONST_SQLITE.search(show(base,'crates/ai-memory-store-sqlite/src/storage/migrations.rs') or ''); base_v = int(base_sqlite.group(1)) if base_sqlite else None
 by_version = {}   # version -> [(cand, adapter, rungpath, bodyhash)]
 by_prefix  = {}   # (adapter, prefix) -> [(cand, path)]
 for c, d in claims.items():
@@ -298,20 +298,20 @@ if [ "$SELF_TEST" -eq 1 ]; then
 V=$1; SLUG=$2
 printf -- '-- fixture %s\n' "\$SLUG" > migrations/sqlite/0083_v\${V}_\${SLUG}.sql
 printf -- '-- fixture %s\n' "\$SLUG" > migrations/postgres/0056_v\${V}_\${SLUG}.sql
-sed_i "s/const CURRENT_SCHEMA_VERSION: i64 = [0-9]*/const CURRENT_SCHEMA_VERSION: i64 = \$V/" src/storage/migrations.rs
+sed_i "s/const CURRENT_SCHEMA_VERSION: i64 = [0-9]*/const CURRENT_SCHEMA_VERSION: i64 = \$V/" crates/ai-memory-store-sqlite/src/storage/migrations.rs
 sed_i "s/const CURRENT_SCHEMA_VERSION: i32 = [0-9]*/const CURRENT_SCHEMA_VERSION: i32 = \$V/" src/store/postgres.rs
 SH
   }
   B=$(git rev-parse HEAD)
   # ceilings derive from the MEASURED size of migrations.rs (#8301): projected P = N + 94 (queue pads 69 + 25)
-  git show "$B:src/storage/migrations.rs" > "$T/.migrations.rs.base" 2>/dev/null || { echo "self-test ABORT: migrations.rs missing or empty at $B" >&2; exit 1; }
+  git show "$B:crates/ai-memory-store-sqlite/src/storage/migrations.rs" > "$T/.migrations.rs.base" 2>/dev/null || { echo "self-test ABORT: migrations.rs missing or empty at $B" >&2; exit 1; }
   _N=$(wc -l < "$T/.migrations.rs.base" | tr -d ' ')
   case "$_N" in
     ''|*[!0-9]*|0) echo "self-test ABORT: migrations.rs missing or empty at $B" >&2; exit 1 ;;
   esac
   CPASS=$(_grp $((_N + 94 + 16))); CRED=$(_grp $((_N + 94 - 55)))   # P+16 PASSES, P-55 WOULD RED
   # a fixture value equal to the base's own ceiling would be a no-op commit: nudge it one line
-  _BC=$(git show "$B:tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs" | grep -oE '"src/storage/migrations.rs", *[0-9_]+' | grep -oE '[0-9_]+$')
+  _BC=$(git show "$B:tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs" | python3 -c 'import re,sys; m=re.search(r"\"crates/ai-memory-store-sqlite/src/storage/migrations\.rs\",\s*([0-9_]+)", sys.stdin.read()); print(m.group(1) if m else "")')
   [ "$CRED" = "$_BC" ] && CRED=$(_grp $((_N + 94 - 56))); [ "$CPASS" = "$_BC" ] && CPASS=$(_grp $((_N + 94 + 17)))
   # the C4 negative control rewrites the llm.rs entry to $CRED: when the base's own llm.rs ceiling equals CRED or
   # CPASS that commit is a no-op and the control is vacuous, so abort by name instead of passing silently
@@ -329,9 +329,10 @@ SH
   out=$(run_check "$B" "$A1" "$A3"); rc=$?
   if [ $rc -ne 0 ]; then echo "self-test FAIL (1b): different versions flagged: $out"; ok=0; fi
   # (2) ceiling: identical pair on one file + a third different value -> FAIL naming the pair and both verdicts
-  C1=$(printf 'sed_i "s/(\\"src\\/storage\\/migrations.rs\\", *[0-9_]*)/(\\"src\\/storage\\/migrations.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs; for i in $(seq 69); do echo "// pad $i" >> src/storage/migrations.rs; done\n' "$CRED" | mk c1 "$B"); need c1 "$C1"
-  C2=$(printf 'sed_i "s/(\\"src\\/storage\\/migrations.rs\\", *[0-9_]*)/(\\"src\\/storage\\/migrations.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs\n' "$CRED" | mk c2 "$B"); need c2 "$C2"
-  C3=$(printf 'sed_i "s/(\\"src\\/storage\\/migrations.rs\\", *[0-9_]*)/(\\"src\\/storage\\/migrations.rs\\", %s)/" tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs; for i in $(seq 25); do echo "// pad $i" >> src/storage/migrations.rs; done\n' "$CPASS" | mk c3 "$B"); need c3 "$C3"
+  _set_mig_ceil='import re,sys; p="tests/it_pg_pool_parity/qual_10_module_size_ceiling.rs"; s=open(p).read(); s2,n=re.subn(r"(\"crates/ai-memory-store-sqlite/src/storage/migrations\.rs\",\s*)[0-9_]+", lambda m: m.group(1)+sys.argv[1], s, count=1); assert n==1; open(p,"w").write(s2)'
+  C1=$(printf 'python3 -c '\''%s'\'' "%s"; for i in $(seq 69); do echo "// pad $i" >> crates/ai-memory-store-sqlite/src/storage/migrations.rs; done\n' "$_set_mig_ceil" "$CRED" | mk c1 "$B"); need c1 "$C1"
+  C2=$(printf 'python3 -c '\''%s'\'' "%s"\n' "$_set_mig_ceil" "$CRED" | mk c2 "$B"); need c2 "$C2"
+  C3=$(printf 'python3 -c '\''%s'\'' "%s"; for i in $(seq 25); do echo "// pad $i" >> crates/ai-memory-store-sqlite/src/storage/migrations.rs; done\n' "$_set_mig_ceil" "$CPASS" | mk c3 "$B"); need c3 "$C3"
   out=$(run_check "$B" "$C1" "$C2" "$C3"); rc=$?
   # tied per fixture (#8301 security I3): the identical pair must be c1 + c2 at CRED, c3 must be the one at CPASS
   if [ $rc -ne 1 ] || ! printf '%s' "$out" | grep -qF "IDENTICAL PAIR $C1 + $C2 both write $CRED" || ! printf '%s' "$out" | grep -qF "$C3=$CPASS" || ! printf '%s' "$out" | grep -qF "$CPASS PASSES" || ! printf '%s' "$out" | grep -qF "$CRED WOULD RED"; then echo "self-test FAIL (2): ceiling triple not reported with verdicts: $out"; ok=0; fi

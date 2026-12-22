@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 /// scanned; earlier files predate the guards.
 const GUARD_MIGRATION_8341: u32 = 86;
 const SQLITE_MIGRATIONS_DIR_8341: &str = "migrations/sqlite";
-const MIGRATIONS_RS_8341: &str = "src/storage/migrations.rs";
-const MIGRATE_FN_8341: &str = "pub(crate) fn migrate(conn: &Connection) -> Result<()> {";
+const MIGRATIONS_RS_8341: &str = "crates/ai-memory-store-sqlite/src/storage/migrations.rs";
+const MIGRATE_FN_8341: &str = "pub fn migrate(conn: &Connection) -> Result<()> {";
 const EXCLUSIVE_BEGIN_8341: &str = "WriteTxn::begin_exclusive(conn)?";
 const GUARD_INSERT_8341: &str = "agent_pubkey_history_projection_guard_insert";
 const GUARD_UPDATE_8341: &str = "agent_pubkey_history_projection_guard_update";

@@ -1104,6 +1104,11 @@ jobs:
         env:
           CLIPPY_CONF_DIR: ${{ github.workspace }}
         run: cargo clippy --locked -p ai-memory-sal --all-targets --features sal,sal-postgres -- -D warnings
+      # #10749 Wave 4a — lint the extracted L3b SQLite storage crate (lib tests run in staged sal-feature job, #9509).
+      - name: Clippy (ai-memory-store-sqlite)
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}
+        run: cargo clippy --locked -p ai-memory-store-sqlite --all-targets --features sal -- -D warnings
       # (#2635) The build-script vetting gate used to run HERE, as a step of
       # this job. It now has its own job below — see the note there for why a
       # step of `lint` was the wrong place for it.
@@ -4082,6 +4087,8 @@ jobs:
         run: cargo test --locked -p ai-memory-ml --lib
       - name: Test (ai-memory-sal lib)
         run: cargo test --locked -p ai-memory-sal --lib --features sal,sal-postgres
+      - name: Test (ai-memory-store-sqlite lib)
+        run: cargo test --locked -p ai-memory-store-sqlite --lib --features sal
 
       - name: Run lib tests (sal feature)
         shell: bash

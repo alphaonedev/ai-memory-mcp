@@ -55,13 +55,11 @@ pub const MIGRATION_V96_POSTGRES: &str = include_str!(concat!(
 ));
 
 /// Transactional teardown for the Postgres v96 embedding-dependent trigger.
-#[cfg(any(test, feature = "sal-postgres"))]
 pub const POSTGRES_DROP_CLEAR_TRIGGER: &str =
     "DROP TRIGGER IF EXISTS memories_embed_skip_clear ON memories";
 
 /// Canonical recreation of the v96 clear trigger after an embedding column
 /// type conversion.
-#[cfg(any(test, feature = "sal-postgres"))]
 pub const POSTGRES_CREATE_CLEAR_TRIGGER: &str = "\
 CREATE TRIGGER memories_embed_skip_clear
 AFTER UPDATE OF content, encrypted_envelope, embedding ON memories

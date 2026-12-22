@@ -34,6 +34,7 @@ pub(crate) fn offset_secs() -> i64 {
     configured_shift(Utc::now()).map_or(0, |(seconds, _)| seconds)
 }
 
+#[allow(dead_code)]
 pub(crate) fn now() -> DateTime<Utc> {
     at(Utc::now())
 }

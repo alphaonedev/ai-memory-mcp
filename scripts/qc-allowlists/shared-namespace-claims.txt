@@ -16,7 +16,7 @@
 #
 # chain 13 — MERGE-PLAYBOOK-chain13.md ruling: migrations.rs lands at 7_440
 # (merge result 7378 lines; 7_400 would leave 22 with #3690 + #2502 rungs owed).
-ceiling:src/storage/migrations.rs=7_440
+ceiling:crates/ai-memory-store-sqlite/src/storage/migrations.rs=7_440
 #
 # #3688 ships as two complementary branches: gates 1+3 (98fe07055, plus the
 # ceiling-headroom sweep) and gates 2+4+5 (d4573b94b). Different surfaces,

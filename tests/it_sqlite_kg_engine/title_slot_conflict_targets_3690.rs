@@ -59,20 +59,11 @@ fn src_files() -> Vec<String> {
             }
         }
     }
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let _src_root = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
     let mut out = Vec::new();
-    walk(
-        &pathpin::pin_rs_root(manifest_dir.join("src"), pathpin::SRC_RS_MIN),
-        &mut out,
-    );
-    let crates_dir = manifest_dir.join("crates");
-    if crates_dir.is_dir() {
-        for entry in std::fs::read_dir(&crates_dir).expect("read_dir crates") {
-            let src = entry.expect("crate entry").path().join("src");
-            if src.is_dir() {
-                walk(&src, &mut out);
-            }
-        }
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
+        walk(&ws_src, &mut out);
     }
     out.sort();
     out
@@ -279,7 +270,10 @@ const CONSTRUCT_MARKERS: &[&str] = &[
 fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> {
     BTreeMap::from([
         (
-            ("src/storage/insert_core.rs", "fmt"),
+            (
+                "crates/ai-memory-store-sqlite/src/storage/insert_core.rs",
+                "fmt",
+            ),
             "the `ConflictError` Display impl renders a value a routed funnel built",
         ),
         (
@@ -355,7 +349,7 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
         ),
         (
             (
-                "src/storage/consolidate.rs",
+                "crates/ai-memory-store-sqlite/src/storage/consolidate.rs",
                 "consolidate_with_expected_versions",
             ),
             "#7111 the destination admission runs in `consolidate_dest::admit_destination` (via `title_slot_holder` + `title_slot_disposition`) BEFORE any source is touched; this function only turns a no-row `RETURNING` of the guarded upsert (a slot taken by a hidden holder between probe and write) into the same unnamed refusal",
@@ -547,7 +541,10 @@ fn v100_rungs_and_bootstrap_agree_on_the_predicate_3690() {
     }
     for (rel, name) in [
         ("src/store/postgres_schema.sql", "memories_title_ns_uidx"),
-        ("src/storage/migrations/schema.rs", "idx_memories_title_ns"),
+        (
+            "crates/ai-memory-store-sqlite/src/storage/migrations/schema.rs",
+            "idx_memories_title_ns",
+        ),
     ] {
         let text = read(rel);
         let start = text

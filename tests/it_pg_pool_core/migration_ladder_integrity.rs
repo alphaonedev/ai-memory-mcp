@@ -293,7 +293,7 @@ fn guardrail_d_tip_agrees_with_current_schema_version() {
 /// tip). This is the runtime twin of the shell gate's rule (b1)+(b2) — it fails
 /// even if the shell gate is bypassed. Catches the D1a (extra const arm) and
 /// D1b (literal duplicate of the const tip) escapes.
-const SQLITE_MIGRATIONS_RS: &str = "src/storage/migrations.rs";
+const SQLITE_MIGRATIONS_RS: &str = "crates/ai-memory-store-sqlite/src/storage/migrations.rs";
 
 #[test]
 fn guardrail_d_sqlite_arm_lane_const_phrase_hardened() {
@@ -614,7 +614,7 @@ fn bootstrap_schema(backend: &str) -> String {
     let src = if root_src.contains("const SCHEMA: &str = r\"") {
         root_src
     } else {
-        read_src("src/storage/migrations/schema.rs")
+        read_src("crates/ai-memory-store-sqlite/src/storage/migrations/schema.rs")
     };
     let mut out = String::new();
     let mut inblock = false;
