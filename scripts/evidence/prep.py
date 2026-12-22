@@ -119,10 +119,62 @@ def default_repo():
     return anchored(env) if env else REPO_ROOT
 
 
+def _fed_src_pathspecs(repo, rev):
+    """Discover validated root src and crates/<entry>/src tree pathspecs at rev; fail closed on symlinks, gitlinks, or non-trees."""
+    pathspecs = []
+    src_out = git(repo, "--literal-pathspecs", "ls-tree", "-z", rev, "--", "src")
+    src_recs = [rec for rec in src_out.split("\0") if rec]
+    if src_recs:
+        if len(src_recs) != 1 or not src_recs[0].startswith("040000 tree "):
+            raise ValueError(f"src at {rev} is not a directory tree")
+        src_tree_out = git(repo, "--literal-pathspecs", "ls-tree", "-r", "-t", "-z", rev, "--", "src")
+        for rec in src_tree_out.split("\0"):
+            if not rec:
+                continue
+            meta, path = rec.split("\t", 1)
+            mode, obj_type, _ = meta.split(" ", 2)
+            if mode in ("120000", "160000") or obj_type not in ("blob", "tree"):
+                raise ValueError(f"unsafe git tree entry ({mode} {obj_type}) at {rev}: {path}")
+        pathspecs.append("src/")
+    crates_out = git(repo, "--literal-pathspecs", "ls-tree", "-z", rev, "--", "crates")
+    crates_recs = [rec for rec in crates_out.split("\0") if rec]
+    if crates_recs:
+        if len(crates_recs) != 1 or not crates_recs[0].startswith("040000 tree "):
+            raise ValueError(f"crates at {rev} is not a directory tree")
+        tree_out = git(repo, "--literal-pathspecs", "ls-tree", "-r", "-t", "-z", rev, "--", "crates")
+        crate_srcs = []
+        for rec in tree_out.split("\0"):
+            if not rec:
+                continue
+            meta, path = rec.split("\t", 1)
+            mode, obj_type, _ = meta.split(" ", 2)
+            parts = path.split("/")
+            if mode in ("120000", "160000") or obj_type not in ("blob", "tree"):
+                raise ValueError(f"unsafe git tree entry ({mode} {obj_type}) at {rev}: {path}")
+            if len(parts) == 2:
+                if obj_type != "tree":
+                    raise ValueError(f"non-directory crate entry at {rev}: {path}")
+            elif len(parts) == 3 and parts[2] == "src":
+                if obj_type != "tree":
+                    raise ValueError(f"non-directory crate src entry at {rev}: {path}")
+                crate_srcs.append(path + "/")
+        pathspecs.extend(sorted(crate_srcs))
+    return pathspecs
+
+
 def fed_ids(repo, rev):
-    r = run_git(repo, "grep", "-ohE", FED_ID.pattern, rev, "--", "src/", capture_output=True, text=True)
-    if r.returncode not in (0, 1):  # 1 = no match; anything else is an error, never "0 ids" (#7423)
-        sys.stderr.write(f"git grep failed rc={r.returncode}: {r.stderr}")
+    try:
+        pathspecs = _fed_src_pathspecs(repo, rev)
+    except ValueError as err:
+        err_msg = f"fed_ids tree validation failed: {err}\n"
+        r = None
+    else:
+        if not pathspecs:
+            return set()
+        r = run_git(repo, "--literal-pathspecs", "grep", "-ohE", FED_ID.pattern, rev, "--", *pathspecs, capture_output=True, text=True)
+        err_msg = f"git grep failed rc={r.returncode}: {r.stderr}"
+    if r is None or r.returncode not in (0, 1):  # 1 = no match; anything else is an error, never "0 ids" (#7423)
+        sys.stderr.write(err_msg)
         sys.exit(3)
     return set(FED_ID.findall(r.stdout))
 

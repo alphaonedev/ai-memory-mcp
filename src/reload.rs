@@ -270,7 +270,9 @@ pub fn resolve_and_build_mcp_llm(
                     "[llm] reload: client DISABLED by inference-plane egress gate; {reason} (#1963/#3822)"
                 );
             }
-            crate::egress::refuse_inference_egress_audited(db_path, class, &target, &reason);
+            crate::storage::egress_audit::refuse_inference_egress_audited(
+                db_path, class, &target, &reason,
+            );
             (true, None)
         }
         Err(crate::egress::EgressDecision::Allow) => (false, None),
@@ -366,13 +368,27 @@ pub fn refresh_llm_model_surface(current: &ResolvedModels, cfg: &AppConfig) -> R
     next
 }
 
+/// Seam for rebuilding the `[llm]` client during a SIGHUP reload without
+/// coupling `reload` (L4) upward to `daemon_runtime` (L5).
+pub trait LlmClientBuilder: Send + Sync {
+    fn build<'a>(
+        &'a self,
+        feature_tier: crate::config::FeatureTier,
+        cfg: &'a AppConfig,
+        db_path: &'a Path,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Option<crate::llm::OllamaClient>> + Send + 'a>,
+    >;
+}
+
 /// HTTP-daemon SIGHUP reload routine (#2166).
 ///
 /// Re-resolves the `[llm]` client through the validate-before-swap
-/// [`AppConfig::try_load`] path, rebuilds via the async
-/// [`crate::daemon_runtime::build_llm_client`] (which re-runs the #1963
-/// egress gate AND emits the provenance line for free), then atomically
-/// swaps both the client and the `memory_capabilities` model surface.
+/// [`AppConfig::try_load`] path, rebuilds via the injected
+/// [`LlmClientBuilder`] (in production, `daemon_runtime::build_llm_client`,
+/// which re-runs the #1963 egress gate AND emits the provenance line for
+/// free), then atomically swaps both the client and the `memory_capabilities`
+/// model surface.
 ///
 /// On a parse/validate failure the CURRENT client is KEPT and a loud WARN
 /// is logged — a broken config never swaps in the compiled-default model.
@@ -381,6 +397,7 @@ pub async fn reload_http_llm(
     models: &Swappable<ResolvedModels>,
     feature_tier: crate::config::FeatureTier,
     db_path: &Path,
+    builder: &dyn LlmClientBuilder,
 ) {
     let cfg = match AppConfig::try_load() {
         Ok(cfg) => cfg,
@@ -395,7 +412,7 @@ pub async fn reload_http_llm(
     // Reuse the boot builder so the egress gate re-evaluation + provenance
     // logging come for free. A reload may legitimately resolve to `None`
     // (egress deny, tier change) — `None` swaps in and disables the client.
-    let rebuilt = crate::daemon_runtime::build_llm_client(feature_tier, &cfg, db_path).await;
+    let rebuilt = builder.build(feature_tier, &cfg, db_path).await;
     let disabled = rebuilt.is_none();
     llm.store(rebuilt);
     models.store(refresh_llm_model_surface(&models.current(), &cfg));

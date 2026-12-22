@@ -808,7 +808,10 @@ fn resolve_socket_addrs(target: &str) -> std::io::Result<Vec<std::net::SocketAdd
 }
 
 #[cfg(test)]
-const WEBHOOK_HMAC_VECTOR_JSON: &str = include_str!("../sdk/fixtures/webhook_hmac_vector.json");
+const WEBHOOK_HMAC_VECTOR_JSON: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/sdk/fixtures/webhook_hmac_vector.json"
+));
 
 #[cfg(test)]
 fn open_test_conn(path: &std::path::Path) -> rusqlite::Connection {

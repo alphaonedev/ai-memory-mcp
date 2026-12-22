@@ -31,7 +31,7 @@ pub fn export(
     args: &ExportForensicBundleArgs,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
-    run_export(db_path, args, out)
+    run_export(db_path, args, out.stdout)
 }
 
 /// Dispatch `ai-memory verify-forensic-bundle`. See
@@ -42,5 +42,5 @@ pub fn export(
 /// Propagates I/O / parse errors. Verification failure returns
 /// `Ok(non-zero)` rather than an `Err`.
 pub fn verify(args: &VerifyForensicBundleArgs, out: &mut CliOutput<'_>) -> Result<i32> {
-    run_verify(args, out)
+    run_verify(args, out.stdout)
 }

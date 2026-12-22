@@ -376,29 +376,7 @@ pub(crate) fn install_from_env_with<C: ?Sized>(
 
     let bound = lookup_bound(conn, agent_id)
         .map_err(|_| crate::errors::refusal(REFUSE_BOUND_UNREADABLE))?;
-    let Some(bound) = bound else {
-        return Err(crate::errors::refusal(REFUSE_UNBOUND));
-    };
-    let bound_canonical = canonical_public_base64(&bound)
-        .map_err(|_| crate::errors::refusal(REFUSE_BOUND_UNREADABLE))?;
-    if encode_public_base64(&public) != bound_canonical {
-        return Err(crate::errors::refusal(REFUSE_MISMATCH));
-    }
-    // #10171 (F2): admit the session key only when the out-of-database trust
-    // anchor is usable AND holds this key as the agent's current key (never
-    // admit a bound-but-unanchored key that would fail later as `Tampered`).
-    match crate::identity::row_attest_anchor::TrustAnchor::from_key_dir() {
-        crate::identity::row_attest_anchor::AnchorLoad::Anchored(anchor) => {
-            if !anchor.holds_current_key(agent_id, &public) {
-                return Err(crate::errors::refusal(REFUSE_KEY_NOT_ANCHORED));
-            }
-        }
-        crate::identity::row_attest_anchor::AnchorLoad::Unanchored(why) => {
-            return Err(crate::errors::refusal(format!(
-                "{REFUSE_ANCHOR_UNUSABLE}: {why}"
-            )));
-        }
-    }
+    verify_session_key_binding(agent_id, &signing, bound)?;
 
     let signer = SessionSigner {
         agent_id: agent_id.to_string(),
@@ -416,6 +394,39 @@ pub(crate) fn install_from_env_with<C: ?Sized>(
         "mcp session signer (#9926): installed; covered stdio writes are signed server-side"
     );
     arm_conn(conn)
+}
+
+/// Verify that `signing` matches the agent's bound public key `bound` and that
+/// the out-of-database trust anchor holds it as the agent's current key
+/// (`#9926`, `#10171`, `#10801`).
+pub(crate) fn verify_session_key_binding(
+    agent_id: &str,
+    signing: &ed25519_dalek::SigningKey,
+    bound: Option<String>,
+) -> Result<()> {
+    let public = signing.verifying_key();
+    let Some(bound) = bound else {
+        return Err(crate::errors::refusal(REFUSE_UNBOUND));
+    };
+    let bound_canonical = canonical_public_base64(&bound)
+        .map_err(|_| crate::errors::refusal(REFUSE_BOUND_UNREADABLE))?;
+    if encode_public_base64(&public) != bound_canonical {
+        return Err(crate::errors::refusal(REFUSE_MISMATCH));
+    }
+    // #10171 (F2): admit the session key only when the out-of-database trust
+    // anchor is usable AND holds this key as the agent's current key (never
+    // admit a bound-but-unanchored key that would fail later as `Tampered`).
+    match crate::identity::row_attest_anchor::TrustAnchor::from_key_dir() {
+        crate::identity::row_attest_anchor::AnchorLoad::Anchored(anchor) => {
+            if !anchor.holds_current_key(agent_id, &public) {
+                return Err(crate::errors::refusal(REFUSE_KEY_NOT_ANCHORED));
+            }
+            Ok(())
+        }
+        crate::identity::row_attest_anchor::AnchorLoad::Unanchored(why) => Err(
+            crate::errors::refusal(format!("{REFUSE_ANCHOR_UNUSABLE}: {why}")),
+        ),
+    }
 }
 
 /// The row-attestation funnel could not be armed on the boot connection
@@ -450,19 +461,43 @@ pub use funnel::{
 };
 pub(crate) use funnel::{SessionAuthored, install_write_seal_funnel_with, verify_row_seal};
 
+/// Failure class when reading a custody-checked raw 32-byte Ed25519 key file
+/// (#9926 / #10802). Shared so every caller keeps its own verbatim refusal text
+/// without duplicating the descriptor-bound `O_NOFOLLOW`/`fstat` checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyFileError {
+    #[cfg(not(unix))]
+    UnsupportedPlatform,
+    #[cfg(unix)]
+    Missing,
+    #[cfg(unix)]
+    Symlink,
+    #[cfg(unix)]
+    Open,
+    #[cfg(unix)]
+    Read,
+    #[cfg(unix)]
+    NotRegular,
+    #[cfg(unix)]
+    Owner,
+    #[cfg(unix)]
+    Mode,
+    #[cfg(unix)]
+    Length,
+}
+
 /// Open `path` once with `O_NOFOLLOW`, check the descriptor with `fstat` and
 /// read exactly [`SECRET_KEY_BYTES`] from it. Every intermediate buffer is
 /// stack-allocated and wrapped in [`zeroize::Zeroizing`] (zero heap
 /// reallocation). Non-Unix targets fail closed with
-/// [`REFUSE_UNSUPPORTED_PLATFORM`] (#9953 F6). The error is one `REFUSE_*`
-/// reason; it never carries key bytes.
-fn read_session_key(
+/// [`KeyFileError::UnsupportedPlatform`] (#9953 F6). Never carries key bytes.
+pub(crate) fn read_raw_ed25519_key_file(
     path: &std::path::Path,
-) -> std::result::Result<ed25519_dalek::SigningKey, &'static str> {
+) -> std::result::Result<ed25519_dalek::SigningKey, KeyFileError> {
     #[cfg(not(unix))]
     {
         let _ = path;
-        Err(REFUSE_UNSUPPORTED_PLATFORM)
+        Err(KeyFileError::UnsupportedPlatform)
     }
     #[cfg(unix)]
     {
@@ -473,18 +508,20 @@ fn read_session_key(
         // O_NONBLOCK: a fifo planted at the path cannot park the boot.
         options
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY);
-        let mut file = options.open(path).map_err(|error| open_refusal(&error))?;
-        let meta = file.metadata().map_err(|_| REFUSE_READ)?;
+        let mut file = options
+            .open(path)
+            .map_err(|error| open_key_file_refusal(&error))?;
+        let meta = file.metadata().map_err(|_| KeyFileError::Read)?;
         if !meta.is_file() {
-            return Err(REFUSE_NOT_REGULAR);
+            return Err(KeyFileError::NotRegular);
         }
         // SAFETY: geteuid is always defined on unix and has no preconditions (UNSAFE-01).
         let euid = unsafe { libc::geteuid() };
         if meta.uid() != euid {
-            return Err(REFUSE_OWNER);
+            return Err(KeyFileError::Owner);
         }
         if meta.mode() & 0o077 != 0 {
-            return Err(REFUSE_MODE);
+            return Err(KeyFileError::Mode);
         }
         // Bounded read into a fixed stack buffer (#9953 F6): zero heap
         // allocation (so `read_to_end` can never reallocate and leave an
@@ -497,11 +534,11 @@ fn read_session_key(
                 Ok(0) => break,
                 Ok(n) => total += n,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err(REFUSE_READ),
+                Err(_) => return Err(KeyFileError::Read),
             }
         }
         if total != SECRET_KEY_BYTES {
-            return Err(REFUSE_LENGTH);
+            return Err(KeyFileError::Length);
         }
         let mut key = zeroize::Zeroizing::new([0u8; SECRET_KEY_BYTES]);
         key.copy_from_slice(&raw[..SECRET_KEY_BYTES]);
@@ -509,7 +546,47 @@ fn read_session_key(
     }
 }
 
-/// Map an open failure to its exact refusal.
+/// #9926 session-key wrapper preserving every exact `REFUSE_*` constant.
+pub(crate) fn read_session_key(
+    path: &std::path::Path,
+) -> std::result::Result<ed25519_dalek::SigningKey, &'static str> {
+    read_raw_ed25519_key_file(path).map_err(|err| match err {
+        #[cfg(not(unix))]
+        KeyFileError::UnsupportedPlatform => REFUSE_UNSUPPORTED_PLATFORM,
+        #[cfg(unix)]
+        KeyFileError::Missing => REFUSE_MISSING,
+        #[cfg(unix)]
+        KeyFileError::Symlink => REFUSE_SYMLINK,
+        #[cfg(unix)]
+        KeyFileError::Open => REFUSE_OPEN,
+        #[cfg(unix)]
+        KeyFileError::Read => REFUSE_READ,
+        #[cfg(unix)]
+        KeyFileError::NotRegular => REFUSE_NOT_REGULAR,
+        #[cfg(unix)]
+        KeyFileError::Owner => REFUSE_OWNER,
+        #[cfg(unix)]
+        KeyFileError::Mode => REFUSE_MODE,
+        #[cfg(unix)]
+        KeyFileError::Length => REFUSE_LENGTH,
+    })
+}
+
+/// Map an open failure to its typed [`KeyFileError`].
+#[cfg(unix)]
+fn open_key_file_refusal(error: &std::io::Error) -> KeyFileError {
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return KeyFileError::Symlink;
+    }
+    if error.kind() == std::io::ErrorKind::NotFound {
+        KeyFileError::Missing
+    } else {
+        KeyFileError::Open
+    }
+}
+
+/// Map an open failure to its exact `#9926` refusal string.
+#[cfg(test)]
 fn open_refusal(error: &std::io::Error) -> &'static str {
     #[cfg(unix)]
     {

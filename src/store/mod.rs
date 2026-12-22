@@ -51,6 +51,7 @@
 
 // ---- Backend-agnostic Phase 3A SAL leaf modules (always compiled) ----------
 pub(crate) mod sal_a2a;
+pub(crate) mod sal_admission_hook;
 pub(crate) mod sal_attest;
 pub(crate) mod sal_bulk_row_error;
 pub(crate) mod sal_curator_reports;
@@ -60,6 +61,7 @@ pub(crate) mod sal_notify_hooks;
 pub(crate) mod sal_portability;
 pub(crate) mod sal_portability_dto;
 pub(crate) mod sal_quarantine;
+pub(crate) mod sal_record_stop;
 pub(crate) mod sal_reflect;
 pub(crate) mod sal_schema;
 pub(crate) mod sal_signals;
@@ -271,7 +273,7 @@ pub(crate) fn atom_columns_store_err(e: &anyhow::Error) -> StoreError {
 /// [`StoreError::InvalidInput`] when `space` is empty or whitespace-only.
 #[cfg(feature = "sal")]
 pub fn reject_unattributed_space(op: &str, space: &str) -> StoreResult<()> {
-    crate::storage::reject_unattributed_embedding_space(op, space).map_err(|e| {
+    crate::store::sal_embed::reject_unattributed_embedding_space(op, space).map_err(|e| {
         StoreError::InvalidInput {
             detail: e.to_string(),
         }
@@ -435,7 +437,7 @@ pub(crate) fn restamp_imported_agent_id(mem: &mut Memory, caller: &str) -> Optio
 pub async fn run_embedding_backfill_on_store(
     store: &dyn MemoryStore,
     ctx: &CallerContext,
-    emb: &dyn crate::embeddings::Embed,
+    emb: &dyn crate::models::embedding_contract::Embed,
     batch_size: usize,
 ) -> usize {
     // Defensive: a zero chunk size would make the scan a no-op loop.
@@ -462,7 +464,7 @@ pub async fn run_embedding_backfill_on_store(
 
         let texts: Vec<String> = chunk
             .iter()
-            .map(|(_, t, c)| crate::embeddings::embedding_document(t, c))
+            .map(|(_, t, c)| crate::models::embedding_contract::embedding_document(t, c))
             .collect();
         let text_refs: Vec<&str> = texts.iter().map(String::as_str).collect();
         let embeddings = match emb.embed_batch(&text_refs) {

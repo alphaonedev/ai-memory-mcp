@@ -270,7 +270,7 @@ impl PostgresStore {
     pub(super) async fn migrate_v95(&self) -> StoreResult<()> {
         debug_assert!(
             MIGRATION_V95_ATTESTED_WRITE_LEDGER
-                .contains(crate::migrate::TABLE_ATTESTED_WRITE_LEDGER),
+                .contains(crate::store::sal_sql_consts::TABLE_ATTESTED_WRITE_LEDGER),
             "#3419: the v95 DDL doc twin must ship with the binary"
         );
         let mut tx = self

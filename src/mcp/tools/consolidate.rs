@@ -198,7 +198,7 @@ pub(super) fn handle_consolidate(
         bytes: i64::try_from(title.len() + summary.len()).unwrap_or(i64::MAX),
     };
     if !consolidator_agent_id.is_empty() {
-        if let Err(e) = crate::quotas::check_and_record(
+        if let Err(e) = crate::storage::quotas_sqlite::check_and_record(
             conn,
             &consolidator_agent_id,
             namespace,

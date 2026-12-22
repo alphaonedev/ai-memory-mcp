@@ -166,6 +166,11 @@ MAX_CHAR_ESCAPE_LEN = 16
 DEFAULT_CONFIG_REL = Path("scripts/ci/layering.toml")
 DEFAULT_BASELINE_REL = Path("scripts/ci/layering-baseline.json")
 SRC_DIR_NAME = "src"
+CRATES_DIR_NAME = "crates"
+EXT_CRATE_PREFIX = "ai_memory_"
+WORKSPACE_HACK_CRATE = "ai-memory-workspace-hack"
+WORKSPACE_HACK_IDENT = "ai_memory_workspace_hack"
+MAX_LEADING_SCAN = 4096
 
 ALLOWED_BASELINE_KEYS = frozenset(
     {
@@ -209,6 +214,47 @@ ITEM_SKIP_STOP_RE = re.compile(
 )
 REF_SCAN_STOP_RE = re.compile(r"\bcrate\b|\bsuper\b|\bmod\b|[{}]")
 REF_SCAN_CRATE_SUPER_RE = re.compile(r"\bcrate\b|\bsuper\b")
+REF_SCAN_STOP_WITH_EXT_RE = re.compile(
+    r"\bcrate\b|\bsuper\b|\bmod\b|\bai_memory_[A-Za-z][A-Za-z0-9_]*\b|[{}]"
+)
+REF_SCAN_CRATE_SUPER_EXT_RE = re.compile(
+    r"\bcrate\b|\bsuper\b|\bai_memory_[A-Za-z][A-Za-z0-9_]*\b"
+)
+REF_SCAN_CRATE_EXT_RE = re.compile(
+    r"\bcrate\b|\bai_memory_[A-Za-z][A-Za-z0-9_]*\b"
+)
+WORKSPACE_HACK_FORBIDDEN_REF_RE = re.compile(
+    r"\bcrate\s*::|\bsuper\s*::|\bai_memory_[A-Za-z][A-Za-z0-9_]*\b"
+)
+LEADING_COLON_KEYWORDS = frozenset(
+    {
+        "as",
+        "async",
+        "box",
+        "break",
+        "const",
+        "dyn",
+        "else",
+        "for",
+        "gen",
+        "if",
+        "impl",
+        "in",
+        "let",
+        "loop",
+        "match",
+        "move",
+        "mut",
+        "pub",
+        "ref",
+        "return",
+        "unsafe",
+        "use",
+        "where",
+        "while",
+        "yield",
+    }
+)
 
 TEST_ONLY_FEATURES = frozenset({"test-support", "test-with-models"})
 COMMA_OR_EXPR_FOLLOWERS = frozenset({",", ":", "=>", "|", "}", ")", "]"})
@@ -273,6 +319,7 @@ class LayeringConfig:
     aliases: dict[str, str]
     path_owners: dict[str, str]
     test_only_modules: frozenset[str]
+    crate_to_layer: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -449,6 +496,38 @@ def load_config(config_path: Path) -> LayeringConfig:
             )
         test_only_set.add(mod_name)
 
+    crate_to_layer: dict[str, int] = {}
+    name_to_rank: dict[str, int] = {lname: lrank for lrank, lname in layer_names.items()}
+    for rank, crate_group in layer_crate_groups.items():
+        cg = crate_group.strip()
+        if not cg:
+            continue
+        crate_ident = cg.replace("-", "_")
+        if IDENT_RE.match(crate_ident):
+            crate_to_layer[crate_ident] = rank
+
+    crates_raw = raw.get("crates", {})
+    if not isinstance(crates_raw, dict):
+        raise LayeringConfigError("[crates] must be a table")
+    for crate_name, layer_label in crates_raw.items():
+        if not isinstance(crate_name, str):
+            raise LayeringConfigError(f"invalid [crates] key {crate_name!r}")
+        crate_ident = crate_name.strip().replace("-", "_")
+        if not IDENT_RE.match(crate_ident):
+            raise LayeringConfigError(f"invalid [crates] crate identifier {crate_name!r}")
+        if not isinstance(layer_label, str) or layer_label not in name_to_rank:
+            raise LayeringConfigError(
+                f"[crates][{crate_name!r}] targets unknown layer {layer_label!r}"
+            )
+        target_rank = name_to_rank[layer_label]
+        existing_rank = crate_to_layer.get(crate_ident)
+        if existing_rank is not None and existing_rank != target_rank:
+            raise LayeringConfigError(
+                f"[crates][{crate_name!r}] conflicts with layer_group rank "
+                f"({layer_names[existing_rank]} vs {layer_label})"
+            )
+        crate_to_layer[crate_ident] = target_rank
+
     return LayeringConfig(
         version=version,
         target_upward_edges=target_upward,
@@ -458,7 +537,37 @@ def load_config(config_path: Path) -> LayeringConfig:
         aliases=aliases,
         path_owners=path_owners,
         test_only_modules=frozenset(test_only_set),
+        crate_to_layer=crate_to_layer,
     )
+
+
+def _resolve_node_layer(node: str, config: LayeringConfig) -> int | None:
+    """Resolve a module identifier or `ai_memory_<crate>` identifier to its layer rank."""
+    if node in config.module_to_layer:
+        return config.module_to_layer[node]
+    if node in config.crate_to_layer:
+        return config.crate_to_layer[node]
+    if node.startswith(EXT_CRATE_PREFIX):
+        suffix = node[len(EXT_CRATE_PREFIX) :]
+        resolved = config.aliases.get(suffix, suffix)
+        if resolved in config.module_to_layer and resolved not in ("lib", "main"):
+            return config.module_to_layer[resolved]
+    return None
+
+
+def _resolve_crate_layer(crate_dir: str, config: LayeringConfig) -> tuple[str, int] | None:
+    """Map a workspace crate directory name under `crates/<crate_dir>` to `(crate_ident, rank)`."""
+    crate_ident = crate_dir.replace("-", "_")
+    if not IDENT_RE.match(crate_ident):
+        return None
+    if crate_ident in config.crate_to_layer:
+        return crate_ident, config.crate_to_layer[crate_ident]
+    if crate_ident.startswith(EXT_CRATE_PREFIX):
+        suffix = crate_ident[len(EXT_CRATE_PREFIX) :]
+        resolved = config.aliases.get(suffix, suffix)
+        if resolved in config.module_to_layer and resolved not in ("lib", "main"):
+            return crate_ident, config.module_to_layer[resolved]
+    return None
 
 
 def load_baseline(baseline_path: Path, config: LayeringConfig) -> BaselineData:
@@ -529,18 +638,20 @@ def load_baseline(baseline_path: Path, config: LayeringConfig) -> BaselineData:
                 f"invalid baseline edge key {pair_key!r} (expected valid Rust identifiers)"
             )
         from_mod, to_mod = parts
-        if from_mod not in config.module_to_layer:
+        from_rank = _resolve_node_layer(from_mod, config)
+        if from_rank is None:
             raise LayeringConfigError(
                 f"baseline edge {pair_key!r} references unknown source module {from_mod!r}"
             )
-        if to_mod not in config.module_to_layer:
+        to_rank = _resolve_node_layer(to_mod, config)
+        if to_rank is None:
             raise LayeringConfigError(
                 f"baseline edge {pair_key!r} references unknown target module {to_mod!r}"
             )
-        if config.module_to_layer[to_mod] <= config.module_to_layer[from_mod]:
+        if to_rank <= from_rank:
             raise LayeringConfigError(
                 f"baseline edge {pair_key!r} is not strictly upward "
-                f"(L{config.module_to_layer[from_mod]} -> L{config.module_to_layer[to_mod]})"
+                f"(L{from_rank} -> L{to_rank})"
             )
         if not _is_exact_int(count) or count <= 0:
             raise LayeringConfigError(
@@ -2400,6 +2511,231 @@ def _preceded_by_path_sep_or_raw_prefix(text: str, idx: int) -> bool:
     return False
 
 
+def _read_prev_word(text: str, end_pos: int) -> tuple[str | None, int]:
+    """Read identifier ending at `end_pos` (inclusive), returning `(word, start_pos)`."""
+    if end_pos < 0 or not _is_ident_char(text[end_pos]):
+        return None, end_pos
+    start = end_pos
+    while start > 0 and _is_ident_char(text[start - 1]):
+        start -= 1
+    if start >= 2 and text[start - 2 : start] == "r#":
+        return None, start - 2
+    return text[start : end_pos + 1], start
+
+
+def _scan_back_matching_delim(
+    text: str,
+    close_pos: int,
+    open_ch: str,
+    close_ch: str,
+    stop_chars: frozenset[str] = frozenset(),
+) -> int | None:
+    """Scan backward from `text[close_pos] == close_ch` to its matching `open_ch` (bounded)."""
+    depth = 1
+    paren_depth = 0
+    pos = close_pos - 1
+    floor = max(0, close_pos - MAX_LEADING_SCAN)
+    track_parens = open_ch == "<" and close_ch == ">"
+    while pos >= floor:
+        ch = text[pos]
+        if ch in stop_chars and paren_depth == 0:
+            return None
+        if track_parens:
+            if ch == ")":
+                paren_depth += 1
+                pos -= 1
+                continue
+            if ch == "(":
+                if paren_depth == 0:
+                    return None
+                paren_depth -= 1
+                pos -= 1
+                continue
+            if paren_depth > 0:
+                pos -= 1
+                continue
+        if ch == close_ch:
+            depth += 1
+        elif ch == open_ch:
+            depth -= 1
+            if depth == 0:
+                return pos
+        pos -= 1
+    return None
+
+
+def _ext_crate_token_start(text: str, idx: int) -> int | None:
+    """Return the token start (including optional `r#` raw-ident prefix) or None if invalid."""
+    if idx >= 2 and text[idx - 2 : idx] == "r#":
+        if idx > 2 and _is_ident_char(text[idx - 3]):
+            return None
+        return idx - 2
+    if idx > 0 and (_is_ident_char(text[idx - 1]) or text[idx - 1] == "#"):
+        return None
+    return idx
+
+
+def _is_valid_ext_crate_pos(text: str, idx: int) -> bool:
+    """Return True if `text[idx:]` is at a valid root external-crate path/import position.
+
+    Accepts bare `ai_memory_<crate>`, raw-identifier `r#ai_memory_<crate>`, and
+    absolute leading `::[r#]ai_memory_<crate>` (after `use`, `let`, `pub`, `pub(...)`,
+    `#[attr]`, lifetimes `'a`/`'static`, `for<'a>`/`impl<T>`, comparison/shift `>`/`>>`,
+    range `..`, `->`, `=>`, or expression/type punctuation), while rejecting suffixed
+    identifiers (`my_ai_memory_...`), field accesses (`x.ai_memory_...`), and non-leading
+    path continuations (`foo::ai_memory_...`, `crate::ai_memory_...`, `Foo<T>::ai_memory_...`,
+    `Vec<Option<T>>::ai_memory_...`, `foo()::ai_memory_...`).
+    """
+    start = _ext_crate_token_start(text, idx)
+    if start is None:
+        return False
+    p = start - 1
+    while p >= 0 and text[p].isspace():
+        p -= 1
+    if p < 0:
+        return True
+    if text[p] == ".":
+        # Allow range operator `..ai_memory_...`; reject single-dot field access `x.ai_memory_...`.
+        return p > 0 and text[p - 1] == "."
+    if p >= 1 and text[p - 1 : p + 1] == "::":
+        q = p - 2
+        while q >= 0 and text[q].isspace():
+            q -= 1
+        if q < 0:
+            return True
+        ch = text[q]
+        if ch == ">":
+            if q >= 1 and text[q - 1] in ("-", "="):
+                return True
+            open_angle = _scan_back_matching_delim(
+                text, q, "<", ">", stop_chars=frozenset({";", "{", "}"})
+            )
+            if open_angle is None:
+                # Unmatched `>` / `>>` is a comparison or right-shift operator before leading `::`.
+                return True
+            k = open_angle - 1
+            while k >= 0 and text[k].isspace():
+                k -= 1
+            word, _ = _read_prev_word(text, k)
+            return word in ("for", "impl")
+        if ch == ")":
+            open_paren = _scan_back_matching_delim(text, q, "(", ")")
+            if open_paren is None:
+                return False
+            k = open_paren - 1
+            while k >= 0 and text[k].isspace():
+                k -= 1
+            word, _ = _read_prev_word(text, k)
+            return word == "pub"
+        if ch == ".":
+            # Allow range operator `..::ai_memory_...`; reject single-dot `.::ai_memory_...`.
+            return q > 0 and text[q - 1] == "."
+        if _is_ident_char(ch):
+            w_start = q
+            while w_start > 0 and _is_ident_char(text[w_start - 1]):
+                w_start -= 1
+            if w_start > 0 and text[w_start - 1] == "'":
+                return True
+            if w_start >= 2 and text[w_start - 2 : w_start] == "r#":
+                return False
+            return text[w_start : q + 1] in LEADING_COLON_KEYWORDS
+        return True
+    return True
+
+
+def _is_bare_ext_crate_import(text: str, idx: int, end_pos: int) -> bool:
+    """Return True if `[r#]ai_memory_<crate>` at `idx..end_pos` (not followed by `::`)
+    is a bare or aliased crate import (`use`/`pub use`/`use {...}`/`extern crate`)."""
+    n = len(text)
+    j = end_pos
+    while j < n and text[j].isspace():
+        j += 1
+    if j >= n:
+        return False
+    ch_after = text[j]
+    if ch_after in (";", ",", "}"):
+        pass
+    elif text.startswith("as", j) and (j + 2 >= n or not _is_ident_char(text[j + 2])):
+        pass
+    else:
+        return False
+
+    start = _ext_crate_token_start(text, idx)
+    if start is None:
+        return False
+    p = start - 1
+    while p >= 0 and text[p].isspace():
+        p -= 1
+    if p >= 1 and text[p - 1 : p + 1] == "::":
+        p -= 2
+        while p >= 0 and text[p].isspace():
+            p -= 1
+    if p < 0:
+        return False
+
+    word, w_start = _read_prev_word(text, p)
+    if word == "use":
+        return True
+    if word == "crate":
+        k = w_start - 1
+        while k >= 0 and text[k].isspace():
+            k -= 1
+        prev_word, _ = _read_prev_word(text, k)
+        return prev_word == "extern"
+
+    if text[p] in ("{", ","):
+        # Walk backward out of enclosing `use [::] { ... }` tree(s) without crossing `;`.
+        depth = 0
+        pos = p
+        floor = max(0, p - MAX_LEADING_SCAN)
+        while pos >= floor:
+            c = text[pos]
+            if c == ";":
+                return False
+            if c == "}":
+                depth += 1
+                pos -= 1
+                continue
+            if c == "{":
+                if depth > 0:
+                    depth -= 1
+                    pos -= 1
+                    continue
+                k = pos - 1
+                while k >= 0 and text[k].isspace():
+                    k -= 1
+                if k >= 1 and text[k - 1 : k + 1] == "::":
+                    k -= 2
+                    while k >= 0 and text[k].isspace():
+                        k -= 1
+                enc_word, _ = _read_prev_word(text, k)
+                if enc_word == "use":
+                    return True
+                if k >= 0 and text[k] in ("{", ","):
+                    pos = k
+                    continue
+                return False
+            pos -= 1
+    return False
+
+
+def _resolve_ext_crate_fallback(
+    crate_ident: str,
+    known_modules: set[str] | frozenset[str],
+    aliases: dict[str, str],
+    known_crates: set[str] | frozenset[str] | None,
+) -> str | None:
+    """Resolve a crate-root fallback target for `ai_memory_<crate>`."""
+    if known_crates is not None and crate_ident in known_crates:
+        return crate_ident
+    if crate_ident.startswith(EXT_CRATE_PREFIX):
+        suffix = crate_ident[len(EXT_CRATE_PREFIX) :]
+        resolved = aliases.get(suffix, suffix)
+        if resolved in known_modules and resolved not in ("lib", "main"):
+            return resolved
+    return None
+
+
 def _try_resolve_full_path(
     full_path: tuple[str, ...],
     lineno: int,
@@ -2407,13 +2743,16 @@ def _try_resolve_full_path(
     known_modules: set[str] | frozenset[str],
     aliases: dict[str, str],
     results: list[tuple[str, int]],
+    known_crates: set[str] | frozenset[str] | None = None,
+    is_leaf: bool = True,
+    node_layers: dict[str, int] | None = None,
 ) -> bool:
-    """Evaluate a complete or prefix path tuple from `crate::` or `super::`.
+    """Evaluate a complete or prefix path tuple from `crate::`, `super::`, or `ai_memory_<crate>::`.
 
     Returns True if the path has already reached/resolved a module level (or
     permanently diverged away from crate root so child leaves inside `{...}`
     should not be re-counted); returns False if more path segments can still
-    reach crate root (`("crate",)`, `("super",)`, `("super", "super")`, etc.).
+    reach a module (`("crate",)`, `("super",)`, `("ai_memory_core",)`, etc.).
     """
     if not full_path:
         return False
@@ -2446,6 +2785,35 @@ def _try_resolve_full_path(
                     results.append((resolved, lineno))
         return True
 
+    if head.startswith(EXT_CRATE_PREFIX):
+        fb = _resolve_ext_crate_fallback(head, known_modules, aliases, known_crates)
+        if len(full_path) < 2:
+            if is_leaf:
+                if fb is not None:
+                    results.append((fb, lineno))
+                return True
+            return False
+        target = full_path[1]
+        if target == "self":
+            if fb is not None:
+                results.append((fb, lineno))
+            return True
+        if target in ("super", "crate"):
+            return True
+        resolved = aliases.get(target, target)
+        if resolved in known_modules and resolved not in ("lib", "main"):
+            if fb is not None and node_layers is not None:
+                fb_rank = node_layers.get(fb)
+                res_rank = node_layers.get(resolved)
+                if fb_rank is not None and res_rank is not None and res_rank < fb_rank:
+                    results.append((fb, lineno))
+                    return True
+            results.append((resolved, lineno))
+            return True
+        if fb is not None:
+            results.append((fb, lineno))
+        return True
+
     return True
 
 
@@ -2459,13 +2827,16 @@ def _parse_path_or_use_tree(
     aliases: dict[str, str],
     results: list[tuple[str, int]],
     advance_line: Any,
+    known_crates: set[str] | frozenset[str] | None = None,
+    node_layers: dict[str, int] | None = None,
 ) -> int:
-    """Prefix-carrying iterative O(n) walker for `crate::` / `super::` paths and `{ ... }` use-trees.
+    """Prefix-carrying iterative O(n) walker for `crate::`, `super::`, and `ai_memory_<crate>::` paths and `{ ... }` use-trees.
 
     Handles arbitrary nesting (bounded by `MAX_USE_TREE_DEPTH`):
     - `crate::r#mcp::Tool`, `crate::{{mcp::Tool, db::open}}`, `crate::{self as root, {mcp::Tool}}`
     - `super::mcp::Tool` (depth 1), `super::{super::mcp::Tool}` (depth 2),
       `super::super::{super::mcp::Tool}` (depth 3), `super::{local::X, super::mcp::Tool}`
+    - `ai_memory_core::models::Memory`, `ai_memory_http::{handlers, mcp}`, `::ai_memory_store::*`
     """
     n = len(prod_code)
 
@@ -2492,7 +2863,7 @@ def _parse_path_or_use_tree(
             break
         return segs, cur, ended_colons
 
-    # Read linear segments immediately after initial `crate::` / `super::`
+    # Read linear segments immediately after initial `crate::` / `super::` / `ai_memory_<crate>::`
     first_segs, j, ended_colons = read_path_chain(j)
     root_prefix = initial_prefix + tuple(first_segs)
     while j < n and prod_code[j].isspace():
@@ -2502,14 +2873,43 @@ def _parse_path_or_use_tree(
     # `crate::foo::{...}`). A `{` directly after an identifier (`crate::foo::Bar { x: ... }`)
     # is a struct literal whose fields must be scanned normally!
     if j >= n or prod_code[j] != "{" or (first_segs and not ended_colons):
+        if not first_segs and j < n and prod_code[j] == "*":
+            _try_resolve_full_path(
+                root_prefix,
+                kw_line,
+                eff_depth,
+                known_modules,
+                aliases,
+                results,
+                known_crates=known_crates,
+                is_leaf=True,
+                node_layers=node_layers,
+            )
+            return j + 1
         _try_resolve_full_path(
-            root_prefix, kw_line, eff_depth, known_modules, aliases, results
+            root_prefix,
+            kw_line,
+            eff_depth,
+            known_modules,
+            aliases,
+            results,
+            known_crates=known_crates,
+            is_leaf=bool(first_segs),
+            node_layers=node_layers,
         )
         return j
 
     # Enter `{ ... }` use-tree with prefix stack (`None` sentinel = already resolved above)
     root_done = _try_resolve_full_path(
-        root_prefix, kw_line, eff_depth, known_modules, aliases, results
+        root_prefix,
+        kw_line,
+        eff_depth,
+        known_modules,
+        aliases,
+        results,
+        known_crates=known_crates,
+        is_leaf=False,
+        node_layers=node_layers,
     )
     frame_stack: list[tuple[str, ...] | None] = [None if root_done else root_prefix]
     j += 1
@@ -2550,10 +2950,26 @@ def _parse_path_or_use_tree(
 
         seg_line = advance_line(j)
         if ch == "*":
+            if active_prefix and active_prefix[0].startswith(EXT_CRATE_PREFIX):
+                _try_resolve_full_path(
+                    active_prefix,
+                    seg_line,
+                    eff_depth,
+                    known_modules,
+                    aliases,
+                    results,
+                    known_crates=known_crates,
+                    is_leaf=True,
+                    node_layers=node_layers,
+                )
             j += 1
             continue
 
-        segs, j, _ = read_path_chain(j)
+        segs, j, ended_colons = read_path_chain(j)
+        # Consume trailing `::*` glob attached to `segs` (e.g. `use ai_memory_store::{storage::*, self as st};`)
+        # so `*` is not re-processed against `active_prefix` on the next loop iteration.
+        if segs and ended_colons and j < n and prod_code[j] == "*":
+            j += 1
         # Skip optional `as <alias>` suffix on a use leaf
         while j < n and prod_code[j].isspace():
             j += 1
@@ -2569,7 +2985,8 @@ def _parse_path_or_use_tree(
                 j += 1
 
         # Normalize trailing `self` (e.g. `use crate::mcp::self;` or `use crate::{self, ...};`)
-        if segs and segs[-1] == "self":
+        had_self = bool(segs and segs[-1] == "self")
+        if had_self:
             segs = segs[:-1]
 
         combined = active_prefix + tuple(segs)
@@ -2579,15 +2996,31 @@ def _parse_path_or_use_tree(
                     f"use-tree nesting depth exceeded maximum ({MAX_USE_TREE_DEPTH})"
                 )
             done = _try_resolve_full_path(
-                combined, seg_line, eff_depth, known_modules, aliases, results
+                combined,
+                seg_line,
+                eff_depth,
+                known_modules,
+                aliases,
+                results,
+                known_crates=known_crates,
+                is_leaf=False,
+                node_layers=node_layers,
             )
             frame_stack.append(None if done else combined)
             j += 1
             continue
 
-        if segs:
+        if segs or had_self:
             _try_resolve_full_path(
-                combined, seg_line, eff_depth, known_modules, aliases, results
+                combined,
+                seg_line,
+                eff_depth,
+                known_modules,
+                aliases,
+                results,
+                known_crates=known_crates,
+                is_leaf=True,
+                node_layers=node_layers,
             )
         elif j < n and prod_code[j] not in (",", "}"):
             # Defensive progress on unexpected punctuation inside `{ ... }`
@@ -2601,8 +3034,10 @@ def extract_crate_refs(
     known_modules: set[str] | frozenset[str],
     aliases: dict[str, str],
     file_mod_depth: int = 1,
+    known_crates: set[str] | frozenset[str] | None = None,
+    node_layers: dict[str, int] | None = None,
 ) -> list[tuple[str, int]]:
-    """Extract all production `(target_module, 1_based_line)` references via `crate::` or `super::`."""
+    """Extract all production `(target_module, 1_based_line)` references via `crate::`, `super::`, or `ai_memory_<crate>::`."""
     results: list[tuple[str, int]] = []
     n = len(prod_code)
     i = 0
@@ -2619,7 +3054,8 @@ def extract_crate_refs(
         return line
 
     has_super = "super" in prod_code and file_mod_depth >= 1
-    if not has_super:
+    has_ext_crate = EXT_CRATE_PREFIX in prod_code
+    if not has_super and not has_ext_crate:
         while i < n:
             idx = prod_code.find("crate", i)
             if idx == -1:
@@ -2648,12 +3084,20 @@ def extract_crate_refs(
                     aliases,
                     results,
                     advance_line,
+                    known_crates=known_crates,
                 )
                 continue
             i = j
         return results
 
-    scan_re = REF_SCAN_STOP_RE if "mod" in prod_code else REF_SCAN_CRATE_SUPER_RE
+    if has_super:
+        if "mod" in prod_code:
+            scan_re = REF_SCAN_STOP_WITH_EXT_RE if has_ext_crate else REF_SCAN_STOP_RE
+        else:
+            scan_re = REF_SCAN_CRATE_SUPER_EXT_RE if has_ext_crate else REF_SCAN_CRATE_SUPER_RE
+    else:
+        scan_re = REF_SCAN_CRATE_EXT_RE
+
     while i < n:
         m = scan_re.search(prod_code, i)
         if m is None:
@@ -2717,8 +3161,40 @@ def extract_crate_refs(
                     aliases,
                     results,
                     advance_line,
+                    known_crates=known_crates,
                 )
                 continue
+            i = j
+            continue
+
+        if tok.startswith(EXT_CRATE_PREFIX):
+            if not _is_valid_ext_crate_pos(prod_code, ms):
+                i = m.end()
+                continue
+            eff_depth = file_mod_depth + len(mod_brace_stack)
+            kw_line = advance_line(ms)
+            j = m.end()
+            while j < n and prod_code[j].isspace():
+                j += 1
+            if j + 1 < n and prod_code[j] == ":" and prod_code[j + 1] == ":":
+                i = _parse_path_or_use_tree(
+                    prod_code,
+                    j + 2,
+                    (tok,),
+                    kw_line,
+                    eff_depth,
+                    known_modules,
+                    aliases,
+                    results,
+                    advance_line,
+                    known_crates=known_crates,
+                    node_layers=node_layers,
+                )
+                continue
+            if _is_bare_ext_crate_import(prod_code, ms, m.end()):
+                fb = _resolve_ext_crate_fallback(tok, known_modules, aliases, known_crates)
+                if fb is not None:
+                    results.append((fb, kw_line))
             i = j
             continue
 
@@ -2744,6 +3220,40 @@ def _reject_symlink(path: Path) -> None:
     """Fail closed if `path` is a symlink (regardless of target)."""
     if path.is_symlink():
         raise LayeringConfigError(f"symlink under {SRC_DIR_NAME} is forbidden: {path}")
+
+
+def _discover_source_roots(resolved_root: Path) -> list[tuple[str | None, Path]]:
+    """Discover the root source tree and any workspace `crates/<crate>` source trees safely (fail-closed)."""
+    roots: list[tuple[str | None, Path]] = []
+    src_dir = resolved_root / SRC_DIR_NAME
+    _reject_symlink(src_dir)
+    if src_dir.exists():
+        _ensure_within_repo(src_dir, resolved_root)
+        if not src_dir.is_dir():
+            raise LayeringConfigError(f"src directory not found: {src_dir}")
+        roots.append((None, src_dir))
+
+    crates_dir = resolved_root / CRATES_DIR_NAME
+    _reject_symlink(crates_dir)
+    if crates_dir.exists():
+        _ensure_within_repo(crates_dir, resolved_root)
+        if crates_dir.is_dir():
+            for entry in sorted(crates_dir.iterdir(), key=lambda p: p.name):
+                _reject_symlink(entry)
+                _ensure_within_repo(entry, resolved_root)
+                if not entry.is_dir():
+                    continue
+                crate_src = entry / SRC_DIR_NAME
+                _reject_symlink(crate_src)
+                if crate_src.exists():
+                    _ensure_within_repo(crate_src, resolved_root)
+                    if crate_src.is_dir():
+                        roots.append((entry.name, crate_src))
+
+    if not roots:
+        raise LayeringConfigError(f"src directory not found: {src_dir}")
+
+    return roots
 
 
 def _walk_src_rs_files(src_dir: Path, repo_root: Path) -> tuple[list[Path], list[str]]:
@@ -2822,149 +3332,279 @@ def _top_stem_of_src_path(resolved_path: Path, resolved_src_dir: Path) -> str | 
 
 
 def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
-    """Scan `repo_root/src` and compute production cross-module edges."""
+    """Scan `repo_root/src` and any `repo_root/crates/<crate>/src` trees and compute production cross-module edges."""
     resolved_root = repo_root.resolve(strict=True)
-    src_dir = resolved_root / SRC_DIR_NAME
-    rs_files, top_stems = _walk_src_rs_files(src_dir, resolved_root)
-    resolved_src_dir = src_dir.resolve(strict=True)
+    source_roots = _discover_source_roots(resolved_root)
+    resolved_source_roots = [src_path.resolve(strict=True) for _, src_path in source_roots]
 
-    prod_code_by_file: dict[Path, str] = {}
-    whole_file_test: set[Path] = set()
-    declared_test_submods: set[Path] = set()
-    prod_mod_edges: dict[Path, list[Path]] = {}
-    prod_path_cands_by_file: dict[Path, list[Path]] = {}
-
-    prod_roots: set[Path] = set()
-    protected_prod_dirs: set[Path] = {resolved_src_dir}
-    for mod_name in config.module_to_layer:
-        f_root = resolved_src_dir / f"{mod_name}.rs"
-        d_root = resolved_src_dir / mod_name
-        if f_root.is_file():
-            prod_roots.add(f_root.resolve(strict=True))
-        if d_root.is_dir():
-            protected_prod_dirs.add(d_root.resolve(strict=True))
-            m_root = d_root / "mod.rs"
-            if m_root.is_file():
-                prod_roots.add(m_root.resolve(strict=True))
-    for stem in config.path_owners:
-        f_owner = resolved_src_dir / f"{stem}.rs"
-        if f_owner.is_file():
-            prod_roots.add(f_owner.resolve(strict=True))
-
-    for fpath in rs_files:
-        resolved_f = fpath.resolve(strict=True)
-        try:
-            raw_text = fpath.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise LayeringConfigError(f"failed to read {fpath}: {exc}") from exc
-
-        (
-            prod_code,
-            is_whole_test,
-            test_cands,
-            prod_path_cands,
-            prod_ext_cands,
-        ) = strip_cfg_test_prod_code(raw_text, fpath)
-        prod_code_by_file[resolved_f] = prod_code
-        prod_path_cands_by_file[resolved_f] = prod_path_cands
-        if is_whole_test:
-            whole_file_test.add(resolved_f)
-
-        edges: list[Path] = []
-        for pcand in prod_path_cands:
-            if pcand.is_symlink():
-                _reject_symlink(pcand)
-            if pcand.exists():
-                rc = _ensure_within_repo(pcand, resolved_root)
-                if rc.is_relative_to(resolved_src_dir):
-                    edges.append(rc)
-
-        for cand in prod_ext_cands:
-            if cand.exists():
-                rc = _ensure_within_repo(cand, resolved_root)
-                edges.append(rc)
-        prod_mod_edges[resolved_f] = edges
-
-        # Hard structural same-top-level-module boundary for #[cfg(test)] exclusions:
-        # even crate root lib.rs / main.rs may NEVER exclude a file inside another
-        # mapped production module (only outside-src paths, same top-level module,
-        # or explicitly declared [test_only] modules).
-        decl_stem = _top_stem_of_src_path(resolved_f, resolved_src_dir)
-        for cand in test_cands:
-            if cand.exists():
-                rc = _ensure_within_repo(cand, resolved_root)
-                target_stem = _top_stem_of_src_path(rc, resolved_src_dir)
-                if (
-                    target_stem is None
-                    or target_stem == decl_stem
-                    or target_stem in config.test_only_modules
-                ):
-                    declared_test_submods.add(rc)
-
-    # BFS from mapped production roots along non-test `mod` (including inline `mod ns { mod leaf; }`)
-    # and non-test `#[path]` / `#[cfg_attr(..., path = ...)]` edges.
-    prod_mounted_files: set[Path] = set()
-    bfs_queue: list[Path] = [p for p in prod_roots if p not in whole_file_test]
-    while bfs_queue:
-        cur = bfs_queue.pop()
-        if cur in prod_mounted_files:
-            continue
-        prod_mounted_files.add(cur)
-        for nxt in prod_mod_edges.get(cur, ()):
-            if nxt not in prod_mounted_files and nxt not in whole_file_test:
-                bfs_queue.append(nxt)
-    prod_mounted_files |= prod_roots - whole_file_test
-
-    effective_test_submods = declared_test_submods - prod_mounted_files
-
-    test_dirs: set[Path] = set()
-    for p in effective_test_submods:
-        if p.name == "mod.rs":
-            if p.parent not in protected_prod_dirs:
-                test_dirs.add(p.parent)
-        else:
-            sib_dir = p.parent / p.stem
-            if sib_dir.is_dir():
-                rsib = sib_dir.resolve(strict=True)
-                if rsib not in protected_prod_dirs:
-                    test_dirs.add(rsib)
-
-    excluded_files: set[Path] = set(whole_file_test) | set(effective_test_submods)
-    for fpath in rs_files:
-        rf = fpath.resolve(strict=True)
-        if rf in prod_mounted_files:
-            continue
-        if any(td in rf.parents for td in test_dirs):
-            excluded_files.add(rf)
-
-    # Fail closed if any non-excluded production file mounts #[path] or #[cfg_attr(..., path)]
-    # targeting outside the source root.
-    for fpath in rs_files:
-        rf = fpath.resolve(strict=True)
-        if rf in excluded_files:
-            continue
-        for pcand in prod_path_cands_by_file.get(rf, []):
-            if pcand.is_symlink():
-                _reject_symlink(pcand)
-            if pcand.exists():
-                rc = _ensure_within_repo(pcand, resolved_root)
-                if not rc.is_relative_to(resolved_src_dir):
-                    raise LayeringConfigError(
-                        f"production #[path] in {fpath} points outside {SRC_DIR_NAME}: {pcand} -> {rc}"
-                    )
-
+    known_modules = frozenset(config.module_to_layer.keys())
+    known_crates = frozenset(config.crate_to_layer.keys())
+    node_layers = {**config.module_to_layer, **config.crate_to_layer}
     mapped_top_stems = (
         set(config.module_to_layer.keys())
         | set(config.path_owners.keys())
         | set(config.test_only_modules)
     )
-    unmapped_top_level = sorted(s for s in top_stems if s not in mapped_top_stems)
 
+    downward = 0
+    same_layer = 0
+    upward = 0
+    upward_counts: Counter[str] = Counter()
+    upward_samples: dict[str, list[str]] = {}
+    scanned_prod_files = 0
+    excluded_total = 0
+    unmapped_top_level_set: set[str] = set()
     files_by_top_stem: dict[str, list[Path]] = {}
-    for fpath in rs_files:
-        rel = fpath.relative_to(src_dir)
-        top_stem = fpath.stem if len(rel.parts) == 1 else rel.parts[0]
-        files_by_top_stem.setdefault(top_stem, []).append(fpath.resolve(strict=True))
+    all_excluded_files: set[Path] = set()
+
+    for crate_dir, cur_src_dir in source_roots:
+        rs_files, top_stems = _walk_src_rs_files(cur_src_dir, resolved_root)
+        resolved_src_dir = cur_src_dir.resolve(strict=True)
+
+        is_workspace_hack = crate_dir == WORKSPACE_HACK_CRATE
+        crate_info: tuple[str, int] | None = None
+        if crate_dir is not None and not is_workspace_hack:
+            crate_info = _resolve_crate_layer(crate_dir, config)
+            if crate_info is None:
+                unmapped_top_level_set.add(f"{CRATES_DIR_NAME}/{crate_dir}")
+
+        prod_code_by_file: dict[Path, str] = {}
+        whole_file_test: set[Path] = set()
+        declared_test_submods: set[Path] = set()
+        prod_mod_edges: dict[Path, list[Path]] = {}
+        prod_path_cands_by_file: dict[Path, list[Path]] = {}
+
+        prod_roots: set[Path] = set()
+        protected_prod_dirs: set[Path] = {resolved_src_dir}
+        for mod_name in config.module_to_layer:
+            f_root = resolved_src_dir / f"{mod_name}.rs"
+            d_root = resolved_src_dir / mod_name
+            if f_root.is_file():
+                prod_roots.add(f_root.resolve(strict=True))
+            if d_root.is_dir():
+                protected_prod_dirs.add(d_root.resolve(strict=True))
+                m_root = d_root / "mod.rs"
+                if m_root.is_file():
+                    prod_roots.add(m_root.resolve(strict=True))
+        for stem in config.path_owners:
+            f_owner = resolved_src_dir / f"{stem}.rs"
+            if f_owner.is_file():
+                prod_roots.add(f_owner.resolve(strict=True))
+        if crate_dir is not None:
+            for entry_name in ("lib.rs", "main.rs"):
+                entry_path = resolved_src_dir / entry_name
+                if entry_path.is_file():
+                    prod_roots.add(entry_path.resolve(strict=True))
+            bin_dir = resolved_src_dir / "bin"
+            if bin_dir.is_dir():
+                protected_prod_dirs.add(bin_dir.resolve(strict=True))
+                for bin_entry in sorted(bin_dir.iterdir(), key=lambda p: p.name):
+                    if bin_entry.is_file() and bin_entry.suffix == ".rs":
+                        prod_roots.add(bin_entry.resolve(strict=True))
+                    elif bin_entry.is_dir():
+                        bin_main = bin_entry / "main.rs"
+                        if bin_main.is_file():
+                            protected_prod_dirs.add(bin_entry.resolve(strict=True))
+                            prod_roots.add(bin_main.resolve(strict=True))
+
+        for fpath in rs_files:
+            resolved_f = fpath.resolve(strict=True)
+            try:
+                raw_text = fpath.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise LayeringConfigError(f"failed to read {fpath}: {exc}") from exc
+
+            (
+                prod_code,
+                is_whole_test,
+                test_cands,
+                prod_path_cands,
+                prod_ext_cands,
+            ) = strip_cfg_test_prod_code(raw_text, fpath)
+            prod_code_by_file[resolved_f] = prod_code
+            prod_path_cands_by_file[resolved_f] = prod_path_cands
+            if is_whole_test:
+                whole_file_test.add(resolved_f)
+
+            edges: list[Path] = []
+            for pcand in prod_path_cands:
+                if pcand.is_symlink():
+                    _reject_symlink(pcand)
+                if pcand.exists():
+                    rc = _ensure_within_repo(pcand, resolved_root)
+                    if rc.is_relative_to(resolved_src_dir):
+                        edges.append(rc)
+
+            for cand in prod_ext_cands:
+                if cand.exists():
+                    rc = _ensure_within_repo(cand, resolved_root)
+                    edges.append(rc)
+            prod_mod_edges[resolved_f] = edges
+
+            # Hard structural same-top-level-module boundary for #[cfg(test)] exclusions:
+            # even crate root lib.rs / main.rs may NEVER exclude a file inside another
+            # mapped production module (only outside-src paths, same top-level module,
+            # or explicitly declared [test_only] modules).
+            decl_stem = _top_stem_of_src_path(resolved_f, resolved_src_dir)
+            for cand in test_cands:
+                if cand.exists():
+                    rc = _ensure_within_repo(cand, resolved_root)
+                    if not rc.is_relative_to(resolved_src_dir) and any(
+                        rc.is_relative_to(other_root)
+                        for other_root in resolved_source_roots
+                        if other_root != resolved_src_dir
+                    ):
+                        continue
+                    target_stem = _top_stem_of_src_path(rc, resolved_src_dir)
+                    if (
+                        target_stem is None
+                        or target_stem == decl_stem
+                        or target_stem in config.test_only_modules
+                    ):
+                        declared_test_submods.add(rc)
+
+        # BFS from mapped production roots along non-test `mod` (including inline `mod ns { mod leaf; }`)
+        # and non-test `#[path]` / `#[cfg_attr(..., path = ...)]` edges.
+        prod_mounted_files: set[Path] = set()
+        bfs_queue: list[Path] = [p for p in prod_roots if p not in whole_file_test]
+        while bfs_queue:
+            cur = bfs_queue.pop()
+            if cur in prod_mounted_files:
+                continue
+            prod_mounted_files.add(cur)
+            for nxt in prod_mod_edges.get(cur, ()):
+                if nxt not in prod_mounted_files and nxt not in whole_file_test:
+                    bfs_queue.append(nxt)
+        prod_mounted_files |= prod_roots - whole_file_test
+
+        effective_test_submods = declared_test_submods - prod_mounted_files
+
+        test_dirs: set[Path] = set()
+        for p in effective_test_submods:
+            if p.name == "mod.rs":
+                if p.parent not in protected_prod_dirs:
+                    test_dirs.add(p.parent)
+            else:
+                sib_dir = p.parent / p.stem
+                if sib_dir.is_dir():
+                    rsib = sib_dir.resolve(strict=True)
+                    if rsib not in protected_prod_dirs:
+                        test_dirs.add(rsib)
+
+        excluded_files: set[Path] = set(whole_file_test) | set(effective_test_submods)
+        for fpath in rs_files:
+            rf = fpath.resolve(strict=True)
+            if rf in prod_mounted_files:
+                continue
+            if any(td in rf.parents for td in test_dirs):
+                excluded_files.add(rf)
+
+        # Fail closed if any non-excluded production file mounts #[path] or #[cfg_attr(..., path)]
+        # targeting outside the source root.
+        for fpath in rs_files:
+            rf = fpath.resolve(strict=True)
+            if rf in excluded_files:
+                continue
+            for pcand in prod_path_cands_by_file.get(rf, []):
+                if pcand.is_symlink():
+                    _reject_symlink(pcand)
+                if pcand.exists():
+                    rc = _ensure_within_repo(pcand, resolved_root)
+                    if not rc.is_relative_to(resolved_src_dir):
+                        raise LayeringConfigError(
+                            f"production #[path] in {fpath} points outside {SRC_DIR_NAME}: {pcand} -> {rc}"
+                        )
+
+        excluded_total += len(excluded_files)
+        all_excluded_files |= {rf for rf in excluded_files if rf.is_relative_to(resolved_src_dir)}
+
+        if crate_dir is None:
+            for s in top_stems:
+                if s not in mapped_top_stems:
+                    unmapped_top_level_set.add(s)
+        else:
+            for s in top_stems:
+                if s.startswith(".") or not IDENT_RE.match(s):
+                    unmapped_top_level_set.add(f"{CRATES_DIR_NAME}/{crate_dir}/{s}")
+
+        for fpath in rs_files:
+            rel = fpath.relative_to(cur_src_dir)
+            top_stem = fpath.stem if len(rel.parts) == 1 else rel.parts[0]
+            files_by_top_stem.setdefault(top_stem, []).append(fpath.resolve(strict=True))
+
+        for fpath in rs_files:
+            rf = fpath.resolve(strict=True)
+            if rf in excluded_files:
+                continue
+            rel = fpath.relative_to(cur_src_dir)
+            top_stem = fpath.stem if len(rel.parts) == 1 else rel.parts[0]
+
+            if crate_dir is None:
+                from_mod = config.path_owners.get(top_stem, top_stem)
+                if from_mod not in config.module_to_layer:
+                    continue
+                from_rank = config.module_to_layer[from_mod]
+            elif is_workspace_hack:
+                from_mod = WORKSPACE_HACK_IDENT
+                from_rank = -1
+            else:
+                if crate_info is None:
+                    continue
+                crate_ident, crate_rank = crate_info
+                if len(rel.parts) == 1 and rel.stem in ("lib", "main"):
+                    # Never treat workspace `crates/<crate>/src/lib.rs` (or `main.rs`) as L5 `"lib"`.
+                    from_mod = crate_ident
+                    from_rank = crate_rank
+                else:
+                    candidate = config.path_owners.get(top_stem, top_stem)
+                    if (
+                        candidate in config.module_to_layer
+                        and candidate not in ("lib", "main")
+                        and config.module_to_layer[candidate] == crate_rank
+                    ):
+                        from_mod = candidate
+                        from_rank = crate_rank
+                    else:
+                        from_mod = crate_ident
+                        from_rank = crate_rank
+
+            scanned_prod_files += 1
+            file_depth = _compute_file_mod_depth(rel, config)
+            rel_repo = fpath.relative_to(resolved_root).as_posix()
+            extracted_refs = extract_crate_refs(
+                prod_code_by_file[rf],
+                known_modules,
+                config.aliases,
+                file_mod_depth=file_depth,
+                known_crates=known_crates,
+                node_layers=node_layers,
+            )
+            if (
+                is_workspace_hack
+                and not extracted_refs
+                and WORKSPACE_HACK_FORBIDDEN_REF_RE.search(prod_code_by_file[rf]) is not None
+            ):
+                raise LayeringConfigError(
+                    f"workspace-hack crate {rel_repo} must not contain production "
+                    "crate/super/ai_memory_* references"
+                )
+            for to_mod, lineno in extracted_refs:
+                if to_mod == from_mod:
+                    continue
+                to_rank = _resolve_node_layer(to_mod, config)
+                if to_rank is None:
+                    continue
+                if to_rank < from_rank:
+                    downward += 1
+                elif to_rank == from_rank:
+                    same_layer += 1
+                else:
+                    upward += 1
+                    key = f"{from_mod}->{to_mod}"
+                    upward_counts[key] += 1
+                    samples = upward_samples.setdefault(key, [])
+                    if len(samples) < 3:
+                        samples.append(f"{rel_repo}:{lineno}")
 
     unproven_test_only: list[str] = []
     for mod_name in sorted(config.test_only_modules):
@@ -2972,55 +3612,12 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
         if not matching_files:
             unproven_test_only.append(mod_name)
             continue
-        if not all(rf in excluded_files for rf in matching_files):
+        if not all(rf in all_excluded_files for rf in matching_files):
             unproven_test_only.append(mod_name)
-
-    known_modules = frozenset(config.module_to_layer.keys())
-    downward = 0
-    same_layer = 0
-    upward = 0
-    upward_counts: Counter[str] = Counter()
-    upward_samples: dict[str, list[str]] = {}
-    scanned_prod_files = 0
-
-    for fpath in rs_files:
-        rf = fpath.resolve(strict=True)
-        if rf in excluded_files:
-            continue
-        rel = fpath.relative_to(src_dir)
-        top_stem = fpath.stem if len(rel.parts) == 1 else rel.parts[0]
-        from_mod = config.path_owners.get(top_stem, top_stem)
-        if from_mod not in config.module_to_layer:
-            continue
-
-        scanned_prod_files += 1
-        from_rank = config.module_to_layer[from_mod]
-        file_depth = _compute_file_mod_depth(rel, config)
-        rel_repo = fpath.relative_to(resolved_root).as_posix()
-        for to_mod, lineno in extract_crate_refs(
-            prod_code_by_file[rf],
-            known_modules,
-            config.aliases,
-            file_mod_depth=file_depth,
-        ):
-            if to_mod == from_mod:
-                continue
-            to_rank = config.module_to_layer[to_mod]
-            if to_rank < from_rank:
-                downward += 1
-            elif to_rank == from_rank:
-                same_layer += 1
-            else:
-                upward += 1
-                key = f"{from_mod}->{to_mod}"
-                upward_counts[key] += 1
-                samples = upward_samples.setdefault(key, [])
-                if len(samples) < 3:
-                    samples.append(f"{rel_repo}:{lineno}")
 
     return ScanResult(
         scanned_files=scanned_prod_files,
-        excluded_test_files=len(excluded_files),
+        excluded_test_files=excluded_total,
         mapped_module_count=len(config.module_to_layer),
         total_cross_module_refs=downward + same_layer + upward,
         downward_refs=downward,
@@ -3028,7 +3625,7 @@ def scan_repository(repo_root: Path, config: LayeringConfig) -> ScanResult:
         upward_refs=upward,
         upward_edges=dict(sorted(upward_counts.items())),
         upward_samples=upward_samples,
-        unmapped_top_level=unmapped_top_level,
+        unmapped_top_level=sorted(unmapped_top_level_set),
         unproven_test_only=unproven_test_only,
     )
 
@@ -3067,8 +3664,13 @@ def evaluate_ratchet(
 
     for pair_key, current_count in sorted(scan.upward_edges.items()):
         from_mod, to_mod = pair_key.split("->")
-        from_layer = config.layer_names[config.module_to_layer[from_mod]]
-        to_layer = config.layer_names[config.module_to_layer[to_mod]]
+        if from_mod == WORKSPACE_HACK_IDENT:
+            from_layer = "workspace-hack"
+        else:
+            from_rank = _resolve_node_layer(from_mod, config)
+            from_layer = config.layer_names[from_rank] if from_rank is not None else "unknown"
+        to_rank = _resolve_node_layer(to_mod, config)
+        to_layer = config.layer_names[to_rank] if to_rank is not None else "unknown"
         base_count = baseline.upward_edges.get(pair_key, 0)
         if base_count == 0:
             violations.append(

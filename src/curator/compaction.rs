@@ -122,26 +122,15 @@ pub(crate) const ROLLBACK_INCOMPLETE_SLUG: &str = "consolidation rollback INCOMP
 /// (`crate::mcp::consult_pre_event_gate(HookEvent::PreCompaction, ..)`,
 /// installed by the curator boot when `[hooks].enforce_mode != off` +
 /// `pre_compaction` is a declared `required_event`). Tests inject a stub so a
-/// `run()` abort-on-Deny assertion never touches the process-global `OnceLock`
-/// (which cannot be reset and would contaminate sibling lib tests).
 #[cfg(feature = "sal")]
-pub(crate) type PreCompactionGate =
-    std::sync::Arc<dyn Fn(&[String], &serde_json::Value) -> Result<(), String> + Send + Sync>;
+mod compaction_gate;
 
-/// The production `PreCompactionGate` — consult the process-global pre-event
-/// enforcement gate. INERT (`Ok`) when no gate is installed (the default
-/// enforce-off deployment), so the consult adds zero cost beyond one
-/// `OnceLock` load and the merge proceeds byte-identically to pre-#2637.
 #[cfg(feature = "sal")]
-fn production_pre_compaction_gate() -> PreCompactionGate {
-    std::sync::Arc::new(|namespaces: &[String], payload: &serde_json::Value| {
-        crate::mcp::consult_pre_event_gate(
-            crate::hooks::events::HookEvent::PreCompaction,
-            namespaces.to_vec(),
-            payload.clone(),
-        )
-    })
-}
+pub(crate) use compaction_gate::default_pre_compaction_gate;
+#[cfg(feature = "sal")]
+pub use compaction_gate::{
+    FailClosedPreCompactionGate, PRE_COMPACTION_GATE_UNWIRED, PreCompactionGate,
+};
 
 // ---------------------------------------------------------------------------
 // ConsolidationPass
@@ -179,10 +168,10 @@ pub struct ConsolidationPass<'a> {
     /// consumer.
     pub(crate) cosine_threshold: f32,
     /// #2637 — the `PreCompaction` decision gate consulted per eligible cluster
-    /// BEFORE the destructive merge. Defaults to [`production_pre_compaction_gate`]
-    /// (the process-global enforce gate); tests override it via
+    /// BEFORE the destructive merge. Defaults to [`default_pre_compaction_gate`] (fail-closed);
+    /// L5 callers and tests override it via
     /// [`Self::with_pre_compaction_gate`].
-    pub(crate) pre_compaction_gate: PreCompactionGate,
+    pub(crate) pre_compaction_gate: std::sync::Arc<dyn PreCompactionGate>,
 }
 
 /// Structured outcome of one [`ConsolidationPass::run`] sweep.
@@ -239,17 +228,16 @@ impl<'a> ConsolidationPass<'a> {
             llm,
             dry_run,
             cosine_threshold: super::cluster::DEFAULT_COSINE_THRESHOLD,
-            pre_compaction_gate: production_pre_compaction_gate(),
+            pre_compaction_gate: default_pre_compaction_gate(),
         }
     }
 
     /// #2637 — override the `PreCompaction` gate (test-only). Lets a unit test
-    /// prove `run()` aborts the destructive merge on a Deny without installing
-    /// the process-global `OnceLock` enforce gate (which cannot be reset and
-    /// would leak into sibling lib tests).
-    #[cfg(test)]
+    /// Inject a custom [`PreCompactionGate`] implementation (used by L5
+    /// production callers to wire `McpPreCompactionGate` and by tests to
+    /// assert abort-on-Deny without touching the process-global `OnceLock`).
     #[must_use]
-    pub(crate) fn with_pre_compaction_gate(mut self, gate: PreCompactionGate) -> Self {
+    pub fn with_pre_compaction_gate(mut self, gate: std::sync::Arc<dyn PreCompactionGate>) -> Self {
         self.pre_compaction_gate = gate;
         self
     }
@@ -653,15 +641,15 @@ impl<'a> ConsolidationPass<'a> {
             // stringified 503 — ABORTS this cluster: no summarise, no persist,
             // sources untouched. `eligible()` guarantees every member shares one
             // non-reserved namespace, so `members[0].namespace` scopes the gate.
-            // INERT (Allow) unless the operator enrolled a `pre_compaction` hook
-            // and the curator boot installed the process-global enforce gate.
+            // FAIL-CLOSED unless an L5 caller explicitly injected the live MCP
+            // enforcement gate (which itself is inert only when enforce_mode=off).
             let ns_scope = vec![members[0].namespace.clone()];
             let gate_payload = serde_json::json!({
                 "pass": self.name(),
                 "candidate_ids": cluster_ids,
                 "namespaces": ns_scope,
             });
-            if let Err(reason) = (self.pre_compaction_gate)(&ns_scope, &gate_payload) {
+            if let Err(reason) = self.pre_compaction_gate.check(&ns_scope, &gate_payload) {
                 report.clusters_denied_by_hook += 1;
                 tracing::warn!(
                     target: COMPACTION_TRACE_TARGET,

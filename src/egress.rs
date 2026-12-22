@@ -62,10 +62,8 @@ pub use admission::{
     PinnedTarget, admit_inference_target, evaluate_inference_egress,
     evaluate_inference_egress_resolved, target_is_loopback,
 };
-pub use audit::{
-    emit_inference_egress_refusal, refuse_inference_egress_audited,
-    refuse_inference_egress_audited_existing,
-};
+pub use audit::emit_inference_egress_refusal;
+pub(crate) use audit::{audit_refusal_on, emit_unrecorded};
 pub use policy::{
     ENV_INFERENCE_EGRESS, EgressClass, EgressDecision, InferenceEgressMode, NO_DECISION_REASON,
     refusal_of, resolve_inference_egress_mode,
@@ -201,12 +199,10 @@ mod tests {
     /// A fresh directory under `.local-runs` (no-/tmp HARD RULE) that holds
     /// only the database the test names.
     fn audit_open_scratch(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".local-runs")
-            .join(format!(
-                "egress-audit-open-9175-{tag}-{}",
-                uuid::Uuid::new_v4()
-            ));
+        let dir = crate::workspace_paths::workspace_local_runs().join(format!(
+            "egress-audit-open-9175-{tag}-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&dir).expect("mkdir scratch");
         let db = dir.join("audit.db");
         (dir, db)
@@ -293,7 +289,7 @@ mod tests {
         let bytes_before = std::fs::read(db).expect("read db bytes");
         let files_before = audit_open_listing(dir);
         let rows_before = audit_open_refusal_rows(db);
-        let unrecorded = refuse_inference_egress_audited_existing(
+        let unrecorded = crate::storage::egress_audit::refuse_inference_egress_audited_existing(
             db,
             EgressClass::InferenceLlm,
             AUDIT_OPEN_TARGET,
@@ -367,7 +363,7 @@ mod tests {
     fn audit_open_missing_database_creates_no_file_9175() {
         let (dir, db) = audit_open_scratch("missing");
         assert!(audit_open_listing(&dir).is_empty(), "scratch starts empty");
-        let unrecorded = refuse_inference_egress_audited_existing(
+        let unrecorded = crate::storage::egress_audit::refuse_inference_egress_audited_existing(
             &db,
             EgressClass::InferenceLlm,
             AUDIT_OPEN_TARGET,
@@ -396,7 +392,7 @@ mod tests {
         crate::storage::schema_guard::with_hatch(None, || {
             let (dir, db) = audit_open_current_db("current");
             assert_eq!(audit_open_refusal_rows(&db), 0, "fresh db has no row");
-            let unrecorded = refuse_inference_egress_audited_existing(
+            let unrecorded = crate::storage::egress_audit::refuse_inference_egress_audited_existing(
                 &db,
                 EgressClass::InferenceLlm,
                 AUDIT_OPEN_TARGET,

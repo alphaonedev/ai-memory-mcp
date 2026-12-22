@@ -247,8 +247,8 @@ pub trait MemoryStoreCognition: MemoryStoreCore {
     async fn raise_link_attestation(
         &self,
         _ctx: &CallerContext,
-        _req: &crate::storage::RaiseLinkAttestRequest,
-    ) -> StoreResult<crate::storage::RaiseLinkAttestOutcome> {
+        _req: &crate::store::sal_attest::RaiseLinkAttestRequest,
+    ) -> StoreResult<crate::store::sal_attest::RaiseLinkAttestOutcome> {
         Err(StoreError::UnsupportedCapability {
             capability: "LINK_RAISE_ATTEST".to_string(),
         })
@@ -289,11 +289,11 @@ pub trait MemoryStoreCognition: MemoryStoreCore {
     async fn reflect(
         &self,
         _ctx: &CallerContext,
-        _input: &crate::storage::reflect::ReflectInput,
+        _input: &crate::store::sal_reflect::ReflectInput,
         _signing_key: Option<&crate::identity::keypair::AgentKeypair>,
-    ) -> Result<crate::storage::reflect::ReflectOutcome, crate::storage::reflect::ReflectError>
+    ) -> Result<crate::store::sal_reflect::ReflectOutcome, crate::store::sal_reflect::ReflectError>
     {
-        Err(crate::storage::reflect::ReflectError::Database(
+        Err(crate::store::sal_reflect::ReflectError::Database(
             "reflect is not supported on this storage backend".to_string(),
         ))
     }
@@ -318,13 +318,13 @@ pub trait MemoryStoreCognition: MemoryStoreCore {
     /// `UnsupportedCapability`.
     async fn list_recall_observations(
         &self,
-        _scope: crate::observations::ObservationScope<'_>,
+        _scope: crate::store::sal_signals::ObservationScope<'_>,
         _recall_id: Option<&str>,
         _consumed: Option<bool>,
         _since: Option<&str>,
         _until: Option<&str>,
         _limit: usize,
-    ) -> StoreResult<Vec<crate::observations::Observation>> {
+    ) -> StoreResult<Vec<crate::store::sal_signals::Observation>> {
         Err(StoreError::UnsupportedCapability {
             capability: "RECALL_OBSERVATIONS".to_string(),
         })
@@ -440,7 +440,7 @@ pub trait MemoryStoreCognition: MemoryStoreCore {
         _ctx: &CallerContext,
         _days: i64,
         _now: chrono::DateTime<chrono::Utc>,
-    ) -> StoreResult<crate::confidence::calibrate::CalibrationReport> {
+    ) -> StoreResult<crate::store::sal_signals::CalibrationReport> {
         Err(StoreError::UnsupportedCapability {
             capability: "CALIBRATE_CONFIDENCE".to_string(),
         })

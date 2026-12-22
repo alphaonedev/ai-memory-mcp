@@ -239,8 +239,10 @@ pub(crate) fn sanitized_projected(conn: &Connection, mem: &Memory) -> Result<Opt
 // Idempotent. The postgres twin is `PostgresStore::migrate_v102` (a
 // version-stamp no-op: its BEFORE trigger corrects NEW and its tsvector is a
 // generated column, so it cannot drift).
-const MIGRATION_V102_SQLITE: &str =
-    include_str!("../../migrations/sqlite/0086_v102_fts_projection_guard.sql");
+const MIGRATION_V102_SQLITE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/sqlite/0086_v102_fts_projection_guard.sql"
+));
 
 /// The FTS rebuild statement 0086 carries (twice).
 const FTS_REBUILD_SQL: &str = "INSERT INTO memories_fts(memories_fts) VALUES('rebuild');";
@@ -268,8 +270,10 @@ pub(super) fn migrate_v102(conn: &Connection) -> Result<()> {
 mod tests {
     use super::*;
 
-    const V97_SQLITE: &str =
-        include_str!("../../migrations/sqlite/0081_v97_agent_pubkey_history.sql");
+    const V97_SQLITE: &str = include_str!(concat!(
+        env!("AI_MEMORY_WORKSPACE_ROOT"),
+        "/migrations/sqlite/0081_v97_agent_pubkey_history.sql"
+    ));
 
     /// Collapse whitespace and drop it just inside parentheses, so two SQL
     /// texts that differ only in layout compare equal.

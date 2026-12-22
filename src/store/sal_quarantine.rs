@@ -528,3 +528,17 @@ pub(crate) fn warn_subtree_released(
          signed-chain row was appended in the same transaction) (#10646 G-13b)"
     );
 }
+
+/// The ONE structured WARN for rows a non-admin auto-stamp left untouched:
+/// a COUNT only — never ids or content, which the caller cannot see.
+pub(crate) fn warn_skipped_unauthorized(root_id: &str, skipped: usize) {
+    if skipped > 0 {
+        tracing::warn!(
+            target: crate::models::layer_consts::INVALIDATION_TRACE_TARGET,
+            invalidated_id = %root_id,
+            skipped_unauthorized = skipped,
+            "contaminated auto-stamp left rows outside the caller's authority untouched; \
+             cross-owner containment is the admin swarm_rewind route"
+        );
+    }
+}

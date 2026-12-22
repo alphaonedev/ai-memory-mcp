@@ -41,9 +41,19 @@ pub const MIGRATION_V102_ONCE_MARKER: &str = "-- @@v102-once@@";
 /// Edge-preservation snapshot table of `memory_links` (v70 / #1771 / #3250).
 pub(crate) const TABLE_ARCHIVED_MEMORY_LINKS: &str = "archived_memory_links";
 
+/// Durable attested-write replay-dedup ledger table (v95 / #3419).
+#[cfg_attr(not(feature = "sal"), allow(dead_code))]
+pub(crate) const TABLE_ATTESTED_WRITE_LEDGER: &str = "attested_write_ledger";
+
+/// Durable pending-action approval queue table (v21 / #1558).
+#[cfg_attr(not(feature = "sal"), allow(dead_code))]
+pub(crate) const TABLE_PENDING_ACTIONS: &str = "pending_actions";
+
 /// Embedded Postgres DDL doc twin, applied by `PostgresStore::migrate_v96`.
-pub const MIGRATION_V96_POSTGRES: &str =
-    include_str!("../../migrations/postgres/0053_v96_embed_skip.sql");
+pub const MIGRATION_V96_POSTGRES: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0053_v96_embed_skip.sql"
+));
 
 /// Transactional teardown for the Postgres v96 embedding-dependent trigger.
 #[cfg(any(test, feature = "sal-postgres"))]

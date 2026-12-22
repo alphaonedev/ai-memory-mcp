@@ -327,9 +327,13 @@ pub fn build_files(
     //    reproducible per #670's "byte-identical mod timestamp"
     //    acceptance criterion (the manifest's `generated_at` is the
     //    one legitimate non-deterministic field).
-    let report =
-        crate::cli::verify::build_chain_report_at(conn, &args.memory_id, true, Some(&generated_at))
-            .context("build_chain_report for bundle")?;
+    let report = crate::forensic::chain_verify::build_chain_report_at(
+        conn,
+        &args.memory_id,
+        true,
+        Some(&generated_at),
+    )
+    .context("build_chain_report for bundle")?;
     let verification_bytes =
         serde_json::to_vec_pretty(&report).context("serialise chain report")?;
     files.insert("verification.json".to_string(), verification_bytes);

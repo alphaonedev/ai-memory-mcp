@@ -32,8 +32,7 @@
 
 use ai_memory::approvals::Decision;
 use ai_memory::approvals::signed::{
-    QuorumError, SignedApproval, approval_signing_bytes, route_escalation_to_approval_gate,
-    verify_quorum_from_env,
+    QuorumError, SignedApproval, approval_signing_bytes, verify_quorum_from_env,
 };
 use ai_memory::models::GovernedAction;
 use base64::Engine;
@@ -205,7 +204,7 @@ fn airgapped_escalation_to_signed_approval_end_to_end() {
     // unbound target so the eventual execute step short-circuits (no reflect /
     // LLM / embedder needed) — we only care that the SIGNED GATE governs it.
     let target = "11111111-2222-3333-4444-555555555555";
-    let pending_id = route_escalation_to_approval_gate(
+    let pending_id = ai_memory::storage::escalation_deferral::route_escalation_to_approval_gate(
         &conn,
         GovernedAction::Promote,
         "airgap-ns",

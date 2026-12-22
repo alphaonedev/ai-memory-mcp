@@ -305,7 +305,7 @@ mod tests {
             // A sibling test under this lock may have set cwd to a now-
             // deleted tempdir; fall back to the worktree root so the
             // restore at the end of this test still lands on a real path.
-            Err(_) => std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            Err(_) => crate::workspace_paths::workspace_root(),
         };
         std::env::set_current_dir(tmp.path()).expect("set cwd");
         let ns = auto_namespace();
@@ -346,8 +346,8 @@ mod tests {
     fn test_auto_namespace_falls_back_to_dirname_when_git_fails() {
         // Snapshot env vars and CWD; restore even on panic via the guard.
         let _g = cwd_lock();
-        let saved_cwd = std::env::current_dir()
-            .unwrap_or_else(|_| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+        let saved_cwd =
+            std::env::current_dir().unwrap_or_else(|_| crate::workspace_paths::workspace_root());
         let saved_ceiling = std::env::var("GIT_CEILING_DIRECTORIES").ok();
 
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -392,8 +392,8 @@ mod tests {
         // Combined with `GIT_CEILING_DIRECTORIES = /`, git also fails,
         // so both branches in the fallback chain are observed.
         let _g = cwd_lock();
-        let saved_cwd = std::env::current_dir()
-            .unwrap_or_else(|_| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+        let saved_cwd =
+            std::env::current_dir().unwrap_or_else(|_| crate::workspace_paths::workspace_root());
         let saved_ceiling = std::env::var("GIT_CEILING_DIRECTORIES").ok();
 
         // SAFETY: serialized via `cwd_lock`.

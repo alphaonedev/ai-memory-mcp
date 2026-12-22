@@ -421,25 +421,28 @@ def resolve_merge_base(repo, a, b):
 
 
 _SRC_DIR = "src"
-_FED_RECV_STEM = "src/handlers/federation_receive"
-_FED_SIGN_STEM = "src/handlers/federation_signing_check"
-_FED_LIFTED_PATHS = frozenset((
-    f"{_SRC_DIR}/models/federation_store_dto.rs",
-    f"{_SRC_DIR}/storage/sqlite_federation_helpers.rs",
-    f"{_SRC_DIR}/store/sal_reflect/fed_helpers.rs",
+_FED_RECV_REL = "handlers/federation_receive"
+_FED_SIGN_REL = "handlers/federation_signing_check"
+_FED_RECV_STEM = f"{_SRC_DIR}/{_FED_RECV_REL}"
+_FED_SIGN_STEM = f"{_SRC_DIR}/{_FED_SIGN_REL}"
+_FED_LIFTED_REL_PATHS = frozenset((
+    "models/federation_store_dto.rs",
+    "models/peer_posture.rs",
+    "storage/sqlite_federation_helpers.rs",
+    "store/sal_reflect/fed_helpers.rs",
 ))
-_SEC_MODEL_WATCH_PATHS = frozenset((
-    f"{_SRC_DIR}/models/security_floor_flags.rs",
-    f"{_SRC_DIR}/models/reflection_cap.rs",
+_SEC_MODEL_WATCH_REL_PATHS = frozenset((
+    "models/security_floor_flags.rs",
+    "models/reflection_cap.rs",
 ))
-_FED_LIFTED_STEMS = (
-    f"{_SRC_DIR}/checkpoints/reserved_kind",
-    f"{_SRC_DIR}/models/reflection_origin_dto",
+_FED_LIFTED_REL_STEMS = (
+    "checkpoints/reserved_kind",
+    "models/reflection_origin_dto",
 )
-_WS_FED_CRATE_SRC = "crates/ai-memory-federation/src"
-_WS_HTTP_FED_PREFIX = "crates/ai-memory-http/src/federation_"
-_WS_HTTP_FED_RECV_STEM = "crates/ai-memory-http/src/handlers/federation_receive"
-_WS_HTTP_FED_SIGN_STEM = "crates/ai-memory-http/src/handlers/federation_signing_check"
+_FED_LIFTED_PATHS = frozenset(f"{_SRC_DIR}/{p}" for p in _FED_LIFTED_REL_PATHS)
+_SEC_MODEL_WATCH_PATHS = frozenset(f"{_SRC_DIR}/{p}" for p in _SEC_MODEL_WATCH_REL_PATHS)
+_FED_LIFTED_STEMS = tuple(f"{_SRC_DIR}/{s}" for s in _FED_LIFTED_REL_STEMS)
+_WS_FED_CRATE_SUFFIX = "-federation"
 _FED_ID_PATHSPECS = ("src", ":(glob)crates/*/src/**")
 
 
@@ -447,14 +450,33 @@ def _matches_stem(path, stem):
     return path == stem or path == stem + ".rs" or path.startswith(stem + "/")
 
 
-def _is_ws_crate_federation_mod(path):
+def _is_ws_watched_path(path):
+    """True iff `path` is a watched federation-wire path under `crates/<crate>/src/...`."""
     parts = path.split("/")
+    if (
+        len(parts) < 3
+        or parts[0] != "crates"
+        or parts[2] != "src"
+        or any(not p or p in (".", "..") for p in parts)
+    ):
+        return False
+    crate_name = parts[1]
+    if crate_name == "federation" or crate_name.endswith(_WS_FED_CRATE_SUFFIX):
+        return True
+    if len(parts) < 4:
+        return False
+    top = parts[3]
+    if top == "federation" or (len(parts) == 4 and top == "federation.rs"):
+        return True
+    if top.startswith("federation_"):
+        return True
+    rel = "/".join(parts[3:])
     return (
-        len(parts) >= 4
-        and parts[0] == "crates"
-        and bool(parts[1])
-        and parts[2] == "src"
-        and (parts[3] == "federation" or (len(parts) == 4 and parts[3] == "federation.rs"))
+        rel in _FED_LIFTED_REL_PATHS
+        or rel in _SEC_MODEL_WATCH_REL_PATHS
+        or any(_matches_stem(rel, s) for s in _FED_LIFTED_REL_STEMS)
+        or _matches_stem(rel, _FED_RECV_REL)
+        or _matches_stem(rel, _FED_SIGN_REL)
     )
 
 
@@ -468,12 +490,7 @@ def is_watched_path(path):
         or any(_matches_stem(path, s) for s in _FED_LIFTED_STEMS)
         or _matches_stem(path, _FED_RECV_STEM)
         or _matches_stem(path, _FED_SIGN_STEM)
-        or path == _WS_FED_CRATE_SRC
-        or path.startswith(_WS_FED_CRATE_SRC + "/")
-        or _is_ws_crate_federation_mod(path)
-        or path.startswith(_WS_HTTP_FED_PREFIX)
-        or _matches_stem(path, _WS_HTTP_FED_RECV_STEM)
-        or _matches_stem(path, _WS_HTTP_FED_SIGN_STEM)
+        or _is_ws_watched_path(path)
     )
 
 

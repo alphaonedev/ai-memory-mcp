@@ -131,6 +131,12 @@ pub struct ReownArgs {
     /// summary.
     #[arg(long)]
     pub json: bool,
+
+    /// Path to a raw 32-byte Ed25519 signing key file (mode `0600`, owned by
+    /// the current user, no symlink) used to arm `#10040` row attestation for
+    /// this reown transaction (#10801). Never pass raw key material on argv.
+    #[arg(long, value_name = "PATH")]
+    pub signing_key_file: Option<std::path::PathBuf>,
 }
 
 /// The `--claim-unowned` hard error (#3694). One literal, tested verbatim.
@@ -326,31 +332,54 @@ pub fn run(
     let db_path = db_path.as_path();
     let conn =
         crate::db::open(db_path).with_context(|| crate::errors::msg::opening(db_path.display()))?;
+    let signing_key = args
+        .signing_key_file
+        .as_deref()
+        .map(load_reown_signing_key)
+        .transpose()?;
     if args.needs_confirmation() {
         // #3694 — plan first (a dry run writes nothing), refuse naming the
         // owners the run would take.
-        let plan = crate::storage::reown(
-            &conn,
+        let plan = run_reown_sqlite(&conn, args, true, &actor, signing_key.as_ref())
+            .context("reown plan")?;
+        refuse_unconfirmed_take(args, &plan)?;
+    }
+    let report = run_reown_sqlite(&conn, args, args.dry_run, &actor, signing_key.as_ref())
+        .context("reown over memories")?;
+    render(args, &report, out)?;
+    Ok(0)
+}
+
+fn load_reown_signing_key(path: &Path) -> Result<ed25519_dalek::SigningKey> {
+    crate::identity::session_signer::read_session_key(path).map_err(crate::errors::refusal)
+}
+
+fn run_reown_sqlite(
+    conn: &rusqlite::Connection,
+    args: &ReownArgs,
+    dry_run: bool,
+    actor: &str,
+    signing_key: Option<&ed25519_dalek::SigningKey>,
+) -> Result<crate::storage::ReownReport> {
+    match signing_key {
+        Some(key) => crate::storage::row_attest::sqlite::reown_with_signing_key(
+            conn,
             args.namespace(),
             &args.to,
             args.select(),
-            true,
-            &actor,
-        )
-        .context("reown plan")?;
-        refuse_unconfirmed_take(args, &plan)?;
+            dry_run,
+            actor,
+            key,
+        ),
+        None => crate::storage::reown(
+            conn,
+            args.namespace(),
+            &args.to,
+            args.select(),
+            dry_run,
+            actor,
+        ),
     }
-    let report = crate::storage::reown(
-        &conn,
-        args.namespace(),
-        &args.to,
-        args.select(),
-        args.dry_run,
-        &actor,
-    )
-    .context("reown over memories")?;
-    render(args, &report, out)?;
-    Ok(0)
 }
 
 /// #3124 R4 — route `ai-memory reown` to its backend. A `postgres://` store
@@ -431,6 +460,9 @@ pub async fn run_store(
 ) -> Result<i32> {
     args.validate()?;
     let actor = resolve_operator(cli_agent_id)?;
+    if let Some(key_path) = args.signing_key_file.as_deref() {
+        verify_store_reown_signing_key(store, &actor, key_path).await?;
+    }
     let ctx = crate::store::CallerContext::for_admin(actor);
     if args.needs_confirmation() {
         // #3694 — plan first (a dry run writes nothing), refuse naming the
@@ -453,6 +485,22 @@ pub async fn run_store(
         .map_err(|e| anyhow::anyhow!("reown over memories: {e}"))?;
     render(args, &report, out)?;
     Ok(0)
+}
+
+#[cfg(feature = "sal")]
+async fn verify_store_reown_signing_key(
+    store: &dyn crate::store::MemoryStore,
+    actor: &str,
+    key_path: &Path,
+) -> Result<()> {
+    use crate::identity::session_signer::{REFUSE_BOUND_UNREADABLE, verify_session_key_binding};
+
+    let signing = load_reown_signing_key(key_path)?;
+    let bound = store
+        .agent_pubkey(actor)
+        .await
+        .map_err(|_| crate::errors::refusal(REFUSE_BOUND_UNREADABLE))?;
+    verify_session_key_binding(actor, &signing, bound)
 }
 
 #[cfg(test)]

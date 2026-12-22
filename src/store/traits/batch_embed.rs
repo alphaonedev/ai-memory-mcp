@@ -251,9 +251,9 @@ pub trait MemoryStoreBatchEmbed: Send + Sync {
         _ctx: &CallerContext,
         _namespace: Option<&str>,
         _to_id: &str,
-        _select: crate::storage::ReownSelect,
+        _select: crate::store::sal_types::ReownSelect,
         _dry_run: bool,
-    ) -> StoreResult<crate::storage::ReownReport> {
+    ) -> StoreResult<crate::store::sal_types::ReownReport> {
         Err(StoreError::UnsupportedCapability {
             capability: "REOWN".to_string(),
         })
@@ -271,11 +271,13 @@ pub trait MemoryStoreBatchEmbed: Send + Sync {
     async fn corroborate_memory(
         &self,
         _ctx: &CallerContext,
-        _input: &crate::corroboration::CorroborateInput,
-        _policy: crate::corroboration::ResolvedCorroborationConfig,
-    ) -> Result<crate::corroboration::CorroborationOutcome, crate::corroboration::CorroborationError>
-    {
-        Err(crate::corroboration::CorroborationError::Storage(
+        _input: &crate::store::sal_signals::CorroborateInput,
+        _policy: crate::store::sal_signals::ResolvedCorroborationConfig,
+    ) -> Result<
+        crate::store::sal_signals::CorroborationOutcome,
+        crate::store::sal_signals::CorroborationError,
+    > {
+        Err(crate::store::sal_signals::CorroborationError::Storage(
             "corroborate_memory unsupported by this backend".to_string(),
         ))
     }

@@ -143,7 +143,7 @@ fn pinned_knobs_doc_table_matches_the_knobs_ssot_exactly() {
 /// exactly the "reports success while doing nothing" shape this change
 /// exists to remove, and it would be indistinguishable from a pass.
 fn performance_md_pinned_knob_names() -> Vec<&'static str> {
-    const SRC: &str = include_str!("../../PERFORMANCE.md");
+    const SRC: &str = include_str!(concat!(env!("AI_MEMORY_WORKSPACE_ROOT"), "/PERFORMANCE.md"));
     const HEADING: &str = "## Hardened `asi-hard` security posture";
 
     let Some(start) = SRC.lines().position(|l| l.starts_with(HEADING)) else {

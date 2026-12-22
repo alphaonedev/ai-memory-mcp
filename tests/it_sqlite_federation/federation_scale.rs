@@ -107,7 +107,12 @@ async fn federation_scale_no_deadlock_no_overshoot_no_loss() {
                 let conn = db.lock().await;
                 let op = QuotaOp::Memory { bytes: 1024 };
                 let call_start = std::time::Instant::now();
-                let res = quotas::check_and_record(&conn, &agent_id, GLOBAL_NAMESPACE, op);
+                let res = ai_memory::storage::quotas_sqlite::check_and_record(
+                    &conn,
+                    &agent_id,
+                    GLOBAL_NAMESPACE,
+                    op,
+                );
                 (res.map(|()| ()), call_start.elapsed())
             }));
         }
@@ -238,8 +243,13 @@ async fn federation_scale_links_axis_no_overshoot() {
             let agent_id = agent_id.clone();
             handles.push(tokio::spawn(async move {
                 let conn = db.lock().await;
-                quotas::check_and_record(&conn, &agent_id, GLOBAL_NAMESPACE, QuotaOp::Link)
-                    .map(|()| ())
+                ai_memory::storage::quotas_sqlite::check_and_record(
+                    &conn,
+                    &agent_id,
+                    GLOBAL_NAMESPACE,
+                    QuotaOp::Link,
+                )
+                .map(|()| ())
             }));
         }
     }

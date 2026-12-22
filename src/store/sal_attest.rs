@@ -347,3 +347,7 @@ pub fn evaluate_link_raise_candidate(
 /// Refusal reason returned when armed-store guardian recovery is requested on
 /// PostgreSQL, which has no row-attestation `K_new` signing arm (#10112 R-13).
 pub const REFUSE_PG_RECOVERY_ARMED_UNSUPPORTED: &str = "PostgreSQL armed-store guardian recovery is not yet supported (no PG row-attestation K_new signing arm; #10112 R-13)";
+
+/// Refusal when `reown` targets a PostgreSQL store with armed `#10040` row attestations (#10801).
+pub const REFUSE_PG_REOWN_ARMED_UNSUPPORTED: &str =
+    "PostgreSQL armed-store reown is not yet supported (no PG row-attestation signing arm; #10801)";

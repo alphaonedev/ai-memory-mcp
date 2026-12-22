@@ -79,7 +79,15 @@ const SUPPORTED_ALIAS: &str = "gemini";
 /// most root files are unscanned, as are `.sql` / `.ts` / `.tf`. The
 /// token is absent from all of them today; widening the walk is
 /// tracked, not claimed here.
-const SCANNED_ROOTS: &[&str] = &["src", "tools", "tests", "scripts", "docs", "changelog.d"];
+const SCANNED_ROOTS: &[&str] = &[
+    "src",
+    "crates",
+    "tools",
+    "tests",
+    "scripts",
+    "docs",
+    "changelog.d",
+];
 
 /// Root-level files that ship as current documentation.
 const SCANNED_ROOT_FILES: &[&str] = &["README.md", "CLAUDE.md", "ROADMAP.md", "CONTRIBUTING.md"];
@@ -205,43 +213,51 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// ABSENCE: the retired token appears in no current product or doc
-/// surface. PRESENCE control on the SAME sink: [`SUPPORTED_ALIAS`] is
-/// still found by the very same scanner, so a scanner that silently
-/// stopped reading files fails here instead of passing.
-#[test]
-fn retired_alias_is_absent_from_every_current_surface_3627() {
-    let root = crate_root();
+/// Resolve one scanned root fail-closed.
+///
+/// `crates` is optional until Stage A creates the workspace tree (skip ONLY
+/// `ErrorKind::NotFound`); if `crates` exists (including as a symlink, regular
+/// file, or unreadable path) — or for ANY other root — fail closed.
+fn pin_scanned_root(root: &Path, rel: &str) -> Option<PathBuf> {
+    let candidate = root.join(rel);
+    match std::fs::symlink_metadata(&candidate) {
+        Err(e) if rel == "crates" && e.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(meta) => {
+            assert!(
+                !meta.file_type().is_symlink(),
+                "#3627: scanned root `{rel}` must not be a symlink: {}",
+                candidate.display()
+            );
+            Some(pathpin::pin_dir(candidate))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(pathpin::pin_dir(candidate)),
+        Err(e) => panic!(
+            "#3627: scanned root `{rel}` could not be inspected ({}): {e}",
+            candidate.display()
+        ),
+    }
+}
+
+/// Scan `roots` and `root_files` under `root`, returning
+/// `(sorted_offenders, supported_alias_sites, files_scanned)`.
+fn scan_surface(
+    root: &Path,
+    roots: &[&str],
+    root_files: &[&str],
+    carved: &BTreeSet<&str>,
+) -> (Vec<String>, usize, usize) {
     let retired = retired_alias();
-
-    let carved: BTreeSet<&str> = HISTORICAL_RECORD_CARVE_OUTS
-        .iter()
-        .map(|(path, _)| *path)
-        .collect();
-    for (path, reason) in HISTORICAL_RECORD_CARVE_OUTS {
-        assert!(
-            root.join(path).is_file(),
-            "#3627: carve-out `{path}` ({reason}) no longer exists — remove \
-             the stale entry rather than leaving an unused hole in the pin"
-        );
-    }
-
     let mut files: Vec<PathBuf> = Vec::new();
-    for rel in SCANNED_ROOTS {
-        collect_files(&pathpin::pin_dir(root.join(rel)), &mut files);
+    for rel in roots {
+        if let Some(pinned) = pin_scanned_root(root, rel) {
+            collect_files(&pinned, &mut files);
+        }
     }
-    for rel in SCANNED_ROOT_FILES {
+    for rel in root_files {
         let path = root.join(rel);
         assert!(path.is_file(), "#3627: scanned root file {rel} is missing");
         files.push(path);
     }
-    assert!(
-        files.len() > 500,
-        "#3627: the scanner found only {} files — it is not reading the tree, \
-         so its absence verdict would be vacuous",
-        files.len()
-    );
-
     let mut offenders: Vec<String> = Vec::new();
     let mut supported_alias_sites = 0usize;
     for path in &files {
@@ -256,7 +272,7 @@ fn retired_alias_is_absent_from_every_current_surface_3627() {
             continue;
         }
         let rel = path
-            .strip_prefix(&root)
+            .strip_prefix(root)
             .unwrap_or(path)
             .to_string_lossy()
             .replace('\\', "/");
@@ -265,6 +281,37 @@ fn retired_alias_is_absent_from_every_current_surface_3627() {
         }
         offenders.push(rel);
     }
+    offenders.sort();
+    (offenders, supported_alias_sites, files.len())
+}
+
+/// ABSENCE: the retired token appears in no current product or doc
+/// surface. PRESENCE control on the SAME sink: [`SUPPORTED_ALIAS`] is
+/// still found by the very same scanner, so a scanner that silently
+/// stopped reading files fails here instead of passing.
+#[test]
+fn retired_alias_is_absent_from_every_current_surface_3627() {
+    let root = crate_root();
+
+    let carved: BTreeSet<&str> = HISTORICAL_RECORD_CARVE_OUTS
+        .iter()
+        .map(|(path, _)| *path)
+        .collect();
+    for (path, reason) in HISTORICAL_RECORD_CARVE_OUTS {
+        assert!(
+            root.join(path).is_file(),
+            "#3627: carve-out `{path}` ({reason}) no longer exists — remove \
+             the stale entry rather than leaving an unused hole in the pin"
+        );
+    }
+
+    let (offenders, supported_alias_sites, files_scanned) =
+        scan_surface(&root, SCANNED_ROOTS, SCANNED_ROOT_FILES, &carved);
+    assert!(
+        files_scanned > 500,
+        "#3627: the scanner found only {files_scanned} files — it is not reading the tree, \
+         so its absence verdict would be vacuous"
+    );
 
     // PRESENCE control on the same sink as the absence assertion.
     assert!(
@@ -274,7 +321,6 @@ fn retired_alias_is_absent_from_every_current_surface_3627() {
          the absence verdict above would be measuring nothing"
     );
 
-    offenders.sort();
     assert!(
         offenders.is_empty(),
         "#3627: the retired provider token is still present in {} current \
@@ -282,6 +328,94 @@ fn retired_alias_is_absent_from_every_current_surface_3627() {
         offenders.len(),
         offenders.join("\n  ")
     );
+}
+
+struct ScratchFixture(PathBuf);
+
+impl ScratchFixture {
+    fn new(name: &str) -> Self {
+        use std::hash::BuildHasher as _;
+        let base = crate_root().join(".local-runs").join("issue-3627-fixtures");
+        std::fs::create_dir_all(&base).expect("create fixture scratch base");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after epoch")
+            .as_nanos();
+        let nonce = std::collections::hash_map::RandomState::new().hash_one(nanos);
+        for attempt in 0_u32..1024 {
+            let dir = base.join(format!("{name}-{nonce:016x}-{nanos}-{attempt}"));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => panic!("create fixture scratch dir {}: {err}", dir.display()),
+            }
+        }
+        panic!("failed to create unique fixture scratch dir for {name}");
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn crates_root_optional_until_stage_a_and_detects_leak_3627() {
+    let fx = ScratchFixture::new("crates-walk");
+    let src_dir = fx.path().join("src");
+    std::fs::create_dir_all(&src_dir).expect("mkdir src");
+    std::fs::write(src_dir.join("ok.rs"), format!("// {SUPPORTED_ALIAS}\n")).expect("write ok.rs");
+
+    let empty = BTreeSet::new();
+    let (offenders, supported, scanned) = scan_surface(fx.path(), &["src", "crates"], &[], &empty);
+    assert!(
+        offenders.is_empty(),
+        "absent crates dir must pass cleanly: {offenders:?}"
+    );
+    assert_eq!(supported, 1);
+    assert_eq!(scanned, 1);
+
+    let leaked = fx.path().join("crates/ai-memory-core/src/leaked.rs");
+    std::fs::create_dir_all(leaked.parent().expect("parent")).expect("mkdir crates member");
+    std::fs::write(&leaked, format!("// {} leak\n", retired_alias())).expect("write leaked.rs");
+
+    let (offenders, _, scanned) = scan_surface(fx.path(), &["src", "crates"], &[], &empty);
+    assert_eq!(scanned, 2);
+    assert_eq!(
+        offenders,
+        vec!["crates/ai-memory-core/src/leaked.rs".to_string()]
+    );
+}
+
+#[test]
+#[should_panic(expected = "pathpin: missing directory")]
+fn missing_required_src_root_fails_closed_3627() {
+    let fx = ScratchFixture::new("missing-src");
+    let _ = pin_scanned_root(fx.path(), "src");
+}
+
+#[test]
+#[should_panic(expected = "pathpin: missing directory")]
+fn non_directory_crates_root_fails_closed_3627() {
+    let fx = ScratchFixture::new("crates-file");
+    std::fs::write(fx.path().join("crates"), "not a dir\n").expect("write crates file");
+    let _ = pin_scanned_root(fx.path(), "crates");
+}
+
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "must not be a symlink")]
+fn symlinked_crates_root_fails_closed_3627() {
+    let fx = ScratchFixture::new("crates-symlink");
+    let real_target = fx.path().join("real_crates");
+    std::fs::create_dir_all(&real_target).expect("mkdir real_crates");
+    std::os::unix::fs::symlink(&real_target, fx.path().join("crates")).expect("symlink crates");
+    let _ = pin_scanned_root(fx.path(), "crates");
 }
 
 // ---------------------------------------------------------------------------

@@ -229,8 +229,7 @@ mod tests {
 
     #[test]
     fn end_of_directory_does_not_reuse_a_previous_os_error_8602() {
-        let root =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs/stale-export-8602");
+        let root = crate::workspace_paths::workspace_local_runs().join("stale-export-8602");
         std::fs::create_dir_all(&root).unwrap();
         let scratch = tempfile::tempdir_in(root).unwrap();
         let directory = File::open(scratch.path()).unwrap();

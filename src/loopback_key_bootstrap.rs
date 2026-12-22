@@ -263,9 +263,7 @@ mod tests {
     };
 
     fn scratch_dir() -> tempfile::TempDir {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(".local-runs")
-            .join("loopback-key-unit-7251");
+        let root = crate::workspace_paths::workspace_local_runs().join("loopback-key-unit-7251");
         fs::create_dir_all(&root).expect("create scratch root");
         tempfile::tempdir_in(&root).expect("tempdir")
     }

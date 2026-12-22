@@ -364,7 +364,7 @@ pub(super) fn apply_inbound_memories(
         // past 1000/day. Storage-bytes stays enforced (anti-flood). The
         // five inbound controls (enrollment + mTLS pin + attestation +
         // signature + nonce) gate fan-in; see 5-agent vote (memory 4d3ea1c5).
-        match crate::quotas::check_and_record_storage_only(
+        match crate::storage::quotas_sqlite::check_and_record_storage_only(
             conn,
             &attribute_agent,
             &mem.namespace,

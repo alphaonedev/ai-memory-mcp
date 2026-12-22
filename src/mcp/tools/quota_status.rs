@@ -64,7 +64,7 @@ pub fn handle_quota_status(conn: &rusqlite::Connection, params: &Value) -> Resul
         }
         // Per-agent aggregate (rolled-up across every namespace).
         (Some(aid), None) => {
-            let row = crate::quotas::peek_aggregate_status(conn, aid)
+            let row = crate::storage::quotas_sqlite::peek_aggregate_status(conn, aid)
                 .map_err(|e| crate::mcp::error_text::mcp_foreign_err("peek_aggregate_status", e))?;
             Ok(json!({
                 "agent_id": aid,
@@ -189,7 +189,7 @@ mod tests {
     /// #3171 — `peek_*` no longer INSERT-on-read. List tests must seed
     /// via a real write (`record_op` → `ensure_row`).
     fn seed_quota_row(conn: &rusqlite::Connection, agent_id: &str, namespace: &str) {
-        crate::quotas::record_op(
+        crate::storage::quotas_sqlite::record_op(
             conn,
             agent_id,
             namespace,

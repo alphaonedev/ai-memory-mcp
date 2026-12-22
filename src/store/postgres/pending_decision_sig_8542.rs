@@ -14,8 +14,10 @@ use crate::store::StoreResult;
 
 /// v109 (#8542): add nullable `decision_sig` (BYTEA) and
 /// `decision_sig_version` (INTEGER) to `pending_actions`.
-const MIGRATION_V109_PENDING_DECISION_SIG: &str =
-    include_str!("../../../migrations/postgres/0065_v109_pending_decision_sig.sql");
+const MIGRATION_V109_PENDING_DECISION_SIG: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0065_v109_pending_decision_sig.sql"
+));
 
 /// Apply schema migration v109 on PostgreSQL (idempotent `ADD COLUMN IF NOT EXISTS`).
 ///

@@ -397,7 +397,9 @@ fn build_llm_curator(
                 reason,
             }) => {
                 // #1991 — audit against the operator-resolved `db_path`.
-                crate::egress::refuse_inference_egress_audited(db_path, class, &target, &reason);
+                crate::storage::egress_audit::refuse_inference_egress_audited(
+                    db_path, class, &target, &reason,
+                );
                 return Err(format!(
                     "atomise: inference-plane egress refused ({reason}); no curator LLM client \
                      constructed — set AI_MEMORY_INFERENCE_EGRESS=allow, loopback-only, or \

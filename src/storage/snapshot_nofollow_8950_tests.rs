@@ -445,9 +445,12 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     // r1 (X-1): the pre-migration VACUUM INTO moved into snapshot_file.rs
     // (migrations.rs 1 -> 0); create_private_target and the by-name settle
     // are gone (snapshot_file.rs 3 -> 2: open_new_private + the VACUUM).
-    // #10749 (3 -> 2): the read-only `O_DIRECTORY` open moved to
-    // `src/log_paths.rs::open_dir_readonly` (net 0 across the tree).
-    ("src/storage/snapshot_file.rs", 2),
+    // #10214 (2 -> 3): the third site is the READ-only `O_DIRECTORY` open of
+    // `sync_dir` (`.read(true)`, no create/truncate/write flag): it fsyncs a
+    // directory and creates or replaces nothing. Guard:
+    // `storage::snapshot_dir_sync_10214_tests::sync_dir_opens_read_only_and_creates_nothing_10214`.
+    ("src/models/fs_durability.rs", 2),
+    ("src/storage/snapshot_file.rs", 1),
     ("src/storage/sqlite_integrity.rs", 1),
     ("src/store_url.rs", 1),
     ("src/test_support.rs", 6),
@@ -492,19 +495,38 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// `(relative path, primitive lines)` for every production file under `src/`.
-fn production_census() -> Vec<(String, usize, String)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    walk(&root.join("src"), &mut files);
+/// `(logical src/ path, real repo-relative path, primitive lines, text)` for
+/// every production file under `src/` and `crates/*/src/`.
+fn production_census() -> Vec<(String, String, usize, String)> {
+    let root = crate::workspace_paths::workspace_root();
+    let src_roots = crate::workspace_paths::workspace_source_roots(&root);
+    assert!(
+        !src_roots.is_empty(),
+        "#8950: workspace_source_roots must not be empty"
+    );
+    let mut files: Vec<(&Path, PathBuf)> = Vec::new();
+    for src_root in &src_roots {
+        let mut root_files = Vec::new();
+        walk(src_root, &mut root_files);
+        for path in root_files {
+            files.push((src_root.as_path(), path));
+        }
+    }
+    assert!(
+        files.len() > 100,
+        "#8950: expected >100 scanned .rs files, got {}",
+        files.len()
+    );
     let mut rows = Vec::new();
-    for path in files {
-        let rel = path
-            .strip_prefix(root)
-            .expect("under the manifest dir")
+    for (src_root, path) in files {
+        let repo_rel = path
+            .strip_prefix(&root)
+            .expect("under the workspace root")
             .to_string_lossy()
             .replace('\\', "/");
-        if is_test_path(&rel) {
+        let logical = crate::workspace_paths::logical_src_rel(src_root, &path)
+            .expect("walked path under src_root");
+        if is_test_path(&logical) {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("read source");
@@ -513,23 +535,32 @@ fn production_census() -> Vec<(String, usize, String)> {
             .filter(|l| RAW_WRITE_PRIMITIVES.iter().any(|p| l.contains(p)))
             .count();
         if n > 0 {
-            rows.push((rel, n, text));
+            rows.push((logical, repo_rel, n, text));
         }
     }
-    rows.sort();
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     rows
 }
 
 #[test]
 fn raw_write_primitives_do_not_grow_8950() {
     let mut violations = Vec::new();
-    for (rel, n, _) in production_census() {
-        match RAW_WRITE_CENSUS_8950.iter().find(|(p, _)| *p == rel) {
+    let mut seen_logical = std::collections::BTreeSet::new();
+    for (logical, repo_rel, n, _) in production_census() {
+        if !seen_logical.insert(logical.clone()) {
+            violations.push(format!(
+                "{repo_rel}: duplicate logical path `{logical}` in workspace source roots"
+            ));
+            continue;
+        }
+        match RAW_WRITE_CENSUS_8950.iter().find(|(p, _)| *p == logical) {
             None => violations.push(format!(
-                "{rel}: {n} raw write site(s), file not in the census"
+                "{repo_rel}: {n} raw write site(s), file not in the census"
             )),
             Some((_, ceiling)) if n > *ceiling => {
-                violations.push(format!("{rel}: {n} raw write site(s) > census {ceiling}"));
+                violations.push(format!(
+                    "{repo_rel}: {n} raw write site(s) > census {ceiling}"
+                ));
             }
             Some(_) => {}
         }
@@ -547,19 +578,19 @@ fn vacuum_into_routes_through_the_no_follow_helper_8950() {
     let census = production_census();
     let users: Vec<&str> = census
         .iter()
-        .filter(|(_, _, text)| VACUUM_INTO_STATEMENTS.iter().any(|s| text.contains(s)))
-        .map(|(rel, _, _)| rel.as_str())
+        .filter(|(_, _, _, text)| VACUUM_INTO_STATEMENTS.iter().any(|s| text.contains(s)))
+        .map(|(logical, _, _, _)| logical.as_str())
         .collect();
     assert_eq!(
         users, VACUUM_INTO_FILES,
         "#8950: the VACUUM INTO sites changed"
     );
-    for (rel, _, text) in &census {
-        if VACUUM_INTO_FILES.contains(&rel.as_str()) {
+    for (logical, repo_rel, _, text) in &census {
+        if VACUUM_INTO_FILES.contains(&logical.as_str()) {
             // r1 (X-1): naming the module is not enough; the file must stage.
             assert!(
                 text.contains("stage_beside("),
-                "#8950: {rel} runs VACUUM INTO without snapshot_file::stage_beside"
+                "#8950: {repo_rel} runs VACUUM INTO without snapshot_file::stage_beside"
             );
         }
     }

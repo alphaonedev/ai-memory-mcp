@@ -564,7 +564,8 @@ fn quota_refusal_and_sql_error_on_content_growth() {
     let conn = fresh_conn();
     let mem = make_mem("quota-refuse");
     let id = db::insert(&conn, &mem).expect("insert");
-    let status = crate::quotas::get_status(&conn, "ai:owner", "test").expect("quota status");
+    let status =
+        crate::storage::quotas_sqlite::get_status(&conn, "ai:owner", "test").expect("quota status");
     conn.execute(
         "UPDATE agent_quotas SET max_storage_bytes = ?1 WHERE agent_id = 'ai:owner'",
         rusqlite::params![status.current_storage_bytes + 16],
@@ -609,7 +610,7 @@ fn content_growth_with_illegal_lifecycle_refunds_quota_charge() {
     let conn = fresh_conn();
     let mem = make_mem("quota-refund");
     let id = db::insert(&conn, &mem).expect("insert");
-    let before = crate::quotas::get_status(&conn, "ai:owner", "test")
+    let before = crate::storage::quotas_sqlite::get_status(&conn, "ai:owner", "test")
         .expect("status before")
         .current_storage_bytes;
     let err = handle_update(
@@ -625,7 +626,7 @@ fn content_growth_with_illegal_lifecycle_refunds_quota_charge() {
     )
     .expect_err("open->done must fail and refund growth charge");
     assert!(err.contains("illegal lifecycle transition"), "got: {err}");
-    let after = crate::quotas::get_status(&conn, "ai:owner", "test")
+    let after = crate::storage::quotas_sqlite::get_status(&conn, "ai:owner", "test")
         .expect("status after")
         .current_storage_bytes;
     assert_eq!(after, before, "failed write must refund quota delta");

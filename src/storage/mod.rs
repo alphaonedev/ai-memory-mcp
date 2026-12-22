@@ -49,8 +49,11 @@ use crate::models::{
 // `MemoryError::from(anyhow::Error)` to map each variant to its
 // canonical HTTP status. The error-prefix constants live alongside the
 // typed enum so the Display impl and the prefix tokens stay in lockstep.
+pub mod cost_sqlite;
+pub mod egress_audit;
 mod error;
 pub mod execute_owner_8577;
+pub mod quotas_sqlite;
 pub use error::{LINK_CYCLE_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX, LinkEnd, StorageError};
 
 // ---------------------------------------------------------------------------
@@ -90,55 +93,12 @@ pub use error::{LINK_CYCLE_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX, LinkEn
 // downcasts and promotes it to [`crate::errors::MemoryError::RefusedByGovernance`]
 // — see `src/errors.rs` for the 403 / `GOVERNANCE_REFUSED` mapping.
 
-/// Optional governance pre-write hook. When `Some`, every substrate
-/// `INSERT` path consults the closure BEFORE the SQL write; an
-/// `Err(reason)` short-circuits the write with no row touched.
-///
-/// Installation is one-shot (`OnceLock::set`); the daemon `serve`
-/// bootstrap is the only caller in production. CLI one-shot binaries
-/// must leave this empty.
-///
-/// See module-level comment for the full layering rationale.
-pub static GOVERNANCE_PRE_WRITE: std::sync::OnceLock<
-    Box<dyn Fn(&crate::models::memory::Memory) -> std::result::Result<(), String> + Send + Sync>,
-> = std::sync::OnceLock::new();
+/// Optional governance pre-write hook (re-exported from `crate::store::sal_types`).
+pub use crate::store::sal_types::governance_helpers::GOVERNANCE_PRE_WRITE;
+pub(crate) use crate::store::sal_types::governance_helpers::consult_governance_pre_write;
 
-/// Typed substrate-layer marker error for the pre-write hook refusal
-/// path. Wrapped in `anyhow::Error` so the existing
-/// `anyhow::Result<String>` return shape of `storage::insert*` stays
-/// unchanged — the handler layer downcasts via
-/// `MemoryError::from(anyhow::Error)` (see `src/errors.rs`) to map
-/// the refusal to HTTP `403 FORBIDDEN` + code `GOVERNANCE_REFUSED`.
-///
-/// Carries the operator-authored `reason` verbatim. The MCP layer
-/// surfaces the same string (audit log + tool error data field).
+/// Typed substrate-layer marker error for the pre-write hook refusal path.
 pub use crate::errors::governance_refusal::GovernanceRefusal;
-
-/// Internal helper consulted by every substrate write path BEFORE
-/// the SQL write. When the [`GOVERNANCE_PRE_WRITE`] hook is unset
-/// (CLI mode or pre-hook-install daemon path), this is a zero-cost
-/// no-op `Ok(())`. When the hook is set, the closure runs and an
-/// `Err(reason)` wraps into a [`GovernanceRefusal`] propagated up the
-/// `anyhow` chain.
-///
-/// Visibility: `pub(crate)` so the `PostgresStore` SAL adapter
-/// (`src/store/postgres.rs`) can consult the same hook on its write
-/// paths — fixing ARCH-1 (substrate governance pre-write parity
-/// between the SQLite and Postgres backends). The hook itself is
-/// process-wide and installed once by the daemon `serve` bootstrap;
-/// every substrate write path on EVERY backend MUST consult it before
-/// touching SQL.
-///
-/// The function is hot-path; avoid heap allocation on the Allow leg.
-#[inline]
-pub(crate) fn consult_governance_pre_write(mem: &Memory) -> Result<()> {
-    if let Some(hook) = GOVERNANCE_PRE_WRITE.get() {
-        if let Err(reason) = hook(mem) {
-            return Err(anyhow::Error::new(GovernanceRefusal { reason }));
-        }
-    }
-    Ok(())
-}
 
 pub use crate::models::sal_pure::{stamp_substrate_why_trace, why_trace_present};
 pub use crate::models::vocab::{

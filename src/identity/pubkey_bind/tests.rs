@@ -464,9 +464,10 @@ fn transcript_is_domain_separated() {
 
 #[test]
 fn sdk_bind_vector_matches_rust_bytes_and_signature_3464() {
-    let vector: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../sdk/fixtures/bind_pubkey_possession_vector.json"
-    ))
+    let vector: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("AI_MEMORY_WORKSPACE_ROOT"),
+        "/sdk/fixtures/bind_pubkey_possession_vector.json"
+    )))
     .expect("parse fixed cross-language bind vector");
     let field = |name: &str| {
         vector[name]

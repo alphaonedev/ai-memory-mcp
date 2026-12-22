@@ -24,10 +24,9 @@ use ai_memory::cli::helpers::{human_age, id_short};
 #[cfg(test)]
 use ai_memory::tls;
 
-// #6122 — test-only sidecar-clean temp files, the same leaf the lib crate takes.
+// #6122 — test-only sidecar-clean temp files from `ai-memory-test-support` (#10749).
 #[cfg(test)]
-#[path = "../tests/common/tmp_retain.rs"]
-mod test_tmp_retain;
+use ai_memory_test_support::tmp_retain as test_tmp_retain;
 
 // COVERAGE NOTE (FUPC): the `#[tokio::main] async fn main()` body
 // (lines ~30-97 below) is the real process entry point. It is
@@ -270,7 +269,8 @@ fn main() -> Result<()> {
         // Daemon entry points announce an undeclared promotion on stderr;
         // one-shot verbs stay quiet (hooks capture stderr).
         let announce = argv.is_some();
-        ai_memory::config::shape::detector::assess_pre_runtime(&app_config, argv, announce)?;
+        let peers = ai_memory::federation::peer_posture::observe(argv);
+        ai_memory::config::shape::detector::assess_pre_runtime(&app_config, &peers, announce)?;
     }
 
     // #10749 — resolve and install the immutable `Arc<EffectivePolicy>` once
@@ -921,20 +921,36 @@ fn init_forensic_audit(
     // generate nothing: these verbs write no ledger row (see
     // `is_key_provisioning_verb`), so there is nothing here to sign.
     // #9562 — a non-writer `wake-hub` mode touches no key material at all.
+    // #10802 — when AI_MEMORY_AUDIT_SIGNING_KEY_FILE is set, every non-keyless
+    // command uses that single store-scoped daemon audit key instead of the
+    // per-bot `<agent_id>.priv` key, with zero silent fallback on error.
     let (signing_key, generated) = match key_setup {
         BootKeySetup::Skip => (None, None),
-        BootKeySetup::LoadOnly => (
-            ai_memory::governance::audit::load_daemon_signing_key(&agent_id).unwrap_or(None),
-            None,
-        ),
+        BootKeySetup::LoadOnly => {
+            if let Some(shared) = ai_memory::governance::audit::load_shared_audit_signing_key()? {
+                (Some(shared), None)
+            } else {
+                (
+                    ai_memory::governance::audit::load_daemon_signing_key(&agent_id)
+                        .unwrap_or(None),
+                    None,
+                )
+            }
+        }
         // #10291 / #10318 — the refusal text is computed from the error's
         // state (a not-durable key is not "unwritable"), in the library so
         // a test pins it.
-        BootKeySetup::Ensure => ai_memory::governance::audit::boot_signing_key(
-            &agent_id,
-            ai_memory::governance::audit::ensure_daemon_signing_key(&agent_id),
-            ledger_writer,
-        )?,
+        BootKeySetup::Ensure => {
+            if let Some(shared) = ai_memory::governance::audit::load_shared_audit_signing_key()? {
+                (Some(shared), None)
+            } else {
+                ai_memory::governance::audit::boot_signing_key(
+                    &agent_id,
+                    ai_memory::governance::audit::ensure_daemon_signing_key(&agent_id),
+                    ledger_writer,
+                )?
+            }
+        }
     };
     if let Some(ai_memory::identity::keypair::EnsureOutcome::Generated { pub_path }) = &generated {
         let notice =

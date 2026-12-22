@@ -228,7 +228,16 @@ fn count_matches(root: &Path, needle: &str) -> usize {
 // load-bearing in `src/mcp/mod.rs`). The `_inner` halves SHOULD be typed and
 // are tracked as debt; typing them is a ~110-site refactor across two large
 // functions and does not belong in a merge commit.
-const QUAL_6_CEILING: usize = 134;
+// 2026-12-21 (#10749 Phase 3C PR-A9 Escape #6) — raised 134 -> 135 for the
+// TEST-ONLY `handle_gc_for_tests` wrapper in `mcp::tools::archive`.
+// Exact #3523 (`handle_detect_contradiction_for_tests`) and #3381
+// (`handle_auto_tag_for_tests`) precedent: forwards `pub(super) handle_gc`'s
+// `Result<Value, String>` MCP-dispatch envelope verbatim so
+// `tests/it_sqlite_governance/archive_gc_3383.rs` runs without a
+// `#[path = "../../../tests/unit/..."]` escape out of the crate root.
+// Gated `#[cfg(any(test, feature = "test-support"))]` — absent from release
+// builds. Net acknowledged: +1.
+const QUAL_6_CEILING: usize = 135;
 
 /// QUAL-7 ceiling: 6+ sites at v2-review time + slack. Raised
 /// 25 → 26 for the #1455 fail-CLOSED governance pair in

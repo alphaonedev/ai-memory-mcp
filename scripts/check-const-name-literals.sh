@@ -57,23 +57,54 @@
 
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$SCRIPT_ROOT"
+MODE_ARG=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --root)
+            if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                echo "const-name-literals: --root requires a directory argument" >&2
+                exit 2
+            fi
+            if [[ ! -d "$2" ]] || ! ROOT="$(cd "$2" 2>/dev/null && pwd)"; then
+                echo "const-name-literals: --root directory not accessible: $2" >&2
+                exit 2
+            fi
+            shift 2
+            ;;
+        --update-baseline|--self-test)
+            if [[ -n "$MODE_ARG" ]]; then
+                echo "const-name-literals: conflicting mode argument: $1" >&2
+                exit 2
+            fi
+            MODE_ARG="$1"
+            shift
+            ;;
+        *)
+            echo "const-name-literals: unknown argument: $1" >&2
+            exit 2
+            ;;
+    esac
+done
 ALLOWLIST="${ROOT}/scripts/qc-allowlists/const-name-literals-allow.txt"
+if [[ ! -f "$ALLOWLIST" ]]; then
+    ALLOWLIST="${SCRIPT_ROOT}/scripts/qc-allowlists/const-name-literals-allow.txt"
+fi
 BASELINE="${ROOT}/scripts/qc-allowlists/const-name-literals-baseline.txt"
 
 scan () {
     # $1: "check" (apply baseline) or "emit" (print all hits, for baseline
-    # regeneration). Python walks src/ + tests/ itself: the program arrives
-    # on stdin via the heredoc, so it must NOT also be the data channel (a
-    # grep pipe here would be silently swallowed by the heredoc redirection).
-    python3 -I - "${1:-check}" "$ALLOWLIST" "$BASELINE" "$ROOT" "${ROOT}/src" "${ROOT}/tests" <<'PYEOF'
-import os, re, sys
+    # regeneration). Python walks src/ + tests/ + crates/*/{src,tests} itself:
+    # the program arrives on stdin via the heredoc, so it must NOT also be the
+    # data channel (a grep pipe here would be silently swallowed by the heredoc).
+    python3 -I - "${1:-check}" "$ALLOWLIST" "$BASELINE" "$ROOT" <<'PYEOF'
+import os, re, stat, sys
 
 mode = sys.argv[1]
 allow_path = sys.argv[2]
 baseline_path = sys.argv[3]
 repo_root = sys.argv[4]
-scan_roots = sys.argv[5:]
 
 baseline = set()
 if mode == "check":
@@ -139,62 +170,138 @@ def encodes_value(name, digits, is_hex):
         return True
     return False
 
-failures = 0
-for root_dir in scan_roots:
-    for dirpath, _dirnames, filenames in os.walk(root_dir):
-        for fname in sorted(filenames):
-            if not fname.endswith(".rs"):
-                continue
-            path = os.path.join(dirpath, fname)
+def _probe_dir(path):
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        print(f"const-name-literals: cannot stat {path}: {exc}", file=sys.stderr)
+        sys.exit(2)
+    if stat.S_ISLNK(st.st_mode):
+        print(f"const-name-literals: symlink refused: {path}", file=sys.stderr)
+        sys.exit(2)
+    if not stat.S_ISDIR(st.st_mode):
+        print(f"const-name-literals: not a directory: {path}", file=sys.stderr)
+        sys.exit(2)
+    try:
+        os.stat(os.path.join(path, "."))
+        entries = sorted(os.listdir(path))
+    except OSError as exc:
+        print(f"const-name-literals: unreadable or non-searchable directory {path}: {exc}", file=sys.stderr)
+        sys.exit(2)
+    return entries
+
+
+def _walk_rs_files(scan_dir):
+    out = []
+    stack = [scan_dir]
+    while stack:
+        cur = stack.pop()
+        entries = _probe_dir(cur)
+        sub_dirs = []
+        for name in entries:
+            full = os.path.join(cur, name)
             try:
-                with open(path, encoding="utf-8", errors="replace") as fh:
-                    lines = fh.readlines()
-            except OSError:
+                st = os.lstat(full)
+            except OSError as exc:
+                print(f"const-name-literals: cannot stat {full}: {exc}", file=sys.stderr)
+                sys.exit(2)
+            if stat.S_ISLNK(st.st_mode):
+                print(f"const-name-literals: symlink refused: {full}", file=sys.stderr)
+                sys.exit(2)
+            if stat.S_ISDIR(st.st_mode):
+                sub_dirs.append(full)
+            elif stat.S_ISREG(st.st_mode):
+                try:
+                    with open(full, "rb"):
+                        pass
+                except OSError as exc:
+                    print(f"const-name-literals: unreadable file {full}: {exc}", file=sys.stderr)
+                    sys.exit(2)
+                if name.endswith(".rs"):
+                    out.append(full)
+            else:
+                print(f"const-name-literals: non-regular entry refused: {full}", file=sys.stderr)
+                sys.exit(2)
+        for sd in reversed(sub_dirs):
+            stack.append(sd)
+    return sorted(out)
+
+
+def _discover_roots(root):
+    roots = []
+    root_src = os.path.join(root, "src")
+    _probe_dir(root_src)
+    roots.append(root_src)
+    root_tests = os.path.join(root, "tests")
+    if os.path.lexists(root_tests):
+        _probe_dir(root_tests)
+        roots.append(root_tests)
+    crates_dir = os.path.join(root, "crates")
+    if os.path.lexists(crates_dir):
+        for member in _probe_dir(crates_dir):
+            member_path = os.path.join(crates_dir, member)
+            _probe_dir(member_path)
+            for sub in ("src", "tests"):
+                sub_path = os.path.join(member_path, sub)
+                if os.path.lexists(sub_path):
+                    _probe_dir(sub_path)
+                    roots.append(sub_path)
+    return roots
+
+
+failures = 0
+for root_dir in _discover_roots(repo_root):
+    for path in _walk_rs_files(root_dir):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                lines = fh.readlines()
+        except OSError as exc:
+            print(f"const-name-literals: unreadable file {path}: {exc}", file=sys.stderr)
+            sys.exit(2)
+        for lineno, content in enumerate(lines, start=1):
+            # Strip string contents and line comments so quoted or
+            # commented digits don't count as initializer literals.
+            code = re.sub(r'"(?:\\.|[^"\\])*"', '""', content.rstrip("\n"))
+            code = code.split("//")[0]
+            dm = decl.match(code)
+            if not dm:
                 continue
-            for lineno, content in enumerate(lines, start=1):
-                # Strip string contents and line comments so quoted or
-                # commented digits don't count as initializer literals.
-                code = re.sub(r'"(?:\\.|[^"\\])*"', '""', content.rstrip("\n"))
-                code = code.split("//")[0]
-                dm = decl.match(code)
-                if not dm:
+            name, init = dm.groups()
+            if any(rx.search(name) for rx in allow):
+                continue
+            for lit in numlit.findall(init):
+                is_hex = lit.lower().startswith("0x")
+                if is_hex:
+                    digits = lit[2:].replace("_", "")
+                else:
+                    digits = lit.replace("_", "").split(".")[0]
+                if len(digits) < 2:
+                    # single-digit values: V1/V2-style markers, not tuned values
                     continue
-                name, init = dm.groups()
-                if any(rx.search(name) for rx in allow):
+                if is_hex and len(digits) < 3:
+                    # two-hex-digit byte values (0xde, 0xad) are far too
+                    # short to be a value-encoding name (#3121)
                     continue
-                for lit in numlit.findall(init):
-                    is_hex = lit.lower().startswith("0x")
-                    if is_hex:
-                        digits = lit[2:].replace("_", "")
-                    else:
-                        digits = lit.replace("_", "").split(".")[0]
-                    if len(digits) < 2:
-                        # single-digit values: V1/V2-style markers, not tuned values
-                        continue
-                    if is_hex and len(digits) < 3:
-                        # two-hex-digit byte values (0xde, 0xad) are far too
-                        # short to be a value-encoding name (#3121)
-                        continue
-                    if encodes_value(name, digits, is_hex):
-                        rel = os.path.relpath(path, repo_root)
-                        key = f"{rel}:{name}"
-                        if mode == "emit":
-                            print(key)
-                            break
-                        if key in baseline:
-                            break  # grandfathered — burn-down scheduled
-                        print(
-                            f"{path}:{lineno}: name `{name}` embeds its value "
-                            f"`{lit}` — rename semantically; the value belongs "
-                            f"only in the initializer"
-                        )
-                        failures += 1
+                if encodes_value(name, digits, is_hex):
+                    rel = os.path.relpath(path, repo_root).replace(os.sep, "/")
+                    key = f"{rel}:{name}"
+                    if mode == "emit":
+                        print(key)
                         break
+                    if key in baseline:
+                        break  # grandfathered — burn-down scheduled
+                    print(
+                        f"{path}:{lineno}: name `{name}` embeds its value "
+                        f"`{lit}` — rename semantically; the value belongs "
+                        f"only in the initializer"
+                    )
+                    failures += 1
+                    break
 sys.exit(1 if failures else 0)
 PYEOF
 }
 
-if [[ "${1:-}" == "--update-baseline" ]]; then
+if [[ "$MODE_ARG" == "--update-baseline" ]]; then
     {
         echo "# const-name-literals grandfathered baseline — burn-down to EMPTY"
         echo "# scheduled in the #1579 merge-train. Entries: relpath:identifier."
@@ -205,7 +312,7 @@ if [[ "${1:-}" == "--update-baseline" ]]; then
     exit 0
 fi
 
-if [[ "${1:-}" == "--self-test" ]]; then
+if [[ "$MODE_ARG" == "--self-test" ]]; then
     # The probe is never compiled (no `mod` declares it); it exists only as
     # a line the scanner must read. Each case is probed on its own so one
     # shape can never mask another.
@@ -220,7 +327,7 @@ if [[ "${1:-}" == "--self-test" ]]; then
     # #4292: the probe is removed on ANY exit, including an interrupted one,
     # and INT/TERM re-raise (an EXIT-only trap let an interrupted run finish
     # and exit 0). See scripts/lib/selftest-probes.sh.
-    source "${ROOT}/scripts/lib/selftest-probes.sh"
+    source "${SCRIPT_ROOT}/scripts/lib/selftest-probes.sh"
     selftest_probes_arm "$probe"
     st_rc=0
 
@@ -268,9 +375,14 @@ SELFTEST_NEGATIVE
     exit 0
 fi
 
-if scan; then
+rc=0
+scan || rc=$?
+if [[ "$rc" -eq 0 ]]; then
     echo "const-name-literals: clean"
     exit 0
+elif [[ "$rc" -eq 2 ]]; then
+    echo "const-name-literals: ERROR — scan failed closed (exit 2)" >&2
+    exit 2
 else
     echo "const-name-literals: HARD-BLOCK — value-encoding identifier name(s) above" >&2
     exit 1

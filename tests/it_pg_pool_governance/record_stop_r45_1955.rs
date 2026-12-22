@@ -569,7 +569,7 @@ async fn stop_persists_across_reopen() {
     // holds for a genuinely fresh process / daemon restart.
     let conn = ai_memory::db::open(f.path()).expect("reopen");
     let derived =
-        ai_memory::store::record_stop::read_state_sqlite(&conn).expect("derive state from chain");
+        ai_memory::storage::record_stop::read_state_sqlite(&conn).expect("derive state from chain");
     assert!(
         derived.stopped,
         "a stop persisted before reopen is derived as stopped"
@@ -1132,9 +1132,12 @@ fn b7_enumerated_funnels_refuse_under_record_stop() {
         "entity_register err was not RecordStopped: {err}"
     );
 
-    let err =
-        ai_memory::quotas::get_status(&conn, "fresh-b7-agent", ai_memory::quotas::GLOBAL_NAMESPACE)
-            .expect_err("quota lazy INSERT must refuse under stop");
+    let err = ai_memory::storage::quotas_sqlite::get_status(
+        &conn,
+        "fresh-b7-agent",
+        ai_memory::quotas::GLOBAL_NAMESPACE,
+    )
+    .expect_err("quota lazy INSERT must refuse under stop");
     assert!(
         err.to_string().contains("record plane stopped")
             || err.chain().any(|e| e

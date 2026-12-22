@@ -31,7 +31,7 @@
 //! `4d3ea1c5`, decision `2ee4b428`: D1 = B).
 
 use super::{Envelope, Keypair, TRACING_TARGET, X25519_KEY_LEN, decrypt_bytes, encrypt_bytes};
-use crate::storage::snapshot_file::{Durability, NotDurableReport};
+use crate::models::fs_durability::{Durability, NotDurableReport};
 use anyhow::{Context as _, Result, anyhow, bail};
 use std::path::{Path, PathBuf};
 use x25519_dalek::{PublicKey, StaticSecret};

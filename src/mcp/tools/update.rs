@@ -460,7 +460,9 @@ fn handle_update_inner(
                 &[&existing.title, &existing.content],
                 &[&existing.metadata],
             );
-            match crate::quotas::charge_update_growth(conn, &owner, &eff_ns, old_bytes, new_bytes) {
+            match crate::storage::quotas_sqlite::charge_update_growth(
+                conn, &owner, &eff_ns, old_bytes, new_bytes,
+            ) {
                 Ok(0) => None,
                 Ok(delta) => Some((owner, eff_ns, delta)),
                 Err(crate::quotas::QuotaCheckError::Quota(qe)) => return Err(qe.to_string()),

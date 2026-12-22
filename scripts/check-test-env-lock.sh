@@ -1058,8 +1058,71 @@ EOF
         exit 1
     fi
     if (( ok == 1 )); then
+        # Stage-A workspace crates/*/src and crates/*/tests self-test in a
+        # tiny isolated scratch tree under .local-runs (never /tmp).
+        crate_work="${ROOT}/.local-runs/test-env-lock-crates-$$"
+        if [[ -e "$crate_work" || -L "$crate_work" ]]; then
+            echo "ERROR: self-test scratch already exists: $crate_work" >&2
+            exit 2
+        fi
+        trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"; selftest_cleanup' EXIT
+        trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"; selftest_cleanup; trap - INT; kill -INT $$' INT
+        trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"; selftest_cleanup; trap - TERM; kill -TERM $$' TERM
+        mkdir -p "$crate_work/src" "$crate_work/tests" "$crate_work/scripts/qc-allowlists" \
+                 "$crate_work/crates/ai-memory-core/src"
+        cp "$0" "$crate_work/scripts/check-test-env-lock.sh"
+        cp "${ROOT}/scripts/qc-allowlists/test-env-mutation-baseline.txt" \
+           "${ROOT}/scripts/qc-allowlists/test-env-helper-mutation-baseline.txt" \
+           "${ROOT}/scripts/qc-allowlists/test-agent-id-reader-baseline.txt" \
+           "$crate_work/scripts/qc-allowlists/"
+        printf 'pub fn clean() {}\n' > "$crate_work/src/lib.rs"
+        cat > "$crate_work/crates/ai-memory-core/src/bad_env_probe.rs" <<'EOF'
+#[test]
+fn unguarded_crate_env_mutation() {
+    unsafe {
+        std::env::set_var("AI_MEMORY_AGENT_ID", "ai:crate-probe");
+    }
+}
+EOF
+        crate_rc=0
+        crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-test-env-lock.sh" 2>&1)" || crate_rc=$?
+        if (( crate_rc == 0 )) || ! hay_has 'crates/ai-memory-core/src/bad_env_probe\.rs' "$crate_out"; then
+            echo "" >&2
+            echo "Test-env-lock gate self-test: FAIL (unguarded set_var in crates/ai-memory-core/src was not blocked; exit=${crate_rc})" >&2
+            exit 1
+        fi
+        rm -f "$crate_work/crates/ai-memory-core/src/bad_env_probe.rs"
+        ln -s ai-memory-core "$crate_work/crates/.sym"
+        crate_rc=0
+        crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-test-env-lock.sh" 2>&1)" || crate_rc=$?
+        if (( crate_rc == 0 )) || ! hay_has 'symlink' "$crate_out"; then
+            echo "" >&2
+            echo "Test-env-lock gate self-test: FAIL (symlinked crates/.sym did not fail closed; exit=${crate_rc})" >&2
+            exit 1
+        fi
+        rm -f "$crate_work/crates/.sym"
+        if [[ "$(id -u)" != "0" ]]; then
+            for _mode in 000 444; do
+                mkdir -p "$crate_work/crates/ai-memory-core/src/unreadable"
+                printf '#[test]\nfn f() { unsafe { std::env::set_var("HOME", "/x"); } }\n' \
+                    > "$crate_work/crates/ai-memory-core/src/unreadable/p.rs"
+                chmod "$_mode" "$crate_work/crates/ai-memory-core/src/unreadable"
+                crate_rc=0
+                crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-test-env-lock.sh" 2>&1)" || crate_rc=$?
+                chmod 700 "$crate_work/crates/ai-memory-core/src/unreadable"
+                rm -rf "$crate_work/crates/ai-memory-core/src/unreadable"
+                if (( crate_rc == 0 )) || ! hay_has 'unreadable' "$crate_out"; then
+                    echo "" >&2
+                    echo "Test-env-lock gate self-test: FAIL (chmod ${_mode} subdir under crates/ai-memory-core/src did not fail closed; exit=${crate_rc})" >&2
+                    exit 1
+                fi
+            done
+        fi
+        rm -rf "$crate_work"
+        trap - EXIT
+
         echo ""
-        echo "Test-env-lock gate self-test: PASS (caught all eleven contrived violations -- five \$HOME shapes, the #3475 arm (d) AI_MEMORY_AGENT_ID install, the #3523 arm (e) helper-routed bypass, BOTH #3539 arm (f) shapes (naked passphrase seed, naked plain-sqlite boot), the #3577 arm (g) LINEAGE_DAG setter, and the #3517 arm (h) unguarded reader -- and spared all seven compliant fixtures; exit=${gate_exit})"
+        echo "Test-env-lock gate self-test: PASS (caught all eleven contrived violations -- five \$HOME shapes, the #3475 arm (d) AI_MEMORY_AGENT_ID install, the #3523 arm (e) helper-routed bypass, BOTH #3539 arm (f) shapes (naked passphrase seed, naked plain-sqlite boot), the #3577 arm (g) LINEAGE_DAG setter, and the #3517 arm (h) unguarded reader -- spared all seven compliant fixtures, and blocked crates/ai-memory-core/src + symlinked crates/.sym; exit=${gate_exit})"
         exit 0
     else
         echo "" >&2
@@ -1068,8 +1131,106 @@ EOF
     fi
 fi
 
+# Discover scan roots: root src and tests plus workspace member crates/*/src and
+# crates/*/tests (fail-closed on symlinks, non-dirs, or unreadable directories;
+# dot-prefixed crate directories are never skipped).
+SRC_SCAN_ROOTS=()
+ALL_SCAN_ROOTS=()
+_check_dir_tree_readable () {
+    local _root="$1" _d
+    if ! find "$_root" -type d >/dev/null 2>&1; then
+        return 1
+    fi
+    while IFS= read -r -d '' _d; do
+        if [[ ! -r "$_d" || ! -x "$_d" ]]; then
+            return 1
+        fi
+    done < <(find "$_root" -type d -print0 2>/dev/null)
+    return 0
+}
+
+discover_env_lock_roots () {
+    SRC_SCAN_ROOTS=()
+    ALL_SCAN_ROOTS=()
+    local root_sub root_path
+    for root_sub in src tests; do
+        root_path="${ROOT}/${root_sub}"
+        if [[ -L "$root_path" ]]; then
+            echo "Test-env-lock gate: symlink refused at ${root_sub}" >&2
+            return 1
+        fi
+        if [[ -e "$root_path" ]]; then
+            if [[ ! -d "$root_path" || ! -r "$root_path" || ! -x "$root_path" ]]; then
+                echo "Test-env-lock gate: ${root_sub} is not a readable directory" >&2
+                return 1
+            fi
+            if ! _check_dir_tree_readable "$root_path"; then
+                echo "Test-env-lock gate: unreadable subdirectory under ${root_sub}" >&2
+                return 1
+            fi
+            ALL_SCAN_ROOTS+=("$root_path")
+            if [[ "$root_sub" == "src" ]]; then
+                SRC_SCAN_ROOTS+=("$root_path")
+            fi
+        fi
+    done
+    local crates_dir="${ROOT}/crates"
+    if [[ -L "$crates_dir" ]]; then
+        echo "Test-env-lock gate: symlink refused at crates/" >&2
+        return 1
+    fi
+    if [[ -e "$crates_dir" ]]; then
+        if [[ ! -d "$crates_dir" || ! -r "$crates_dir" || ! -x "$crates_dir" ]]; then
+            echo "Test-env-lock gate: crates/ is not a readable directory" >&2
+            return 1
+        fi
+        local member sub mdir sym
+        while IFS= read -r -d '' member; do
+            if [[ -L "$member" ]]; then
+                echo "Test-env-lock gate: symlink refused at ${member#"${ROOT}/"}" >&2
+                return 1
+            fi
+            if [[ ! -d "$member" || ! -r "$member" || ! -x "$member" ]]; then
+                echo "Test-env-lock gate: non-directory or unreadable crate entry ${member#"${ROOT}/"}" >&2
+                return 1
+            fi
+            for sub in src tests; do
+                mdir="${member}/${sub}"
+                if [[ -L "$mdir" ]]; then
+                    echo "Test-env-lock gate: symlink refused at ${mdir#"${ROOT}/"}" >&2
+                    return 1
+                fi
+                if [[ -e "$mdir" ]]; then
+                    if [[ ! -d "$mdir" || ! -r "$mdir" || ! -x "$mdir" ]]; then
+                        echo "Test-env-lock gate: ${mdir#"${ROOT}/"} is not a readable directory" >&2
+                        return 1
+                    fi
+                    if ! _check_dir_tree_readable "$mdir"; then
+                        echo "Test-env-lock gate: unreadable subdirectory under ${mdir#"${ROOT}/"}" >&2
+                        return 1
+                    fi
+                    sym="$(find "$mdir" -type l -print 2>/dev/null | head -1 || true)"
+                    if [[ -n "$sym" ]]; then
+                        echo "Test-env-lock gate: symlink refused at ${sym#"${ROOT}/"}" >&2
+                        return 1
+                    fi
+                    ALL_SCAN_ROOTS+=("$mdir")
+                    if [[ "$sub" == "src" ]]; then
+                        SRC_SCAN_ROOTS+=("$mdir")
+                    fi
+                fi
+            done
+        done < <(find "$crates_dir" -mindepth 1 -maxdepth 1 -print0)
+    fi
+    if (( ${#SRC_SCAN_ROOTS[@]} == 0 )); then
+        echo "Test-env-lock gate: no source directories found to scan" >&2
+        return 1
+    fi
+}
+
 # Main check.
 cd "$ROOT"
+discover_env_lock_roots || exit 1
 
 violations=""
 # Arms (a)-(c) record their verdict here rather than exiting immediately, so
@@ -1189,7 +1350,7 @@ while IFS= read -r -d '' f; do
         fi
     done <<< "$home_lines"
 done < <(
-    find "${ROOT}/src" "${ROOT}/tests" -type f -name '*.rs' -print0 2>/dev/null
+    find "${ALL_SCAN_ROOTS[@]}" -type f -name '*.rs' -print0 2>/dev/null
 )
 
 # De-duplicate: a naked-in-a-hand-rolled-lock-fn mutation can be flagged by
@@ -1313,7 +1474,7 @@ env_mutation_census () {
         [[ "${e:-0}" -eq 0 && "${a:-0}" -eq 0 ]] && continue
         rel="${f#"${ROOT}/"}"
         printf '%s %s %s\n' "${a:-0}" "$e" "$rel"
-    done < <(find "${ROOT}/src" -type f -name '*.rs' -print0 2>/dev/null) | LC_ALL=C sort -k3,3
+    done < <(find "${SRC_SCAN_ROOTS[@]}" -type f -name '*.rs' -print0 2>/dev/null) | LC_ALL=C sort -k3,3
 }
 
 # ---------------------------------------------------------------------
@@ -1355,7 +1516,7 @@ helper_mutation_census () {
         [[ "$total" -eq 0 ]] && continue
         rel="${f#"${ROOT}/"}"
         printf '%s %s\n' "$total" "$rel"
-    done < <(find "${ROOT}/src" -type f -name '*.rs' -print0 2>/dev/null) | LC_ALL=C sort -k2,2
+    done < <(find "${SRC_SCAN_ROOTS[@]}" -type f -name '*.rs' -print0 2>/dev/null) | LC_ALL=C sort -k2,2
 }
 
 # ---------------------------------------------------------------------
@@ -1464,7 +1625,7 @@ reader_handle_pattern () {
         local h
         h="$(reader_handle_defs "$f" || true)"
         [[ -n "$h" ]] && names="${names:+${names}|}${h}"
-    done < <(find "${ROOT}/src" -type f -name '*.rs' -print0 2>/dev/null)
+    done < <(find "${SRC_SCAN_ROOTS[@]}" -type f -name '*.rs' -print0 2>/dev/null)
     printf '%s' "$names"
 }
 
@@ -1614,7 +1775,7 @@ reader_census () {
         else
             printf '%s %s\n' "$(printf '%s\n' "$flagged" | grep -c . || true)" "$rel"
         fi
-    done < <(find "${ROOT}/src" -type f -name '*.rs' -print0 2>/dev/null) | LC_ALL=C sort -k2,2
+    done < <(find "${SRC_SCAN_ROOTS[@]}" -type f -name '*.rs' -print0 2>/dev/null) | LC_ALL=C sort -k2,2
 }
 
 if [[ "${1:-}" == "--reader-census" ]]; then
@@ -1680,24 +1841,47 @@ fi
 
 arm_d_report="$(
     env_mutation_census | awk -v baseline="$BASELINE_FILE" '
+    function canonical_key(p,    c) {
+        if (p in known) return p
+        c = p
+        if (sub(/^crates\/[^\/]+\//, "", c) && c in known) return c
+        return ""
+    }
     BEGIN {
         while ((getline line < baseline) > 0) {
             if (line ~ /^[[:space:]]*(#|$)/) continue
             split(line, F, /[[:space:]]+/)
-            known[F[3]] = 1; base_agent[F[3]] = F[1] + 0; base_env[F[3]] = F[2] + 0
+            bpath = line
+            sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+/, "", bpath)
+            known[bpath] = 1; base_agent[bpath] = F[1] + 0; base_env[bpath] = F[2] + 0
         }
         close(baseline)
     }
     {
-        agent = $1 + 0; env = $2 + 0; path = $3
-        if (!(path in known)) {
+        agent = $1 + 0; env = $2 + 0
+        path = $0
+        sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+/, "", path)
+        key = canonical_key(path)
+        if (key == "") {
             print "  NEW OFFENDER  " path " (env mutations=" env ", AI_MEMORY_AGENT_ID installs=" agent ")"
             next
         }
-        if (agent > base_agent[path])
-            print "  AI_MEMORY_AGENT_ID installs INCREASED  " path "  " base_agent[path] " -> " agent
-        if (env > base_env[path])
-            print "  env mutations INCREASED  " path "  " base_env[path] " -> " env
+        if (!(key in seen_keys)) {
+            seen_keys[key] = 1
+            order[++n_keys] = key
+        }
+        sum_agent[key] += agent
+        sum_env[key] += env
+        key_label[key] = (key_label[key] != "" ? key_label[key] "," path : path)
+    }
+    END {
+        for (i = 1; i <= n_keys; i++) {
+            k = order[i]
+            if (sum_agent[k] > base_agent[k])
+                print "  AI_MEMORY_AGENT_ID installs INCREASED  " key_label[k] "  " base_agent[k] " -> " sum_agent[k]
+            if (sum_env[k] > base_env[k])
+                print "  env mutations INCREASED  " key_label[k] "  " base_env[k] " -> " sum_env[k]
+        }
     }
     '
 )"
@@ -1744,22 +1928,44 @@ fi
 
 arm_e_report="$(
     helper_mutation_census | awk -v baseline="$HELPER_BASELINE_FILE" '
+    function canonical_key(p,    c) {
+        if (p in known) return p
+        c = p
+        if (sub(/^crates\/[^\/]+\//, "", c) && c in known) return c
+        return ""
+    }
     BEGIN {
         while ((getline line < baseline) > 0) {
             if (line ~ /^[[:space:]]*(#|$)/) continue
             split(line, F, /[[:space:]]+/)
-            known[F[2]] = 1; base_helper[F[2]] = F[1] + 0
+            bpath = line
+            sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", bpath)
+            known[bpath] = 1; base_helper[bpath] = F[1] + 0
         }
         close(baseline)
     }
     {
-        helper = $1 + 0; path = $2
-        if (!(path in known)) {
+        helper = $1 + 0
+        path = $0
+        sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", path)
+        key = canonical_key(path)
+        if (key == "") {
             print "  NEW OFFENDER  " path " (helper-routed env mutations=" helper ")"
             next
         }
-        if (helper > base_helper[path])
-            print "  helper-routed env mutations INCREASED  " path "  " base_helper[path] " -> " helper
+        if (!(key in seen_keys)) {
+            seen_keys[key] = 1
+            order[++n_keys] = key
+        }
+        sum_helper[key] += helper
+        key_label[key] = (key_label[key] != "" ? key_label[key] "," path : path)
+    }
+    END {
+        for (i = 1; i <= n_keys; i++) {
+            k = order[i]
+            if (sum_helper[k] > base_helper[k])
+                print "  helper-routed env mutations INCREASED  " key_label[k] "  " base_helper[k] " -> " sum_helper[k]
+        }
     }
     '
 )"
@@ -1837,7 +2043,7 @@ while IFS= read -r -d '' f; do
         [[ -z "$f_line" ]] && continue
         arm_f_report+="  ${rel}:${f_line}"$'\n'
     done <<< "$f_flagged"
-done < <(find "${ROOT}/src" -type f -name '*.rs' -print0 2>/dev/null)
+done < <(find "${SRC_SCAN_ROOTS[@]}" -type f -name '*.rs' -print0 2>/dev/null)
 
 if [[ -n "${arm_f_report//[[:space:]]/}" || "$arm_f_detector_fail" -ne 0 ]]; then
     {
@@ -1901,13 +2107,32 @@ LINEAGE_FUNNEL_ALLOW=(
 
 arm_g_fail=0
 arm_g_report=""
+LINEAGE_FUNNEL_RESOLVED=()
+for a in "${LINEAGE_FUNNEL_ALLOW[@]}"; do
+    _sub="${a#*/}"
+    _matches=()
+    for _sroot in "${SRC_SCAN_ROOTS[@]}"; do
+        if [[ -f "${_sroot}/${_sub}" ]]; then
+            _matches+=("${_sroot#"${ROOT}/"}/${_sub}")
+        fi
+    done
+    if (( ${#_matches[@]} == 1 )); then
+        LINEAGE_FUNNEL_RESOLVED+=("${_matches[0]}")
+    elif (( ${#_matches[@]} > 1 )); then
+        arm_g_report+="  AMBIGUOUS LINEAGE_FUNNEL_ALLOW duplicate for ${a}: ${_matches[*]}"$'\n'
+    fi
+done
+
 while IFS= read -r -d '' f; do
     base="${f##*/}"
     case "$base" in .*) continue ;; esac
     rel="${f#"${ROOT}/"}"
     allowed=0
-    for a in "${LINEAGE_FUNNEL_ALLOW[@]}"; do
-        [[ "$rel" == "$a" ]] && allowed=1 && break
+    for a in ${LINEAGE_FUNNEL_RESOLVED[@]+"${LINEAGE_FUNNEL_RESOLVED[@]}"}; do
+        if [[ "$rel" == "$a" ]]; then
+            allowed=1
+            break
+        fi
     done
     (( allowed == 1 )) && continue
     stripped="$(strip_line_comments "$f")"
@@ -1919,7 +2144,7 @@ while IFS= read -r -d '' f; do
             arm_g_report+="    ${h}"$'\n'
         done <<< "$hits"
     fi
-done < <(find "${ROOT}/src" -type f -name '*.rs' -print0 2>/dev/null)
+done < <(find "${SRC_SCAN_ROOTS[@]}" -type f -name '*.rs' -print0 2>/dev/null)
 
 if [[ -n "${arm_g_report//[[:space:]]/}" ]]; then
     {
@@ -1947,22 +2172,44 @@ fi
 
 arm_h_report="$(
     reader_census | awk -v baseline="$READER_BASELINE_FILE" '
+    function canonical_key(p,    c) {
+        if (p in known) return p
+        c = p
+        if (sub(/^crates\/[^\/]+\//, "", c) && c in known) return c
+        return ""
+    }
     BEGIN {
         while ((getline line < baseline) > 0) {
             if (line ~ /^[[:space:]]*(#|$)/) continue
             split(line, F, /[[:space:]]+/)
-            known[F[2]] = 1; base_n[F[2]] = F[1] + 0
+            bpath = line
+            sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", bpath)
+            known[bpath] = 1; base_n[bpath] = F[1] + 0
         }
         close(baseline)
     }
     {
-        n = $1 + 0; path = $2
-        if (!(path in known)) {
+        n = $1 + 0
+        path = $0
+        sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", path)
+        key = canonical_key(path)
+        if (key == "") {
             print "  NEW OFFENDER  " path " (unguarded reader tests=" n ")"
             next
         }
-        if (n > base_n[path])
-            print "  unguarded reader tests INCREASED  " path "  " base_n[path] " -> " n
+        if (!(key in seen_keys)) {
+            seen_keys[key] = 1
+            order[++n_keys] = key
+        }
+        sum_n[key] += n
+        key_label[key] = (key_label[key] != "" ? key_label[key] "," path : path)
+    }
+    END {
+        for (i = 1; i <= n_keys; i++) {
+            k = order[i]
+            if (sum_n[k] > base_n[k])
+                print "  unguarded reader tests INCREASED  " key_label[k] "  " base_n[k] " -> " sum_n[k]
+        }
     }
     '
 )"

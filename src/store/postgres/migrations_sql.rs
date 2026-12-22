@@ -61,8 +61,10 @@ pub(super) const SELECT_SCHEMA_VERSION_BIGINT_SQL: &str =
 /// separate SQL file so operators can inspect and replay the DDL outside
 /// the daemon if needed; the migration runner pipes it through
 /// `sqlx::raw_sql` inside the v31 transaction.
-pub(super) const MIGRATION_V31_REFLECTION_DEPTH: &str =
-    include_str!("../../../migrations/postgres/0013_v0700_reflection_depth.sql");
+pub(super) const MIGRATION_V31_REFLECTION_DEPTH: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0013_v0700_reflection_depth.sql"
+));
 
 /// v0.7.0 v0.7.1-fold (#687/#688) — SQL-side CHECK constraint on
 /// `memory_links.relation`. Postgres supports `ALTER TABLE ADD
@@ -70,24 +72,30 @@ pub(super) const MIGRATION_V31_REFLECTION_DEPTH: &str =
 /// one-liner gated behind a `pg_constraint` probe (idempotent).
 /// Mirrors the SQLite full-table-rebuild migration that lands the
 /// same constraint on the SQLite backend.
-pub(super) const MIGRATION_V32_LINK_RELATION_CHECK: &str =
-    include_str!("../../../migrations/postgres/0014_v07_memory_links_relation_check.sql");
+pub(super) const MIGRATION_V32_LINK_RELATION_CHECK: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0014_v07_memory_links_relation_check.sql"
+));
 
 /// v0.7.0 V-4 closeout (#698) — SQL-side cross-row hash chain on
 /// `signed_events`. Adds `prev_hash BYTEA` + `sequence BIGINT`
 /// columns plus a UNIQUE INDEX on `sequence`. Mirrors SQLite schema
 /// v34. Postgres supports `ADD COLUMN IF NOT EXISTS` so the DDL is a
 /// pure idempotent batch.
-pub(super) const MIGRATION_V33_SIGNED_EVENTS_CHAIN: &str =
-    include_str!("../../../migrations/postgres/0015_v07_signed_events_chain.sql");
+pub(super) const MIGRATION_V33_SIGNED_EVENTS_CHAIN: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0015_v07_signed_events_chain.sql"
+));
 
 /// v0.7.0 QW-3 — context-offload substrate primitive (`offloaded_blobs`
 /// table + namespace and TTL indexes). Mirrors SQLite schema v35.
 /// CREATE TABLE IF NOT EXISTS + CREATE INDEX IF NOT EXISTS — fully
 /// idempotent. v0.8.0 short-term-context-compression will build on
 /// this plumbing.
-pub(super) const MIGRATION_V34_OFFLOADED_BLOBS: &str =
-    include_str!("../../../migrations/postgres/0016_v07_offloaded_blobs.sql");
+pub(super) const MIGRATION_V34_OFFLOADED_BLOBS: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0016_v07_offloaded_blobs.sql"
+));
 
 /// v0.7.0 WT-1-A — schema v35 (postgres) atomisation foundation.
 /// Mirrors SQLite schema v36. Adds two nullable columns on `memories`
@@ -96,8 +104,10 @@ pub(super) const MIGRATION_V34_OFFLOADED_BLOBS: &str =
 /// constraint with `derives_from` for atomisation provenance edges.
 /// Postgres supports `ADD COLUMN IF NOT EXISTS` (14+) so this is a
 /// pure idempotent DDL batch.
-pub(super) const MIGRATION_V35_ATOMISATION: &str =
-    include_str!("../../../migrations/postgres/0017_v07_atomisation.sql");
+pub(super) const MIGRATION_V35_ATOMISATION: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0017_v07_atomisation.sql"
+));
 
 /// v0.7.0 QW-2 — Persona-as-artifact substrate primitive. Adds
 /// `memories.entity_id TEXT NULL` + `memories.persona_version
@@ -105,8 +115,10 @@ pub(super) const MIGRATION_V35_ATOMISATION: &str =
 /// `idx_personas_by_entity`. Mirrors SQLite schema v37. Postgres
 /// supports `ADD COLUMN IF NOT EXISTS` so the DDL is a pure
 /// idempotent batch.
-pub(super) const MIGRATION_V36_PERSONA: &str =
-    include_str!("../../../migrations/postgres/0018_v07_persona.sql");
+pub(super) const MIGRATION_V36_PERSONA: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0018_v07_persona.sql"
+));
 
 /// v0.7.0 Form 4 — fact-provenance closeout (issue #757). Adds
 /// `memories.citations TEXT NOT NULL DEFAULT '[]'` (JSON array of
@@ -116,8 +128,10 @@ pub(super) const MIGRATION_V36_PERSONA: &str =
 /// into the parent source body). Mirrors SQLite schema v38. Postgres
 /// supports `ADD COLUMN IF NOT EXISTS` so the DDL is a pure
 /// idempotent batch.
-pub(super) const MIGRATION_V37_FORM4_PROVENANCE: &str =
-    include_str!("../../../migrations/postgres/0019_v07_form4_provenance.sql");
+pub(super) const MIGRATION_V37_FORM4_PROVENANCE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0019_v07_form4_provenance.sql"
+));
 
 /// v0.7.0 Form 5 — auto-confidence + shadow-mode + calibration tooling
 /// (issue #758). Adds `memories.confidence_source TEXT NOT NULL
@@ -127,53 +141,67 @@ pub(super) const MIGRATION_V37_FORM4_PROVENANCE: &str =
 /// Mirrors SQLite schema v39. Pure additive ADD COLUMN IF NOT EXISTS +
 /// CREATE TABLE IF NOT EXISTS — no backfill needed (the auto-derive
 /// engine is opt-in via `AI_MEMORY_AUTO_CONFIDENCE=1`).
-pub(super) const MIGRATION_V38_FORM5_CONFIDENCE: &str =
-    include_str!("../../../migrations/postgres/0020_v07_form5_confidence_calibration.sql");
+pub(super) const MIGRATION_V38_FORM5_CONFIDENCE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0020_v07_form5_confidence_calibration.sql"
+));
 
 /// v0.7.0 Cluster-C SEC-3 closeout (issue #767) — `signed_events_dlq`
 /// table backing the deferred-audit drainer's dead-letter-queue path.
 /// Mirrors SQLite schema v40. Pure additive CREATE TABLE IF NOT EXISTS
 /// + indexes — fully idempotent.
-pub(super) const MIGRATION_V39_SIGNED_EVENTS_DLQ: &str =
-    include_str!("../../../migrations/postgres/0021_v07_signed_events_dlq.sql");
+pub(super) const MIGRATION_V39_SIGNED_EVENTS_DLQ: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0021_v07_signed_events_dlq.sql"
+));
 
 /// v72 (#1823, v0.9.0 G6) — append-only spine `memory_revisions` ledger
 /// (postgres mirror of the sqlite v72 arm). Pure additive
 /// `CREATE TABLE IF NOT EXISTS` + indexes — fully idempotent.
-pub(super) const MIGRATION_V72_MEMORY_REVISIONS: &str =
-    include_str!("../../../migrations/postgres/0031_v07_memory_revisions.sql");
+pub(super) const MIGRATION_V72_MEMORY_REVISIONS: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0031_v07_memory_revisions.sql"
+));
 
 /// v73 (#1822, v0.9.0 G5a) — audit cause-binding: add the additive
 /// nullable `signed_events.cause_hash` column (postgres mirror of the
 /// sqlite v73 arm). Postgres supports `ADD COLUMN IF NOT EXISTS`, so the
 /// DDL is a single idempotent batch — no backfill (legacy rows keep
 /// `cause_hash NULL`, which contributes zero canonical bytes).
-pub(super) const MIGRATION_V73_SIGNED_EVENTS_CAUSE: &str =
-    include_str!("../../../migrations/postgres/0032_v07_signed_events_cause.sql");
+pub(super) const MIGRATION_V73_SIGNED_EVENTS_CAUSE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0032_v07_signed_events_cause.sql"
+));
 
 /// v74 (#1825, v0.9.0 G8) — additive content-addressed BLAKE3 content-id:
 /// the `memories.cid` (TEXT) + `memories.cid_genesis` (BYTEA) columns +
 /// `idx_memories_cid` (postgres mirror of the sqlite v74 arm). Postgres
 /// supports `ADD COLUMN IF NOT EXISTS`, so the DDL is a single idempotent
 /// batch; the `cid` backfill for legacy rows runs in `migrate_v74`.
-pub(super) const MIGRATION_V74_MEMORIES_CID: &str =
-    include_str!("../../../migrations/postgres/0033_v74_memories_cid.sql");
+pub(super) const MIGRATION_V74_MEMORIES_CID: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0033_v74_memories_cid.sql"
+));
 
 /// v75 (#1859, v0.9.0 G13-mem) — additive lineage-DAG content-id mirror:
 /// the `memory_links.source_cid` + `.target_cid` (TEXT) columns +
 /// `memory_links_target_cid_idx` (postgres mirror of the sqlite v75 arm).
 /// Postgres supports `ADD COLUMN IF NOT EXISTS`, so the DDL is a single
 /// idempotent batch; no backfill (legacy edges keep NULL cids).
-pub(super) const MIGRATION_V75_MEMORY_LINKS_LINEAGE_CID: &str =
-    include_str!("../../../migrations/postgres/0034_v75_memory_links_lineage_cid.sql");
+pub(super) const MIGRATION_V75_MEMORY_LINKS_LINEAGE_CID: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0034_v75_memory_links_lineage_cid.sql"
+));
 
 /// v76 (#1828, v0.9.0 G13) — identity-lineage succession chain: the
 /// dedicated `agent_lineage` table (postgres mirror of the sqlite v76
 /// arm). Composite PK `(agent_id, epoch)` = the C5 anti-equivocation
 /// constraint. Pure additive CREATE TABLE IF NOT EXISTS — idempotent;
 /// fresh schemas also carry the table inline in `postgres_schema.sql`.
-pub(super) const MIGRATION_V76_AGENT_LINEAGE: &str =
-    include_str!("../../../migrations/postgres/0035_v76_agent_lineage.sql");
+pub(super) const MIGRATION_V76_AGENT_LINEAGE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0035_v76_agent_lineage.sql"
+));
 
 /// v77 (#1869, v0.9.0 P0-1 recall purity) — `folded` fold-state column
 /// + partial unfolded index on `recall_observations` (postgres mirror
@@ -184,16 +212,20 @@ pub(super) const MIGRATION_V76_AGENT_LINEAGE: &str =
 /// the column was just added, so a replay can never re-mark rows the
 /// fold has not yet consumed. Fresh schemas carry the column + index
 /// inline in `postgres_schema.sql`.
-pub(super) const MIGRATION_V77_RECALL_OBSERVATIONS_FOLDED: &str =
-    include_str!("../../../migrations/postgres/0036_v77_recall_observations_folded.sql");
+pub(super) const MIGRATION_V77_RECALL_OBSERVATIONS_FOLDED: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0036_v77_recall_observations_folded.sql"
+));
 
 /// v78 (#1870, v0.9.0 §25.3 S1 / D3-012) — model attestation substrate
 /// (postgres mirror of the sqlite v78 arm). Pure additive, replay-safe
 /// DDL: CREATE TABLE IF NOT EXISTS + CREATE INDEX IF NOT EXISTS. Fresh
 /// schemas carry the table + index inline in `postgres_schema.sql`;
 /// existing schemas pick them up via `migrate_v78`.
-pub(super) const MIGRATION_V78_MODEL_ATTESTATIONS: &str =
-    include_str!("../../../migrations/postgres/0037_v78_model_attestations.sql");
+pub(super) const MIGRATION_V78_MODEL_ATTESTATIONS: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0037_v78_model_attestations.sql"
+));
 
 /// v79 (#1942/#1941/#1945/#1834, v1.0.0 crypto-core stage 2) — the
 /// coordinated additive migration (postgres mirror of the sqlite v79
@@ -204,31 +236,39 @@ pub(super) const MIGRATION_V78_MODEL_ATTESTATIONS: &str =
 /// idempotent, replay-safe DDL batch (the v74 precedent). Fresh schemas
 /// carry the columns + table + index inline in `postgres_schema.sql`;
 /// existing schemas pick them up via `migrate_v79`.
-pub(super) const MIGRATION_V79_CRYPTO_CORE: &str =
-    include_str!("../../../migrations/postgres/0038_v79_crypto_core.sql");
+pub(super) const MIGRATION_V79_CRYPTO_CORE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0038_v79_crypto_core.sql"
+));
 
 /// v80 (#1949, v1.0.0 R13) — custody-class + signed revocation on the
 /// identity-lineage chain (postgres twin of the sqlite v80 arm). Purely
 /// additive: ADD COLUMN IF NOT EXISTS for `custody_class` +
 /// `suspected_compromise_from_seq`, then DROP/ADD the `reason` CHECK to
 /// admit 'revocation' (postgres widens a CHECK in place — no rewrite).
-pub(super) const MIGRATION_V80_LINEAGE_CUSTODY_REVOCATION: &str =
-    include_str!("../../../migrations/postgres/0039_v80_lineage_custody_revocation.sql");
+pub(super) const MIGRATION_V80_LINEAGE_CUSTODY_REVOCATION: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0039_v80_lineage_custody_revocation.sql"
+));
 
 /// v81 (#1831 G17) — M-of-N threshold key recovery (postgres twin of the
 /// sqlite v81 arm). Purely additive: ADD COLUMN IF NOT EXISTS for
 /// `guardian_set_id` (BYTEA — committed SHA-256 over the sorted guardian
 /// pubkeys) + `recovery_threshold` (BIGINT — committed M-of-N threshold).
 /// No CHECK change (the v80 reason CHECK already admits 'recovery').
-pub(super) const MIGRATION_V81_LINEAGE_RECOVERY_QUORUM: &str =
-    include_str!("../../../migrations/postgres/0040_v81_lineage_recovery_quorum.sql");
+pub(super) const MIGRATION_V81_LINEAGE_RECOVERY_QUORUM: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0040_v81_lineage_recovery_quorum.sql"
+));
 
 /// v84 (#2167, v1.0.0) — embedding vector-space provenance (postgres twin of
 /// the sqlite v84 arm). Purely additive: ADD COLUMN IF NOT EXISTS for
 /// `embedding_space` on `memories` + `archived_memories` (NULL =
 /// legacy/unverified) + the ladder-owned partial index. No rewrite.
-pub(super) const MIGRATION_V84_EMBEDDING_SPACE: &str =
-    include_str!("../../../migrations/postgres/0041_v84_embedding_space.sql");
+pub(super) const MIGRATION_V84_EMBEDDING_SPACE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0041_v84_embedding_space.sql"
+));
 
 /// v85 (#2035, v1.0.0) — archive→restore lossless round-trip for the #1834
 /// claim-bitemporal VALID-time (postgres twin of the sqlite v85 arm). Purely
@@ -236,8 +276,10 @@ pub(super) const MIGRATION_V84_EMBEDDING_SPACE: &str =
 /// (RFC3339 TEXT) on `archived_memories` so the interval survives archival
 /// (both columns already live on `memories` since v79). No rewrite. Mirrors
 /// the v49/#1025 archive-column-parity precedent.
-pub(super) const MIGRATION_V85_ARCHIVED_VALID_TIME: &str =
-    include_str!("../../../migrations/postgres/0042_v85_archived_valid_time.sql");
+pub(super) const MIGRATION_V85_ARCHIVED_VALID_TIME: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0042_v85_archived_valid_time.sql"
+));
 
 /// v1.0.0 #2333 (FBL-03) — schema v87: mirror the v79 (#1945)
 /// denormalized `kind_provenance` column onto `archived_memories`
@@ -246,8 +288,10 @@ pub(super) const MIGRATION_V85_ARCHIVED_VALID_TIME: &str =
 /// copy. Additive `ADD COLUMN IF NOT EXISTS`, no rewrite. The sqlite v87
 /// arm additionally heals legacy `expires_at` renderings (#2332) —
 /// postgres needs no expiry heal (`expires_at` is TIMESTAMPTZ here).
-pub(super) const MIGRATION_V87_ARCHIVED_KIND_PROVENANCE: &str =
-    include_str!("../../../migrations/postgres/0044_v87_archived_kind_provenance.sql");
+pub(super) const MIGRATION_V87_ARCHIVED_KIND_PROVENANCE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0044_v87_archived_kind_provenance.sql"
+));
 
 /// v1.0.0 #2578 — schema v88 canonical DDL twin. Read as a doc twin ONLY,
 /// deliberately NOT executed as a batch: `CREATE INDEX CONCURRENTLY` is
@@ -257,8 +301,10 @@ pub(super) const MIGRATION_V87_ARCHIVED_KIND_PROVENANCE: &str =
 /// [`LIST_ORDER_INDEXES`] on a dedicated timeout-relaxed connection. The
 /// `include_str!` keeps the file wired into the ladder (gate rule (e)) and
 /// keeps the shipped DDL and the executed DDL in one reviewable place.
-pub(super) const MIGRATION_V88_LIST_COMPOSITE_INDEXES: &str =
-    include_str!("../../../migrations/postgres/0045_v88_list_composite_indexes.sql");
+pub(super) const MIGRATION_V88_LIST_COMPOSITE_INDEXES: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0045_v88_list_composite_indexes.sql"
+));
 
 /// v1.0.0 #2392 — schema v89 canonical DDL, executed via `raw_sql` (the
 /// v87 pattern). Redefines the stored generated `tsv` tsvector to FOLD
@@ -270,8 +316,10 @@ pub(super) const MIGRATION_V88_LIST_COMPOSITE_INDEXES: &str =
 /// a `DROP COLUMN IF EXISTS tsv` (which cascades away the dependent GIN
 /// index) + `ADD COLUMN tsv ... GENERATED ... STORED` + recreate
 /// `memories_tsv_gin`. See [`PostgresStore::migrate_v89`] for the arm.
-pub(super) const MIGRATION_V89_TSV_INCLUDE_TAGS: &str =
-    include_str!("../../../migrations/postgres/0046_v89_tsv_include_tags.sql");
+pub(super) const MIGRATION_V89_TSV_INCLUDE_TAGS: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0046_v89_tsv_include_tags.sql"
+));
 
 /// v1.0.0 #2385 — schema v90 canonical DDL, executed via `raw_sql` (the v87
 /// pattern). Mirrors the v74 (#1825) genesis content-id pair (`cid` TEXT /
@@ -281,8 +329,10 @@ pub(super) const MIGRATION_V89_TSV_INCLUDE_TAGS: &str =
 /// EXISTS` (idempotent), no rewrite, no reindex. The sqlite twin is the
 /// probe-guarded arm in `storage::migrations` (`migrations/sqlite/
 /// 0074_v90_archived_cid.sql`). See [`PostgresStore::migrate_v90`].
-pub(super) const MIGRATION_V90_ARCHIVED_CID: &str =
-    include_str!("../../../migrations/postgres/0047_v90_archived_cid.sql");
+pub(super) const MIGRATION_V90_ARCHIVED_CID: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0047_v90_archived_cid.sql"
+));
 
 /// v1.0.0 #3250 — schema v91 canonical DDL, executed via `raw_sql` (the v90
 /// pattern). Mirrors the v75 (#1859) lineage-DAG `source_cid` / `target_cid`
@@ -291,8 +341,10 @@ pub(super) const MIGRATION_V90_ARCHIVED_CID: &str =
 /// Additive + `IF NOT EXISTS` (idempotent). The sqlite twin is the
 /// probe-guarded arm in `storage::migrations`
 /// (`migrations/sqlite/0075_v91_archived_memory_links_cid.sql`).
-pub(super) const MIGRATION_V91_ARCHIVED_LINKS_CID: &str =
-    include_str!("../../../migrations/postgres/0048_v91_archived_memory_links_cid.sql");
+pub(super) const MIGRATION_V91_ARCHIVED_LINKS_CID: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0048_v91_archived_memory_links_cid.sql"
+));
 
 /// v1.0.0 #2555 — schema v92 canonical DDL: `ALTER TABLE schema_version ADD
 /// CONSTRAINT schema_version_bounded CHECK (version <= MAX_SCHEMA_VERSION)`,
@@ -302,8 +354,10 @@ pub(super) const MIGRATION_V91_ARCHIVED_LINKS_CID: &str =
 /// `schema_version_ceiling_ssot_2555`). The sqlite twin is the probe-guarded
 /// rebuild arm in `storage::migrations`
 /// (`migrations/sqlite/0076_v92_schema_version_bound.sql`).
-pub(super) const MIGRATION_V92_SCHEMA_BOUND: &str =
-    include_str!("../../../migrations/postgres/0049_v92_schema_version_bound.sql");
+pub(super) const MIGRATION_V92_SCHEMA_BOUND: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0049_v92_schema_version_bound.sql"
+));
 
 /// v1.0.0 #3324 (#3266 MVG) — schema v94 canonical DDL: an additive
 /// `CREATE INDEX IF NOT EXISTS idx_memories_lifecycle_state ON
@@ -316,8 +370,10 @@ pub(super) const MIGRATION_V92_SCHEMA_BOUND: &str =
 /// #3323's settled v93 token-cost migration. The sqlite twin is
 /// `MIGRATION_V94_SQLITE`
 /// (`migrations/sqlite/0078_v94_lifecycle_state_index.sql`).
-pub(super) const MIGRATION_V94_LIFECYCLE_STATE_INDEX: &str =
-    include_str!("../../../migrations/postgres/0051_v94_lifecycle_state_index.sql");
+pub(super) const MIGRATION_V94_LIFECYCLE_STATE_INDEX: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0051_v94_lifecycle_state_index.sql"
+));
 
 /// v1.0.0 #3419 — schema v95 canonical DDL: the additive
 /// `attested_write_ledger` table (`CREATE TABLE IF NOT EXISTS`) backing the
@@ -327,8 +383,10 @@ pub(super) const MIGRATION_V94_LIFECYCLE_STATE_INDEX: &str =
 /// surfaces through the SAL trait, so a sqlite-only ledger would leave every
 /// postgres deployment unguarded. The sqlite twin is `MIGRATION_V95_SQLITE`
 /// (`migrations/sqlite/0079_v95_attested_write_ledger.sql`).
-pub(super) const MIGRATION_V95_ATTESTED_WRITE_LEDGER: &str =
-    include_str!("../../../migrations/postgres/0052_v95_attested_write_ledger.sql");
+pub(super) const MIGRATION_V95_ATTESTED_WRITE_LEDGER: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0052_v95_attested_write_ledger.sql"
+));
 
 /// v1.0.0 #3464 (security-high) — schema v97 canonical DDL: the append-only
 /// `agent_pubkey_history` ledger plus its lookup index and the version-1
@@ -337,48 +395,64 @@ pub(super) const MIGRATION_V95_ATTESTED_WRITE_LEDGER: &str =
 /// `agent_attested` rows were signed under, which rebinding used to destroy.
 /// The sqlite twin is `MIGRATION_V97_SQLITE`
 /// (`migrations/sqlite/0081_v97_agent_pubkey_history.sql`).
-pub(super) const MIGRATION_V97_AGENT_PUBKEY_HISTORY: &str =
-    include_str!("../../../migrations/postgres/0054_v97_agent_pubkey_history.sql");
+pub(super) const MIGRATION_V97_AGENT_PUBKEY_HISTORY: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0054_v97_agent_pubkey_history.sql"
+));
 
 /// v98 (#3401): canonical namespace for live and archived inbox rows.
-pub(super) const MIGRATION_V98_CANONICAL_INBOX_NAMESPACE: &str =
-    include_str!("../../../migrations/postgres/0055_v98_canonical_inbox_namespace.sql");
+pub(super) const MIGRATION_V98_CANONICAL_INBOX_NAMESPACE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0055_v98_canonical_inbox_namespace.sql"
+));
 
 /// v99 (#3655): durable per-peer contact mirror (parity twin of the sqlite
 /// `sync_peer_contact` table; the sync daemon itself is sqlite-bound).
-pub(super) const MIGRATION_V99_SYNC_PEER_CONTACT: &str =
-    include_str!("../../../migrations/postgres/0056_v99_sync_peer_contact.sql");
+pub(super) const MIGRATION_V99_SYNC_PEER_CONTACT: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0056_v99_sync_peer_contact.sql"
+));
 
 /// v100 (#3690 / #3695 / #3699): the `(title, namespace)` unique index becomes
 /// PARTIAL — tombstoned rows give up their slot. The sqlite twin is
 /// `MIGRATION_V100_SQLITE` (`migrations/sqlite/0084_v100_title_slot_live_rows.sql`).
-pub(super) const MIGRATION_V100_TITLE_SLOT_LIVE_ROWS: &str =
-    include_str!("../../../migrations/postgres/0057_v100_title_slot_live_rows.sql");
+pub(super) const MIGRATION_V100_TITLE_SLOT_LIVE_ROWS: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0057_v100_title_slot_live_rows.sql"
+));
 
 /// v101 (#8444): durable `a2a_tasks` table for the Agent2Agent standard
 /// binding. The sqlite twin is `MIGRATION_V101_SQLITE`
 /// (`migrations/sqlite/0085_v101_a2a_tasks.sql`).
-pub(super) const MIGRATION_V101_A2A_TASKS: &str =
-    include_str!("../../../migrations/postgres/0058_v101_a2a_tasks.sql");
+pub(super) const MIGRATION_V101_A2A_TASKS: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0058_v101_a2a_tasks.sql"
+));
 
 /// v104 (#10040, 3-agent vote (71472661) V1-10040): the additive
 /// `row_attestations` side table. The sqlite twin is
 /// `crate::storage::row_attest::sqlite::MIGRATION_V103_SQLITE`
 /// (`migrations/sqlite/0087_v104_row_attestations.sql`).
-pub(super) const MIGRATION_V104_ROW_ATTESTATIONS: &str =
-    include_str!("../../../migrations/postgres/0060_v104_row_attestations.sql");
+pub(super) const MIGRATION_V104_ROW_ATTESTATIONS: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0060_v104_row_attestations.sql"
+));
 
 /// v105 (#4024): durable operation identity for federated action transitions,
 /// recorded in the same transaction as the CAS. The sqlite twin is
 /// `MIGRATION_V105_SQLITE` (`migrations/sqlite/0088_v105_action_transition_nonces.sql`).
-pub(super) const MIGRATION_V105_ACTION_TRANSITION_NONCES: &str =
-    include_str!("../../../migrations/postgres/0061_v105_action_transition_nonces.sql");
+pub(super) const MIGRATION_V105_ACTION_TRANSITION_NONCES: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0061_v105_action_transition_nonces.sql"
+));
 
 /// v106 (#8487): the `notify_dedup` table backing the optional sender
 /// idempotency key on `memory_notify`. The sqlite twin is
 /// `MIGRATION_V106_SQLITE` (`migrations/sqlite/0089_v106_notify_dedup.sql`).
-pub(super) const MIGRATION_V106_NOTIFY_DEDUP: &str =
-    include_str!("../../../migrations/postgres/0062_v106_notify_dedup.sql");
+pub(super) const MIGRATION_V106_NOTIFY_DEDUP: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0062_v106_notify_dedup.sql"
+));
 
 /// v107 (#9082): the serving-assigned change sequence (`memories.sync_seq`,
 /// the one-row `sync_seq_counter` bumped by `UPDATE ... RETURNING` at COMMIT
@@ -387,14 +461,18 @@ pub(super) const MIGRATION_V106_NOTIFY_DEDUP: &str =
 /// `storage::sync_seq::MIGRATION_V102_ONCE_MARKER` into a run-once head and
 /// an idempotent tail. The sqlite twin is
 /// `migrations/sqlite/0090_v107_sync_seq.sql`. 5-agent vote (4d3ea1c5).
-pub(super) const MIGRATION_V107_SYNC_SEQ: &str =
-    include_str!("../../../migrations/postgres/0063_v107_sync_seq.sql");
+pub(super) const MIGRATION_V107_SYNC_SEQ: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0063_v107_sync_seq.sql"
+));
 
 /// v108 (#9187): `federation_nonce_claims`, the federation nonce claim table
 /// keyed `(key_fp, nonce_fp)`. The sqlite twin is `MIGRATION_V108_SQLITE`
 /// (`migrations/sqlite/0091_v108_federation_nonce_claims.sql`).
-pub(super) const MIGRATION_V108_FEDERATION_NONCE_CLAIMS: &str =
-    include_str!("../../../migrations/postgres/0064_v108_federation_nonce_claims.sql");
+pub(super) const MIGRATION_V108_FEDERATION_NONCE_CLAIMS: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0064_v108_federation_nonce_claims.sql"
+));
 
 /// v0.7.0 Cluster G — shadow-mode retention + denormalised `source`
 /// column + compound `(namespace, source, observed_at)` index
@@ -405,8 +483,10 @@ pub(super) const MIGRATION_V108_FEDERATION_NONCE_CLAIMS: &str =
 /// sweep streams a single-table SQL aggregation instead of materialising
 /// the full window into Rust memory. Pure additive ADD COLUMN IF NOT
 /// EXISTS + UPDATE backfill + CREATE INDEX IF NOT EXISTS — idempotent.
-pub(super) const MIGRATION_V40_SHADOW_RETENTION: &str =
-    include_str!("../../../migrations/postgres/0022_v07_shadow_retention.sql");
+pub(super) const MIGRATION_V40_SHADOW_RETENTION: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0022_v07_shadow_retention.sql"
+));
 
 /// v0.7.0 polish PERF-8 (issue #781) — auto-persona indexed entity-id
 /// column replacing the SQLite content-LIKE full-table scan in the
@@ -421,8 +501,10 @@ pub(super) const MIGRATION_V40_SHADOW_RETENTION: &str =
 /// `rusqlite::Connection`); the Postgres column lands here for schema
 /// parity so a future PG-native implementation can read the same
 /// indexed column without a second migration.
-pub(super) const MIGRATION_V41_AUTO_PERSONA_ENTITY_ID: &str =
-    include_str!("../../../migrations/postgres/0023_v07_auto_persona_entity_id.sql");
+pub(super) const MIGRATION_V41_AUTO_PERSONA_ENTITY_ID: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0023_v07_auto_persona_entity_id.sql"
+));
 
 /// v0.7.0 Provenance Gap 1 (issue #884) — postgres v42 mirror of SQLite
 /// schema v45. Adds `memories.version BIGINT NOT NULL DEFAULT 1` so
@@ -431,8 +513,10 @@ pub(super) const MIGRATION_V41_AUTO_PERSONA_ENTITY_ID: &str =
 /// [`PostgresStore::update_with_expected_version`]; concurrent updates
 /// pass `expected_version` and receive a typed `VersionConflict`
 /// envelope when the stored version has drifted.
-pub(super) const MIGRATION_V42_MEMORY_VERSION: &str =
-    include_str!("../../../migrations/postgres/0025_v07_memory_version.sql");
+pub(super) const MIGRATION_V42_MEMORY_VERSION: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0025_v07_memory_version.sql"
+));
 
 /// v0.7.0 Provenance Gap 2 (issue #885) — postgres v43 mirror of SQLite
 /// schema v46. Re-asserts `memories.source_uri TEXT NULL` + partial
@@ -441,8 +525,10 @@ pub(super) const MIGRATION_V42_MEMORY_VERSION: &str =
 /// pre-Form-4 rows. The column itself + partial index originally
 /// shipped at postgres v37 (`0019_v07_form4_provenance.sql`); this arm
 /// covers the upgrade path for installs that pre-dated v37.
-pub(super) const MIGRATION_V43_SOURCE_URI_UPGRADE: &str =
-    include_str!("../../../migrations/postgres/0026_v07_source_uri_upgrade.sql");
+pub(super) const MIGRATION_V43_SOURCE_URI_UPGRADE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0026_v07_source_uri_upgrade.sql"
+));
 
 /// v0.7.0 Gap 3 (issue #886) — postgres v44 mirror of SQLite schema v47.
 /// Adds the `recall_observations` ledger keyed by
@@ -452,8 +538,10 @@ pub(super) const MIGRATION_V43_SOURCE_URI_UPGRADE: &str =
 /// CASCADE-deletes alongside the referenced memory rows. Pure additive
 /// `CREATE TABLE IF NOT EXISTS` + three index `CREATE INDEX IF NOT
 /// EXISTS` statements — fully idempotent.
-pub(super) const MIGRATION_V44_RECALL_OBSERVATIONS: &str =
-    include_str!("../../../migrations/postgres/0027_v07_recall_observations.sql");
+pub(super) const MIGRATION_V44_RECALL_OBSERVATIONS: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0027_v07_recall_observations.sql"
+));
 
 /// v0.7.0 Provenance Gap 5 (issue #888) — postgres v45 mirror of the
 /// SQLite Gap-5 split-write surface. The `archive_reason` column has no
@@ -462,8 +550,10 @@ pub(super) const MIGRATION_V44_RECALL_OBSERVATIONS: &str =
 /// `idx_archived_reason` for time-bounded "what got superseded in the
 /// last day" scans, and `idx_memories_metadata_superseded` for the
 /// reciprocal "find the live row that superseded archived X" lookup.
-pub(super) const MIGRATION_V45_EDIT_SOURCE_ARCHIVE: &str =
-    include_str!("../../../migrations/postgres/0028_v07_edit_source_archive_metadata.sql");
+pub(super) const MIGRATION_V45_EDIT_SOURCE_ARCHIVE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0028_v07_edit_source_archive_metadata.sql"
+));
 
 /// v0.7.0 issue #860 — postgres v46 mirror of the SQLite Gap-7 surface.
 /// Defensive belt-and-braces `ADD COLUMN IF NOT EXISTS` on the four
@@ -473,8 +563,10 @@ pub(super) const MIGRATION_V45_EDIT_SOURCE_ARCHIVE: &str =
 /// `postgres_schema.sql:283-291` for greenfield deploys. Re-asserts
 /// the matching indexes via `CREATE INDEX IF NOT EXISTS` so a legacy
 /// DB that was created before those declarations picks them up.
-pub(super) const MIGRATION_V46_LINKS_TEMPORAL_COLUMNS: &str =
-    include_str!("../../../migrations/postgres/0029_v07_links_temporal_columns.sql");
+pub(super) const MIGRATION_V46_LINKS_TEMPORAL_COLUMNS: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0029_v07_links_temporal_columns.sql"
+));
 
 /// v47 — Persona signing atomicity CHECK constraint on `memory_links`
 /// (sqlite parity via `migrations/sqlite/0037_v07_persona_signing_atomicity.sql`).
@@ -482,8 +574,10 @@ pub(super) const MIGRATION_V46_LINKS_TEMPORAL_COLUMNS: &str =
 /// but was orphaned (never registered in the ladder). Without it, postgres
 /// accepts `attest_level IN ('self_signed','peer_attested')` rows with NULL
 /// or wrong-length signature; sqlite correctly rejects.
-pub(super) const MIGRATION_V47_PERSONA_SIGNING_ATOMICITY: &str =
-    include_str!("../../../migrations/postgres/0024_v07_persona_signing_atomicity.sql");
+pub(super) const MIGRATION_V47_PERSONA_SIGNING_ATOMICITY: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0024_v07_persona_signing_atomicity.sql"
+));
 
 /// v48 — Federation push DLQ table (Track D #933).
 ///
@@ -495,8 +589,10 @@ pub(super) const MIGRATION_V47_PERSONA_SIGNING_ATOMICITY: &str =
 /// this migration covers legacy-upgrade paths. Pure additive CREATE
 /// TABLE IF NOT EXISTS + indexes — fully idempotent. Mirrors SQLite
 /// schema v48 / `migrations/sqlite/0041_v07_federation_push_dlq.sql`.
-pub(super) const MIGRATION_V48_FEDERATION_PUSH_DLQ: &str =
-    include_str!("../../../migrations/postgres/0030_v07_federation_push_dlq.sql");
+pub(super) const MIGRATION_V48_FEDERATION_PUSH_DLQ: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/postgres/0030_v07_federation_push_dlq.sql"
+));
 
 /// PostgreSQL session-scoped advisory lock key used to serialize
 /// concurrent `migrate()` invocations across processes and across

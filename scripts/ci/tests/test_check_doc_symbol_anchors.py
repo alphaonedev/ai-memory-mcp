@@ -184,6 +184,107 @@ class DocAnchors8171Tests(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertIn("tests/bad_traversal.rs", out)
 
+    def test_10749_crates_src_anchors_valid_and_broken(self):
+        crate_rs = self.fix / "crates" / "ai-memory-core" / "src" / "engine.rs"
+        crate_rs.parent.mkdir(parents=True)
+        crate_rs.write_text("pub struct CoreEngine;\npub fn core_run() {}\n")
+        # Valid PATH, LINE, QUAL (plain + brace), and MDLINK pass.
+        rc, out = self.run_gate(
+            "See `crates/ai-memory-core/src/engine.rs` and "
+            "`crates/ai-memory-core/src/engine.rs:2` and "
+            "`crates/ai-memory-core/src/engine.rs::core_run` and "
+            "`crates/ai-memory-core/src/engine.rs::{CoreEngine, core_run}` and "
+            "[`core_run`](crates/ai-memory-core/src/engine.rs).\n"
+        )
+        self.assertEqual(rc, 0, out)
+        # Missing PATH fails.
+        rc, out = self.run_gate("See `crates/ai-memory-core/src/missing.rs`.\n")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("[PATH]", out)
+        # Out-of-range LINE fails.
+        rc, out = self.run_gate("See `crates/ai-memory-core/src/engine.rs:99`.\n")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("[LINE]", out)
+        # Missing QUAL symbol fails.
+        rc, out = self.run_gate("See `crates/ai-memory-core/src/engine.rs::renamed_fn`.\n")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("[QUAL]", out)
+        # Broken MDLINK fails.
+        rc, out = self.run_gate("See [`renamed_fn`](crates/ai-memory-core/src/engine.rs).\n")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("[MDLINK]", out)
+        # Dot and dotdot crate names fail closed.
+        for bad in ("crates/../" + "s" + "rc/mcp/tools/recall.rs", "crates/./" + "s" + "rc/mcp/tools/recall.rs"):
+            with self.subTest(bad=bad):
+                rc, out = self.run_gate(f"See `{bad}`.\n")
+                self.assertNotEqual(rc, 0, out)
+        # Symlinked crate entry fails closed (exit 2).
+        (self.fix / "crates" / ".sym").symlink_to("ai-memory-core")
+        rc, out = self.run_gate("")
+        (self.fix / "crates" / ".sym").unlink()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("symlink refused", out)
+
+    def test_10749_ladder_tip_ambiguity_nested_spoof_and_unreadable_crate(self):
+        # Enable ladder_tip() by planting scripts/check-migration-ladder.sh.
+        (self.fix / "scripts" / "check-migration-ladder.sh").write_text(
+            "read_current_schema_version() {\n  echo 88\n}\n"
+        )
+        # Nested crates/a/src/nested/src/store/postgres.rs must NOT hijack ladder_tip.
+        nested_pg = self.fix / "crates" / "a" / "src" / "nested" / "src" / "store" / "postgres.rs"
+        nested_pg.parent.mkdir(parents=True)
+        nested_pg.write_text("pub const CURRENT_SCHEMA_VERSION: i64 = 1;\n")
+        rc, out = self.run_gate("The ladder tip is `migrate_v88`.\n")
+        self.assertEqual(rc, 0, out)
+        # Single canonical crates/a/src/store/postgres.rs sets ladder_tip cleanly.
+        pg_a = self.fix / "crates" / "a" / "src" / "store" / "postgres.rs"
+        pg_a.parent.mkdir(parents=True)
+        pg_a.write_text("pub const CURRENT_SCHEMA_VERSION: i64 = 88;\n")
+        rc, out = self.run_gate("The ladder tip is `migrate_v88`.\n")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.run_gate("The ladder tip is `migrate_v1`.\n")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("LADDER_TIP", out)
+        # Duplicate crates/{a,b}/src/store/postgres.rs fails closed with EngineError (rc=2).
+        pg_b = self.fix / "crates" / "b" / "src" / "store" / "postgres.rs"
+        pg_b.parent.mkdir(parents=True)
+        pg_b.write_text("pub const CURRENT_SCHEMA_VERSION: i64 = 89;\n")
+        rc, out = self.run_gate("The ladder tip is `migrate_v88`.\n")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("ambiguous", out)
+        pg_b.unlink()
+        # Coexistence of root + crate store/postgres.rs also fails closed (rc=2).
+        root_pg = self.fix / "src" / "store" / "postgres.rs"
+        root_pg.parent.mkdir(parents=True, exist_ok=True)
+        root_pg.write_text("pub const CURRENT_SCHEMA_VERSION: i64 = 88;\n")
+        rc, out = self.run_gate("The ladder tip is `migrate_v88`.\n")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("ambiguous", out)
+        root_pg.unlink()
+        # Unreadable (chmod 000) crate member and non-searchable (chmod 444) subdir raise EngineError (rc=2).
+        if os.getuid() != 0:
+            crate_c = self.fix / "crates" / "c"
+            (crate_c / "src").mkdir(parents=True)
+            (crate_c / "src" / "lib.rs").write_text("pub fn c() {}\n")
+            crate_c.chmod(0)
+            try:
+                rc, out = self.run_gate("")
+                self.assertEqual(rc, 2, out)
+                self.assertIn("cannot read", out)
+                self.assertNotIn("Traceback", out)
+            finally:
+                crate_c.chmod(0o700)
+            sub_444 = crate_c / "src" / "nonexec"
+            sub_444.mkdir(parents=True)
+            (sub_444 / "hidden.rs").write_text("pub fn h() {}\n")
+            sub_444.chmod(0o444)
+            try:
+                rc, out = self.run_gate("")
+                self.assertEqual(rc, 2, out)
+                self.assertNotIn("Traceback", out)
+            finally:
+                sub_444.chmod(0o700)
+
 
 if __name__ == "__main__":
     unittest.main()

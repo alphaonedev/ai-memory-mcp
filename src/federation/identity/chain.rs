@@ -560,9 +560,7 @@ mod tests {
     }
 
     fn scratch_dir() -> std::path::PathBuf {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.push(".local-runs");
-        dir.push("test-tmp");
+        let dir = crate::workspace_paths::workspace_local_runs().join("test-tmp");
         std::fs::create_dir_all(&dir).expect("create scratch dir");
         dir
     }

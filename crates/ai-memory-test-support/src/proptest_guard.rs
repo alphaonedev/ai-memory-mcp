@@ -121,6 +121,10 @@ pub fn env_refusal(name: &'static str, value: Option<&OsStr>) -> Option<EnvRefus
 /// Refuses the two proptest variables in this process's environment and
 /// returns `cfg` with fork and timeout proven off. Panics with the exact
 /// refusal otherwise (a test-only entry: the panic fails the block).
+///
+/// # Panics
+/// When either proptest env var is set to an unsafe/unproven value, or when
+/// the given or effective `Config` enables fork or timeout.
 #[must_use]
 pub fn proptest_guarded(cfg: Config) -> Config {
     for name in [FORK_VAR, TIMEOUT_VAR] {

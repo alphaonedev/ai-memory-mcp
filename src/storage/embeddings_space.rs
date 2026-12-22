@@ -180,6 +180,11 @@ pub use crate::models::vocab::REOWN_ALL_NAMESPACES_TOKEN;
 /// - record-stop is engaged.
 /// - the underlying `COUNT` / `UPDATE` / audit append fails (the whole
 ///   sweep rolls back — a reown without its trace is not worth having).
+pub(crate) fn validate_reown_to_id(to_id: &str) -> Result<()> {
+    crate::validate::validate_agent_id(to_id)
+        .map_err(|e| anyhow::anyhow!("reown: invalid --to agent_id: {e}"))
+}
+
 pub fn reown(
     conn: &Connection,
     namespace: Option<&str>,
@@ -188,12 +193,38 @@ pub fn reown(
     dry_run: bool,
     actor: &str,
 ) -> Result<ReownReport> {
-    crate::validate::validate_agent_id(to_id)
-        .map_err(|e| anyhow::anyhow!("reown: invalid --to agent_id: {e}"))?;
+    validate_reown_to_id(to_id)?;
     if !dry_run {
         crate::storage::record_stop::gate_storage_conn(conn)?;
     }
 
+    let (owner_filter, mut report) = reown_plan(conn, namespace, select, dry_run)?;
+    if dry_run {
+        return Ok(report);
+    }
+
+    let write_txn = connection::WriteTxn::begin(conn)?;
+    let rewritten = match reown_in_tx(conn, namespace, to_id, select, &owner_filter, actor) {
+        Ok(n) => {
+            write_txn.commit()?;
+            n
+        }
+        Err(e) => {
+            write_txn.rollback();
+            return Err(e);
+        }
+    };
+    log_reown_completed(namespace, to_id, select, rewritten, actor);
+    report.rewritten = rewritten;
+    Ok(report)
+}
+
+pub(crate) fn reown_plan(
+    conn: &Connection,
+    namespace: Option<&str>,
+    select: ReownSelect,
+    dry_run: bool,
+) -> Result<(String, ReownReport)> {
     let owner_filter = match select {
         ReownSelect::All => String::new(),
         ReownSelect::Owned => " AND json_extract(metadata, '$.agent_id') IS NOT NULL \
@@ -204,14 +235,11 @@ pub fn reown(
             crate::identity::owner_stamp::sqlite_unstamped_predicate("metadata")
         ),
     };
-    // COUNT binds the namespace as ?1; the UPDATE binds ?1 = to_id,
-    // ?2 = now, ?3 = namespace.
-    let (plan_ns, update_ns) = if namespace.is_some() {
-        ("namespace = ?1", "namespace = ?3")
+    let plan_ns = if namespace.is_some() {
+        "namespace = ?1"
     } else {
-        ("1 = 1", "1 = 1")
+        "1 = 1"
     };
-
     // #3694 — plan the SET (id + prior owner), not only the count, so the
     // report names what moved and from whom; ids are kept only up to the
     // report cap, the rest is counted.
@@ -238,55 +266,62 @@ pub fn reown(
             reown_plan_push(&mut report, id, from);
         }
     }
+    Ok((owner_filter, report))
+}
 
-    if dry_run {
-        return Ok(report);
-    }
-
-    let write_txn = connection::WriteTxn::begin(conn)?;
-    let result = (|| -> Result<usize> {
-        let now = Utc::now().to_rfc3339();
-        let update_sql = format!(
-            "UPDATE memories \
-             SET metadata = json_set(metadata, '$.agent_id', ?1), \
-                 version = MIN(version, 9223372036854775806) + 1, updated_at = ?2 \
-             WHERE {update_ns}{owner_filter}"
-        );
-        let rewritten = match namespace {
-            Some(ns) => conn.execute(&update_sql, params![to_id, now, ns])?,
-            None => conn.execute(&update_sql, params![to_id, now])?,
-        };
-        let action_kind = crate::signed_events::event_types::MEMORY_REOWNED;
-        let payload = reown_audit_payload(namespace, to_id, select, rewritten);
-        let ph = crate::signed_events::payload_hash(payload.as_bytes());
-        let cause = crate::signed_events::compute_cause_hash(
-            actor,
-            action_kind,
-            namespace.unwrap_or(REOWN_ALL_NAMESPACES_TOKEN),
-            &payload,
-        );
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
-            ph,
-            actor.to_string(),
-            action_kind.to_string(),
-            now,
-            Some(&cause),
-        );
-        // #7241 - the anchor is emitted when `write_txn` commits.
-        let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)?;
-        escalation_deferral::defer_audit_anchor(conn, anchor);
-        Ok(rewritten)
-    })();
-    let rewritten = match result {
-        Ok(n) => {
-            write_txn.commit()?;
-            n
-        }
-        Err(e) => {
-            write_txn.rollback();
-            return Err(e);
-        }
+pub(crate) fn reown_in_tx(
+    conn: &Connection,
+    namespace: Option<&str>,
+    to_id: &str,
+    select: ReownSelect,
+    owner_filter: &str,
+    actor: &str,
+) -> Result<usize> {
+    let update_ns = if namespace.is_some() {
+        "namespace = ?3"
+    } else {
+        "1 = 1"
     };
+    let now = Utc::now().to_rfc3339();
+    let update_sql = format!(
+        "UPDATE memories \
+         SET metadata = json_set(metadata, '$.agent_id', ?1), \
+             version = MIN(version, 9223372036854775806) + 1, updated_at = ?2 \
+         WHERE {update_ns}{owner_filter}"
+    );
+    let rewritten = match namespace {
+        Some(ns) => conn.execute(&update_sql, params![to_id, now, ns])?,
+        None => conn.execute(&update_sql, params![to_id, now])?,
+    };
+    let action_kind = crate::signed_events::event_types::MEMORY_REOWNED;
+    let payload = reown_audit_payload(namespace, to_id, select, rewritten);
+    let ph = crate::signed_events::payload_hash(payload.as_bytes());
+    let cause = crate::signed_events::compute_cause_hash(
+        actor,
+        action_kind,
+        namespace.unwrap_or(REOWN_ALL_NAMESPACES_TOKEN),
+        &payload,
+    );
+    let event = crate::signed_events::SignedEvent::with_daemon_signature(
+        ph,
+        actor.to_string(),
+        action_kind.to_string(),
+        now,
+        Some(&cause),
+    );
+    // #7241 - the anchor is emitted when `write_txn` commits.
+    let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)?;
+    escalation_deferral::defer_audit_anchor(conn, anchor);
+    Ok(rewritten)
+}
+
+pub(crate) fn log_reown_completed(
+    namespace: Option<&str>,
+    to_id: &str,
+    select: ReownSelect,
+    rewritten: usize,
+    actor: &str,
+) {
     tracing::warn!(
         target: "ai_memory::reown",
         namespace = namespace.unwrap_or(REOWN_ALL_NAMESPACES_TOKEN),
@@ -297,8 +332,6 @@ pub fn reown(
         "reown: an operator re-stamped metadata.agent_id; a memory.reowned signed-chain row \
          was appended in the same transaction (#3124)"
     );
-    report.rewritten = rewritten;
-    Ok(report)
 }
 
 /// #1598 — `(total_rows, rows_with_embeddings)` for the reembed

@@ -33,6 +33,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 
@@ -99,20 +100,86 @@ IDENT = ("-c", "user.name=selftest", "-c", "user.email=selftest@invalid",
          "-c", "commit.gpgsign=false")
 
 
+def _validate_safe_dir(path, label):
+    """Validate ``path`` is a real, searchable, listable directory (not symlink/non-dir/000/444)."""
+    try:
+        st = os.lstat(str(path))
+    except OSError as err:
+        raise RuntimeError("%s cannot be stat'd: %s" % (label, err))
+    if stat.S_ISLNK(st.st_mode):
+        raise RuntimeError("%s must not be a symlink: %s" % (label, path))
+    if not stat.S_ISDIR(st.st_mode):
+        raise RuntimeError("%s must be a directory: %s" % (label, path))
+    try:
+        os.stat(os.path.join(str(path), "."))
+        return sorted(os.listdir(str(path)))
+    except OSError as err:
+        raise RuntimeError("%s is not searchable or listable: %s" % (label, err))
+
+
+def _scan_src_tree_fixtures(src_dir, label, found):
+    """Fail-closed walk of ``src_dir``; collect direct fixture files and reject unsafe entries."""
+    stack = [src_dir]
+    while stack:
+        cur = stack.pop()
+        cur_label = label if cur == src_dir else "%s/%s" % (label, cur.relative_to(src_dir).as_posix())
+        entries = _validate_safe_dir(cur, cur_label)
+        for name in entries:
+            child = cur / name
+            try:
+                st = os.lstat(str(child))
+            except OSError as err:
+                raise RuntimeError("%s entry cannot be stat'd: %s" % (cur_label, err))
+            if stat.S_ISLNK(st.st_mode):
+                raise RuntimeError("symlink in %s refused: %s" % (cur_label, child))
+            if stat.S_ISDIR(st.st_mode):
+                stack.append(child)
+            elif stat.S_ISREG(st.st_mode):
+                if name.endswith(".rs"):
+                    try:
+                        with open(str(child), "rb"):
+                            pass  # Readability probe only; contents are not needed here.
+                    except OSError as err:
+                        raise RuntimeError("unreadable file in %s: %s (%s)" % (cur_label, child, err))
+                    if is_fixture_name(name):
+                        found.add(child)
+            else:
+                raise RuntimeError("non-regular file in %s refused: %s" % (cur_label, child))
+
+
 def find_fixtures(root):
-    """Return the self-test fixtures present under ``root/src``, sorted."""
-    src = Path(root) / "src"
-    if not src.is_dir():
-        return []
+    """Return the self-test fixtures present under root ``src`` and ``crates/*/src``, sorted."""
+    root = Path(root)
     found = set()
-    for pattern in FIXTURE_GLOBS:
-        found.update(p for p in src.glob(pattern) if p.is_file())
+    src = root / "src"
+    if os.path.lexists(str(src)):
+        _scan_src_tree_fixtures(src, "src", found)
+    crates = root / "crates"
+    if os.path.lexists(str(crates)):
+        for entry in _validate_safe_dir(crates, "crates"):
+            member = crates / entry
+            _validate_safe_dir(member, "crates/%s" % entry)
+            member_src = member / "src"
+            if os.path.lexists(str(member_src)):
+                _scan_src_tree_fixtures(member_src, "crates/%s/src" % entry, found)
     return sorted(found)
 
 
 def is_fixture_name(name):
     """True when ``name`` is a file name the census would count as a fixture."""
     return any(fnmatch.fnmatchcase(name, pat) for pat in FIXTURE_GLOBS)
+
+
+def _is_src_fixture_rel(rel):
+    """True when ``rel`` is a fixture at any depth under root ``src`` or ``crates/<member>/src``."""
+    parts = Path(rel).parts
+    if not parts or any(p in ("", ".", "..") for p in parts) or not is_fixture_name(parts[-1]):
+        return False
+    if len(parts) >= 2 and parts[0] == "src":
+        return True
+    if len(parts) >= 4 and parts[0] == "crates" and parts[2] == "src":
+        return True
+    return False
 
 
 def precheck(root):
@@ -143,7 +210,7 @@ def make_copy(root, dest):
     dest.mkdir(parents=True)
     for rel in _tracked_paths(root):
         # A fixture in the source tree must not leak into the copy.
-        if is_fixture_name(Path(rel).name) and Path(rel).parent.name == "src":
+        if _is_src_fixture_rel(rel):
             continue
         src = root / rel
         if not src.is_file() and not src.is_symlink():

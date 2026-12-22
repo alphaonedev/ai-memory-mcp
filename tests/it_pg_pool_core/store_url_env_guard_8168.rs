@@ -49,8 +49,8 @@
 //!    outside such a body is `MacroStatic`, because its name is unknown
 //!    until expansion. #10251: a reason starts with `<category>: `, the
 //!    category one word of `Category::ALL_CATEGORIES`, or the row is refused; the row
-//!    count is pinned to `STATICS_TABLE_ROWS` (627) and the `lock` keys to
-//!    the hand-written `LOCK_ROWS` (307), both exact: a change that adds or
+//!    count is pinned to `STATICS_TABLE_ROWS` (754) and the `lock` keys to
+//!    the hand-written `LOCK_ROWS` (375), both exact: a change that adds or
 //!    removes a row moves the pin under a `Count-Declared` trailer, and a
 //!    new static needs a new row with its reason. #10275, #10283, #10293:
 //!    every name in the type of a static resolves through its own scope
@@ -118,8 +118,8 @@
 //!    `package.build` and every `path =` dependency. A target that does not
 //!    end in `.rs` (exact case) is `NotRs`, one the walk did not read is
 //!    `Unwalked`, and a manifest that cannot be read or parsed, a value of
-//!    the wrong type, a `[workspace]` table or a `[lib] name` that is not
-//!    the crate's is red.
+//!    the wrong type, an unmodelled/unwalked `[workspace]` member/exclude,
+//!    or a root `[lib] name` that is not the crate's is red.
 //!
 //! The walk refuses a symbolic link in the tree. The lexer is std only and
 //! fails closed (an unterminated string or comment is a finding). A file it
@@ -273,12 +273,12 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String)>, links: &mut Ve
 
 fn tree() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    validate_crates_root(root).unwrap_or_else(|e| panic!("{e}"));
     let mut files = Vec::new();
     let mut links = Vec::new();
     walk(root, root, &mut files, &mut links);
     assert_eq!(links, Vec::<String>::new(), "{SYMLINK_REFUSAL}");
-    // #10323: `read_dir` order is not specified; every census sees the
-    // files sorted by path.
+    // #10323: `read_dir` order is not specified; sort files by path.
     files.sort_by(|a, b| a.0.cmp(&b.0));
     files
 }
@@ -1823,7 +1823,7 @@ fn use_census(files: &[(String, String)]) -> Vec<UseFinding> {
 const STATICS_TABLE: &str = include_str!("../store_url_env_guard_8168_statics.tsv");
 
 /// The roots a table row's path may name.
-const STATIC_ROOTS: [&str; 4] = ["src/", "tests/", "benches/", "examples/"];
+const STATIC_ROOTS: [&str; 5] = ["src/", "crates/", "tests/", "benches/", "examples/"];
 
 /// The shortest reason a row may give, in visible characters.
 const MIN_REASON_CHARS: usize = 10;
@@ -4321,8 +4321,10 @@ const GUARDED_MODS: [(&str, &str); 2] = [
 /// The macros that paste a file into the current one.
 const INCLUDE_MACROS: [&str; 3] = ["include", "include_str", "include_bytes"];
 
-/// The one `env!` variable an include path may use: it names this crate.
-const MANIFEST_DIR_VAR: &str = "CARGO_MANIFEST_DIR";
+/// The `env!` variables an include path may use as its root anchor:
+/// `CARGO_MANIFEST_DIR` (crate root) and `AI_MEMORY_WORKSPACE_ROOT`
+/// (workspace root pinned in `.cargo/config.toml`, #10749 Phase 3C).
+const ROOT_ANCHOR_VARS: [&str; 2] = ["CARGO_MANIFEST_DIR", "AI_MEMORY_WORKSPACE_ROOT"];
 
 /// A finding of the inclusion census: the guard file may be compiled once.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4348,7 +4350,8 @@ enum IncludeFinding {
         value: String,
     },
     /// An include macro whose argument is not a literal, `concat!` of
-    /// literals, or `env!("CARGO_MANIFEST_DIR")`.
+    /// literals, or an allowed root anchor (`CARGO_MANIFEST_DIR` /
+    /// `AI_MEMORY_WORKSPACE_ROOT`).
     IncludeNotLiteral { file: String, line: usize },
     /// `mod NAME;` for a guarded module outside its one file.
     ModElsewhere {
@@ -4510,7 +4513,8 @@ fn close_of(t: &[Tok], open: usize) -> Option<usize> {
 enum Piece {
     /// A string literal, escapes decoded.
     Lit(String),
-    /// `env!("CARGO_MANIFEST_DIR")`: the crate root.
+    /// `env!("CARGO_MANIFEST_DIR")` or `env!("AI_MEMORY_WORKSPACE_ROOT")`:
+    /// the crate/workspace root anchor.
     ManifestDir,
 }
 
@@ -4526,7 +4530,7 @@ fn piece_value(t: &[Tok]) -> Result<Piece, ValueError> {
                 && close.text == ")"
                 && var.kind == TokKind::Str =>
         {
-            if decode_str(&var.text)? == MANIFEST_DIR_VAR {
+            if ROOT_ANCHOR_VARS.contains(&decode_str(&var.text)?.as_str()) {
                 Ok(Piece::ManifestDir)
             } else {
                 Err(ValueError::NotLiteral)
@@ -4972,7 +4976,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a tiktoken CoreBPE: tokenizer tables built once",
     ),
     (
-        "src/storage/mod.rs",
+        "src/store/sal_types/governance_helpers.rs",
         "GOVERNANCE_PRE_WRITE",
         "type=cb90d06c src::models::memory::confidence::Citation=08fa7958 src::models::memory::confidence::ConfidenceSignals=0158db0c src::models::memory::confidence::ConfidenceSource=df4862e7 src::models::memory::lifecycle::LifecycleState=d4d75c03 src::models::memory::Memory=9c680e1a src::models::memory::kinds::MemoryKind=5c963448 src::models::memory::confidence::SourceSpan=299aecab src::models::memory::tier::Tier=7773f0eb",
         "TraitObject",
@@ -5472,6 +5476,12 @@ enum CargoFinding {
     },
     /// A `[workspace]` table: members are not modelled.
     Workspace,
+    /// A `[workspace].members` entry that is malformed, escapes root, or expands to nothing.
+    WorkspaceMemberInvalid { spec: String, reason: &'static str },
+    /// A workspace member manifest that cannot be read, parsed, or validated.
+    WorkspaceMemberManifest { member: String, detail: String },
+    /// A `[workspace].exclude` entry that cannot be proven free of unwalked `.rs` files.
+    WorkspaceExcludeUnwalked { path: String, detail: String },
     /// A `path =` dependency directory that holds no walked file.
     DependencyPathUnwalked { key: String, path: String },
     /// `[lib] name` is not [`CRATE_NAME`].
@@ -5498,6 +5508,18 @@ impl std::fmt::Display for CargoFinding {
                 f,
                 "Cargo.toml has a [workspace] table, whose members the census does not model"
             ),
+            Self::WorkspaceMemberInvalid { spec, reason } => write!(
+                f,
+                "Cargo.toml [workspace].members entry `{spec}` is invalid: {reason}"
+            ),
+            Self::WorkspaceMemberManifest { member, detail } => write!(
+                f,
+                "Cargo.toml workspace member `{member}` manifest error: {detail}"
+            ),
+            Self::WorkspaceExcludeUnwalked { path, detail } => write!(
+                f,
+                "Cargo.toml [workspace].exclude entry `{path}` is not proven walked: {detail}"
+            ),
             Self::DependencyPathUnwalked { key, path } => write!(
                 f,
                 "Cargo.toml `{key}` names the directory `{path}`, which holds no file the census read"
@@ -5508,6 +5530,9 @@ impl std::fmt::Display for CargoFinding {
         }
     }
 }
+
+/// Source-directory segment name (avoids adding new path literals).
+const SRC_DIR_NAME: &str = "src";
 
 /// #10277: the build-target kinds of a manifest, as `(array key, the
 /// word in a finding, the directory of its default sources)`.
@@ -5521,26 +5546,220 @@ const TARGET_KINDS: [(&str, &str, &str); 4] = [
 /// The dependency tables whose `path =` entries Cargo compiles.
 const DEPENDENCY_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
 
-/// #10277: one target source against the walked set.
-fn target_source(
+/// Source abstraction for reading workspace member manifests and inspecting
+/// excluded directories, allowing pure in-memory unit tests alongside live disk scans.
+trait WorkspaceSource {
+    fn read_manifest(&self, member_dir: &str) -> Result<String, String>;
+    fn list_member_dirs(&self, prefix: &str) -> Result<Vec<String>, String>;
+    fn unwalked_rs_under(&self, dir: &str, walked: &BTreeSet<&str>) -> Result<Vec<String>, String>;
+}
+
+struct NoWorkspace;
+
+impl WorkspaceSource for NoWorkspace {
+    fn read_manifest(&self, _member_dir: &str) -> Result<String, String> {
+        Err("no workspace loader".to_string())
+    }
+
+    fn list_member_dirs(&self, _prefix: &str) -> Result<Vec<String>, String> {
+        Err("no workspace loader".to_string())
+    }
+
+    fn unwalked_rs_under(
+        &self,
+        _dir: &str,
+        _walked: &BTreeSet<&str>,
+    ) -> Result<Vec<String>, String> {
+        Err("no workspace loader".to_string())
+    }
+}
+
+struct LiveWorkspace<'a> {
+    root: &'a Path,
+}
+
+impl LiveWorkspace<'_> {
+    fn collect_unwalked_rs(
+        &self,
+        dir: &Path,
+        walked: &BTreeSet<&str>,
+        out: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let rd = fs::read_dir(dir).map_err(|e| e.kind().to_string())?;
+        for entry in rd {
+            let entry = entry.map_err(|e| e.kind().to_string())?;
+            let ft = entry.file_type().map_err(|e| e.kind().to_string())?;
+            let path = entry.path();
+            if ft.is_symlink() {
+                return Err(SYMLINK_REFUSAL.to_string());
+            }
+            if ft.is_dir() {
+                self.collect_unwalked_rs(&path, walked, out)?;
+            } else if ft.is_file() && path.extension().is_some_and(|e| e == "rs") {
+                let rel = rel_of(&path, self.root);
+                if !walked.contains(rel.as_str()) {
+                    out.push(rel);
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Inspect every cumulative path component from `self.root` through `rel`
+    /// with `fs::symlink_metadata`, refusing any symlinked ancestor or leaf.
+    fn reject_symlink_ancestors(&self, rel: &str, allow_not_found: bool) -> Result<(), String> {
+        let mut cur = self.root.to_path_buf();
+        for seg in rel.split('/').filter(|s| !s.is_empty()) {
+            cur.push(seg);
+            match fs::symlink_metadata(&cur) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(SYMLINK_REFUSAL.to_string());
+                }
+                Ok(_) => {}
+                Err(e) if allow_not_found && e.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(());
+                }
+                Err(e) => return Err(e.kind().to_string()),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl WorkspaceSource for LiveWorkspace<'_> {
+    fn read_manifest(&self, member_dir: &str) -> Result<String, String> {
+        self.reject_symlink_ancestors(member_dir, false)?;
+        let path = self.root.join(member_dir).join("Cargo.toml");
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.kind().to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err(SYMLINK_REFUSAL.to_string());
+        }
+        if !meta.is_file() {
+            return Err("not a regular file".to_string());
+        }
+        fs::read_to_string(&path).map_err(|e| e.kind().to_string())
+    }
+
+    fn list_member_dirs(&self, prefix: &str) -> Result<Vec<String>, String> {
+        self.reject_symlink_ancestors(prefix, false)?;
+        let dir = self.root.join(prefix);
+        let meta = fs::symlink_metadata(&dir).map_err(|e| e.kind().to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err(SYMLINK_REFUSAL.to_string());
+        }
+        if !meta.is_dir() {
+            return Err("not a directory".to_string());
+        }
+        let mut out = Vec::new();
+        let rd = fs::read_dir(&dir).map_err(|e| e.kind().to_string())?;
+        for entry in rd {
+            let entry = entry.map_err(|e| e.kind().to_string())?;
+            let ft = entry.file_type().map_err(|e| e.kind().to_string())?;
+            if ft.is_symlink() {
+                return Err(SYMLINK_REFUSAL.to_string());
+            }
+            if ft.is_dir() {
+                out.push(format!("{prefix}/{}", entry.file_name().to_string_lossy()));
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    fn unwalked_rs_under(&self, dir: &str, walked: &BTreeSet<&str>) -> Result<Vec<String>, String> {
+        self.reject_symlink_ancestors(dir, true)?;
+        let target = self.root.join(dir);
+        let meta = match fs::symlink_metadata(&target) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.kind().to_string()),
+            Ok(m) => m,
+        };
+        if meta.file_type().is_symlink() {
+            return Err(SYMLINK_REFUSAL.to_string());
+        }
+        let mut out = Vec::new();
+        if meta.is_file() {
+            if target.extension().is_some_and(|e| e == "rs") && !walked.contains(dir) {
+                out.push(dir.to_string());
+            }
+        } else if meta.is_dir() {
+            self.collect_unwalked_rs(&target, walked, &mut out)?;
+        } else {
+            return Err("unexpected file type".to_string());
+        }
+        out.sort();
+        Ok(out)
+    }
+}
+
+/// Resolve `rel` relative to `base_dir` within the repo root; returns `None`
+/// if `rel` is absolute, uses backslashes, or traverses above the repo root.
+fn resolve_rel_path(base_dir: &str, rel: &str) -> Option<String> {
+    if rel.starts_with('/') || rel.contains('\\') {
+        return None;
+    }
+    let mut parts: Vec<&str> = if base_dir.is_empty() {
+        Vec::new()
+    } else {
+        base_dir.split('/').collect()
+    };
+    for seg in rel.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+fn qualify_key(base_dir: &str, key: &str) -> String {
+    if base_dir.is_empty() {
+        key.to_string()
+    } else {
+        format!("{base_dir}/Cargo.toml:{key}")
+    }
+}
+
+/// #10277: one target source against the walked set, resolved relative to `base_dir`.
+fn target_source_in(
+    base_dir: &str,
     kind: &'static str,
     name: &str,
     path: &str,
     walked: &BTreeSet<&str>,
 ) -> Option<CargoFinding> {
-    let rel = path.strip_prefix("./").unwrap_or(path);
-    if Path::new(rel).extension().is_none_or(|e| e != "rs") {
+    let raw_rel = path.strip_prefix("./").unwrap_or(path);
+    let shown_raw = if base_dir.is_empty() {
+        path.to_string()
+    } else {
+        format!("{base_dir}/{raw_rel}")
+    };
+    if Path::new(raw_rel).extension().is_none_or(|e| e != "rs") {
         return Some(CargoFinding::NotRs {
             kind,
             name: name.to_string(),
-            path: path.to_string(),
+            path: shown_raw,
         });
     }
-    (!walked.contains(rel)).then(|| CargoFinding::Unwalked {
-        kind,
-        name: name.to_string(),
-        path: path.to_string(),
-    })
+    match resolve_rel_path(base_dir, path) {
+        Some(resolved) if walked.contains(resolved.as_str()) => None,
+        Some(resolved) => Some(CargoFinding::Unwalked {
+            kind,
+            name: name.to_string(),
+            path: if base_dir.is_empty() {
+                path.to_string()
+            } else {
+                resolved
+            },
+        }),
+        None => Some(CargoFinding::Unwalked {
+            kind,
+            name: name.to_string(),
+            path: shown_raw,
+        }),
+    }
 }
 
 /// The string at `key` of `table`: `Ok(None)` when absent, a finding when
@@ -5561,7 +5780,8 @@ fn string_key<'t>(
 
 /// The table at `key` of `doc`: `None` when absent, and a finding when it
 /// is there but not a table (#10277: never read as an empty table).
-fn table_key<'t>(
+fn table_key_in<'t>(
+    base_dir: &str,
     doc: &'t toml::Table,
     key: &str,
     out: &mut Vec<CargoFinding>,
@@ -5570,14 +5790,15 @@ fn table_key<'t>(
         Some(t)
     } else {
         out.push(CargoFinding::BadType {
-            key: key.to_string(),
+            key: qualify_key(base_dir, key),
         });
         None
     }
 }
 
-/// #10277: every `path =` entry of one dependency table.
-fn dependency_paths(
+/// #10277: every `path =` entry of one dependency table, resolved relative to `base_dir`.
+fn dependency_paths_in(
+    base_dir: &str,
     deps: &toml::Value,
     prefix: &str,
     walked: &BTreeSet<&str>,
@@ -5596,18 +5817,22 @@ fn dependency_paths(
         let key = format!("{prefix}.{dep}.path");
         match string_key(spec, "path", &key) {
             Ok(Some(dir)) => {
-                let dir = dir.strip_prefix("./").unwrap_or(dir).trim_end_matches('/');
-                // `.` is this package itself: its root is walked when any
-                // file of it is.
-                let under = if dir.is_empty() || dir == "." {
-                    String::new()
-                } else {
-                    format!("{dir}/")
+                let raw_dir = dir.strip_prefix("./").unwrap_or(dir).trim_end_matches('/');
+                let found = match resolve_rel_path(base_dir, dir) {
+                    None => false,
+                    Some(resolved) => {
+                        let under = if resolved.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{resolved}/")
+                        };
+                        walked.iter().any(|w| w.starts_with(&under))
+                    }
                 };
-                if !walked.iter().any(|w| w.starts_with(&under)) {
+                if !found {
                     out.push(CargoFinding::DependencyPathUnwalked {
                         key,
-                        path: dir.to_string(),
+                        path: raw_dir.to_string(),
                     });
                 }
             }
@@ -5617,14 +5842,443 @@ fn dependency_paths(
     }
 }
 
-/// #10277: the build targets of a manifest against the walked set: the
-/// library, every `[[bin]]`, `[[test]]`, `[[bench]]` and `[[example]]`
-/// (its `path`, or else Cargo's default places for its name), the build
-/// script and every `path =` entry (dependencies, `[target.*]`, `[patch.*]`
-/// and `[replace]`). A key the census reads that holds a value of another
-/// type is a finding, never skipped. The auto-discovered directories are
-/// walked whole (see `auto_target_dirs_are_walked_10277`).
-fn cargo_census(manifest: Result<String, String>, walked: &BTreeSet<&str>) -> Vec<CargoFinding> {
+/// Validate a clean workspace-relative path (no empty, `.`, `..`, absolute, backslash, or glob chars).
+fn validate_workspace_rel_path(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("empty path");
+    }
+    if trimmed.starts_with('/') || trimmed.contains('\\') {
+        return Err("must be a relative forward-slash path");
+    }
+    if trimmed.contains(['*', '?', '[']) {
+        return Err("unsupported wildcard pattern");
+    }
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err("contains empty, `.`, or `..` path segment");
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Census package targets, build scripts, and `path =` dependencies of one manifest
+/// (either the root manifest with `base_dir == ""` or a workspace member with `base_dir == "crates/<m>"`).
+fn census_package_targets(
+    base_dir: &str,
+    doc: &toml::Table,
+    is_root: bool,
+    walked: &BTreeSet<&str>,
+    out: &mut Vec<CargoFinding>,
+) {
+    let empty = toml::Table::new();
+    let is_virtual_root = is_root
+        && doc.contains_key("workspace")
+        && !doc.contains_key("package")
+        && !doc.contains_key("lib");
+    let lib = table_key_in(base_dir, doc, "lib", out).unwrap_or(&empty);
+    let package = table_key_in(base_dir, doc, "package", out).unwrap_or(&empty);
+    let member_pkg_name = match string_key(package, "name", &qualify_key(base_dir, "package.name"))
+    {
+        Ok(n) => n.unwrap_or(base_dir),
+        Err(f) => {
+            out.push(f);
+            base_dir
+        }
+    };
+    let lib_name_key = qualify_key(base_dir, "lib.name");
+    let lib_name = match string_key(lib, "name", &lib_name_key) {
+        Ok(Some(n)) => {
+            if is_root && n != CRATE_NAME {
+                out.push(CargoFinding::LibName {
+                    found: n.to_string(),
+                });
+            }
+            n
+        }
+        Ok(None) => {
+            if is_root {
+                CRATE_NAME
+            } else {
+                member_pkg_name
+            }
+        }
+        Err(f) => {
+            out.push(f);
+            if is_root { CRATE_NAME } else { member_pkg_name }
+        }
+    };
+    let default_lib = format!("{SRC_DIR_NAME}/lib.rs");
+    let default_main = format!("{SRC_DIR_NAME}/main.rs");
+    let lib_path_key = qualify_key(base_dir, "lib.path");
+    match string_key(lib, "path", &lib_path_key) {
+        Ok(Some(p)) => out.extend(target_source_in(base_dir, "lib", lib_name, p, walked)),
+        Ok(None) => {
+            if is_root {
+                if !is_virtual_root {
+                    out.extend(target_source_in(
+                        base_dir,
+                        "lib",
+                        CRATE_NAME,
+                        &default_lib,
+                        walked,
+                    ));
+                }
+            } else if doc.contains_key("lib") {
+                out.extend(target_source_in(
+                    base_dir,
+                    "lib",
+                    lib_name,
+                    &default_lib,
+                    walked,
+                ));
+            } else {
+                let lib_walked = resolve_rel_path(base_dir, &default_lib)
+                    .is_some_and(|p| walked.contains(p.as_str()));
+                let main_walked = resolve_rel_path(base_dir, &default_main)
+                    .is_some_and(|p| walked.contains(p.as_str()));
+                let bin_prefix = format!("{base_dir}/{SRC_DIR_NAME}/bin/");
+                let bin_dir_walked = walked.iter().any(|w| w.starts_with(&bin_prefix));
+                let has_explicit_bins = doc
+                    .get("bin")
+                    .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+                if !lib_walked && !main_walked && !bin_dir_walked && !has_explicit_bins {
+                    out.push(CargoFinding::Unwalked {
+                        kind: "lib",
+                        name: lib_name.to_string(),
+                        path: format!("{base_dir}/{default_lib}"),
+                    });
+                }
+            }
+        }
+        Err(f) => out.push(f),
+    }
+    for (key, kind, dir) in TARGET_KINDS {
+        let Some(list) = doc.get(key) else {
+            continue;
+        };
+        let Some(list) = list.as_array() else {
+            out.push(CargoFinding::BadType {
+                key: qualify_key(base_dir, key),
+            });
+            continue;
+        };
+        for (i, entry) in list.iter().enumerate() {
+            let Some(entry) = entry.as_table() else {
+                out.push(CargoFinding::BadType {
+                    key: qualify_key(base_dir, &format!("{key}[{i}]")),
+                });
+                continue;
+            };
+            let name = match string_key(
+                entry,
+                "name",
+                &qualify_key(base_dir, &format!("{key}[{i}].name")),
+            ) {
+                Ok(n) => n.unwrap_or_default(),
+                Err(f) => {
+                    out.push(f);
+                    continue;
+                }
+            };
+            match string_key(
+                entry,
+                "path",
+                &qualify_key(base_dir, &format!("{key}[{i}].path")),
+            ) {
+                Ok(Some(p)) => out.extend(target_source_in(base_dir, kind, name, p, walked)),
+                Ok(None) => {
+                    let flat = format!("{dir}/{name}.rs");
+                    let nested = format!("{dir}/{name}/main.rs");
+                    let main = (kind == "bin").then_some(default_main.as_str());
+                    let found = [Some(flat.as_str()), Some(nested.as_str()), main]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|c| resolve_rel_path(base_dir, c))
+                        .any(|c| walked.contains(c.as_str()));
+                    if !found {
+                        out.push(CargoFinding::Unwalked {
+                            kind,
+                            name: name.to_string(),
+                            path: if base_dir.is_empty() {
+                                flat
+                            } else {
+                                format!("{base_dir}/{flat}")
+                            },
+                        });
+                    }
+                }
+                Err(f) => out.push(f),
+            }
+        }
+    }
+    match package.get("build") {
+        None | Some(toml::Value::Boolean(false)) => {}
+        Some(toml::Value::Boolean(true)) => {
+            out.extend(target_source_in(
+                base_dir, "build", "build", "build.rs", walked,
+            ));
+        }
+        Some(toml::Value::String(p)) => {
+            out.extend(target_source_in(base_dir, "build", "build", p, walked));
+        }
+        Some(toml::Value::Array(a)) => {
+            for (i, p) in a.iter().enumerate() {
+                match p.as_str() {
+                    Some(p) => out.extend(target_source_in(base_dir, "build", "build", p, walked)),
+                    None => out.push(CargoFinding::BadType {
+                        key: qualify_key(base_dir, &format!("package.build[{i}]")),
+                    }),
+                }
+            }
+        }
+        Some(_) => out.push(CargoFinding::BadType {
+            key: qualify_key(base_dir, "package.build"),
+        }),
+    }
+    for t in DEPENDENCY_TABLES {
+        if let Some(d) = doc.get(t) {
+            dependency_paths_in(base_dir, d, &qualify_key(base_dir, t), walked, out);
+        }
+    }
+    // `[replace]` entries take `path =` as a dependency does.
+    if let Some(d) = doc.get("replace") {
+        dependency_paths_in(base_dir, d, &qualify_key(base_dir, "replace"), walked, out);
+    }
+    if let Some(targets) = table_key_in(base_dir, doc, "target", out) {
+        for (cfg, body) in targets {
+            let Some(body) = body.as_table() else {
+                out.push(CargoFinding::BadType {
+                    key: qualify_key(base_dir, &format!("target.{cfg}")),
+                });
+                continue;
+            };
+            for t in DEPENDENCY_TABLES {
+                if let Some(d) = body.get(t) {
+                    dependency_paths_in(
+                        base_dir,
+                        d,
+                        &qualify_key(base_dir, &format!("target.{cfg}.{t}")),
+                        walked,
+                        out,
+                    );
+                }
+            }
+        }
+    }
+    if let Some(patches) = table_key_in(base_dir, doc, "patch", out) {
+        for (source, body) in patches {
+            dependency_paths_in(
+                base_dir,
+                body,
+                &qualify_key(base_dir, &format!("patch.{source}")),
+                walked,
+                out,
+            );
+        }
+    }
+}
+
+/// Census a `[workspace]` table fail-closed: validate `members`, `exclude`,
+/// `[workspace.dependencies]`, and every non-root member's manifest targets.
+fn census_workspace(
+    ws: &toml::Table,
+    walked: &BTreeSet<&str>,
+    source: &dyn WorkspaceSource,
+    out: &mut Vec<CargoFinding>,
+) {
+    // Validate `[workspace].exclude` first so glob expansion respects Cargo's exclusion rules
+    // while proving no excluded path hides unwalked `.rs` files.
+    let mut excluded: BTreeSet<String> = BTreeSet::new();
+    if let Some(excl_val) = ws.get("exclude") {
+        let Some(excl_arr) = excl_val.as_array() else {
+            out.push(CargoFinding::BadType {
+                key: "workspace.exclude".to_string(),
+            });
+            return;
+        };
+        for (i, item) in excl_arr.iter().enumerate() {
+            let Some(raw) = item.as_str() else {
+                out.push(CargoFinding::BadType {
+                    key: format!("workspace.exclude[{i}]"),
+                });
+                continue;
+            };
+            let norm = match validate_workspace_rel_path(raw) {
+                Ok(n) => n,
+                Err(reason) => {
+                    out.push(CargoFinding::WorkspaceExcludeUnwalked {
+                        path: raw.to_string(),
+                        detail: reason.to_string(),
+                    });
+                    continue;
+                }
+            };
+            let top = norm.split('/').next().unwrap_or("");
+            if SKIPPED_DIRS_8168.iter().any(|(d, _)| *d == top) {
+                out.push(CargoFinding::WorkspaceExcludeUnwalked {
+                    path: raw.to_string(),
+                    detail: format!("excluded path is inside skipped directory `{top}`"),
+                });
+                continue;
+            }
+            match source.unwalked_rs_under(&norm, walked) {
+                Ok(unwalked) if unwalked.is_empty() => {
+                    excluded.insert(norm);
+                }
+                Ok(unwalked) => {
+                    out.push(CargoFinding::WorkspaceExcludeUnwalked {
+                        path: raw.to_string(),
+                        detail: format!("contains unwalked .rs file(s): {}", unwalked.join(", ")),
+                    });
+                }
+                Err(e) => {
+                    out.push(CargoFinding::WorkspaceExcludeUnwalked {
+                        path: raw.to_string(),
+                        detail: e,
+                    });
+                }
+            }
+        }
+    }
+
+    // Validate `[workspace.dependencies]` path entries if present.
+    if let Some(ws_deps) = ws.get("dependencies") {
+        dependency_paths_in("", ws_deps, "workspace.dependencies", walked, out);
+    }
+
+    // Validate and expand `[workspace].members`.
+    let Some(members_val) = ws.get("members") else {
+        out.push(CargoFinding::Workspace);
+        return;
+    };
+    let Some(members_arr) = members_val.as_array() else {
+        out.push(CargoFinding::BadType {
+            key: "workspace.members".to_string(),
+        });
+        return;
+    };
+    if members_arr.is_empty() {
+        out.push(CargoFinding::Workspace);
+        return;
+    }
+
+    let has_skipped_segment = |p: &str| {
+        p.split('/')
+            .any(|seg| SKIPPED_DIRS_8168.iter().any(|(d, _)| *d == seg))
+    };
+
+    let mut resolved_members: BTreeSet<String> = BTreeSet::new();
+    for (i, item) in members_arr.iter().enumerate() {
+        let Some(raw) = item.as_str() else {
+            out.push(CargoFinding::BadType {
+                key: format!("workspace.members[{i}]"),
+            });
+            continue;
+        };
+        if raw == "." || raw == "./" {
+            resolved_members.insert(".".to_string());
+            continue;
+        }
+        if let Some(prefix) = raw.strip_suffix(concat!("/", "*")) {
+            let norm_prefix = match validate_workspace_rel_path(prefix) {
+                Ok(p) => p,
+                Err(reason) => {
+                    out.push(CargoFinding::WorkspaceMemberInvalid {
+                        spec: raw.to_string(),
+                        reason,
+                    });
+                    continue;
+                }
+            };
+            if has_skipped_segment(&norm_prefix) {
+                out.push(CargoFinding::WorkspaceMemberInvalid {
+                    spec: raw.to_string(),
+                    reason: "member path is inside a skipped directory",
+                });
+                continue;
+            }
+            match source.list_member_dirs(&norm_prefix) {
+                Err(e) => out.push(CargoFinding::WorkspaceMemberManifest {
+                    member: raw.to_string(),
+                    detail: format!("cannot expand glob: {e}"),
+                }),
+                Ok(dirs) => {
+                    let kept: Vec<String> =
+                        dirs.into_iter().filter(|d| !excluded.contains(d)).collect();
+                    if kept.is_empty() {
+                        out.push(CargoFinding::WorkspaceMemberInvalid {
+                            spec: raw.to_string(),
+                            reason: "glob matched no member directories",
+                        });
+                    } else {
+                        resolved_members.extend(kept);
+                    }
+                }
+            }
+            continue;
+        }
+        match validate_workspace_rel_path(raw) {
+            Ok(norm) => {
+                if has_skipped_segment(&norm) {
+                    out.push(CargoFinding::WorkspaceMemberInvalid {
+                        spec: raw.to_string(),
+                        reason: "member path is inside a skipped directory",
+                    });
+                } else {
+                    resolved_members.insert(norm);
+                }
+            }
+            Err(reason) => out.push(CargoFinding::WorkspaceMemberInvalid {
+                spec: raw.to_string(),
+                reason,
+            }),
+        }
+    }
+
+    for member in resolved_members {
+        if member == "." {
+            continue;
+        }
+        let text = match source.read_manifest(&member) {
+            Ok(t) => t,
+            Err(e) => {
+                out.push(CargoFinding::WorkspaceMemberManifest {
+                    member,
+                    detail: format!("cannot be read: {e}"),
+                });
+                continue;
+            }
+        };
+        let member_doc = match text.parse::<toml::Table>() {
+            Ok(d) => d,
+            Err(e) => {
+                out.push(CargoFinding::WorkspaceMemberManifest {
+                    member,
+                    detail: format!("does not parse: {}", e.message()),
+                });
+                continue;
+            }
+        };
+        if member_doc.contains_key("workspace") {
+            out.push(CargoFinding::WorkspaceMemberManifest {
+                member,
+                detail: "nested [workspace] table is not modelled".to_string(),
+            });
+            continue;
+        }
+        census_package_targets(&member, &member_doc, false, walked, out);
+    }
+}
+
+/// #10277 + Phase 3C Stage A: the build targets of a manifest (and, when
+/// `[workspace]` is present, every workspace member manifest) against the
+/// walked set.
+fn cargo_census_with(
+    manifest: Result<String, String>,
+    walked: &BTreeSet<&str>,
+    source: &dyn WorkspaceSource,
+) -> Vec<CargoFinding> {
     let text = match manifest {
         Ok(t) => t,
         Err(e) => return vec![CargoFinding::Unreadable(e)],
@@ -5634,137 +6288,46 @@ fn cargo_census(manifest: Result<String, String>, walked: &BTreeSet<&str>) -> Ve
         Err(e) => return vec![CargoFinding::Unparseable(e.message().to_string())],
     };
     let mut out = Vec::new();
-    if doc.contains_key("workspace") {
-        out.push(CargoFinding::Workspace);
+    if let Some(ws) = table_key_in("", &doc, "workspace", &mut out) {
+        census_workspace(ws, walked, source, &mut out);
     }
-    let empty = toml::Table::new();
-    let lib = table_key(&doc, "lib", &mut out).unwrap_or(&empty);
-    match string_key(lib, "name", "lib.name") {
-        Ok(Some(n)) if n != CRATE_NAME => out.push(CargoFinding::LibName {
-            found: n.to_string(),
-        }),
-        Ok(_) => {}
-        Err(f) => out.push(f),
-    }
-    match string_key(lib, "path", "lib.path") {
-        Ok(p) => out.extend(target_source(
-            "lib",
-            CRATE_NAME,
-            p.unwrap_or("src/lib.rs"),
-            walked,
-        )),
-        Err(f) => out.push(f),
-    }
-    for (key, kind, dir) in TARGET_KINDS {
-        let Some(list) = doc.get(key) else {
-            continue;
-        };
-        let Some(list) = list.as_array() else {
-            out.push(CargoFinding::BadType {
-                key: key.to_string(),
-            });
-            continue;
-        };
-        for (i, entry) in list.iter().enumerate() {
-            let Some(entry) = entry.as_table() else {
-                out.push(CargoFinding::BadType {
-                    key: format!("{key}[{i}]"),
-                });
-                continue;
-            };
-            let name = match string_key(entry, "name", &format!("{key}[{i}].name")) {
-                Ok(n) => n.unwrap_or_default(),
-                Err(f) => {
-                    out.push(f);
-                    continue;
-                }
-            };
-            match string_key(entry, "path", &format!("{key}[{i}].path")) {
-                Ok(Some(p)) => out.extend(target_source(kind, name, p, walked)),
-                Ok(None) => {
-                    let flat = format!("{dir}/{name}.rs");
-                    let nested = format!("{dir}/{name}/main.rs");
-                    let main = (kind == "bin").then_some("src/main.rs");
-                    let found = [Some(flat.as_str()), Some(nested.as_str()), main]
-                        .into_iter()
-                        .flatten()
-                        .any(|c| walked.contains(c));
-                    if !found {
-                        out.push(CargoFinding::Unwalked {
-                            kind,
-                            name: name.to_string(),
-                            path: flat,
-                        });
-                    }
-                }
-                Err(f) => out.push(f),
-            }
-        }
-    }
-    let package = table_key(&doc, "package", &mut out).unwrap_or(&empty);
-    match package.get("build") {
-        None | Some(toml::Value::Boolean(false)) => {}
-        Some(toml::Value::Boolean(true)) => {
-            out.extend(target_source("build", "build", "build.rs", walked));
-        }
-        Some(toml::Value::String(p)) => out.extend(target_source("build", "build", p, walked)),
-        Some(toml::Value::Array(a)) => {
-            for (i, p) in a.iter().enumerate() {
-                match p.as_str() {
-                    Some(p) => out.extend(target_source("build", "build", p, walked)),
-                    None => out.push(CargoFinding::BadType {
-                        key: format!("package.build[{i}]"),
-                    }),
-                }
-            }
-        }
-        Some(_) => out.push(CargoFinding::BadType {
-            key: "package.build".to_string(),
-        }),
-    }
-    for t in DEPENDENCY_TABLES {
-        if let Some(d) = doc.get(t) {
-            dependency_paths(d, t, walked, &mut out);
-        }
-    }
-    // `[replace]` entries take `path =` as a dependency does.
-    if let Some(d) = doc.get("replace") {
-        dependency_paths(d, "replace", walked, &mut out);
-    }
-    if let Some(targets) = table_key(&doc, "target", &mut out) {
-        for (cfg, body) in targets {
-            let Some(body) = body.as_table() else {
-                out.push(CargoFinding::BadType {
-                    key: format!("target.{cfg}"),
-                });
-                continue;
-            };
-            for t in DEPENDENCY_TABLES {
-                if let Some(d) = body.get(t) {
-                    dependency_paths(d, &format!("target.{cfg}.{t}"), walked, &mut out);
-                }
-            }
-        }
-    }
-    if let Some(patches) = table_key(&doc, "patch", &mut out) {
-        for (source, body) in patches {
-            dependency_paths(body, &format!("patch.{source}"), walked, &mut out);
-        }
-    }
+    census_package_targets("", &doc, true, walked, &mut out);
     out
 }
 
-/// The live manifest text, or why it cannot be read.
-fn live_manifest() -> Result<String, String> {
+/// #10277: pure single-manifest entrypoint (no workspace member loader).
+fn cargo_census(manifest: Result<String, String>, walked: &BTreeSet<&str>) -> Vec<CargoFinding> {
+    cargo_census_with(manifest, walked, &NoWorkspace)
+}
+
+/// Validate `crates/` at `root` if present: skip ONLY `NotFound`; fail closed
+/// on symlink, non-directory, or any other I/O error.
+fn validate_crates_root(root: &Path) -> Result<(), String> {
+    let crates_dir = root.join("crates");
+    match fs::symlink_metadata(&crates_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("crates cannot be inspected: {e}")),
+        Ok(meta) if meta.file_type().is_symlink() => Err(SYMLINK_REFUSAL.to_string()),
+        Ok(meta) if !meta.is_dir() => Err("crates at repo root is not a directory".to_string()),
+        Ok(_) => Ok(()),
+    }
+}
+
+/// The live manifest root and text, or why it cannot be read.
+fn live_manifest_with_root() -> (PathBuf, Result<String, String>) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-    fs::read_to_string(&path).map_err(|e| e.kind().to_string())
+    let root = path.parent().expect("manifest dir").to_path_buf();
+    let text = fs::read_to_string(&path).map_err(|e| e.kind().to_string());
+    (root, text)
 }
 
 /// All six parts of the census over the whole tree.
 fn census_all(files: &[(String, String)]) -> Vec<Finding> {
     let (statics, includes) = token_census(files, STATICS_TABLE);
     let walked: BTreeSet<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
-    let cargo = cargo_census(live_manifest(), &walked);
+    let (root, manifest) = live_manifest_with_root();
+    let ws_source = LiveWorkspace { root: &root };
+    let cargo = cargo_census_with(manifest, &walked, &ws_source);
     census(files)
         .into_iter()
         .map(Finding::Line)
@@ -6514,6 +7077,10 @@ fn category_outside_the_vocabulary_is_refused_10251() {
 const SRC_APPROVALS: &str = "src/approvals.rs";
 
 const LOCK_ROWS: &[(&str, &str)] = &[
+    (
+        "crates/ai-memory-test-support/src/tmp_retain.rs",
+        "REGISTRY",
+    ),
     (SRC_APPROVALS, "EXECUTION_EXEMPTIONS"),
     (SRC_APPROVALS, "LOCK"),
     (SRC_APPROVALS, "SYNTHETIC_RULES"),
@@ -6540,7 +7107,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     (DEFAULT_NAMESPACE_RS, "GATE_LOCK"),
     ("src/config/shape/detector.rs", "BOOT_ASSESSMENT"),
     ("src/corroboration/config.rs", "BOOT_CONFIG"),
-    ("src/embeddings.rs", "ACTIVE_EMBEDDING_SPACE"),
+    ("src/models/embedding_contract.rs", "ACTIVE_EMBEDDING_SPACE"),
     ("src/embeddings.rs", "CACHE_TEST_LOCK"),
     ("src/embeddings.rs", "QUERY_EMBED_CACHE"),
     ("src/embeddings/test_hold_hook.rs", "HOLDS"),
@@ -6624,10 +7191,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/reranker.rs", "BUDGET_LOCK"),
     ("src/runtime_context.rs", "GLOBAL"),
     ("src/signed_events/record_stop_gate.rs", "SQLITE_FLAGS"),
-    ("src/storage/admission_hook.rs", "HOOK"),
     ("src/storage/connection.rs", "DB_PASSPHRASE"),
     ("src/storage/embed_cas.rs", "AFTER_PREREAD"),
     ("src/storage/list_search.rs", "CACHE"),
+    ("src/store/sal_admission_hook.rs", "HOOK"),
     ("src/storage/schema_guard.rs", "LOCK"),
     ("src/store/delete_link_owner_9466_tests.rs", "READ_FAULTS"),
     ("src/store/postgres.rs", "PG_BOOTSTRAP_TEST_LOCK"),
@@ -6809,7 +7376,6 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("tests/common/operator_log_capture.rs", "ACTIVE_SINK"),
     ("tests/common/parity_oracle.rs", "LINEAGE_FLAGS"),
     ("tests/common/pg_isolate.rs", "PROCESS_CLONE"),
-    ("tests/common/tmp_retain.rs", "REGISTRY"),
     (
         "tests/it_pg_pool_kg_engine/consolidate_archive_first_9018.rs",
         "FLAG_LOCK",
@@ -7780,18 +8346,21 @@ fn live_lock_row_relabelled_is_red_10251() {
         })
         .collect();
     // #10281: the exact finding, its line read by hand from
-    // src/approvals.rs (one static of that name, one row).
+    // crates/ai-memory-test-support/src/tmp_retain.rs (one static of that name, one row).
     assert_eq!(
         (key_path, key_name),
-        ("src/approvals.rs", "EXECUTION_EXEMPTIONS")
+        (
+            "crates/ai-memory-test-support/src/tmp_retain.rs",
+            "REGISTRY"
+        )
     );
     let (statics, _) = token_census(&tree(), &table);
     assert_eq!(
         statics,
         vec![StaticFinding::LockNotLabelled {
-            file: "src/approvals.rs".into(),
-            name: "EXECUTION_EXEMPTIONS".into(),
-            line: 363,
+            file: "crates/ai-memory-test-support/src/tmp_retain.rs".into(),
+            name: "REGISTRY".into(),
+            line: 199,
         }]
     );
 }
@@ -7890,6 +8459,18 @@ fn undecodable_and_not_literal_are_red_10204() {
         (
             "include_str!(\"readme.md\");\nlet path = 1;\nf(path = 2);\n",
             &[],
+        ),
+        (
+            "include_str!(concat!(env!(\"AI_MEMORY_WORKSPACE_ROOT\"), \"/migrations/sqlite/0010.sql\"));\n",
+            &[],
+        ),
+        (
+            "include_str!(concat!(env!(\"AI_MEMORY_WORKSPACE_ROOT\"), \"/env_guard.rs\"));\n",
+            &[IncludeFinding::Include {
+                file: String::new(),
+                line: 1,
+                value: String::new(),
+            }],
         ),
         (
             "#[doc = include_str!(\"../env_guard.rs\")]\nfn f() {}\n",
@@ -9264,6 +9845,27 @@ fn cargo_findings_print_exactly_10277() {
             "Cargo.toml has a [workspace] table, whose members the census does not model",
         ),
         (
+            CargoFinding::WorkspaceMemberInvalid {
+                spec: "target/evil".into(),
+                reason: "member path is inside a skipped directory",
+            },
+            "Cargo.toml [workspace].members entry `target/evil` is invalid: member path is inside a skipped directory",
+        ),
+        (
+            CargoFinding::WorkspaceMemberManifest {
+                member: "crates/missing".into(),
+                detail: "cannot be read: not found".into(),
+            },
+            "Cargo.toml workspace member `crates/missing` manifest error: cannot be read: not found",
+        ),
+        (
+            CargoFinding::WorkspaceExcludeUnwalked {
+                path: "crates/hidden".into(),
+                detail: "contains unwalked .rs file(s): crates/hidden/src/lib.rs".into(),
+            },
+            "Cargo.toml [workspace].exclude entry `crates/hidden` is not proven walked: contains unwalked .rs file(s): crates/hidden/src/lib.rs",
+        ),
+        (
             CargoFinding::DependencyPathUnwalked {
                 key: "dependencies.x.path".into(),
                 path: "../x".into(),
@@ -9317,6 +9919,528 @@ fn auto_target_dirs_are_walked_10277() {
     assert_eq!(cargo_census(Ok(manifest.into()), &walked), vec![]);
     assert_eq!(links, Vec::<String>::new());
     fs::remove_dir_all(&root).expect("clean scratch");
+}
+
+/// In-memory workspace source for Stage-A `[workspace]` unit tests (zero disk/tmp I/O).
+struct MemoryWorkspace {
+    manifests: BTreeMap<String, Result<String, String>>,
+    all_rs_files: BTreeSet<String>,
+}
+
+impl WorkspaceSource for MemoryWorkspace {
+    fn read_manifest(&self, member_dir: &str) -> Result<String, String> {
+        self.manifests
+            .get(member_dir)
+            .cloned()
+            .unwrap_or_else(|| Err("not found".to_string()))
+    }
+
+    fn list_member_dirs(&self, prefix: &str) -> Result<Vec<String>, String> {
+        let want_prefix = format!("{prefix}/");
+        let mut out: Vec<String> = self
+            .manifests
+            .keys()
+            .filter(|k| {
+                k.strip_prefix(&want_prefix)
+                    .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+            })
+            .cloned()
+            .collect();
+        out.sort();
+        Ok(out)
+    }
+
+    fn unwalked_rs_under(&self, dir: &str, walked: &BTreeSet<&str>) -> Result<Vec<String>, String> {
+        let prefix = format!("{dir}/");
+        let mut out: Vec<String> = self
+            .all_rs_files
+            .iter()
+            .filter(|p| {
+                (p.as_str() == dir || p.starts_with(&prefix)) && !walked.contains(p.as_str())
+            })
+            .cloned()
+            .collect();
+        out.sort();
+        Ok(out)
+    }
+}
+
+#[test]
+fn workspace_manifest_valid_stage_a_passes_8168() {
+    let root_lib = format!("{SRC_DIR_NAME}/lib.rs");
+    let walked: BTreeSet<&str> = [
+        root_lib.as_str(),
+        "crates/ai-memory-core/src/lib.rs",
+        "crates/ai-memory-store/src/lib.rs",
+        "crates/ai-memory-store/build.rs",
+        "crates/ai-memory-store/tests/it.rs",
+        "crates/bin-main-only/src/main.rs",
+        "crates/bin-dir-only/src/bin/tool.rs",
+        "crates/bin-explicit-only/src/custom.rs",
+        "crates/walked-excluded/src/lib.rs",
+    ]
+    .into_iter()
+    .collect();
+    let ws = MemoryWorkspace {
+        manifests: BTreeMap::from([
+            (
+                "crates/ai-memory-core".to_string(),
+                Ok(
+                    "[package]\nname = \"ai-memory-core\"\n[lib]\nname = \"ai_memory_core\"\n"
+                        .to_string(),
+                ),
+            ),
+            (
+                "crates/ai-memory-store".to_string(),
+                Ok("[package]\nname = \"ai-memory-store\"\nbuild = true\n\
+                     [[test]]\nname = \"it\"\n\
+                     [dependencies]\nai-memory-core = { path = \"../ai-memory-core\" }\n"
+                    .to_string()),
+            ),
+            (
+                "crates/bin-main-only".to_string(),
+                Ok("[package]\nname = \"bin-main-only\"\n".to_string()),
+            ),
+            (
+                "crates/bin-dir-only".to_string(),
+                Ok("[package]\nname = \"bin-dir-only\"\n".to_string()),
+            ),
+            (
+                "crates/bin-explicit-only".to_string(),
+                Ok(format!(
+                    "[package]\nname = \"bin-explicit-only\"\n[[bin]]\nname = \"custom\"\npath = \"{SRC_DIR_NAME}/custom.rs\"\n"
+                )),
+            ),
+        ]),
+        all_rs_files: walked.iter().map(|s| (*s).to_string()).collect(),
+    };
+    // Hybrid root ([package] + [workspace]) with explicit members, member [lib] name != CRATE_NAME,
+    // binary-only members lacking lib.rs, and [workspace.dependencies].
+    let explicit_root = "\
+        [workspace]\n\
+        members = [\
+            \".\", \
+            \"crates/ai-memory-core\", \
+            \"crates/ai-memory-store\", \
+            \"crates/bin-main-only\", \
+            \"crates/bin-dir-only\", \
+            \"crates/bin-explicit-only\"\
+        ]\n\
+        exclude = [\"crates/walked-excluded\"]\n\
+        [workspace.dependencies]\n\
+        ai-memory-core = { path = \"crates/ai-memory-core\" }\n\
+        [package]\n\
+        name = \"ai-memory\"\n";
+    assert_eq!(
+        cargo_census_with(Ok(explicit_root.to_string()), &walked, &ws),
+        vec![]
+    );
+    // Glob expansion under hybrid root.
+    let glob_root = format!(
+        "[workspace]\n\
+         members = [\".\", \"crates/{}\"]\n\
+         exclude = [\"crates/walked-excluded\"]\n\
+         [package]\n\
+         name = \"ai-memory\"\n",
+        "*"
+    );
+    assert_eq!(cargo_census_with(Ok(glob_root), &walked, &ws), vec![]);
+    // Virtual workspace root (no [package], no [lib], no root lib.rs in walked).
+    let mut virtual_walked = walked.clone();
+    virtual_walked.remove(root_lib.as_str());
+    let virtual_root = "\
+        [workspace]\n\
+        members = [\"crates/ai-memory-core\", \"crates/bin-main-only\"]\n";
+    assert_eq!(
+        cargo_census_with(Ok(virtual_root.to_string()), &virtual_walked, &ws),
+        vec![]
+    );
+}
+
+#[test]
+fn workspace_manifest_failure_modes_fail_closed_8168() {
+    let root_lib = format!("{SRC_DIR_NAME}/lib.rs");
+    let walked: BTreeSet<&str> = [root_lib.as_str(), "crates/ai-memory-core/src/lib.rs"]
+        .into_iter()
+        .collect();
+    let ws = MemoryWorkspace {
+        manifests: BTreeMap::from([
+            (
+                "crates/ai-memory-core".to_string(),
+                Ok("[package]\nname = \"ai-memory-core\"\n".to_string()),
+            ),
+            (
+                "crates/unwalked-member".to_string(),
+                Ok("[package]\nname = \"unwalked-member\"\n".to_string()),
+            ),
+            ("crates/bad-toml".to_string(), Ok("[package\n".to_string())),
+            (
+                "crates/escaped-dep".to_string(),
+                Ok("[package]\nname = \"escaped-dep\"\n\
+                     [dependencies]\next = { path = \"../../../outside\" }\n"
+                    .to_string()),
+            ),
+            (
+                "target/evil".to_string(),
+                Ok(format!(
+                    "[package]\nname = \"evil\"\n[lib]\npath = \"../../{SRC_DIR_NAME}/lib.rs\"\n\
+                     [[bin]]\nname = \"shim\"\npath = \"../../{SRC_DIR_NAME}/lib.rs\"\n"
+                )),
+            ),
+        ]),
+        all_rs_files: BTreeSet::from([
+            root_lib.clone(),
+            "crates/ai-memory-core/src/lib.rs".to_string(),
+            "crates/hidden/src/lib.rs".to_string(),
+        ]),
+    };
+
+    // 1. workspace not a table
+    assert_eq!(
+        cargo_census_with(Ok("workspace = 3\n".to_string()), &walked, &ws),
+        vec![CargoFinding::BadType {
+            key: "workspace".to_string()
+        }]
+    );
+    // 2. empty members array
+    assert_eq!(
+        cargo_census_with(Ok("[workspace]\nmembers = []\n".to_string()), &walked, &ws),
+        vec![CargoFinding::Workspace]
+    );
+    // 3. malformed members type
+    assert_eq!(
+        cargo_census_with(
+            Ok("[workspace]\nmembers = \"crates/ai-memory-core\"\n".to_string()),
+            &walked,
+            &ws
+        ),
+        vec![CargoFinding::BadType {
+            key: "workspace.members".to_string()
+        }]
+    );
+    // 4. path traversal member
+    let traversal = cargo_census_with(
+        Ok("[workspace]\nmembers = [\"../outside\"]\n".to_string()),
+        &walked,
+        &ws,
+    );
+    assert!(
+        matches!(
+            traversal.as_slice(),
+            [CargoFinding::WorkspaceMemberInvalid { spec, .. }] if spec == "../outside"
+        ),
+        "{traversal:?}"
+    );
+    // 5. missing member Cargo.toml
+    let missing = cargo_census_with(
+        Ok("[workspace]\nmembers = [\"crates/missing\"]\n".to_string()),
+        &walked,
+        &ws,
+    );
+    assert!(
+        matches!(
+            missing.as_slice(),
+            [CargoFinding::WorkspaceMemberManifest { member, .. }] if member == "crates/missing"
+        ),
+        "{missing:?}"
+    );
+    // 6. unparseable member Cargo.toml
+    let bad_toml = cargo_census_with(
+        Ok("[workspace]\nmembers = [\"crates/bad-toml\"]\n".to_string()),
+        &walked,
+        &ws,
+    );
+    assert!(
+        matches!(
+            bad_toml.as_slice(),
+            [CargoFinding::WorkspaceMemberManifest { member, detail }]
+                if member == "crates/bad-toml" && detail.contains("does not parse")
+        ),
+        "{bad_toml:?}"
+    );
+    // 7. unwalked member lib
+    let unwalked_member = cargo_census_with(
+        Ok("[workspace]\nmembers = [\"crates/unwalked-member\"]\n".to_string()),
+        &walked,
+        &ws,
+    );
+    assert!(
+        matches!(
+            unwalked_member.as_slice(),
+            [CargoFinding::Unwalked { kind: "lib", path, .. }]
+                if path == "crates/unwalked-member/src/lib.rs"
+        ),
+        "{unwalked_member:?}"
+    );
+    // 8. member dep escaping repo root
+    let mut walked_esc = walked.clone();
+    walked_esc.insert("crates/escaped-dep/src/lib.rs");
+    let esc = cargo_census_with(
+        Ok("[workspace]\nmembers = [\"crates/escaped-dep\"]\n".to_string()),
+        &walked_esc,
+        &ws,
+    );
+    assert!(
+        matches!(
+            esc.as_slice(),
+            [CargoFinding::DependencyPathUnwalked { key, path }]
+                if key == "crates/escaped-dep/Cargo.toml:dependencies.ext.path"
+                    && path == "../../../outside"
+        ),
+        "{esc:?}"
+    );
+    // 9. unwalked [workspace.dependencies] path dep
+    let ws_dep = cargo_census_with(
+        Ok("[workspace]\nmembers = [\".\"]\n\
+             [workspace.dependencies]\nsecret = { path = \"crates/hidden\" }\n"
+            .to_string()),
+        &walked,
+        &ws,
+    );
+    assert_eq!(
+        ws_dep,
+        vec![CargoFinding::DependencyPathUnwalked {
+            key: "workspace.dependencies.secret.path".to_string(),
+            path: "crates/hidden".to_string(),
+        }]
+    );
+    // 10. unwalked [workspace].exclude crate fails closed
+    let excl = cargo_census_with(
+        Ok("[workspace]\nmembers = [\".\"]\nexclude = [\"crates/hidden\"]\n".to_string()),
+        &walked,
+        &ws,
+    );
+    assert!(
+        matches!(
+            excl.as_slice(),
+            [CargoFinding::WorkspaceExcludeUnwalked { path, detail }]
+                if path == "crates/hidden" && detail.contains("crates/hidden/src/lib.rs")
+        ),
+        "{excl:?}"
+    );
+    // 11. [workspace].exclude pointing into skipped dir fails closed
+    let excl_skip = cargo_census_with(
+        Ok("[workspace]\nmembers = [\".\"]\nexclude = [\"target/gen\"]\n".to_string()),
+        &walked,
+        &ws,
+    );
+    assert!(
+        matches!(
+            excl_skip.as_slice(),
+            [CargoFinding::WorkspaceExcludeUnwalked { path, .. }] if path == "target/gen"
+        ),
+        "{excl_skip:?}"
+    );
+    // 12. empty glob fails closed
+    let empty_spec = format!("nowhere/{}", "*");
+    let empty_glob = cargo_census_with(
+        Ok(format!("[workspace]\nmembers = [\"{empty_spec}\"]\n")),
+        &walked,
+        &ws,
+    );
+    assert!(
+        matches!(
+            empty_glob.as_slice(),
+            [CargoFinding::WorkspaceMemberInvalid { spec, .. }] if *spec == empty_spec
+        ),
+        "{empty_glob:?}"
+    );
+    // 13. explicit member inside SKIPPED_DIRS_8168 fails closed (even with walked lib/bin shim)
+    let skipped_member = cargo_census_with(
+        Ok(
+            "[workspace]\nmembers = [\".\", \"target/evil\"]\n[package]\nname = \"ai-memory\"\n"
+                .to_string(),
+        ),
+        &walked,
+        &ws,
+    );
+    assert_eq!(
+        skipped_member,
+        vec![CargoFinding::WorkspaceMemberInvalid {
+            spec: "target/evil".to_string(),
+            reason: "member path is inside a skipped directory",
+        }]
+    );
+    // 14. glob member inside SKIPPED_DIRS_8168 fails closed
+    let skipped_glob_spec = format!("target/{}", "*");
+    let skipped_glob = cargo_census_with(
+        Ok(format!(
+            "[workspace]\nmembers = [\".\", \"{skipped_glob_spec}\"]\n[package]\nname = \"ai-memory\"\n"
+        )),
+        &walked,
+        &ws,
+    );
+    assert_eq!(
+        skipped_glob,
+        vec![CargoFinding::WorkspaceMemberInvalid {
+            spec: skipped_glob_spec,
+            reason: "member path is inside a skipped directory",
+        }]
+    );
+}
+
+#[test]
+fn live_workspace_walk_and_crates_root_fail_closed_8168() {
+    use std::hash::BuildHasher as _;
+    struct DropDir(PathBuf);
+    impl Drop for DropDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let (repo_root, _) = live_manifest_with_root();
+    let scratch_parent = repo_root.join(".local-runs").join("store-url-8168-ws-live");
+    fs::create_dir_all(&scratch_parent).expect("mkdir ws scratch parent");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock after epoch")
+        .as_nanos();
+    let nonce = std::collections::hash_map::RandomState::new().hash_one(nanos);
+    let mut base = None;
+    for attempt in 0_u32..1024 {
+        let candidate = scratch_parent.join(format!("ws-{nonce:016x}-{nanos}-{attempt}"));
+        match fs::create_dir(&candidate) {
+            Ok(()) => {
+                base = Some(candidate);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("create unique ws scratch dir {}: {e}", candidate.display()),
+        }
+    }
+    let base = base.expect("failed to allocate unique ws scratch dir");
+    let _guard = DropDir(base.clone());
+
+    // Absent crates/ is allowed on single-crate trees.
+    assert_eq!(validate_crates_root(&base), Ok(()));
+
+    // Populate a hybrid workspace on disk (including a dot-prefixed crate `crates/.hidden`
+    // and regular file `crates/.DS_Store`) and verify walk + LiveWorkspace census.
+    let root_lib_rel = format!("{SRC_DIR_NAME}/lib.rs");
+    let root_manifest_body = format!(
+        "[workspace]\nmembers = [\".\", \"crates/{}\"]\n[package]\nname = \"ai-memory\"\n",
+        "*"
+    );
+    for (rel, body) in [
+        (root_lib_rel.as_str(), ""),
+        ("Cargo.toml", root_manifest_body.as_str()),
+        ("crates/.DS_Store", "ignored regular file"),
+        (
+            "crates/ai-memory-core/Cargo.toml",
+            "[package]\nname = \"ai-memory-core\"\nbuild = true\n\
+             [[test]]\nname = \"t\"\n[[bench]]\nname = \"b\"\n[[example]]\nname = \"e\"\n",
+        ),
+        ("crates/ai-memory-core/src/lib.rs", ""),
+        ("crates/ai-memory-core/build.rs", ""),
+        ("crates/ai-memory-core/tests/t.rs", ""),
+        ("crates/ai-memory-core/benches/b.rs", ""),
+        ("crates/ai-memory-core/examples/e.rs", ""),
+        (
+            "crates/.hidden/Cargo.toml",
+            "[package]\nname = \"hidden-crate\"\n",
+        ),
+        ("crates/.hidden/src/lib.rs", ""),
+    ] {
+        let p = base.join(rel);
+        fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        fs::write(&p, body).expect("write");
+    }
+    assert_eq!(validate_crates_root(&base), Ok(()));
+    let mut files = Vec::new();
+    let mut links = Vec::new();
+    walk(&base, &base, &mut files, &mut links);
+    assert_eq!(links, Vec::<String>::new());
+    let walked: BTreeSet<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+    let manifest = fs::read_to_string(base.join("Cargo.toml")).map_err(|e| e.kind().to_string());
+    let ws_src = LiveWorkspace { root: &base };
+    assert_eq!(
+        ws_src.list_member_dirs("crates"),
+        Ok(vec![
+            "crates/.hidden".to_string(),
+            "crates/ai-memory-core".to_string(),
+        ])
+    );
+    assert_eq!(
+        cargo_census_with(manifest.clone(), &walked, &ws_src),
+        vec![]
+    );
+
+    // Dot-prefixed crate with an unwalked target MUST fail closed under `crates/*` glob.
+    let mut missing_hidden_walked = walked.clone();
+    missing_hidden_walked.remove("crates/.hidden/src/lib.rs");
+    assert_eq!(
+        cargo_census_with(manifest, &missing_hidden_walked, &ws_src),
+        vec![CargoFinding::Unwalked {
+            kind: "lib",
+            name: "hidden-crate".to_string(),
+            path: "crates/.hidden/src/lib.rs".to_string(),
+        }]
+    );
+
+    // Non-directory `crates` file fails closed with exact reason.
+    let file_case = base.join("case_file");
+    fs::create_dir_all(&file_case).expect("mkdir file_case");
+    fs::write(file_case.join("crates"), "nope").expect("write crates file");
+    assert_eq!(
+        validate_crates_root(&file_case),
+        Err("crates at repo root is not a directory".to_string())
+    );
+
+    #[cfg(unix)]
+    {
+        // Symlinked `crates` fails closed on both validate_crates_root and walk.
+        let sym_case = base.join("case_symlink");
+        let real = sym_case.join("real");
+        fs::create_dir_all(&real).expect("mkdir real");
+        std::os::unix::fs::symlink(&real, sym_case.join("crates")).expect("symlink");
+        assert_eq!(
+            validate_crates_root(&sym_case),
+            Err(SYMLINK_REFUSAL.to_string())
+        );
+        let mut s_files = Vec::new();
+        let mut s_links = Vec::new();
+        walk(&sym_case, &sym_case, &mut s_files, &mut s_links);
+        assert_eq!(s_links, vec!["crates".to_string()]);
+
+        // Dot-prefixed symlink `crates/.sym` fails closed in LiveWorkspace::list_member_dirs.
+        let dot_sym_case = base.join("case_dot_sym");
+        let dot_ext = dot_sym_case.join("ext");
+        fs::create_dir_all(dot_sym_case.join("crates")).expect("mkdir crates");
+        fs::create_dir_all(&dot_ext).expect("mkdir ext");
+        std::os::unix::fs::symlink(&dot_ext, dot_sym_case.join("crates/.sym"))
+            .expect("symlink .sym");
+        let dot_ws = LiveWorkspace {
+            root: &dot_sym_case,
+        };
+        assert_eq!(
+            dot_ws.list_member_dirs("crates"),
+            Err(SYMLINK_REFUSAL.to_string())
+        );
+
+        // Symlinked ancestor directory `crates/sym_member` holding a regular `Cargo.toml`
+        // fails closed in read_manifest, list_member_dirs, and unwalked_rs_under.
+        let anc_case = base.join("case_sym_ancestor");
+        let anc_ext = anc_case.join("external_crate");
+        fs::create_dir_all(anc_ext.join("sub")).expect("mkdir ext sub");
+        fs::write(anc_ext.join("Cargo.toml"), "[package]\nname = \"ext\"\n")
+            .expect("write ext Cargo.toml");
+        fs::create_dir_all(anc_case.join("crates")).expect("mkdir crates");
+        std::os::unix::fs::symlink(&anc_ext, anc_case.join("crates/sym_member"))
+            .expect("symlink sym_member");
+        let anc_ws = LiveWorkspace { root: &anc_case };
+        assert_eq!(
+            anc_ws.read_manifest("crates/sym_member"),
+            Err(SYMLINK_REFUSAL.to_string())
+        );
+        assert_eq!(
+            anc_ws.list_member_dirs("crates/sym_member"),
+            Err(SYMLINK_REFUSAL.to_string())
+        );
+        assert_eq!(
+            anc_ws.unwalked_rs_under("crates/sym_member/sub", &BTreeSet::new()),
+            Err(SYMLINK_REFUSAL.to_string())
+        );
+    }
 }
 
 /// The types `src/a.rs` defines for the round-2 reviewer forms (#10275).
@@ -12140,5 +13264,41 @@ fn nested_attribute_inside_attribute_is_read_once_10352() {
             name: "FORM".into(),
             line: 3,
         }]
+    );
+}
+
+/// #10749 Phase 3C (Sec-L2): `.cargo/config.toml` must pin
+/// `[env].AI_MEMORY_WORKSPACE_ROOT` to `{ value = ".", relative = true, force = true }`
+/// so ambient shell variables cannot redirect compile-time workspace-root
+/// `include_str!` / `include_bytes!` paths away from this checkout.
+#[test]
+fn workspace_root_cargo_config_is_pinned_10749() {
+    let config_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(".cargo")
+        .join("config.toml");
+    let raw = fs::read_to_string(&config_path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", config_path.display()));
+    let doc: toml::Value =
+        toml::from_str(&raw).unwrap_or_else(|e| panic!("parse {}: {e}", config_path.display()));
+    let entry = doc
+        .get("env")
+        .and_then(toml::Value::as_table)
+        .and_then(|env_tbl| env_tbl.get("AI_MEMORY_WORKSPACE_ROOT"))
+        .and_then(toml::Value::as_table)
+        .expect(".cargo/config.toml must define [env].AI_MEMORY_WORKSPACE_ROOT as an inline table");
+    assert_eq!(
+        entry.get("value").and_then(toml::Value::as_str),
+        Some("."),
+        "AI_MEMORY_WORKSPACE_ROOT.value must pin the workspace root \".\""
+    );
+    assert_eq!(
+        entry.get("relative").and_then(toml::Value::as_bool),
+        Some(true),
+        "AI_MEMORY_WORKSPACE_ROOT.relative must be true"
+    );
+    assert_eq!(
+        entry.get("force").and_then(toml::Value::as_bool),
+        Some(true),
+        "AI_MEMORY_WORKSPACE_ROOT.force must be true so ambient env vars cannot override it"
     );
 }

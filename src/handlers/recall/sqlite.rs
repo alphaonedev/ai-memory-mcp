@@ -291,8 +291,11 @@ pub(super) async fn execute_sqlite_recall(
             // v0.7.0 Form 4 (issue #757) — fact-provenance post-filter.
             // Stage (c) — these post-filters run on OWNED Memory rows;
             // no DB connection needed. The lock is already dropped.
-            let r =
-                crate::cli::recall::apply_form4_recall_filters(r, has_citations, source_uri_prefix);
+            let r = crate::models::recall_filters::apply_form4_recall_filters(
+                r,
+                has_citations,
+                source_uri_prefix,
+            );
             // #1691 — cross-encoder rerank on the hybrid path (sqlite),
             // mirroring the MCP recall pipeline (crate::mcp::tools::recall).
             // See [`maybe_apply_rerank_on_blocking_pool`]; closes the prior n23

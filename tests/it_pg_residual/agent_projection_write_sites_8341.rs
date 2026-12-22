@@ -123,7 +123,7 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("storage/forget_erase.rs", "forget_scrub_cid_genesis", 1),
     ("storage/federation_merge.rs", "overwrite_full_row_by_id", 1),
     ("storage/row_decode.rs", "reconcile_envelope_owner", 1),
-    ("storage/embeddings_space.rs", "reown", 1),
+    ("storage/embeddings_space.rs", "reown_in_tx", 1),
     (
         "storage/archive_restore.rs",
         "restore_archived_for_caller",

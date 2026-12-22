@@ -339,9 +339,10 @@ mod tests {
         // `federation.credential_renewed` row in the signed_events
         // audit chain, attributed to the credential's subject id.
         let conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(include_str!(
-            "../../../migrations/sqlite/0020_v07_signed_events.sql"
-        ))
+        conn.execute_batch(include_str!(concat!(
+            env!("AI_MEMORY_WORKSPACE_ROOT"),
+            "/migrations/sqlite/0020_v07_signed_events.sql"
+        )))
         .expect("apply signed_events migration");
         let issued = 1_900_000_000;
         let cred = cred_at(issued);

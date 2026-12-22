@@ -148,8 +148,13 @@ pub(super) fn persist_notify(
     }
     // #4359 — also charge the per-sender aggregate row so a flood to many
     // DISTINCT recipients is bound, not only a flood to one.
-    crate::quotas::check_and_record_notify(conn, sender, &mem.namespace, payload_bytes)
-        .map_err(|e| crate::mcp::error_text::log_foreign("check_and_record", e))?;
+    crate::storage::quotas_sqlite::check_and_record_notify(
+        conn,
+        sender,
+        &mem.namespace,
+        payload_bytes,
+    )
+    .map_err(|e| crate::mcp::error_text::log_foreign("check_and_record", e))?;
 
     // #3639 — refuse-on-conflict: an inbox delivery must NEVER merge into an
     // existing row (the minted title makes a collision practically

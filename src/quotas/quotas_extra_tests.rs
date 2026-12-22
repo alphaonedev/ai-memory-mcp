@@ -7,6 +7,7 @@ use rusqlite::params;
 
 use super::quotas_tests::fresh_db;
 use super::*;
+use crate::storage::quotas_sqlite::*;
 
 #[test]
 fn refund_op_memory_decrements_counters_saturating_to_zero() {

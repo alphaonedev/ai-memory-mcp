@@ -37,6 +37,14 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "70adc99f23bb7c88dd521256785a4027",
         "12bea16fbb0d7e66d9b46d1e802185ba",
     ]),
+    ("crates/ai-memory-test-support/src/proptest_guard.rs", &[
+        "9a4c9e04fdce166621b29519f488e7dc",
+        "4818fc4cffeac73eda4d82c668a39b46",
+        "15aa92fc63ce8ea55595460ab609b530",
+    ]),
+    ("crates/ai-memory-test-support/src/tmp_retain.rs", &[
+        "04ab50fc5e185fd5d8c00927d7aafd8a",
+    ]),
     ("examples/atomise_roundtrip.rs", &[
         "55de24bb4a4578ded8b946683a3c9ced",
         "4c4d29d1d5a5c8ad154d6cb8913d9292",
@@ -75,7 +83,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "77db6a75783e4d07a78325d14c379f22",
         "77db6a75783e4d07a78325d14c379f22",
         "705a28be98461bff822ab9101b77e233",
-        "925bfcb4e2873721ef728c74328ac8f0",
+        "c873f0e713ace6983e71c15937425667",
     ]),
     ("src/audit.rs", &[
         "6dbe8ff0a756dcab03bfe95afa473941",
@@ -221,8 +229,8 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "277cb88b5619be46763ed89253aa14f0",
     ]),
     ("src/cli/identity/succession_txn_10141_tests.rs", &[
-        "5441cd2e1e85789faa5711caebe1fc5c",
-        "5441cd2e1e85789faa5711caebe1fc5c",
+        "9cdf97cd4997bb85fd764686a70e3674",
+        "9cdf97cd4997bb85fd764686a70e3674",
     ]),
     ("src/cli/install/apply_tests.rs", &[
         "23209e694abed853b0c90e7aa8e0dad5",
@@ -911,9 +919,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "5f7e99f76302dac6358a94aefbb48707",
         "275084ba3c0f37c3f918b3032a5207ec",
     ]),
-    ("src/hnsw/config.rs", &[
-        "f04968adc603a99417d3daeb10bfc257",
-    ]),
     ("src/hooks/config.rs", &[
         "67cfb8ecd7994c6f381a72535c5afbf4",
     ]),
@@ -1068,6 +1073,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "7a8aad68eb2ae0fb4500fb69e347ea86",
         "7a8aad68eb2ae0fb4500fb69e347ea86",
         "705a28be98461bff822ab9101b77e233",
+        "efd232e7a2b780d012c31a936396fbe8",
         "efd232e7a2b780d012c31a936396fbe8",
     ]),
     ("src/identity/session_signer_tests.rs", &[
@@ -1248,7 +1254,25 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "e16ab3d1e306cff5653e96341b78de2e",
     ]),
     ("src/mcp/tools/store/forward_key_daemon_9367_tests.rs", &[
-        "f8c8dd8bd3e82e4cbca835196418bae8",
+        "29cf5f88aa9b100dbc760a3813bcfab1",
+    ]),
+    ("src/models/embedding_contract.rs", &[
+        "f04968adc603a99417d3daeb10bfc257",
+    ]),
+    ("src/models/fs_durability.rs", &[
+        "11457fa537c1555fb41dc524b5c3b099",
+        "11457fa537c1555fb41dc524b5c3b099",
+        "6b79bd268752784fca98840811523119",
+        "6b79bd268752784fca98840811523119",
+        "6b79bd268752784fca98840811523119",
+        "52b0b2d8977e23e9f8bae9df626627bb",
+        "52b0b2d8977e23e9f8bae9df626627bb",
+        "52b0b2d8977e23e9f8bae9df626627bb",
+        "52b0b2d8977e23e9f8bae9df626627bb",
+        "f99797a55da09a0a94cb5d4acb6d93f8",
+        "f99797a55da09a0a94cb5d4acb6d93f8",
+        "0a63a026782f9f27215261fb4d6648ec",
+        "29e20245f33036553a5bc7ba7bab40da",
     ]),
     ("src/recover/durability.rs", &[
         "b56a25524f25de5591d2212ef4f4baa0",
@@ -1336,7 +1360,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "8a9647c44c7260001795a62b34e0f00d",
     ]),
     ("src/storage/schema_guard.rs", &[
-        "ceabe664c43fefbf899ffa4843d0d68f",
         "2a1623f748fa98057d854d9296c93d2c",
         "2a1623f748fa98057d854d9296c93d2c",
         "56f1504e5da97bba74c9837114eb1501",
@@ -1352,20 +1375,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "a8c47d4257bbb61d44bf7645fe0d0e45",
         "15391f51b0ba7e0ac495d5124aded50a",
         "15391f51b0ba7e0ac495d5124aded50a",
-    ]),
-    ("src/storage/snapshot_file.rs", &[
-        "11457fa537c1555fb41dc524b5c3b099",
-        "11457fa537c1555fb41dc524b5c3b099",
-        "6b79bd268752784fca98840811523119",
-        "6b79bd268752784fca98840811523119",
-        "6b79bd268752784fca98840811523119",
-        "52b0b2d8977e23e9f8bae9df626627bb",
-        "52b0b2d8977e23e9f8bae9df626627bb",
-        "52b0b2d8977e23e9f8bae9df626627bb",
-        "52b0b2d8977e23e9f8bae9df626627bb",
-        "f99797a55da09a0a94cb5d4acb6d93f8",
-        "f99797a55da09a0a94cb5d4acb6d93f8",
-        "29e20245f33036553a5bc7ba7bab40da",
     ]),
     ("src/storage/snapshot_nofollow_8950_r1_tests.rs", &[
         "7a1c9aec7a567fdf3135da6bac458ca6",
@@ -1627,11 +1636,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("tests/common/pg_isolate.rs", &[
         "6038bc5b9654cf2338ee1af29ff8105e",
     ]),
-    ("tests/common/proptest_guard.rs", &[
-        "9a4c9e04fdce166621b29519f488e7dc",
-        "4818fc4cffeac73eda4d82c668a39b46",
-        "15aa92fc63ce8ea55595460ab609b530",
-    ]),
     ("tests/common/short_sock.rs", &[
         "03226bb38ddffcc8eda3eb9bbe0dc353",
         "03226bb38ddffcc8eda3eb9bbe0dc353",
@@ -1651,9 +1655,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "528f131096ce2fd1600af2fd7543f1f6",
         "6f552fe625a0ca10c14bf2c2973af4f0",
         "e96d4508328d23dd598677ff1b779cd2",
-    ]),
-    ("tests/common/tmp_retain.rs", &[
-        "04ab50fc5e185fd5d8c00927d7aafd8a",
     ]),
     ("tests/hf_cache_staged_3788.rs", &[
         "9d48cb10a0df0c9e4432f1cd34d39a6d",
@@ -1787,7 +1788,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("tests/it_pg_pool_core/store_url_env_guard_8168.rs", &[
         "316e9eac0e8ff889bf1a3715f917ffec",
         "316e9eac0e8ff889bf1a3715f917ffec",
-        "fe4018e733a9f111665029a946dd5a24",
+        "ff037c2d992b6521151f68469bb0eafa",
     ]),
     ("tests/it_pg_pool_core/store_url_fail_closed_2679.rs", &[
         "03226bb38ddffcc8eda3eb9bbe0dc353",
@@ -2755,8 +2756,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("tests/it_sqlite_a2a_coord/signed_events_domain_cutoff_10074.rs", &[
         "03226bb38ddffcc8eda3eb9bbe0dc353",
         "03226bb38ddffcc8eda3eb9bbe0dc353",
-        "1906cd197b42041da0342ca066cb5c51",
-        "98a7c1beb64b1f02e1c05fc280bd9693",
+        "767f82032df6099c59b7657cd606c7c0",
+        "e96d4508328d23dd598677ff1b779cd2",
+        "a0d13d623881a1b8084b212d3a482597",
+        "bda7f6f40f95bb16d6574d848090c105",
     ]),
     ("tests/it_sqlite_a2a_coord/signed_events_fresh_store_signs_3354.rs", &[
         "370049616cde8cf3c85d0d272b19a5f7",

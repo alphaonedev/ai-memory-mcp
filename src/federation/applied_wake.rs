@@ -36,7 +36,7 @@
 //!
 //! # What the wake carries
 //!
-//! Exactly what [`crate::write_events::agent_notified_wake`] carries for a
+//! Exactly what [`crate::store::sal_notify_hooks::emit_agent_notified_wake`] carries for a
 //! local notify: recipient, row id, namespace, sender and a DIGEST of the
 //! body. The body itself is only handed over to be digested, so the #3578
 //! content boundary holds by construction. The sender is the author recorded
@@ -114,7 +114,7 @@ fn wake_for<'a>(
     pre: &PreApply,
     inbound: &'a Memory,
     post: &'a Memory,
-) -> Option<crate::write_events::AgentNotified<'a>> {
+) -> Option<crate::models::agent_notified::AgentNotified<'a>> {
     if !post.lifecycle_state.is_recall_visible() || !is_inbox_notify(post) {
         return None;
     }
@@ -127,7 +127,7 @@ fn wake_for<'a>(
         .get(crate::META_KEY_AGENT_ID)
         .and_then(serde_json::Value::as_str)
         .filter(|sender| crate::validate::validate_agent_id(sender).is_ok())?;
-    Some(crate::write_events::AgentNotified {
+    Some(crate::models::agent_notified::AgentNotified {
         recipient_agent_id: recipient,
         sender_agent_id: sender,
         inbox_row_id: &post.id,
@@ -139,7 +139,7 @@ fn wake_for<'a>(
 /// Publish the wake an applied row earns, if any.
 fn publish(pre: &PreApply, inbound: &Memory, post: &Memory) {
     if let Some(event) = wake_for(pre, inbound, post) {
-        crate::write_events::agent_notified_wake(&event);
+        crate::store::sal_notify_hooks::emit_agent_notified_wake(&event);
     }
 }
 

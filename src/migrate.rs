@@ -59,6 +59,7 @@ mod migrate_tests;
 
 pub use allowlist::{MIGRATE_COPIED_TABLES, MIGRATE_OMITTED_TABLES_ALLOWLIST};
 #[cfg(feature = "sal-postgres")]
+#[allow(unused_imports)] // Preserve pre-move pub(crate) visibility on migrate root
 pub(crate) use allowlist::{TABLE_ATTESTED_WRITE_LEDGER, TABLE_PENDING_ACTIONS};
 pub(crate) use store_open::unrecognised_store_url;
 pub use store_open::{open_source_store, open_store};
@@ -301,7 +302,7 @@ async fn run(
                             false
                         }
                     };
-                    if !crate::portability::atom_columns::written_row_takes_entry(
+                    if !crate::store::sal_portability_dto::written_row_takes_entry(
                         before_same,
                         before_all_null,
                         after_same,
@@ -353,7 +354,7 @@ async fn run(
                     // Nothing to apply: no landed row carries a column, or
                     // each one that does keeps its own (F3a).
                 } else if let Err(refused) =
-                    crate::portability::atom_columns::check_merged(&entries, &merged_ids)
+                    crate::store::sal_portability_dto::check_merged(&entries, &merged_ids)
                 {
                     report.errors.push(format!(
                         "atomisation columns not applied: {}",
@@ -660,9 +661,8 @@ async fn phase_links(
     links: &[crate::models::MemoryLink],
     report: &mut MigrationReport,
 ) {
-    use crate::portability::link_restore::{
-        LinkAdmission, LinkRestoreGates, LinkRestoreOutcome, cap_link_warnings,
-    };
+    use crate::store::sal_portability_dto::{LINK_SUPPRESSED, cap_link_warnings};
+    use crate::store::{LinkAdmission, LinkRestoreGates, LinkRestoreOutcome};
     let mut tally = LinkAdmission::default();
     let mut warnings = Vec::new();
     for link in links {
@@ -685,10 +685,9 @@ async fn phase_links(
             Ok(LinkRestoreOutcome::AlreadyPresent) => report.links_skipped += 1,
             Ok(LinkRestoreOutcome::ConflictKept) => report.links_conflict_kept += 1,
             Ok(LinkRestoreOutcome::ForgedSkipped) => report.links_attest_forged_skipped += 1,
-            Ok(LinkRestoreOutcome::Suppressed) => report.errors.push(format!(
-                "write link {name} not applied: {}",
-                crate::portability::link_restore::LINK_SUPPRESSED
-            )),
+            Ok(LinkRestoreOutcome::Suppressed) => report
+                .errors
+                .push(format!("write link {name} not applied: {LINK_SUPPRESSED}")),
             Ok(LinkRestoreOutcome::Refused(reason)) => report
                 .errors
                 .push(format!("write link {name} refused: {reason}")),

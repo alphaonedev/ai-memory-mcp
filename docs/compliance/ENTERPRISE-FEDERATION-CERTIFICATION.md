@@ -2540,3 +2540,31 @@ ruling, ratified under adversarial review.
 ### Amendment 2026-12-21
 
 - path: src/checkpoints/reserved_kind.rs
+
+### Amendment 2026-12-21
+
+- path: src/federation/identity/renewal.rs
+
+### Amendment 2026-12-21
+
+- path: src/federation/erasure_outbox.rs
+- path: src/federation/identity/chain.rs
+- path: src/federation/identity/credential.rs
+- path: src/federation/push_lanes.rs
+- path: src/federation/tests/config_and_mtls.rs
+
+### Amendment 2026-12-21
+
+- id: AI_MEMORY_FED_DLQ_DEPTH_WARN_THRESHOLD
+- path: src/federation/push_dlq/replay.rs
+- path: src/federation/sync/broadcast_memory.rs
+- path: src/handlers/federation_receive/push_coordination.rs
+- path: src/handlers/federation_receive/push_memories.rs
+- path: src/handlers/federation_receive/push_mutations.rs
+- path: src/handlers/federation_signing_check/push_governance.rs
+- path: src/handlers/federation_signing_check/push_graph.rs
+- path: src/handlers/federation_signing_check/push_memories.rs
+
+### Amendment 2026-12-21
+
+- path: src/federation/applied_wake.rs

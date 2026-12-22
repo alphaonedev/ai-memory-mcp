@@ -19,7 +19,48 @@ use crate::hnsw;
 use crate::hnsw::VectorIndex;
 use crate::llm;
 use crate::store_url::{is_postgres_url, resolve_store_url};
-use crate::url_display::db_path_display;
+
+const M_UNHONOURED_MODEL: &str = "#2972: [embeddings].model is not constructible in this binary; substituting the tier preset. daemon/mcp will not honour the configured id (doctor and reembed already surface this; this WARN is the boot-path copy so a silent substitution cannot hide behind those CLIs)";
+const M_EC_A: &str = "embedder: using configured model ";
+const M_EC_B: &str = " from ";
+const M_EC_C: &str = " (tier-preset would have been ";
+const M_EF_A: &str = "embedder: configured model ";
+const M_EF_B: &str = " (from ";
+const M_EF_C: &str = ") is not constructible by the daemon embedder (supported: nomic-embed-text-v1.5, all-MiniLM-L6-v2); falling back to tier-preset ";
+const M_ED_A: &str = "embedder disabled — tier=";
+const M_ED_B: &str = " keyword-only (FTS5); semantic recall not wired";
+const M_B: &str = " backend=";
+const M_T: &str = " target=";
+const M_M: &str = " mode=";
+const M_R: &str = "); ";
+const M_MD: &str = " model=";
+const M_SR: &str = " source=";
+const M_KS: &str = " key_source=";
+const M_E1: &str = "embedder DISABLED by inference-plane egress gate (tier=";
+const M_E2: &str = " — semantic recall degrades to keyword (#1963/#3822)";
+const M_D1: &str = "embedder loaded (";
+const M_D2: &str = ", dim=";
+const M_D3: &str = ", dim source: ";
+const M_D4: &str = ") — tier=";
+const M_D5: &str = " semantic recall enabled";
+const M_EL_ERR_A: &str = "EMBEDDER LOAD FAILED — tier=";
+const M_EL_ERR_B: &str = " requested semantic features, but embedder init errored: ";
+const M_EL_ERR_C: &str = ". Semantic recall DEGRADED to keyword (#1593/#1598 fail-closed; the chat LLM client is NEVER reused for embeddings). Semantic recall, sync_push embedding refresh (#322), and HNSW index will be NO-OPS. For local backends check network egress to HuggingFace Hub + available memory for model weights; for API backends check the resolved base URL / API key (`ai-memory doctor`). To force keyword-only explicitly (silences this error), set `tier = \"keyword\"` in config.toml.";
+const M_LLM_OFF_A: &str = "L5: llm client disabled — tier=";
+const M_LLM_OFF_B: &str = " has no llm_model preset AND no operator LLM config; set AI_MEMORY_LLM_BACKEND or [llm] section to enable";
+const M_G1: &str = "L5: LLM client DISABLED by inference-plane egress gate (tier=";
+const M_G2: &str = " (#1963/#3822)";
+const M_L1: &str = "L5: llm client ready — tier=";
+const M_L2: &str =
+    " — auto_tag/expand_query/contradiction-detection/reflection hooks armed (#1146 resolver path)";
+const M_N1: &str = "L5: llm client disabled — resolver returned no client (tier=";
+const M_N2: &str = "); LLM-powered hooks are no-ops";
+const M_I1: &str = "L5: llm client init failed (tier=";
+const M_I2: &str = "); LLM-powered hooks are no-ops: ";
+const M_HNSW_EMPTY: &str =
+    "HNSW boot warm-up: no stored embeddings — index starts empty (#1579 B3)";
+const M_HNSW_WARM: &str =
+    "HNSW index warm (#1579 B3): async boot build swapped in; semantic recall is now index-backed";
 
 /// v1.0.0 #2972 — the outcome of the boot embedder-model resolution: the
 /// model to thread into [`crate::embeddings::Embedder::from_resolved`], plus
@@ -68,15 +109,7 @@ pub(crate) fn resolve_boot_embedder_model(
     }
     let (model, unhonoured_config_model) = resolve_embedder_model_reported(tier_config, app_config);
     if let Some(ref raw) = unhonoured_config_model {
-        tracing::warn!(
-            configured_model = %raw,
-            preset = ?model,
-            "#2972: [embeddings].model is not constructible in this binary; \
-             substituting the tier preset. daemon/mcp will not honour the \
-             configured id (doctor and reembed already surface this; this \
-             WARN is the boot-path copy so a silent substitution cannot \
-             hide behind those CLIs)"
-        );
+        tracing::warn!(configured_model = %raw, preset = ?model, "{M_UNHONOURED_MODEL}");
     }
     BootEmbedderModel {
         model,
@@ -135,19 +168,12 @@ pub(crate) fn resolve_embedder_model_reported(
     };
     match crate::config::EmbeddingModel::from_canonical_id(&raw) {
         Some(model) => {
-            tracing::info!(
-                "embedder: using configured model {} from {origin} (tier-preset would have been {})",
-                model.hf_model_id(),
-                preset_label
-            );
+            let model_id = model.hf_model_id();
+            tracing::info!("{M_EC_A}{model_id}{M_EC_B}{origin}{M_EC_C}{preset_label})");
             (Some(model), None)
         }
         None => {
-            tracing::warn!(
-                "embedder: configured model {raw:?} (from {origin}) is not constructible by the \
-                 daemon embedder (supported: nomic-embed-text-v1.5, all-MiniLM-L6-v2); \
-                 falling back to tier-preset {preset_label}"
-            );
+            tracing::warn!("{M_EF_A}{raw:?}{M_EF_B}{origin}{M_EF_C}{preset_label}");
             // #2972 — report the un-honoured id so a CORPUS-REWRITING caller
             // can refuse rather than replacing every vector under a model the
             // operator never asked for.
@@ -189,10 +215,7 @@ pub async fn build_embedder(
     // never land vectors in a different space than this daemon scores.
     let tier_model = resolve_boot_embedder_model(&tier_config, app_config).model;
     let Some(emb_model) = tier_model else {
-        tracing::info!(
-            "embedder disabled — tier={} keyword-only (FTS5); semantic recall not wired",
-            feature_tier.as_str()
-        );
+        tracing::info!("{M_ED_A}{}{M_ED_B}", feature_tier.as_str());
         return None;
     };
     // v1.0.0 #1963 (R68/D14) + #3933 — inference-plane egress gate for EGRESSING
@@ -217,17 +240,11 @@ pub async fn build_embedder(
                     target,
                     reason,
                 }) => {
-                    tracing::warn!(
-                        "embedder DISABLED by inference-plane egress gate \
-                     (tier={} backend={} target={} mode={}); {reason} \
-                     — semantic recall degrades to keyword (#1963/#3822)",
-                        feature_tier.as_str(),
-                        resolved_embeddings.backend,
-                        crate::url_display::url_origin(&target),
-                        mode.as_str()
-                    );
+                    let (ti, bk) = (feature_tier.as_str(), &resolved_embeddings.backend);
+                    let (tg, md) = (crate::url_display::url_origin(&target), mode.as_str());
+                    tracing::warn!("{M_E1}{ti}{M_B}{bk}{M_T}{tg}{M_M}{md}{M_R}{reason}{M_E2}");
                     // #1991 — audit against the operator-resolved `db_path`.
-                    crate::egress::refuse_inference_egress_audited(
+                    crate::storage::egress_audit::refuse_inference_egress_audited(
                         db_path, class, &target, &reason,
                     );
                     return None;
@@ -268,14 +285,9 @@ pub async fn build_embedder(
             // source makes a fleet divergence visible on one line at boot
             // instead of surfacing later as a stored blob length or a
             // postgres re-type-and-NULL.
-            tracing::info!(
-                dim_source = resolved_embeddings.dim_source.as_str(),
-                "embedder loaded ({}, dim={}, dim source: {}) — tier={} semantic recall enabled",
-                emb.model_description(),
-                emb.dim(),
-                resolved_embeddings.dim_source.as_str(),
-                feature_tier.as_str()
-            );
+            let s = resolved_embeddings.dim_source.as_str();
+            let (d, n, t) = (emb.model_description(), emb.dim(), feature_tier.as_str());
+            tracing::info!(dim_source = s, "{M_D1}{d}{M_D2}{n}{M_D3}{s}{M_D4}{t}{M_D5}");
             Some(emb)
         }
         // Unreachable with `Some(emb_model)` threaded above; kept
@@ -290,19 +302,8 @@ pub async fn build_embedder(
             // noticing). An ERROR-level log with an obvious marker
             // surfaces this immediately in `journalctl -u ai-memory`
             // or tail -f /var/log/ai-memory-serve.log.
-            tracing::error!(
-                "EMBEDDER LOAD FAILED — tier={} requested semantic features, \
-                 but embedder init errored: {e:#}. Semantic recall DEGRADED to \
-                 keyword (#1593/#1598 fail-closed; the chat LLM client is NEVER \
-                 reused for embeddings). Semantic recall, sync_push embedding \
-                 refresh (#322), and HNSW index will be NO-OPS. For local \
-                 backends check network egress to HuggingFace Hub + available \
-                 memory for model weights; for API backends check the resolved \
-                 base URL / API key (`ai-memory doctor`). To force keyword-only \
-                 explicitly (silences this error), set `tier = \"keyword\"` in \
-                 config.toml.",
-                feature_tier.as_str()
-            );
+            let tier = feature_tier.as_str();
+            tracing::error!("{M_EL_ERR_A}{tier}{M_EL_ERR_B}{e:#}{M_EL_ERR_C}");
             None
         }
     }
@@ -367,11 +368,7 @@ pub async fn build_llm_client(
             crate::config::ConfigSource::CompiledDefault
         )
     {
-        tracing::debug!(
-            "L5: llm client disabled — tier={} has no llm_model preset AND no \
-             operator LLM config; set AI_MEMORY_LLM_BACKEND or [llm] section to enable",
-            feature_tier.as_str()
-        );
+        tracing::debug!("{M_LLM_OFF_A}{}{M_LLM_OFF_B}", feature_tier.as_str());
         return None;
     }
 
@@ -404,15 +401,14 @@ pub async fn build_llm_client(
                 target,
                 reason,
             }) => {
-                tracing::warn!(
-                    "L5: LLM client DISABLED by inference-plane egress gate \
-                     (tier={tier_str} backend={backend} target={} mode={}); {reason} (#1963/#3822)",
-                    crate::url_display::url_origin(&target),
-                    mode.as_str()
-                );
+                let (ti, bk) = (&tier_str, &backend);
+                let (tg, md) = (crate::url_display::url_origin(&target), mode.as_str());
+                tracing::warn!("{M_G1}{ti}{M_B}{bk}{M_T}{tg}{M_M}{md}{M_R}{reason}{M_G2}");
                 // #1991 — audit against the operator-resolved `db_path` threaded
                 // from boot (honours `--db` / `AI_MEMORY_DB`).
-                crate::egress::refuse_inference_egress_audited(db_path, class, &target, &reason);
+                crate::storage::egress_audit::refuse_inference_egress_audited(
+                    db_path, class, &target, &reason,
+                );
                 return None;
             }
             Err(EgressDecision::Allow) => None,
@@ -431,27 +427,18 @@ pub async fn build_llm_client(
 
     match build {
         Ok(Some(client)) => {
-            tracing::info!(
-                "L5: llm client ready — tier={tier_str} backend={backend} \
-                 model={model} source={source} key_source={key_source} \
-                 — auto_tag/expand_query/contradiction-detection/reflection \
-                 hooks armed (#1146 resolver path)"
-            );
+            let (ti, bk, md, sr, ks) = (&tier_str, &backend, &model, &source, &key_source);
+            tracing::info!("{M_L1}{ti}{M_B}{bk}{M_MD}{md}{M_SR}{sr}{M_KS}{ks}{M_L2}");
             Some(client)
         }
         Ok(None) => {
-            tracing::warn!(
-                "L5: llm client disabled — resolver returned no client \
-                 (tier={tier_str} backend={backend} source={source}); \
-                 LLM-powered hooks are no-ops"
-            );
+            let (ti, bk, sr) = (&tier_str, &backend, &source);
+            tracing::warn!("{M_N1}{ti}{M_B}{bk}{M_SR}{sr}{M_N2}");
             None
         }
         Err(e) => {
-            tracing::warn!(
-                "L5: llm client init failed (tier={tier_str} backend={backend} \
-                 source={source}); LLM-powered hooks are no-ops: {e}"
-            );
+            let (ti, bk, sr) = (&tier_str, &backend, &source);
+            tracing::warn!("{M_I1}{ti}{M_B}{bk}{M_SR}{sr}{M_I2}{e}");
             None
         }
     }
@@ -486,43 +473,7 @@ pub fn build_vector_index(
     }
 }
 
-/// #1579 B3 — read the boot warm-up entry set (every stored
-/// embedding) over a private connection. Opened fresh so the boot
-/// loader thread never touches the request-serving connection;
-/// failures degrade to "no warm-up" with a WARN (the daemon keeps
-/// serving keyword/FTS recall — the pre-#1579 failure posture).
-pub(crate) fn load_boot_index_entries(
-    db_path: &Path,
-    // v1.0.0 #2167 §3.3 layer 1 — the active embedder fingerprint; the
-    // boot seed set is filtered to it in SQL.
-    active_space: &str,
-    // v1.0.0 #2606 — the active embedder's vector width. The fingerprint
-    // omits the dim, so without this a config-only dim change seeds the ANN
-    // graph with two dim populations under one fingerprint.
-    active_dim: usize,
-) -> Option<Vec<(String, Vec<f32>)>> {
-    let conn = match db::open(db_path) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(
-                db_path = %db_path_display(db_path),
-                err = %e,
-                "HNSW boot warm-up: could not open DB; semantic index stays cold (#1579 B3)"
-            );
-            return None;
-        }
-    };
-    match db::get_all_embeddings(&conn, active_space, active_dim) {
-        Ok(entries) => Some(entries),
-        Err(e) => {
-            tracing::warn!(
-                err = %e,
-                "HNSW boot warm-up: get_all_embeddings failed; semantic index stays cold (#1579 B3)"
-            );
-            None
-        }
-    }
-}
+pub(crate) use crate::background::hnsw_boot::load_boot_index_entries;
 
 /// #1579 B3 — async boot HNSW warm-up for `serve`.
 ///
@@ -563,9 +514,7 @@ pub fn spawn_vector_index_boot_load(
             return;
         };
         if entries.is_empty() {
-            tracing::info!(
-                "HNSW boot warm-up: no stored embeddings — index starts empty (#1579 B3)"
-            );
+            tracing::info!("{M_HNSW_EMPTY}");
             return;
         }
         let total = entries.len();
@@ -610,12 +559,7 @@ pub fn spawn_vector_index_boot_load(
         }
         #[allow(clippy::cast_possible_truncation)]
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        tracing::info!(
-            entries = total,
-            elapsed_ms,
-            "HNSW index warm (#1579 B3): async boot build swapped in; \
-             semantic recall is now index-backed"
-        );
+        tracing::info!(entries = total, elapsed_ms, "{M_HNSW_WARM}");
     })
 }
 

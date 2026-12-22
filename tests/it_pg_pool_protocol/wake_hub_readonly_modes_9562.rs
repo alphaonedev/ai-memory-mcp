@@ -1460,11 +1460,13 @@ fn normalized(body: &str) -> String {
 /// under `Skip`.
 const BOOT_GATED_FORMS: [&str; 3] = [
     "let (signing_key, generated) = match key_setup { BootKeySetup::Skip => (None, None), \
-     BootKeySetup::LoadOnly => ( \
-     ai_memory::governance::audit::load_daemon_signing_key(&agent_id).unwrap_or(None), None, ), \
-     BootKeySetup::Ensure => ai_memory::governance::audit::boot_signing_key( \
-     &agent_id, ai_memory::governance::audit::ensure_daemon_signing_key(&agent_id), \
-     ledger_writer, )?,",
+     BootKeySetup::LoadOnly => { if let Some(shared) = \
+     ai_memory::governance::audit::load_shared_audit_signing_key()? { (Some(shared), None) } \
+     else { ( ai_memory::governance::audit::load_daemon_signing_key(&agent_id) .unwrap_or(None), \
+     None, ) } } BootKeySetup::Ensure => { if let Some(shared) = \
+     ai_memory::governance::audit::load_shared_audit_signing_key()? { (Some(shared), None) } \
+     else { ai_memory::governance::audit::boot_signing_key( &agent_id, \
+     ai_memory::governance::audit::ensure_daemon_signing_key(&agent_id), ledger_writer, )? } } };",
     "if key_setup != BootKeySetup::Skip { \
      ai_memory::governance::audit::init_audit_signers(signing_key.as_ref()); }",
     "let init_result = if key_setup == BootKeySetup::Skip { \

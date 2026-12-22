@@ -2,6 +2,7 @@ target/
 .cargo-*-target/
 .cargo-shared-target/
 .cargo-target/
+.cargo/credentials*
 .local-runs/
 .codegraph/
 .git/

@@ -35,8 +35,7 @@ pub(crate) use operator_log_capture as operator_capture;
 mod pathpin;
 
 #[allow(unused_imports)]
-#[path = "../common/proptest_guard.rs"]
-mod proptest_guard;
+pub(crate) use ai_memory_test_support::proptest_guard;
 
 #[allow(unused_imports)]
 #[path = "../enforce_funnel_9341_common/route_table.rs"]

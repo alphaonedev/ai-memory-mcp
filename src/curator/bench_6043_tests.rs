@@ -758,8 +758,10 @@ async fn run_flow(
     };
     let candidates = store.list(&ctx, &filter).await?;
     let started = Instant::now();
+    let g = std::sync::Arc::new(|_: &[String], _: &serde_json::Value| Ok(()));
     let report = ConsolidationPass::new(store, llm, false)
         .with_cosine_threshold(threshold)
+        .with_pre_compaction_gate(g)
         .run(&candidates)
         .await?;
     let wall_ms = started.elapsed().as_millis();
@@ -1255,7 +1257,7 @@ async fn bench_6043_real_llm_threshold_sweep() {
         "llm_configured": true,
         "runs": runs,
     });
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs/bench-6043");
+    let dir = crate::workspace_paths::workspace_local_runs().join("bench-6043");
     std::fs::create_dir_all(&dir).expect("create report dir");
     let path = dir.join("consolidation-report.json");
     std::fs::write(&path, serde_json::to_string_pretty(&report).expect("json"))

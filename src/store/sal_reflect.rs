@@ -239,3 +239,120 @@ pub fn attested_family_candidate(metadata: &serde_json::Value) -> Option<String>
         Some(family.to_string())
     }
 }
+
+/// Canonical-CBOR encoding of the `reflection.depth_exceeded` audit payload
+/// (v0.7.0 recursive-learning Task 5/8; lifted to `sal_reflect` in #10749 Phase 3C).
+///
+/// # Errors
+///
+/// Returns the underlying CBOR encoder error if encoding fails.
+#[allow(clippy::too_many_arguments)]
+pub fn canonical_cbor_reflection_depth_exceeded(
+    agent_id: &str,
+    attempted: u32,
+    cap: u32,
+    namespace: &str,
+    source_ids: &[String],
+    proposed_title: &str,
+    created_at: &str,
+    peer_origin: Option<&str>,
+) -> anyhow::Result<Vec<u8>> {
+    use anyhow::Context;
+    use std::collections::BTreeMap;
+    let mut map: BTreeMap<&str, ciborium::Value> = BTreeMap::new();
+    map.insert("agent_id", ciborium::Value::Text(agent_id.to_string()));
+    map.insert("attempted", ciborium::Value::Integer(attempted.into()));
+    map.insert("cap", ciborium::Value::Integer(cap.into()));
+    map.insert(
+        crate::models::field_names::CREATED_AT,
+        ciborium::Value::Text(created_at.to_string()),
+    );
+    map.insert("namespace", ciborium::Value::Text(namespace.to_string()));
+    if let Some(peer) = peer_origin {
+        map.insert(
+            crate::models::field_names::PEER_ORIGIN,
+            ciborium::Value::Text(peer.to_string()),
+        );
+    }
+    map.insert(
+        "proposed_title",
+        ciborium::Value::Text(proposed_title.to_string()),
+    );
+    map.insert(
+        crate::models::field_names::SOURCE_IDS,
+        ciborium::Value::Array(
+            source_ids
+                .iter()
+                .map(|s| ciborium::Value::Text(s.clone()))
+                .collect(),
+        ),
+    );
+    let entries: Vec<(ciborium::Value, ciborium::Value)> = map
+        .into_iter()
+        .map(|(k, v)| (ciborium::Value::Text(k.to_string()), v))
+        .collect();
+    let value = ciborium::Value::Map(entries);
+    let mut out: Vec<u8> = Vec::with_capacity(256);
+    ciborium::ser::into_writer(&value, &mut out)
+        .context("CBOR encode reflection_depth_exceeded audit payload")?;
+    Ok(out)
+}
+
+/// Canonical-CBOR encoding of the `reflection.decorrelation_refused` audit payload
+/// (v0.9.0 §25.3 S2; lifted to `sal_reflect` in #10749 Phase 3C).
+///
+/// # Errors
+///
+/// Returns the CBOR encoder error (unreachable for the fixed shape).
+#[allow(clippy::too_many_arguments)]
+pub fn canonical_cbor_reflection_decorrelation_refused(
+    agent_id: &str,
+    namespace: &str,
+    distinct_attested_families: u64,
+    attested_rows: u64,
+    quorum_n: u64,
+    source_ids: &[String],
+    proposed_title: &str,
+    created_at: &str,
+) -> anyhow::Result<Vec<u8>> {
+    use anyhow::Context;
+    use std::collections::BTreeMap;
+    let mut map: BTreeMap<&str, ciborium::Value> = BTreeMap::new();
+    map.insert("agent_id", ciborium::Value::Text(agent_id.to_string()));
+    map.insert(
+        "attested_rows",
+        ciborium::Value::Integer(attested_rows.into()),
+    );
+    map.insert(
+        crate::models::field_names::CREATED_AT,
+        ciborium::Value::Text(created_at.to_string()),
+    );
+    map.insert(
+        "distinct_attested_families",
+        ciborium::Value::Integer(distinct_attested_families.into()),
+    );
+    map.insert("namespace", ciborium::Value::Text(namespace.to_string()));
+    map.insert(
+        "proposed_title",
+        ciborium::Value::Text(proposed_title.to_string()),
+    );
+    map.insert("quorum_n", ciborium::Value::Integer(quorum_n.into()));
+    map.insert(
+        crate::models::field_names::SOURCE_IDS,
+        ciborium::Value::Array(
+            source_ids
+                .iter()
+                .map(|s| ciborium::Value::Text(s.clone()))
+                .collect(),
+        ),
+    );
+    let entries: Vec<(ciborium::Value, ciborium::Value)> = map
+        .into_iter()
+        .map(|(k, v)| (ciborium::Value::Text(k.to_string()), v))
+        .collect();
+    let value = ciborium::Value::Map(entries);
+    let mut out: Vec<u8> = Vec::with_capacity(256);
+    ciborium::ser::into_writer(&value, &mut out)
+        .context("CBOR encode reflection_decorrelation_refused audit payload")?;
+    Ok(out)
+}

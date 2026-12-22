@@ -223,7 +223,7 @@ async fn assert_no_row(store: &dyn MemoryStore, ns: &str, label: &str) {
 /// No quota charge and no coordination audit record on the sqlite accounting
 /// connection (the quota row always lives on the sqlite `app.db`).
 fn assert_no_charge_no_audit(conn: &rusqlite::Connection, sender: &str, ns: &str, label: &str) {
-    let q = ai_memory::quotas::get_status(conn, sender, ns).expect("quota status");
+    let q = ai_memory::storage::quotas_sqlite::get_status(conn, sender, ns).expect("quota status");
     assert_eq!(q.current_storage_bytes, 0, "{label}: quota bytes charged");
     assert_eq!(q.current_memories_today, 0, "{label}: quota charged");
     let audits: i64 = conn
@@ -335,7 +335,7 @@ async fn sqlite_http_recipient_is_counted_in_quota_bytes_4408() {
         assert_eq!(status, StatusCode::OK, "{text}");
         let conn = app.db.lock().await;
         charged.push(
-            ai_memory::quotas::get_status(&conn.0, &sender, &ns)
+            ai_memory::storage::quotas_sqlite::get_status(&conn.0, &sender, &ns)
                 .expect("status")
                 .current_storage_bytes,
         );
@@ -599,7 +599,7 @@ async fn fed_outcome(app: &AppState, label: &str, bad: &str) -> FedOutcome {
         .expect("inbox");
     let charged = {
         let conn = app.db.lock().await;
-        ai_memory::quotas::get_status(&conn.0, &from, &ns)
+        ai_memory::storage::quotas_sqlite::get_status(&conn.0, &from, &ns)
             .expect("quota")
             .current_storage_bytes
     };

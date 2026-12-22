@@ -38,7 +38,6 @@
 //! too: it is for `singleton` only — every other shape brings enterprise
 //! PKI (3x7 audit ruling).
 
-use std::path::Path;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -47,8 +46,8 @@ use serde::{Deserialize, Serialize};
 
 use super::DeploymentShape;
 use crate::config::AppConfig;
-use crate::federation::peer_posture::{self, Allowlist, Observation};
 use crate::governance::audit::ForensicPayload;
+use crate::models::peer_posture::{Allowlist, Observation, Report};
 use crate::security_profile::{
     self, ASI_HARD_REFUSAL_PREFIX, ENV_SECURITY_PROFILE, SecurityPosture,
 };
@@ -305,8 +304,7 @@ fn rank(shape: DeploymentShape) -> u8 {
 /// `Some((outbound_peers, mtls_allowlist))` for the daemon / sync daemon
 /// and `None` when argv is unobservable (`doctor`, MCP, one-shot verbs).
 #[must_use]
-pub fn observe(app_config: Option<&AppConfig>, argv: Option<(bool, Option<&Path>)>) -> ShapeReport {
-    let peers = peer_posture::observe(argv);
+pub fn observe(app_config: Option<&AppConfig>, peers: &Report) -> ShapeReport {
     let allowlist = match peers.peer_allowlist {
         // `{}` and a malformed map both mean an operator CONFIGURED federation.
         Allowlist::Configured | Allowlist::ConfiguredEmpty | Allowlist::Invalid => {
@@ -547,10 +545,10 @@ fn record_mismatch(assessment: &ShapeAssessment) {
 ///   the refusal names every disabled knob.
 pub fn assess_pre_runtime(
     app_config: &AppConfig,
-    argv: Option<(bool, Option<&Path>)>,
+    peers: &Report,
     announce: bool,
 ) -> Result<ShapeAssessment> {
-    let assessment = assess(app_config, observe(Some(app_config), argv))?;
+    let assessment = assess(app_config, observe(Some(app_config), peers))?;
     if assessment.declared.is_hardened() {
         let below = security_profile::asi_hard_below_floor();
         if !below.is_empty() {
@@ -573,10 +571,7 @@ pub fn assess_pre_runtime(
 /// - An unrecognised explicit posture token.
 /// - A hardened declared shape with a pinned knob below its floor (library
 ///   callers get the same refusal the binary gives).
-pub fn enforce_pre_open(
-    app_config: Option<&AppConfig>,
-    argv: Option<(bool, Option<&Path>)>,
-) -> Result<ShapeAssessment> {
+pub fn enforce_pre_open(app_config: Option<&AppConfig>, peers: &Report) -> Result<ShapeAssessment> {
     let mut assessment = match boot_assessment() {
         Some(a) => a,
         None => {
@@ -591,7 +586,7 @@ pub fn enforce_pre_open(
                     &default_cfg
                 }
             };
-            let a = assess(cfg, observe(Some(cfg), argv))?;
+            let a = assess(cfg, observe(Some(cfg), peers))?;
             if a.declared.is_hardened() {
                 let below = security_profile::asi_hard_below_floor();
                 if !below.is_empty() {
@@ -614,9 +609,9 @@ pub fn enforce_pre_open(
 /// registry that raises the observed floor above the declared shape is a
 /// WARN and a recorded mismatch — never a refusal and never a re-posture:
 /// what a node learns at runtime cannot promote it.
-pub fn assess_post_open(registered_agents: usize) -> ShapeAssessment {
+pub fn assess_post_open(registered_agents: usize, peers: &Report) -> ShapeAssessment {
     let previous = boot_assessment()
-        .unwrap_or_else(|| assess_with(DeploymentShape::Singleton, observe(None, None), None));
+        .unwrap_or_else(|| assess_with(DeploymentShape::Singleton, observe(None, peers), None));
     let observed = previous.observed.clone().with_registry(registered_agents);
     let explicit = (previous.origin == PostureOrigin::Explicit).then(|| previous.posture());
     let mut assessment = assess_with(previous.declared, observed, explicit);
@@ -739,7 +734,8 @@ mod tests {
 
     #[test]
     fn unobservable_is_never_absent_3700() {
-        let r = observe(None, None);
+        let peers = crate::federation::peer_posture::observe(None);
+        let r = observe(None, &peers);
         for name in [
             SIGNAL_OUTBOUND_PEERS,
             SIGNAL_LISTENER_MTLS,

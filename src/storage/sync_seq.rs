@@ -30,7 +30,10 @@ pub use crate::models::vocab::SYNC_SEQ_COUNTER_MISSING;
 /// Error text for a negative `after_seq` reaching a store (both backends).
 pub use crate::models::sal_pure::negative_after_seq_detail;
 
-const MIGRATION_V107_SQLITE: &str = include_str!("../../migrations/sqlite/0090_v107_sync_seq.sql");
+const MIGRATION_V107_SQLITE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/sqlite/0090_v107_sync_seq.sql"
+));
 
 /// Splits the v102 file into its run-once head and its idempotent tail (both
 /// backends: `migrations/sqlite/0086_v102_sync_seq.sql` and

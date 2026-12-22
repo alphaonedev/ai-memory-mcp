@@ -278,7 +278,7 @@ pub(super) fn record_batch_quota(
         entry.1 = entry.1.saturating_add(bytes);
     }
     for ((agent_id, namespace), (count, bytes)) in &groups {
-        quotas::record_memory_batch_in_tx(
+        crate::storage::quotas_sqlite::record_memory_batch_in_tx(
             conn,
             agent_id,
             namespace,

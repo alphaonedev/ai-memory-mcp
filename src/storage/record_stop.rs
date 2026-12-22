@@ -70,8 +70,8 @@
 
 use anyhow::{Context, Result};
 
+use crate::signed_events;
 use crate::signed_events::record_stop_gate::{self as l1_gate, WriteGateError};
-use crate::signed_events::{self, SignedEvent, event_types, payload_hash};
 
 /// The single scope this actuator governs: the substrate's whole
 /// mutating record plane. Modelled as a fixed value (there is exactly
@@ -85,13 +85,6 @@ pub use l1_gate::{
     read_state_sqlite, scope_freezes_reads, seed_from_conn,
 };
 pub(crate) use l1_gate::{conn_key, flag_for_key};
-
-/// The `action` field committed inside a `substrate.record_stop`
-/// attestation payload.
-const ACTION_STOP: &str = "record_stop";
-/// The `action` field committed inside a `substrate.record_resume`
-/// attestation payload.
-const ACTION_RESUME: &str = "record_resume";
 
 fn write_gate_err_to_storage(e: WriteGateError) -> crate::storage::StorageError {
     match e {
@@ -267,61 +260,7 @@ pub fn status_sqlite(conn: &rusqlite::Connection) -> Result<RecordStopStatus> {
     Ok(flag_for_key(&key).status())
 }
 
-// ---------------------------------------------------------------------------
-// Backend-agnostic attestation helpers.
-// ---------------------------------------------------------------------------
-
-/// Canonical bytes committed by a record-stop / record-resume
-/// attestation. The signed event's `payload_hash` is
-/// `SHA-256(attestation_payload(..))`, binding `{action, issued_by,
-/// timestamp, scope}` into the tamper-evident chain.
-#[must_use]
-pub fn attestation_payload(action: &str, issued_by: &str, timestamp: &str, scope: &str) -> Vec<u8> {
-    let canonical = serde_json::json!({
-        "action": action,
-        "issued_by": issued_by,
-        "timestamp": timestamp,
-        "scope": scope,
-    });
-    // Serializing a `serde_json::Value` of plain strings is infallible.
-    serde_json::to_vec(&canonical).unwrap_or_default()
-}
-
-/// Build the `SignedEvent` for a stop/resume actuation, signed through
-/// the established daemon audit-key ladder
-/// ([`SignedEvent::with_daemon_signature`]) — signed when an audit key
-/// is installed, honestly `unsigned` otherwise. Returns the event plus
-/// the `DateTime` used so the postgres append path can bind the same
-/// timestamp.
-#[must_use]
-pub fn build_attestation(
-    engage: bool,
-    issued_by: &str,
-    scope: &str,
-) -> (SignedEvent, chrono::DateTime<chrono::Utc>) {
-    let now = chrono::Utc::now();
-    let ts = now.to_rfc3339();
-    let (event_type, action) = if engage {
-        if scope_freezes_reads(scope) {
-            (event_types::SUBSTRATE_RECORD_STOP_FREEZE_READS, ACTION_STOP)
-        } else {
-            (event_types::SUBSTRATE_RECORD_STOP, ACTION_STOP)
-        }
-    } else {
-        (event_types::SUBSTRATE_RECORD_RESUME, ACTION_RESUME)
-    };
-    let hash = payload_hash(&attestation_payload(action, issued_by, &ts, scope));
-    // `cause_hash = None`: the actuation event stands on its own payload
-    // (the record-stop request has no distinct triggering-cause row).
-    let event = SignedEvent::with_daemon_signature(
-        hash,
-        issued_by.to_string(),
-        event_type.to_string(),
-        ts,
-        None,
-    );
-    (event, now)
-}
+pub use crate::store::sal_record_stop::{attestation_payload, build_attestation};
 
 /// Append the signed record-stop attestation event to the sqlite chain.
 ///
@@ -342,6 +281,7 @@ pub fn append_attestation_sqlite(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signed_events::event_types;
 
     /// #4400 - the caller text for a gate refusal never carries the error's
     /// foreign detail (the MCP dispatch fence renders it as an RPC error).

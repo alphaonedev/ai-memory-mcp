@@ -462,7 +462,9 @@ pub fn parse_model_family(raw: Option<&str>) -> Result<Option<String>, Corrobora
             "model_family contains invalid characters".to_string(),
         ));
     }
-    Ok(Some(crate::llm::canonical_model_family(trimmed)))
+    Ok(Some(crate::identity::model_family::canonical_model_family(
+        trimmed,
+    )))
 }
 
 /// Validate a [`CorroborateInput`] before acquiring any database transaction.
@@ -583,4 +585,36 @@ pub(crate) fn caller_can_read_for_corroboration(
 pub fn decay_enabled() -> bool {
     use crate::models::vocab::ENV_DECAY;
     std::env::var(ENV_DECAY).is_ok_and(|v| v == "1")
+}
+
+/// n15 — process-global per-namespace confidence-decay half-life
+/// overrides (days), seeded once at boot from
+/// `[curator.confidence_decay_half_life_days]`.
+static NAMESPACE_HALF_LIFE: std::sync::OnceLock<std::collections::HashMap<String, f64>> =
+    std::sync::OnceLock::new();
+
+/// n15 — seed the per-namespace half-life overrides once at boot.
+/// First-writer-wins (`OnceLock`); a re-seed is silently ignored.
+pub fn set_namespace_half_life_overrides(overrides: std::collections::HashMap<String, f64>) {
+    let _ = NAMESPACE_HALF_LIFE.set(overrides);
+}
+
+/// n15 — borrow the boot-seeded per-namespace half-life overrides when
+/// any were configured (and non-empty).
+#[must_use]
+pub fn namespace_half_life_overrides() -> Option<&'static std::collections::HashMap<String, f64>> {
+    NAMESPACE_HALF_LIFE.get().filter(|m| !m.is_empty())
+}
+
+/// n15 — resolve the half-life (days) for `namespace`: the boot-seeded
+/// override when present + finite + `> 0`, else
+/// [`crate::models::vocab::DEFAULT_HALF_LIFE_DAYS`].
+#[must_use]
+pub fn half_life_for_namespace(namespace: &str) -> f64 {
+    NAMESPACE_HALF_LIFE
+        .get()
+        .and_then(|m| m.get(namespace))
+        .copied()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(crate::models::vocab::DEFAULT_HALF_LIFE_DAYS)
 }

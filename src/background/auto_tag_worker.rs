@@ -71,7 +71,28 @@
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::handlers::AppState;
+/// Runtime surface required by the background `auto_tag` worker.
+///
+/// Defined in `background` (L4) and implemented by `handlers::AppState` (L5)
+/// so the worker depends downward instead of upward on `handlers`.
+pub trait AutoTagRuntime: Clone + Send + Sync + 'static {
+    fn llm(&self) -> &crate::reload::SwappableLlm;
+    fn auto_tag_model(&self) -> &std::sync::Arc<Option<String>>;
+    fn llm_call_timeout(&self) -> std::time::Duration;
+    fn is_postgres(&self) -> bool;
+    fn db(
+        &self,
+    ) -> &std::sync::Arc<
+        tokio::sync::Mutex<(
+            rusqlite::Connection,
+            std::path::PathBuf,
+            crate::config::ResolvedTtl,
+            bool,
+        )>,
+    >;
+    #[cfg(feature = "sal")]
+    fn store(&self) -> &std::sync::Arc<dyn crate::store::MemoryStore>;
+}
 
 /// Env var resolving the bounded channel capacity. Unlike the
 /// `AI_MEMORY_RECALL_EMBED_BUDGET_MS` / `AI_MEMORY_RERANK_BUDGET_MS`
@@ -153,7 +174,7 @@ pub fn resolve_queue_capacity() -> usize {
 /// only) `app.store`. The `app.auto_tag_queue` field on this particular
 /// clone is irrelevant — the worker never enqueues to itself.
 #[must_use]
-pub fn spawn(app: AppState) -> (mpsc::Sender<AutoTagJob>, JoinHandle<()>) {
+pub fn spawn<R: AutoTagRuntime>(app: R) -> (mpsc::Sender<AutoTagJob>, JoinHandle<()>) {
     let capacity = resolve_queue_capacity();
     let (tx, mut rx) = mpsc::channel::<AutoTagJob>(capacity);
     let handle = tokio::spawn(async move {
@@ -169,8 +190,8 @@ pub fn spawn(app: AppState) -> (mpsc::Sender<AutoTagJob>, JoinHandle<()>) {
 /// the pre-#2587 `maybe_auto_tag`'s "auto_tag is a soft hook, a failure
 /// must not fail the store" contract (the store already succeeded before
 /// this job was even enqueued).
-async fn apply_auto_tag_job(app: &AppState, job: AutoTagJob) {
-    let llm_arc = app.llm.current();
+async fn apply_auto_tag_job<R: AutoTagRuntime>(app: &R, job: AutoTagJob) {
+    let llm_arc = app.llm().current();
     let Some(llm) = llm_arc.as_ref() else {
         // The LLM was hot-swapped away (SIGHUP reload) between enqueue and
         // drain. Nothing to compute; degrade silently — this is the same
@@ -178,9 +199,9 @@ async fn apply_auto_tag_job(app: &AppState, job: AutoTagJob) {
         crate::metrics::inc_autotag_degraded();
         return;
     };
-    let auto_tag_model = app.auto_tag_model.as_ref().clone();
+    let auto_tag_model = app.auto_tag_model().as_ref().clone();
     let tags = match tokio::time::timeout(
-        app.llm_call_timeout,
+        app.llm_call_timeout(),
         llm.auto_tag_async(&job.title, &job.content, auto_tag_model.as_deref()),
     )
     .await
@@ -200,7 +221,7 @@ async fn apply_auto_tag_job(app: &AppState, job: AutoTagJob) {
         Err(_) => {
             tracing::warn!(
                 "autotag.worker.timeout: LLM call (auto_tag) exceeded {}s for {} — skipping",
-                app.llm_call_timeout.as_secs(),
+                app.llm_call_timeout().as_secs(),
                 job.id
             );
             crate::metrics::inc_autotag_degraded();
@@ -211,12 +232,17 @@ async fn apply_auto_tag_job(app: &AppState, job: AutoTagJob) {
         return;
     }
 
-    let applied = match app.storage_backend {
+    let applied = if app.is_postgres() {
         #[cfg(feature = "sal")]
-        crate::models::runtime_types::StorageBackend::Postgres => {
+        {
             apply_tags_postgres(app, &job, &tags).await
         }
-        _ => apply_tags_sqlite(app, &job, &tags).await,
+        #[cfg(not(feature = "sal"))]
+        {
+            apply_tags_sqlite(app, &job, &tags).await
+        }
+    } else {
+        apply_tags_sqlite(app, &job, &tags).await
     };
     if applied {
         crate::metrics::inc_autotag_applied();
@@ -243,9 +269,9 @@ fn merge_unique_tags(current: &[String], additions: &[String]) -> Vec<String> {
 /// row changed between our read and our write — most likely the caller's
 /// own concurrent edit); a second conflict gives up rather than fighting
 /// the caller for the row.
-async fn apply_tags_sqlite(app: &AppState, job: &AutoTagJob, tags: &[String]) -> bool {
+async fn apply_tags_sqlite<R: AutoTagRuntime>(app: &R, job: &AutoTagJob, tags: &[String]) -> bool {
     const MAX_ATTEMPTS: u8 = 2;
-    let lock = app.db.lock().await;
+    let lock = app.db().lock().await;
     for _attempt in 0..MAX_ATTEMPTS {
         let current = match crate::storage::get(&lock.0, &job.id) {
             Ok(Some(m)) => m,
@@ -326,9 +352,13 @@ async fn apply_tags_sqlite(app: &AppState, job: &AutoTagJob, tags: &[String]) ->
 /// auto-tags to the row that agent just wrote never needs to see past
 /// that agent's own visibility scope.
 #[cfg(feature = "sal")]
-async fn apply_tags_postgres(app: &AppState, job: &AutoTagJob, tags: &[String]) -> bool {
+async fn apply_tags_postgres<R: AutoTagRuntime>(
+    app: &R,
+    job: &AutoTagJob,
+    tags: &[String],
+) -> bool {
     let ctx = crate::store::CallerContext::for_agent(job.agent_id.clone());
-    let current = match app.store.get(&ctx, &job.id).await {
+    let current = match app.store().get(&ctx, &job.id).await {
         Ok(m) => m,
         Err(crate::store::StoreError::NotFound { .. }) => return false,
         Err(e) => {
@@ -358,7 +388,7 @@ async fn apply_tags_postgres(app: &AppState, job: &AutoTagJob, tags: &[String]) 
     #[cfg(feature = "sal-postgres")]
     {
         if let Some(pg) = app
-            .store
+            .store()
             .as_any()
             .downcast_ref::<crate::store::postgres::PostgresStore>()
         {
@@ -378,7 +408,7 @@ async fn apply_tags_postgres(app: &AppState, job: &AutoTagJob, tags: &[String]) 
         }
     }
 
-    match app.store.update(&ctx, &job.id, patch).await {
+    match app.store().update(&ctx, &job.id, patch).await {
         Ok(()) => true,
         Err(e) => {
             tracing::warn!(

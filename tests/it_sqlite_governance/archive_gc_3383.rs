@@ -1,18 +1,27 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! GC caller fixtures stay outside src/ per the #3523 structural guard.
+//! GC caller fixtures stay in the integration suite per the #3523 structural guard.
 
-use super::*;
+use ai_memory::db;
+use ai_memory::identity::test_agent_id::AgentIdOverride;
+use ai_memory::mcp::error_text::DB_ERROR_TEXT;
+use ai_memory::mcp::tools::handle_gc_for_tests as handle_gc;
+use ai_memory::models::{
+    ConfidenceSource, CorePolicy, GovernanceLevel, GovernancePolicy, LifecycleState, Memory,
+    MemoryKind, Tier, default_metadata,
+};
+use ai_memory::observations::{Candidate, record_recall_with_identity};
+use serde_json::json;
 
 fn open_conn() -> rusqlite::Connection {
-    crate::db::open(std::path::Path::new(":memory:")).expect("open in-memory db")
+    db::open(std::path::Path::new(":memory:")).expect("open in-memory db")
 }
 
 #[test]
 fn handle_gc_2308_folds_pending_extension_before_dry_run_and_real_gc() {
     // #3383 — pin the legacy operator scope on this test thread only.
-    let _caller = crate::identity::test_agent_id::AgentIdOverride::unset();
+    let _caller = AgentIdOverride::unset();
 
     // #2308 (FBL-04) regression — the MCP `memory_gc` surface must
     // apply pending recall-driven TTL floor-extensions BEFORE both
@@ -39,10 +48,10 @@ fn handle_gc_2308_folds_pending_extension_before_dry_run_and_real_gc() {
         ("fbl04-mcp-r1", "fbl04-reader-1"),
         ("fbl04-mcp-r2", "fbl04-reader-2"),
     ] {
-        crate::observations::record_recall_with_identity(
+        record_recall_with_identity(
             &conn,
             rid,
-            &[crate::observations::Candidate {
+            &[Candidate {
                 memory_id: "fbl04-recalled",
                 retriever: "fts5",
                 rank: 1,
@@ -95,10 +104,7 @@ fn handle_gc_2308_folds_pending_extension_before_dry_run_and_real_gc() {
 #[test]
 fn gc_destructive_sweep_refuses_delete_governed_namespace_3204() {
     // #3383 — pin the legacy operator scope on this test thread only.
-    let _caller = crate::identity::test_agent_id::AgentIdOverride::unset();
-    use crate::models::{
-        CorePolicy, GovernanceLevel, GovernancePolicy, Memory, MemoryKind, Tier, default_metadata,
-    };
+    let _caller = AgentIdOverride::unset();
     let conn = open_conn();
     let ns = "gov-gc-approve-3204";
     let policy = GovernancePolicy {
@@ -140,11 +146,11 @@ fn gc_destructive_sweep_refuses_delete_governed_namespace_3204() {
         citations: Vec::new(),
         source_uri: None,
         source_span: None,
-        confidence_source: crate::models::ConfidenceSource::CallerProvided,
+        confidence_source: ConfidenceSource::CallerProvided,
         confidence_signals: None,
         confidence_decayed_at: None,
         version: 1,
-        lifecycle_state: crate::models::LifecycleState::Open,
+        lifecycle_state: LifecycleState::Open,
     };
     let sid = db::insert(&conn, &standard).expect("insert standard");
     db::set_namespace_standard(&conn, ns, &sid, None).expect("bind");
@@ -191,7 +197,7 @@ fn gc_destructive_sweep_refuses_delete_governed_namespace_3204() {
 /// unowned rows cannot consume a chunk window or be archived/deleted.
 #[test]
 fn gc_owner_chunks_and_preview_agree_3383() {
-    let _caller = crate::identity::test_agent_id::AgentIdOverride::set("ai:gc-owner-3383");
+    let _caller = AgentIdOverride::set("ai:gc-owner-3383");
     for archive in [false, true] {
         let conn = open_conn();
         for n in 0..505 {
@@ -227,7 +233,7 @@ fn gc_owner_chunks_and_preview_agree_3383() {
 
 #[test]
 fn gc_owner_archive_rolls_back_on_delete_failure_3383() {
-    let _caller = crate::identity::test_agent_id::AgentIdOverride::set("ai:gc-owner-3383");
+    let _caller = AgentIdOverride::set("ai:gc-owner-3383");
     let conn = open_conn();
     conn.execute(
         "INSERT INTO memories(id,tier,namespace,title,content,created_at,updated_at,expires_at,metadata)
@@ -240,7 +246,7 @@ fn gc_owner_archive_rolls_back_on_delete_failure_3383() {
     // contract this cell pins.
     assert_eq!(
         handle_gc(&conn, &json!({}), true).unwrap_err(),
-        crate::mcp::error_text::DB_ERROR_TEXT
+        DB_ERROR_TEXT
     );
     assert_eq!(
         db::archive_stats(&conn).unwrap()["archived_total"],

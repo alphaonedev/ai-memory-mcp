@@ -185,7 +185,7 @@ pub async fn send_signal(
         );
         let charge = {
             let conn = app.db.lock().await;
-            crate::quotas::check_and_record_storage_only(
+            crate::storage::quotas_sqlite::check_and_record_storage_only(
                 &conn.0,
                 &signal.from_agent,
                 &signal.namespace,

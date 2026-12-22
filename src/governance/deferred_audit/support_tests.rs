@@ -163,8 +163,8 @@ pub(super) const REPORTED_MODE_MASK: u32 = 0o7777;
 /// Fail once, naming the path, its mode and the fix.
 #[cfg(unix)]
 pub(super) fn assert_checkout_ancestors_trusted() {
-    let manifest =
-        std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).expect("resolve the checkout root");
+    let manifest = std::fs::canonicalize(crate::workspace_paths::workspace_root())
+        .expect("resolve the checkout root");
     if let Some((path, mode)) = first_untrusted_ancestor(&manifest) {
         panic!(
             "checkout ancestor {} is group/world-writable or not owned by this user \
@@ -203,7 +203,7 @@ fn untrusted_checkout_ancestor_is_named_with_its_mode_7281() {
 pub(super) fn fresh_tempdir() -> tempfile::TempDir {
     #[cfg(unix)]
     assert_checkout_ancestors_trusted();
-    let runs = Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+    let runs = crate::workspace_paths::workspace_local_runs();
     let scratch = runs.join("test-tmp");
     std::fs::create_dir_all(&scratch).expect("create repository-owned test scratch");
     #[cfg(unix)]

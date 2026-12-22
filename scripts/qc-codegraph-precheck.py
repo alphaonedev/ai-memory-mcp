@@ -39,7 +39,9 @@ home, are pinned too; a synthetic fixture tree (the #3623 harness) has no
 Standard library only, Python 3.9+.
 """
 import argparse
+import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -203,11 +205,71 @@ def production_lines(path: str, text: str) -> List[str]:
 
 def read_source(path: Path) -> str:
     # Bytes, not read_text: universal newlines would fold CRLF and hide a CR from the pinned-line compare.
-    return path.read_bytes().decode('utf-8', errors='replace')
+    try:
+        return path.read_bytes().decode('utf-8', errors='replace')
+    except OSError as exc:
+        raise SetupError(f'unreadable source file {path}: {exc}') from None
+
+
+def _probe_dir(path: Path) -> List[str]:
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise SetupError(f'cannot stat {path}: {exc}') from None
+    if stat.S_ISLNK(st.st_mode):
+        raise SetupError(f'symlink refused: {path}')
+    if not stat.S_ISDIR(st.st_mode):
+        raise SetupError(f'not a directory: {path}')
+    try:
+        os.stat(os.path.join(str(path), '.'))
+        return sorted(os.listdir(path))
+    except OSError as exc:
+        raise SetupError(f'unreadable or non-searchable directory {path}: {exc}') from None
+
+
+def _walk_rs_tree(scan_dir: Path) -> List[Path]:
+    out: List[Path] = []
+    stack: List[Path] = [scan_dir]
+    while stack:
+        cur = stack.pop()
+        entries = _probe_dir(cur)
+        sub_dirs: List[Path] = []
+        for name in entries:
+            full = cur / name
+            try:
+                st = os.lstat(full)
+            except OSError as exc:
+                raise SetupError(f'cannot stat {full}: {exc}') from None
+            if stat.S_ISLNK(st.st_mode):
+                raise SetupError(f'symlink refused: {full}')
+            if stat.S_ISDIR(st.st_mode):
+                sub_dirs.append(full)
+            elif stat.S_ISREG(st.st_mode):
+                try:
+                    with open(full, 'rb'):
+                        pass
+                except OSError as exc:
+                    raise SetupError(f'unreadable file {full}: {exc}') from None
+                if name.endswith('.rs'):
+                    out.append(full)
+            else:
+                raise SetupError(f'non-regular entry refused: {full}')
+        for sd in reversed(sub_dirs):
+            stack.append(sd)
+    return sorted(out)
 
 
 def rust_files(root: Path) -> List[Path]:
-    return sorted(p for p in (root / SRC_REL).rglob(RS_GLOB) if p.is_file())
+    out = list(_walk_rs_tree(root / SRC_REL))
+    crates_dir = root / 'crates'
+    if os.path.lexists(crates_dir):
+        for member in _probe_dir(crates_dir):
+            member_path = crates_dir / member
+            _probe_dir(member_path)
+            member_src = member_path / SRC_REL
+            if os.path.lexists(member_src):
+                out.extend(_walk_rs_tree(member_src))
+    return sorted(out)
 
 
 def pin_scan_root(root: Path) -> None:
@@ -216,6 +278,8 @@ def pin_scan_root(root: Path) -> None:
         pathpin.pin_path(root, SRC_REL, glob=RS_GLOB)
     except pathpin.PinError as err:
         raise SetupError(f'{err}; the C8 scan would cover nothing') from None
+    # Fail closed on symlinks, non-dirs, chmod 000/444 dirs, and unreadable files across src and crates/*/src.
+    rust_files(root)
 
 
 def exemption_state(root: Path) -> Tuple[Optional[int], str]:

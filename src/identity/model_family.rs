@@ -65,6 +65,49 @@ pub fn family_of(provider: &str, model_ref: &str) -> Option<String> {
     None
 }
 
+/// Canonicalize a free-form model or vendor/model string into its
+/// coarse model-family identifier for cross-family corroboration
+/// diversity checks (#10646 G-03b, lifted to L1 in #10749 Phase 3C).
+///
+/// Re-exported from `src/llm.rs` so existing callers compile unchanged.
+#[must_use]
+pub fn canonical_model_family(trimmed: &str) -> String {
+    let lower = trimmed.to_ascii_lowercase();
+    let model = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    let base = model
+        .split(['-', ':', '_', '.'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(model);
+
+    if base.starts_with("claude") || lower.starts_with("anthropic/") {
+        return "claude".to_string();
+    }
+    if base.starts_with("gpt") || matches!(base, "o1" | "o3" | "o4") || lower.starts_with("openai/")
+    {
+        return "gpt".to_string();
+    }
+    if base.starts_with("gemini") {
+        return "gemini".to_string();
+    }
+    if base.starts_with("grok") || lower.starts_with("xai/") {
+        return "grok".to_string();
+    }
+    if base.starts_with("llama") || lower.starts_with("meta-llama/") {
+        return "llama".to_string();
+    }
+    if base.starts_with("mistral") || base.starts_with("mixtral") || base.starts_with("codestral") {
+        return "mistral".to_string();
+    }
+    if base.starts_with("gemma") {
+        return "gemma".to_string();
+    }
+    if base.starts_with("command") || lower.starts_with("cohere/") {
+        return "cohere".to_string();
+    }
+    base.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +189,18 @@ mod tests {
         assert_eq!(family_of("x", ""), None);
         assert_eq!(family_of("x", "   "), None);
         assert_eq!(family_of("x", "phi-3"), None);
+    }
+
+    #[test]
+    fn canonical_model_family_maps_known_and_custom_stems() {
+        assert_eq!(canonical_model_family("anthropic/claude-opus-4"), "claude");
+        assert_eq!(canonical_model_family("openai/o3-mini"), "gpt");
+        assert_eq!(canonical_model_family("gemini-2.5-pro"), "gemini");
+        assert_eq!(canonical_model_family("xai/grok-4"), "grok");
+        assert_eq!(canonical_model_family("meta-llama/llama-3.3"), "llama");
+        assert_eq!(canonical_model_family("mixtral-8x7b"), "mistral");
+        assert_eq!(canonical_model_family("gemma2:9b"), "gemma");
+        assert_eq!(canonical_model_family("cohere/command-r"), "cohere");
+        assert_eq!(canonical_model_family("custom-model:v1"), "custom");
     }
 }

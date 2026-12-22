@@ -17,7 +17,7 @@ async fn rollback_consolidation_restores_originals_and_deletes_result() {
     let conn = conn_of(&store);
     let candidates = seed_two_dupes(&conn);
     let llm = StubLlm::new("synth");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
 
     // Consolidate for real: sources removed, result minted.
     let summary = pass.summarize(&candidates).unwrap();
@@ -87,7 +87,7 @@ async fn rollback_clears_consolidate_archive_9178(store: &dyn MemoryStore) {
         candidates.push(store.get(&ctx, &memory.id).await.unwrap());
     }
     let llm = StubLlm::new("synth");
-    let pass = ConsolidationPass::new(store, &llm, false);
+    let pass = super::new_pass(store, &llm, false);
     let summary = pass.summarize(&candidates).unwrap();
     let ids: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
     let result_id = pass.persist(&summary, &ids).await.unwrap();
@@ -155,7 +155,7 @@ async fn compaction_persist_archives_sources_9178(store: &dyn MemoryStore) {
         candidates.push(store.get(&ctx, &memory.id).await.unwrap());
     }
     let llm = StubLlm::new("synth");
-    let pass = ConsolidationPass::new(store, &llm, false);
+    let pass = super::new_pass(store, &llm, false);
     let summary = pass.summarize(&candidates).unwrap();
     let ids: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
     pass.persist(&summary, &ids).await.unwrap();
@@ -223,7 +223,7 @@ async fn rollback_consolidation_skips_collided_slot() {
     let conn = conn_of(&store);
     let candidates = seed_two_dupes(&conn);
     let llm = StubLlm::new("synth");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
 
     let summary = pass.summarize(&candidates).unwrap();
     let ids: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
@@ -315,7 +315,7 @@ async fn issue_2894_rollback_of_tombstoned_sources_is_incomplete_and_keeps_the_s
     let conn = conn_of(&store);
     let candidates = seed_two_dupes(&conn);
     let llm = StubLlm::new("synth");
-    let pass = ConsolidationPass::new(&store, &llm, false);
+    let pass = super::new_pass(&store, &llm, false);
     let read_path = |conn: &rusqlite::Connection| -> Vec<String> {
         let mut ids: Vec<String> = crate::db::list(
             conn,
@@ -441,7 +441,7 @@ async fn issue_3692_write_ahead_row_outlives_a_failed_rollback() {
         fail_verify: std::sync::atomic::AtomicBool::new(true),
         fail_restore: std::sync::atomic::AtomicBool::new(true),
     };
-    let pass = ConsolidationPass::new(&fail_store, &llm, false);
+    let pass = super::new_pass(&fail_store, &llm, false);
     let err = pass
         .run(&candidates)
         .await
@@ -774,7 +774,7 @@ async fn rollback_failure_halts_sweep_fail_closed_and_retains_summary_3190() {
         fail_verify: std::sync::atomic::AtomicBool::new(true),
         fail_restore: std::sync::atomic::AtomicBool::new(true),
     };
-    let pass = ConsolidationPass::new(&fail_store, &llm, false /* real */);
+    let pass = super::new_pass(&fail_store, &llm, false /* real */);
 
     let result = pass.run(&candidates).await;
 

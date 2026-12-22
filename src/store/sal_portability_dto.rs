@@ -110,3 +110,93 @@ impl AtomColumnsDto {
             && self.kind_provenance.is_none()
     }
 }
+
+/// Wire key for the optional atomisation-columns sidecar (#10034).
+pub const SIDECAR_KEY: &str = "memory_atom_columns";
+
+/// Reason text: the row an entry (or an entry's `atom_of` parent) belongs to
+/// was merged by this import into an existing row with another id, so the
+/// columns cannot follow it (#10411 F2).
+#[must_use]
+pub fn reason_row_merged(id: &str, stored: &str) -> String {
+    format!(
+        "{SIDECAR_KEY} entry {id} names a row this import merged into the existing row \
+         {stored}; its atomisation columns cannot follow it"
+    )
+}
+
+/// Refuse the sidecar when an entry's row, or an entry's `atom_of` parent,
+/// was merged by this import into an existing row with another id. `merged`
+/// maps the bundle id to the id the store returned.
+///
+/// # Errors
+///
+/// [`AtomColumnsRefused`] naming the first entry, in sidecar order.
+pub fn check_merged(
+    entries: &[AtomColumnsDto],
+    merged: &std::collections::HashMap<String, String>,
+) -> std::result::Result<(), AtomColumnsRefused> {
+    if merged.is_empty() {
+        return Ok(());
+    }
+    for e in entries {
+        if let Some(stored) = merged.get(&e.id) {
+            return Err(AtomColumnsRefused {
+                reason: reason_row_merged(&e.id, stored),
+            });
+        }
+        if let Some(target) = e.atom_of.as_deref()
+            && let Some(stored) = merged.get(target)
+        {
+            return Err(AtomColumnsRefused {
+                reason: reason_row_merged(target, stored),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Whether a present row takes a sidecar entry (all four columns NULL on the
+/// same visible memory).
+#[must_use]
+pub const fn present_row_takes_entry(visible: bool, same_memory: bool, all_null: bool) -> bool {
+    visible && same_memory && all_null
+}
+
+/// #10411 F3a — the write-aware form of [`present_row_takes_entry`].
+#[must_use]
+pub const fn written_row_takes_entry(
+    before_same: bool,
+    before_all_null: bool,
+    after_same: bool,
+) -> bool {
+    if before_same {
+        present_row_takes_entry(true, true, before_all_null)
+    } else {
+        after_same
+    }
+}
+
+/// The refusal of an insert a table constraint suppressed while no row holds
+/// the natural key (#3151).
+pub const LINK_SUPPRESSED: &str = "the INSERT was suppressed by a table constraint and NO row \
+     holds this (source_id, target_id, relation) at the destination";
+
+/// The most entries `link_warnings` carries in one receipt (#10414 LOW).
+pub const LINK_WARNINGS_CAP: usize = 1_000;
+
+/// `warnings` cut to [`LINK_WARNINGS_CAP`] entries, followed by one entry
+/// naming how many more were not shown when the list is longer.
+#[must_use]
+pub fn cap_link_warnings(warnings: &[String]) -> Vec<String> {
+    let Some((shown, rest)) = warnings.split_at_checked(LINK_WARNINGS_CAP) else {
+        return warnings.to_vec();
+    };
+    if rest.is_empty() {
+        return warnings.to_vec();
+    }
+    let mut capped = Vec::with_capacity(LINK_WARNINGS_CAP.saturating_add(1));
+    capped.extend_from_slice(shown);
+    capped.push(format!("{} more link warnings not shown", rest.len()));
+    capped
+}

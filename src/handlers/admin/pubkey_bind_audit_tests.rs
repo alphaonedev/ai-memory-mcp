@@ -87,9 +87,7 @@ async fn refuse_existing_identity_rebind_exact_log_and_audit_per_variant_10229()
     let _guard = crate::governance::audit::forensic_sink_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join(".local-runs")
-        .join("admin-bind-audit-10229");
+    let root = crate::workspace_paths::workspace_local_runs().join("admin-bind-audit-10229");
     std::fs::create_dir_all(&root).expect("audit scratch dir");
     let dir = tempfile::tempdir_in(&root).expect("audit tempdir");
     crate::governance::audit::shutdown();

@@ -7,6 +7,9 @@
 # macro type, a raw pointer, a foreign or unproven std type, an undefined name, an alias cycle)
 # match a row, and every row a static; a key that occurs twice in one file has two rows.
 # says `lock` or is named with its reason in EXCEPTIONS of the test file.
+crates/ai-memory-test-support/src/pg_test_pool.rs	PROCESS_SLOT_URL	once: value computed once; no lock is held after init
+crates/ai-memory-test-support/src/tmp_retain.rs	HOOK	once: value computed once; no lock is held after init
+crates/ai-memory-test-support/src/tmp_retain.rs	REGISTRY	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/a2a.rs	CARD_BASE_URL	once: value computed once; no lock is held after init
 src/a2a.rs	REPLICATION_PENDING	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide count of A2A messages whose federation fan-out missed quorum.)
 src/approvals.rs	APPROVAL_BUS	once: value computed once; no lock is held after init (Process-wide broadcast channel for [`ApprovalEvent`].)
@@ -51,7 +54,7 @@ src/cli/shell.rs	STDIN_LOCK	lock: lib serialisation lock in a file that writes n
 src/cli/test_utils.rs	INIT	once: value computed once; no lock is held after init (TEST-5 — Pin `AI_MEMORY_NO_CONFIG=1` for the lifetime of the test process before any test calls ...)
 src/color.rs	COLOR_ENABLED	once: value computed once; no lock is held after init (One-shot snapshot of the boot-time `stdout` is-a-terminal probe.)
 src/color.rs	OVERRIDE	thread-local: thread-local state; orders nothing across threads
-src/confidence/decay.rs	NAMESPACE_HALF_LIFE	once: value computed once; no lock is held after init (n15 — process-global per-namespace confidence-decay half-life overrides (days), seeded once at boot from ...)
+src/store/sal_signals.rs	NAMESPACE_HALF_LIFE	once: value computed once; no lock is held after init (n15 — process-global per-namespace confidence-decay half-life overrides (days), seeded once at boot from ...)
 src/confidence/shadow.rs	SHADOW_CONFIG	once: value computed once; no lock is held after init
 src/config.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (The ONE process-env `Mutex<()>` in this crate (#3523).)
 src/config.rs	WARNED	once: value computed once; no lock is held after init
@@ -93,7 +96,7 @@ src/durability/snapshot_fs.rs	LINK_ERRNO	thread-local: thread-local state; order
 src/durability/snapshot_fs.rs	STEP_AT	thread-local: thread-local state; orders nothing across threads
 src/durability/snapshot_fs.rs	STEP_ERRNO	thread-local: thread-local state; orders nothing across threads
 src/effective_policy.rs	THREAD_POLICY_OVERRIDE	thread-local: thread-local state; orders nothing across threads (Test-only scoped EffectivePolicy override; restored on drop (#10749).)
-src/embeddings.rs	ACTIVE_EMBEDDING_SPACE	lock: shared state behind a lock; guards data, not the process environment (v1.0.0 #2167 (S8 restore/migrate heal) — the process-wide ACTIVE embedding-space fingerprint, seeded once at ...)
+src/models/embedding_contract.rs	ACTIVE_EMBEDDING_SPACE	lock: shared state behind a lock; guards data, not the process environment (v1.0.0 #2167 (S8 restore/migrate heal) — the process-wide ACTIVE embedding-space fingerprint, seeded once at ...)
 src/embeddings.rs	CACHE_TEST_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialises query-embed-cache unit tests that mutate QUERY_EMBED_CACHE or capacity override (#10749).)
 src/embeddings.rs	QUERY_EMBED_CACHE	lock: shared state behind a lock; guards data, not the process environment
 src/embeddings.rs	QUERY_EMBED_CACHE_ENTRIES	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_QUERY_EMBED_CACHE_ENTRIES`].)
@@ -187,7 +190,7 @@ src/handlers/tests/harness.rs	SECURITY_BYPASS_INIT	once: value computed once; no
 src/handlers/transport.rs	QUERY_KEY_REJECT_WARN_ONCE	once: value computed once; no lock is held after init
 src/hnsw.rs	EVICTION_RATE_RING	lock: shared state behind a lock; guards data, not the process environment (v0.7.0 #1093 — eviction-rate ring buffer.)
 src/hnsw/config.rs	STRICT_DIM_STATE	atomic: atomic value; single atomic operations, not a lock over the environment (G4 strict-dim mode cache.)
-src/hnsw/config.rs	STRICT_EMBED_MODEL_MATCH_STATE	atomic: atomic value; single atomic operations, not a lock over the environment (#2167 strict embed-model-match cache.)
+src/models/embedding_contract.rs	STRICT_EMBED_MODEL_MATCH_STATE	atomic: atomic value; single atomic operations, not a lock over the environment (#2167 strict embed-model-match cache.)
 src/hnsw.rs	WARN_ONCE	once: value computed once; no lock is held after init (#1005 G4 — WARN once per process, not once per pair:)
 src/hooks/chain.rs	CLOCK	atomic: atomic value; single atomic operations, not a lock over the environment
 src/hooks/chain.rs	HOOK_TICK	atomic: atomic value; single atomic operations, not a lock over the environment
@@ -224,7 +227,6 @@ src/inbox_wake.rs	RECIPIENT_SEQS	lock: shared state behind a lock; guards data, 
 src/inbox_wake.rs	SINK_INSTALLED	atomic: atomic value; single atomic operations, not a lock over the environment (Guards [`install_sink`] against a second installation.)
 src/inbox_wake.rs	WAKE_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (Monotonic wake sequence, assigned at publish time.)
 src/lib.rs	MAX_INFLIGHT_REQUESTS	atomic: atomic value; single atomic operations, not a lock over the environment (Build the daemon's HTTP `axum::Router` from the API-key middleware state and the composite app state.)
-src/lib.rs	MAX_PAGE_SIZE	atomic: atomic value; single atomic operations, not a lock over the environment (#3040 — process-wide list/bulk page-size cap (`AI_MEMORY_MAX_PAGE_SIZE`, env #52), the OOM guard that bounds ...)
 src/llm.rs	ENV_GUARD_1143	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
 src/logging.rs	CENSUS_CALLSITE_3650	crate-type: value of a crate type; holds program state, not a lock over the process environment
 src/logging.rs	CENSUS_DUMMY_METADATA_3650	crate-type: value of a crate type; holds program state, not a lock over the process environment
@@ -261,6 +263,7 @@ src/metrics.rs	HNSW_EVICTIONS_TOTAL	atomic: atomic value; single atomic operatio
 src/metrics.rs	HNSW_LAST_EVICTION_AT_NANOS	atomic: atomic value; single atomic operations, not a lock over the environment
 src/models/default_namespace.rs	CONFIGURED_DEFAULT_NAMESPACE	lock: shared state behind a lock; guards data, not the process environment (#1590 — process-wide operator-configured default namespace, seeded once at boot by ...)
 src/models/default_namespace.rs	GATE_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Test-only gate serialising mutations of the process-wide [`CONFIGURED_DEFAULT_NAMESPACE`] slot (same pattern ...)
+src/models/page_limits.rs	MAX_PAGE_SIZE	atomic: atomic value; single atomic operations, not a lock over the environment (#3040 — process-wide list/bulk page-size cap (`AI_MEMORY_MAX_PAGE_SIZE`, env #52), the OOM guard that bounds ...)
 src/portability/import.rs	IMPORT_TRACE_GUARD	lock: lib serialisation lock in a file that writes no env variable
 src/portability/import.rs	IMPORT_TRACE_LOG	lock: shared state behind a lock; guards data, not the process environment
 src/quotas.rs	QUOTA_DEFAULTS	once: value computed once; no lock is held after init
@@ -273,7 +276,7 @@ src/runtime_context.rs	GLOBAL	lock: value computed once that holds a lock; guard
 src/security_profile.rs	BOOT_ENFORCEMENT	once: value computed once; no lock is held after init (The boot enforcement outcome stashed by [`enforce_at_boot_pre_runtime`] so the async dispatch body can LOG it ...)
 src/signed_events.rs	ROLLBACK_AFTER_GENESIS_ERROR	thread-local: thread-local state; orders nothing across threads
 src/spawn_audit.rs	SPAWN_AUDIT_DB_PATH	once: value computed once; no lock is held after init (Process-wide audit DB path, seeded once at boot by [`seed_spawn_audit_db_path`].)
-src/storage/admission_hook.rs	HOOK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+src/store/sal_admission_hook.rs	HOOK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/storage/agent_projection.rs	PROJECTION_SQL	once: value computed once; no lock is held after init
 src/storage/agent_projection.rs	RESTORE_CONTENT	once: value computed once; no lock is held after init (The projected `content` column for a restore `INSERT ...)
 src/storage/agent_projection.rs	RESTORE_METADATA	once: value computed once; no lock is held after init (The projected `metadata` column for a restore `INSERT ...)
@@ -283,7 +286,7 @@ src/storage/connection.rs	DB_PASSPHRASE	lock: value computed once that holds a l
 src/storage/connection.rs	OPEN_TRACE_5084	thread-local: thread-local state; orders nothing across threads
 src/storage/consolidate_dest.rs	CONSOLIDATE_UPSERT_SQL	once: value computed once; no lock is held after init
 src/storage/embed_cas.rs	AFTER_PREREAD	lock: thread-local RefCell holding a test-hook trait object; orders nothing across threads
-src/storage/embed_skip.rs	LOGGED	atomic: atomic value; single atomic operations, not a lock over the environment (Log the remembered-skip count ONCE per process (INFO, not per-row WARN).)
+src/store/sal_embed.rs	LOGGED	atomic: atomic value; single atomic operations, not a lock over the environment (Log the remembered-skip count ONCE per process (INFO, not per-row WARN).)
 src/storage/escalation_deferral.rs	FORCE_PROBE_PANIC	thread-local: thread-local state; orders nothing across threads (Test seam (#8707):)
 src/storage/escalation_deferral.rs	FORCE_QUEUE_FAILURE	thread-local: thread-local state; orders nothing across threads (Test seam:)
 src/storage/escalation_deferral.rs	FORCE_REPORT_WRITE_FAILURE	thread-local: thread-local state; orders nothing across threads (Test seam:)
@@ -296,7 +299,7 @@ src/storage/link_savepoint.rs	FAIL_ROLLBACK_TO	thread-local: thread-local state;
 src/storage/migrations_attested_fixture_tests.rs	DDL	once: value computed once; no lock is held after init
 src/models/tokens.rs	BPE	once: value computed once; no lock is held after init (Phase P6 (R1) — count tokens in `text` using OpenAI's `cl100k_base` BPE encoding.)
 src/storage/list_search.rs	CACHE	lock: shared state behind a lock; guards data, not the process environment
-src/storage/mod.rs	GOVERNANCE_PRE_WRITE	once: value computed once; no lock is held after init (Optional governance pre-write hook.)
+src/store/sal_types/governance_helpers.rs	GOVERNANCE_PRE_WRITE	once: value computed once; no lock is held after init (Optional governance pre-write hook.)
 src/storage/federation_merge.rs	INSERT_IF_NEWER_SQL	once: value computed once; no lock is held after init (#3690 — the ONE federation newer-wins literal, built ONCE:)
 src/storage/insert_sql.rs	INSERT_UPSERT_SQL	once: value computed once; no lock is held after init (#1579 B6 / #3690 — the ONE `insert` upsert literal, built ONCE:)
 src/signed_events/record_stop_gate.rs	SQLITE_FLAGS	lock: shared state behind a lock; guards data, not the process environment (Per-DB-path record-stop flags for the sqlite funnel.)
@@ -306,7 +309,7 @@ src/storage/row_attest/sqlite.rs	TEST_INJECT_DISARM_FAILURE	thread-local: thread
 src/storage/row_attest/sqlite.rs	TEST_INJECT_RECONCILE_FAILURE	thread-local: thread-local state; orders nothing across threads (Test hook: simulated reconcile failure for #10375 poison path)
 src/storage/row_attest/stream.rs	CEILINGS	thread-local: thread-local state; orders nothing across threads
 src/storage/row_attest/stream.rs	COUNTS	thread-local: thread-local state; orders nothing across threads
-src/storage/schema_guard.rs	LIVE_HATCH_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
+src/store/sal_schema.rs	LIVE_HATCH_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
 src/storage/schema_guard.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Shared serialisation for tests that mutate [`ENV_ALLOW_SCHEMA_AHEAD`] — process-wide state, so every in-crate ...)
 src/storage/txn_immediate_5084_tests.rs	HOOK_5084	thread-local: thread-local state; orders nothing across threads
 src/storage/txn_immediate_5084_tests.rs	SKIP_INSERTS_5084	thread-local: thread-local state; orders nothing across threads (`None`:)
@@ -366,10 +369,7 @@ tests/common/parity_oracle.rs	LINEAGE_FLAGS	lock: shared state behind a lock; gu
 tests/common/pg_isolate.rs	EXIT_HOOK	once: value computed once; no lock is held after init
 tests/common/pg_isolate.rs	ISOLATED	once: value computed once; no lock is held after init
 tests/common/pg_isolate.rs	PROCESS_CLONE	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (What this process minted for itself, kept so the exit hook can release the session and drop the clone (#6570).)
-tests/common/pg_test_pool.rs	PROCESS_SLOT_URL	once: value computed once; no lock is held after init
 tests/common/tls.rs	SHARED	once: value computed once; no lock is held after init (A process-wide leaf for suites whose helpers only carry a port (`curl_get(port, path)` and friends):)
-tests/common/tmp_retain.rs	HOOK	once: value computed once; no lock is held after init
-tests/common/tmp_retain.rs	REGISTRY	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/issue_800_batman_mode.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (End-to-end:)
 tests/issue_800_batman_mode.rs	INIT_TRACING	once: value computed once; no lock is held after init
 tests/it_pg_pool_core/bulk_create_conflict_2874.rs	ONCE	once: value computed once; no lock is held after init (#1985 — pin this binary to the explicit permissive agent-attestation opt-out;)

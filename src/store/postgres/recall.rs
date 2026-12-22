@@ -245,7 +245,7 @@ impl PostgresStore {
         // single-half-life UPDATE. QueryBuilder makes the dynamic
         // CASE injection-safe (every namespace + half-life is a bind).
         let result =
-            if let Some(overrides) = crate::confidence::decay::namespace_half_life_overrides() {
+            if let Some(overrides) = crate::store::sal_signals::namespace_half_life_overrides() {
                 let mut qb = sqlx::QueryBuilder::new(
                     "UPDATE memories SET confidence = LEAST(GREATEST(confidence * POWER(2.0, -(\
                  GREATEST(EXTRACT(EPOCH FROM (NOW() - COALESCE(confidence_decayed_at::timestamptz, \

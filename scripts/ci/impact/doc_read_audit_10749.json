@@ -1522,6 +1522,22 @@
       ]
     },
     {
+      "rust_file": "tests/it_pg_pool_core/store_url_env_guard_8168.rs",
+      "status": "kept_rust_coupled",
+      "bucket": "read_set_tests",
+      "docs_read_count": 5,
+      "docs_read_sample": [
+        "src/mcp/tools/README.md",
+        "tests/fixtures/claude_md/crossroads_section_8604.md",
+        "tests/fixtures/tls/README.md",
+        "tests/mobile/README.md",
+        "tests/snapshots/README.md"
+      ],
+      "reasons": [
+        "links_ai_memory_crate"
+      ]
+    },
+    {
       "rust_file": "tests/key_dir_bind_guard_9730.rs",
       "status": "kept_rust_coupled",
       "bucket": "read_set_tests",
@@ -2494,22 +2510,6 @@
         "links_ai_memory_crate",
         "uses_sqlite_or_postgres_store",
         "doc_path_string_mention_only_not_in_read_set"
-      ]
-    },
-    {
-      "rust_file": "tests/store_url_env_guard_8168.rs",
-      "status": "kept_rust_coupled",
-      "bucket": "read_set_tests",
-      "docs_read_count": 5,
-      "docs_read_sample": [
-        "src/mcp/tools/README.md",
-        "tests/fixtures/claude_md/crossroads_section_8604.md",
-        "tests/fixtures/tls/README.md",
-        "tests/mobile/README.md",
-        "tests/snapshots/README.md"
-      ],
-      "reasons": [
-        "links_ai_memory_crate"
       ]
     },
     {

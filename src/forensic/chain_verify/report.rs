@@ -103,7 +103,7 @@ pub enum GenesisReadErrorClass {
 impl GenesisReadErrorClass {
     /// Classify a failed `read_cid_genesis` by the error's type, never its
     /// text.
-    pub(super) fn of(err: &anyhow::Error) -> Self {
+    pub(crate) fn of(err: &anyhow::Error) -> Self {
         if err
             .downcast_ref::<crate::storage::schema_guard::ProvenanceReadFault>()
             .is_some()
@@ -175,14 +175,14 @@ pub struct ReadFault {
 }
 
 impl ReadFault {
-    pub(super) fn of(stage: ReadStage, err: &anyhow::Error) -> Self {
+    pub(crate) fn of(stage: ReadStage, err: &anyhow::Error) -> Self {
         Self {
             stage,
             error_class: GenesisReadErrorClass::of(err),
         }
     }
 
-    pub(super) fn of_sqlite(stage: ReadStage, err: rusqlite::Error) -> Self {
+    pub(crate) fn of_sqlite(stage: ReadStage, err: rusqlite::Error) -> Self {
         Self::of(stage, &anyhow::Error::new(err))
     }
 }
@@ -227,7 +227,7 @@ impl RootCidCheck {
 /// BEFORE anything is printed. A read error is `Unreadable` whether or not
 /// the row carries a cid (fail closed: a column that does not decode is
 /// itself evidence); a NULL genesis or a NULL cid is "not checked".
-pub(super) fn check_root_cid(
+pub(crate) fn check_root_cid(
     conn: &Connection,
     root: &crate::models::Memory,
 ) -> Option<RootCidCheck> {

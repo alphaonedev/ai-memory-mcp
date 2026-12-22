@@ -58,6 +58,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{Connection, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
 use crate::models::Memory;
 
 /// The counter relation name (SSOT for the table, shared by the DDL doc
@@ -99,8 +100,10 @@ pub const METERING_DISCLOSURE_NOTE: &str = "tokens_written/tokens_recalled and m
      LLM spend attribution in memory metadata (metadata.cost_attribution).";
 
 /// Embedded SQLite DDL doc twin, applied by the additive v93 migration arm.
-pub const MIGRATION_V93_SQLITE: &str =
-    include_str!("../../migrations/sqlite/0077_v93_token_cost_counters.sql");
+pub const MIGRATION_V93_SQLITE: &str = include_str!(concat!(
+    env!("AI_MEMORY_WORKSPACE_ROOT"),
+    "/migrations/sqlite/0077_v93_token_cost_counters.sql"
+));
 
 /// Default blended advisory price: micro-USD ($1e-6) per 1,000 tokens.
 /// `10_000` micro-USD / 1K tokens = $0.01 / 1K tokens = $10 / 1M tokens —
@@ -734,7 +737,7 @@ pub fn publish_metrics(summary: &CostMetricsSummary, now_unix: i64) {
 
 /// Upsert one scope's WRITE delta. `MIN(... , I64_CEILING)` makes the
 /// counter saturate rather than overflow into a float.
-const WRITE_UPSERT_SQL: &str = "INSERT INTO token_cost_counters \
+pub(crate) const WRITE_UPSERT_SQL: &str = "INSERT INTO token_cost_counters \
     (scope_kind, scope_key, tokens_written, write_events, tokens_recalled, recall_events, updated_at) \
     VALUES (?1, ?2, ?3, ?4, 0, 0, ?5) \
     ON CONFLICT(scope_kind, scope_key) DO UPDATE SET \
@@ -743,7 +746,7 @@ const WRITE_UPSERT_SQL: &str = "INSERT INTO token_cost_counters \
         updated_at     = excluded.updated_at";
 
 /// Upsert one scope's RECALL delta.
-const RECALL_UPSERT_SQL: &str = "INSERT INTO token_cost_counters \
+pub(crate) const RECALL_UPSERT_SQL: &str = "INSERT INTO token_cost_counters \
     (scope_kind, scope_key, tokens_written, write_events, tokens_recalled, recall_events, updated_at) \
     VALUES (?1, ?2, 0, 0, ?3, ?4, ?5) \
     ON CONFLICT(scope_kind, scope_key) DO UPDATE SET \
@@ -751,83 +754,7 @@ const RECALL_UPSERT_SQL: &str = "INSERT INTO token_cost_counters \
         recall_events   = MIN(recall_events + excluded.recall_events, 9223372036854775807), \
         updated_at      = excluded.updated_at";
 
-/// Best-effort: attribute a single LOCAL-authorship write to its namespace
-/// and its own lineage node. A failure (e.g. a partial-schema fixture with
-/// no counter table) is logged at debug and swallowed — advisory metering
-/// must never fail a durable write (North Star). Runs on the caller's
-/// write connection, so it commits atomically with the insert's tx.
-pub fn record_write_sqlite(conn: &Connection, mem: &Memory, memory_id: &str) {
-    if let Err(e) = try_record_write(conn, mem, memory_id) {
-        tracing::debug!(target: "cost", "token/cost write metering skipped (non-fatal): {e}");
-    }
-}
-
-fn try_record_write(conn: &Connection, mem: &Memory, memory_id: &str) -> rusqlite::Result<()> {
-    let tokens = clamp_tokens(crate::models::tokens::count_memory_tokens(mem));
-    let now = now_rfc3339();
-    // #10733 (PERF-4B): coalesce the two scope upserts into one WriteTxn when
-    // called standalone in autocommit; when invoked inside `insert_inner`'s
-    // WriteTxn (`!conn.is_autocommit()`), join the enclosing transaction directly.
-    let txn = if conn.is_autocommit() {
-        Some(crate::storage::connection::WriteTxn::begin(conn)?)
-    } else {
-        None
-    };
-    let mut stmt = conn.prepare_cached(WRITE_UPSERT_SQL)?;
-    stmt.execute(params![SCOPE_NAMESPACE, mem.namespace, tokens, 1_i64, now])?;
-    stmt.execute(params![SCOPE_LINEAGE, memory_id, tokens, 1_i64, now])?;
-    drop(stmt);
-    if let Some(txn) = txn {
-        txn.commit()?;
-    }
-    Ok(())
-}
-
-/// Best-effort: attribute a served recall set to each result's namespace
-/// and lineage node. Deltas are AGGREGATED per scope in-process so a
-/// 50-result recall spanning one namespace pays one namespace upsert, not
-/// fifty. A failure is logged at debug and swallowed.
-pub fn record_recall_sqlite(conn: &Connection, results: &[(Memory, f64)]) {
-    if results.is_empty() {
-        return;
-    }
-    if let Err(e) = try_record_recall(conn, results) {
-        tracing::debug!(target: "cost", "token/cost recall metering skipped (non-fatal): {e}");
-    }
-}
-
-fn try_record_recall(conn: &Connection, results: &[(Memory, f64)]) -> rusqlite::Result<()> {
-    // (scope_kind, scope_key) -> (tokens, events)
-    let mut agg: std::collections::BTreeMap<(&str, &str), (i64, i64)> =
-        std::collections::BTreeMap::new();
-    for (mem, _score) in results {
-        let tokens = clamp_tokens(crate::models::tokens::count_memory_tokens(mem));
-        accumulate(&mut agg, SCOPE_NAMESPACE, &mem.namespace, tokens);
-        accumulate(&mut agg, SCOPE_LINEAGE, &mem.id, tokens);
-    }
-    if agg.is_empty() {
-        return Ok(());
-    }
-    let now = now_rfc3339();
-    // #10733 (PERF-4B) sibling: coalesce aggregated recall upserts into one
-    // WriteTxn when called in autocommit.
-    let txn = if conn.is_autocommit() {
-        Some(crate::storage::connection::WriteTxn::begin(conn)?)
-    } else {
-        None
-    };
-    let mut stmt = conn.prepare_cached(RECALL_UPSERT_SQL)?;
-    for ((kind, key), (tokens, events)) in agg {
-        stmt.execute(params![kind, key, tokens, events, now])?;
-    }
-    drop(stmt);
-    if let Some(txn) = txn {
-        txn.commit()?;
-    }
-    Ok(())
-}
-
-fn accumulate<'a>(
+pub(crate) fn accumulate<'a>(
     agg: &mut std::collections::BTreeMap<(&'a str, &'a str), (i64, i64)>,
     kind: &'a str,
     key: &'a str,
@@ -1227,58 +1154,6 @@ pub fn lineage_nodes_rollup(
     Ok(rollup)
 }
 
-/// The per-lineage-ROOT rollup: the summed token/cost of `root_id` plus
-/// every memory reachable from it through the `derives_from` provenance
-/// DAG (up to `max_depth` hops). This is where a runaway cascade shows its
-/// dollar figure — the root and all its spawned atoms/reflections summed
-/// into one number.
-///
-/// The returned [`CostRollup`] always carries `scope_kind =`
-/// [`SCOPE_LINEAGE`] and `scope_key = root_id`, even when no node under the
-/// root has been metered (all-zero rollup).
-///
-/// # Errors
-///
-/// Propagates lineage-traversal errors from `storage::lineage_descendants`
-/// and any `rusqlite` error from the counter read.
-pub fn lineage_rollup(
-    conn: &Connection,
-    root_id: &str,
-    max_depth: usize,
-) -> anyhow::Result<CostRollup> {
-    // Distinct node set: the root plus its provenance descendants. A DAG
-    // can reach a node by multiple paths, so dedupe to never double-count.
-    let mut ids: BTreeSet<String> = BTreeSet::new();
-    ids.insert(root_id.to_string());
-    for node in crate::storage::lineage_descendants(conn, root_id, max_depth)? {
-        ids.insert(node.id);
-    }
-    lineage_nodes_rollup(conn, root_id, &ids)
-}
-
-/// Execute a validated [`CostQuery`] against SQLite and return the canonical
-/// [`CostReport`].
-///
-/// # Errors
-///
-/// Propagates SQLite query or lineage-traversal errors.
-pub fn execute_query_sqlite(conn: &Connection, query: &CostQuery) -> anyhow::Result<CostReport> {
-    match query {
-        CostQuery::Namespace { namespace } => {
-            let rollup = namespace_rollup(conn, namespace)?;
-            Ok(CostReport::from_namespace(namespace, rollup.as_ref()))
-        }
-        CostQuery::Lineage { root_id, max_depth } => {
-            let rollup = lineage_rollup(conn, root_id, *max_depth)?;
-            Ok(CostReport::from_lineage(root_id, *max_depth, &rollup))
-        }
-        CostQuery::AllNamespaces => {
-            let rollups = all_namespace_rollups(conn)?;
-            Ok(CostReport::from_all_namespaces(&rollups))
-        }
-    }
-}
-
 /// Compute scalar Prometheus cost gauge totals from SQLite.
 ///
 /// # Errors
@@ -1326,11 +1201,11 @@ pub fn refresh_metrics_sqlite(conn: &Connection, now_unix: i64) -> Option<CostMe
 /// Clamp a `usize` token count into the non-negative `i64` domain the
 /// counter columns hold (saturating — a value past `i64::MAX` is
 /// astronomically impossible for one memory, but never wrap).
-fn clamp_tokens(tokens: usize) -> i64 {
+pub(crate) fn clamp_tokens(tokens: usize) -> i64 {
     i64::try_from(tokens).unwrap_or(I64_CEILING)
 }
 
-fn now_rfc3339() -> String {
+pub(crate) fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
@@ -1397,7 +1272,7 @@ mod tests {
         let m = mem("id-1", "team-a", "hello world this is content");
         let tokens = clamp_tokens(crate::storage::count_memory_tokens(&m));
         assert!(tokens > 0);
-        record_write_sqlite(&conn, &m, "id-1");
+        crate::storage::cost_sqlite::record_write_sqlite(&conn, &m, "id-1");
 
         let ns = namespace_rollup(&conn, "team-a").unwrap().unwrap();
         assert_eq!(ns.tokens_written, tokens);
@@ -1414,7 +1289,7 @@ mod tests {
         let m = mem("id-1", "team-a", "content body here");
         let tokens = clamp_tokens(crate::storage::count_memory_tokens(&m));
         for _ in 0..100 {
-            record_write_sqlite(&conn, &m, "id-1");
+            crate::storage::cost_sqlite::record_write_sqlite(&conn, &m, "id-1");
         }
         let ns = namespace_rollup(&conn, "team-a").unwrap().unwrap();
         assert_eq!(ns.write_events, 100);
@@ -1428,7 +1303,7 @@ mod tests {
         let b = mem("b", "team-a", "bravo content longer text");
         let ta = clamp_tokens(crate::storage::count_memory_tokens(&a));
         let tb = clamp_tokens(crate::storage::count_memory_tokens(&b));
-        record_recall_sqlite(&conn, &[(a, 0.9), (b, 0.8)]);
+        crate::storage::cost_sqlite::record_recall_sqlite(&conn, &[(a, 0.9), (b, 0.8)]);
 
         let ns = namespace_rollup(&conn, "team-a").unwrap().unwrap();
         // Two results, one namespace: one aggregated row, two events.
@@ -1440,9 +1315,13 @@ mod tests {
     #[test]
     fn all_namespace_rollups_orders_by_spend() {
         let conn = open();
-        record_write_sqlite(&conn, &mem("s", "small", "hi"), "s");
+        crate::storage::cost_sqlite::record_write_sqlite(&conn, &mem("s", "small", "hi"), "s");
         for _ in 0..50 {
-            record_write_sqlite(&conn, &mem("b", "big", "a much longer content body"), "b");
+            crate::storage::cost_sqlite::record_write_sqlite(
+                &conn,
+                &mem("b", "big", "a much longer content body"),
+                "b",
+            );
         }
         let rollups = all_namespace_rollups(&conn).unwrap();
         assert_eq!(rollups.len(), 2);
@@ -1483,8 +1362,8 @@ mod tests {
         // panic — advisory metering can never break a write.
         let conn = Connection::open_in_memory().unwrap();
         let m = mem("id-1", "team-a", "content");
-        record_write_sqlite(&conn, &m, "id-1");
-        record_recall_sqlite(&conn, &[(m, 0.5)]);
+        crate::storage::cost_sqlite::record_write_sqlite(&conn, &m, "id-1");
+        crate::storage::cost_sqlite::record_recall_sqlite(&conn, &[(m, 0.5)]);
     }
 
     #[test]

@@ -633,6 +633,14 @@ const LIB_REDENY: &str = "#![deny(clippy::disallowed_methods)]";
 /// `tests/process_start_census_10176.rs` (`OUTSIDE_LAYER_ONE`).
 const OTHER_CRATES: &[(&str, &str)] = &[
     (
+        "crates/ai-memory-ffi",
+        "publish=false Stage-A C-ABI FFI workspace crate; linted separately under --workspace (#10749)",
+    ),
+    (
+        "crates/ai-memory-test-support",
+        "internal publish=false Stage-A test-support workspace crate; linted separately under --workspace (#10749)",
+    ),
+    (
         "fuzz",
         "cargo-fuzz package; built only by the fuzz workflow, never by the lib tests",
     ),
@@ -2403,7 +2411,7 @@ fn the_layer_one_inputs_are_pinned_10176() {
     names.sort();
     assert_eq!(
         names,
-        ["audit-exceptions.toml", "audit.toml"],
+        ["audit-exceptions.toml", "audit.toml", "config.toml"],
         "#10176: .cargo/ files"
     );
 }

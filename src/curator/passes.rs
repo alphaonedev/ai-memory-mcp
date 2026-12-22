@@ -109,13 +109,34 @@ pub(super) fn run_size_gc_pass(
 /// (`:memory:`) connections have no path to re-open and are skipped.
 /// Decision provenance: 5-agent vote `4d3ea1c5` (#1746); skip-probe
 /// correction #3244.
-#[cfg(feature = "sal")]
+#[cfg(all(test, feature = "sal"))]
 pub(super) fn run_consolidation_pass(
     conn: &Connection,
     candidates: &[Memory],
     cfg: &CuratorConfig,
     llm: &dyn crate::autonomy::AutonomyLlm,
     report: &mut CuratorReport,
+) {
+    run_consolidation_pass_with_gate(
+        conn,
+        candidates,
+        cfg,
+        llm,
+        report,
+        Some(std::sync::Arc::new(
+            |_: &[String], _: &serde_json::Value| Ok(()),
+        )),
+    );
+}
+
+#[cfg(feature = "sal")]
+pub(super) fn run_consolidation_pass_with_gate(
+    conn: &Connection,
+    candidates: &[Memory],
+    cfg: &CuratorConfig,
+    llm: &dyn crate::autonomy::AutonomyLlm,
+    report: &mut CuratorReport,
+    pre_compaction_gate: Option<std::sync::Arc<dyn crate::curator::compaction::PreCompactionGate>>,
 ) {
     if !cfg.compaction.enabled {
         return;
@@ -155,6 +176,12 @@ pub(super) fn run_consolidation_pass(
     )
     // #1750 — thread the operator-resolved cosine gate into the clusterer.
     .with_cosine_threshold(cfg.compaction.cosine_threshold);
+    let pass = if let Some(gate) = pre_compaction_gate {
+        pass.with_pre_compaction_gate(gate)
+    } else {
+        pass
+    };
+
     let drive_pass = || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

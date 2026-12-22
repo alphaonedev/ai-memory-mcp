@@ -54,7 +54,8 @@ fn notify_distinct_recipient_flood_is_bound_per_sender_4359() {
         .expect("notify aggregate status");
     assert_eq!(agg.current_memories_today, 1_000);
     assert_eq!(agg.max_memories_per_day, 1_000);
-    let rollup = crate::quotas::get_aggregate_status(&conn, &sender).expect("rollup");
+    let rollup =
+        crate::storage::quotas_sqlite::get_aggregate_status(&conn, &sender).expect("rollup");
     assert_eq!(rollup.current_memories_today, 1_000);
 }
 
@@ -85,7 +86,7 @@ fn notify_refused_by_namespace_row_refunds_the_aggregate_4359() {
     let client = "refund-4359";
     let sender = client.to_string();
     let namespace = crate::inbox_namespace("ai:refund-target");
-    crate::quotas::get_status(&conn, &sender, &namespace).expect("seed");
+    crate::storage::quotas_sqlite::get_status(&conn, &sender, &namespace).expect("seed");
     conn.execute(
         "UPDATE agent_quotas SET max_memories_per_day = 0 WHERE agent_id = ?1 AND namespace = ?2",
         rusqlite::params![sender, namespace],

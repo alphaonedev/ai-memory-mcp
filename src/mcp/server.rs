@@ -254,7 +254,7 @@ pub fn run_mcp_server(
     // the same `[admin].agent_ids` + `AI_MEMORY_ADMIN_AGENT_IDS` ladder the
     // HTTP daemon resolves into `AppState.admin_agent_ids`. Default-closed:
     // with nothing configured the allowlist is empty and no caller is admin.
-    crate::identity::set_admin_agent_ids(crate::daemon_runtime::resolve_admin_agent_ids(
+    crate::identity::set_admin_agent_ids(crate::config::admin_ids::resolve_admin_agent_ids(
         app_config.admin.as_ref(),
     ));
     crate::write_events::ensure_store_notify_hooks_installed();
@@ -292,7 +292,7 @@ pub fn run_mcp_server(
                 None
             }
         };
-    crate::daemon_runtime::install_governance_pre_write_hook(
+    crate::hooks::governance_install::install_governance_pre_write_hook(
         db_path,
         &mcp_governance_queue,
         &mcp_rule_cache,
@@ -303,7 +303,7 @@ pub fn run_mcp_server(
     // skill_export (FilesystemWrite) + LLM (NetworkRequest) egress sinks
     // fail-OPEN under `ai-memory mcp` — the primary NHI interface. Same shared
     // installer + the same long-lived consultation connection.
-    crate::daemon_runtime::install_governance_pre_action_hook(
+    crate::hooks::governance_install::install_governance_pre_action_hook(
         db_path,
         &mcp_governance_queue,
         &mcp_rule_cache,
@@ -515,7 +515,9 @@ pub fn run_mcp_server(
                 );
                 // #3429 (sibling of #1991) — audit into the store this MCP
                 // process actually opened (`db_path`).
-                crate::egress::refuse_inference_egress_audited(db_path, class, &target, &reason);
+                crate::storage::egress_audit::refuse_inference_egress_audited(
+                    db_path, class, &target, &reason,
+                );
                 (true, None)
             }
             Err(crate::egress::EgressDecision::Allow) => (false, None),
@@ -692,7 +694,7 @@ pub fn run_mcp_server(
                 );
                 return;
             };
-            let Some(entries) = crate::daemon_runtime::load_boot_index_entries(
+            let Some(entries) = crate::background::hnsw_boot::load_boot_index_entries(
                 &warm_db_path,
                 &warm_active_space,
                 active_dim,

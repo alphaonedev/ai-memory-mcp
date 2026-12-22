@@ -53,7 +53,7 @@
       {
         "rust": "tests/it_sqlite_core/issue_3627_retired_llm_alias.rs",
         "guard": "scripts/ci/tests/test_retired_alias_walk_3627.py",
-        "roots": ["src", "tools", "tests", "scripts", "docs", "changelog.d"]
+        "roots": ["src", "crates", "tools", "tests", "scripts", "docs", "changelog.d"]
       },
       {
         "rust": "src/encryption/mod.rs",
@@ -71,7 +71,7 @@
       "SECURITY.md",
       "**/README.md",
       "docs/ADMIN_GUIDE.md", "docs/API_REFERENCE.md", "docs/CLI_REFERENCE.md", "docs/SECURITY.md",
-      "docs/USER_GUIDE.md", "docs/forensic-export.md",
+      "docs/USER_GUIDE.md", "docs/forensic-export.md", "docs/postgres-age-guide.md",
       "docs/benchmarks/longmemeval-reflection.md",
       "docs/compliance/**", "docs/deploy/**",
       "docs/integrations/**", "docs/spec/PORTABILITY-V2.md",

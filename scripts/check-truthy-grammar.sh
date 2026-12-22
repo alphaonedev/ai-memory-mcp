@@ -14,6 +14,7 @@ set -euo pipefail
 # assert the gate rejects it, then clean up.
 if [ "${1:-}" = "--self-test" ]; then
   base="$(pwd)"; work="$base/.local-runs/truthy-gate-selftest.$$"
+  trap 'chmod -R u+rwx "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
   rm -rf "$work"; mkdir -p "$work/src/handlers" "$work/scripts/qc-allowlists"
   cp "$base/scripts/check-truthy-grammar.sh" "$work/scripts/"
   cp "$base/scripts/qc-allowlists/truthy-grammar-narrow-allow.txt" "$work/scripts/qc-allowlists/"
@@ -22,16 +23,170 @@ pub fn plant() -> bool {
     std::env::var("X").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false)
 }
 RS
-  if bash "$work/scripts/check-truthy-grammar.sh" "$work" >/dev/null 2>&1; then
-    echo "check-truthy-grammar --self-test: FAIL (gate did NOT catch a planted narrow form)"; rm -rf "$work"; exit 1
+  if "${BASH:-bash}" "$work/scripts/check-truthy-grammar.sh" "$work" >/dev/null 2>&1; then
+    echo "check-truthy-grammar --self-test: FAIL (gate did NOT catch a planted narrow form)"; exit 1
   fi
-  echo "check-truthy-grammar --self-test: OK (planted narrow form rejected)"; rm -rf "$work"; exit 0
+  # Clean root src, then verify Stage-A workspace crate scanning & fail-closed symlink checks.
+  printf 'pub fn ok() -> bool { true }\n' > "$work/src/handlers/plant.rs"
+  mkdir -p "$work/crates/ai-memory-surface/src/handlers"
+  cat > "$work/crates/ai-memory-surface/src/handlers/plant.rs" <<'RS'
+pub fn plant_crate() -> bool {
+    std::env::var("X").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false)
+}
+RS
+  if "${BASH:-bash}" "$work/scripts/check-truthy-grammar.sh" "$work" >/dev/null 2>&1; then
+    echo "check-truthy-grammar --self-test: FAIL (gate did NOT catch planted narrow form under crates/ai-memory-surface/src)"; exit 1
+  fi
+  printf 'pub fn ok() -> bool { true }\n' > "$work/crates/ai-memory-surface/src/handlers/plant.rs"
+  if ! "${BASH:-bash}" "$work/scripts/check-truthy-grammar.sh" "$work" >/dev/null 2>&1; then
+    echo "check-truthy-grammar --self-test: FAIL (clean crates/ai-memory-surface/src rejected)"; exit 1
+  fi
+  # Dot-prefixed crate dir must be scanned (never skipped).
+  mkdir -p "$work/crates/.hidden/src"
+  cat > "$work/crates/.hidden/src/plant.rs" <<'RS'
+pub fn plant_hidden() -> bool {
+    std::env::var("X").map(|v| v == "0" || v.eq_ignore_ascii_case("false")).unwrap_or(false)
+}
+RS
+  if "${BASH:-bash}" "$work/scripts/check-truthy-grammar.sh" "$work" >/dev/null 2>&1; then
+    echo "check-truthy-grammar --self-test: FAIL (gate did NOT scan dot-prefixed crates/.hidden/src)"; exit 1
+  fi
+  rm -rf "$work/crates/.hidden"
+  # Symlinked crate member (.sym) must fail closed.
+  ln -s ai-memory-surface "$work/crates/.sym"
+  if "${BASH:-bash}" "$work/scripts/check-truthy-grammar.sh" "$work" >/dev/null 2>&1; then
+    echo "check-truthy-grammar --self-test: FAIL (symlinked crates/.sym did not fail closed)"; exit 1
+  fi
+  rm -f "$work/crates/.sym"
+  # Symlinked member src dir must fail closed.
+  mv "$work/crates/ai-memory-surface/src" "$work/crates/ai-memory-surface/src_aside"
+  ln -s src_aside "$work/crates/ai-memory-surface/src"
+  if "${BASH:-bash}" "$work/scripts/check-truthy-grammar.sh" "$work" >/dev/null 2>&1; then
+    echo "check-truthy-grammar --self-test: FAIL (symlinked crates/ai-memory-surface/src did not fail closed)"; exit 1
+  fi
+  rm -f "$work/crates/ai-memory-surface/src"
+  mv "$work/crates/ai-memory-surface/src_aside" "$work/crates/ai-memory-surface/src"
+  # Symlinked crates root must fail closed.
+  mv "$work/crates" "$work/crates_aside"
+  ln -s crates_aside "$work/crates"
+  if "${BASH:-bash}" "$work/scripts/check-truthy-grammar.sh" "$work" >/dev/null 2>&1; then
+    echo "check-truthy-grammar --self-test: FAIL (symlinked crates root did not fail closed)"; exit 1
+  fi
+  rm -f "$work/crates"
+  # Non-dir crates root must fail closed.
+  printf 'not a dir\n' > "$work/crates"
+  if "${BASH:-bash}" "$work/scripts/check-truthy-grammar.sh" "$work" >/dev/null 2>&1; then
+    echo "check-truthy-grammar --self-test: FAIL (non-dir crates root did not fail closed)"; exit 1
+  fi
+  rm -f "$work/crates"
+  # Unreadable (chmod 000) and non-searchable (chmod 444) subdirectories under crates/ai-memory-surface/src must fail closed.
+  if [ "$(id -u)" != "0" ]; then
+    for _mode in 000 444; do
+      mkdir -p "$work/crates/ai-memory-surface/src/unreadable"
+      cat > "$work/crates/ai-memory-surface/src/unreadable/plant.rs" <<'RS'
+pub fn hidden() -> bool {
+    std::env::var("X").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false)
+}
+RS
+      chmod "$_mode" "$work/crates/ai-memory-surface/src/unreadable"
+      if "${BASH:-bash}" "$work/scripts/check-truthy-grammar.sh" "$work" >/dev/null 2>&1; then
+        chmod 700 "$work/crates/ai-memory-surface/src/unreadable"
+        echo "check-truthy-grammar --self-test: FAIL (chmod $_mode subdir under crates/ai-memory-surface/src did not fail closed)"; exit 1
+      fi
+      chmod 700 "$work/crates/ai-memory-surface/src/unreadable"
+      rm -rf "$work/crates/ai-memory-surface/src/unreadable"
+    done
+    rm -rf "$work/crates"
+  fi
+  echo "check-truthy-grammar --self-test: OK (planted root, crate, dot-crate narrow forms and symlink/non-dir/unreadable shapes rejected)"; exit 0
 fi
 
 ROOT="${1:-.}"; cd "$ROOT"
 ALLOW="scripts/qc-allowlists/truthy-grammar-narrow-allow.txt"
 NARROW_T='== *"1" *\|\| *[A-Za-z_][A-Za-z0-9_]*\.eq_ignore_ascii_case\("true"\)'
 NARROW_F='== *"0" *\|\| *[A-Za-z_][A-Za-z0-9_]*\.eq_ignore_ascii_case\("false"\)'
+
+# Discover scan roots: root src plus every workspace member crates/<crate>/src
+# (fail-closed on symlinks, non-dirs, or unreadable directories; dot-prefixed
+# crate directories are never skipped).
+_check_dir_tree_readable() {
+  local _root="$1" _d
+  if ! find "$_root" -type d >/dev/null 2>&1; then
+    return 1
+  fi
+  while IFS= read -r -d '' _d; do
+    if [ ! -r "$_d" ] || [ ! -x "$_d" ]; then
+      return 1
+    fi
+  done < <(find "$_root" -type d -print0 2>/dev/null)
+  return 0
+}
+
+SCAN_ROOTS=()
+discover_scan_roots() {
+  if [ -L src ]; then
+    echo "::error::#3200 symlink refused at src" >&2
+    return 1
+  fi
+  if [ -e src ]; then
+    if [ ! -d src ] || [ ! -r src ] || [ ! -x src ]; then
+      echo "::error::#3200 src is not a readable directory" >&2
+      return 1
+    fi
+    if ! _check_dir_tree_readable src; then
+      echo "::error::#3200 unreadable subdirectory under src" >&2
+      return 1
+    fi
+    SCAN_ROOTS+=(src)
+  fi
+  if [ -L crates ]; then
+    echo "::error::#3200 symlink refused at crates" >&2
+    return 1
+  fi
+  if [ -e crates ]; then
+    if [ ! -d crates ] || [ ! -r crates ] || [ ! -x crates ]; then
+      echo "::error::#3200 crates is not a readable directory" >&2
+      return 1
+    fi
+    local member msrc sym
+    while IFS= read -r -d '' member; do
+      if [ -L "$member" ]; then
+        echo "::error::#3200 symlink refused at $member" >&2
+        return 1
+      fi
+      if [ ! -d "$member" ] || [ ! -r "$member" ] || [ ! -x "$member" ]; then
+        echo "::error::#3200 non-directory or unreadable crate entry $member" >&2
+        return 1
+      fi
+      msrc="$member/src"
+      if [ -L "$msrc" ]; then
+        echo "::error::#3200 symlink refused at $msrc" >&2
+        return 1
+      fi
+      if [ -e "$msrc" ]; then
+        if [ ! -d "$msrc" ] || [ ! -r "$msrc" ] || [ ! -x "$msrc" ]; then
+          echo "::error::#3200 $msrc is not a readable directory" >&2
+          return 1
+        fi
+        if ! _check_dir_tree_readable "$msrc"; then
+          echo "::error::#3200 unreadable subdirectory under $msrc" >&2
+          return 1
+        fi
+        sym="$(find "$msrc" -type l -print 2>/dev/null | head -1 || true)"
+        if [ -n "$sym" ]; then
+          echo "::error::#3200 symlink refused at $sym" >&2
+          return 1
+        fi
+        SCAN_ROOTS+=("$msrc")
+      fi
+    done < <(find crates -mindepth 1 -maxdepth 1 -print0)
+  fi
+  if [ "${#SCAN_ROOTS[@]}" -eq 0 ]; then
+    echo "::error::#3200 no source directories found to scan" >&2
+    return 1
+  fi
+}
+discover_scan_roots || exit 1
 
 # Production-vs-test boundary mirrors check-vendor-literals.sh: skip *test*.rs
 # and every line at/below the first `mod tests {` in each file.
@@ -42,7 +197,7 @@ prod_hits() {  # $1 = regex
     local cut; cut=$(grep -nE '^\s*(pub )?mod tests\b' "$f" | head -1 | cut -d: -f1 || true)
     local body; if [ -n "$cut" ]; then body=$(sed -n "1,$((cut-1))p" "$f"); else body=$(cat "$f"); fi
     while IFS= read -r m; do [ -n "$m" ] && hits+="$f:$m"$'\n'; done < <(printf '%s\n' "$body" | grep -nE "$re" || true)
-  done < <(find src -name '*.rs' | LC_ALL=C sort)
+  done < <(find "${SCAN_ROOTS[@]}" -type f -name '*.rs' | LC_ALL=C sort)
   printf '%s' "$hits"
 }
 # The allowlist names deliberate-narrow SYMBOLS; a hit is exempt only if its

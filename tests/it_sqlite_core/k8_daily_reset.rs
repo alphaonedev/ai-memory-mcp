@@ -33,10 +33,12 @@ fn k8_daily_reset_zeros_stale_rows_only() {
         QuotaOp::Link,
         QuotaOp::Memory { bytes: 23 },
     ] {
-        quotas::record_op(&conn, "agent-stale", GLOBAL_NAMESPACE, op).unwrap();
+        ai_memory::storage::quotas_sqlite::record_op(&conn, "agent-stale", GLOBAL_NAMESPACE, op)
+            .unwrap();
     }
     for op in [QuotaOp::Memory { bytes: 99 }, QuotaOp::Link] {
-        quotas::record_op(&conn, "agent-fresh", GLOBAL_NAMESPACE, op).unwrap();
+        ai_memory::storage::quotas_sqlite::record_op(&conn, "agent-fresh", GLOBAL_NAMESPACE, op)
+            .unwrap();
     }
 
     // Roll agent-stale's day_started_at back to a deterministic
@@ -49,12 +51,16 @@ fn k8_daily_reset_zeros_stale_rows_only() {
     )
     .unwrap();
 
-    let stale_before = quotas::get_status(&conn, "agent-stale", GLOBAL_NAMESPACE).unwrap();
+    let stale_before =
+        ai_memory::storage::quotas_sqlite::get_status(&conn, "agent-stale", GLOBAL_NAMESPACE)
+            .unwrap();
     assert!(
         stale_before.current_memories_today > 0,
         "precondition: stale row must have non-zero current_memories_today before reset"
     );
-    let fresh_before = quotas::get_status(&conn, "agent-fresh", GLOBAL_NAMESPACE).unwrap();
+    let fresh_before =
+        ai_memory::storage::quotas_sqlite::get_status(&conn, "agent-fresh", GLOBAL_NAMESPACE)
+            .unwrap();
     assert_eq!(fresh_before.current_memories_today, 1);
     assert_eq!(fresh_before.current_links_today, 1);
 
@@ -66,7 +72,9 @@ fn k8_daily_reset_zeros_stale_rows_only() {
     );
 
     // agent-stale: daily counters zeroed; storage preserved (lifetime).
-    let stale_after = quotas::get_status(&conn, "agent-stale", GLOBAL_NAMESPACE).unwrap();
+    let stale_after =
+        ai_memory::storage::quotas_sqlite::get_status(&conn, "agent-stale", GLOBAL_NAMESPACE)
+            .unwrap();
     assert_eq!(stale_after.current_memories_today, 0);
     assert_eq!(stale_after.current_links_today, 0);
     assert_eq!(
@@ -82,7 +90,9 @@ fn k8_daily_reset_zeros_stale_rows_only() {
     );
 
     // agent-fresh: untouched.
-    let fresh_after = quotas::get_status(&conn, "agent-fresh", GLOBAL_NAMESPACE).unwrap();
+    let fresh_after =
+        ai_memory::storage::quotas_sqlite::get_status(&conn, "agent-fresh", GLOBAL_NAMESPACE)
+            .unwrap();
     assert_eq!(fresh_after.current_memories_today, 1);
     assert_eq!(fresh_after.current_links_today, 1);
     assert_eq!(fresh_after.current_storage_bytes, 99);
@@ -93,22 +103,25 @@ fn k8_daily_reset_idempotent_when_no_rows_stale() {
     let (_keep, db_path) = fresh_db();
     let conn = Connection::open(&db_path).unwrap();
 
-    quotas::record_op(
+    ai_memory::storage::quotas_sqlite::record_op(
         &conn,
         "agent-x",
         GLOBAL_NAMESPACE,
         QuotaOp::Memory { bytes: 1 },
     )
     .unwrap();
-    quotas::record_op(&conn, "agent-y", GLOBAL_NAMESPACE, QuotaOp::Link).unwrap();
+    ai_memory::storage::quotas_sqlite::record_op(&conn, "agent-y", GLOBAL_NAMESPACE, QuotaOp::Link)
+        .unwrap();
 
     let n1 = quotas::reset_daily(&conn).unwrap();
     let n2 = quotas::reset_daily(&conn).unwrap();
     assert_eq!(n1, 0, "no stale rows on first sweep");
     assert_eq!(n2, 0, "still no stale rows on the immediate re-sweep");
 
-    let x = quotas::get_status(&conn, "agent-x", GLOBAL_NAMESPACE).unwrap();
+    let x =
+        ai_memory::storage::quotas_sqlite::get_status(&conn, "agent-x", GLOBAL_NAMESPACE).unwrap();
     assert_eq!(x.current_memories_today, 1);
-    let y = quotas::get_status(&conn, "agent-y", GLOBAL_NAMESPACE).unwrap();
+    let y =
+        ai_memory::storage::quotas_sqlite::get_status(&conn, "agent-y", GLOBAL_NAMESPACE).unwrap();
     assert_eq!(y.current_links_today, 1);
 }

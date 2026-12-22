@@ -31,7 +31,7 @@ pub(super) mod tool_schema;
 mod ack_barrier;
 mod audit_bridge;
 mod backfill;
-mod governance_gates;
+pub(crate) mod governance_gates;
 mod namespace_standard;
 mod protocol;
 mod read_only_tools;
@@ -629,6 +629,11 @@ pub mod tools {
     // #3381/#3523: isolated auto-tag envelope tests use the same cfg-gated entry pattern.
     #[cfg(any(test, feature = "test-support"))]
     pub use super::auto_tag::handle_auto_tag_for_tests;
+
+    // #3383/#3523/#10749: isolated GC tests run in `tests/it_sqlite_governance/archive_gc_3383.rs`
+    // via this cfg-gated entry instead of a `#[path]` escape out of `src/`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub use super::archive::handle_gc_for_tests;
 
     // v1.0.0 #3523 — re-export the TEST-ONLY entry to the caller-scoped
     // contradiction handler so the five `*_3387` cases can run in their OWN

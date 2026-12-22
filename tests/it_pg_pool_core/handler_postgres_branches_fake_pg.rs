@@ -530,7 +530,8 @@ async fn pg_update_growth_charges_quota_returns_429() {
     {
         let conn = ai_memory::db::open(&db_path).expect("open for quota seed");
         // ensure the (agent, namespace) row exists (default ceilings)…
-        let _ = ai_memory::quotas::get_status(&conn, "qv", "qns").expect("ensure quota row");
+        let _ = ai_memory::storage::quotas_sqlite::get_status(&conn, "qv", "qns")
+            .expect("ensure quota row");
         // …then pin max == current so delta > 0 always exceeds.
         conn.execute(
             "UPDATE agent_quotas \

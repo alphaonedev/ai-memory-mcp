@@ -289,7 +289,7 @@ fn sqlite_notify_insert_failure_keeps_wire_errors_and_refunds_quota_3579() {
         .query_row("SELECT count(*) FROM memories", [], |r| r.get(0))
         .expect("row count");
     assert_eq!(rows, 0);
-    let quota = ai_memory::quotas::get_status(
+    let quota = ai_memory::storage::quotas_sqlite::get_status(
         &conn,
         CALLER,
         &ai_memory::inbox_namespace("ai:recipient-3579"),

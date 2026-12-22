@@ -282,9 +282,9 @@ fn run_verify_emits_structured_report_on_clean_bundle() {
     let mut stdout = Vec::<u8>::new();
     let mut stderr = Vec::<u8>::new();
     {
-        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        let out = CliOutput::from_std(&mut stdout, &mut stderr);
         let _ = ai_memory::identity::test_key_dir::install(); // #9185: export may mint the daemon key
-        bundle::run_export(&db_path, &args, &mut out).expect("export");
+        bundle::run_export(&db_path, &args, out.stdout).expect("export");
     }
 
     let verify_args = VerifyForensicBundleArgs {
@@ -293,8 +293,8 @@ fn run_verify_emits_structured_report_on_clean_bundle() {
     let mut vstdout = Vec::<u8>::new();
     let mut vstderr = Vec::<u8>::new();
     let exit = {
-        let mut out = CliOutput::from_std(&mut vstdout, &mut vstderr);
-        bundle::run_verify(&verify_args, &mut out).expect("verify")
+        let out = CliOutput::from_std(&mut vstdout, &mut vstderr);
+        bundle::run_verify(&verify_args, out.stdout).expect("verify")
     };
     let s = String::from_utf8(vstdout).unwrap();
     assert_eq!(exit, 0);
@@ -327,9 +327,9 @@ fn transcripts_flag_includes_replay_union() {
     };
     let mut stdout = Vec::<u8>::new();
     let mut stderr = Vec::<u8>::new();
-    let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+    let out = CliOutput::from_std(&mut stdout, &mut stderr);
     let _ = ai_memory::identity::test_key_dir::install(); // #9185: export may mint the daemon key
-    bundle::run_export(&db_path, &args, &mut out).expect("export");
+    bundle::run_export(&db_path, &args, out.stdout).expect("export");
 
     let bytes = std::fs::read(&bundle_path).expect("read");
     let files = read_ustar(&bytes).expect("parse");

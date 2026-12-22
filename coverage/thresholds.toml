@@ -250,6 +250,7 @@ min_line_coverage = 90.0
 "quotas.rs"                = 90    # tier C, post-C-4 measured 95.83 (#699) — EXCEEDED tier-C target
 "reranker.rs"              = 90    # tier C, measured 84.87 — EXCEPTION: L0.7-4 structural ceiling (see coverage/policy.md)
 "storage/mod.rs"           = 90    # tier C, measured 95.04
+"storage/quotas_sqlite.rs" = 90    # tier C, lifted from quotas.rs (Phase 3A Lane W5-4) — preserves Standing Rule 2 floor
 "storage/reflect.rs"       = 90    # tier C, measured 95.72 — EXCEPTION: L0.7-4 structural ceiling (see coverage/policy.md)
 "storage/model_attest.rs"  = 98    # tier C, NEW MODULE (2026-07-04, #1870 §25.3 S1 model_attestations store): measured 99.42
 "subscriptions.rs"         = 90    # tier C, measured 95.22 post-#1148 cfg-ignore on Windows DNS test + profile recalibration (was 97.13/96)

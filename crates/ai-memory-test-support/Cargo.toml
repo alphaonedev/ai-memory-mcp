@@ -1,0 +1,24 @@
+[package]
+name = "ai-memory-test-support"
+version = "1.0.2"
+edition = "2024"
+rust-version = "1.98"
+authors = ["AlphaOne LLC"]
+license = "Apache-2.0"
+publish = false
+description = "Internal test-support primitives for the ai-memory workspace"
+
+[features]
+default = []
+proptest = ["dep:proptest"]
+sal-postgres = ["dep:sqlx", "dep:tokio", "dep:uuid"]
+
+[dependencies]
+tempfile = "3"
+proptest = { version = "1", optional = true }
+sqlx = { version = "0.8", optional = true, default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "json", "macros"] }
+tokio = { version = "1", optional = true, features = ["rt", "net", "time"] }
+uuid = { version = "1", optional = true, features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

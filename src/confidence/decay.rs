@@ -28,48 +28,10 @@ use rusqlite::{Connection, params};
 pub use crate::models::vocab::ENV_DECAY;
 
 /// Returns true when [`ENV_DECAY`] is set to `"1"`.
-pub use crate::store::sal_signals::decay_enabled;
-
-/// n15 — process-global per-namespace confidence-decay half-life
-/// overrides (days), seeded once at boot from
-/// `[curator.confidence_decay_half_life_days]`
-/// (`AppConfig::confidence_decay_half_life_overrides`). `apply_decay_touch`
-/// is a `&Connection`-bound free fn with no `AppConfig` in scope, so the
-/// override is resolved through this global rather than threaded through
-/// every recall-touch caller — the same boot-seeded-global pattern as
-/// `crate::reranker::set_rerank_max_seq` and the quota defaults.
-static NAMESPACE_HALF_LIFE: std::sync::OnceLock<std::collections::HashMap<String, f64>> =
-    std::sync::OnceLock::new();
-
-/// n15 — seed the per-namespace half-life overrides once at boot.
-/// First-writer-wins (`OnceLock`); a re-seed is silently ignored.
-pub fn set_namespace_half_life_overrides(overrides: std::collections::HashMap<String, f64>) {
-    let _ = NAMESPACE_HALF_LIFE.set(overrides);
-}
-
-/// n15 — borrow the boot-seeded per-namespace half-life overrides when
-/// any were configured (and non-empty). The sqlite per-id decay path
-/// uses [`half_life_for_namespace`]; the postgres bulk-decay path uses
-/// this to build a per-namespace `CASE` so both backends apply the same
-/// override. `None` (the common case) → both backends use the compiled
-/// default and the simple single-half-life path.
-#[must_use]
-pub fn namespace_half_life_overrides() -> Option<&'static std::collections::HashMap<String, f64>> {
-    NAMESPACE_HALF_LIFE.get().filter(|m| !m.is_empty())
-}
-
-/// n15 — resolve the half-life (days) for `namespace`: the boot-seeded
-/// override when present + finite + `> 0`, else
-/// [`crate::confidence::DEFAULT_HALF_LIFE_DAYS`].
-#[must_use]
-pub fn half_life_for_namespace(namespace: &str) -> f64 {
-    NAMESPACE_HALF_LIFE
-        .get()
-        .and_then(|m| m.get(namespace))
-        .copied()
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(crate::confidence::DEFAULT_HALF_LIFE_DAYS)
-}
+pub use crate::store::sal_signals::{
+    decay_enabled, half_life_for_namespace, namespace_half_life_overrides,
+    set_namespace_half_life_overrides,
+};
 
 /// Compute a decayed confidence value.
 ///

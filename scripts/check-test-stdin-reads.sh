@@ -219,17 +219,129 @@ STDIN_ALIAS_PATTERN='(^|[{[:blank:],])stdin[[:space:]]+as[[:space:]]'
 find_test_boundary () {
     local f="$1"
     local rel="${f#"${ROOT}/"}"
-    # Integration-test files under tests/ are test code from line 1.
-    if [[ "$rel" == tests/* ]]; then
-        echo 1
-        return 0
-    fi
+    # Integration-test files under tests/ or crates/<crate>/tests/ are test code from line 1.
+    case "$rel" in
+        tests/*)
+            echo 1
+            return 0
+            ;;
+        crates/*)
+            local after_crates="${rel#crates/}"
+            local crate_rest="${after_crates#*/}"
+            if [[ "$after_crates" == */* && "$crate_rest" == tests/* ]]; then
+                echo 1
+                return 0
+            fi
+            ;;
+    esac
     local line
     line=$(grep -nE '^[[:space:]]*(pub[[:space:]]+)?mod[[:space:]]+tests?[[:space:]]*\{' "$f" 2>/dev/null | head -1 | cut -d: -f1)
     if [[ -z "$line" ]]; then
         echo 999999999
     else
         echo "$line"
+    fi
+}
+
+# _check_dir_tree_readable <dir> — fail closed if any directory under <dir>
+# is unreadable or non-searchable (chmod 000 / chmod 444).
+_check_dir_tree_readable () {
+    local _root="$1" _d
+    if ! find "$_root" -type d >/dev/null 2>&1; then
+        return 1
+    fi
+    while IFS= read -r -d '' _d; do
+        if [[ ! -r "$_d" || ! -x "$_d" ]]; then
+            return 1
+        fi
+    done < <(find "$_root" -type d -print0 2>/dev/null)
+    return 0
+}
+
+# discover_scan_roots — populate SCAN_ROOTS with root src, tests, examples,
+# tools, and every workspace member crates/<crate>/{src,tests,examples}
+# (fail-closed on symlinks, non-dirs, or unreadable/non-searchable directories;
+# dot-prefixed crate dirs are never skipped; crates/ skipped only when absent).
+# Avoids nested process substitutions for macOS bash 3.2 compatibility.
+SCAN_ROOTS=()
+discover_scan_roots () {
+    SCAN_ROOTS=()
+    local root_sub root_path sym
+    for root_sub in src tests examples tools; do
+        root_path="${ROOT}/${root_sub}"
+        if [[ -L "$root_path" ]]; then
+            echo "Test-stdin gate: symlink refused at ${root_sub}" >&2
+            return 1
+        fi
+        if [[ -e "$root_path" ]]; then
+            if [[ ! -d "$root_path" || ! -r "$root_path" || ! -x "$root_path" ]]; then
+                echo "Test-stdin gate: ${root_sub} is not a readable directory" >&2
+                return 1
+            fi
+            if ! _check_dir_tree_readable "$root_path"; then
+                echo "Test-stdin gate: unreadable subdirectory under ${root_sub}" >&2
+                return 1
+            fi
+            sym="$(find "$root_path" -type l -print 2>/dev/null | head -1 || true)"
+            if [[ -n "$sym" ]]; then
+                echo "Test-stdin gate: symlink refused at ${sym#"${ROOT}/"}" >&2
+                return 1
+            fi
+            SCAN_ROOTS+=("$root_path")
+        fi
+    done
+    local crates_dir="${ROOT}/crates"
+    if [[ -L "$crates_dir" ]]; then
+        echo "Test-stdin gate: symlink refused at crates/" >&2
+        return 1
+    fi
+    if [[ -e "$crates_dir" ]]; then
+        if [[ ! -d "$crates_dir" || ! -r "$crates_dir" || ! -x "$crates_dir" ]]; then
+            echo "Test-stdin gate: crates/ is not a readable directory" >&2
+            return 1
+        fi
+        local members=()
+        local member member_sub member_path
+        while IFS= read -r -d '' member; do
+            members+=("$member")
+        done < <(find "$crates_dir" -mindepth 1 -maxdepth 1 -print0)
+        for member in ${members[@]+"${members[@]}"}; do
+            if [[ -L "$member" ]]; then
+                echo "Test-stdin gate: symlink refused at ${member#"${ROOT}/"}" >&2
+                return 1
+            fi
+            if [[ ! -d "$member" || ! -r "$member" || ! -x "$member" ]]; then
+                echo "Test-stdin gate: non-directory or unreadable crate entry ${member#"${ROOT}/"}" >&2
+                return 1
+            fi
+            for member_sub in src tests examples; do
+                member_path="${member}/${member_sub}"
+                if [[ -L "$member_path" ]]; then
+                    echo "Test-stdin gate: symlink refused at ${member_path#"${ROOT}/"}" >&2
+                    return 1
+                fi
+                if [[ -e "$member_path" ]]; then
+                    if [[ ! -d "$member_path" || ! -r "$member_path" || ! -x "$member_path" ]]; then
+                        echo "Test-stdin gate: ${member_path#"${ROOT}/"} is not a readable directory" >&2
+                        return 1
+                    fi
+                    if ! _check_dir_tree_readable "$member_path"; then
+                        echo "Test-stdin gate: unreadable subdirectory under ${member_path#"${ROOT}/"}" >&2
+                        return 1
+                    fi
+                    sym="$(find "$member_path" -type l -print 2>/dev/null | head -1 || true)"
+                    if [[ -n "$sym" ]]; then
+                        echo "Test-stdin gate: symlink refused at ${sym#"${ROOT}/"}" >&2
+                        return 1
+                    fi
+                    SCAN_ROOTS+=("$member_path")
+                fi
+            done
+        done
+    fi
+    if (( ${#SCAN_ROOTS[@]} == 0 )); then
+        echo "Test-stdin gate: no source directories found to scan" >&2
+        return 1
     fi
 }
 
@@ -690,29 +802,185 @@ EOF
         echo "Test-stdin gate self-test: FAIL (over-widened: a .stdin( child-process builder call was flagged)" >&2
         exit 1
     fi
-    if (( ok == 1 )); then
-        echo ""
-        echo "Test-stdin gate self-test: PASS (caught ten contrived violations + fired the #2152 negative-depth WARN, spared the sanctioned helper + benign builder call; exit=${gate_exit})"
-        exit 0
-    else
+    if (( ok != 1 )); then
         echo "" >&2
         echo "Test-stdin gate self-test: FAIL (gate did not catch a contrived violation or fire the #2152 WARN; exit=${gate_exit})" >&2
         exit 1
     fi
+
+    # Isolated workspace crates/* probes under .local-runs (never /tmp):
+    # verify crates/<crate>/{src,tests,examples}, dot-prefixed crates/.hidden,
+    # production-vs-test slicing in crates/*/src, and fail-closed symlink /
+    # non-dir / chmod 000 / chmod 444 refusals (#10749).
+    crate_work="${ROOT}/.local-runs/test-stdin-crates-$$"
+    if [[ -e "$crate_work" || -L "$crate_work" ]]; then
+        echo "ERROR: self-test scratch already exists: $crate_work" >&2
+        exit 2
+    fi
+    trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"; selftest_cleanup' EXIT
+    trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"; selftest_cleanup; trap - INT; kill -INT $$' INT
+    trap 'chmod -R u+rwx "$crate_work" 2>/dev/null || true; rm -rf "$crate_work"; selftest_cleanup; trap - TERM; kill -TERM $$' TERM
+    mkdir -p "$crate_work/src" "$crate_work/tests" "$crate_work/scripts" \
+             "$crate_work/crates/ai-memory-core/src" \
+             "$crate_work/crates/ai-memory-core/tests" \
+             "$crate_work/crates/ai-memory-core/examples"
+    cp "$0" "$crate_work/scripts/check-test-stdin-reads.sh"
+    printf 'pub fn clean_root() -> usize { 1 }\n' > "$crate_work/src/lib.rs"
+    # Production io::stdin() outside #[cfg(test)] in crates/*/src MUST PASS.
+    cat > "$crate_work/crates/ai-memory-core/src/prod.rs" <<'EOF'
+pub fn read_prod_stdin() {
+    let mut buf = String::new();
+    let _ = std::io::stdin().read_line(&mut buf);
+}
+EOF
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-test-stdin-reads.sh" 2>&1)" || crate_rc=$?
+    if (( crate_rc != 0 )); then
+        echo "Test-stdin gate self-test: FAIL (production io::stdin() in crates/ai-memory-core/src/prod.rs was wrongly flagged; rc=${crate_rc}): ${crate_out}" >&2
+        exit 1
+    fi
+    # Unguarded io::stdin() inside #[cfg(test)] in crates/ai-memory-core/src/probe.rs MUST FAIL.
+    cat > "$crate_work/crates/ai-memory-core/src/probe.rs" <<'EOF'
+#[cfg(test)]
+fn crate_cfg_test_reads_stdin() {
+    let mut buf = String::new();
+    let _ = std::io::stdin().read_line(&mut buf);
+}
+EOF
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-test-stdin-reads.sh" 2>&1)" || crate_rc=$?
+    if (( crate_rc == 0 )) || ! hay_has 'crates/ai-memory-core/src/probe\.rs' "$crate_out"; then
+        echo "Test-stdin gate self-test: FAIL (crates/ai-memory-core/src/probe.rs #[cfg(test)] stdin not caught; rc=${crate_rc})" >&2
+        exit 1
+    fi
+    rm -f "$crate_work/crates/ai-memory-core/src/probe.rs"
+    # Unguarded io::stdin() in crates/ai-memory-core/tests/probe.rs (whole-file test) MUST FAIL.
+    cat > "$crate_work/crates/ai-memory-core/tests/probe.rs" <<'EOF'
+#[test]
+fn crate_integration_test_reads_stdin() {
+    let mut buf = String::new();
+    let _ = std::io::stdin().read_line(&mut buf);
+}
+EOF
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-test-stdin-reads.sh" 2>&1)" || crate_rc=$?
+    if (( crate_rc == 0 )) || ! hay_has 'crates/ai-memory-core/tests/probe\.rs' "$crate_out"; then
+        echo "Test-stdin gate self-test: FAIL (crates/ai-memory-core/tests/probe.rs stdin not caught; rc=${crate_rc})" >&2
+        exit 1
+    fi
+    rm -f "$crate_work/crates/ai-memory-core/tests/probe.rs"
+    # Unguarded io::stdin() inside #[cfg(test)] in crates/ai-memory-core/examples/probe.rs MUST FAIL.
+    cat > "$crate_work/crates/ai-memory-core/examples/probe.rs" <<'EOF'
+#[cfg(test)]
+fn crate_example_test_reads_stdin() {
+    let mut buf = String::new();
+    let _ = std::io::stdin().read_line(&mut buf);
+}
+EOF
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-test-stdin-reads.sh" 2>&1)" || crate_rc=$?
+    if (( crate_rc == 0 )) || ! hay_has 'crates/ai-memory-core/examples/probe\.rs' "$crate_out"; then
+        echo "Test-stdin gate self-test: FAIL (crates/ai-memory-core/examples/probe.rs #[cfg(test)] stdin not caught; rc=${crate_rc})" >&2
+        exit 1
+    fi
+    rm -f "$crate_work/crates/ai-memory-core/examples/probe.rs"
+    # Dot-prefixed crate crates/.hidden/src/probe.rs MUST FAIL.
+    mkdir -p "$crate_work/crates/.hidden/src"
+    cat > "$crate_work/crates/.hidden/src/probe.rs" <<'EOF'
+#[cfg(test)]
+fn dot_hidden_crate_reads_stdin() {
+    let mut buf = String::new();
+    let _ = std::io::stdin().read_line(&mut buf);
+}
+EOF
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-test-stdin-reads.sh" 2>&1)" || crate_rc=$?
+    if (( crate_rc == 0 )) || ! hay_has 'crates/\.hidden/src/probe\.rs' "$crate_out"; then
+        echo "Test-stdin gate self-test: FAIL (crates/.hidden/src/probe.rs not caught; rc=${crate_rc})" >&2
+        exit 1
+    fi
+    rm -rf "$crate_work/crates/.hidden"
+    # Symlinked crates/.sym MUST FAIL closed.
+    ln -s ai-memory-core "$crate_work/crates/.sym"
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-test-stdin-reads.sh" 2>&1)" || crate_rc=$?
+    rm -f "$crate_work/crates/.sym"
+    if (( crate_rc == 0 )) || ! printf '%s' "$crate_out" | grep -qiF 'symlink'; then
+        echo "Test-stdin gate self-test: FAIL (symlinked crates/.sym did not fail closed; rc=${crate_rc})" >&2
+        exit 1
+    fi
+    # Symlinked crates/ root MUST FAIL closed.
+    mv "$crate_work/crates" "$crate_work/crates_aside"
+    ln -s crates_aside "$crate_work/crates"
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-test-stdin-reads.sh" 2>&1)" || crate_rc=$?
+    rm -f "$crate_work/crates"
+    mv "$crate_work/crates_aside" "$crate_work/crates"
+    if (( crate_rc == 0 )) || ! printf '%s' "$crate_out" | grep -qiF 'symlink'; then
+        echo "Test-stdin gate self-test: FAIL (symlinked crates/ root did not fail closed; rc=${crate_rc})" >&2
+        exit 1
+    fi
+    # Nested symlink inside crates/ai-memory-core/src MUST FAIL closed.
+    ln -s prod.rs "$crate_work/crates/ai-memory-core/src/link.rs"
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-test-stdin-reads.sh" 2>&1)" || crate_rc=$?
+    rm -f "$crate_work/crates/ai-memory-core/src/link.rs"
+    if (( crate_rc == 0 )) || ! printf '%s' "$crate_out" | grep -qiF 'symlink'; then
+        echo "Test-stdin gate self-test: FAIL (nested symlink under crates/ai-memory-core/src did not fail closed; rc=${crate_rc})" >&2
+        exit 1
+    fi
+    # Non-dir root entry tools MUST FAIL closed.
+    printf 'not a dir\n' > "$crate_work/tools"
+    crate_rc=0
+    crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-test-stdin-reads.sh" 2>&1)" || crate_rc=$?
+    rm -f "$crate_work/tools"
+    if (( crate_rc == 0 )); then
+        echo "Test-stdin gate self-test: FAIL (non-dir root tools did not fail closed; rc=${crate_rc})" >&2
+        exit 1
+    fi
+    # chmod 000 / chmod 444 subdir under crates/ai-memory-core/src MUST FAIL closed.
+    if [[ "$(id -u)" != "0" ]]; then
+        for _mode in 000 444; do
+            mkdir -p "$crate_work/crates/ai-memory-core/src/unreadable"
+            printf '#[cfg(test)]\nfn f() { let _ = std::io::stdin(); }\n' \
+                > "$crate_work/crates/ai-memory-core/src/unreadable/p.rs"
+            chmod "$_mode" "$crate_work/crates/ai-memory-core/src/unreadable"
+            crate_rc=0
+            crate_out="$("${BASH:-bash}" "$crate_work/scripts/check-test-stdin-reads.sh" 2>&1)" || crate_rc=$?
+            chmod 700 "$crate_work/crates/ai-memory-core/src/unreadable"
+            rm -rf "$crate_work/crates/ai-memory-core/src/unreadable"
+            if (( crate_rc == 0 )) || ! printf '%s' "$crate_out" | grep -qiF 'unreadable'; then
+                echo "Test-stdin gate self-test: FAIL (chmod ${_mode} subdir under crates/ai-memory-core/src did not fail closed; rc=${crate_rc})" >&2
+                exit 1
+            fi
+        done
+    fi
+    rm -rf "$crate_work"
+    trap - EXIT
+
+    echo ""
+    echo "Test-stdin gate self-test: PASS (caught ten contrived violations + fired the #2152 negative-depth WARN, spared the sanctioned helper + benign builder call, plus workspace crates/* probes; exit=${gate_exit})"
+    exit 0
 fi
 
 # Main check.
 cd "$ROOT"
 
+discover_scan_roots || exit 1
+
 stdin_violations=""
 
 while IFS= read -r -d '' f; do
+    if [[ ! -r "$f" ]]; then
+        echo "Test-stdin gate: unreadable file ${f#"${ROOT}/"}" >&2
+        exit 1
+    fi
     v=$(scan_test_lines "$f")
     if [[ -n "$v" ]]; then
         stdin_violations+="$v"$'\n'
     fi
 done < <(
-    find "${ROOT}/src" "${ROOT}/tests" "${ROOT}/examples" "${ROOT}/tools" -type f -name '*.rs' -print0 2>/dev/null
+    find "${SCAN_ROOTS[@]}" -type f -name '*.rs' -print0 2>/dev/null
 )
 
 if [[ -n "${stdin_violations//[[:space:]]/}" ]]; then

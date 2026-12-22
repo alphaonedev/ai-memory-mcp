@@ -48,9 +48,10 @@ fn genesis_read_error_that_rolled_back_the_transaction_fails_the_append_7678() {
 /// `signed_events` table itself.
 fn fresh_db() -> Connection {
     let conn = Connection::open_in_memory().expect("in-memory db");
-    conn.execute_batch(include_str!(
-        "../../migrations/sqlite/0020_v07_signed_events.sql"
-    ))
+    conn.execute_batch(include_str!(concat!(
+        env!("AI_MEMORY_WORKSPACE_ROOT"),
+        "/migrations/sqlite/0020_v07_signed_events.sql"
+    )))
     .expect("apply v25 migration");
     conn
 }
@@ -80,9 +81,10 @@ fn migration_is_idempotent() {
     // `CREATE TABLE IF NOT EXISTS` + `CREATE INDEX IF NOT
     // EXISTS`).
     let conn = fresh_db();
-    conn.execute_batch(include_str!(
-        "../../migrations/sqlite/0020_v07_signed_events.sql"
-    ))
+    conn.execute_batch(include_str!(concat!(
+        env!("AI_MEMORY_WORKSPACE_ROOT"),
+        "/migrations/sqlite/0020_v07_signed_events.sql"
+    )))
     .expect("re-apply v25 migration");
     // Append still works after the re-run.
     let event = fixture("alice", "memory_link.created");

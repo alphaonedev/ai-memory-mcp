@@ -70,9 +70,82 @@
 # A key is <file>:<fn>:<sink-kind>:<source-kind>. There is deliberately no grammar that
 # acknowledges a foreign value as "masked".
 # Cargo-free, stdlib only.
-import os, re, sys, json, collections
+import os, re, stat, sys, json, collections
 
 MAX_DEPTH = 14
+
+
+def _src_rel(p):
+    """Return the path inside src for both root src and crates/<crate>/src."""
+    parts = p.split('/')
+    if len(parts) >= 2 and parts[0] == 'src':
+        return '/'.join(parts[1:])
+    if len(parts) >= 4 and parts[0] == 'crates' and parts[2] == 'src':
+        return '/'.join(parts[3:])
+    return None
+
+
+def _probe_dir(path):
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise ValueError(f"cannot stat {path}: {exc}")
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"symlink refused: {path}")
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"not a directory: {path}")
+    try:
+        os.stat(os.path.join(path, '.'))
+        entries = sorted(os.listdir(path))
+    except OSError as exc:
+        raise ValueError(f"unreadable or non-searchable directory {path}: {exc}")
+    return entries
+
+
+def _walk_rs_tree(scan_dir):
+    out = []
+    stack = [scan_dir]
+    while stack:
+        cur = stack.pop()
+        entries = _probe_dir(cur)
+        sub_dirs = []
+        for name in entries:
+            full = os.path.join(cur, name)
+            try:
+                st = os.lstat(full)
+            except OSError as exc:
+                raise ValueError(f"cannot stat {full}: {exc}")
+            if stat.S_ISLNK(st.st_mode):
+                raise ValueError(f"symlink refused: {full}")
+            if stat.S_ISDIR(st.st_mode):
+                sub_dirs.append(full)
+            elif stat.S_ISREG(st.st_mode):
+                try:
+                    with open(full, 'rb'):
+                        pass
+                except OSError as exc:
+                    raise ValueError(f"unreadable file {full}: {exc}")
+                if name.endswith('.rs'):
+                    out.append(full)
+            else:
+                raise ValueError(f"non-regular entry refused: {full}")
+        for sd in reversed(sub_dirs):
+            stack.append(sd)
+    return sorted(out)
+
+
+def _discover_rs_files(root):
+    src_dir = os.path.join(root, 'src')
+    out = list(_walk_rs_tree(src_dir))
+    crates_dir = os.path.join(root, 'crates')
+    if os.path.lexists(crates_dir):
+        for member in _probe_dir(crates_dir):
+            member_path = os.path.join(crates_dir, member)
+            _probe_dir(member_path)
+            member_src = os.path.join(member_path, 'src')
+            if os.path.lexists(member_src):
+                out.extend(_walk_rs_tree(member_src))
+    return sorted(out)
 
 def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
     """Run the gate over ROOT/src. Returns (findings, counts).
@@ -125,30 +198,29 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
 
 
     files = {}   # path -> {'lines': [...], 'prod_end': n}
-    for dp, dn, fn in os.walk(os.path.join(ROOT, 'src')):
-        dn.sort()   # #3767 — a deterministic index order: `find_fn`'s first candidate must not depend on the filesystem
-        for f in sorted(fn):
-            if not f.endswith('.rs'): continue
-            p = os.path.relpath(os.path.join(dp, f), ROOT)
-            base = os.path.basename(p)
-            if base == 'tests.rs' or '/tests/' in p or 'test' in base and base != 'attest.rs' and re.search(r'(_|^)tests?(_|\.)', base): continue
-            raw = open(os.path.join(ROOT, p), encoding='utf-8', errors='replace').read()
-            txt = strip_comments(raw)
-            # #3760 — a CHAR literal (`'"'`, `'\\''`) is blanked at load (length-preserving): a lone `"`
-            # inside one opened a string for the literal-blanking regexes and swallowed the binding
-            # sites that followed (`trim_matches('"')` hid an `Err(e) =>` arm 200 lines below it).
-            txt = re.sub(r"'(?:\\\\.|[^'\\\\\\n])'", lambda m: "'" + ' ' * (len(m.group(0)) - 2) + "'", txt)
-            # Blank out every test module IN PLACE (line numbers preserved): `mod tests {..}` and any
-            # `#[cfg(test)] mod x {..}` — they can sit in the middle of a file with production code after.
-            for m in reversed(list(re.finditer(r'(?m)^\s*(?:#\[cfg\(test\)\]\s*\n\s*)?(?:pub(?:\([a-z]+\))?\s+)?mod\s+\w+\s*\{', txt))):   # reverse: offsets stay valid
-                head = m.group(0)
-                if '#[cfg(test)]' not in head and not re.search(r'mod\s+tests\s*\{', head): continue
-                e = find_matching(txt, m.end()-1, '{', '}')
-                if e < 0: continue
-                seg = txt[m.start():e+1]
-                txt = txt[:m.start()] + re.sub(r'[^\n]', '', seg) + txt[e+1:]
-            lines = txt.split('\n')
-            files[p] = {'lines': lines, 'text': txt}
+    for full in _discover_rs_files(ROOT):
+        p = os.path.relpath(full, ROOT).replace(os.sep, '/')
+        rel_in_src = _src_rel(p) or p
+        base = os.path.basename(p)
+        if base == 'tests.rs' or '/tests/' in ('/' + rel_in_src) or 'test' in base and base != 'attest.rs' and re.search(r'(_|^)tests?(_|\.)', base): continue
+        with open(full, encoding='utf-8', errors='replace') as fh:
+            raw = fh.read()
+        txt = strip_comments(raw)
+        # #3760 — a CHAR literal (`'"'`, `'\\''`) is blanked at load (length-preserving): a lone `"`
+        # inside one opened a string for the literal-blanking regexes and swallowed the binding
+        # sites that followed (`trim_matches('"')` hid an `Err(e) =>` arm 200 lines below it).
+        txt = re.sub(r"'(?:\\.|[^'\\\n])'", lambda m: "'" + ' ' * (len(m.group(0)) - 2) + "'", txt)
+        # Blank out every test module IN PLACE (line numbers preserved): `mod tests {..}` and any
+        # `#[cfg(test)] mod x {..}` — they can sit in the middle of a file with production code after.
+        for m in reversed(list(re.finditer(r'(?m)^\s*(?:#\[cfg\(test\)\]\s*\n\s*)?(?:pub(?:\([a-z]+\))?\s+)?mod\s+\w+\s*\{', txt))):   # reverse: offsets stay valid
+            head = m.group(0)
+            if '#[cfg(test)]' not in head and not re.search(r'mod\s+tests\s*\{', head): continue
+            e = find_matching(txt, m.end()-1, '{', '}')
+            if e < 0: continue
+            seg = txt[m.start():e+1]
+            txt = txt[:m.start()] + re.sub(r'[^\n]', '', seg) + txt[e+1:]
+        lines = txt.split('\n')
+        files[p] = {'lines': lines, 'text': txt}
 
     # ------------------------------------------------------------- function index
     FN_RE = re.compile(r'\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(<[^{;]*?>)?\s*\(')
@@ -275,9 +347,20 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         return [p.strip() for p in parts]
 
     HTTP_ROOTS = set(); MCP_ROOTS = set()
-    lib = files.get('src/lib.rs')
-    if lib:
-        t = lib['text']
+    def _path_args(txt, open_paren_idx):
+        end = find_matching(txt, open_paren_idx, '(', ')')
+        if end < 0: return []
+        # split on TOP-LEVEL commas only; split_args is defined further down in analyze()
+        # ONE splitter for roots and sinks (reviewer-f2r's ask): split_args is hoisted above
+        # this point so both sides share it. Two implementations of the same rule is how the
+        # trailing-comma defect survived in the sink half while the root half was being fixed.
+        out = []
+        for a in split_args(txt[open_paren_idx+1:end]):
+            if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*', a):
+                out.append(last_seg(a))          # a bare path: a handler or a state binding;
+        return out                               # a state binding simply never matches a fn name
+    for p_lib in sorted(p for p in files if _src_rel(p) == 'lib.rs'):
+        t = files[p_lib]['text']
         # 2026-10-02 (#4501, GOD ai:god-zsg): take the handler out of the call's BALANCED argument
         # list, not out of a single-line regex. The old patterns required the handler to be the last
         # argument with no trailing comma and, for from_fn_with_state, a first argument free of
@@ -291,18 +374,6 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         # record_auth_failure) and the route-gate layers. MEASURED: the same db-error render planted
         # in api_key_auth read 0 FAIL, while that identical plant in a derived fn (health) read 1
         # FAIL. A formatter must not be able to change what a gate looks at.
-        def _path_args(txt, open_paren_idx):
-            end = find_matching(txt, open_paren_idx, '(', ')')
-            if end < 0: return []
-            # split on TOP-LEVEL commas only; split_args is defined further down in analyze()
-            # ONE splitter for roots and sinks (reviewer-f2r's ask): split_args is hoisted above
-            # this point so both sides share it. Two implementations of the same rule is how the
-            # trailing-comma defect survived in the sink half while the root half was being fixed.
-            out = []
-            for a in split_args(txt[open_paren_idx+1:end]):
-                if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*', a):
-                    out.append(last_seg(a))          # a bare path: a handler or a state binding;
-            return out                               # a state binding simply never matches a fn name
         for m in re.finditer(r'\.route\s*\(', t):
             e = find_matching(t, m.end()-1, '(', ')')
             if e < 0: continue
@@ -313,11 +384,10 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         for hm in re.finditer(r'\bfrom_fn(?:_with_state)?\s*\(', t):
             for nm in _path_args(t, hm.end()-1):
                 HTTP_ROOTS.add(nm)
-    for mcp_name in ('mod.rs', 'dispatch_wrappers.rs'):
-        mcp = files.get(f'src/mcp/{mcp_name}')
-        if mcp:
-            for hm in re.finditer(r'register_mcp_tool!\s*\(\s*[^,]+,\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)', mcp['text']):
-                MCP_ROOTS.add(last_seg(hm.group(1)))
+    for p_mcp in sorted(p for p in files if _src_rel(p) in ('mcp/mod.rs', 'mcp/dispatch_wrappers.rs')):
+        mcp = files[p_mcp]
+        for hm in re.finditer(r'register_mcp_tool!\s*\(\s*[^,]+,\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)', mcp['text']):
+            MCP_ROOTS.add(last_seg(hm.group(1)))
     if fns_by_name.get('handle_request'): MCP_ROOTS.add('handle_request')
     RESP_SIG_RE = re.compile(r'->\s*(?:[^{;]*?)(?:\bResponse\b|IntoResponse|\(\s*(?:axum::http::|http::)?StatusCode\b|\bJson\s*<)')
     WIRE_ERR_SIG_RE = re.compile(r'->\s*(?:[^{;]*?)Result\s*<.*,\s*String\s*>', re.S)
@@ -1089,7 +1159,8 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         if side == 'err':
             ec = callee_err_class(g)
             if ec == 'own': return CLEAN
-            if g.file == 'src/validate.rs' or g.file.split('/', 2)[:2] == ['src', 'validate']: return CLEAN     # the validation module speaks only about the caller's own input
+            g_rel = _src_rel(g.file) or ''
+            if g_rel == 'validate.rs' or g_rel.startswith('validate/'): return CLEAN     # the validation module speaks only about the caller's own input
             if ec == 'driver': return T(kind_of_type(g.sig), f'{g.name}() returns the driver\'s own error type @ ' + '>'.join(trail))
             # error type String / anyhow / an own enum that CAN wrap a driver error: judged at the callee's
             # own Err SITES — a `?` propagated from a foreign producer, or an `Err(..)` built from one.
@@ -1139,7 +1210,7 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         segs = [x for x in path.strip(':').split('::') if x and x not in ('crate', 'self', 'super')]
         if segs:
             tail = segs[-1]
-            by_mod = [c for c in cands if re.search(r'(^|/)' + re.escape(tail) + r'(\.rs|/mod\.rs)$', c.file) or (tail == 'db' and c.file.startswith('src/storage/'))]
+            by_mod = [c for c in cands if re.search(r'(^|/)' + re.escape(tail) + r'(\.rs|/mod\.rs)$', c.file) or (tail == 'db' and (_src_rel(c.file) or '').startswith('storage/'))]
             # #3767 — the module ROOT (`<tail>/mod.rs`, `src/storage/mod.rs` for the `db` alias) is the fn the
             # qualifier names; a sibling file's same-named fn is a different function.
             by_mod.sort(key=lambda c: (not c.file.endswith('/mod.rs'), c.file))
@@ -1169,7 +1240,7 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
             else:
                 qual = qualifier.strip(':').split('::')[-1] if qualifier else ''
                 if qual:
-                    if qual not in (mod_tail, g.impl_type, 'db' if g.file.startswith('src/storage/') else None): continue
+                    if qual not in (mod_tail, g.impl_type, 'db' if (_src_rel(g.file) or '').startswith('storage/') else None): continue
                 elif p != g.file or g.impl_type: continue
             op = text.find('(', pos); e = find_matching(text, op, '(', ')')
             if e < 0: continue
@@ -1251,7 +1322,8 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         """Yield (kind, expr, char_idx) for every caller-facing sink in file p. The sink FUNCTIONS
         are the derived sets HTTP_FNS / MCP_FNS (#3760); the shapes inside them are judged by value."""
         text = files[p]['text']
-        if p.startswith('src/cli/') or p.startswith('src/bin/') or p == 'src/main.rs':
+        p_rel = _src_rel(p) or ''
+        if p_rel.startswith('cli/') or p_rel.startswith('bin/') or p_rel == 'main.rs':
             # operator audience (TIER 2) — EXCEPT the PreToolUse decision line, which the AI host reads
             for m in re.finditer(r'\bPretoolDecision\s*\{', text):
                 e = find_matching(text, m.end()-1, '{', '}')
@@ -1288,7 +1360,7 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
             if e < 0: continue
             args = split_args(text[m.end():e])
             if not args: continue
-            yield ('http-body' if p.startswith('src/handlers') else 'rpc-error', args[-1], m.start())
+            yield ('http-body' if p_rel.startswith('handlers') else 'rpc-error', args[-1], m.start())
         # S3: (StatusCode::X, <text-expr>) tuple responses (not Json) inside a derived HTTP fn
         for m in re.finditer(r'\(\s*StatusCode::[A-Z_]+\s*,\s*', text):
             if not in_http(m.start()): continue
@@ -1337,9 +1409,11 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
     def same_module_tree(a, b):
         if a == b: return True
         def mod_root(path):
-            parts = path.split('/')
-            if len(parts) >= 2 and parts[0] == 'src':
-                return parts[1][:-3] if parts[1].endswith('.rs') else parts[1]
+            rel = _src_rel(path)
+            if rel is not None:
+                first = rel.split('/', 1)[0]
+                crate_prefix = path[:-len(rel)]
+                return crate_prefix + (first[:-3] if first.endswith('.rs') else first)
             return path
         return mod_root(a) == mod_root(b)
 
@@ -1378,17 +1452,12 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
 
     # ------------------------------------------------------------- funnel arms
     def funnel_findings():
-        prefix = 'src/handlers/postgres_gate'
         candidates = [
             q for q in sorted(files)
-            if (q == prefix + '.rs' or q.startswith(prefix + '/'))
+            if (_src_rel(q) == 'handlers/postgres_gate.rs' or (_src_rel(q) or '').startswith('handlers/postgres_gate/'))
             and any(g.name == 'store_err_to_response' for g in fns_by_file[q])
         ]
         if not candidates: return
-        p = candidates[0]
-        text = files[p]['text']
-        fn = [g for g in fns_by_file[p] if g.name == 'store_err_to_response']
-        g = fn[0]; body = text[g.body_start:g.end]
         # variant text fields from the enum definition
         enum_fields = {}
         for q, d in files.items():
@@ -1402,48 +1471,52 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
                         fm = re.match(r'\s*(?:pub\s+)?([a-z_]+)\s*:\s*(.+)', part.strip(), re.S)
                         if fm and re.search(r'String|str|Cow|PathBuf', fm.group(2)): fields.append(fm.group(1))
                 enum_fields[vm.group(1)] = fields
-        for am in re.finditer(r'StoreError::([A-Z][A-Za-z0-9]*)\s*(?:\{[^}]*\}|\([^)]*\))?\s*(?:\|\s*StoreError::([A-Z][A-Za-z0-9]*)\s*(?:\{[^}]*\}|\([^)]*\))?)*\s*=>\s*', body):
-            arm_start = am.end()
-            if body[arm_start:arm_start+1] == '{':
-                be = find_matching(body, arm_start, '{', '}'); arm = body[arm_start:be+1]
-            else:
-                arm = expr_until(body, arm_start, stop_tokens=(',\n',))
-            variants = [am.group(1)] + [v for v in re.findall(r'StoreError::([A-Z][A-Za-z0-9]*)', am.group(0))[1:]]
-            # rendering shape: the RESPONSE text expression of the arm, judged like any other sink.
-            # A pattern binding (`{ detail }`, `{ detail: d }`) maps to the variant's field; `e` maps to
-            # every text field of the variant. An arm that renders through anything but a declared typed
-            # mapper (redact_*, a bare field, a prefix wrapper) is judged by where the field's text came from.
-            tuples = list(re.finditer(r'\(\s*StatusCode::[A-Z_]+\s*,\s*', arm))
-            if not tuples: continue
-            tm = tuples[-1]; te = find_matching(arm, tm.start(), '(', ')')
-            resp_expr = arm[tm.end():te] if te > 0 else ''
-            if classify_expr(resp_expr, 'value') is CLEAN: continue           # a constant / msg:: const / a typed mapper alone
-            bound = {}                                                           # binding name -> field name
-            for pm in re.finditer(r'\{([^}]*)\}', am.group(0)):
-                for part in split_args(pm.group(1)):
-                    part = part.strip()
-                    if not part or part == '..': continue
-                    mm = re.match(r'([a-z_][a-z0-9_]*)\s*(?::\s*([a-z_][a-z0-9_]*))?$', part)
-                    if mm: bound[mm.group(2) or mm.group(1)] = mm.group(1)
-            rendered = rendered_idents(resp_expr)
-            spelled = 'e.to_string()' if 'e' in rendered else ', '.join(sorted(rendered)) or resp_expr.strip()[:40]
-            for v in variants:
-                tf = enum_fields.get(v, [])
-                if not tf: continue
-                fields = set(tf) if 'e' in rendered else {bound[n] for n in rendered if n in bound and bound[n] in tf}
-                for fld in sorted(fields):
-                    r = field_taint(v, fld, 0, [f'StoreError::{v}.{fld}'])
-                    key = f'{p}:store_err_to_response:funnel-arm:StoreError::{v}.{fld}'
-                    if r:
-                        ledgered = disposition(key)
-                        if ledgered:
-                            add('INFO', key, p, line_of(text, g.body_start + arm_start), 'store_err_to_response', ledgered); continue
-                        add('FAIL', key, p, line_of(text, g.body_start + arm_start), 'store_err_to_response',
-                            f'funnel arm renders StoreError::{v} through `{resp_expr.strip()[:60]}` and its text field `{fld}` is FOREIGN: {r.why}. '
-                            f'A masked value (redact_*) is still foreign — render an allowlisted projection or drop the detail from the body (operator log keeps it).')
-                    else:
-                        add('INFO', key, p, line_of(text, g.body_start + arm_start), 'store_err_to_response',
-                            f'funnel arm renders StoreError::{v} unsanitised ({spelled}); text field `{fld}` walked to own-code constructions only (caller-safe by walk).')
+        for p in candidates:
+            text = files[p]['text']
+            fn = [g for g in fns_by_file[p] if g.name == 'store_err_to_response']
+            g = fn[0]; body = text[g.body_start:g.end]
+            for am in re.finditer(r'StoreError::([A-Z][A-Za-z0-9]*)\s*(?:\{[^}]*\}|\([^)]*\))?\s*(?:\|\s*StoreError::([A-Z][A-Za-z0-9]*)\s*(?:\{[^}]*\}|\([^)]*\))?)*\s*=>\s*', body):
+                arm_start = am.end()
+                if body[arm_start:arm_start+1] == '{':
+                    be = find_matching(body, arm_start, '{', '}'); arm = body[arm_start:be+1]
+                else:
+                    arm = expr_until(body, arm_start, stop_tokens=(',\n',))
+                variants = [am.group(1)] + [v for v in re.findall(r'StoreError::([A-Z][A-Za-z0-9]*)', am.group(0))[1:]]
+                # rendering shape: the RESPONSE text expression of the arm, judged like any other sink.
+                # A pattern binding (`{ detail }`, `{ detail: d }`) maps to the variant's field; `e` maps to
+                # every text field of the variant. An arm that renders through anything but a declared typed
+                # mapper (redact_*, a bare field, a prefix wrapper) is judged by where the field's text came from.
+                tuples = list(re.finditer(r'\(\s*StatusCode::[A-Z_]+\s*,\s*', arm))
+                if not tuples: continue
+                tm = tuples[-1]; te = find_matching(arm, tm.start(), '(', ')')
+                resp_expr = arm[tm.end():te] if te > 0 else ''
+                if classify_expr(resp_expr, 'value') is CLEAN: continue           # a constant / msg:: const / a typed mapper alone
+                bound = {}                                                           # binding name -> field name
+                for pm in re.finditer(r'\{([^}]*)\}', am.group(0)):
+                    for part in split_args(pm.group(1)):
+                        part = part.strip()
+                        if not part or part == '..': continue
+                        mm = re.match(r'([a-z_][a-z0-9_]*)\s*(?::\s*([a-z_][a-z0-9_]*))?$', part)
+                        if mm: bound[mm.group(2) or mm.group(1)] = mm.group(1)
+                rendered = rendered_idents(resp_expr)
+                spelled = 'e.to_string()' if 'e' in rendered else ', '.join(sorted(rendered)) or resp_expr.strip()[:40]
+                for v in variants:
+                    tf = enum_fields.get(v, [])
+                    if not tf: continue
+                    fields = set(tf) if 'e' in rendered else {bound[n] for n in rendered if n in bound and bound[n] in tf}
+                    for fld in sorted(fields):
+                        r = field_taint(v, fld, 0, [f'StoreError::{v}.{fld}'])
+                        key = f'{p}:store_err_to_response:funnel-arm:StoreError::{v}.{fld}'
+                        if r:
+                            ledgered = disposition(key)
+                            if ledgered:
+                                add('INFO', key, p, line_of(text, g.body_start + arm_start), 'store_err_to_response', ledgered); continue
+                            add('FAIL', key, p, line_of(text, g.body_start + arm_start), 'store_err_to_response',
+                                f'funnel arm renders StoreError::{v} through `{resp_expr.strip()[:60]}` and its text field `{fld}` is FOREIGN: {r.why}. '
+                                f'A masked value (redact_*) is still foreign — render an allowlisted projection or drop the detail from the body (operator log keeps it).')
+                        else:
+                            add('INFO', key, p, line_of(text, g.body_start + arm_start), 'store_err_to_response',
+                                f'funnel arm renders StoreError::{v} unsanitised ({spelled}); text field `{fld}` walked to own-code constructions only (caller-safe by walk).')
 
     # ----------------------------------------------------------------- allowlist
     counts = collections.Counter()
@@ -2328,12 +2401,16 @@ def main(argv):
     allowf = next((a.split('=', 1)[1] for a in argv if a.startswith('--allowlist=')), os.path.join(root, 'scripts/qc-allowlists/foreign-text-to-caller.txt'))
     verbose = '--verbose' in argv; json_out = '--json' in argv
     only = next((a.split('=', 1)[1] for a in argv if a.startswith('--only=')), None)
-    findings, counts = analyze(root, allowf, verbose, only, '--dump-derived' in argv)
+    try:
+        findings, counts = analyze(root, allowf, verbose, only, '--dump-derived' in argv)
+    except (OSError, ValueError) as exc:
+        findings, counts = [], {'files_scanned': 0, '_err': str(exc)}
     # A scan root with no src/**.rs under it is a WRONG ROOT, not a clean tree: every ledger entry
     # would read as stale (NOTICE) and the summary would print "0 FAIL" over nothing. Refuse it,
     # loudly, before anything else is printed (the Conductor read exactly that run as a finding).
     if counts['files_scanned'] == 0:
-        print(f"foreign-text-to-caller: REFUSED — scan root {root!r} has no src/**.rs files (wrong root? pass the repo root, not src/)", file=sys.stderr)
+        reason = counts.get('_err') or f"scan root {root!r} has no src/**.rs files (wrong root? pass the repo root, not src/)"
+        print(f"foreign-text-to-caller: REFUSED — {reason}", file=sys.stderr)
         return 2
     nfail = sum(1 for x in findings if x['sev'] == 'FAIL'); ninfo = sum(1 for x in findings if x['sev'] == 'INFO')
     if json_out:

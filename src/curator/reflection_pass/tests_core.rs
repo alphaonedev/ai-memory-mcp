@@ -298,6 +298,8 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
         fail_reflect_depth: bool,
         fail_reflect_other: bool,
         strip_scope_on_get: AtomicBool,
+        fail_get: bool,
+        shadow_first_as_reflection: bool,
     }
 
     #[async_trait::async_trait]
@@ -309,6 +311,11 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
             self.inner.store(ctx, m).await
         }
         async fn get(&self, ctx: &CallerContext, id: &str) -> StoreResult<Memory> {
+            if self.fail_get {
+                return Err(StoreError::Backend(crate::store::BoxBackendError::new(
+                    "injected get failure",
+                )));
+            }
             let mut m = self.inner.get(ctx, id).await?;
             if self.strip_scope_on_get.load(Ordering::Relaxed) {
                 m.namespace = "moved-ns".to_string();
@@ -333,7 +340,15 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
                     "injected list failure",
                 )));
             }
-            self.inner.list(ctx, filter).await
+            let mut rows = self.inner.list(ctx, filter).await?;
+            if self.shadow_first_as_reflection
+                && let Some(first) = rows.first().cloned()
+            {
+                let mut shadow = first;
+                shadow.memory_kind = MemoryKind::Reflection;
+                rows.insert(0, shadow);
+            }
+            Ok(rows)
         }
         async fn search(
             &self,
@@ -358,6 +373,12 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
             namespace: Option<&str>,
         ) -> StoreResult<Vec<crate::models::MemoryLink>> {
             self.inner.list_links(namespace).await
+        }
+        async fn get_links_for_anchor(
+            &self,
+            anchor_id: &str,
+        ) -> StoreResult<Vec<crate::models::MemoryLink>> {
+            self.inner.get_links_for_anchor(anchor_id).await
         }
     }
     impl crate::store::MemoryStoreBatchEmbed for FaultyStore {}
@@ -477,6 +498,8 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
         fail_reflect_depth: false,
         fail_reflect_other: false,
         strip_scope_on_get: AtomicBool::new(false),
+        fail_get: false,
+        shadow_first_as_reflection: false,
     };
     assert!(
         run_reflection_pass(&s1, &ok_llm, None, None, None, false, |_| true)
@@ -493,6 +516,8 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
         fail_reflect_depth: false,
         fail_reflect_other: false,
         strip_scope_on_get: AtomicBool::new(false),
+        fail_get: false,
+        shadow_first_as_reflection: false,
     };
     let r2 = run_reflection_pass(&s2, &ok_llm, None, Some("app"), None, false, |_| true)
         .await
@@ -529,6 +554,8 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
         fail_reflect_depth: false,
         fail_reflect_other: false,
         strip_scope_on_get: AtomicBool::new(false),
+        fail_get: false,
+        shadow_first_as_reflection: false,
     };
     let r5 = run_reflection_pass(&s5, &ok_llm, None, Some("app"), None, false, |_| true)
         .await
@@ -548,6 +575,8 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
         fail_reflect_depth: true,
         fail_reflect_other: false,
         strip_scope_on_get: AtomicBool::new(false),
+        fail_get: false,
+        shadow_first_as_reflection: false,
     };
     let r6 = run_reflection_pass(&s6, &ok_llm, None, Some("app"), None, false, |_| true)
         .await
@@ -562,6 +591,8 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
         fail_reflect_depth: false,
         fail_reflect_other: true,
         strip_scope_on_get: AtomicBool::new(false),
+        fail_get: false,
+        shadow_first_as_reflection: false,
     };
     let r7 = run_reflection_pass(&s7, &ok_llm, None, Some("app"), None, false, |_| true)
         .await
@@ -580,6 +611,8 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
         fail_reflect_depth: false,
         fail_reflect_other: false,
         strip_scope_on_get: AtomicBool::new(true),
+        fail_get: false,
+        shadow_first_as_reflection: false,
     };
     let r8 = run_reflection_pass(&s8, &ok_llm, None, Some("app"), None, false, |_| true)
         .await
@@ -591,4 +624,72 @@ async fn run_reflection_pass_covers_error_and_dry_run_arms() {
             .any(|e| e.contains("is in namespace 'moved-ns'")),
         "{r8:?}"
     );
+
+    // 9. store_get_opt backend error during persist re-read propagates into report.errors.
+    let s9 = FaultyStore {
+        inner: seed_cluster(&dir, "s9.db"),
+        fail_list_namespaces: false,
+        fail_list_after: None,
+        list_calls: AtomicUsize::new(0),
+        fail_reflect_depth: false,
+        fail_reflect_other: false,
+        strip_scope_on_get: AtomicBool::new(false),
+        fail_get: true,
+        shadow_first_as_reflection: false,
+    };
+    let r9 = run_reflection_pass(&s9, &ok_llm, None, Some("app"), None, false, |_| true)
+        .await
+        .expect("get error recorded");
+    assert_eq!(r9.reflections_persisted, 0, "{r9:?}");
+    assert!(
+        r9.errors.iter().any(|e| e.contains("injected get failure")),
+        "{r9:?}"
+    );
+
+    // 10. Secondary !pass.eligible(&cluster) guard skips ineligible resolved cluster cleanly.
+    let s10 = FaultyStore {
+        inner: seed_cluster(&dir, "s10.db"),
+        fail_list_namespaces: false,
+        fail_list_after: None,
+        list_calls: AtomicUsize::new(0),
+        fail_reflect_depth: false,
+        fail_reflect_other: false,
+        strip_scope_on_get: AtomicBool::new(false),
+        fail_get: false,
+        shadow_first_as_reflection: true,
+    };
+    let r10 = run_reflection_pass(&s10, &ok_llm, None, Some("app"), None, false, |_| true)
+        .await
+        .expect("ineligible cluster skipped");
+    assert_eq!(r10.clusters_formed, 1, "{r10:?}");
+    assert_eq!(r10.clusters_eligible, 0, "{r10:?}");
+    assert_eq!(r10.reflections_persisted, 0, "{r10:?}");
+    assert!(r10.errors.is_empty(), "{r10:?}");
+
+    // 11. list_namespaces totals failure degrades cleanly while list + persist succeed.
+    let s11 = FaultyStore {
+        inner: seed_cluster(&dir, "s11.db"),
+        fail_list_namespaces: true,
+        fail_list_after: None,
+        list_calls: AtomicUsize::new(0),
+        fail_reflect_depth: false,
+        fail_reflect_other: false,
+        strip_scope_on_get: AtomicBool::new(false),
+        fail_get: false,
+        shadow_first_as_reflection: false,
+    };
+    let r11 = run_reflection_pass(&s11, &ok_llm, None, Some("app"), None, false, |_| true)
+        .await
+        .expect("totals failure must not block persist");
+    assert_eq!(r11.reflections_persisted, 1, "{r11:?}");
+    assert!(r11.errors.is_empty(), "{r11:?}");
+
+    // 12. Explicit max_depth=Some(1) allows depth-1 reflection from depth-0 observations.
+    let s12 = seed_cluster(&dir, "s12.db");
+    let r12 = run_reflection_pass(&s12, &ok_llm, None, Some("app"), Some(1), false, |_| true)
+        .await
+        .expect("within max_depth succeeds");
+    assert_eq!(r12.reflections_persisted, 1, "{r12:?}");
+    assert_eq!(r12.depth_refusals, 0, "{r12:?}");
+    assert!(r12.errors.is_empty(), "{r12:?}");
 }

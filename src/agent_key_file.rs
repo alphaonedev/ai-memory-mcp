@@ -338,8 +338,7 @@ mod k1_shared_checks_9367_tests {
     const AT_CAP: usize = 4096;
 
     fn scratch(cell: &str) -> std::path::PathBuf {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(".local-runs")
+        let dir = crate::workspace_paths::workspace_local_runs()
             .join("9367-k1")
             .join(format!("{cell}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

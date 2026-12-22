@@ -376,5 +376,104 @@ class SelftestIsolationTest(TreeCase):
                 self.h = load()  # restore the real run_isolated
 
 
+class WorkspaceCratesStageATest(TreeCase):
+    """#10749 Stage-A: check-test-env-lock scans crates/*/src and crates/*/tests
+    and fails closed on symlinks and non-directory crates entries."""
+
+    def test_unguarded_set_var_in_crate_src_is_hard_blocked(self):
+        bad = self.root / "crates/ai-memory-core/src/env_leak.rs"
+        bad.parent.mkdir(parents=True)
+        bad.write_text(
+            '#[test]\nfn leak() {\n    unsafe { std::env::set_var("AI_MEMORY_AGENT_ID", "ai:x"); }\n}\n'
+        )
+        rc, out = census(self.root)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("crates/ai-memory-core/src/env_leak.rs", out)
+
+    def test_unguarded_home_set_var_in_crate_src_and_tests_is_blocked(self):
+        for rel in (
+            "crates/ai-memory-core/src/home_leak.rs",
+            "crates/ai-memory-core/tests/home_leak.rs",
+            "crates/.hidden/src/home_leak.rs",
+        ):
+            with self.subTest(rel=rel):
+                bad = self.root / rel
+                bad.parent.mkdir(parents=True, exist_ok=True)
+                bad.write_text(
+                    '#[test]\nfn leak() {\n    unsafe { std::env::set_var("HOME", "/nonexistent"); }\n}\n'
+                )
+                rc, out = census(self.root)
+                bad.unlink()
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn(rel, out)
+
+    def test_symlinked_and_nondir_crates_fail_closed(self):
+        # Non-dir crates entry.
+        (self.root / "crates").write_text("not a dir\n")
+        rc, out = census(self.root)
+        (self.root / "crates").unlink()
+        self.assertNotEqual(rc, 0, out)
+        # Symlinked crates root.
+        aside = self.root / "crates_aside"
+        aside.mkdir()
+        (self.root / "crates").symlink_to(aside)
+        rc, out = census(self.root)
+        (self.root / "crates").unlink()
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("symlink", out.lower())
+        # Symlinked dot-prefixed crate member (.sym).
+        (self.root / "crates/ai-memory-core/src").mkdir(parents=True)
+        (self.root / "crates/.sym").symlink_to("ai-memory-core")
+        rc, out = census(self.root)
+        (self.root / "crates/.sym").unlink()
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("symlink", out.lower())
+
+    def test_arm_g_duplicate_lineage_funnel_across_two_crates_fails_closed(self):
+        for crate in ("legit", "evil"):
+            p = self.root / "crates" / crate / "src" / "test_support.rs"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("#[test]\nfn f() { crate::config::set_lineage_dag(true); }\n")
+        rc, out = census(self.root)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("AMBIGUOUS LINEAGE_FUNNEL_ALLOW", out)
+
+    def test_unreadable_crate_subdir_and_nondir_tests_fail_closed(self):
+        # Non-dir root tests entry fails closed.
+        shutil.rmtree(self.root / "tests")
+        (self.root / "tests").write_text("not a dir\n")
+        rc, out = census(self.root)
+        (self.root / "tests").unlink()
+        (self.root / "tests").mkdir()
+        (self.root / "tests/.keep").write_text("")
+        self.assertNotEqual(rc, 0, out)
+        # Unreadable (chmod 000) and non-searchable (chmod 444) subdirs under crates/a/src fail closed.
+        if os.getuid() != 0:
+            for mode in (0, 0o444):
+                with self.subTest(mode=oct(mode)):
+                    unreadable = self.root / "crates/ai-memory-core/src/unreadable"
+                    unreadable.mkdir(parents=True, exist_ok=True)
+                    (unreadable / "leak.rs").write_text(
+                        '#[test]\nfn f() { unsafe { std::env::set_var("HOME", "/x"); } }\n'
+                    )
+                    unreadable.chmod(mode)
+                    try:
+                        rc, out = census(self.root)
+                        self.assertNotEqual(rc, 0, out)
+                        self.assertIn("unreadable", out.lower())
+                    finally:
+                        unreadable.chmod(0o700)
+
+    def test_crate_path_with_spaces_is_not_truncated_in_arm_d(self):
+        spaced = self.root / "crates/my crate/src/bad.rs"
+        spaced.parent.mkdir(parents=True)
+        spaced.write_text(
+            '#[test]\nfn f() { unsafe { std::env::set_var("AI_MEMORY_AGENT_ID", "ai:x"); } }\n'
+        )
+        rc, out = census(self.root)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("crates/my crate/src/bad.rs", out)
+
+
 if __name__ == "__main__":
     unittest.main()

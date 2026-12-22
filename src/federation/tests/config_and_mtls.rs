@@ -341,10 +341,9 @@ fn test_build_config_mtls_with_valid_files() {
     // and feeds that to `reqwest::Identity::from_pem`. We only need
     // to assert the client builds — TLS handshake itself isn't part
     // of this path's contract.
-    let cert = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_cert.pem");
-    let key = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_key_pkcs8.pem");
+    let cert = crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_cert.pem");
+    let key =
+        crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_pkcs8.pem");
     // Sanity: fixtures exist on disk.
     assert!(cert.exists(), "missing test fixture: valid_cert.pem");
     assert!(key.exists(), "missing test fixture: valid_key_pkcs8.pem");
@@ -376,8 +375,7 @@ fn test_build_config_mtls_with_missing_files_returns_error() {
     // the `(Some(cert), Some(key))` branch that the existing
     // `config_build_rejects_missing_client_cert_path` test (which
     // makes BOTH paths missing) doesn't reach.
-    let cert = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tls/valid_cert.pem");
+    let cert = crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_cert.pem");
     let bogus_key = std::path::PathBuf::from("/definitely/missing/key.pem");
     assert!(cert.exists(), "missing test fixture: valid_cert.pem");
 

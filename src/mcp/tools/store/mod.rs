@@ -333,6 +333,20 @@ pub struct StoreRequest {
     #[serde(default)]
     #[schemars(description = "#1942 v2 certified sub-key write attestation envelope object.")]
     pub write_v2: Option<serde_json::Map<String, Value>>,
+
+    // #10803 — recall-consumption feedback loop (`observations::parse_cite_batch`).
+    // Plain `//` (not `///`) so schemars emits only the concise description.
+    #[serde(default)]
+    #[schemars(
+        description = "#10803 Prior memory_recall recall_id (alias: consumed_from_recall_id); pair with cited_memory_ids."
+    )]
+    pub recall_id: Option<String>,
+
+    #[serde(default)]
+    #[schemars(
+        description = "#10803 Memory IDs from recall_id used by this store; marks matching recall_observations consumed."
+    )]
+    pub cited_memory_ids: Option<Vec<String>>,
 }
 
 /// v0.7.0 #972 D1.3 (#984) — `McpTool` impl for `memory_store`.
@@ -347,7 +361,7 @@ impl McpTool for StoreTool {
         "Store a memory; deduplicates by title+namespace."
     }
     fn docs() -> &'static str {
-        "Store a memory. Dedupes by (title, namespace). Tier defaults to mid (7d TTL); long is permanent. on_conflict: error|merge|version. scope: Task 1.5 visibility. force (#519): bypass proactive contradiction detection on near-duplicate writes. Response-only hook keys: autonomy_hook_skipped (scalar eligibility skip) and autonomy_hook_degraded (#9213: [{hook, candidate_id?, reason}] when an LLM hook failed; absent when clean). Receipt (create, dedupe, synthesis merge) carries embed_status (skipped|failed) and embed_status_reason (e.g. embedding_failed, no embedder configured) only when no vector is stored after a document change; both are absent otherwise."
+        "Store a memory. Dedupes by (title, namespace). Tier defaults to mid (7d TTL); long is permanent. on_conflict: error|merge|version. scope: Task 1.5 visibility. force (#519): bypass proactive contradiction detection on near-duplicate writes. Pass recall_id (alias consumed_from_recall_id) + cited_memory_ids (#10803) to mark recall_observations consumed for the server-resolved caller. Response-only hook keys: autonomy_hook_skipped (scalar eligibility skip) and autonomy_hook_degraded (#9213: [{hook, candidate_id?, reason}] when an LLM hook failed; absent when clean). Receipt (create, dedupe, synthesis merge) carries embed_status (skipped|failed) and embed_status_reason (e.g. embedding_failed, no embedder configured) only when no vector is stored after a document change; both are absent otherwise."
     }
     fn input_schema() -> Value {
         crate::mcp::tool_schema::input_schema_for::<StoreRequest>()
@@ -1244,7 +1258,7 @@ fn handle_store_inner(
     // v0.7.0 #1156 — charge against the per-namespace accounting row
     // (the v50 PK extension). Per-namespace allotments hold even when
     // a single agent writes across many namespaces.
-    if let Err(e) = crate::quotas::check_and_record(
+    if let Err(e) = crate::storage::quotas_sqlite::check_and_record(
         conn,
         &agent_id,
         &mem.namespace,
@@ -1660,7 +1674,12 @@ fn handle_store_inner(
     // Best-effort; a substrate error here does NOT roll back the
     // store (audit-trail discipline: never let the ledger block
     // the underlying write).
-    crate::observations::try_mark_consumed_from_params(conn, params, &actual_id);
+    crate::observations::try_mark_consumed_from_params(
+        conn,
+        params,
+        &actual_id,
+        mutation_caller.as_deref(),
+    );
 
     Ok(response)
 }

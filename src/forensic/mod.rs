@@ -14,3 +14,4 @@
 //! deterministic-tar invariants, and the per-file SHA-256 manifest.
 
 pub mod bundle;
+pub(crate) mod chain_verify;

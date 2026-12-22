@@ -1068,6 +1068,10 @@ fn no_truncating_write_outside_allowlist_10257() {
             dir, "src",
             "src/ must never be in EXCLUDED_NON_PRODUCTION_DIRS"
         );
+        assert_ne!(
+            dir, "crates",
+            "crates/ must never be in EXCLUDED_NON_PRODUCTION_DIRS"
+        );
         assert!(
             !reason.trim().is_empty(),
             "excluded dir {dir} lacks a reason"
@@ -1086,7 +1090,7 @@ fn no_truncating_write_outside_allowlist_10257() {
         }
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str == "src" || excluded_set.contains(name_str.as_ref()) {
+        if name_str == "src" || name_str == "crates" || excluded_set.contains(name_str.as_ref()) {
             continue;
         }
         if dir_contains_rs_file(&entry.path()) {

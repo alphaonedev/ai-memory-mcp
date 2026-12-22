@@ -479,7 +479,7 @@ impl PostgresStore {
 
         add_column_if_missing(
             &mut tx,
-            crate::migrate::TABLE_PENDING_ACTIONS,
+            crate::store::sal_sql_consts::TABLE_PENDING_ACTIONS,
             field_names::DEFAULT_TIMEOUT_SECONDS,
             "ALTER TABLE pending_actions ADD COLUMN default_timeout_seconds BIGINT",
         )
@@ -487,7 +487,7 @@ impl PostgresStore {
 
         add_column_if_missing(
             &mut tx,
-            crate::migrate::TABLE_PENDING_ACTIONS,
+            crate::store::sal_sql_consts::TABLE_PENDING_ACTIONS,
             field_names::EXPIRED_AT,
             "ALTER TABLE pending_actions ADD COLUMN expired_at TIMESTAMPTZ",
         )

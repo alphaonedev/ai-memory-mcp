@@ -77,6 +77,9 @@ pub const CONTAMINATION_METADATA_KEY: &str = "contamination";
 /// Metadata marker key for swarm rewind provenance.
 pub(crate) const SWARM_REWIND_MARKER_KEY: &str = "rewind";
 
+/// Default page size for `quarantine list` (shared between CLI and HTTP).
+pub const QUARANTINE_DEFAULT_LIST_LIMIT: i64 = 100;
+
 // ---- Crypto-erase & forget-tombstone constants -----------------------------
 
 /// Recorded actor for substrate-initiated deletes.

@@ -180,7 +180,7 @@ fn cov_l_update_governance_db_error_and_vanished_row_refund() {
     let conn2 = fresh_conn();
     let mem2 = make_mem("vanish-refund");
     let id2 = db::insert(&conn2, &mem2).expect("insert");
-    let before = crate::quotas::get_status(&conn2, "ai:owner", "test")
+    let before = crate::storage::quotas_sqlite::get_status(&conn2, "ai:owner", "test")
         .expect("status before")
         .current_storage_bytes;
     conn2
@@ -198,7 +198,7 @@ fn cov_l_update_governance_db_error_and_vanished_row_refund() {
     )
     .expect_err("ignored update reports MEMORY_NOT_FOUND and refunds quota");
     assert_eq!(err, crate::errors::msg::MEMORY_NOT_FOUND);
-    let after = crate::quotas::get_status(&conn2, "ai:owner", "test")
+    let after = crate::storage::quotas_sqlite::get_status(&conn2, "ai:owner", "test")
         .expect("status after")
         .current_storage_bytes;
     assert_eq!(after, before, "not-found tail must refund quota charge");

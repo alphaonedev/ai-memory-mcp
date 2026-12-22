@@ -29,7 +29,7 @@ const BIG_INPUT_CEILING: std::time::Duration = std::time::Duration::from_secs(2)
 const FIFO_CEILING: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn scratch() -> tempfile::TempDir {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs/hooks-door-9637");
+    let root = crate::workspace_paths::workspace_local_runs().join("hooks-door-9637");
     std::fs::create_dir_all(&root).expect("create scratch root");
     tempfile::Builder::new()
         .prefix("door2-")

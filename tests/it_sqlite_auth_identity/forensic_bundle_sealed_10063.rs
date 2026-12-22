@@ -146,8 +146,8 @@ impl Fixture {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let result = {
-            let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
-            run_export(&self.db_path, &args, &mut out)
+            let out = CliOutput::from_std(&mut stdout, &mut stderr);
+            run_export(&self.db_path, &args, out.stdout)
         };
         stdout.extend_from_slice(&stderr);
         (result, String::from_utf8_lossy(&stdout).into_owned())

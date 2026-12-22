@@ -66,7 +66,8 @@ impl McpTool for CostTool {
          metered namespaces ordered most-expensive first. Reports deterministic cl100k content-token \
          metering (`tokens_written`, `tokens_recalled`, `micro_usd`, `usd`) plus optional \
          caller-reported LLM spend attribution (`model`, `estimated_usd_micros`) when attached in \
-         memory metadata. Pure read — stays live under record-stop."
+         memory metadata. Recall tokens/cost derive from recall_observations; recall never mutates \
+         token_cost_counters (#1953). Pure read — stays live under record-stop."
     }
 
     fn input_schema() -> Value {
@@ -207,12 +208,12 @@ pub fn handle_cost(
                     .map_err(|e| log_internal_err("lineage_nodes_rollup", e))?;
                 CostReport::from_lineage(root_id, *max_depth, &rollup)
             } else {
-                crate::cost::execute_query_sqlite(conn, &query)
+                crate::storage::cost_sqlite::execute_query_sqlite(conn, &query)
                     .map_err(|e| log_internal_err("cost_query", e))?
             }
         }
         CostQuery::Namespace { .. } | CostQuery::AllNamespaces => {
-            crate::cost::execute_query_sqlite(conn, &query)
+            crate::storage::cost_sqlite::execute_query_sqlite(conn, &query)
                 .map_err(|e| log_internal_err("cost_query", e))?
         }
     };

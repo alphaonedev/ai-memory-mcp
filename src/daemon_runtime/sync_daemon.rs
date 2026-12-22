@@ -219,7 +219,8 @@ where
         + 'static,
     Fut: std::future::Future<Output = Result<()>> + Send + 'static,
 {
-    crate::config::shape::detector::enforce_pre_open(None, Some((!peers.is_empty(), None)))?;
+    let peer_report = crate::federation::peer_posture::observe(Some((!peers.is_empty(), None)));
+    crate::config::shape::detector::enforce_pre_open(None, &peer_report)?;
     for peer in &peers {
         crate::tls::validate_peer_url_scheme(peer).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
@@ -297,6 +298,17 @@ pub(super) async fn run_curator_daemon_blocking(
         shutdown_flag_for_signal.store(true, Ordering::Relaxed);
     });
     tokio::task::spawn_blocking(move || {
+        #[cfg(feature = "sal")]
+        crate::curator::run_daemon_with_gate(
+            db_path,
+            llm,
+            cfg,
+            shutdown_flag,
+            active_keypair,
+            archive_on_gc,
+            Some(crate::mcp::governance_gates::pre_compaction_gate()),
+        );
+        #[cfg(not(feature = "sal"))]
         crate::curator::run_daemon(
             db_path,
             llm,

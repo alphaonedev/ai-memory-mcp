@@ -13,6 +13,7 @@ pub mod access_fold;
 pub mod atomise_worker;
 pub mod auto_tag_worker;
 pub mod fts_integrity;
+pub(crate) mod hnsw_boot;
 pub mod lease_sweep;
 pub mod memories_gauge;
 pub mod offload_ttl_sweep;

@@ -754,7 +754,10 @@ class FailClosedAndCompatTests(unittest.TestCase):
 
     def test_single_crate_live_repo_toml_parse(self):
         meta = build_index.parse_workspace_toml(fx.REPO_ROOT)
-        self.assertEqual([p["name"] for p in meta["packages"]], ["ai-memory"])
+        self.assertEqual(
+            [p["name"] for p in meta["packages"]],
+            ["ai-memory", "ai-memory-ffi", "ai-memory-test-support"],
+        )
         self.assertGreater(len(meta["packages"][0]["targets"]), 0)
 
     def test_github_output_emits_additive_cargo_and_nextest_keys(self):

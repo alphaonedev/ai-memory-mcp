@@ -204,7 +204,7 @@ def clean(t):
 # The full Rust integer literal grammar (#5577): decimal, 0x, 0o, 0b, underscores, a type suffix. Normalised to decimal.
 INT_RE = re.compile(r'^(?P<body>0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)'
                     r'(?:_?(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize))?$')
-PATH_CONST = re.compile(r'^(?:[A-Za-z_][A-Za-z0-9_]*::)*(?P<name>[A-Z][A-Z0-9_]*)$')   # NAME, crate::NAME, a::b::NAME
+PATH_CONST = re.compile(r'^(?:::)?(?:(?:r#)?[A-Za-z_][A-Za-z0-9_]*::)*(?:r#)?(?P<name>[A-Z][A-Z0-9_]*)$')   # NAME, crate::NAME, a::b::NAME
 
 
 def int_value(tok):
@@ -508,14 +508,22 @@ def extract(text):
                 val = spelled(rhs)                        # undecidable: neither a literal nor a const (#5577); resolve()
         out.setdefault(expr, set()).add(val)              # adds the value of every const it names (#5964)
     refs = {v.lstrip('@~') for vs in out.values() for v in vs if v.startswith('@')}
-    refs |= {n for vs in out.values() for v in vs if v.startswith('?') and '#' not in v for n in idents(v[1:])}
+    refs |= {n for vs in out.values() for v in vs if v.startswith('?') and v not in (AMBIG, UNREAD) for n in idents(v[1:])}
     if any(k.startswith(UNREADABLE) for k in out):       # an unreadable assertion names whatever it names: every name
         refs |= idents(text)                              # of the file, of any case, so moving one re-reads it (#5888, #5963)
     return out, consts, refs
 
 
 def eligible(p):
-    return (p.startswith('src/') or p.startswith('tests/')) and p.endswith('.rs')
+    if not p.endswith('.rs'):
+        return False
+    if p.startswith('src/') or p.startswith('tests/'):
+        return True
+    if p.startswith('crates/'):
+        parts = p.split('/')
+        if len(parts) >= 4 and parts[1] and parts[1] not in ('.', '..') and parts[2] in ('src', 'tests'):
+            return True
+    return False
 
 
 def read_blobs(specs):
@@ -543,7 +551,7 @@ _KEYS = {}      # rev -> (all assertion keys, all const names)
 def build_state(rev):
     """Full state of one tree: ONE cat-file batch over every eligible file."""
     if rev in _STATE: return _STATE[rev]
-    paths = [p for p in git('ls-tree', '-r', '--name-only', rev, '--', 'src', 'tests').split('\n') if eligible(p)]
+    paths = [p for p in git('ls-tree', '-r', '--name-only', rev, '--', 'src', 'tests', 'crates').split('\n') if eligible(p)]
     st = {}
     for spec, text in read_blobs([f'{rev}:{p}' for p in paths]).items():
         st[spec.split(':', 1)[1]] = extract(text)
@@ -1644,6 +1652,54 @@ def selftest():
         s.w(f'{src_dir}/reg.rs', 'pub const ALL: &[&str] = &["a", "b"];\nfn t() { assert_eq!(ALL.len(), 105); }\n')
         s.commit('feat: bump numeric pin without Count trailer'); return b2 + '..HEAD'
     case('real numeric pin `assert_eq!(ALL.len(), 104 -> 105)` stays RED unless declared', c_slice_numeric_pin, True, ['ALL.len()  104 -> 105'])
+
+    # ---- #10749: workspace crates/<crate>/{src,tests}/**/*.rs support ---------------------------------
+    for bad_path in ('crates/./src/x.rs', 'crates/../src/x.rs', 'crates//src/x.rs', 'crates/ai-memory-core/build.rs'):
+        if eligible(bad_path):
+            state['bad'] = 1
+            print('  [FAIL] eligible() must reject %s' % bad_path)
+    case('#10749 undeclared count bump in crates/ai-memory-core/src/lib.rs is RED',
+         scoped('crates/ai-memory-core/src/lib.rs', E('assert_eq', 'len', 18), E('assert_eq', 'len', 19)),
+         True, ['crates/ai-memory-core/src/lib.rs', 'items.len()  18 -> 19'])
+    case('#10749 undeclared count bump in crates/ai-memory-core/tests/t.rs is RED',
+         scoped('crates/ai-memory-core/tests/t.rs', f_rs(18), f_rs(19)),
+         True, ['crates/ai-memory-core/tests/t.rs', 'sections.len()  18 -> 19'])
+    case('#10749 declared Count: trailer for crates/ai-memory-core/tests/t.rs is GREEN',
+         scoped_m('crates/ai-memory-core/tests/t.rs', f_rs(18), f_rs(19),
+                  msg('test: bump crate count', 'Count: crates/ai-memory-core/tests/t.rs sections 18 -> 19 (fixture)')),
+         False)
+    case('#10749 undeclared count bump in dot-prefixed crates/.hidden/src/lib.rs is RED',
+         scoped('crates/.hidden/src/lib.rs', E('assert_eq', 'len', 18), E('assert_eq', 'len', 19)),
+         True, ['crates/.hidden/src/lib.rs', 'items.len()  18 -> 19'])
+    for unchecked_crate_p in ('crates/ai-memory-core/benches/b.rs', 'crates/ai-memory-core/examples/e.rs'):
+        case('#10749 %s is not checked' % unchecked_crate_p,
+             scoped(unchecked_crate_p, E('assert_eq', 'len', 18), E('assert_eq', 'len', 19)), False)
+
+    def shared_crate(use_path, use_rs, lib0, lib1, decl=None):
+        def f_(s, b):
+            s.w('crates/ai-memory-core/src/lib.rs', lib0)
+            s.w(use_path, use_rs)
+            t0 = s.commit('test: add workspace shared const fixture')
+            s.w('crates/ai-memory-core/src/lib.rs', lib1)
+            s.commit(msg('test: bump crate const', 'Count: %s (fixture)' % decl) if decl else 'test: bump crate const')
+            return t0 + '..HEAD'
+        return f_
+
+    case('#10749 shared const bumped in crates/ai-memory-core/src/lib.rs asserted via ai_memory_core::EXPECTED_N in tests/ is RED',
+         shared_crate('tests/shared_crate_use.rs', A('ai_memory_core::EXPECTED_N'), L(18), L(19)),
+         True, ['tests/shared_crate_use.rs', 'sections.len() [EXPECTED_N]  18 -> 19'])
+    case('#10749 shared const bumped in crates/ai-memory-core/src/lib.rs asserted via ::ai_memory_core::EXPECTED_N in sibling crate tests/ is RED',
+         shared_crate('crates/ai-memory-store/tests/t.rs', A('::ai_memory_core::EXPECTED_N'), L(18), L(19)),
+         True, ['crates/ai-memory-store/tests/t.rs', 'sections.len() [EXPECTED_N]  18 -> 19'])
+    case('#10749 shared const bumped in crates/ai-memory-core/src/lib.rs asserted via r#ai_memory_core::EXPECTED_N in tests/ is RED',
+         shared_crate('tests/shared_crate_use.rs', A('r#ai_memory_core::EXPECTED_N'), L(18), L(19)),
+         True, ['tests/shared_crate_use.rs', 'sections.len() [EXPECTED_N]  18 -> 19'])
+    case('#10749 shared const bumped in crates/ai-memory-core/src/lib.rs asserted via ai_memory_core::r#EXPECTED_N in tests/ is RED',
+         shared_crate('tests/shared_crate_use.rs', A('ai_memory_core::r#EXPECTED_N'), L(18), L(19)),
+         True, ['tests/shared_crate_use.rs', 'sections.len() [EXPECTED_N]  18 -> 19'])
+    case('#10749 shared const bump across crates declared with Count: trailer is GREEN',
+         shared_crate('tests/shared_crate_use.rs', A('ai_memory_core::EXPECTED_N'), L(18), L(19), decl='sections 18 -> 19'),
+         False)
 
     shutil.rmtree(root, ignore_errors=True)
     return state['bad']

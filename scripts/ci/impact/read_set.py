@@ -149,7 +149,7 @@ WORKFLOW_ROOTS = (".github/workflows/", ".github/actions/")
 WORKFLOW_SUFFIXES = (".yml", ".yaml")
 UNITTEST_MODULE = re.compile(r"-m\s+unittest(?:\s+-[A-Za-z]+)*\s+([A-Za-z0-9_]+)")
 ROOT_MARK = re.compile(
-    r"CARGO_MANIFEST_DIR|repo_root|project_root|workspace_root")
+    r"CARGO_MANIFEST_DIR|AI_MEMORY_WORKSPACE_ROOT|repo_root|project_root|workspace_root")
 LEADING_DOTS = ("./", "../")
 # Prefix on a candidate that is a chain or a format fragment: a bare directory
 # name is then a path component and counts as a directory reference.

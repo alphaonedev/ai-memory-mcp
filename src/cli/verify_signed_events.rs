@@ -57,7 +57,7 @@ use serde::Serialize;
 use std::path::Path;
 
 use crate::cli::CliOutput;
-use crate::signed_events::{LegacyCutoffMint, LegacyCutoffMinted};
+use crate::signed_events::{LegacyCutoffMint, LegacyCutoffMinted, SignatureFailure};
 
 /// Shared `.context` label for the chain-report write paths (#1558 batch 6).
 const CTX_WRITE_CHAIN_REPORT: &str = "write chain report";
@@ -102,6 +102,8 @@ pub struct ChainVerifyReportJson {
     pub rows_checked: u64,
     pub chain_break: Option<i64>,
     pub signature_failures: Vec<i64>,
+    /// #10802 — structured per-row diagnostics matching `signature_failures` 1-for-1.
+    pub signature_failure_details: Vec<SignatureFailureDetailJson>,
     pub chain_holds: bool,
     /// Rows whose signature positively verified against an enrolled key.
     pub rows_positively_verified: u64,
@@ -112,6 +114,39 @@ pub struct ChainVerifyReportJson {
     /// `true` only when the chain holds, no row failed, and EVERY walked row
     /// positively verified (so never while `agent_signed_rows_not_verified > 0`).
     pub fully_verified: bool,
+}
+
+/// #10802 — one failing `signed_events` row on the JSON wire, with its
+/// event metadata, exact [`SignatureFailure`] reason, and remediation hint.
+#[derive(Debug, Serialize)]
+pub struct SignatureFailureDetailJson {
+    pub sequence: i64,
+    pub event_type: String,
+    pub agent_id: String,
+    pub reason: &'static str,
+    pub remediation: &'static str,
+}
+
+/// #10802 — actionable remediation text for one [`SignatureFailure`] reason.
+#[must_use]
+pub const fn signature_failure_remediation(reason: SignatureFailure) -> &'static str {
+    match reason {
+        SignatureFailure::DaemonSignature => {
+            "pass --audit-pubkey <base64> (or set AI_MEMORY_AUDIT_PUBKEY / shared AI_MEMORY_AUDIT_SIGNING_KEY_FILE for multi-bot stores); if the key matches, investigate tampering"
+        }
+        SignatureFailure::LegacyPayloadOnlyAfterCutoff => {
+            "legacy payload-only signature above cutoff; run --mint-legacy-cutoff once after auditing the prefix"
+        }
+        SignatureFailure::RecorderVerification | SignatureFailure::DaemonRoleDemotion => {
+            "check enrolled AI_MEMORY_RECORDER_PUBKEY and role-separation custody"
+        }
+        SignatureFailure::OperatorVerification => {
+            "check enrolled AI_MEMORY_OPERATOR_PUBKEY or operator.key.pub"
+        }
+        SignatureFailure::AgentSignatureMissing | SignatureFailure::AgentSignatureMalformed => {
+            "inspect the writing agent's attestation key and domain verifier"
+        }
+    }
 }
 
 /// #10105 — one agent-signed row defect on the JSON wire.
@@ -274,6 +309,17 @@ pub fn run(
                 rows_checked: report.rows_checked,
                 chain_break: report.chain_break,
                 signature_failures: report.signature_failures.clone(),
+                signature_failure_details: report
+                    .signature_failure_details
+                    .iter()
+                    .map(|d| SignatureFailureDetailJson {
+                        sequence: d.sequence,
+                        event_type: d.event_type.clone(),
+                        agent_id: d.agent_id.clone(),
+                        reason: d.reason.reason(),
+                        remediation: signature_failure_remediation(d.reason),
+                    })
+                    .collect(),
                 chain_holds: holds,
                 rows_positively_verified: report.rows_positively_verified,
                 agent_signed_rows_not_verified: report.agent_signed_rows_not_verified,
@@ -318,6 +364,19 @@ pub fn run(
                     "verify-signed-events-chain FAIL: chain break at sequence={where_} \
                      ({} row(s) walked)",
                     report.rows_checked,
+                )
+                .context(CTX_WRITE_CHAIN_REPORT)?;
+            }
+            for d in &report.signature_failure_details {
+                writeln!(
+                    out.stdout,
+                    "verify-signed-events-chain DETAIL: sequence={} event_type={} \
+                     agent_id={} reason={} hint={}",
+                    d.sequence,
+                    crate::cli::verify::Printed::field(&d.event_type),
+                    crate::cli::verify::Printed::field(&d.agent_id),
+                    d.reason.reason(),
+                    signature_failure_remediation(d.reason),
                 )
                 .context(CTX_WRITE_CHAIN_REPORT)?;
             }
@@ -559,5 +618,122 @@ mod tests {
         assert_eq!(code, 0);
         let s = String::from_utf8(buf_out).expect("utf-8");
         assert!(s.contains("OK"), "must hit text branch; got: {s}");
+    }
+
+    #[test]
+    fn key_mismatch_emits_structured_json_and_text_details_10802() {
+        let (_dir, path) = temp_db();
+        let signer_key = ed25519_dalek::SigningKey::from_bytes(&[0x33u8; 32]);
+        let wrong_vk = ed25519_dalek::SigningKey::from_bytes(&[0x44u8; 32]).verifying_key();
+        {
+            let conn = crate::db::open(&path).expect("open");
+            let mut ev = SignedEvent {
+                id: uuid::Uuid::new_v4().to_string(),
+                agent_id: "bot-a\n\x1b[2K\u{2028}forged-line".to_string(),
+                event_type: crate::signed_events::event_types::SUBSTRATE_CRYPTO_ERASE.to_string(),
+                payload_hash: payload_hash(b"erase-1"),
+                signature: Some(vec![0u8; 64]),
+                attest_level: "daemon_signed".to_string(),
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                ..SignedEvent::default()
+            };
+            // Sign with signer_key using the production daemon EventRow domain.
+            let body = crate::signed_events::daemon_row_signing_input(&ev);
+            let preimage = crate::governance::daemon_signer::preimage(
+                crate::governance::daemon_signer::DaemonDomain::EventRow,
+                &body,
+            );
+            use ed25519_dalek::Signer as _;
+            ev.signature = Some(signer_key.sign(&preimage).to_bytes().to_vec());
+            append_signed_event(&conn, &ev).expect("append");
+        }
+        // JSON format carries structured signature_failure_details alongside signature_failures.
+        let json_args = VerifySignedEventsChainArgs {
+            since: 0,
+            format: "json".to_string(),
+            ..VerifySignedEventsChainArgs::default()
+        };
+        let mut buf_out = Vec::<u8>::new();
+        let mut buf_err = Vec::<u8>::new();
+        let mut out = CliOutput::from_std(&mut buf_out, &mut buf_err);
+        let code = run(&path, &json_args, Some(&wrong_vk), &mut out).expect("run json");
+        assert_eq!(code, 1);
+        let wire: serde_json::Value =
+            serde_json::from_slice(&buf_out).expect("parse structured json");
+        assert_eq!(wire["signature_failures"], serde_json::json!([1]));
+        let detail = &wire["signature_failure_details"][0];
+        assert_eq!(detail["sequence"], 1);
+        assert_eq!(detail["event_type"], "substrate.crypto_erase");
+        assert_eq!(detail["agent_id"], "bot-a\n\x1b[2K\u{2028}forged-line");
+        assert_eq!(detail["reason"], "daemon_signature_invalid");
+        assert!(
+            detail["remediation"]
+                .as_str()
+                .expect("remediation")
+                .contains("--audit-pubkey")
+        );
+
+        // Text format prints DETAIL line and neutralizes embedded newlines (CWE-117).
+        let text_args = VerifySignedEventsChainArgs {
+            since: 0,
+            format: "text".to_string(),
+            ..VerifySignedEventsChainArgs::default()
+        };
+        let mut text_out = Vec::<u8>::new();
+        let mut text_err = Vec::<u8>::new();
+        let mut out = CliOutput::from_std(&mut text_out, &mut text_err);
+        let code = run(&path, &text_args, Some(&wrong_vk), &mut out).expect("run text");
+        assert_eq!(code, 1);
+        let rendered = String::from_utf8(text_out).expect("utf-8");
+        assert!(
+            rendered.contains("DETAIL: sequence=1 event_type=substrate.crypto_erase"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("reason=daemon_signature_invalid"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("--audit-pubkey"), "{rendered}");
+        assert!(
+            !rendered.contains("\nforged-line")
+                && !rendered.contains('\x1b')
+                && !rendered.contains('\u{2028}'),
+            "control/ANSI/hidden chars must be escaped in text output (len={})",
+            rendered.len()
+        );
+        assert!(
+            rendered.contains("\\u{a}")
+                && rendered.contains("\\u{1b}")
+                && rendered.contains("\\u{2028}"),
+            "expected Printed::field escapes in text output: {rendered}"
+        );
+    }
+
+    #[test]
+    fn remediation_hints_name_operator_actions_10802() {
+        assert!(
+            signature_failure_remediation(SignatureFailure::DaemonSignature)
+                .contains("--audit-pubkey")
+        );
+        assert!(
+            signature_failure_remediation(SignatureFailure::DaemonSignature)
+                .contains("AI_MEMORY_AUDIT_SIGNING_KEY_FILE")
+        );
+        assert!(
+            signature_failure_remediation(SignatureFailure::LegacyPayloadOnlyAfterCutoff)
+                .contains("--mint-legacy-cutoff")
+        );
+        assert!(
+            signature_failure_remediation(SignatureFailure::RecorderVerification)
+                .contains("AI_MEMORY_RECORDER_PUBKEY")
+        );
+        assert!(
+            signature_failure_remediation(SignatureFailure::OperatorVerification)
+                .contains("AI_MEMORY_OPERATOR_PUBKEY")
+        );
+        assert!(!signature_failure_remediation(SignatureFailure::AgentSignatureMissing).is_empty());
+        assert!(
+            !signature_failure_remediation(SignatureFailure::AgentSignatureMalformed).is_empty()
+        );
     }
 }

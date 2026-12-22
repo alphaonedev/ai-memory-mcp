@@ -132,6 +132,33 @@ pub fn run_once(
     cfg: &CuratorConfig,
     active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
 ) -> Result<CuratorReport> {
+    run_once_inner(conn, llm, cfg, active_keypair, None)
+}
+
+/// Variant of [`run_once`] accepting an injected [`compaction::PreCompactionGate`]
+/// from L5 callers (`cli`, `daemon_runtime`) so `curator` stays free of upward
+/// `mcp` references.
+#[cfg(feature = "sal")]
+pub(crate) fn run_once_with_gate(
+    conn: &Connection,
+    llm: Option<&OllamaClient>,
+    cfg: &CuratorConfig,
+    active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    pre_compaction_gate: Option<std::sync::Arc<dyn compaction::PreCompactionGate>>,
+) -> Result<CuratorReport> {
+    run_once_inner(conn, llm, cfg, active_keypair, pre_compaction_gate)
+}
+
+fn run_once_inner(
+    conn: &Connection,
+    llm: Option<&OllamaClient>,
+    cfg: &CuratorConfig,
+    active_keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    #[cfg(feature = "sal")] pre_compaction_gate: Option<
+        std::sync::Arc<dyn compaction::PreCompactionGate>,
+    >,
+    #[cfg(not(feature = "sal"))] _pre_compaction_gate: Option<()>,
+) -> Result<CuratorReport> {
     let mut report = CuratorReport::new(cfg.dry_run);
     let started = Instant::now();
 
@@ -306,6 +333,16 @@ pub fn run_once(
     // a no-op (autonomy Pass-1 above did the consolidation). `llm_client:
     // &OllamaClient` coerces to `&dyn AutonomyLlm`. Best-effort: errors land in
     // report.errors.
+    #[cfg(feature = "sal")]
+    run_consolidation_pass(
+        conn,
+        &autonomy_candidates,
+        cfg,
+        llm_client,
+        &mut report,
+        pre_compaction_gate,
+    );
+    #[cfg(not(feature = "sal"))]
     run_consolidation_pass(conn, &autonomy_candidates, cfg, llm_client, &mut report);
 
     // Issue #816 — auto-persona sweep. After auto_tag has populated
@@ -382,6 +419,26 @@ pub fn run_once(
 /// Thin entry point keeping the `src/curator/mod.rs::run_consolidation_pass`
 /// anchor (cited in `docs/reference/ARCHITECTURE_REFERENCE.md`) stable while
 /// delegating the implementation to [`passes::run_consolidation_pass`].
+#[cfg(feature = "sal")]
+fn run_consolidation_pass(
+    conn: &Connection,
+    candidates: &[Memory],
+    cfg: &CuratorConfig,
+    llm: &dyn crate::autonomy::AutonomyLlm,
+    report: &mut CuratorReport,
+    pre_compaction_gate: Option<std::sync::Arc<dyn compaction::PreCompactionGate>>,
+) {
+    passes::run_consolidation_pass_with_gate(
+        conn,
+        candidates,
+        cfg,
+        llm,
+        report,
+        pre_compaction_gate,
+    );
+}
+
+#[cfg(not(feature = "sal"))]
 fn run_consolidation_pass(
     conn: &Connection,
     candidates: &[Memory],
@@ -433,6 +490,52 @@ pub fn run_daemon(
     // compliance violation in the opposite direction from data loss.
     archive_on_gc: bool,
 ) {
+    run_daemon_inner(
+        db_path,
+        llm,
+        cfg,
+        shutdown,
+        active_keypair,
+        archive_on_gc,
+        None,
+    );
+}
+
+/// Variant of [`run_daemon`] accepting an injected [`compaction::PreCompactionGate`]
+/// from L5 callers (`daemon_runtime`).
+#[cfg(feature = "sal")]
+pub(crate) fn run_daemon_with_gate(
+    db_path: PathBuf,
+    llm: Option<Arc<OllamaClient>>,
+    cfg: CuratorConfig,
+    shutdown: Arc<AtomicBool>,
+    active_keypair: Option<Arc<crate::identity::keypair::AgentKeypair>>,
+    archive_on_gc: bool,
+    pre_compaction_gate: Option<std::sync::Arc<dyn compaction::PreCompactionGate>>,
+) {
+    run_daemon_inner(
+        db_path,
+        llm,
+        cfg,
+        shutdown,
+        active_keypair,
+        archive_on_gc,
+        pre_compaction_gate,
+    );
+}
+
+fn run_daemon_inner(
+    db_path: PathBuf,
+    llm: Option<Arc<OllamaClient>>,
+    cfg: CuratorConfig,
+    shutdown: Arc<AtomicBool>,
+    active_keypair: Option<Arc<crate::identity::keypair::AgentKeypair>>,
+    archive_on_gc: bool,
+    #[cfg(feature = "sal")] pre_compaction_gate: Option<
+        std::sync::Arc<dyn compaction::PreCompactionGate>,
+    >,
+    #[cfg(not(feature = "sal"))] _pre_compaction_gate: Option<()>,
+) {
     let interval = cfg.interval_secs.clamp(60, crate::SECS_PER_DAY as u64);
     let start_msg = format!(
         "curator daemon started (interval={}s, max_ops={}, dry_run={}, auto_persona={})",
@@ -461,7 +564,17 @@ pub fn run_daemon(
                 } else {
                     let llm_ref = llm.as_deref();
                     let kp_ref = active_keypair.as_deref();
-                    match run_once(&conn, llm_ref, &cfg, kp_ref) {
+                    #[cfg(feature = "sal")]
+                    let cycle_res = run_once_with_gate(
+                        &conn,
+                        llm_ref,
+                        &cfg,
+                        kp_ref,
+                        pre_compaction_gate.clone(),
+                    );
+                    #[cfg(not(feature = "sal"))]
+                    let cycle_res = run_once(&conn, llm_ref, &cfg, kp_ref);
+                    match cycle_res {
                         // v1.0.0 — `deferred` / `autonomy_budget` are the
                         // budget-pressure pair. A steady non-zero `deferred` means
                         // the corpus is growing faster than `max_ops_per_cycle`

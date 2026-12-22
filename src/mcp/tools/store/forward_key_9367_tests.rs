@@ -660,10 +660,15 @@ fn every_forward_site_goes_through_the_one_funnel_9367() {
         4,
         "forward_as_agent: the definition plus the three forward sites"
     );
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let builders: Vec<String> = production_sources(root)
+    let root = crate::workspace_paths::workspace_root();
+    let all_prod = production_sources(&root);
+    assert!(!all_prod.is_empty(), "production_sources must not be empty");
+    let builders: Vec<String> = all_prod
         .into_iter()
-        .filter(|(rel, prod)| rel.starts_with("src/mcp/") && builds_http_client(prod))
+        .filter(|(rel, prod)| {
+            crate::workspace_paths::normalize_workspace_src_rel(rel).starts_with("src/mcp/")
+                && builds_http_client(prod)
+        })
         .map(|(rel, _)| rel)
         .collect();
     assert_eq!(
@@ -671,8 +676,9 @@ fn every_forward_site_goes_through_the_one_funnel_9367() {
         1,
         "one outbound client builder under src/mcp: {builders:?}"
     );
-    assert!(
-        builders[0].ends_with("src/mcp/tools/store/transport.rs"),
+    assert_eq!(
+        crate::workspace_paths::normalize_workspace_src_rel(&builders[0]),
+        "src/mcp/tools/store/transport.rs",
         "{builders:?}"
     );
 }
@@ -851,12 +857,14 @@ fn production_text_is_linear_on_a_large_source_9367() {
 /// stays green unedited: the bind-api-key precedence and texts are unchanged.)
 #[test]
 fn reader_and_env_names_live_in_the_one_neutral_module_9367() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let prod = |rel: &str| -> String {
-        let text = std::fs::read_to_string(root.join(rel)).expect("read source");
+    let root = crate::workspace_paths::workspace_root();
+    let prod = |rel_under_src: &str| -> String {
+        let path = crate::workspace_paths::find_workspace_src_file(&root, rel_under_src)
+            .unwrap_or_else(|| panic!("locate {rel_under_src} under workspace source roots"));
+        let text = std::fs::read_to_string(&path).expect("read source");
         strip_cfg_test_inline_mods(&text)
     };
-    let neutral = prod("src/agent_key_file.rs");
+    let neutral = prod("agent_key_file.rs");
     for needle in [
         "pub(crate) fn read_api_key_token_file(",
         "const AGENT_API_KEY_FILE_ENV: &str",
@@ -867,7 +875,7 @@ fn reader_and_env_names_live_in_the_one_neutral_module_9367() {
             "src/agent_key_file.rs must define `{needle}`"
         );
     }
-    let cli = prod("src/cli/agents.rs");
+    let cli = prod("cli/agents.rs");
     assert!(
         !cli.contains("fn read_api_key_token_file("),
         "the CLI must not keep its own reader"
@@ -881,7 +889,7 @@ fn reader_and_env_names_live_in_the_one_neutral_module_9367() {
         "the CLI imports the neutral module"
     );
     assert!(
-        prod("src/mcp/tools/store/transport.rs").contains("crate::agent_key_file::"),
+        prod("mcp/tools/store/transport.rs").contains("crate::agent_key_file::"),
         "the transport imports the neutral module"
     );
 }

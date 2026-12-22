@@ -519,7 +519,9 @@ async fn export_reflection_http_via_store(
     caller: &str,
     is_admin: bool,
 ) -> axum::response::Response {
-    use crate::cli::commands::export_reflections::{self, ExportFormat, ReflectsOnEdge};
+    use crate::hooks::post_reflect::export_helpers::{
+        self as export_reflections, ExportFormat, ReflectsOnEdge,
+    };
     use crate::mcp::param_names;
     use crate::store::{CallerContext, StoreError};
 

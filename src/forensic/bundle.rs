@@ -70,8 +70,6 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::models::cli_output::CliOutput;
-
 mod build;
 mod envelopes;
 mod signing;
@@ -272,7 +270,7 @@ pub enum SignatureStatus {
 pub fn run_export(
     db_path: &Path,
     args: &ExportForensicBundleArgs,
-    out: &mut CliOutput<'_>,
+    stdout: &mut dyn std::io::Write,
 ) -> Result<i32> {
     let conn = crate::db::open(db_path).context("open db")?;
     let output = match args.output.as_ref() {
@@ -284,7 +282,7 @@ pub fn run_export(
         }
     };
     build(&conn, args, &output, None)?;
-    writeln!(out.stdout, "forensic bundle written: {}", output.display())?;
+    writeln!(stdout, "forensic bundle written: {}", output.display())?;
     Ok(0)
 }
 
@@ -301,15 +299,15 @@ pub fn run_export(
 /// panics under shell error trapping; `2` is the conventional
 /// "verification failed" code (matches the new convention on
 /// `verify-reflection-chain`).
-pub fn run_verify(args: &VerifyForensicBundleArgs, out: &mut CliOutput<'_>) -> Result<i32> {
+pub fn run_verify(args: &VerifyForensicBundleArgs, stdout: &mut dyn std::io::Write) -> Result<i32> {
     let report = verify(&args.bundle_path)?;
     let payload = serde_json::to_string_pretty(&report).context("serialise VerificationReport")?;
-    writeln!(out.stdout, "{payload}")?;
+    writeln!(stdout, "{payload}")?;
     if report.ok {
-        writeln!(out.stdout, "verification OK")?;
+        writeln!(stdout, "verification OK")?;
         Ok(0)
     } else {
-        writeln!(out.stdout, "verification FAILED")?;
+        writeln!(stdout, "verification FAILED")?;
         Ok(2)
     }
 }

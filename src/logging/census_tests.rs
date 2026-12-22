@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 
 use super::build_log_filter;
 
-fn census_src_dir_3650() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")
+fn census_src_dirs_3650() -> Vec<PathBuf> {
+    let root = crate::workspace_paths::workspace_root();
+    crate::workspace_paths::workspace_source_roots(&root)
 }
 
 fn walk_rs_files_3650(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -368,13 +369,14 @@ fn collect_file_targets_3650(
 /// Walk `src/` and collect every explicit tracing target literal or resolved
 /// `*TARGET*` const for the #3650 default-filter census.
 pub(super) fn collect_all_targets_3650() -> BTreeSet<String> {
-    let src = census_src_dir_3650();
+    let src_dirs = census_src_dirs_3650();
     let mut files = Vec::new();
-    walk_rs_files_3650(&src, &mut files);
+    for src in &src_dirs {
+        walk_rs_files_3650(src, &mut files);
+    }
     assert!(
         !files.is_empty(),
-        "#3650 census: no .rs files under {}",
-        src.display()
+        "#3650 census: no .rs files under {src_dirs:?}"
     );
     let mut lits: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -431,7 +433,7 @@ fn shipped_units_agree_with_default_filter_ssot_3650() {
          `info`) covering every target, got {:?}",
         crate::logging::DEFAULT_LOG_DIRECTIVE
     );
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = crate::workspace_paths::workspace_root();
     let units = [
         "packaging/systemd/ai-memory.service",
         "packaging/systemd/ai-memory-sync.service",

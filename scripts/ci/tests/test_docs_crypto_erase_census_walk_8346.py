@@ -991,8 +991,8 @@ CENSUS_REGION = (
     )),
     ('fn docs_describing_erase_list_every_erasable_version_8315', (
         '#[test]fndocs_describing_erase_list_every_erasable_version_8315(){',
-        'letroot=std::path::Path::new(env!("CARGO_MANIFEST_DIR"));',
-        'letfound=matchdocs_census_8315(root){',
+        'letroot=crate::workspace_paths::workspace_root();',
+        'letfound=matchdocs_census_8315(&root){',
         'Ok(found)=>found,Err(reason)=>{',
         'eprintln!("skipped: {reason}");',
         'return;',
@@ -1396,7 +1396,7 @@ LIB_KNOWN_MACROS = {
 LIB_MOD = "pubmodencryption;"
 # The names the census region resolves outside itself are DERIVED from the region text (`derive_external_names`);
 # only their count is pinned, so a region edit that adds or drops one is reviewed against the item names of mod.rs.
-EXTERNAL_NAMES_COUNT = 149 + len(("clippy", "disallowed_methods", "docs_census_8350_tests"))
+EXTERNAL_NAMES_COUNT = 149 + len(("clippy", "disallowed_methods", "docs_census_8350_tests", "workspace_paths", "workspace_root"))
 # The one external name that is legitimately declared outside the region: the const the census reads.
 OUTSIDE_RESOLVED = ("CRYPTO_ERASABLE_ENVELOPE_VERSIONS",)
 # Attribute words that change how a name resolves or where a module's code comes from, in any spelling.
@@ -1907,10 +1907,8 @@ UNICODE_SPACE = frozenset(
     + [0x2028, 0x2029, 0xFEFF, 0x00A0, 0x1680, 0x205F, 0x3000, 0x0085])
 # The only module declarations src/lib.rs may carry for the names the mirror resolves, as compact headers.
 LIB_PINNED_MODS = {"encryption": "pubmodencryption;", "test_support": "#[cfg(test)]modtest_support;"}
-# Exact pinned #[path] mod declarations in src/lib.rs (unrelated to encryption/test_support, e.g. #6122 tmp_retain).
-LIB_ALLOWED_PATH_MODS = {
-    "test_tmp_retain": '#[cfg(any(test,feature="test-support"))]#[path="../tests/common/tmp_retain.rs"]pub(crate)modtest_tmp_retain;',
-}
+# Exact pinned #[path] mod declarations in src/lib.rs (none after #10749 Phase 3C PR-A9).
+LIB_ALLOWED_PATH_MODS = {}
 # The inner attributes src/lib.rs carries today, compact: any other `#![...]` changes how the whole crate is read.
 LIB_INNER_ATTRIBUTES = ('recursion_limit="512"', "allow(clippy::pedantic,clippy::all)", "deny(clippy::disallowed_methods)")
 
@@ -2163,8 +2161,17 @@ def rules_entry():
 MANIFEST = "Cargo.toml"
 BUILD_SCRIPT = "build.rs"
 CARGO_DIR = ".cargo"
-CARGO_TRACKED = (".cargo/audit-exceptions.toml", ".cargo/audit.toml")
+CARGO_TRACKED = (".cargo/audit-exceptions.toml", ".cargo/audit.toml", ".cargo/config.toml")
 CARGO_CONFIGS = (".cargo/config.toml", ".cargo/config")
+# Exact pinned `.cargo/config.toml` entry (#10749 Phase 3C workspace root anchor).
+# Any other `[env]` key or value, or any `.cargo/config` entry, stays rejected fail-closed.
+CARGO_CONFIG_PINNED_ENTRIES = (
+    (("env",), None),
+    (("env", "AI_MEMORY_WORKSPACE_ROOT"), '{ value = ".", relative = true, force = true }'),
+    (("env", "AI_MEMORY_WORKSPACE_ROOT", "value"), '"."'),
+    (("env", "AI_MEMORY_WORKSPACE_ROOT", "relative"), "true"),
+    (("env", "AI_MEMORY_WORKSPACE_ROOT", "force"), "true"),
+)
 NEXTEST_DIR = ".config"
 NEXTEST_TRACKED = (".config/nextest.toml",)
 NEXTEST_CONFIG = ".config/nextest.toml"
@@ -2183,27 +2190,36 @@ SOURCE_FIELDS = ("path", "git", "registry", "registry-index", "branch", "tag", "
 ALLOWED_PATCHES = {("crates-io", "paste"): {"path": "vendor/paste"}}
 PATCH_STRING = re.compile(r"\"([^\"\\\n]*)\"|'([^'\n]*)'")
 # r13 (security LOW-1): the exact dependency names of the live Cargo.toml per table. A new dependency is a new crate that
-# can supply a proc macro, a path root or a trait; the counts are 65 [dependencies], 14 [dev-dependencies], 0
+# can supply a proc macro, a path root or a trait; the counts are 66 [dependencies], 14 [dev-dependencies], 0
 # [build-dependencies], 1 [target.'cfg(unix)'.dependencies], 1 [target.'cfg(unix)'.dev-dependencies].
 LIVE_DEPENDENCIES = {
     ("dependencies",): frozenset("""
-        a2a-lf anyhow async-trait axum axum-server base64 bitflags blake3 bytes candle-core candle-nn candle-transformers
-        chacha20poly1305 chrono ciborium clap clap_complete clap_mangen dirs ed25519-dalek fs2 futures-core
-        gethostname hex hf-hub hkdf hmac instant-distance notify pem pgvector prometheus rand_core rcgen
-        reed-solomon-simd reqwest rusqlite rustls same-file schemars serde serde_json serde_yaml_ng sha2 sqlx
-        subtle tempfile thiserror tiktoken-rs time tokenizers tokio tokio-stream tokio-util toml tower-http
-        tower-service tracing tracing-appender tracing-subscriber uuid x25519-dalek x509-parser zeroize zstd
+        a2a-lf ai-memory-ffi ai-memory-test-support anyhow async-trait axum axum-server base64 bitflags blake3 bytes candle-core
+        candle-nn candle-transformers chacha20poly1305 chrono ciborium clap clap_complete clap_mangen dirs
+        ed25519-dalek fs2 futures-core gethostname hex hf-hub hkdf hmac instant-distance notify pem pgvector
+        prometheus rand_core rcgen reed-solomon-simd reqwest rusqlite rustls same-file schemars serde serde_json
+        serde_yaml_ng sha2 sqlx subtle tempfile thiserror tiktoken-rs time tokenizers tokio tokio-stream tokio-util
+        toml tower-http tower-service tracing tracing-appender tracing-subscriber uuid x25519-dalek x509-parser
+        zeroize zstd
     """.split()),
     ("dev-dependencies",): frozenset("""
-        ai-memory assert_cmd criterion http-body-util predicates proptest rusqlite serde_json sqlx tempfile tokio
-        tower uuid wiremock
+        ai-memory ai-memory-test-support assert_cmd criterion http-body-util predicates proptest rusqlite serde_json
+        sqlx tempfile tokio tower uuid wiremock
     """.split()),
     ("build-dependencies",): frozenset(),
     ("target", "cfg(unix)", "dependencies"): frozenset({"libc"}),
     ("target", "cfg(unix)", "dev-dependencies"): frozenset({"libc"}),
 }
-# The one dependency with a `path` source: the package itself, for its integration tests (`features = ["test-support"]`).
-LIVE_PATH_DEPENDENCIES = {("dev-dependencies", "ai-memory"): "."}
+# The dependencies with a `path` source: the package itself and the internal Stage-A workspace crates.
+LIVE_PATH_DEPENDENCIES = {
+    ("dependencies", "ai-memory-ffi"): "crates/ai-memory-ffi",
+    ("dependencies", "ai-memory-test-support"): "crates/ai-memory-test-support",
+    ("dev-dependencies", "ai-memory"): ".",
+    ("dev-dependencies", "ai-memory-test-support"): "crates/ai-memory-test-support",
+}
+# Exact pinned Stage-A [workspace] table in Cargo.toml: no `default-members`, `exclude`, or `[workspace.*]` subtables.
+ALLOWED_WORKSPACE_MEMBERS = (".", "crates/ai-memory-ffi", "crates/ai-memory-test-support")
+ALLOWED_WORKSPACE_RESOLVER = "3"
 # A dependency field that names another source for the crate, on ANY dependency (not only the pinned crates).
 ANY_SOURCE_FIELDS = ("path", "git", "workspace", "registry", "registry-index")
 LIB_KEYS = ("name", "crate-type")
@@ -2236,6 +2252,7 @@ NEXTEST_PINNED_OVERRIDES = (
         "test(~daemon_runtime::cov_boot_degrade_arms_3521::curator_store_handle_connects_postgres_without_an_embedder) | "
         "test(~failure_hook_tests) | "
         "test(~mcp::store::transport::forward_key_daemon_9367_tests::postgres_daemon_keyed_forward_9367) | "
+        "test(~pg_test_pool) | "
         "test(~test_support))'\n"
         "test-group = 'pg-lib-serial'"
     ),
@@ -2825,10 +2842,11 @@ def reject_manifest(text, roots, overrides):
                              "checks before changing the import surface"
                              % (len(pinned), sorted(pinned), PINNED_CRATES_COUNT))
     denied = (roots | set(STD_FAMILY) | set(REEXPORT_PATH_ROOTS)) - pinned
-    patches, edition, workspace, entries = set(), None, False, []
+    patches, edition, workspace_entries, entries = set(), None, [], []
     patch_fields, patch_values = {}, {}
     for path, value in toml_entries(text, MANIFEST):
-        workspace = workspace or path[0] == "workspace"
+        if path[0] == "workspace":
+            workspace_entries.append((path, value))
         if "workspace" in path[1:]:
             # r11 code LOW-4 / security LOW-2: `[package] workspace = "../ws"` moves the workspace root to a manifest the
             # mirror never reads, and `dep = { workspace = true }` (or `version.workspace = true`) takes the source from
@@ -2889,10 +2907,37 @@ def reject_manifest(text, roots, overrides):
         raise AssertionError("%s has `[patch.%s]` entry `%s`: only %s are allowed, a patch swaps a crate for "
                              "other code" % (MANIFEST, registry, name,
                                              ", ".join("%s.%s" % pair for pair in sorted(ALLOWED_PATCHES))))
-    if workspace:
-        raise AssertionError("%s has a `[workspace]` table: `default-members` or `exclude` there changes what a bare "
-                             "`cargo test` compiles, so the census test could drop out of the build (the manifest "
-                             "has none today)" % MANIFEST)
+    if workspace_entries:
+        ws_values = {}
+        for ws_path, ws_value in workspace_entries:
+            if ws_path == ("workspace",):
+                continue
+            if ws_path not in (("workspace", "members"), ("workspace", "resolver")):
+                raise AssertionError(
+                    "%s has a `[workspace]` table with disallowed key `%s`: `default-members`, `exclude`, or "
+                    "workspace subtables change what a bare `cargo test` compiles, so the census test could drop "
+                    "out of the build" % (MANIFEST, ".".join(ws_path))
+                )
+            ws_values[ws_path[1]] = ws_value
+        raw_members = (ws_values.get("members") or "").strip()
+        if not (raw_members.startswith("[") and raw_members.endswith("]")):
+            raise AssertionError(
+                "%s has a `[workspace]` table without a pinned `members = [...]` array" % MANIFEST
+            )
+        inner_members = raw_members[1:-1].strip()
+        parsed_members = tuple(
+            unquote(item) for item in toml_split(inner_members, ",", MANIFEST) if item.strip()
+        ) if inner_members else ()
+        if parsed_members != ALLOWED_WORKSPACE_MEMBERS:
+            raise AssertionError(
+                "%s has a `[workspace]` table with `members = %r`, expected %r: changing members can drop "
+                "the root crate from a bare `cargo test`" % (MANIFEST, parsed_members, ALLOWED_WORKSPACE_MEMBERS)
+            )
+        if "resolver" in ws_values and unquote(ws_values["resolver"]) != ALLOWED_WORKSPACE_RESOLVER:
+            raise AssertionError(
+                "%s has a `[workspace]` table with `resolver = %r`, expected %r"
+                % (MANIFEST, unquote(ws_values["resolver"]), ALLOWED_WORKSPACE_RESOLVER)
+            )
     if edition != PACKAGE_EDITION:
         raise AssertionError("%s edition is %r, expected %r: the edition changes name resolution and the "
                              "prelude" % (MANIFEST, edition, PACKAGE_EDITION))
@@ -2939,7 +2984,10 @@ def reject_cargo_config(overrides):
             continue
         if text is None:
             continue
-        for path, _ in toml_entries(text, rel):
+        entries = toml_entries(text, rel)
+        if rel == ".cargo/config.toml" and tuple(entries) == CARGO_CONFIG_PINNED_ENTRIES:
+            continue
+        for path, _ in entries:
             if any(segment in CARGO_CONFIG_DENIED for segment in path):
                 raise AssertionError("%s has `%s`: a cargo config key that changes the compiler, the test runner "
                                      "or the environment of the test process (CI, PATH, which git runs)"
@@ -3150,11 +3198,11 @@ TARGET_MODULES = {
     "src/test_support.rs": ("#[cfg(test)]modtests{",),
     SCOPE_SRC: ("pubmodstore;", "#[cfg(test)]modtests;"),
 }
-# Exact pinned #[path] mod declarations in a use-target file (unrelated to the imported names, e.g. #10176, #10749).
+# Exact pinned workspace test-support re-exports in a use-target file (unrelated to the imported names, #10176, #10749).
 TARGET_ALLOWED_PATH_DECLS = {
     "src/test_support.rs": (
-        '#[path = "../tests/common/proptest_guard.rs"]\npub(crate) mod proptest_guard;',
-        '#[cfg(feature = "sal-postgres")]\n#[path = "../tests/common/pg_test_pool.rs"]\npub(crate) mod pg_test_pool;',
+        'pub(crate) use ai_memory_test_support::proptest_guard;',
+        '#[cfg(feature = "sal-postgres")]\n#[allow(unused_imports)]\npub(crate) use ai_memory_test_support::pg_test_pool;',
     ),
 }
 # The only traits and top-level macro invocations below src/encryption: pinned per file, none anywhere else.
@@ -4609,11 +4657,11 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
                         Census(self.text, overrides={rel: code + "\n"})
 
     def test_cargo_directory_listing_is_pinned(self):
-        """The two audit policy files are pinned; a benign config still changes the listing."""
+        """The tracked `.cargo/` files are pinned; any unpinned file changes the listing."""
         self.assertEqual(tuple(tracked_under(CARGO_DIR)), CARGO_TRACKED)
-        self.assertEqual(CARGO_TRACKED, (".cargo/audit-exceptions.toml", ".cargo/audit.toml"))
-        with self.assertRaisesRegex(AssertionError, r"\.cargo/ holds .*config\.toml"):
-            Census(self.text, overrides={".cargo/config.toml": '[alias]\nt = "test"\n'})
+        self.assertEqual(CARGO_TRACKED, (".cargo/audit-exceptions.toml", ".cargo/audit.toml", ".cargo/config.toml"))
+        with self.assertRaisesRegex(AssertionError, r"\.cargo/ holds .*config"):
+            Census(self.text, overrides={".cargo/config": '[alias]\nt = "test"\n'})
         with self.assertRaisesRegex(AssertionError, r"\.cargo/ holds .*extra_8346\.toml"):
             Census(self.text, overrides={".cargo/extra_8346.toml": "\n"})
         for rel in CARGO_TRACKED:
@@ -4903,13 +4951,18 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
         self.assertEqual(strings('c"a"'), ["a"])
 
     def test_workspace_table_in_cargo_toml_is_rejected_and_the_live_manifest_has_none(self):
-        """security r10 I-3: `[workspace] default-members` or `exclude` can stop a bare `cargo test` building the lib."""
-        self.assertEqual([p for p, _ in toml_entries(read(MANIFEST), MANIFEST) if p[:1] == ("workspace",)], [])
+        """security r10 I-3: `[workspace] default-members`, `exclude`, or unpinned members can stop a bare `cargo test`."""
+        ws_live = dict((p, v) for p, v in toml_entries(read(MANIFEST), MANIFEST) if p[:1] == ("workspace",) and v is not None)
+        self.assertEqual(set(ws_live.keys()), {("workspace", "members"), ("workspace", "resolver")})
         for code in ('[workspace]\ndefault-members = []', '[workspace]\nexclude = ["."]', '[workspace]\nmembers = []',
-                     '[workspace.package]\nversion = "1"', '[workspace]\n'):
+                     '[workspace]\nmembers = ["crates/ai-memory-test-support"]', '[workspace.package]\nversion = "1"'):
             with self.subTest(code=code):
                 with self.assertRaisesRegex(AssertionError, r"Cargo\.toml has a `\[workspace\]` table"):
                     Census(self.text, overrides=self.manifest_with(code))
+        # Empty [workspace] table (members stripped) is also rejected fail-closed.
+        no_ws_members = re.sub(r'^members\s*=.*$\n?', '', read(MANIFEST), count=1, flags=re.MULTILINE)
+        with self.assertRaisesRegex(AssertionError, r"Cargo\.toml has a `\[workspace\]` table"):
+            Census(self.text, overrides={MANIFEST: no_ws_members})
 
     def test_rust_toolchain_file_is_read_and_pinned(self):
         """security r10 I-4: rustup honours `[toolchain] path` and any channel, so the file is an input of the census."""
@@ -5566,7 +5619,10 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
             target = root / "elsewhere_8346" / "config.toml"
             target.parent.mkdir()
             target.write_text("[build]\n", encoding="utf-8")
-            (root / CARGO_DIR / "config.toml").symlink_to(target)
+            cfg_dst = root / CARGO_DIR / "config.toml"
+            if cfg_dst.exists() or cfg_dst.is_symlink():
+                cfg_dst.unlink()
+            cfg_dst.symlink_to(target)
             with self.assertRaisesRegex(AssertionError, r"\.cargo/config\.toml.*symbolic link"):
                 Census(self.text)
         with self.scratch_checkout() as root:

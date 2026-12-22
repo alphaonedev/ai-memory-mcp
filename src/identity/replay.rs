@@ -366,7 +366,7 @@ mod federation_nonce_cache_tests {
     }
 
     fn scratch() -> tempfile::TempDir {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+        let root = crate::workspace_paths::workspace_local_runs();
         std::fs::create_dir_all(&root).expect("scratch root");
         tempfile::Builder::new()
             .prefix("nonce-9192-unit-")

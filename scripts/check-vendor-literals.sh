@@ -62,6 +62,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCAN_ROOT="$ROOT"
 source "${ROOT}/scripts/lib/production-lines.sh"
 
 # 10-file allowlist. Repo-root-relative paths.
@@ -144,7 +145,19 @@ is_allowed_file () {
 # through the shared #3623 filter; also skips comment lines.
 scan_production_lines () {
     local f="$1" pattern="$2"
-    local rel="${f#"${ROOT}/"}"
+    local rel="${f#"${SCAN_ROOT}/"}"
+    local rel_in_src="$rel"
+    local src_prefix="src"
+    case "$rel_in_src" in
+        crates/*/src/*) rel_in_src="${rel_in_src#crates/*/src/}" ;;
+        tools/*/src/*)  rel_in_src="${rel_in_src#tools/*/src/}" ;;
+        "${src_prefix}/"*) rel_in_src="${rel_in_src#"${src_prefix}/"}" ;;
+    esac
+    local stem
+    stem="$(basename "$f" .rs)"
+    if [[ "$stem" =~ (^|_)tests?(_|$) ]] || [[ "$rel_in_src" == tests/*.rs || "$rel_in_src" == */tests/*.rs ]]; then
+        return 0
+    fi
     # NOTE: the inner match list is captured into a variable and fed to
     # the loop via a here-string (`<<<`) rather than a process
     # substitution. A `done < <(grep …)` nested inside the caller's
@@ -155,7 +168,7 @@ scan_production_lines () {
     # to scripts/qc-codegraph-precheck.py (#1486 / 941b5a706).
     local matches
     local production
-    production="$(production_lines "$f")"
+    production="$("${AWK_BIN:-awk}" -f "${ROOT}/scripts/lib/production-lines.awk" "$f")"
     matches="$(printf '%s\n' "$production" | grep -En "$pattern" || true)"
     [[ -z "$matches" ]] && return 0
     while IFS=: read -r lineno content; do
@@ -213,14 +226,123 @@ EOF
     fi
 fi
 
+case "${1:-}" in
+    "") ;;
+    --root)
+        if [[ $# -ne 2 || -z "${2:-}" ]]; then
+            echo "Vendor-literal gate: --root requires exactly one directory argument" >&2
+            exit 2
+        fi
+        if [[ ! -d "$2" ]] || ! SCAN_ROOT="$(cd "$2" 2>/dev/null && pwd)"; then
+            echo "Vendor-literal gate: --root directory not accessible: $2" >&2
+            exit 2
+        fi
+        shift 2
+        ;;
+    *)
+        echo "Vendor-literal gate: unknown argument: $1" >&2
+        exit 2
+        ;;
+esac
+
+_check_tree_safe () {
+    local _dir="$1" _e
+    if [[ -L "$_dir" || ! -d "$_dir" || ! -r "$_dir" || ! -x "$_dir" ]]; then
+        return 1
+    fi
+    if ! find "$_dir" >/dev/null 2>&1; then
+        return 1
+    fi
+    while IFS= read -r -d '' _e; do
+        if [[ -L "$_e" ]]; then
+            return 1
+        elif [[ -d "$_e" ]]; then
+            if [[ ! -r "$_e" || ! -x "$_e" ]]; then
+                return 1
+            fi
+        elif [[ -f "$_e" ]]; then
+            if [[ ! -r "$_e" ]]; then
+                return 1
+            fi
+        else
+            return 1
+        fi
+    done < <(find "$_dir" -print0 2>/dev/null)
+    return 0
+}
+
+SCAN_ROOTS=()
+discover_scan_roots () {
+    SCAN_ROOTS=()
+    local root_src="${SCAN_ROOT}/src"
+    if ! _check_tree_safe "$root_src"; then
+        echo "Vendor-literal gate: unreadable, symlinked, or missing source root at ${root_src}" >&2
+        return 2
+    fi
+    SCAN_ROOTS+=("$root_src")
+
+    local root_tools="${SCAN_ROOT}/tools"
+    if [[ -L "$root_tools" ]]; then
+        echo "Vendor-literal gate: symlink refused at ${root_tools}" >&2
+        return 2
+    fi
+    if [[ -e "$root_tools" ]]; then
+        if ! _check_tree_safe "$root_tools"; then
+            echo "Vendor-literal gate: unreadable, symlinked, or non-directory tools root at ${root_tools}" >&2
+            return 2
+        fi
+        SCAN_ROOTS+=("$root_tools")
+    fi
+
+    local crates_dir="${SCAN_ROOT}/crates"
+    if [[ -L "$crates_dir" ]]; then
+        echo "Vendor-literal gate: symlink refused at ${crates_dir}" >&2
+        return 2
+    fi
+    if [[ -e "$crates_dir" ]]; then
+        if [[ ! -d "$crates_dir" || ! -r "$crates_dir" || ! -x "$crates_dir" ]]; then
+            echo "Vendor-literal gate: ${crates_dir} is not a readable/searchable directory" >&2
+            return 2
+        fi
+        if ! find "$crates_dir" -mindepth 1 -maxdepth 1 >/dev/null 2>&1; then
+            echo "Vendor-literal gate: cannot enumerate ${crates_dir}" >&2
+            return 2
+        fi
+        local member member_src
+        while IFS= read -r -d '' member; do
+            if [[ -L "$member" || ! -d "$member" || ! -r "$member" || ! -x "$member" ]]; then
+                echo "Vendor-literal gate: non-directory or unreadable crate entry ${member}" >&2
+                return 2
+            fi
+            member_src="${member}/src"
+            if [[ -L "$member_src" ]]; then
+                echo "Vendor-literal gate: symlink refused at ${member_src}" >&2
+                return 2
+            fi
+            if [[ -e "$member_src" ]]; then
+                if ! _check_tree_safe "$member_src"; then
+                    echo "Vendor-literal gate: unreadable, symlinked, or non-directory crate source at ${member_src}" >&2
+                    return 2
+                fi
+                SCAN_ROOTS+=("$member_src")
+            fi
+        done < <(find "$crates_dir" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+    fi
+    return 0
+}
+
 # Main check.
-cd "$ROOT"
+cd "$SCAN_ROOT"
+
+if ! discover_scan_roots; then
+    exit 2
+fi
 
 vendor_violations=""
 secs_violations=""
 
 while IFS= read -r -d '' f; do
-    rel="${f#"${ROOT}/"}"
+    rel="${f#"${SCAN_ROOT}/"}"
     # Vendor scan: skip files in the allowlist; the file itself is the
     # carve-out, not individual line entries.
     if ! is_allowed_file "$rel"; then
@@ -241,7 +363,8 @@ done < <(
     # vendor-routing literals get gated. tools/t0-orchestrate/src/main.rs
     # is carved out as the 10th allowlist entry above (publish=false
     # test-harness binary, vendor IS the routing key).
-    find "${ROOT}/src" "${ROOT}/tools" -type f -name '*.rs' -print0 2>/dev/null
+    # Phase 3C (#10749): SCAN_ROOTS also includes validated crates/*/src.
+    find "${SCAN_ROOTS[@]}" -type f -name '*.rs' -print0
 )
 
 violations=0
