@@ -28,6 +28,32 @@ crates/ai-memory-core/src/validate/screen.rs	SCREEN_MODE	atomic: atomic value; s
 crates/ai-memory-core/src/validate/screen.rs	THREAD_SCREEN_MODE_OVERRIDE	thread-local: thread-local state; orders nothing across threads
 crates/ai-memory-core/src/visibility.rs	SQL_AND_NOT_SUBSTRATE	once: value computed once; no lock is held after init (v1.0.0 #3345 — the SQL form of [`is_substrate_namespace`], as a trailing ` AND NOT (...)` fragment over an ...)
 crates/ai-memory-core/src/visibility.rs	SQL_IS_SUBSTRATE	once: value computed once; no lock is held after init (v1.0.0 #3345 — the POSITIVE SQL twin of [`is_substrate_namespace`]:)
+crates/ai-memory-federation/src/federation/capped_body.rs	PUSH_CAP_OVERRIDE	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-federation/src/federation/capped_body.rs	SYNC_CAP_OVERRIDE	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-federation/src/federation/freshness.rs	LOOPS	lock: shared state behind a lock; guards data, not the process environment
+crates/ai-memory-federation/src/federation/freshness.rs	TABLE	lock: shared state behind a lock; guards data, not the process environment
+crates/ai-memory-federation/src/federation/identity/outbound.rs	GLOBAL	lock: value computed once that holds a lock; guards data, not the process environment (The process-wide outbound credential holder, seeded once from `AI_MEMORY_FED_CRED_PATH` (leaf) + ...)
+crates/ai-memory-federation/src/federation/identity/renewal.rs	LAST_RENEW_UNIX	atomic: atomic value; single atomic operations, not a lock over the environment (Wall-clock UNIX seconds of the last tick that observed a held credential (seeded on first observation, ...)
+crates/ai-memory-federation/src/federation/identity/resolver.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialises the process-global env mutation across the env-var tests in this module (mirrors the lock ...)
+crates/ai-memory-federation/src/federation/outbound_scope/policy.rs	BOOT_SCOPE_ROWS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+crates/ai-memory-federation/src/federation/outbound_scope/policy.rs	FILTERED_SERIES	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+crates/ai-memory-federation/src/federation/outbound_scope_serve.rs	PULL_INDEX_CACHE	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+crates/ai-memory-federation/src/federation/peer_attestation.rs	ENV_GUARD	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
+crates/ai-memory-federation/src/federation/peer_attestation.rs	WARNED	once: value computed once; no lock is held after init (Emit the "present but empty" zero-config WARN at most once per process.)
+crates/ai-memory-federation/src/federation/peer_posture.rs	BOOT_REPORT	lock: shared state behind a lock; guards data, not the process environment (Snapshot of the last completed in-process boot evaluation.)
+crates/ai-memory-federation/src/federation/peer_reputation.rs	TRACKER	lock: value computed once that holds a lock; guards data, not the process environment (Process-wide sliding-window peer-reputation violation tracker (#10646 G-14).)
+crates/ai-memory-federation/src/federation/pull_cursor.rs	HOLD_STALLS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+crates/ai-memory-federation/src/federation/push_dlq/classify.rs	DLQ_DEPTH_OVER_THRESHOLD	atomic: atomic value; single atomic operations, not a lock over the environment (#1544 — rising-edge tracker so the DLQ-depth WARN fires ONCE when the depth crosses up through the threshold ...)
+crates/ai-memory-federation/src/federation/push_dlq/classify.rs	LEGACY_PEER_ID_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (#2442 — fires the operator-facing WARN once per process rather than once per row per tick.)
+crates/ai-memory-federation/src/federation/push_dlq/tests.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
+crates/ai-memory-federation/src/federation/push_dlq_cap.rs	CAP_REFUSALS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+crates/ai-memory-federation/src/federation/receive/helpers.rs	CATCHUP_VALIDATION_REFUSED	atomic: atomic value; single atomic operations, not a lock over the environment
+crates/ai-memory-federation/src/federation/receive_auth/flags.rs	SIGNAL_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (v0.10.0 Gate-1' (#1954) — emit the write-sig + signal-sig default-flip WARNs at most once per process, each ...)
+crates/ai-memory-federation/src/federation/receive_auth/flags.rs	WRITE_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (v0.10.0 Gate-1' (#1954) — emit the write-sig + signal-sig default-flip WARNs at most once per process, each ...)
+crates/ai-memory-federation/src/federation/rewind_intent.rs	FLEET_CONTROL_STATE	lock: shared state behind a lock; guards bounded fleet control replay dedup and /sync/since catch-up ring, not the process environment
+crates/ai-memory-federation/src/federation/signing.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (`REQUIRE_SIG_ENV` is a PROCESS-WIDE env var;)
+crates/ai-memory-federation/src/federation/sync_daemon_push.rs	RESCAN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
+crates/ai-memory-federation/src/federation/sync_daemon_push.rs	TIE_CURSORS	lock: shared state behind a lock; guards boundary tie-group push cursors per peer lane, not the store-url environment
 crates/ai-memory-ml/src/embeddings.rs	CACHE_TEST_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialises query-embed-cache unit tests that mutate QUERY_EMBED_CACHE or capacity override (#10749).)
 crates/ai-memory-ml/src/embeddings.rs	QUERY_EMBED_CACHE	lock: shared state behind a lock; guards data, not the process environment
 crates/ai-memory-ml/src/embeddings.rs	QUERY_EMBED_CACHE_ENTRIES	atomic: atomic value; single atomic operations, not a lock over the environment (Cached resolution of [`ENV_QUERY_EMBED_CACHE_ENTRIES`].)
@@ -261,32 +287,6 @@ crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	TEST_PAUSE_BEFORE_PUBL
 crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs	TEST_REACHED_BEFORE_PUBLISH_LOCK	atomic: atomic value; single atomic operations, not a lock over the environment
 crates/ai-memory-store-sqlite/src/erasure/mod.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Env-var tests are process-global;)
 crates/ai-memory-store-sqlite/src/erasure/store.rs	TEST_LOCK_ATTEMPTS	atomic: atomic value; single atomic operations, not a lock over the environment
-src/federation/capped_body.rs	PUSH_CAP_OVERRIDE	atomic: atomic value; single atomic operations, not a lock over the environment
-src/federation/capped_body.rs	SYNC_CAP_OVERRIDE	atomic: atomic value; single atomic operations, not a lock over the environment
-src/federation/freshness.rs	LOOPS	lock: shared state behind a lock; guards data, not the process environment
-src/federation/freshness.rs	TABLE	lock: shared state behind a lock; guards data, not the process environment
-src/federation/identity/outbound.rs	GLOBAL	lock: value computed once that holds a lock; guards data, not the process environment (The process-wide outbound credential holder, seeded once from `AI_MEMORY_FED_CRED_PATH` (leaf) + ...)
-src/federation/identity/renewal.rs	LAST_RENEW_UNIX	atomic: atomic value; single atomic operations, not a lock over the environment (Wall-clock UNIX seconds of the last tick that observed a held credential (seeded on first observation, ...)
-src/federation/identity/resolver.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialises the process-global env mutation across the env-var tests in this module (mirrors the lock ...)
-src/federation/outbound_scope/policy.rs	BOOT_SCOPE_ROWS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/federation/outbound_scope/policy.rs	FILTERED_SERIES	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/federation/outbound_scope_serve.rs	PULL_INDEX_CACHE	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/federation/peer_attestation.rs	ENV_GUARD	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
-src/federation/peer_attestation.rs	WARNED	once: value computed once; no lock is held after init (Emit the "present but empty" zero-config WARN at most once per process.)
-src/federation/peer_posture.rs	BOOT_REPORT	lock: shared state behind a lock; guards data, not the process environment (Snapshot of the last completed in-process boot evaluation.)
-src/federation/peer_reputation.rs	TRACKER	lock: value computed once that holds a lock; guards data, not the process environment (Process-wide sliding-window peer-reputation violation tracker (#10646 G-14).)
-src/federation/pull_cursor.rs	HOLD_STALLS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/federation/push_dlq/classify.rs	DLQ_DEPTH_OVER_THRESHOLD	atomic: atomic value; single atomic operations, not a lock over the environment (#1544 — rising-edge tracker so the DLQ-depth WARN fires ONCE when the depth crosses up through the threshold ...)
-src/federation/push_dlq/classify.rs	LEGACY_PEER_ID_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (#2442 — fires the operator-facing WARN once per process rather than once per row per tick.)
-src/federation/push_dlq/tests.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
-src/federation/push_dlq_cap.rs	CAP_REFUSALS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/federation/receive/helpers.rs	CATCHUP_VALIDATION_REFUSED	atomic: atomic value; single atomic operations, not a lock over the environment
-src/federation/receive_auth/flags.rs	SIGNAL_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (v0.10.0 Gate-1' (#1954) — emit the write-sig + signal-sig default-flip WARNs at most once per process, each ...)
-src/federation/receive_auth/flags.rs	WRITE_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment (v0.10.0 Gate-1' (#1954) — emit the write-sig + signal-sig default-flip WARNs at most once per process, each ...)
-src/federation/rewind_intent.rs	FLEET_CONTROL_STATE	lock: shared state behind a lock; guards bounded fleet control replay dedup and /sync/since catch-up ring, not the process environment
-src/federation/signing.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (`REQUIRE_SIG_ENV` is a PROCESS-WIDE env var;)
-src/federation/sync_daemon_push.rs	RESCAN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
-src/federation/sync_daemon_push.rs	TIE_CURSORS	lock: shared state behind a lock; guards boundary tie-group push cursors per peer lane, not the store-url environment
 src/handlers/admin_role.rs	REQUEST_AUTHN_CONFIGURED	atomic: atomic value; single atomic operations, not a lock over the environment (#1570 — process-wide marker:)
 src/handlers/advisory_identity_report.rs	ADVISORY_UNPROVEN_SEEN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 src/handlers/advisory_identity_report.rs	ADVISORY_UNPROVEN_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment

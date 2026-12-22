@@ -1114,6 +1114,11 @@ jobs:
         env:
           CLIPPY_CONF_DIR: ${{ github.workspace }}
         run: cargo clippy --locked -p ai-memory-store-postgres --all-targets --features sal-postgres -- -D warnings
+      # #10749 Wave 5a — lint the extracted L4a federation crate (lib tests run in staged sal-feature job, #9509).
+      - name: Clippy (ai-memory-federation)
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}
+        run: cargo clippy --locked -p ai-memory-federation --all-targets --features sal,sal-postgres -- -D warnings
       # (#2635) The build-script vetting gate used to run HERE, as a step of
       # this job. It now has its own job below — see the note there for why a
       # step of `lint` was the wrong place for it.
@@ -4096,6 +4101,8 @@ jobs:
         run: cargo test --locked -p ai-memory-store-sqlite --lib --features sal
       - name: Test (ai-memory-store-postgres lib)
         run: cargo test --locked -p ai-memory-store-postgres --lib --features sal-postgres
+      - name: Test (ai-memory-federation lib)
+        run: cargo test --locked -p ai-memory-federation --lib --features sal,sal-postgres
 
       - name: Run lib tests (sal feature)
         shell: bash
