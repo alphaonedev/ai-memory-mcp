@@ -57,14 +57,16 @@ fn public_card_toggle_defaults_true_and_opts_out() {
 
 #[test]
 fn public_card_rate_limit_blocks_after_cap() {
-    // Reset window to a known state.
-    let limiter = CARD_RATE_LIMITER.get_or_init(|| Mutex::new((Instant::now(), 0)));
-    *limiter.lock().expect("lock") = (Instant::now(), 0);
-    assert!(check_public_card_rate_limit(2));
-    assert!(check_public_card_rate_limit(2));
-    assert!(!check_public_card_rate_limit(2));
-    // Reset so other tests are unaffected.
-    *limiter.lock().expect("lock") = (Instant::now(), 0);
+    let bucket_a = "test-ip-a";
+    let bucket_b = "test-ip-b";
+    let limiter = CARD_RATE_LIMITER.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    limiter.lock().expect("lock").clear();
+    assert!(check_public_card_rate_limit(bucket_a, 2));
+    assert!(check_public_card_rate_limit(bucket_a, 2));
+    assert!(!check_public_card_rate_limit(bucket_a, 2));
+    // Distinct IP bucket stays unaffected.
+    assert!(check_public_card_rate_limit(bucket_b, 2));
+    limiter.lock().expect("lock").clear();
 }
 
 #[test]

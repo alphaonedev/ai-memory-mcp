@@ -254,6 +254,13 @@ mod tests {
             ]
         );
 
+        // Append-only trigger must abort UPDATE while leaving rows intact.
+        let upd_err = conn.execute(
+            "UPDATE a2a_delivery_events SET event_kind = 'tampered' WHERE seq = ?1",
+            params![e1.seq],
+        );
+        assert!(upd_err.is_err(), "UPDATE on a2a_delivery_events must abort");
+
         // Recipient isolation and namespace filtering.
         let alice_all = a2a_delivery_query_since(&conn, "alice", 0, None, 100).unwrap();
         assert_eq!(alice_all.events.len(), 2);

@@ -28,8 +28,10 @@ const MIGRATION_V110_A2A_DELIVERY_EVENTS: &str = include_str!(concat!(
 ));
 
 /// Transaction-scoped advisory lock key serializing `a2a_delivery_events`
-/// appends so `seq` assignment and commit order stay linearizable.
+/// appends and prunes so `seq` assignment, prune, and commit order stay linearizable.
 const APPEND_LOCK_KEY: &str = "ai_memory_a2a_delivery_events_append";
+/// SQL acquiring a transaction-scoped advisory lock keyed by hashtext($1).
+const SQL_ADVISORY_XACT_LOCK: &str = "SELECT pg_advisory_xact_lock(hashtext($1))";
 
 type DeliveryTuple = (i64, String, String, String, String, String, String);
 
@@ -95,7 +97,7 @@ impl PostgresStore {
         const CTX: &str = "a2a_delivery_append";
         self.gate_record_stop().await?;
         let mut tx = self.pool.begin().await.map_err(|e| to_store_err(CTX, e))?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        sqlx::query(SQL_ADVISORY_XACT_LOCK)
             .bind(APPEND_LOCK_KEY)
             .execute(&mut *tx)
             .await
@@ -213,6 +215,11 @@ impl PostgresStore {
         self.gate_record_stop().await?;
         let cutoff = cutoff_seq.max(0);
         let mut tx = self.pool.begin().await.map_err(|e| to_store_err(CTX, e))?;
+        sqlx::query(SQL_ADVISORY_XACT_LOCK)
+            .bind(APPEND_LOCK_KEY)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err(CTX, e))?;
         sqlx::query("SELECT set_config('app.is_admin', 'true', true)")
             .execute(&mut *tx)
             .await
@@ -248,6 +255,7 @@ mod tests {
         assert!(MIGRATION_V110_A2A_DELIVERY_EVENTS.contains("FORCE ROW LEVEL SECURITY"));
         assert!(MIGRATION_V110_A2A_DELIVERY_EVENTS.contains("app.agent_id"));
         assert!(MIGRATION_V110_A2A_DELIVERY_EVENTS.contains("a2a_delivery_meta"));
+        assert!(MIGRATION_V110_A2A_DELIVERY_EVENTS.contains("trg_a2a_delivery_events_no_update"));
         let create_body = MIGRATION_V110_A2A_DELIVERY_EVENTS
             .split("CREATE TABLE IF NOT EXISTS a2a_delivery_events (")
             .nth(1)

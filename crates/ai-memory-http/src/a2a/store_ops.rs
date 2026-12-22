@@ -198,6 +198,24 @@ pub(super) async fn store_delivery_query_since(
     .map_err(|e| sqlite_failure(&e))
 }
 
+pub(super) async fn store_delivery_min_retained_seq(app: &AppState) -> A2aResult<i64> {
+    #[cfg(feature = "sal")]
+    if is_postgres(app) {
+        return app
+            .store
+            .a2a_delivery_min_retained_seq()
+            .await
+            .map_err(|e| store_failure(&e));
+    }
+    super::super::transport::flatten_db_op(
+        super::super::read_pool::db_read_op(app.db.clone(), |conn| {
+            crate::storage::a2a_delivery_events::a2a_delivery_min_retained_seq(conn)
+        })
+        .await,
+    )
+    .map_err(|e| sqlite_failure(&e))
+}
+
 /// Store the message in the authenticated caller's inbox through the native
 /// notify path (quota, TTL, wake bus, webhooks, federation fan-out), with the
 /// system stamp applied at memory formation. Returns the stored memory id and

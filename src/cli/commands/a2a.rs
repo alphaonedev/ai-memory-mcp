@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use crate::a2a::{
     A2A_DELIVERY_DEFAULT_LIMIT, A2A_PROTOCOL_VERSION, A2aDeliveryEventKind, AGENT_CARD_PATH,
-    HEADER_A2A_VERSION, NewA2aDeliveryEvent, now_timestamp, verify_signed_agent_card,
+    HEADER_A2A_VERSION, NewA2aDeliveryEvent, now_timestamp, verify_raw_agent_card_jws,
 };
 use crate::cli::CliOutput;
 
@@ -164,10 +164,59 @@ pub struct A2aCardArgs {
     pub json: bool,
 }
 
-fn resolve_base_url(raw: Option<&str>) -> String {
-    raw.unwrap_or(DEFAULT_A2A_BASE_URL)
-        .trim_end_matches('/')
-        .to_string()
+const MAX_CARD_BYTES: usize = 1024 * 1024;
+const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
+const HTTP_SEND_TIMEOUT_SECS: u64 = 30;
+
+fn resolve_base_url(raw: Option<&str>) -> Result<String> {
+    let url = raw
+        .unwrap_or(DEFAULT_A2A_BASE_URL)
+        .trim()
+        .trim_end_matches('/');
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        bail!("--url must use http:// or https:// scheme (got {url})");
+    }
+    let rest = url.split_once("://").map_or("", |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        bail!("--url must have a valid host without embedded userinfo");
+    }
+    if url
+        .bytes()
+        .any(|b| b < 0x20 || b == 0x7f || b.is_ascii_whitespace())
+    {
+        bail!("--url must not contain control characters or whitespace");
+    }
+    Ok(url.to_string())
+}
+
+fn percent_encode_query_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+fn read_bounded_body(
+    mut resp: reqwest::blocking::Response,
+    cap: usize,
+) -> Result<(reqwest::StatusCode, Vec<u8>)> {
+    let status = resp.status();
+    let mut buf = Vec::new();
+    resp.by_ref()
+        .take((cap as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .context("failed reading HTTP response body")?;
+    if buf.len() > cap {
+        bail!("HTTP response body exceeded {cap} byte limit");
+    }
+    Ok((status, buf))
 }
 
 fn load_api_key(api_key_file: Option<&Path>) -> Result<Option<String>> {
@@ -203,11 +252,15 @@ fn read_send_body(args: &A2aSendArgs) -> Result<String> {
     Ok(raw)
 }
 
-fn http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .build()
-        .context("failed to build HTTP client")
+fn http_client(timeout: Option<Duration>) -> Result<reqwest::blocking::Client> {
+    let mut builder = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS));
+    if let Some(t) = timeout {
+        builder = builder.timeout(t);
+    }
+    builder.build().context("failed to build HTTP client")
 }
 
 /// Dispatch entry for `ai-memory a2a`.
@@ -232,7 +285,7 @@ pub fn cmd_a2a(
 
 fn cmd_send(args: &A2aSendArgs, out: &mut CliOutput<'_>) -> Result<i32> {
     let text = read_send_body(args)?;
-    let base = resolve_base_url(args.url.as_deref());
+    let base = resolve_base_url(args.url.as_deref())?;
     let key = load_api_key(args.api_key_file.as_deref())?
         .context("an API key is required via --api-key-file or AI_MEMORY_API_KEY")?;
     let mut message = json!({
@@ -255,7 +308,7 @@ fn cmd_send(args: &A2aSendArgs, out: &mut CliOutput<'_>) -> Result<i32> {
         "method": "SendMessage",
         "params": { "message": message },
     });
-    let client = http_client(30)?;
+    let client = http_client(Some(Duration::from_secs(HTTP_SEND_TIMEOUT_SECS)))?;
     let resp = client
         .post(crate::a2a::rpc_url(&base))
         .header(HEADER_A2A_VERSION, A2A_PROTOCOL_VERSION)
@@ -263,10 +316,9 @@ fn cmd_send(args: &A2aSendArgs, out: &mut CliOutput<'_>) -> Result<i32> {
         .json(&payload)
         .send()
         .context("A2A SendMessage request failed")?;
-    let status = resp.status();
-    let body: Value = resp
-        .json()
-        .context("A2A SendMessage returned non-JSON body")?;
+    let (status, raw_body) = read_bounded_body(resp, MAX_CARD_BYTES)?;
+    let body: Value =
+        serde_json::from_slice(&raw_body).context("A2A SendMessage returned non-JSON body")?;
     if args.json {
         writeln!(out.stdout, "{}", serde_json::to_string_pretty(&body)?)?;
     } else {
@@ -336,14 +388,16 @@ fn cmd_inbox(
 }
 
 fn cmd_watch(args: &A2aWatchArgs, out: &mut CliOutput<'_>) -> Result<i32> {
-    let base = resolve_base_url(args.url.as_deref());
+    let base = resolve_base_url(args.url.as_deref())?;
     let key = load_api_key(args.api_key_file.as_deref())?
         .context("an API key is required via --api-key-file or AI_MEMORY_API_KEY")?;
     let mut url = format!("{base}{}", crate::handlers::routes::A2A_STREAM);
     if let Some(ns) = &args.namespace {
-        url.push_str(&format!("?namespace={ns}"));
+        let encoded = percent_encode_query_value(ns);
+        url.push_str(&format!("?namespace={encoded}"));
     }
-    let client = http_client(0)?;
+    // SSE streams are long-lived: omit total `.timeout()` (connect_timeout only).
+    let client = http_client(None)?;
     let resp = client
         .get(&url)
         .header(crate::HEADER_API_KEY, key)
@@ -352,7 +406,8 @@ fn cmd_watch(args: &A2aWatchArgs, out: &mut CliOutput<'_>) -> Result<i32> {
         .context("A2A stream connection failed")?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let text = resp.text().unwrap_or_default();
+        let (_, raw) = read_bounded_body(resp, MAX_CARD_BYTES).unwrap_or((status, Vec::new()));
+        let text = String::from_utf8_lossy(&raw);
         bail!("A2A stream refused ({status}): {text}");
     }
     let reader = BufReader::new(resp);
@@ -381,6 +436,11 @@ fn cmd_ack(
     let conn = crate::db::open(db_path)?;
     let agent = crate::identity::resolve_agent_id(cli_agent_id, None)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let owned = crate::storage::a2a_tasks::a2a_task_get(&conn, &agent, &args.id)?
+        .filter(|row| row.agent_id == agent);
+    if owned.is_none() {
+        bail!("task '{}' not found for agent '{agent}'", args.id);
+    }
     let evt = crate::storage::a2a_delivery_events::a2a_delivery_append(
         &conn,
         &NewA2aDeliveryEvent {
@@ -407,8 +467,8 @@ fn cmd_ack(
 }
 
 fn cmd_card(args: &A2aCardArgs, out: &mut CliOutput<'_>) -> Result<i32> {
-    let base = resolve_base_url(args.url.as_deref());
-    let client = http_client(15)?;
+    let base = resolve_base_url(args.url.as_deref())?;
+    let client = http_client(Some(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS)))?;
     let resp = if args.extended {
         let key = load_api_key(args.api_key_file.as_deref())?
             .context("--extended requires an API key via --api-key-file or AI_MEMORY_API_KEY")?;
@@ -431,8 +491,9 @@ fn cmd_card(args: &A2aCardArgs, out: &mut CliOutput<'_>) -> Result<i32> {
             .send()
             .context("Agent Card fetch failed")?
     };
-    let status = resp.status();
-    let body: Value = resp.json().context("Agent Card returned non-JSON body")?;
+    let (status, raw_body) = read_bounded_body(resp, MAX_CARD_BYTES)?;
+    let body: Value =
+        serde_json::from_slice(&raw_body).context("Agent Card returned non-JSON body")?;
     if !status.is_success() {
         writeln!(out.stderr, "{status}: {}", serde_json::to_string(&body)?)?;
         return Ok(1);
@@ -444,14 +505,12 @@ fn cmd_card(args: &A2aCardArgs, out: &mut CliOutput<'_>) -> Result<i32> {
             .decode(pk_b64.trim())
             .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(pk_b64.trim()))
             .context("invalid --pubkey-b64 encoding")?;
-        let arr: [u8; 32] = raw_pk
+        let pubkey_bytes: [u8; 32] = raw_pk
             .try_into()
             .map_err(|_| anyhow::anyhow!("--pubkey-b64 must decode to 32 bytes"))?;
-        let vk =
-            ed25519_dalek::VerifyingKey::from_bytes(&arr).context("invalid Ed25519 public key")?;
-        let card: crate::a2a::wire::AgentCard =
-            serde_json::from_value(body.clone()).context("invalid AgentCard shape")?;
-        verify_signed_agent_card(&card, |_| Some(vk))
+        let vk = ed25519_dalek::VerifyingKey::from_bytes(&pubkey_bytes)
+            .context("invalid Ed25519 public key")?;
+        verify_raw_agent_card_jws(&raw_body, |_| Some(vk))
             .map_err(|e| anyhow::anyhow!("Agent Card JWS verification failed: {e}"))?;
     }
     writeln!(out.stdout, "{}", serde_json::to_string_pretty(&body)?)?;
@@ -477,6 +536,19 @@ mod tests {
     }
 
     #[test]
+    fn url_validation_and_query_encoding_reject_unsafe_inputs() {
+        assert!(resolve_base_url(Some("http://127.0.0.1:8787")).is_ok());
+        assert!(resolve_base_url(Some("https://example.com/")).is_ok());
+        assert!(resolve_base_url(Some("file:///etc/passwd")).is_err());
+        assert!(resolve_base_url(Some("ftp://example.com")).is_err());
+        assert!(resolve_base_url(Some("http://user:pass@example.com")).is_err());
+        assert!(resolve_base_url(Some("http://example.com\r\nX: y")).is_err());
+        assert_eq!(percent_encode_query_value("a/b c&d=1"), "a%2Fb%20c%26d%3D1");
+        assert!(http_client(None).is_ok());
+        assert!(http_client(Some(Duration::from_secs(5))).is_ok());
+    }
+
+    #[test]
     fn all_five_subcommands_parse_cleanly() {
         assert!(Wrapper::try_parse_from(["test", "send", "--stdin", "--to", "bob"]).is_ok());
         assert!(Wrapper::try_parse_from(["test", "send", "--body-file", "msg.txt"]).is_ok());
@@ -491,6 +563,7 @@ mod tests {
 
     #[test]
     fn local_inbox_and_ack_round_trip() {
+        let _guard = crate::identity::agent_id_env_unset_guard();
         let dir = tempfile::tempdir().expect("tempdir");
         let db_path = dir.path().join("a2a_cli.db");
         let conn = crate::db::open(&db_path).expect("open db");
@@ -547,6 +620,27 @@ mod tests {
         assert_eq!(rc, 0);
         let val: Value = serde_json::from_slice(&stdout).expect("json");
         assert_eq!(val["events"].as_array().unwrap().len(), 1);
+
+        // Ack by another agent must be refused.
+        let mut stdout_bad = Vec::new();
+        let mut stderr_bad = Vec::new();
+        let mut out_bad = CliOutput::from_std(&mut stdout_bad, &mut stderr_bad);
+        assert!(
+            cmd_a2a(
+                &db_path,
+                &A2aArgs {
+                    action: A2aAction::Ack(A2aAckArgs {
+                        id: "t-cli-1".to_string(),
+                        message_id: None,
+                        namespace: Some("default".to_string()),
+                        json: true,
+                    }),
+                },
+                Some("bob"),
+                &mut out_bad,
+            )
+            .is_err()
+        );
 
         // Ack the task and verify --unread-only filters it out.
         let mut stdout2 = Vec::new();

@@ -140,7 +140,8 @@ async fn pg_schema_tip_carries_the_partial_title_slot_index_3690() {
     // #4371: tip pin moved 102 -> 103 with the poisoned-version repair.
     // #10040: tip pin moved 103 -> 104 with the row_attestations side table.
     // #9082: tip pin moved 105 -> 107 (v106 notify_dedup, v108 sync_seq).
-    assert_eq!(version, 109);
+    // #10813: tip pin moved 109 -> 110 with a2a_delivery_events.
+    assert_eq!(version, 110);
     let indexdef: String = sqlx::query_scalar(
         "SELECT indexdef FROM pg_indexes WHERE indexname = 'memories_title_ns_uidx'",
     )

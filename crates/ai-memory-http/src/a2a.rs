@@ -60,8 +60,10 @@ type A2aResult<T> = Result<T, A2aError>;
 
 /// Env flag forcing `required = true` for cross-org sovereign A2A attestation.
 pub const ENV_A2A_CROSS_ORG_SOVEREIGN: &str = "AI_MEMORY_A2A_CROSS_ORG_SOVEREIGN";
-/// Default per-second rate cap on the public `/.well-known/agent-card.json` route.
+/// Default per-second per-IP rate cap on the public `/.well-known/agent-card.json` route.
 pub const PUBLIC_CARD_RATE_LIMIT_PER_SEC: u32 = 60;
+/// Hard upper bound on tracked per-IP rate-limiter buckets to prevent memory exhaustion.
+const MAX_CARD_RATE_BUCKETS: usize = 4096;
 
 static PUBLIC_AGENT_CARD_ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -72,9 +74,10 @@ struct CardSigningState {
 
 static CARD_SIGNING_KEY: OnceLock<RwLock<Option<CardSigningState>>> = OnceLock::new();
 static CARD_CACHE: OnceLock<RwLock<Option<(String, Option<String>, Value)>>> = OnceLock::new();
-static CARD_RATE_LIMITER: OnceLock<Mutex<(Instant, u32)>> = OnceLock::new();
+static CARD_RATE_LIMITER: OnceLock<Mutex<std::collections::HashMap<String, (Instant, u32)>>> =
+    OnceLock::new();
 static ATTEST_KEYS: OnceLock<
-    RwLock<std::collections::HashMap<String, ed25519_dalek::VerifyingKey>>,
+    RwLock<std::collections::HashMap<(String, String), ed25519_dalek::VerifyingKey>>,
 > = OnceLock::new();
 
 fn card_signing_slot() -> &'static RwLock<Option<CardSigningState>> {
@@ -86,7 +89,7 @@ fn card_cache_slot() -> &'static RwLock<Option<(String, Option<String>, Value)>>
 }
 
 fn attest_keys_slot()
--> &'static RwLock<std::collections::HashMap<String, ed25519_dalek::VerifyingKey>> {
+-> &'static RwLock<std::collections::HashMap<(String, String), ed25519_dalek::VerifyingKey>> {
     ATTEST_KEYS.get_or_init(|| RwLock::new(std::collections::HashMap::new()))
 }
 
@@ -112,18 +115,22 @@ pub fn set_agent_card_signing_key(kid: String, signing_key: ed25519_dalek::Signi
     }
 }
 
-/// Enroll a verifying key id for CV-A2 A2A request attestation verification.
-pub fn enroll_attestation_verifying_key(kid: String, vk: ed25519_dalek::VerifyingKey) {
+/// Enroll a verifying key id bound strictly to `agent_id` for CV-A2 A2A attestation.
+pub fn enroll_attestation_verifying_key(
+    agent_id: String,
+    kid: String,
+    vk: ed25519_dalek::VerifyingKey,
+) {
     if let Ok(mut guard) = attest_keys_slot().write() {
-        guard.insert(kid, vk);
+        guard.insert((agent_id, kid), vk);
     }
 }
 
-fn lookup_attestation_key(kid: &str) -> Option<ed25519_dalek::VerifyingKey> {
+fn lookup_attestation_key(agent_id: &str, kid: &str) -> Option<ed25519_dalek::VerifyingKey> {
     attest_keys_slot()
         .read()
         .ok()
-        .and_then(|g| g.get(kid).copied())
+        .and_then(|g| g.get(&(agent_id.to_string(), kid.to_string())).copied())
 }
 
 /// Resolve the active CV-A2 attestation policy from `asi-hard` and cross-org flags.
@@ -149,20 +156,29 @@ pub fn validate_a2a_attestation_startup() -> Result<(), A2aAttestationError> {
     a2a::validate_startup_policy(policy, has_keys)
 }
 
-fn check_public_card_rate_limit(limit_per_sec: u32) -> bool {
-    let limiter = CARD_RATE_LIMITER.get_or_init(|| Mutex::new((Instant::now(), 0)));
+fn check_public_card_rate_limit(bucket: &str, limit_per_sec: u32) -> bool {
+    let limiter = CARD_RATE_LIMITER.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
     let Ok(mut state) = limiter.lock() else {
         return false;
     };
     let now = Instant::now();
-    if now.duration_since(state.0) >= Duration::from_secs(1) {
-        *state = (now, 1);
+    let window = Duration::from_secs(1);
+    if state.len() >= MAX_CARD_RATE_BUCKETS && !state.contains_key(bucket) {
+        state.retain(|_, (started, _)| now.duration_since(*started) < window);
+        if state.len() >= MAX_CARD_RATE_BUCKETS {
+            // Bounded fail-closed cap when all buckets are active in the current 1s window.
+            return false;
+        }
+    }
+    let entry = state.entry(bucket.to_string()).or_insert((now, 0));
+    if now.duration_since(entry.0) >= window {
+        *entry = (now, 1);
         return true;
     }
-    if state.1 >= limit_per_sec {
+    if entry.1 >= limit_per_sec {
         return false;
     }
-    state.1 = state.1.saturating_add(1);
+    entry.1 = entry.1.saturating_add(1);
     true
 }
 
@@ -241,14 +257,18 @@ fn build_public_card_json(base_url: &str) -> A2aResult<Value> {
 /// * Signed with RFC 8785 JCS + detached JWS (`EdDSA`) when a daemon card
 ///   signing key is enrolled.
 /// * Never consults `Host` or `X-Forwarded-Proto`.
-pub async fn agent_card(State(_app): State<AppState>) -> Response {
+pub async fn agent_card(State(_app): State<AppState>, req: axum::extract::Request) -> Response {
     if !public_agent_card_enabled() {
         return with_version(
             StatusCode::NOT_FOUND,
             json!({ "error": "public agent card disabled" }),
         );
     }
-    if !check_public_card_rate_limit(PUBLIC_CARD_RATE_LIMIT_PER_SEC) {
+    let bucket = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map_or_else(|| "global".to_string(), |ci| ci.0.ip().to_string());
+    if !check_public_card_rate_limit(&bucket, PUBLIC_CARD_RATE_LIMIT_PER_SEC) {
         return with_version(
             StatusCode::TOO_MANY_REQUESTS,
             json!({ "error": "agent card rate limit exceeded" }),
@@ -312,9 +332,13 @@ pub async fn a2a_rpc(State(app): State<AppState>, headers: HeaderMap, body: Byte
         Err(e) => return error_response(&req.id, &e),
     };
     let attestation = if method == Method::SendMessage {
-        let raw_hdr = headers
-            .get(a2a::HEADER_A2A_ATTESTATION)
-            .and_then(|v| v.to_str().ok());
+        let raw_hdr = match headers.get(a2a::HEADER_A2A_ATTESTATION) {
+            None => None,
+            Some(v) => match v.to_str() {
+                Ok(s) => Some(s),
+                Err(_) => return attestation_forbidden_response(&A2aAttestationError::Malformed),
+            },
+        };
         let env = match a2a::parse_attestation_header(raw_hdr) {
             Ok(parsed) => parsed,
             Err(e) => return attestation_forbidden_response(&e),

@@ -7,7 +7,7 @@ Creates one pre-migrated PostgreSQL template database (`ai_memory_tpl_<run_id>`)
 containing:
   * `age` and `vector` extensions,
   * the `memory_graph` Apache AGE graph, and
-  * the full schema `v109` (tables, indexes, functions, triggers, and seed rows),
+  * the full schema `v110` (tables, indexes, functions, triggers, and seed rows),
 
 then locks the template (`IS_TEMPLATE = true`, `ALLOW_CONNECTIONS = false`) and
 clones `N` pre-migrated slot databases (`<prefix>_slot_0 .. <prefix>_slot_{N-1}`)
@@ -169,7 +169,7 @@ DEFAULT_SLOTS = 10
 MIN_SLOTS = 1
 MAX_SLOTS = 64
 DEFAULT_EMBEDDING_DIM = 384
-CURRENT_SCHEMA_VERSION = 109
+CURRENT_SCHEMA_VERSION = 110
 
 ENV_POSTGRES_URL = "AI_MEMORY_TEST_POSTGRES_URL"
 ENV_POOL_PREFIX = "AI_MEMORY_PG_POOL_PREFIX"
@@ -655,7 +655,7 @@ def verify_template_schema(
     *,
     require_migrated: bool = True,
 ) -> int:
-    """Verify the template DB has age+vector+memory_graph (and v109 schema when migrated)."""
+    """Verify the template DB has age+vector+memory_graph (and v110 schema when migrated)."""
     if require_migrated:
         sql = (
             "SELECT COALESCE(MAX(version), 0) FROM public.schema_version;\n"

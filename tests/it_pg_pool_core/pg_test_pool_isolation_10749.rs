@@ -7,7 +7,7 @@
 //! 1. Pooled slot assignment (`NEXTEST_TEST_GROUP_SLOT` / `NEXTEST_TEST_GLOBAL_SLOT % N`)
 //!    maps to `<prefix>_slot_<slot>` with fast `TRUNCATE + AGE` reset latency.
 //! 2. `TRUNCATE + AGE` wipes both relational (`memories`, `signed_events`, ...)
-//!    and Apache AGE `memory_graph` state while preserving `schema_version = 109`
+//!    and Apache AGE `memory_graph` state while preserving `schema_version = 110`
 //!    and `sync_seq_counter` row 1.
 //! 3. `live_pg_ddl_isolated()` clones on-demand from `AI_MEMORY_PG_POOL_TEMPLATE`,
 //!    isolates schema mutations from pooled slots, and drops the clone on `Drop`.
@@ -63,7 +63,7 @@ async fn verify_parallel_slot_cell(tag: &str) {
         .expect("PostgresStore::connect on slot");
 
     // In pooled mode, fast reset ran BEFORE connect -> memories MUST be empty
-    // and schema_version MUST remain 109.
+    // and schema_version MUST remain 110.
     if matches!(slot.mode(), PgSlotMode::PooledSlot { .. }) {
         let initial_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM public.memories")
             .fetch_one(slot.pool())
@@ -79,8 +79,8 @@ async fn verify_parallel_slot_cell(tag: &str) {
                 .await
                 .expect("schema_version");
         assert!(
-            schema_v >= 109,
-            "{tag}: expected schema >= 109, got {schema_v}"
+            schema_v >= 110,
+            "{tag}: expected schema >= 110, got {schema_v}"
         );
         let mut init_age_conn = slot.pool().acquire().await.expect("init age conn");
         sqlx::raw_sql("LOAD 'age'; SET search_path = ag_catalog, \"$user\", public;")

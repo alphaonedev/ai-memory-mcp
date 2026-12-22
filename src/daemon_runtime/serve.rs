@@ -128,6 +128,16 @@ pub(super) fn init_banner_hooks_and_reload(
     crate::a2a::init_card_base_url(tls_explicit, &addr);
     // #10813 (v1.1.0, CV-A4 Option B): honor `[a2a].public_agent_card` (default true, false = 404).
     crate::handlers::a2a::set_public_agent_card_enabled(app_config.effective_public_agent_card());
+    // #10813 (v1.1.0, CV-A2 / CV-A4): wire daemon Ed25519 keypair for live public
+    // Agent Card JWS signing and attestation verifying-key enrollment before the
+    // fail-closed `asi-hard` / cross-org sovereign startup check.
+    if let Some(kp) = bootstrap.app_state.active_keypair.as_ref() {
+        let kid = kp.agent_id.clone();
+        if let Some(sk) = kp.private.clone() {
+            crate::handlers::a2a::set_agent_card_signing_key(kid.clone(), sk);
+        }
+        crate::handlers::a2a::enroll_attestation_verifying_key(kid.clone(), kid, kp.public);
+    }
     // #10813 (v1.1.0, CV-A2 Option B): fail closed under asi-hard / cross-org sovereign without keys.
     crate::handlers::a2a::validate_a2a_attestation_startup()
         .map_err(|e| anyhow::anyhow!("A2A attestation startup refused: {e}"))?;

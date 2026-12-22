@@ -32,6 +32,9 @@ pub const META_A2A_ATTESTATION: &str = "a2a_attestation";
 pub const META_A2A_M13_WEIGHT: &str = "a2a_m13_weight";
 /// System metadata key storing the verifying key id when attested.
 pub const META_A2A_ATTEST_KID: &str = "a2a_attest_kid";
+/// Maximum allowed clock skew (in seconds) between an attestation envelope
+/// RFC 3339 timestamp and server UTC time.
+pub const MAX_ATTESTATION_SKEW_SECS: i64 = 300;
 
 /// Effective A2A attestation policy for a daemon instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,12 +124,16 @@ pub enum A2aAttestationError {
     RequiredMissing,
     /// Attestation header/envelope could not be parsed or had empty/invalid fields.
     Malformed,
-    /// Presented `kid` is not enrolled.
+    /// Presented `kid` is not enrolled for the authenticated caller.
     UnknownKey,
     /// Strict Ed25519 signature verification failed.
     InvalidSignature,
     /// Envelope `agent_id` does not match the authenticated caller identity.
     AgentMismatch,
+    /// Envelope `timestamp` is not valid RFC 3339.
+    InvalidTimestamp,
+    /// Envelope `timestamp` falls outside the freshness skew window.
+    StaleTimestamp,
     /// Hardened/cross-org startup refused because no verifying keys are configured.
     MissingVerifyingKeys,
 }
@@ -139,6 +146,8 @@ impl std::fmt::Display for A2aAttestationError {
             Self::UnknownKey => "unknown a2a attestation key id",
             Self::InvalidSignature => "invalid a2a attestation signature",
             Self::AgentMismatch => "a2a attestation agent_id mismatch",
+            Self::InvalidTimestamp => "invalid a2a attestation timestamp",
+            Self::StaleTimestamp => "stale a2a attestation timestamp",
             Self::MissingVerifyingKeys => {
                 "a2a attestation required but no verifying keys are configured"
             }
@@ -216,16 +225,32 @@ fn decode_sig(b64: &str) -> Result<Signature, A2aAttestationError> {
         .decode(b64)
         .or_else(|_| B64_STANDARD.decode(b64))
         .map_err(|_| A2aAttestationError::Malformed)?;
-    let arr: [u8; 64] = bytes
+    let sig_bytes: [u8; 64] = bytes
         .try_into()
         .map_err(|_| A2aAttestationError::Malformed)?;
-    Ok(Signature::from_bytes(&arr))
+    Ok(Signature::from_bytes(&sig_bytes))
+}
+
+fn validate_timestamp_freshness(
+    raw_ts: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), A2aAttestationError> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw_ts)
+        .map_err(|_| A2aAttestationError::InvalidTimestamp)?;
+    let delta = now.signed_duration_since(parsed.with_timezone(&chrono::Utc));
+    if delta.num_seconds().abs() > MAX_ATTESTATION_SKEW_SECS {
+        return Err(A2aAttestationError::StaleTimestamp);
+    }
+    Ok(())
 }
 
 /// Verify an inbound A2A request under `policy`.
 ///
-/// Always rejects forged/malformed/mismatched/unknown-key envelopes with
+/// Always rejects forged/malformed/mismatched/stale/unknown-key envelopes with
 /// [`A2aAttestationError`], even when `policy.required == false`.
+///
+/// `resolve_pubkey` receives `(authenticated_agent_id, kid)` so the registry
+/// binds each key identifier strictly to its owning agent.
 ///
 /// # Errors
 ///
@@ -238,7 +263,7 @@ pub fn verify_request_attestation<F>(
     resolve_pubkey: F,
 ) -> Result<A2aAttestationOutcome, A2aAttestationError>
 where
-    F: FnOnce(&str) -> Option<VerifyingKey>,
+    F: FnOnce(&str, &str) -> Option<VerifyingKey>,
 {
     let Some(env) = envelope else {
         if policy.required {
@@ -257,8 +282,10 @@ where
     if env.agent_id != authenticated_agent_id {
         return Err(A2aAttestationError::AgentMismatch);
     }
+    validate_timestamp_freshness(&env.timestamp, chrono::Utc::now())?;
     let sig = decode_sig(&env.signature_b64)?;
-    let vk = resolve_pubkey(&env.kid).ok_or(A2aAttestationError::UnknownKey)?;
+    let vk =
+        resolve_pubkey(authenticated_agent_id, &env.kid).ok_or(A2aAttestationError::UnknownKey)?;
     let msg = canonical_attestation_bytes(&env.agent_id, &env.kid, &env.timestamp, payload);
     vk.verify_strict(&msg, &sig)
         .map_err(|_| A2aAttestationError::InvalidSignature)?;
@@ -281,21 +308,31 @@ mod tests {
         (sk, vk)
     }
 
+    fn sign_env_at(
+        sk: &SigningKey,
+        agent_id: &str,
+        kid: &str,
+        ts: &str,
+        payload: &[u8],
+    ) -> A2aAttestationEnvelope {
+        let bytes = canonical_attestation_bytes(agent_id, kid, ts, payload);
+        let sig = sk.sign(&bytes);
+        A2aAttestationEnvelope {
+            agent_id: agent_id.to_string(),
+            kid: kid.to_string(),
+            timestamp: ts.to_string(),
+            signature_b64: B64_URL_NO_PAD.encode(sig.to_bytes()),
+        }
+    }
+
     fn sign_env(
         sk: &SigningKey,
         agent_id: &str,
         kid: &str,
         payload: &[u8],
     ) -> A2aAttestationEnvelope {
-        let ts = "2026-12-22T00:00:00Z".to_string();
-        let bytes = canonical_attestation_bytes(agent_id, kid, &ts, payload);
-        let sig = sk.sign(&bytes);
-        A2aAttestationEnvelope {
-            agent_id: agent_id.to_string(),
-            kid: kid.to_string(),
-            timestamp: ts,
-            signature_b64: B64_URL_NO_PAD.encode(sig.to_bytes()),
-        }
+        let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        sign_env_at(sk, agent_id, kid, &ts, payload)
     }
 
     #[test]
@@ -304,7 +341,7 @@ mod tests {
         assert!(!policy.required);
         assert!(validate_startup_policy(policy, false).is_ok());
 
-        let out = verify_request_attestation(policy, "alice", None, b"{}", |_| None).unwrap();
+        let out = verify_request_attestation(policy, "alice", None, b"{}", |_, _| None).unwrap();
         assert_eq!(out.label(), "claimed");
         assert!((out.m13_weight() - 0.0).abs() < f64::EPSILON);
         assert!(out.kid().is_none());
@@ -318,18 +355,42 @@ mod tests {
 
         // Tampered payload => InvalidSignature
         assert_eq!(
-            verify_request_attestation(policy, "alice", Some(&env), b"tampered", |_| Some(vk)),
+            verify_request_attestation(policy, "alice", Some(&env), b"tampered", |_, _| Some(vk)),
             Err(A2aAttestationError::InvalidSignature)
         );
         // Agent mismatch => AgentMismatch
         assert_eq!(
-            verify_request_attestation(policy, "bob", Some(&env), b"original", |_| Some(vk)),
+            verify_request_attestation(policy, "bob", Some(&env), b"original", |_, _| Some(vk)),
             Err(A2aAttestationError::AgentMismatch)
         );
         // Unknown kid => UnknownKey
         assert_eq!(
-            verify_request_attestation(policy, "alice", Some(&env), b"original", |_| None),
+            verify_request_attestation(policy, "alice", Some(&env), b"original", |_, _| None),
             Err(A2aAttestationError::UnknownKey)
+        );
+        // Cross-agent kid reuse => UnknownKey (kid bound to owning agent)
+        assert_eq!(
+            verify_request_attestation(policy, "alice", Some(&env), b"original", |agent, k| {
+                (agent == "bob" && k == "kid-1").then_some(vk)
+            }),
+            Err(A2aAttestationError::UnknownKey)
+        );
+        // Invalid timestamp => InvalidTimestamp
+        let bad_ts = sign_env_at(&sk, "alice", "kid-1", "not-a-timestamp", b"original");
+        assert_eq!(
+            verify_request_attestation(policy, "alice", Some(&bad_ts), b"original", |_, _| Some(
+                vk
+            )),
+            Err(A2aAttestationError::InvalidTimestamp)
+        );
+        // Stale timestamp => StaleTimestamp
+        let old_ts = (chrono::Utc::now()
+            - chrono::Duration::seconds(MAX_ATTESTATION_SKEW_SECS + 60))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let stale = sign_env_at(&sk, "alice", "kid-1", &old_ts, b"original");
+        assert_eq!(
+            verify_request_attestation(policy, "alice", Some(&stale), b"original", |_, _| Some(vk)),
+            Err(A2aAttestationError::StaleTimestamp)
         );
         // Malformed empty header / garbage signature
         assert_eq!(
@@ -341,7 +402,7 @@ mod tests {
             ..env
         };
         assert_eq!(
-            verify_request_attestation(policy, "alice", Some(&bad), b"original", |_| Some(vk)),
+            verify_request_attestation(policy, "alice", Some(&bad), b"original", |_, _| Some(vk)),
             Err(A2aAttestationError::Malformed)
         );
     }
@@ -353,8 +414,8 @@ mod tests {
         let payload = br#"{"jsonrpc":"2.0","method":"SendMessage"}"#;
         let env = sign_env(&sk, "alice", "kid-42", payload);
 
-        let out = verify_request_attestation(policy, "alice", Some(&env), payload, |k| {
-            (k == "kid-42").then_some(vk)
+        let out = verify_request_attestation(policy, "alice", Some(&env), payload, |a, k| {
+            (a == "alice" && k == "kid-42").then_some(vk)
         })
         .unwrap();
         assert_eq!(out.label(), "attested");
@@ -372,7 +433,7 @@ mod tests {
         );
         assert!(validate_startup_policy(asi, true).is_ok());
         assert_eq!(
-            verify_request_attestation(asi, "alice", None, b"{}", |_| None),
+            verify_request_attestation(asi, "alice", None, b"{}", |_, _| None),
             Err(A2aAttestationError::RequiredMissing)
         );
 

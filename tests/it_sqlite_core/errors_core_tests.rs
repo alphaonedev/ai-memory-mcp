@@ -767,7 +767,7 @@ fn remaining_memory_error_variants_and_foreign_class_contract() {
     assert!(audit_err.message().contains("disk full"));
 
     let schema_err = map_storage(ai_memory::storage::StorageError::SchemaAheadOfBinary {
-        detail: "schema 999 > 109".into(),
+        detail: "schema 999 > 110".into(),
     });
     assert_eq!(schema_err.code(), error_codes::SCHEMA_AHEAD_OF_BINARY);
     assert_eq!(schema_err.status(), StatusCode::SERVICE_UNAVAILABLE);

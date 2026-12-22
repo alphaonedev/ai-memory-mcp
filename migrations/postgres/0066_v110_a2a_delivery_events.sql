@@ -60,3 +60,18 @@ CREATE TABLE IF NOT EXISTS a2a_delivery_meta (
 INSERT INTO a2a_delivery_meta (singleton, min_retained_seq)
 VALUES (1, 0)
 ON CONFLICT (singleton) DO NOTHING;
+
+CREATE OR REPLACE FUNCTION a2a_delivery_events_forbid_update()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'a2a_delivery_events is append-only';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_a2a_delivery_events_no_update ON a2a_delivery_events;
+CREATE TRIGGER trg_a2a_delivery_events_no_update
+    BEFORE UPDATE ON a2a_delivery_events
+    FOR EACH ROW
+    EXECUTE FUNCTION a2a_delivery_events_forbid_update();

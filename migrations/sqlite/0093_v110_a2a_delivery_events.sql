@@ -33,3 +33,9 @@ CREATE TABLE IF NOT EXISTS a2a_delivery_meta (
     min_retained_seq INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO a2a_delivery_meta (singleton, min_retained_seq) VALUES (1, 0);
+
+CREATE TRIGGER IF NOT EXISTS trg_a2a_delivery_events_no_update
+BEFORE UPDATE ON a2a_delivery_events
+BEGIN
+    SELECT RAISE(ABORT, 'a2a_delivery_events is append-only');
+END;

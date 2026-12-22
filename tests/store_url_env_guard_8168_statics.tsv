@@ -95,6 +95,12 @@ crates/ai-memory-federation/src/rewind_intent.rs	FLEET_CONTROL_STATE	lock: share
 crates/ai-memory-federation/src/signing.rs	M	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (`REQUIRE_SIG_ENV` is a PROCESS-WIDE env var;)
 crates/ai-memory-federation/src/sync_daemon_push.rs	RESCAN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 crates/ai-memory-federation/src/sync_daemon_push.rs	TIE_CURSORS	lock: shared state behind a lock; guards boundary tie-group push cursors per peer lane, not the store-url environment
+crates/ai-memory-http/src/a2a.rs	ATTEST_KEYS	lock: value computed once that holds a lock; guards data, not the process environment (CV-A2 enrolled (agent_id, kid) verifying keys for A2A request attestation.)
+crates/ai-memory-http/src/a2a.rs	CARD_CACHE	lock: value computed once that holds a lock; guards data, not the process environment (In-memory cached signed public Agent Card JSON.)
+crates/ai-memory-http/src/a2a.rs	CARD_RATE_LIMITER	lock: value computed once that holds a lock; guards data, not the process environment (Bounded per-IP rate limiter for GET /.well-known/agent-card.json.)
+crates/ai-memory-http/src/a2a.rs	CARD_SIGNING_KEY	lock: value computed once that holds a lock; guards data, not the process environment (Daemon Ed25519 signing key for public Agent Card JWS.)
+crates/ai-memory-http/src/a2a.rs	PUBLIC_AGENT_CARD_ENABLED	atomic: atomic value; single atomic operations, not a lock over the environment ([a2a].public_agent_card runtime toggle.)
+crates/ai-memory-http/src/a2a/stream.rs	A2A_DELIVERY_TX	once: value computed once; no lock is held after init (In-process broadcast channel waking /api/v1/a2a/stream SSE subscribers.)
 crates/ai-memory-http/src/admin_role.rs	REQUEST_AUTHN_CONFIGURED	atomic: atomic value; single atomic operations, not a lock over the environment (#1570 — process-wide marker:)
 crates/ai-memory-http/src/advisory_identity_report.rs	ADVISORY_UNPROVEN_SEEN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 crates/ai-memory-http/src/advisory_identity_report.rs	ADVISORY_UNPROVEN_TOTAL	atomic: atomic value; single atomic operations, not a lock over the environment

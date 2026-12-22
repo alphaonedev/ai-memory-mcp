@@ -117,15 +117,20 @@ fn delivery_sse_event(evt: &A2aDeliveryEvent) -> Event {
         .data(data)
 }
 
+/// Maximum replay pages drained per SSE connect before emitting `lagged`.
+const MAX_REPLAY_PAGES: usize = 10;
+
 /// Stream combining initial replay events (plus optional `lagged` marker)
 /// followed by live filtered broadcast events with `seq` deduplication.
 struct A2aDeliverySseStream {
+    app: AppState,
     pending: std::collections::VecDeque<Event>,
     live: BroadcastStream<A2aDeliveryEvent>,
     subscriber_agent: String,
     namespace_filter: Option<String>,
     last_emitted_seq: i64,
-    min_retained_seq: i64,
+    fallback_min_retained_seq: i64,
+    lag_floor_fut: Option<Pin<Box<dyn std::future::Future<Output = i64> + Send>>>,
 }
 
 impl Stream for A2aDeliverySseStream {
@@ -134,6 +139,16 @@ impl Stream for A2aDeliverySseStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         if let Some(evt) = self.pending.pop_front() {
             return Poll::Ready(Some(Ok(evt)));
+        }
+        if let Some(fut) = self.lag_floor_fut.as_mut() {
+            return match fut.as_mut().poll(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(fresh_floor) => {
+                    self.lag_floor_fut = None;
+                    self.fallback_min_retained_seq = fresh_floor;
+                    Poll::Ready(Some(Ok(lagged_event(fresh_floor))))
+                }
+            };
         }
         loop {
             match Pin::new(&mut self.live).poll_next(cx) {
@@ -155,8 +170,25 @@ impl Stream for A2aDeliverySseStream {
                     return Poll::Ready(Some(Ok(delivery_sse_event(&evt))));
                 }
                 Poll::Ready(Some(Err(BroadcastStreamRecvError::Lagged(_n)))) => {
-                    // Never surface cross-tenant drop count `_n`.
-                    return Poll::Ready(Some(Ok(lagged_event(self.min_retained_seq))));
+                    // Never surface cross-tenant drop count `_n`; fetch a fresh
+                    // retention floor instead of reusing the connect-time snapshot.
+                    let app = self.app.clone();
+                    let fallback = self.fallback_min_retained_seq;
+                    let mut fut = Box::pin(async move {
+                        store_ops::store_delivery_min_retained_seq(&app)
+                            .await
+                            .unwrap_or(fallback)
+                    });
+                    return match fut.as_mut().poll(cx) {
+                        Poll::Pending => {
+                            self.lag_floor_fut = Some(fut);
+                            Poll::Pending
+                        }
+                        Poll::Ready(fresh_floor) => {
+                            self.fallback_min_retained_seq = fresh_floor;
+                            Poll::Ready(Some(Ok(lagged_event(fresh_floor))))
+                        }
+                    };
                 }
             }
         }
@@ -186,36 +218,55 @@ pub async fn a2a_stream_sse(
     // Subscribe BEFORE querying DB replay so no delivery committed in between
     // can be skipped (duplicates are filtered by `last_emitted_seq`).
     let rx = subscribe_delivery_events();
-    let page = match store_ops::store_delivery_query_since(
-        &app,
-        &agent,
-        since_seq,
-        namespace_filter.as_deref(),
-        A2A_DELIVERY_DEFAULT_LIMIT,
-    )
-    .await
-    {
-        Ok(p) => p,
-        Err(e) => return error_response(&crate::a2a::wire::JsonRpcId::Null, &e),
-    };
+    let mut cursor = since_seq;
+    let mut min_retained_seq = 0i64;
+    let mut emitted_lag = false;
+    let mut pending = std::collections::VecDeque::new();
+    let mut truncated = false;
 
-    let mut pending = std::collections::VecDeque::with_capacity(page.events.len() + 1);
-    if page.lagged {
-        pending.push_back(lagged_event(page.min_retained_seq));
+    for page_idx in 0..MAX_REPLAY_PAGES {
+        let page = match store_ops::store_delivery_query_since(
+            &app,
+            &agent,
+            cursor,
+            namespace_filter.as_deref(),
+            A2A_DELIVERY_DEFAULT_LIMIT,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(e) => return error_response(&crate::a2a::wire::JsonRpcId::Null, &e),
+        };
+        min_retained_seq = page.min_retained_seq;
+        if page_idx == 0 && page.lagged && !emitted_lag {
+            pending.push_back(lagged_event(page.min_retained_seq));
+            emitted_lag = true;
+        }
+        let fetched = page.events.len();
+        for evt in &page.events {
+            cursor = cursor.max(evt.seq);
+            pending.push_back(delivery_sse_event(evt));
+        }
+        if fetched < A2A_DELIVERY_DEFAULT_LIMIT {
+            break;
+        }
+        if page_idx + 1 == MAX_REPLAY_PAGES {
+            truncated = true;
+        }
     }
-    let mut last_emitted_seq = since_seq;
-    for evt in &page.events {
-        last_emitted_seq = last_emitted_seq.max(evt.seq);
-        pending.push_back(delivery_sse_event(evt));
+    if truncated {
+        pending.push_back(lagged_event(min_retained_seq.max(cursor)));
     }
 
     let stream = A2aDeliverySseStream {
+        app,
         pending,
         live: BroadcastStream::new(rx),
         subscriber_agent: agent,
         namespace_filter,
-        last_emitted_seq,
-        min_retained_seq: page.min_retained_seq,
+        last_emitted_seq: cursor,
+        fallback_min_retained_seq: min_retained_seq,
+        lag_floor_fut: None,
     };
 
     Sse::new(stream)
