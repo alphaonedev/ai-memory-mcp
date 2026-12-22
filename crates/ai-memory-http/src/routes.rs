@@ -151,3 +151,13 @@ pub const METRICS_BARE: &str = "/metrics";
 pub const MONITORING_STATUS: &str = "/api/v1/monitoring/status";
 /// Authenticated metadata-only Prometheus exposition (#3646).
 pub const MONITORING_METRICS: &str = "/api/v1/monitoring/metrics";
+/// v1.1.0 `CV-B2` (#10765) — typed `MemoryPayload` + BLAKE3 digest + `#10040` fold.
+pub const MEMORIES_ID_PAYLOAD: &str = "/api/v1/memories/{id}/payload";
+/// v1.1.0 `D7` (#10806) — fixed-point skill outcome evidence recording.
+pub const SKILL_ID_OUTCOMES: &str = "/api/v1/skills/{id}/outcomes";
+/// v1.1.0 `CV-B6` (#10806) — forward-only `v3` skill rollback trigger.
+pub const SKILL_ID_ROLLBACK: &str = "/api/v1/skills/{id}/rollback";
+/// v1.1.0 `D11` (#10765) — dual-operator cross-org export agreement verification.
+pub const SOVEREIGN_AGREEMENTS_VERIFY: &str = "/api/v1/sovereign/agreements/verify";
+/// v1.1.0 `D12` (#10765) — federated crypto-erase receipt verification.
+pub const SOVEREIGN_ERASE_RECEIPTS_VERIFY: &str = "/api/v1/sovereign/erase-receipts/verify";

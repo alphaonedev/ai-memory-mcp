@@ -775,7 +775,7 @@ impl CorroborationRecord {
         }
 
         let previous_status = self.status;
-        let discount = sanitize_discount(self.same_model_family_discount);
+        let _ = sanitize_discount(self.same_model_family_discount);
         let weight = if operator_endorsed {
             if let Some(ref mf) = normalized_model_family
                 && !self.distinct_model_families.iter().any(|m| m == mf)
@@ -785,13 +785,15 @@ impl CorroborationRecord {
             FULL_CORROBORATION_WEIGHT
         } else if let Some(ref mf) = normalized_model_family {
             if self.distinct_model_families.iter().any(|m| m == mf) {
-                discount
+                // CV-B1 / M-13: same model family unconditionally collapses to 1.
+                0.0
             } else {
                 self.distinct_model_families.push(mf.clone());
                 FULL_CORROBORATION_WEIGHT
             }
         } else {
-            FULL_CORROBORATION_WEIGHT
+            // CV-B1 / M-13: missing model_family earns weight 0.0 everywhere.
+            0.0
         };
 
         self.distinct_writers.push(writer_id.to_string());

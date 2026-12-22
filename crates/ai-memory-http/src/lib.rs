@@ -326,6 +326,8 @@ pub mod subscriptions_http;
 pub mod swarm_rewind_http;
 pub mod system;
 pub mod transport;
+/// v1.1.0 (#10765, #10806) — outer-loop HTTP surfaces (CV-B2, D7, CV-B6, D11, D12).
+pub mod v110_surfaces;
 #[path = "write_receipt.rs"]
 pub mod write_receipt_http;
 // #1579 B4 — HTTP response-format negotiation (json | toon |

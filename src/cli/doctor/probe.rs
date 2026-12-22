@@ -136,6 +136,8 @@ pub(super) const SECTION_POSTGRES_EXTENSIONS: &str = "Postgres extensions (#3264
 pub(super) const SECTION_UNSTAMPED_OWNERS: &str = "Unstamped owners (#3124)";
 /// #4285 — corrupt governance standards (resolved as SEVERED, Owner floor).
 pub(super) const SECTION_CORRUPT_GOVERNANCE: &str = "Corrupt governance standards (#4285)";
+/// v1.1.0 #10765 (`M-13`, `CV-B1`) — anti-echo corroboration quorum posture.
+pub const SECTION_M13_ANTI_ECHO: &str = "Anti-echo corroboration (M-13)";
 
 /// #4024 — the postgres-only transition-identity count section.
 #[cfg(feature = "sal-postgres")]

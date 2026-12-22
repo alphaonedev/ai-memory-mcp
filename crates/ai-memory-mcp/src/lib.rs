@@ -397,6 +397,9 @@ mod subscribe;
 mod swarm_rewind;
 #[path = "tools/update.rs"]
 mod update;
+/// v1.1.0 (#10765, #10806) — outer-loop MCP handlers (CV-B2, D7, CV-B6, D11, D12).
+#[path = "tools/v110_surfaces.rs"]
+pub mod v110_surfaces;
 #[path = "tools/verify.rs"]
 mod verify;
 // v0.7.0 L1-5 — Agent Skills ingestion substrate (Pillar 1.5).

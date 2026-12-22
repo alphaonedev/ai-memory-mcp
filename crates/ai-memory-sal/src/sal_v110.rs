@@ -39,6 +39,22 @@ pub const COL_ROLLBACK_OF: &str = "rollback_of";
 pub const COL_OPERATOR_SIGNED: &str = "operator_signed";
 pub const COL_QUARANTINED_UNTIL: &str = "quarantined_until";
 
+/// Closed-vocabulary error codes, messages, and wire keys shared by HTTP and MCP `v110` surfaces.
+pub const ERR_INVALID_MEMORY_ID: &str = "invalid_memory_id";
+pub const MSG_INVALID_MEMORY_ID: &str = "invalid memory id";
+pub const ERR_INVALID_BYTES_HEX: &str = "invalid_bytes_hex";
+pub const ERR_MISSING_BYTES_HEX: &str = "missing_bytes_hex";
+pub const ERR_INVALID_SIGNATURE_HEX: &str = "invalid_signature_hex";
+pub const ERR_INVALID_VERIFIER_KIND: &str = "invalid_verifier_kind";
+pub const MSG_INVALID_VERIFIER_KIND: &str = "verifier_kind must be in 1..=4";
+pub const MSG_MEMORY_NOT_FOUND: &str = "memory not found";
+pub const ERR_UNSUPPORTED_SUITE_TAG: &str = "unsupported_suite_tag";
+pub const MSG_UNSUPPORTED_SUITE_TAG: &str = "unsupported enrolled suite tag";
+pub const KEY_INDEPENDENT_COUNT: &str = "independent_count";
+pub const KEY_NEGATIVE_COUNT: &str = "negative_count";
+pub const ERR_UNSUPPORTED_ENCODING: &str = "unsupported_encoding";
+pub const MSG_UNSUPPORTED_ENCODING: &str = "encoding reserved for a later wave";
+
 /// Backend-neutral metadata envelope persisted on `memories` + 1:1
 /// `memory_payloads` (`CV-B2`).
 #[derive(Debug, Clone, PartialEq, Eq)]

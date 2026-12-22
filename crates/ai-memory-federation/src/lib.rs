@@ -83,6 +83,8 @@ pub mod db_handle;
 pub mod dlq_class;
 pub mod embedding;
 pub mod erasure_outbox;
+/// v1.1.0 CV-B4 / D12 — federated crypto-erase receipt verification.
+pub mod erasure_receipt_d12;
 // #3654 — per-peer federation freshness and its Prometheus series.
 pub mod freshness;
 #[path = "identity/mod.rs"]

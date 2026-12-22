@@ -119,7 +119,7 @@ fn self_corroboration_and_duplicate_writer_rejected() {
 #[test]
 fn same_model_family_discount_blocks_monoculture_established() {
     let mut rec = CorroborationRecord::initial(Some("ai:a1"), Some("claude-opus"), 2, 0.5);
-    // Same-family corroborator: weight = 1.0 + 0.5 = 1.5, families = [claude] -> Corroborated only.
+    // CV-B1 / M-13: same-family corroborator adds 0.0 effective weight (1.0 + 0.0 = 1.0).
     let (_, s1) = rec
         .apply(
             Some("ai:a1"),
@@ -132,9 +132,9 @@ fn same_model_family_discount_blocks_monoculture_established() {
         )
         .expect("a2 corroborates");
     assert_eq!(s1, CorroborationStatus::Corroborated);
-    assert!((rec.effective_weight - 1.5).abs() < 1e-6);
+    assert!((rec.effective_weight - 1.0).abs() < 1e-6);
 
-    // Even a third same-family writer (weight 2.0) stays Corroborated because distinct_model_families < 2.
+    // Even a third same-family writer keeps weight 1.0 and distinct_model_families == 1.
     let (_, s2) = rec
         .apply(
             Some("ai:a1"),
@@ -147,10 +147,10 @@ fn same_model_family_discount_blocks_monoculture_established() {
         )
         .expect("a3 corroborates");
     assert_eq!(s2, CorroborationStatus::Corroborated);
-    assert!((rec.effective_weight - 2.0).abs() < 1e-6);
+    assert!((rec.effective_weight - 1.0).abs() < 1e-6);
     assert_eq!(rec.distinct_model_families.len(), 1);
 
-    // A distinct model family writer pushes distinct_model_families == 2 and weight 3.0 -> Established!
+    // A distinct model family writer pushes distinct_model_families == 2 and weight 2.0 -> Established!
     let (prev, s3) = rec
         .apply(
             Some("ai:a1"),
@@ -164,7 +164,7 @@ fn same_model_family_discount_blocks_monoculture_established() {
         .expect("b1 corroborates");
     assert_eq!(prev, CorroborationStatus::Corroborated);
     assert_eq!(s3, CorroborationStatus::Established);
-    assert!((rec.effective_weight - 3.0).abs() < 1e-6);
+    assert!((rec.effective_weight - 2.0).abs() < 1e-6);
     assert_eq!(rec.distinct_model_families.len(), 2);
 }
 

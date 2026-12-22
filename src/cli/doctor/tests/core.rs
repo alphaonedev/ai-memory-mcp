@@ -178,8 +178,10 @@ fn local_run_on_empty_db_produces_nineteen_sections_3582_3124() {
     // #4199 — "Forensic audit log (#4199)" renders before the database open.
     // #4285 note: "Corrupt governance standards (#4285)" is UNCONDITIONAL
     // (a sqlite census right after "Governance"; a postgres twin is added
-    // only on a `postgres://` deployment), so the sqlite count is 26.
-    assert_eq!(report.sections.len(), 26);
+    // only on a `postgres://` deployment).
+    // v1.1.0 M-13 note: "Anti-echo corroboration (M-13)" is UNCONDITIONAL
+    // after wake hub, so the sqlite count is 27.
+    assert_eq!(report.sections.len(), 27);
     let names: Vec<&str> = report.sections.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,
@@ -210,6 +212,7 @@ fn local_run_on_empty_db_produces_nineteen_sections_3582_3124() {
             "LLM Reachability (#1146)",
             "Embeddings Reachability (#1598)",
             crate::cli::doctor_wake_hub::SECTION_WAKE_HUB,
+            crate::cli::doctor::probe::SECTION_M13_ANTI_ECHO,
         ]
     );
     let identity = find(&report, SECTION_IDENTITY);

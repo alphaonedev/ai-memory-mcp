@@ -607,5 +607,105 @@ impl DiagnosticProbe for KeyPostureProbe<'_> {
     }
 }
 
+/// v1.1.0 `M-13` (`CV-B1`, #10765) — report whether anti-echo independent
+/// corroboration is hard-enforced (`asi-hard` or federated/multi-node) or
+/// running in advisory local-singleton mode with a loud notice.
+#[must_use]
+pub(super) fn section_m13_anti_echo_posture(
+    is_asi_hard: bool,
+    is_federated_or_multi_node: bool,
+) -> ReportSection {
+    use ai_memory_core::models::verifier_kind::QuorumProfile;
+
+    let profile = QuorumProfile::for_deployment(is_asi_hard, is_federated_or_multi_node);
+    let (severity, mode_label, note) = if profile.is_hard_enforced() {
+        (
+            Severity::Info,
+            "hard_enforced",
+            Some(
+                "M-13 anti-echo quorum is hard-enforced: unattested model_family \
+                 claims count 0, same canonical_model_family collapses to 1, and \
+                 each verifier_pubkey contributes at most 1 vote."
+                    .to_string(),
+            ),
+        )
+    } else {
+        (
+            Severity::Warning,
+            "advisory_local_singleton",
+            Some(
+                "ADVISORY: local singleton SQLite deployment does not hard-enforce \
+                 model_attestations on distinct_model_family claims. Same \
+                 canonical_model_family still collapses to 1, missing model_family \
+                 earns weight 0.0, and each verifier_pubkey contributes at most 1 vote. \
+                 Enable asi-hard or federated posture for hard enforcement."
+                    .to_string(),
+            ),
+        )
+    };
+    ReportSection {
+        name: super::probe::SECTION_M13_ANTI_ECHO.into(),
+        severity,
+        facts: vec![
+            ("profile".into(), mode_label.into()),
+            ("asi_hard".into(), is_asi_hard.to_string()),
+            (
+                "federated_or_multi_node".into(),
+                is_federated_or_multi_node.to_string(),
+            ),
+            (
+                "hard_enforced".into(),
+                profile.is_hard_enforced().to_string(),
+            ),
+            (
+                "requires_doctor_notice".into(),
+                profile.requires_loud_doctor_notice().to_string(),
+            ),
+        ],
+        note,
+    }
+}
+
 #[cfg(test)]
 pub(super) use audit_sections::{section_audit_trail_3975_with, section_logging_pipeline_3651};
+
+#[cfg(test)]
+mod m13_doctor_tests {
+    use super::*;
+
+    #[test]
+    fn m13_anti_echo_posture_hard_on_vs_advisory_notice() {
+        let hard_asi = section_m13_anti_echo_posture(true, false);
+        assert_eq!(hard_asi.severity, Severity::Info);
+        assert!(
+            hard_asi
+                .facts
+                .iter()
+                .any(|(k, v)| k == "profile" && v == "hard_enforced")
+        );
+
+        let hard_fed = section_m13_anti_echo_posture(false, true);
+        assert_eq!(hard_fed.severity, Severity::Info);
+        assert!(
+            hard_fed
+                .facts
+                .iter()
+                .any(|(k, v)| k == "hard_enforced" && v == "true")
+        );
+
+        let advisory = section_m13_anti_echo_posture(false, false);
+        assert_eq!(advisory.severity, Severity::Warning);
+        assert!(
+            advisory
+                .facts
+                .iter()
+                .any(|(k, v)| k == "profile" && v == "advisory_local_singleton")
+        );
+        assert!(
+            advisory
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("ADVISORY"))
+        );
+    }
+}
