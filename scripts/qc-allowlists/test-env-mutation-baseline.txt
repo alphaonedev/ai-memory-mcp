@@ -65,9 +65,9 @@
 0 6 crates/ai-memory-federation/src/signing.rs
 0 9 src/governance/audit.rs
 0 17 src/governance/rules_store.rs
-0 3 src/handlers/federation_receive/tests/mod.rs
-0 45 src/handlers/federation_signing_check.rs
-0 5 src/handlers/tests/harness.rs
+0 3 crates/ai-memory-http/src/federation_receive/tests/mod.rs
+0 45 crates/ai-memory-http/src/federation_signing_check.rs
+0 5 crates/ai-memory-http/src/tests/harness.rs
 0 2 crates/ai-memory-engine/src/hooks/post_reflect/auto_export.rs
 0 4 crates/ai-memory-engine/src/hooks/timeouts.rs
 0 1 src/identity/attest.rs

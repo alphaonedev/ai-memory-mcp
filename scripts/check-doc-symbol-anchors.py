@@ -402,7 +402,7 @@ def analyse(root):
     for rel in sorted(per_file):
         m = re.match(r"^crates/([a-z0-9_-]+)/(" + src_pfx + r".+)$", rel)
         if m:
-            if m.group(1) not in ("ai-memory-federation", "ai-memory-mcp"):
+            if m.group(1) not in ("ai-memory-http", "ai-memory-federation", "ai-memory-mcp"):
                 crate_by_src_rel.setdefault(m.group(2), []).append(rel)
             if m.group(1) == "ai-memory-store-postgres" and pg_rel_re.match(m.group(2)):
                 alias = pg_store_pfx + m.group(2)[len(src_pfx):]
@@ -436,35 +436,39 @@ def analyse(root):
                 per_file[src_rel] |= per_file[crate_rel]
                 line_count[src_rel] = max(line_count[src_rel], line_count[crate_rel])
 
-    # #10749 Phase 3C Wave 5a: resolve legacy federation source anchors
-    # against the extracted ai-memory-federation crate (mod.rs -> lib.rs).
+    # #10749 Phase 3C Wave 5a/6b: resolve legacy federation & handlers source
+    # anchors against extracted workspace crates (mod.rs -> lib.rs).
     # Use composed prefixes so check_src_path_literals.py stays at zero drift.
     src_pfx = "src" + "/"
-    fed_pfx = src_pfx + "federation/"
-    fed_crate_pfx = "crates/ai-memory-federation/" + src_pfx
-    for rel in list(sorted(per_file)):
-        if not rel.startswith(fed_crate_pfx):
-            continue
-        tail = rel[len(fed_crate_pfx):]
-        mapped = fed_pfx + ("mod.rs" if tail == "lib.rs" else tail)
-        if tail == "lib.rs":
-            merged_names = set()
-            total_lines = 0
-            for sf in sorted(per_file):
-                if sf.startswith(fed_crate_pfx):
-                    merged_names |= per_file[sf]
-                    total_lines += line_count[sf]
-            names_to_add = merged_names
-            lines_to_add = total_lines
-        else:
-            names_to_add = set(per_file[rel])
-            lines_to_add = line_count[rel]
-        if mapped not in per_file:
-            per_file[mapped] = names_to_add
-            line_count[mapped] = lines_to_add
-        else:
-            per_file[mapped] |= names_to_add
-            line_count[mapped] = max(line_count[mapped], lines_to_add)
+    for mod_name, crate_name in (
+        ("federation", "ai-memory-federation"),
+        ("handlers", "ai-memory-http"),
+    ):
+        legacy_pfx = src_pfx + mod_name + "/"
+        crate_pfx = f"crates/{crate_name}/" + src_pfx
+        for rel in list(sorted(per_file)):
+            if not rel.startswith(crate_pfx):
+                continue
+            tail = rel[len(crate_pfx):]
+            mapped = legacy_pfx + ("mod.rs" if tail == "lib.rs" else tail)
+            if tail == "lib.rs":
+                merged_names = set()
+                total_lines = 0
+                for sf in sorted(per_file):
+                    if sf.startswith(crate_pfx):
+                        merged_names |= per_file[sf]
+                        total_lines += line_count[sf]
+                names_to_add = merged_names
+                lines_to_add = total_lines
+            else:
+                names_to_add = set(per_file[rel])
+                lines_to_add = line_count[rel]
+            if mapped not in per_file:
+                per_file[mapped] = names_to_add
+                line_count[mapped] = lines_to_add
+            else:
+                per_file[mapped] |= names_to_add
+                line_count[mapped] = max(line_count[mapped], lines_to_add)
 
     out = []
     for doc in scoped_docs(root):

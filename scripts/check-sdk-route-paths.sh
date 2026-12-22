@@ -79,14 +79,14 @@ if [[ "${1:-}" == "--self-test" ]]; then
     ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     FIX="$ROOT/.local-runs/sdk-route-paths-selftest-$$"
     rm -rf "$FIX"
-    mkdir -p "$FIX/src/handlers" "$FIX/sdk/typescript/src" "$FIX/sdk/python/ai_memory" \
+    mkdir -p "$FIX/crates/ai-memory-http/src" "$FIX/sdk/typescript/src" "$FIX/sdk/python/ai_memory" \
              "$FIX/sdk/typescript" "$FIX/sdk/python" "$FIX/scripts/qc-allowlists"
     trap 'rm -rf "$FIX"' EXIT
 
     # A minimal routes.rs SSOT in the real house shape: the collection
     # path is registered, the {id} member path is NOT — which is exactly
     # the asymmetry C-20 tripped over.
-    cat > "$FIX/src/handlers/routes.rs" <<'ROUTESEOF'
+    cat > "$FIX/crates/ai-memory-http/src/routes.rs" <<'ROUTESEOF'
 pub const MEMORIES: &str = "/api/v1/memories";
 pub const MEMORIES_ID: &str = "/api/v1/memories/{id}";
 pub const MEMORIES_ID_PROMOTE: &str = "/api/v1/memories/{id}/promote";
@@ -287,7 +287,7 @@ else
 fi
 cd "$REPO_ROOT"
 
-ROUTES_RS="${SDK_ROUTES_RS:-$REPO_ROOT/src/handlers/routes.rs}"
+ROUTES_RS="${SDK_ROUTES_RS:-$REPO_ROOT/crates/ai-memory-http/src/routes.rs}"
 LEDGER="$REPO_ROOT/scripts/qc-allowlists/sdk-route-paths-pending.txt"
 
 # SDK surfaces scanned. Client SOURCES and READMEs both, because the

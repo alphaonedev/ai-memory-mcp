@@ -661,20 +661,9 @@ pub const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// underscore prefix is the reserved-namespace convention.
 pub use ai_memory_core::DEFAULT_NAMESPACE;
 
-/// Canonical operation identifier for the `kg_timeline` surface — the shared
-/// tag used by the HTTP `kg_timeline` handler's #2096 identity gate AND the
-/// postgres SAL adapter's AGE-fallback WARN (`warn_age_fallback`). Hoisted to
-/// one named const (pm-v3.1 no-scattered-literals) so the string lives once.
-pub(crate) use ai_memory_core::OP_KG_TIMELINE;
-
 /// Per-user ai-memory data directory name (`~/.ai-memory`) — home of
 /// reflection exports + persona artefacts (#1558 batch 6).
 pub use ai_memory_core::AI_MEMORY_HOME_DIR_NAME;
-/// Canonical operation identifier for the `clear_namespace_standard` surface —
-/// the shared tag used by the HTTP handler's #2131 identity gate AND the
-/// postgres SAL adapter's `PermissionDenied` action / `to_store_err` op tag.
-/// Hoisted to one named const (pm-v3.1 no-scattered-literals).
-pub(crate) use ai_memory_core::OP_CLEAR_NAMESPACE_STANDARD;
 
 /// v0.7.x (issue #1174 PR5) — re-export of the system-reserved
 /// namespace constant defined originally at `src/quotas.rs:70`.

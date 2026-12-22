@@ -211,6 +211,16 @@ FOUNDATIONAL_PATTERNS = (
     "src/handlers/federation_signing_check/*",
     # #3503 broadens the receive-auth pin to the entire federation tree.
     "src/federation/*",
+    # #10749 Wave 6b: moved HTTP topology/auth/federation receive surfaces.
+    "crates/ai-memory-http/src/transport.rs",
+    "crates/ai-memory-http/src/transport/*",
+    "crates/ai-memory-http/src/lib.rs",
+    "crates/ai-memory-http/src/http.rs",
+    "crates/ai-memory-http/src/admin[./]*",
+    "crates/ai-memory-http/src/identity_binding[./]*",
+    "crates/ai-memory-http/src/federation_receive[./]*",
+    "crates/ai-memory-http/src/federation_signing_check.rs",
+    "crates/ai-memory-http/src/federation_signing_check/*",
     # Workspace-level foundational crates & build scripts (Phase 3C prep)
     "crates/ai-memory-core/*",
     "crates/ai-memory-security/*",
@@ -594,6 +604,25 @@ def run_self_test():
         "yes",
         yes_no(is_foundational(f"{SRC_DIR}/handlers/transport/auth_helpers.rs")),
     )
+    for rel, expected in (
+        ("transport.rs", "yes"),
+        ("transport/auth_helpers.rs", "yes"),
+        ("lib.rs", "yes"),
+        ("http.rs", "yes"),
+        ("admin.rs", "yes"),
+        ("admin/ops.rs", "yes"),
+        ("identity_binding/registry.rs", "yes"),
+        ("federation_receive.rs", "yes"),
+        ("federation_receive/push_memories.rs", "yes"),
+        ("federation_signing_check.rs", "yes"),
+        ("federation_signing_check/verify.rs", "yes"),
+        ("memories.rs", "no"),
+    ):
+        check(
+            f"ai-memory-http {rel} foundational={expected}",
+            expected,
+            yes_no(is_foundational(f"crates/ai-memory-http/{SRC_DIR}/{rel}")),
+        )
 
     check("tokenise(memories_query) -> split + denoised", "handlers memories query",
           " ".join(tokenise("src/handlers/memories_query.rs")))

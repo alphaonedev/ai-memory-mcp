@@ -116,7 +116,7 @@ const PG_INBOX_TESTS_FILE: &str = "crates/ai-memory-store-postgres/src/postgres_
 /// Every permitted site: (path, exact token count, reason).
 const ALLOWED: &[(&str, usize, &str)] = &[
     (
-        "src/handlers/archive.rs",
+        "crates/ai-memory-http/src/archive.rs",
         1,
         "the ONLY production caller: the admin HTTP purge with an explicit AllRows bound",
     ),

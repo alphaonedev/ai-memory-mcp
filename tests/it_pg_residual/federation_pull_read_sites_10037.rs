@@ -46,7 +46,7 @@ const READ_TOKEN: &str = "memories_updated_since";
 const SERVE_FUNNEL_CALL: &str = "admit_rows(";
 
 /// The one HTTP serve file of the pull path.
-const SERVE_FILE: &str = "src/handlers/federation_sync_since.rs";
+const SERVE_FILE: &str = "crates/ai-memory-http/src/federation_sync_since.rs";
 
 /// Directories the walk does not enter, each with its reason.
 const SKIPPED_DIRS: &[(&str, &str)] = &[

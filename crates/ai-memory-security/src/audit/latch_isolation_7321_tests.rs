@@ -106,7 +106,7 @@ const ALLOWLIST: [Permit; 7] = [
         reason: "the MCP latched-write test; isolated child (the setter asserts it)",
     },
     Permit {
-        path: "src/handlers/tests/fault_store_and_corpus.rs",
+        path: "src/http_root_tests/fault_store_and_corpus_tests.rs",
         names: &["fail_closed_latch_for_test"],
         reason: "the sync-push latch test; isolated child through with_legacy_push_env",
     },

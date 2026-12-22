@@ -170,8 +170,14 @@ fn store_funnels_still_cross_the_attestation_gate_3014() {
             "stamp_attestation_sync",
         ),
         ("src/cli/store.rs", "stamp_attestation_sync"),
-        ("src/handlers/create.rs", "stamp_attestation_async"),
-        ("src/handlers/bulk/sqlite.rs", "stamp_attestation_sync"),
+        (
+            "crates/ai-memory-http/src/create.rs",
+            "stamp_attestation_async",
+        ),
+        (
+            "crates/ai-memory-http/src/bulk/sqlite.rs",
+            "stamp_attestation_sync",
+        ),
     ] {
         let src = read(file);
         assert!(

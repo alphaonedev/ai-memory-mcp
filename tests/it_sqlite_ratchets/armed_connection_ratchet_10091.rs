@@ -163,7 +163,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         2,
         WHY_TEST_FIXTURE,
     ),
-    ("src/handlers/transport.rs", 0, 1, WHY_TEST_FIXTURE),
+    (
+        "crates/ai-memory-http/src/transport.rs",
+        0,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
     (
         "crates/ai-memory-security/src/identity/owner_stamp.rs",
         0,

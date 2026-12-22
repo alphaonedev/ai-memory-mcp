@@ -112,7 +112,7 @@ const CLI_FLAG: &str = "clap long flag name `agent-id`: a command-line argument,
 macro_rules! handlers_test_allow {
     ($sub:literal) => {
         allow(
-            concat!("src/handlers/tests/", $sub),
+            concat!("crates/ai-memory-http/src/tests/", $sub),
             HeaderName,
             AnyNonZero,
             "cfg(test) request builders (declared #[cfg(test)] mod tests in handlers)",
@@ -129,25 +129,25 @@ macro_rules! fed_receive_path {
 
 const ALLOW: &[Allow] = &[
     allow(
-        "src/handlers/caller_identity.rs",
+        "crates/ai-memory-http/src/caller_identity.rs",
         HeaderName,
         AnyNonZero,
         "the funnel: the one read, its reason strings and its unit tables",
     ),
     allow(
-        "src/handlers/caller_identity.rs",
+        "crates/ai-memory-http/src/caller_identity.rs",
         Resolver,
         Exactly(1),
         "the funnel calls the raw resolver once, in resolve_caller",
     ),
     allow(
-        "src/handlers/caller_identity.rs",
+        "crates/ai-memory-http/src/caller_identity.rs",
         Sentinel,
         Exactly(2),
         "audit_actor's label on a path that is already refusing, and its test row",
     ),
     allow(
-        "src/handlers/caller_identity.rs",
+        "crates/ai-memory-http/src/caller_identity.rs",
         Fold,
         Exactly(1),
         "audit_actor: a label for an audit row, never an authority decision",
@@ -183,20 +183,20 @@ const ALLOW: &[Allow] = &[
         "the ANONYMOUS_INVALID definition and its value",
     ),
     allow(
-        "src/handlers/kg/entities.rs",
+        "crates/ai-memory-http/src/kg/entities.rs",
         Fold,
         Exactly(1),
         "display-only subject in the agent_id_body_header_mismatch branch, reached only \
          after the header resolved; the request is already refused there",
     ),
     allow(
-        "src/handlers/hook_subscribers.rs",
+        "crates/ai-memory-http/src/hook_subscribers.rs",
         Sentinel,
         Exactly(2),
         "comparisons that refuse a caller equal to the sentinel",
     ),
     allow(
-        "src/handlers/identity_binding.rs",
+        "crates/ai-memory-http/src/identity_binding.rs",
         Sentinel,
         Exactly(1),
         "comparison that refuses a caller equal to the sentinel",
@@ -261,7 +261,12 @@ const ALLOW: &[Allow] = &[
     handlers_test_allow!("core_crud.rs"),
     handlers_test_allow!("delete_link_owner_9466.rs"),
     handlers_test_allow!("export_import_and_unsub.rs"),
-    handlers_test_allow!("fault_store_and_corpus.rs"),
+    allow(
+        "src/http_root_tests/fault_store_and_corpus_tests.rs",
+        HeaderName,
+        AnyNonZero,
+        "cfg(test) moved out of ai-memory-http for build_router",
+    ),
     handlers_test_allow!("federation_sync.rs"),
     handlers_test_allow!("forget_and_power.rs"),
     handlers_test_allow!("governance_and_pending_edge.rs"),
@@ -273,19 +278,19 @@ const ALLOW: &[Allow] = &[
     handlers_test_allow!("security_and_crud_edge.rs"),
     handlers_test_allow!("subscriptions_and_inbox.rs"),
     allow(
-        "src/handlers/create.rs",
+        "crates/ai-memory-http/src/create.rs",
         HeaderName,
         Exactly(5),
         "cfg(test) header() request builders",
     ),
     allow(
-        "src/handlers/transport.rs",
+        "crates/ai-memory-http/src/transport.rs",
         HeaderName,
         Exactly(4),
         "three refusal texts and the insert that sets the resolved caller",
     ),
     allow(
-        "src/handlers/transport/tests_helpers.rs",
+        "crates/ai-memory-http/src/transport/tests_helpers.rs",
         HeaderName,
         Exactly(4),
         "cfg(test) request builders",
@@ -316,19 +321,19 @@ const ALLOW: &[Allow] = &[
         "outbound federation push request header write",
     ),
     allow(
-        "src/handlers/authority.rs",
+        "crates/ai-memory-http/src/authority.rs",
         HeaderName,
         Exactly(3),
         "#10468/#9342: refusal message strings and warning log text at the authority chokepoint; reads go through caller_identity::header_agent_id",
     ),
     allow(
-        "src/handlers/parity.rs",
+        "crates/ai-memory-http/src/parity.rs",
         HeaderName,
         Exactly(2),
         "cfg(test): #9342 test header insertion and refusal assertion in parity.rs",
     ),
     allow(
-        "src/handlers/parity.rs",
+        "crates/ai-memory-http/src/parity.rs",
         Sentinel,
         Exactly(1),
         "cfg(test): #9342 test name `invalid_header_is_a_400_not_anonymous_invalid_9342`",
@@ -410,7 +415,7 @@ const ALLOW: &[Allow] = &[
     ),
     allow("src/cli/wake_listen.rs", Fragment, Exactly(1), CLI_FLAG),
     allow(
-        "src/handlers/agent_api_key/types.rs",
+        "crates/ai-memory-http/src/agent_api_key/types.rs",
         Fragment,
         Exactly(1),
         "message text: the signed-approval grammar names `<approver-agent-id>`",
@@ -422,7 +427,7 @@ const ALLOW: &[Allow] = &[
         "message text / agent-id matcher helper (#9651/#8819)",
     ),
     allow(
-        "src/handlers/identity_binding.rs",
+        "crates/ai-memory-http/src/identity_binding.rs",
         Fragment,
         Exactly(1),
         "message text: the `ai-memory agents bind-api-key <agent-id>` command line",
@@ -452,43 +457,43 @@ const ALLOW: &[Allow] = &[
         "message text",
     ),
     allow(
-        "src/handlers/admin_role.rs",
+        "crates/ai-memory-http/src/admin_role.rs",
         HeaderName,
         Exactly(3),
         "message text (#7707)",
     ),
     allow(
-        "src/handlers/approvals.rs",
+        "crates/ai-memory-http/src/approvals.rs",
         HeaderName,
         Exactly(2),
         "message text",
     ),
     allow(
-        "src/handlers/hook_subscribers.rs",
+        "crates/ai-memory-http/src/hook_subscribers.rs",
         HeaderName,
         Exactly(1),
         "message text",
     ),
     allow(
-        "src/handlers/federation_sync_since.rs",
+        "crates/ai-memory-http/src/federation_sync_since.rs",
         HeaderName,
         Exactly(5),
         "message text & #9665 sync_since_agent_id_unreadable guard",
     ),
     allow(
-        "src/handlers/identity_binding.rs",
+        "crates/ai-memory-http/src/identity_binding.rs",
         HeaderName,
         Exactly(4),
         "message text (#7707)",
     ),
     allow(
-        "src/handlers/memories/update.rs",
+        "crates/ai-memory-http/src/memories/update.rs",
         HeaderName,
         Exactly(1),
         "message text",
     ),
     allow(
-        "src/handlers/subscriptions.rs",
+        "crates/ai-memory-http/src/subscriptions.rs",
         HeaderName,
         Exactly(1),
         "message text",
@@ -1177,7 +1182,7 @@ fn one(path: &str, src: &str) -> Vec<String> {
 }
 
 /// A synthetic handler file with no allow row.
-const PROBE: &str = "src/handlers/links.rs";
+const PROBE: &str = "crates/ai-memory-http/src/links.rs";
 /// A synthetic file outside `src/handlers`, to pin that the scan is src-wide.
 const PROBE_OUTSIDE_HANDLERS: &str = "src/sync_client.rs";
 

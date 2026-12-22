@@ -15,7 +15,6 @@
 pub use ai_memory_sal::sal_a2a;
 pub use ai_memory_sal::sal_admission_hook;
 pub use ai_memory_sal::sal_attest;
-pub(crate) use ai_memory_sal::sal_bulk_row_error;
 pub use ai_memory_sal::sal_curator_reports;
 pub(crate) use ai_memory_sal::sal_embed;
 #[allow(unused_imports)]
@@ -49,9 +48,8 @@ pub use ai_memory_sal::identity_sal;
 #[cfg(feature = "sal")]
 pub use ai_memory_store_sqlite::sqlite;
 
-/// v1.0.0 #8907 — the compare-and-set vector write of a re-embed.
-#[cfg(feature = "sal")]
-pub mod embed_cas;
+/// v1.0.0 #8907 — compare-and-set vector write dispatcher lives in
+/// `ai_memory_http::store_embed_cas` (its sole callers are in `ai-memory-http`).
 
 /// v1.0.0 #10021 — the PostgreSQL-native backup artifact: signed manifest,
 /// verifier, and 0600 artifact file helper.

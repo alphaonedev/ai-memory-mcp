@@ -411,7 +411,7 @@ MAP=(
   # topology => the lane test's `.is_some()` refusal assertion goes RED. Pure fn
   # (no I/O); the boot caller in daemon_runtime::run only gathers its live
   # inputs, so this ONE fn is the load-bearing decision on both backends.
-  "admin_header_trust_boot_refusal|return|return None;|src/handlers/admin_role.rs|admin_header_trust_boot_gate_3065|dangerous_combo_refuses_boot"
+  "admin_header_trust_boot_refusal|return|return None;|crates/ai-memory-http/src/admin_role.rs|admin_header_trust_boot_gate_3065|dangerous_combo_refuses_boot"
   # #2991 (GA Wave-2) — the R40 post-quorum execution EXEMPTION discrimination.
   # The L1-6 escalate producer re-escalates an already-approved write on replay;
   # `consume_execution_exemption` lets it through ONLY when its CID-bound,

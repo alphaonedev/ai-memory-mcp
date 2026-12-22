@@ -111,7 +111,7 @@ fn every_parent_declared_test_module_in_src_is_test_only_4198() {
     let prod: std::collections::HashSet<&str> = view.iter().map(|(r, _)| r.as_str()).collect();
     for rel in [
         // #[cfg(test)] + #[path]
-        "src/handlers/tests.rs",
+        "crates/ai-memory-http/src/tests.rs",
         "crates/ai-memory-mcp/src/tools/store/tests.rs",
         "src/daemon_runtime_shutdown_tests.rs",
         "crates/ai-memory-mcp/src/tools/d1_4_985_helpers.rs",

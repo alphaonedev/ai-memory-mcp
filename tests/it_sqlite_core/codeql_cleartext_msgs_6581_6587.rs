@@ -111,9 +111,9 @@ const SCANNED_FILES: &[&str] = &[
     fed_path!("receive_auth/transition.rs"),
     fed_path!("receive_auth/namespace.rs"),
     fed_path!("receive_auth/tests.rs"),
-    "src/handlers/errors.rs",
-    "src/handlers/skills.rs",
-    "src/handlers/agent_api_key",
+    "crates/ai-memory-http/src/errors.rs",
+    "crates/ai-memory-http/src/skills.rs",
+    "crates/ai-memory-http/src/agent_api_key",
     "src/cli/capability.rs",
     concat!("crates/ai-memory-security/src", "/keys/owner_custody.rs"),
     concat!("src", "/cli/capability/capability_tests.rs"),
@@ -151,7 +151,7 @@ const CLASS_ROOTS: &[&str] = &[
     LIFTED_FED_SQLITE_HELPERS,
     LIFTED_FED_STORE_HELPERS,
     LIFTED_CHECKPOINT_RESERVED_KIND,
-    "src/handlers",
+    "crates/ai-memory-http/src",
     "src/daemon_runtime",
     "src/daemon_runtime.rs",
     "crates/ai-memory-security/src/config_redact",
@@ -171,7 +171,7 @@ const STRICT_LEAK_ECHO_ROOTS: &[&str] = &[
     LIFTED_FED_SQLITE_HELPERS,
     LIFTED_FED_STORE_HELPERS,
     LIFTED_CHECKPOINT_RESERVED_KIND,
-    "src/handlers/",
+    "crates/ai-memory-http/src/",
     "src/daemon_runtime/",
     "src/daemon_runtime.rs",
     "crates/ai-memory-security/src/config_redact/",
@@ -379,7 +379,7 @@ const NON_SECRET_SCOPED_NAMES: &[(&str, &str, &str)] = &[
         "SignedCredential::credential(): the public FederationCredential claim set",
     ),
     (
-        "src/handlers/federation_signing_check.rs",
+        "crates/ai-memory-http/src/federation_signing_check.rs",
         "cred",
         "CertChain::verify output: the public FederationCredential claim set",
     ),
@@ -1856,15 +1856,15 @@ sibling_cell!(
 );
 sibling_cell!(
     cleartext_msgs_sibling_handlers_errors,
-    "src/handlers/errors.rs"
+    "crates/ai-memory-http/src/errors.rs"
 );
 sibling_cell!(
     cleartext_msgs_sibling_handlers_skills,
-    "src/handlers/skills.rs"
+    "crates/ai-memory-http/src/skills.rs"
 );
 sibling_cell!(
     cleartext_msgs_sibling_handlers_agent_api_key,
-    "src/handlers/agent_api_key"
+    "crates/ai-memory-http/src/agent_api_key"
 );
 sibling_cell!(
     cleartext_msgs_sibling_cli_capability,
@@ -2174,27 +2174,35 @@ struct ProbeRow {
 const PROBE_ROWS: &[ProbeRow] = &[
     ProbeRow {
         id: "b1 format! of a credentialed url",
-        rel: "src/handlers/a2a.rs",
+        rel: "crates/ai-memory-http/src/a2a.rs",
         src: r#"let m = format!("dial {cred_url}");"#,
-        want: &["src/handlers/a2a.rs:1: `format!` message renders secret-valued `cred_url`"],
+        want: &[
+            "crates/ai-memory-http/src/a2a.rs:1: `format!` message renders secret-valued `cred_url`",
+        ],
     },
     ProbeRow {
         id: "b1 tracing::warn!",
-        rel: "src/handlers/a2a.rs",
+        rel: "crates/ai-memory-http/src/a2a.rs",
         src: r#"tracing::warn!("refused bearer {token}");"#,
-        want: &["src/handlers/a2a.rs:1: `warn!` message renders secret-valued `token`"],
+        want: &[
+            "crates/ai-memory-http/src/a2a.rs:1: `warn!` message renders secret-valued `token`",
+        ],
     },
     ProbeRow {
         id: "b1 anyhow::bail!",
-        rel: "src/handlers/a2a.rs",
+        rel: "crates/ai-memory-http/src/a2a.rs",
         src: r#"anyhow::bail!("refused bearer {token}");"#,
-        want: &["src/handlers/a2a.rs:1: `bail!` message renders secret-valued `token`"],
+        want: &[
+            "crates/ai-memory-http/src/a2a.rs:1: `bail!` message renders secret-valued `token`",
+        ],
     },
     ProbeRow {
         id: "b2 control: leak-echo assert",
-        rel: "src/handlers/a2a.rs",
+        rel: "crates/ai-memory-http/src/a2a.rs",
         src: r#"assert!(!out.contains(token), "leaked {out}");"#,
-        want: &["src/handlers/a2a.rs:1: `assert!` leak check echoes its haystack via `out`"],
+        want: &[
+            "crates/ai-memory-http/src/a2a.rs:1: `assert!` leak check echoes its haystack via `out`",
+        ],
     },
     ProbeRow {
         id: "b3 leak-echo assert (form; reaching src/store is the #8741 lane)",
@@ -2222,9 +2230,11 @@ const PROBE_ROWS: &[ProbeRow] = &[
     },
     ProbeRow {
         id: "b7 find(..).is_none() leak check",
-        rel: "src/handlers/a2a.rs",
+        rel: "crates/ai-memory-http/src/a2a.rs",
         src: r#"assert!(out.find(token).is_none(), "leaked {out}");"#,
-        want: &["src/handlers/a2a.rs:1: `assert!` leak check echoes its haystack via `out`"],
+        want: &[
+            "crates/ai-memory-http/src/a2a.rs:1: `assert!` leak check echoes its haystack via `out`",
+        ],
     },
     ProbeRow {
         id: "chain transparent method keeps the receiver",
@@ -2470,9 +2480,11 @@ const PROBE_ROWS: &[ProbeRow] = &[
     },
     ProbeRow {
         id: "Y-6 scoped whole name outside its root",
-        rel: "src/handlers/a2a.rs",
+        rel: "crates/ai-memory-http/src/a2a.rs",
         src: r#"assert_eq!(cred.issuer_id, "root");"#,
-        want: &["src/handlers/a2a.rs:1: `assert_eq!` operand renders secret-valued `cred`"],
+        want: &[
+            "crates/ai-memory-http/src/a2a.rs:1: `assert_eq!` operand renders secret-valued `cred`",
+        ],
     },
     ProbeRow {
         id: "Y-6 scoped whole name keeps a later secret segment",

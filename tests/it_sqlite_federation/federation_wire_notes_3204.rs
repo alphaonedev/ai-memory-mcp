@@ -234,7 +234,7 @@ fn read_literal(src: &str, start: usize) -> String {
 fn federation_handler_wire_notes_name_no_knob_3204() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut paths: Vec<(String, std::path::PathBuf)> = Vec::new();
-    let handlers_dir = root.join("src/handlers");
+    let handlers_dir = root.join("crates/ai-memory-http/src");
     let recv_dir = handlers_dir.join("federation_receive");
     assert!(recv_dir.is_dir(), "missing {}", recv_dir.display());
     let recv_root = recv_dir.with_extension("rs");

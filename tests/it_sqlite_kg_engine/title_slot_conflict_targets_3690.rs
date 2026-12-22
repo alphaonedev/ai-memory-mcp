@@ -277,20 +277,29 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             "the `ConflictError` Display impl renders a value a routed funnel built",
         ),
         (
-            ("src/handlers/create.rs", "conflict_409_response"),
+            (
+                "crates/ai-memory-http/src/create.rs",
+                "conflict_409_response",
+            ),
             "renders the id `resolve_create_conflict_title` obtained from the viewer-scoped probe",
         ),
         (
-            ("src/handlers/create.rs", "insert_create_with_quota"),
+            (
+                "crates/ai-memory-http/src/create.rs",
+                "insert_create_with_quota",
+            ),
             "maps the typed error `db::insert_as` / `insert_no_overwrite_as` (routed) returned",
         ),
         (
-            ("src/handlers/create.rs", "create_pg_store_err_to_response"),
+            (
+                "crates/ai-memory-http/src/create.rs",
+                "create_pg_store_err_to_response",
+            ),
             "maps `StoreError::Conflict` from the routed pg `store` funnel to a 409",
         ),
         (
             (
-                "src/handlers/postgres_gate/store_err.rs",
+                "crates/ai-memory-http/src/postgres_gate/store_err.rs",
                 "store_err_to_response",
             ),
             "generic StoreError → HTTP mapper; the value comes from a routed funnel",
@@ -402,11 +411,14 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             "#8487 maps the notify_dedup verdict (key reused with a different content digest) to `StoreError::Conflict` with the original inbox row id; not a `memories` title collision",
         ),
         (
-            ("src/handlers/subscriptions.rs", "notify"),
+            ("crates/ai-memory-http/src/subscriptions.rs", "notify"),
             "#8487 maps the typed notify idempotency conflict from the store to HTTP 409 with the original id; not a `memories` title collision",
         ),
         (
-            ("src/handlers/links/mutate.rs", "raise_link_attest_handler"),
+            (
+                "crates/ai-memory-http/src/links/mutate.rs",
+                "raise_link_attest_handler",
+            ),
             "#10410 link-attestation CAS conflict (concurrent raise or state mismatch on memory_links); not a `memories` title collision",
         ),
         (
