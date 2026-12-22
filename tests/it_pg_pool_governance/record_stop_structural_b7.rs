@@ -3257,7 +3257,7 @@ const B7_ALLOWLIST_ROW_COUNT_9414: usize = 99;
 /// #9414 — rows the ruling accepted only with a reason citing the filed
 /// product change that removes them.
 const B7_RULED_ALLOWLIST_ROWS_9414: &[(&str, &str)] = &[
-    ("src/storage/embeddings_space.rs", "reown"),
+    ("src/storage/embeddings_space.rs", "reown_in_tx"),
     ("src/store/postgres/reown_3124.rs", "reown_pg"),
 ];
 const B7_RULED_ALLOWLIST_ISSUE_9414: &str = "#9438";

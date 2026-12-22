@@ -65,6 +65,7 @@ mod payload;
 mod reanchor;
 mod roles;
 mod rollback;
+mod shared_key;
 mod sink_lifecycle;
 mod tail;
 mod verify;
@@ -104,10 +105,9 @@ pub use self::keys::{
     audit_key_is_installed, boot_key_refusal, boot_signing_key, ensure_daemon_signing_key,
     inspect_witness_custody, install_test_witness_key_dir, ledger_signing_status,
     load_daemon_signing_key, load_daemon_verifying_key, load_enrolled_witness_pubkey,
-    load_shared_audit_signing_key, load_witness_signing_key, require_cause_binding_enabled,
-    require_witness_enabled, resolve_daemon_verifying_key, signing_key_generated_notice,
-    signing_key_provisioning_command, unsigned_ledger_refusal, unsigned_ledger_warning,
-    witness_key_dir,
+    load_witness_signing_key, require_cause_binding_enabled, require_witness_enabled,
+    resolve_daemon_verifying_key, signing_key_generated_notice, signing_key_provisioning_command,
+    unsigned_ledger_refusal, unsigned_ledger_warning, witness_key_dir,
 };
 pub use self::payload::{
     FORENSIC_CLAIMED_CUT_MARKER, FORENSIC_COMMITMENT_PREFIX, FORENSIC_COMMITMENT_WITHHELD,
@@ -135,6 +135,7 @@ pub use self::rollback::{
     read_head_anchor_high_water, require_rollback_check_enabled, rollback_counter_for,
     rollback_refuse_reason, sign_restore_sanction,
 };
+pub use self::shared_key::{AUDIT_SIGNING_KEY_FILE_ENV, load_shared_audit_signing_key};
 pub use self::sink_lifecycle::{
     init, init_audit_signers, init_keyless, is_enabled, record_decision, shutdown,
     try_record_decision,

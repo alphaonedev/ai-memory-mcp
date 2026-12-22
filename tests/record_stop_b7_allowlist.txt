@@ -170,7 +170,7 @@ src/storage/embed_skip.rs	repair_sqlite_after_trigger_gap
 # `if !dry_run { .. }` (src/storage/mod.rs:20098) and the dry-run path returns the plan
 # before any UPDATE (:20146). Removed by issue #9438 (lane reown-dry-run-split: the dry
 # run becomes its own fn and the gate a direct statement), which deletes this row.
-src/storage/embeddings_space.rs	reown
+src/storage/embeddings_space.rs	reown_in_tx
 # #9414 conditional gate (ruled by the conductor 2026-11-17, ruling 1): the pg twin of
 # `reown`; gate under `if !dry_run` (src/store/postgres/reown_3124.rs:52), dry-run return
 # at :100. Removed by issue #9438 (lane reown-dry-run-split), which deletes this row.
