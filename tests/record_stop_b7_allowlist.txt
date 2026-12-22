@@ -1,50 +1,50 @@
 # Wave-2 B7 reviewed write-SQL exception allowlist (file<TAB>fn).
 # Do NOT add a MUST_BE_GATED name here. Actuator rows keep resume live.
 crates/ai-memory-security/src/signed_events.rs	append_signed_event_no_tx
-src/storage/record_stop.rs	append_attestation_sqlite
+crates/ai-memory-store-sqlite/src/storage/record_stop.rs	append_attestation_sqlite
 # Reviewed false positives (f2r 2026-09-22 sweep of ALL 67 rows): NEITHER function writes.
 # `query` is the pure SELECT `CHECKPOINT_SELECT_SQL` (prepare + query_map, zero write SQL);
 # `is_constraint_violation` is a 7-line `matches!` over a `rusqlite::Error` that takes no
 # Connection and executes nothing. KEPT, not deleted, because the boundary heuristic still
 # attributes the adjacent SQL to them — exactly as for `close_timeout_relaxed_conn` and
 # `usd_string` below.
-src/checkpoints/mod.rs	query
-src/checkpoints/mod.rs	is_constraint_violation
-src/actions/mod.rs	sweep_expired_leases_reclaim
-src/storage/crud_read.rs	touch
-src/storage/crud_read.rs	touch_many
-src/storage/archive_undo.rs	archive_links_for_memory
-src/storage/archive_undo.rs	restore_links_for_memory
-src/storage/archive_undo.rs	archive_memory_no_tx
-src/storage/archive_undo.rs	archive_memory_insert_only
-src/storage/forget_query.rs	purge_and_tombstone_forget
-src/storage/forget_erase.rs	forget_scrub_cid_genesis
-src/storage/forget_erase.rs	crypto_erase_record_envelope
-src/storage/forget_erase.rs	tombstone_and_erase
-src/storage/links.rs	create_link_inbound
-src/storage/taxonomy_fts.rs	set_row_metadata
-src/storage/federation_merge.rs	overwrite_full_row_by_id
-src/storage/archive_purge_export.rs	purge_archive_matching
-src/storage/archive_restore.rs	load_archived_as_memory
-src/storage/lifecycle_write.rs	set_lifecycle_state
-src/storage/update_delete.rs	reverse_conserve_contradiction
-src/storage/row_decode.rs	reconcile_envelope_owner
-src/storage/turn_capture.rs	capture_turn_idempotent
+crates/ai-memory-store-sqlite/src/checkpoints/mod.rs	query
+crates/ai-memory-store-sqlite/src/checkpoints/mod.rs	is_constraint_violation
+crates/ai-memory-store-sqlite/src/actions/mod.rs	sweep_expired_leases_reclaim
+crates/ai-memory-store-sqlite/src/storage/crud_read.rs	touch
+crates/ai-memory-store-sqlite/src/storage/crud_read.rs	touch_many
+crates/ai-memory-store-sqlite/src/storage/archive_undo.rs	archive_links_for_memory
+crates/ai-memory-store-sqlite/src/storage/archive_undo.rs	restore_links_for_memory
+crates/ai-memory-store-sqlite/src/storage/archive_undo.rs	archive_memory_no_tx
+crates/ai-memory-store-sqlite/src/storage/archive_undo.rs	archive_memory_insert_only
+crates/ai-memory-store-sqlite/src/storage/forget_query.rs	purge_and_tombstone_forget
+crates/ai-memory-store-sqlite/src/storage/forget_erase.rs	forget_scrub_cid_genesis
+crates/ai-memory-store-sqlite/src/storage/forget_erase.rs	crypto_erase_record_envelope
+crates/ai-memory-store-sqlite/src/storage/forget_erase.rs	tombstone_and_erase
+crates/ai-memory-store-sqlite/src/storage/links.rs	create_link_inbound
+crates/ai-memory-store-sqlite/src/storage/taxonomy_fts.rs	set_row_metadata
+crates/ai-memory-store-sqlite/src/storage/federation_merge.rs	overwrite_full_row_by_id
+crates/ai-memory-store-sqlite/src/storage/archive_purge_export.rs	purge_archive_matching
+crates/ai-memory-store-sqlite/src/storage/archive_restore.rs	load_archived_as_memory
+crates/ai-memory-store-sqlite/src/storage/lifecycle_write.rs	set_lifecycle_state
+crates/ai-memory-store-sqlite/src/storage/update_delete.rs	reverse_conserve_contradiction
+crates/ai-memory-store-sqlite/src/storage/row_decode.rs	reconcile_envelope_owner
+crates/ai-memory-store-sqlite/src/storage/turn_capture.rs	capture_turn_idempotent
 # #3587 U4 — auto-index twin of capture_turn_idempotent: the same three-row
 # L4 write funnel (memory INSERT + transcript_line_dedup INSERT + signed
 # event), reached only via handle_capture_turn_inner which applies the K9
 # permission gate + the governance gate BEFORE the transaction, exactly like
 # the sibling above. The index derivation is the only difference.
-src/storage/turn_capture.rs	capture_turn_idempotent_auto
-src/storage/turn_capture.rs	recover_turn_idempotent
-src/storage/embeddings_space.rs	stamp_embedding_space_attested
-src/storage/embeddings_space.rs	adopt_legacy_embedding_space
-src/storage/sync_health.rs	sync_state_observe
-src/storage/sync_health.rs	sync_state_record_push
+crates/ai-memory-store-sqlite/src/storage/turn_capture.rs	capture_turn_idempotent_auto
+crates/ai-memory-store-sqlite/src/storage/turn_capture.rs	recover_turn_idempotent
+crates/ai-memory-store-sqlite/src/storage/embeddings_space.rs	stamp_embedding_space_attested
+crates/ai-memory-store-sqlite/src/storage/embeddings_space.rs	adopt_legacy_embedding_space
+crates/ai-memory-store-sqlite/src/storage/sync_health.rs	sync_state_observe
+crates/ai-memory-store-sqlite/src/storage/sync_health.rs	sync_state_record_push
 # #3711/#3675 — folds a sync_state row from its raw (credential-bearing) peer
 # key onto the allowlist-rendered key; sync bookkeeping, same class as the
 # two rows above (keeps resume live, never record-plane content).
-src/storage/sync_state_rekey.rs	rekey_peer
+crates/ai-memory-store-sqlite/src/storage/sync_state_rekey.rs	rekey_peer
 # #3655 — per-peer CONTACT stamp (`sync_peer_contact.last_contact_at` +
 # the pulling loop's cadence): the record that a peer ANSWERED a pull just
 # now, written on every 2xx pull — empty window included — apart from the
@@ -59,26 +59,26 @@ src/storage/sync_state_rekey.rs	rekey_peer
 # reachability evidence would hide exactly the peers an operator needs to
 # know about during it. Same class and same argument as the two sync_state
 # rows above and the #3659 delivery-audit rows below. Reviewed (f2r).
-src/storage/sync_health.rs	sync_peer_record_contact
-src/storage/sync_health.rs	memories_updated_since_counted
+crates/ai-memory-store-sqlite/src/storage/sync_health.rs	sync_peer_record_contact
+crates/ai-memory-store-sqlite/src/storage/sync_health.rs	memories_updated_since_counted
 # Reviewed false positive (f2r 2026-09-22): one `query_row` of
 # `SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL ...` — a read used by `stats`.
 # No write SQL, no `execute`. Kept for the same attribution reason as the rows above.
-src/storage/embeddings_write.rs	dim_violations
-src/storage/agents_auth.rs	revoke_agent_api_key
-src/storage/agents_auth.rs	insert_subkey_cert
-src/storage/doctor.rs	record_capability_expansion
-src/storage/model_attest.rs	record_loader_observed
-src/storage/model_attest.rs	enroll_operator_signed
-src/storage/quotas_sqlite.rs	check_and_record
+crates/ai-memory-store-sqlite/src/storage/embeddings_write.rs	dim_violations
+crates/ai-memory-store-sqlite/src/storage/agents_auth.rs	revoke_agent_api_key
+crates/ai-memory-store-sqlite/src/storage/agents_auth.rs	insert_subkey_cert
+crates/ai-memory-store-sqlite/src/storage/doctor.rs	record_capability_expansion
+crates/ai-memory-store-sqlite/src/storage/model_attest.rs	record_loader_observed
+crates/ai-memory-store-sqlite/src/storage/model_attest.rs	enroll_operator_signed
+crates/ai-memory-store-sqlite/src/storage/quotas_sqlite.rs	check_and_record
 crates/ai-memory-security/src/quotas.rs	refund_op
-src/storage/quotas_sqlite.rs	check_and_record_storage_only
+crates/ai-memory-store-sqlite/src/storage/quotas_sqlite.rs	check_and_record_storage_only
 crates/ai-memory-security/src/quotas.rs	refund_storage_only
-src/storage/quotas_sqlite.rs	record_op
+crates/ai-memory-store-sqlite/src/storage/quotas_sqlite.rs	record_op
 # #7564: record_memory_batch_in_tx is the store_batch quota charge. Its only caller,
 # SqliteStore::store_batch, runs gate_record_stop() before it opens the transaction, so the
 # gate sits upstream exactly as for the other quotas.rs writers above. Reviewed (#7468 r1).
-src/storage/quotas_sqlite.rs	record_memory_batch_in_tx
+crates/ai-memory-store-sqlite/src/storage/quotas_sqlite.rs	record_memory_batch_in_tx
 crates/ai-memory-security/src/quotas.rs	reset_daily
 # B9 (2026-08-28): postgres.rs methods that write record-plane tables now
 # GATE (reflect_with_hooks, update_embedding, link_internal, charge_update_growth,
@@ -122,12 +122,12 @@ crates/ai-memory-store-postgres/src/postgres_parity.rs	link_memory_transcript
 # regenerable integrity artifact, never the record plane), and they run at
 # db::open / connect BEFORE any record-plane traffic — they are NOT
 # record-stoppable writes. Fable review: bootstrap-time integrity bookkeeping.
-src/storage/schema_integrity.rs	record_lineage_watermark
+crates/ai-memory-store-sqlite/src/storage/schema_integrity.rs	record_lineage_watermark
 crates/ai-memory-store-postgres/src/postgres/connect_boot.rs	record_lineage_watermark_pg
 # #2555 — render_poisoned builds an OPERATOR-FACING message that quotes a
 # `DELETE FROM schema_version ...` for the postgres admin recovery; it EXECUTES
 # no SQL (pure string formatting). Reviewed false positive.
-src/storage/schema_guard.rs	render_poisoned
+crates/ai-memory-store-sqlite/src/storage/schema_guard.rs	render_poisoned
 # #3323 (2026-08-31, Fable GA g4 CI-debt sweep) — usd_string renders a
 # CostRollup micro-USD total as "$D.CC" (pure formatting via format_usd); it
 # EXECUTES no SQL. The B7 boundary heuristic mis-attributes the adjacent
@@ -165,12 +165,12 @@ crates/ai-memory-store-postgres/src/postgres/write_locks.rs	pg_apply_entitled_at
 # update_with_expected_version_once, both gate_record_stop at entry (section (b))
 crates/ai-memory-store-postgres/src/postgres/lifecycle_tx_3152.rs	apply_lifecycle_patch_in_tx
 # #4078 repair (reviewed): runs only inside the migrate/open repair transaction; visibility pub(super) (#4324) so only crate::storage migrate callers can reach it; clears a regenerable cache (embed_skip), no durable text. Deliberately NOT routed through the record-stop gate: a repair inside the ladder must not consult it.
-src/storage/embed_skip.rs	repair_sqlite_after_trigger_gap
+crates/ai-memory-store-sqlite/src/storage/embed_skip.rs	repair_sqlite_after_trigger_gap
 # #9414 conditional gate (ruled by the conductor 2026-11-17, ruling 1): the gate runs under
 # `if !dry_run { .. }` (src/storage/mod.rs:20098) and the dry-run path returns the plan
 # before any UPDATE (:20146). Removed by issue #9438 (lane reown-dry-run-split: the dry
 # run becomes its own fn and the gate a direct statement), which deletes this row.
-src/storage/embeddings_space.rs	reown
+crates/ai-memory-store-sqlite/src/storage/embeddings_space.rs	reown
 # #9414 conditional gate (ruled by the conductor 2026-11-17, ruling 1): the pg twin of
 # `reown`; gate under `if !dry_run` (crates/ai-memory-store-postgres/src/postgres/reown_3124.rs:52), dry-run return
 # at :100. Removed by issue #9438 (lane reown-dry-run-split), which deletes this row.
@@ -199,10 +199,10 @@ crates/ai-memory-store-postgres/src/postgres_atom_columns.rs	apply
 # #4025 / #10461 — crash-safe pending-approval completion marker recording that
 # an already-approved federated action's effect landed (takes &Connection inside
 # the pending-action completion funnel).
-src/storage/pending_approve_execute_4025.rs	mark_effect_applied
+crates/ai-memory-store-sqlite/src/storage/pending_approve_execute_4025.rs	mark_effect_applied
 # #10027 / #10455 — admin-only portability lineage-import gate restamping the
 # registration genesis CID on restore inside the import transaction.
-src/storage/pubkey_history.rs	restamp_registration_genesis_cid
+crates/ai-memory-store-sqlite/src/storage/pubkey_history.rs	restamp_registration_genesis_cid
 # #9176 (B7, same class as the #3172 open-time rows above): the sync_seq node-identity /
 # restore bind. Each runs at db::open / connect BEFORE any record-plane traffic and writes
 # ONLY the derived `sync_seq_counter` row (epoch + node_identity: a regenerable sequence
@@ -211,18 +211,18 @@ src/storage/pubkey_history.rs	restamp_registration_genesis_cid
 # is private and reached only via pub(super) bind_at_open from the open funnel; the
 # postgres binder is private and called only from connect and migrate. The RUNTIME
 # writers (regenerate_seq_epoch, sync_pull_seq_set) are gated, never allowlisted.
-src/storage/sync_seq.rs	bind_node_identity
+crates/ai-memory-store-sqlite/src/storage/sync_seq.rs	bind_node_identity
 crates/ai-memory-store-postgres/src/postgres/migrations_dispatch.rs	bind_sync_seq_node_identity
 # Internal in-transaction write helpers called strictly inside already-gated
 # WriteTxn/store funnels, open-time/migration repair passes, or recovery-rebind
 # operator transactions (#10012/#10040/#10402/#4216/#4371/#4447/#10029).
 crates/ai-memory-security/src/identity/session_signer_funnel.rs	seal_stored_row
-src/storage/federation_by_id_4447.rs	record_unheld_delete_tombstone_in_tx
-src/storage/merge_version_4216.rs	bump_if_user_data_changed
-src/storage/recovery_rebind.rs	insert_agent_lineage_row
-src/storage/row_attest/sqlite.rs	insert_row
-src/storage/row_attest/sqlite.rs	sign_cutovers_at
-src/storage/version_repair_4371.rs	clamp_table
+crates/ai-memory-store-sqlite/src/storage/federation_by_id_4447.rs	record_unheld_delete_tombstone_in_tx
+crates/ai-memory-store-sqlite/src/storage/merge_version_4216.rs	bump_if_user_data_changed
+crates/ai-memory-store-sqlite/src/storage/recovery_rebind.rs	insert_agent_lineage_row
+crates/ai-memory-store-sqlite/src/storage/row_attest/sqlite.rs	insert_row
+crates/ai-memory-store-sqlite/src/storage/row_attest/sqlite.rs	sign_cutovers_at
+crates/ai-memory-store-sqlite/src/storage/version_repair_4371.rs	clamp_table
 crates/ai-memory-store-postgres/src/postgres/lineage_import_10402.rs	stage_and_rebind_lineage_in_tx
 crates/ai-memory-store-postgres/src/postgres/lineage_import_10402.rs	restore_lineage_bindings_pg_in_tx
 crates/ai-memory-store-postgres/src/postgres/merge_version_4216.rs	bump_if_user_data_changed

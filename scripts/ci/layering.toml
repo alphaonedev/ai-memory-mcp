@@ -48,6 +48,7 @@ ai-memory-ml = "L2"
 ai-memory-sal = "L3"
 ai-memory-security = "L1"
 ai-memory-store-postgres = "L3"
+ai-memory-store-sqlite = "L3"
 ai-memory-test-support = "L0"
 
 [[layers]]

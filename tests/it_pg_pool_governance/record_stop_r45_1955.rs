@@ -1064,13 +1064,22 @@ fn coordination_sal_write_methods_gate_record_stop_b6() {
                 "async fn size_gc",
             ][..],
         ),
-        ("src/routines/mod.rs", &["gate_storage_conn_rusqlite"][..]),
         (
-            "src/checkpoints/mod.rs",
+            "crates/ai-memory-store-sqlite/src/routines/mod.rs",
             &["gate_storage_conn_rusqlite"][..],
         ),
-        ("src/signals/mod.rs", &["gate_storage_conn_rusqlite"][..]),
-        ("src/actions/mod.rs", &["gate_storage_conn_rusqlite"][..]),
+        (
+            "crates/ai-memory-store-sqlite/src/checkpoints/mod.rs",
+            &["gate_storage_conn_rusqlite"][..],
+        ),
+        (
+            "crates/ai-memory-store-sqlite/src/signals/mod.rs",
+            &["gate_storage_conn_rusqlite"][..],
+        ),
+        (
+            "crates/ai-memory-store-sqlite/src/actions/mod.rs",
+            &["gate_storage_conn_rusqlite"][..],
+        ),
     ] {
         let src = if file == "crates/ai-memory-store-postgres/src/postgres.rs" {
             crate::pg_sources::pg_adapter_concat()
@@ -1222,7 +1231,9 @@ fn b9_pg_reflect_embedding_and_sqlite_lease_source_pin() {
             "{method} must call gate_record_stop in the first 800 bytes"
         );
     }
-    let actions = std::fs::read_to_string(root.join("src/actions/mod.rs")).expect("actions/mod.rs");
+    let actions =
+        std::fs::read_to_string(root.join("crates/ai-memory-store-sqlite/src/actions/mod.rs"))
+            .expect("actions/mod.rs");
     let idx = actions
         .find("pub fn sweep_expired_leases_audited(")
         .expect("missing sweep_expired_leases_audited");
@@ -1249,8 +1260,10 @@ fn b9_pg_reflect_embedding_and_sqlite_lease_source_pin() {
 #[test]
 fn b10_fold_recall_accesses_gates_source_pin() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let storage = std::fs::read_to_string(root.join("src/storage/fold_accesses.rs"))
-        .expect("storage/fold_accesses.rs");
+    let storage = std::fs::read_to_string(
+        root.join("crates/ai-memory-store-sqlite/src/storage/fold_accesses.rs"),
+    )
+    .expect("storage/fold_accesses.rs");
     let idx = storage
         .find("pub fn fold_recall_accesses(")
         .expect("missing sqlite fold_recall_accesses");

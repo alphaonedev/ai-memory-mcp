@@ -4960,7 +4960,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "the prometheus Metrics handle; its vectors are updated through their own API, never held",
     ),
     (
-        "src/storage/escalation_deferral.rs",
+        "crates/ai-memory-store-sqlite/src/storage/escalation_deferral.rs",
         "TXN_FRAMES",
         "type=4af0ce2f src::storage::escalation_deferral::DeferredEscalation=75a03a25 src::storage::escalation_deferral::Frames=a5a77e15 src::storage::escalation_deferral::TxnFrame=6a65fe5d",
         r#"Foreign { root: "ai_memory_core", name: "GovernedAction" }"#,
@@ -4988,9 +4988,9 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
         "a OnceLock cache of pure L0 ToolSize data from ai_memory_core; holds no lock after init",
     ),
     (
-        "src/storage/escalation_frame_reporting_8184_tests.rs",
+        "crates/ai-memory-store-sqlite/src/storage/escalation_frame_reporting_8184_tests.rs",
         "WRITE_PAUSE",
-        "type=dc90c7c0 src::storage::escalation_frame_reporting_8184_tests::WritePause=0a6b82f0",
+        "type=dc90c7c0 crates/ai-memory-store-sqlite::src::storage::escalation_frame_reporting_8184_tests::WritePause=0a6b82f0",
         r#"StdNotProven("Receiver")"#,
         "a thread-local pair of std mpsc channel ends: a test pause, not a lock",
     ),
@@ -7142,7 +7142,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "crates/ai-memory-security/src/config/shape/detector.rs",
         "BOOT_ASSESSMENT",
     ),
-    ("src/corroboration/config.rs", "BOOT_CONFIG"),
+    (
+        "crates/ai-memory-store-sqlite/src/corroboration/config.rs",
+        "BOOT_CONFIG",
+    ),
     (
         "crates/ai-memory-core/src/models/embedding_contract.rs",
         "ACTIVE_EMBEDDING_SPACE",
@@ -7153,10 +7156,19 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "crates/ai-memory-ml/src/embeddings/test_hold_hook.rs",
         "HOLDS",
     ),
-    ("src/erasure/archive_sync.rs", "CURSORS"),
-    ("src/erasure/archive_sync.rs", "FRONTIER"),
-    ("src/erasure/archive_sync.rs", "REG"),
-    ("src/erasure/mod.rs", "LOCK"),
+    (
+        "crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs",
+        "CURSORS",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs",
+        "FRONTIER",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/erasure/archive_sync.rs",
+        "REG",
+    ),
+    ("crates/ai-memory-store-sqlite/src/erasure/mod.rs", "LOCK"),
     ("src/federation/freshness.rs", "LOOPS"),
     ("src/federation/freshness.rs", "TABLE"),
     ("src/federation/identity/outbound.rs", "GLOBAL"),
@@ -7246,11 +7258,23 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "crates/ai-memory-security/src/signed_events/record_stop_gate.rs",
         "SQLITE_FLAGS",
     ),
-    ("src/storage/connection.rs", "DB_PASSPHRASE"),
-    ("src/storage/embed_cas.rs", "AFTER_PREREAD"),
-    ("src/storage/list_search.rs", "CACHE"),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/connection.rs",
+        "DB_PASSPHRASE",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/embed_cas.rs",
+        "AFTER_PREREAD",
+    ),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/list_search.rs",
+        "CACHE",
+    ),
     ("crates/ai-memory-sal/src/sal_admission_hook.rs", "HOOK"),
-    ("src/storage/schema_guard.rs", "LOCK"),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/schema_guard.rs",
+        "LOCK",
+    ),
     (
         "crates/ai-memory-sal/src/delete_link_owner_9466_tests.rs",
         "READ_FAULTS",

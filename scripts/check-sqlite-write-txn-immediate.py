@@ -116,12 +116,12 @@ ALLOWLIST = {
         "preview arm only: opens read-only (open_read_only) and issues plain "
         "BEGIN for a consistent read; the delete arm is BEGIN IMMEDIATE"
     ),
-    ("src/storage/link_savepoint.rs", "open"): (
+    ("crates/ai-memory-store-sqlite/src/storage/link_savepoint.rs", "open"): (
         "#7559 nested savepoint only: it is issued solely when "
         "`!conn.is_autocommit()` (a caller-owned WriteTxn is already open), so "
         "it never begins a DEFERRED transaction; autocommit callers skip it"
     ),
-    ("src/storage/portability_sqlite.rs", "in_row_savepoint"): (
+    ("crates/ai-memory-store-sqlite/src/storage/portability_sqlite.rs", "in_row_savepoint"): (
         "nested savepoint only: it refuses in autocommit (is_autocommit check "
         "before the SAVEPOINT), so it never opens a DEFERRED transaction; every "
         "caller holds WriteTxn::begin (BEGIN IMMEDIATE) and the row writes run in "
@@ -142,7 +142,7 @@ QUERY_ONLY_ALLOWLIST = {
 # Allowlisted (file, fn) sites whose safety rests on an is_autocommit() refusal
 # before the first SAVEPOINT (R8).  Each key must also be in ALLOWLIST.
 REQUIRES_AUTOCOMMIT_GUARD = frozenset(
-    {("src/storage/portability_sqlite.rs", "in_row_savepoint")}
+    {("crates/ai-memory-store-sqlite/src/storage/portability_sqlite.rs", "in_row_savepoint")}
 )
 
 FN = re.compile(r"\bfn\s+([A-Za-z0-9_]+)")
@@ -1063,7 +1063,7 @@ def _probes():
     bad, _, _ = run("fn f() {\n let q = '\"'; // c.unchecked_transaction()\n}\n")
     expect("green:char-literal quote then comment is a comment", not bad)
     # a production file whose name contains 'test' is scanned (#5234)
-    for name in ("crates/ai-memory-security/src/identity/attest.rs", "src/storage/model_attest.rs", "src/peer_attestation.rs"):
+    for name in ("crates/ai-memory-security/src/identity/attest.rs", "crates/ai-memory-store-sqlite/src/storage/model_attest.rs", "src/peer_attestation.rs"):
         bad, _, _ = run("fn f(c: &Connection) {\n c.unchecked_transaction();\n}\n", name)
         expect("red:" + name + " is scanned", len(bad) == 1)
     # --- R8: autocommit guard before the first SAVEPOINT (#10413 F6) ---
@@ -1085,7 +1085,7 @@ def _probes():
         "src/sp.rs fn sp: missing top-level `if <conn>.is_autocommit() "
         "{ bail!/return Err }` guard before the first SAVEPOINT"
     )
-    real_rel = "src/storage/portability_sqlite.rs"
+    real_rel = "crates/ai-memory-store-sqlite/src/storage/portability_sqlite.rs"
     real_key = (real_rel, "in_row_savepoint")
     real_path = ROOT / real_rel
     if real_path.is_file():

@@ -309,12 +309,18 @@ fn declaration(file: &str, name: &str) -> String {
 /// `pub(super)` (only `crate::storage` can reach it), never wider.
 #[test]
 fn open_time_binders_are_not_public_9176() {
-    let sqlite = declaration("src/storage/sync_seq.rs", "bind_node_identity");
+    let sqlite = declaration(
+        "crates/ai-memory-store-sqlite/src/storage/sync_seq.rs",
+        "bind_node_identity",
+    );
     assert!(
         sqlite.starts_with("fn "),
         "#9176: the allowlisted sqlite binder must be private, found `{sqlite}`"
     );
-    let entry = declaration("src/storage/sync_seq.rs", "bind_at_open");
+    let entry = declaration(
+        "crates/ai-memory-store-sqlite/src/storage/sync_seq.rs",
+        "bind_at_open",
+    );
     assert!(
         entry.starts_with("pub(super) fn "),
         "#9176: the open-time entry must be `pub(super)`, found `{entry}`"
@@ -340,7 +346,7 @@ fn open_time_binder_call_sites_are_open_only_9176() {
         "#9176: bind_node_identity has exactly one caller (bind_at_open): {sites:?}"
     );
     assert!(
-        sites[0].starts_with("src/storage/sync_seq.rs:"),
+        sites[0].starts_with("crates/ai-memory-store-sqlite/src/storage/sync_seq.rs:"),
         "#9176: bind_node_identity is called only inside sync_seq.rs: {sites:?}"
     );
     let entry = call_sites("bind_at_open");
@@ -350,7 +356,7 @@ fn open_time_binder_call_sites_are_open_only_9176() {
         "#9176: one open-funnel call of bind_at_open: {entry:?}"
     );
     assert!(
-        entry[0].starts_with("src/storage/connection.rs:"),
+        entry[0].starts_with("crates/ai-memory-store-sqlite/src/storage/connection.rs:"),
         "#9176: bind_at_open is called only from the open funnel: {entry:?}"
     );
     let pg = call_sites("bind_sync_seq_node_identity");
@@ -374,7 +380,9 @@ fn open_time_binder_call_sites_are_open_only_9176() {
 #[test]
 fn runtime_seq_writers_call_the_gate_9176() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src = fs::read_to_string(root.join("src/storage/sync_seq.rs")).expect("sync_seq.rs");
+    let src =
+        fs::read_to_string(root.join("crates/ai-memory-store-sqlite/src/storage/sync_seq.rs"))
+            .expect("sync_seq.rs");
     for name in ["regenerate_seq_epoch", "sync_pull_seq_set"] {
         let start = src
             .find(&format!("pub fn {name}("))

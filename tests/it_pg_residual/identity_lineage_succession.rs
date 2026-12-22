@@ -1186,7 +1186,7 @@ fn succession_checked_is_single_use_by_value_and_non_copy_10148() {
     //    must not rely on the unenforced `compile_fail,E...` tag on stable).
     let src = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/storage/succession_preconditions.rs"),
+            .join("crates/ai-memory-store-sqlite/src/storage/succession_preconditions.rs"),
     )
     .expect("read src/storage/succession_preconditions.rs");
     let struct_pos = src

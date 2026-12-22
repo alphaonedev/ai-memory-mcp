@@ -3,7 +3,7 @@
 
 //! Unit tests for the SQLite migration ladder.
 
-use super::rebuild_tests::{assert_memory_links_tip_shape, triggers_on};
+use super::migrations_rebuild_tests::{assert_memory_links_tip_shape, triggers_on};
 use super::*;
 use rusqlite::Connection;
 
@@ -13,11 +13,16 @@ pub(super) use self::core_ladder_tests::{current_version, fresh_db_via_migrate};
 use self::mid_ladder_tests::LEGACY_V1_SCHEMA;
 #[allow(unused_imports)]
 pub(super) use self::mid_ladder_tests::replay_from_v1;
-use super::backup_and_backfill::{PRE_MIGRATION_BACKUP_INFIX, database_main_file_path};
-use super::sql_consts::*;
+use crate::storage::migrations::backup_and_backfill::{
+    PRE_MIGRATION_BACKUP_INFIX, database_main_file_path,
+};
+use crate::storage::migrations::sql_consts::MIGRATION_V92_SQLITE;
 
+#[path = "migrations_tests/core_ladder_tests.rs"]
 mod core_ladder_tests;
+#[path = "migrations_tests/mid_ladder_tests.rs"]
 mod mid_ladder_tests;
+#[path = "migrations_tests/recent_ladder_tests.rs"]
 mod recent_ladder_tests;
 
 fn column_exists(conn: &Connection, table: &str, column: &str) -> bool {

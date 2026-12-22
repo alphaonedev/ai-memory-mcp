@@ -87,7 +87,7 @@ fn resolve_delegated_arm_body(name: &str, body: &str) -> String {
 }
 
 fn sqlite_migrations_source() -> String {
-    let path = Path::new("src/storage/migrations.rs");
+    let path = Path::new("crates/ai-memory-store-sqlite/src/storage/migrations.rs");
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 

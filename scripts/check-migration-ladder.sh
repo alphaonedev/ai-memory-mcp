@@ -7,7 +7,7 @@
 #
 # THE DEFECT THIS CLOSES (the silent migration-ladder-collision class).
 # Migration SQL is loaded by `include_str!` at explicit paths in
-# `src/storage/migrations.rs` (sqlite) + `crates/ai-memory-store-postgres/src/postgres.rs` (postgres)
+# `crates/ai-memory-store-sqlite/src/storage/migrations.rs` (sqlite) + `crates/ai-memory-store-postgres/src/postgres.rs` (postgres)
 # with NO uniqueness enforcement anywhere. A PR built on an OLD base can add
 # `migrations/postgres/0041_v82_archived_valid_time.sql` (#2036) while release
 # already carries `migrations/postgres/0041_v84_embedding_space.sql` — SAME
@@ -70,7 +70,7 @@
 #       `bootstrap(fresh)` and `ladder(v0→tip)` converge on the same schema.
 #       That equivalence is the invariant; this rule is its static enforcement.
 #   (g) a MISSING or SYMBOLICALLY-KEYED per-migration METADATA row (#3158, the
-#       claims-truth class). `src/storage/migration_meta.rs::MIGRATION_LADDER`
+#       claims-truth class). `crates/ai-memory-store-sqlite/src/storage/migration_meta.rs::MIGRATION_LADDER`
 #       is the operator-facing answer to "is this migration reversible? does it
 #       lose data? is it idempotent?" — the input to every rollback plan. It
 #       drifted silently to the point where the tail row was keyed to
@@ -107,11 +107,11 @@
 #
 # Path inputs (env-overridable so --self-test can point at planted fixtures):
 #   LADDER_MIGRATIONS_DIR  (default <root>/migrations)
-#   LADDER_MIGRATIONS_RS   (default <root>/src/storage/migrations.rs)
+#   LADDER_MIGRATIONS_RS   (default <root>/crates/ai-memory-store-sqlite/src/storage/migrations.rs)
 #   LADDER_POSTGRES_RS     (default <root>/crates/ai-memory-store-postgres/src/postgres.rs)
 #   LADDER_PG_SCHEMA_SQL   (default <root>/crates/ai-memory-store-postgres/src/postgres_schema.sql)
 #   LADDER_SRC_DIR         (default <root>/src)  — orphan reference scan root
-#   LADDER_MIGRATION_META_RS (default <root>/src/storage/migration_meta.rs)
+#   LADDER_MIGRATION_META_RS (default <root>/crates/ai-memory-store-sqlite/src/storage/migration_meta.rs)
 #
 # Requires bash >= 4 (Grok W2-bash3): this gate uses associative arrays
 # (`declare -A`) and negative array indexing (`${arr[-1]}`), both absent
@@ -518,8 +518,8 @@ extract_bootstrap() {
             schema_src="$sqlite_rs"
         elif [[ -f "${sqlite_rs%.rs}/schema.rs" ]]; then
             schema_src="${sqlite_rs%.rs}/schema.rs"
-        elif [[ -f "$ROOT/src/storage/migrations/schema.rs" ]]; then
-            schema_src="$ROOT/src/storage/migrations/schema.rs"
+        elif [[ -f "$ROOT/crates/ai-memory-store-sqlite/src/storage/migrations/schema.rs" ]]; then
+            schema_src="$ROOT/crates/ai-memory-store-sqlite/src/storage/migrations/schema.rs"
         else
             return 0
         fi
@@ -584,7 +584,7 @@ _ladder_check_tree_safe() {
 
 run_gate() {
     local mig_dir="${LADDER_MIGRATIONS_DIR:-$ROOT/migrations}"
-    local mig_rs="${LADDER_MIGRATIONS_RS:-$ROOT/src/storage/migrations.rs}"
+    local mig_rs="${LADDER_MIGRATIONS_RS:-$ROOT/crates/ai-memory-store-sqlite/src/storage/migrations.rs}"
     local pg_rs="${LADDER_POSTGRES_RS:-$ROOT/crates/ai-memory-store-postgres/src/postgres.rs}"
     local pg_schema_sql="${LADDER_PG_SCHEMA_SQL:-$ROOT/crates/ai-memory-store-postgres/src/postgres_schema.sql}"
     local src_dir="${LADDER_SRC_DIR:-$ROOT/src}"
@@ -935,7 +935,7 @@ run_gate() {
     done
 
     # ---- Rule (g): per-migration METADATA coverage (#3158) ------------------
-    local meta_rs="${LADDER_MIGRATION_META_RS:-$ROOT/src/storage/migration_meta.rs}"
+    local meta_rs="${LADDER_MIGRATION_META_RS:-$ROOT/crates/ai-memory-store-sqlite/src/storage/migration_meta.rs}"
     if [[ ! -f "$meta_rs" ]]; then
         echo "❌ migration-ladder: RULE (g) migration-metadata matrix not found: $meta_rs" >&2
         violations=$((violations + 1))
@@ -974,7 +974,7 @@ run_gate() {
                     continue
                 fi
                 if ! array_contains "$ga" "${g_metas[@]}"; then
-                    echo "❌ migration-ladder: RULE (g) sqlite ladder arm v$ga has NO row in MIGRATION_LADDER (src/storage/migration_meta.rs). Its reversibility / data-loss / idempotency contract is operator-facing truth and is the input to every rollback plan — add the row, DERIVED from the arm's SQL, never guessed." >&2
+                    echo "❌ migration-ladder: RULE (g) sqlite ladder arm v$ga has NO row in MIGRATION_LADDER (crates/ai-memory-store-sqlite/src/storage/migration_meta.rs). Its reversibility / data-loss / idempotency contract is operator-facing truth and is the input to every rollback plan — add the row, DERIVED from the arm's SQL, never guessed." >&2
                     violations=$((violations + 1))
                 fi
             done
@@ -1013,7 +1013,7 @@ run_self_test() {
     trap 'rm -rf "$scratch"' RETURN
 
     local fail=0
-    local mig_rs_orig="$ROOT/src/storage/migrations.rs"
+    local mig_rs_orig="$ROOT/crates/ai-memory-store-sqlite/src/storage/migrations.rs"
     # CURRENT_SCHEMA_VERSION of the real tree — the #2198 escapes are phrased
     # against it, so resolve it dynamically (never hard-code the tip version).
     local csv
@@ -1157,8 +1157,8 @@ run_self_test() {
     # (f2) SQLITE — the same class on the other adapter (#1861's original
     #      shape): re-plant `idx_memories_cid` inside the bootstrap `SCHEMA`
     #      const. Proves rule (f) is not postgres-only.
-    local mig_schema_src="$ROOT/src/storage/migrations.rs"
-    [[ -f "$ROOT/src/storage/migrations/schema.rs" ]] && mig_schema_src="$ROOT/src/storage/migrations/schema.rs"
+    local mig_schema_src="$ROOT/crates/ai-memory-store-sqlite/src/storage/migrations.rs"
+    [[ -f "$ROOT/crates/ai-memory-store-sqlite/src/storage/migrations/schema.rs" ]] && mig_schema_src="$ROOT/crates/ai-memory-store-sqlite/src/storage/migrations/schema.rs"
     local mig_rs_f2="$scratch/migrations_cid_shape.rs"
     awk '{ print }
          /^CREATE INDEX IF NOT EXISTS idx_memories_tier ON memories\(tier\);$/ {
@@ -1184,7 +1184,7 @@ run_self_test() {
     # (g1) MISSING META ROW — delete the v43 row (the issue's headline row:
     #      the arm that irreversibly rewrites `memory_links.attest_level`).
     local meta_g1="$scratch/migration_meta_missing_row.rs"
-    grep -v '^[[:space:]]*meta(43,' "$ROOT/src/storage/migration_meta.rs" > "$meta_g1"
+    grep -v '^[[:space:]]*meta(43,' "$ROOT/crates/ai-memory-store-sqlite/src/storage/migration_meta.rs" > "$meta_g1"
     local out_g1
     if out_g1="$(LADDER_MIGRATION_META_RS="$meta_g1" run_gate 2>&1)"; then
         echo "  [g1] #3158 missing meta row: NOT CAUGHT (gate passed) — FAIL" >&2
@@ -1202,7 +1202,7 @@ run_self_test() {
     #      return v54's semantics, and the lockstep test unfailable.
     local meta_g2="$scratch/migration_meta_symbolic_tail.rs"
     sed -E "s/^([[:space:]]*)meta\\(${csv},/\\1meta(crate::storage::migrations::current_schema_version(),/" \
-        "$ROOT/src/storage/migration_meta.rs" > "$meta_g2"
+        "$ROOT/crates/ai-memory-store-sqlite/src/storage/migration_meta.rs" > "$meta_g2"
     local out_g2
     if out_g2="$(LADDER_MIGRATION_META_RS="$meta_g2" run_gate 2>&1)"; then
         echo "  [g2] #3158 symbolic tail key: NOT CAUGHT (gate passed) — FAIL" >&2

@@ -7,7 +7,7 @@
 //!
 //! Zero `rusqlite`/`sqlx` dependencies and zero process-global statics (test
 //! seams remain in `crate::durability::snapshot_fs::seam`, referenced only under
-//! `#[cfg(test)]`). Both `src/store/sal_snapshot_file.rs` and
+//! `#[cfg(any(test, feature = "test-support"))]`). Both `src/store/sal_snapshot_file.rs` and
 //! `src/storage/snapshot_file.rs` re-export these items so existing callers
 //! compile unchanged.
 
@@ -293,7 +293,7 @@ fn open_new_private(path: &Path) -> Result<std::fs::File> {
 
 /// The ONE `link(2)` call of the publish (the test seam sees every call).
 fn link_no_replace(staged: &Path, dest: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(injected) = crate::durability::snapshot_fs::seam::on_link(dest) {
         return Err(injected);
     }
@@ -450,7 +450,7 @@ pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
             crate::durability::snapshot_fs::seam::Step::DirSync,
             dir,
@@ -467,14 +467,14 @@ pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
 /// included, takes exactly the path a real one takes (#10265).
 #[cfg(unix)]
 fn fsync_dir_handle(handle: &std::fs::File, dir: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
         crate::durability::snapshot_fs::seam::Step::DirSync,
         dir,
     ) {
         return Err(injected);
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let _ = dir;
     handle.sync_all()
 }
@@ -560,7 +560,7 @@ impl NoFollowStage {
     /// The fsync fails.
     pub fn sync_file(&self) -> Result<()> {
         let res = {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             {
                 if let Some(injected) = crate::durability::snapshot_fs::seam::on_step(
                     crate::durability::snapshot_fs::seam::Step::FileSync,
@@ -571,7 +571,7 @@ impl NoFollowStage {
                     self.file.sync_all()
                 }
             }
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-support")))]
             {
                 self.file.sync_all()
             }
@@ -669,7 +669,7 @@ impl NoFollowStage {
             Ok(()) => {
                 // X-5: the file is published; a staging name that will not go
                 // away now is retried by Drop and never fails the publish.
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 crate::durability::snapshot_fs::seam::fire(
                     crate::durability::snapshot_fs::seam::Point::Linked,
                     &self.name.path,

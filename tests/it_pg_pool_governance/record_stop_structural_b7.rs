@@ -429,22 +429,22 @@ fn skip_path(rel: &str) -> bool {
         || rel.contains("/cli/")
         || rel.starts_with("src/federation/")
         || rel.starts_with("src/background/")
-        || rel.starts_with("src/confidence/")
+        || rel.starts_with("crates/ai-memory-store-sqlite/src/confidence/")
         || rel.starts_with("src/atomisation/")
-        || rel.starts_with("src/offload/")
-        || rel.starts_with("src/observations/")
+        || rel.starts_with("crates/ai-memory-store-sqlite/src/offload/")
+        || rel.starts_with("crates/ai-memory-store-sqlite/src/observations/")
         || rel.starts_with("src/portability/")
         // Phase 3A (#10749): pure SQLite helpers lifted out of portability/
         // and transcripts/ into storage/.
         || matches!(
-            rel.strip_prefix(concat!("src", "/storage/")),
+            rel.strip_prefix("crates/ai-memory-store-sqlite/src/storage/"),
             Some(
                 "portability_link_restore_sqlite.rs"
                     | "portability_sqlite.rs"
                     | "sqlite_transcripts.rs"
             )
         )
-        || rel.starts_with("src/erasure/")
+        || rel.starts_with("crates/ai-memory-store-sqlite/src/erasure/")
         || rel.starts_with("src/governance/")
         || rel.starts_with("src/handlers/")
         || rel.starts_with("src/transcripts/")
@@ -1800,16 +1800,10 @@ const B7_ALLOWLIST_UNMATCHED_LEGACY_ROWS_9414: usize = 15;
 #[test]
 fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src_root = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
+    let _src_root = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
     let mut files = Vec::new();
-    walk_rs(&src_root, &mut files);
-    if let Ok(entries) = fs::read_dir(root.join("crates")) {
-        for entry in entries.flatten() {
-            let crate_src = entry.path().join("src");
-            if crate_src.is_dir() {
-                walk_rs(&crate_src, &mut files);
-            }
-        }
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
+        walk_rs(&ws_src, &mut files);
     }
     let sources: Vec<(String, String)> = files
         .iter()
@@ -1978,18 +1972,19 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
     );
 
     let mut sqlite_src = String::new();
-    let mut storage_files: Vec<std::path::PathBuf> =
-        fs::read_dir(pathpin::pin_dir(root.join("src").join("storage")))
-            .expect("read storage dir")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.extension().is_some_and(|e| e == "rs")
-                    && !p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.ends_with("_tests.rs"))
-            })
-            .collect();
+    let mut storage_files: Vec<std::path::PathBuf> = fs::read_dir(pathpin::pin_dir(
+        root.join("crates/ai-memory-store-sqlite/src/storage"),
+    ))
+    .expect("read storage dir")
+    .filter_map(|e| e.ok().map(|e| e.path()))
+    .filter(|p| {
+        p.extension().is_some_and(|e| e == "rs")
+            && !p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("_tests.rs"))
+    })
+    .collect();
     storage_files.sort();
     for p in storage_files {
         sqlite_src.push_str(&fs::read_to_string(pathpin::pin_file(p)).expect("storage file"));
@@ -2146,8 +2141,10 @@ fn a_comment_ending_in_a_backslash_never_hides_a_writer_4148() {
 #[test]
 fn migrate_only_repair_is_not_public_4324() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src = fs::read_to_string(pathpin::pin_file(root.join("src/storage/embed_skip.rs")))
-        .expect("embed_skip.rs");
+    let src = fs::read_to_string(pathpin::pin_file(
+        root.join("crates/ai-memory-store-sqlite/src/storage/embed_skip.rs"),
+    ))
+    .expect("embed_skip.rs");
     let decl = src
         .lines()
         .find(|l| l.contains("fn repair_sqlite_after_trigger_gap"))
@@ -2179,18 +2176,10 @@ fn mentions_bare_ident(line: &str, name: &str) -> bool {
 #[test]
 fn repair_call_sites_are_migrate_only_4324() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let _src_root = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
     let mut files = Vec::new();
-    walk_rs(
-        &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
-        &mut files,
-    );
-    if let Ok(entries) = fs::read_dir(root.join("crates")) {
-        for entry in entries.flatten() {
-            let crate_src = entry.path().join("src");
-            if crate_src.is_dir() {
-                walk_rs(&crate_src, &mut files);
-            }
-        }
+    for ws_src in ai_memory::workspace_paths::workspace_source_roots(root) {
+        walk_rs(&ws_src, &mut files);
     }
     let mut sites: Vec<String> = Vec::new();
     for f in &files {
@@ -2211,7 +2200,7 @@ fn repair_call_sites_are_migrate_only_4324() {
     }
     let outside: Vec<&String> = sites
         .iter()
-        .filter(|s| !s.starts_with("src/storage/migrations.rs:"))
+        .filter(|s| !s.starts_with("crates/ai-memory-store-sqlite/src/storage/migrations.rs:"))
         .collect();
     assert!(
         outside.is_empty(),
@@ -3273,7 +3262,10 @@ const B7_ALLOWLIST_ROW_COUNT_9414: usize = 99;
 /// #9414 — rows the ruling accepted only with a reason citing the filed
 /// product change that removes them.
 const B7_RULED_ALLOWLIST_ROWS_9414: &[(&str, &str)] = &[
-    ("src/storage/embeddings_space.rs", "reown"),
+    (
+        "crates/ai-memory-store-sqlite/src/storage/embeddings_space.rs",
+        "reown",
+    ),
     (
         "crates/ai-memory-store-postgres/src/postgres/reown_3124.rs",
         "reown_pg",

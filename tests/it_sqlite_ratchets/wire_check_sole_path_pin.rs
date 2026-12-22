@@ -84,7 +84,7 @@ fn governance_pre_write_oncelock_present_in_storage() {
         helpers_body.contains("OnceLock"),
         "expected OnceLock declaration adjacent to GOVERNANCE_PRE_WRITE"
     );
-    let storage_body = src("src/storage/mod.rs");
+    let storage_body = src("crates/ai-memory-store-sqlite/src/storage/mod.rs");
     assert!(
         storage_body
             .contains("pub use crate::store::sal_types::governance_helpers::GOVERNANCE_PRE_WRITE;"),

@@ -123,7 +123,7 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("storage/forget_erase.rs", "forget_scrub_cid_genesis", 1),
     ("storage/federation_merge.rs", "overwrite_full_row_by_id", 1),
     ("storage/row_decode.rs", "reconcile_envelope_owner", 1),
-    ("storage/embeddings_space.rs", "reown", 1),
+    ("storage/embeddings_space.rs", "reown_in_tx", 1),
     (
         "storage/archive_restore.rs",
         "restore_archived_for_caller",
@@ -326,9 +326,11 @@ fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<(String, String), usize>) {
 
 #[test]
 fn raw_memories_write_sites_are_pinned_8341() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut actual = BTreeMap::new();
-    walk(&root, &root, &mut actual);
+    for root in ai_memory::workspace_paths::workspace_source_roots(manifest_dir) {
+        walk(&root, &root, &mut actual);
+    }
     let pinned: BTreeMap<(String, String), usize> = PINNED_WRITE_SITES_8341
         .iter()
         .map(|(f, l, n)| (((*f).to_string(), (*l).to_string()), *n))

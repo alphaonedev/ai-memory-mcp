@@ -68,7 +68,7 @@ fn fresh_schema_version_is_bounded_2555() {
 /// migration. Mirrors `crate::db::open(":memory:")` without going
 /// through the connection pragma setter — keeps the test focused
 /// on the migration ladder.
-pub(in crate::storage::migrations) fn fresh_db_via_migrate() -> Connection {
+pub(crate) fn fresh_db_via_migrate() -> Connection {
     let conn = open_in_memory_db().expect("in-memory db");
     conn.execute_batch(SCHEMA).expect("apply SCHEMA");
     // Force a fresh DB to claim it's at version 0 so the migrate
@@ -82,7 +82,7 @@ pub(in crate::storage::migrations) fn fresh_db_via_migrate() -> Connection {
     conn
 }
 
-pub(in crate::storage::migrations) fn current_version(conn: &Connection) -> i64 {
+pub(crate) fn current_version(conn: &Connection) -> i64 {
     conn.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
         .unwrap_or(0)
 }
@@ -156,7 +156,8 @@ fn current_schema_version_matches_module_docstring() {
     // for the `current value: N` marker so the literal lives in
     // exactly ONE place (the constant declaration above) and the
     // assertion is anchored to the rendered docstring.
-    let source = include_str!("../../migrations.rs");
+    let source =
+        include_str!("../../../../crates/ai-memory-store-sqlite/src/storage/migrations.rs");
     let marker = "current value: ";
     let pos = source
         .find(marker)
