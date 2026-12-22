@@ -207,6 +207,7 @@ pub fn checkpoint_root_memory_id(cp: &crate::models::Checkpoint) -> Option<Strin
 /// * unresolvable `--to` target.
 /// * substrate errors from [`crate::storage::swarm_rewind`] (root not found,
 ///   root already contained, record plane stopped, ...).
+///
 /// Typed error returned by [`handle_swarm_rewind_with_auto_freeze`].
 #[derive(Debug)]
 pub struct SwarmRewindError(pub String);

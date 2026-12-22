@@ -180,7 +180,7 @@ fn apply_kinds_filter(
 /// implementation with the recall/standard injection paths. This thin
 /// shim keeps existing call sites compiling without re-routing every
 /// invocation through `db::`.
-
+#[allow(clippy::too_many_arguments)]
 pub async fn handle_recall_with_pre_recall_hook(
     conn: &rusqlite::Connection,
     params: &Value,
@@ -250,16 +250,15 @@ pub async fn handle_recall_with_pre_recall_hook(
         namespace: ns,
         k: nk,
     } = outcome
+        && let Some(obj) = effective.as_object_mut()
     {
-        if let Some(obj) = effective.as_object_mut() {
-            obj.insert("context".to_string(), json!(q));
-            // Only inject `namespace` if the hook actually rewrote
-            // it (vs leaving the original empty-string default).
-            if !ns.is_empty() {
-                obj.insert("namespace".to_string(), json!(ns));
-            }
-            obj.insert("limit".to_string(), json!(u64::from(nk)));
+        obj.insert("context".to_string(), json!(q));
+        // Only inject `namespace` if the hook actually rewrote
+        // it (vs leaving the original empty-string default).
+        if !ns.is_empty() {
+            obj.insert("namespace".to_string(), json!(ns));
         }
+        obj.insert("limit".to_string(), json!(u64::from(nk)));
     }
 
     handle_recall_caller(

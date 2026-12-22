@@ -306,15 +306,15 @@ fn store_accepts_inline_metadata_agent_id() {
     assert_eq!(resp["agent_id"].as_str(), Some("ai:inline-claude"));
 }
 
-/// Drives the synthesis update target-not-found warning path
-/// (lines 624-628) — when the verdict references a candidate id
-/// that no longer exists in the recall set.
-///
-/// We can't directly stage that without an LLM mock — the only way
-/// is to inject a real wiremock-backed mock with a manufactured
-/// verdict. Skipping this for now; covered by the existing
-/// `tests/form_1_synthesis.rs` integration suite (multi-update path
-/// exercises the iter+filter+find pattern).
+// Drives the synthesis update target-not-found warning path
+// (lines 624-628) — when the verdict references a candidate id
+// that no longer exists in the recall set.
+//
+// We can't directly stage that without an LLM mock — the only way
+// is to inject a real wiremock-backed mock with a manufactured
+// verdict. Skipping this for now; covered by the existing
+// `tests/form_1_synthesis.rs` integration suite (multi-update path
+// exercises the iter+filter+find pattern).
 
 /// Drives the resolve_agent_id failure path (line 221 `?` map_err).
 /// resolve_agent_id rejects whitespace / control chars.

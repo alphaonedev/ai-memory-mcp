@@ -252,6 +252,7 @@ pub fn handle_capabilities_with_conn(
 /// MCP callers via `accept: "v3"`. The HTTP wire-up is deferred until
 /// A5 (which flips the default and threads the profile through
 /// `AppState`); A1 lights up the MCP dispatch path only.
+#[allow(clippy::too_many_arguments)]
 pub fn handle_capabilities_with_conn_v3(
     tier_config: &TierConfig,
     resolved_models: &ResolvedModels,

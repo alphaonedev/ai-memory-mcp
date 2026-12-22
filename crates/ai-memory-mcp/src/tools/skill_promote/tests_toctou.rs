@@ -43,7 +43,7 @@ fn toctou_mid_read_seal_refuses_promote_with_zero_skill_rows_10178() {
     for seal_source in [false, true] {
         let (conn, _dir) = open_db();
         let obs_id = insert_observation(&conn, "source", "ns");
-        let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
+        let refl_id = make_reflection(&conn, std::slice::from_ref(&obs_id), "ns");
         let victim_id = if seal_source {
             obs_id.clone()
         } else {
@@ -107,7 +107,7 @@ fn toctou_pre_commit_seal_refuses_promote_with_zero_skill_rows_10182() {
     for seal_source in [false, true] {
         let (conn, _dir) = open_db();
         let obs_id = insert_observation(&conn, "source", "ns");
-        let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
+        let refl_id = make_reflection(&conn, std::slice::from_ref(&obs_id), "ns");
         let victim_id = if seal_source {
             obs_id.clone()
         } else {
@@ -208,7 +208,7 @@ fn toctou_identity_and_version_mismatch_refuse_promote_10180_10181() {
     {
         let (conn, _dir) = open_db();
         let obs_id = insert_observation(&conn, "source", "ns");
-        let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
+        let refl_id = make_reflection(&conn, std::slice::from_ref(&obs_id), "ns");
         let other_id = make_reflection(&conn, &[obs_id], "ns-other");
         let params = sjson!({
             "reflection_id": refl_id,
@@ -304,7 +304,7 @@ fn toctou_pre_commit_unsealed_hide_or_lifecycle_change_refuses_not_found_10182()
     ] {
         let (conn, _dir) = open_db();
         let obs_id = insert_observation(&conn, "source", "ns");
-        let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
+        let refl_id = make_reflection(&conn, std::slice::from_ref(&obs_id), "ns");
         conn.execute(
             "UPDATE memories SET metadata = ?1 WHERE id IN (?2, ?3)",
             rusqlite::params![
@@ -383,7 +383,7 @@ fn toctou_pre_commit_newly_linked_hidden_unsealed_source_matches_sealed_10182() 
         let (conn, _dir) = open_db();
         let obs_id = insert_observation(&conn, "source-1", "ns");
         let hidden_src = insert_observation(&conn, "source-2-hidden", "ns");
-        let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
+        let refl_id = make_reflection(&conn, std::slice::from_ref(&obs_id), "ns");
         conn.execute(
             "UPDATE memories SET metadata = ?1 WHERE id IN (?2, ?3)",
             rusqlite::params![
@@ -456,7 +456,7 @@ fn toctou_pre_commit_scope_narrowing_without_version_bump_refuses_10182() {
     for narrow_source in [false, true] {
         let (conn, _dir) = open_db();
         let obs_id = insert_observation(&conn, "source", "ns");
-        let refl_id = make_reflection(&conn, &[obs_id.clone()], "ns");
+        let refl_id = make_reflection(&conn, std::slice::from_ref(&obs_id), "ns");
         conn.execute(
             "UPDATE memories SET metadata = ?1 WHERE id IN (?2, ?3)",
             rusqlite::params![

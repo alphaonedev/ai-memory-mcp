@@ -450,24 +450,23 @@ pub fn handle_skill_delete(
                  WHERE namespace = ?1 AND name = ?2",
             )
             .map_err(|e| crate::error_text::mcp_foreign_err("skill_delete prepare", e))?;
-        let out = stmt
-            .query_map(params![namespace, name], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Vec<u8>>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            })
-            .map_err(|e| crate::error_text::mcp_foreign_err("skill_delete query", e))?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| crate::error_text::mcp_foreign_err("skill_delete row", e))?;
-        out
+
+        stmt.query_map(params![namespace, name], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(|e| crate::error_text::mcp_foreign_err("skill_delete query", e))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| crate::error_text::mcp_foreign_err("skill_delete row", e))?
     };
 
     if rows.is_empty() {
         // Idempotent: unknown lineage → SKILL_NOT_FOUND (404 on HTTP).
-        return Err(crate::errors::msg::skill_not_found(&format!(
+        return Err(crate::errors::msg::skill_not_found(format!(
             "{namespace}/{name}"
         )));
     }

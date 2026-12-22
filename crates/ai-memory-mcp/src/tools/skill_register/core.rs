@@ -49,12 +49,12 @@ pub(crate) fn validate_parameters_schema(schema: &Value) -> anyhow::Result<()> {
         .as_object()
         .ok_or_else(|| crate::errors::invalid_input("parameters_schema must be a JSON object"))?;
 
-    if let Some(ty) = obj.get("type") {
-        if ty.as_str() != Some("object") {
-            return Err(crate::errors::invalid_input(format!(
-                "parameters_schema.type must be \"object\" when present: got {ty}"
-            )));
-        }
+    if let Some(ty) = obj.get("type")
+        && ty.as_str() != Some("object")
+    {
+        return Err(crate::errors::invalid_input(format!(
+            "parameters_schema.type must be \"object\" when present: got {ty}"
+        )));
     }
 
     let properties = match obj.get(field_names::PROPERTIES) {
@@ -276,11 +276,7 @@ where
         if let Some(kp) = active_keypair {
             use ed25519_dalek::Signer as _;
             let sig = kp.private.as_ref().map(|sk| {
-                let signing_key = ed25519_dalek::SigningKey::from_bytes(
-                    sk.as_bytes()
-                        .try_into()
-                        .expect("ed25519 signing key is always 32 bytes"),
-                );
+                let signing_key = ed25519_dalek::SigningKey::from_bytes(sk.as_bytes());
                 signing_key.sign(&digest).to_bytes().to_vec()
             });
             // #8834 (security M1 b) — the signer is stored only beside a

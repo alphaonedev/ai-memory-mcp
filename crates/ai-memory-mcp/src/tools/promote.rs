@@ -126,17 +126,17 @@ pub(super) fn handle_promote(
     // (`resolve_read_visibility_caller`, env-only) so it fires ONLY when
     // `AI_MEMORY_AGENT_ID` is set (multi-tenant opt-in); single-operator
     // trust-all default byte-unchanged. `allow_inbox = false`.
-    if let Some(caller) = crate::identity::resolve_read_visibility_caller() {
-        if !crate::identity::owner_stamp::caller_owns_for_mutation(
+    if let Some(caller) = crate::identity::resolve_read_visibility_caller()
+        && !crate::identity::owner_stamp::caller_owns_for_mutation(
             &target,
             &caller,
             false,
             crate::identity::owner_stamp::MutationSite::sqlite(
                 crate::identity::owner_stamp::funnel::PROMOTE,
             ),
-        ) {
-            return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
-        }
+        )
+    {
+        return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
     }
 
     // #3202 Fable HIGH (2) — destination Store-class gate FIRST so a

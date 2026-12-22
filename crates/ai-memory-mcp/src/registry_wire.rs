@@ -191,6 +191,7 @@ pub(crate) fn families_overview(profile: &crate::profile::Profile) -> Value {
 /// - Unknown family → `Err` with diagnostic listing valid families.
 /// - Empty family name → `Err`.
 /// - Allowlist deny → `Err` with structured reason.
+///
 /// #3818 — `tracing` target for the capability-expansion audit gate.
 const CAPABILITIES_TRACE_TARGET: &str = "mcp.capabilities";
 
@@ -681,7 +682,7 @@ pub fn tool_definitions_for_profile_verbose(profile: &crate::profile::Profile) -
 /// - The full `inputSchema` shape (`type`, `enum`, `default`,
 ///   `minimum`, `maximum`, `required`, `items`) so callers can still
 ///   construct valid argument objects without a verbose drilldown.
-pub(crate) fn strip_docs_from_tools(tools: &mut Vec<Value>) {
+pub(crate) fn strip_docs_from_tools(tools: &mut [Value]) {
     for tool in tools.iter_mut() {
         let Some(obj) = tool.as_object_mut() else {
             continue;

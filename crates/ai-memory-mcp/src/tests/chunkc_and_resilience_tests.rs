@@ -903,18 +903,20 @@ fn dispatch_survives_a_simulated_tool_panic_3384() {
 /// drain ceiling so the overrun-then-drain sequence stays bounded.
 #[test]
 fn mcp_line_length_cap_1249_const_invariants() {
-    assert!(
-        crate::MCP_MAX_LINE_BYTES > 1_000_000,
-        "16 MiB cap must comfortably exceed largest realistic MCP request"
-    );
-    assert!(
-        crate::MCP_MAX_DRAIN_BYTES > crate::MCP_MAX_LINE_BYTES,
-        "drain ceiling must exceed line cap so overrun handling can drain to next \\n"
-    );
-    assert!(
-        crate::MCP_MAX_LINE_BYTES <= 64 * 1024 * 1024,
-        "16 MiB upper bound — bigger caps make OOM-vector peers viable again"
-    );
+    const {
+        assert!(
+            crate::MCP_MAX_LINE_BYTES > 1_000_000,
+            "16 MiB cap must comfortably exceed largest realistic MCP request"
+        );
+        assert!(
+            crate::MCP_MAX_DRAIN_BYTES > crate::MCP_MAX_LINE_BYTES,
+            "drain ceiling must exceed line cap so overrun handling can drain to next \\n"
+        );
+        assert!(
+            crate::MCP_MAX_LINE_BYTES <= 64 * 1024 * 1024,
+            "16 MiB upper bound — bigger caps make OOM-vector peers viable again"
+        );
+    }
 }
 
 /// The `Read::take(N+1)` + `BufRead::read_until('\n', &mut buf)`

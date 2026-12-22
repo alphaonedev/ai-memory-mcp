@@ -234,12 +234,12 @@ pub fn parse_reflect_input(
     let caller_depth: Option<i64> = params
         .get(param_names::DEPTH)
         .and_then(serde_json::Value::as_i64);
-    if let Some(d) = caller_depth {
-        if d < 0 {
-            return Err(format!(
-                "CALLER_DEPTH_MISMATCH: depth must be a non-negative integer (got depth={d})"
-            ));
-        }
+    if let Some(d) = caller_depth
+        && d < 0
+    {
+        return Err(format!(
+            "CALLER_DEPTH_MISMATCH: depth must be a non-negative integer (got depth={d})"
+        ));
     }
     // NHI: resolve agent_id via the same precedence chain memory_store
     // uses, so the reflection memory's `metadata.agent_id` is consistent

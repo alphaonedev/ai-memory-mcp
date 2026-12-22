@@ -82,11 +82,14 @@ fn mcp_dispatch_does_not_register_rule_mutation_tools() {
         "{}\n{}",
         std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/src/mcp/dispatch_wrappers.rs"
+            "/crates/ai-memory-mcp/src/dispatch_wrappers.rs"
         ))
         .expect("read mcp/dispatch_wrappers.rs"),
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/mcp/dispatch.rs"))
-            .expect("read mcp/dispatch.rs"),
+        std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/crates/ai-memory-mcp/src/dispatch.rs"
+        ))
+        .expect("read mcp/dispatch.rs"),
     );
 
     // The dispatch pattern is `"memory_rule_..." => handler(...)`.

@@ -443,12 +443,12 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     // `loopback_key_bootstrap::tests::refuses_symlink_at_key_path_or_key_dir`.
     ("crates/ai-memory-security/src/loopback_key_bootstrap.rs", 2),
     ("src/main.rs", 2),
-    ("src/mcp/shutdown.rs", 1),
-    ("src/mcp/tools/skill_export.rs", 3),
+    ("crates/ai-memory-mcp/src/shutdown.rs", 1),
+    ("crates/ai-memory-mcp/src/tools/skill_export.rs", 3),
     // #10378: the 3 sites are `std::fs::write` test fixtures inside
     // `#[cfg(test)] mod tests` (lines 299, 302, 402); 0 production raw writes.
     ("src/daemon_runtime/enterprise_posture/peer_pins.rs", 3),
-    ("src/mcp/tools/skill_register.rs", 8),
+    ("crates/ai-memory-mcp/src/tools/skill_register.rs", 8),
     ("src/mine.rs", 10),
     ("src/recover/in_tx_fault.rs", 1),
     ("src/recover/line_file.rs", 9),

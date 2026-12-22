@@ -482,7 +482,7 @@ fn export_in_root(
                     EXPORT_RESOURCE_PATH_REFUSED.to_owned(),
                 ));
             }
-            let res_file = resources_root.join(&res_path);
+            let res_file = resources_root.join(res_path);
             // Defense-in-depth: the lexical join MUST remain inside the
             // resources root. The component check above is the
             // load-bearing guard; this `starts_with` assertion catches

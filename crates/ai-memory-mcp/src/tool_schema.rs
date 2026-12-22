@@ -64,7 +64,7 @@ pub use crate::models::tool_names;
 /// macro and replaces its body with iteration over
 /// `registered_tools()`. D1.7 (#988) lands per-profile snapshot tests
 /// + the compile-time schema↔handler parity invariant. D1.8 (#989)
-/// updates the docs.
+///   updates the docs.
 ///
 /// During D1.1-D1.5 both surfaces coexist: the legacy `tool_definitions`
 /// macro still emits the full catalog on the wire, and per-tool

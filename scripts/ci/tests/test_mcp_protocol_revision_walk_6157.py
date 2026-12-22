@@ -20,7 +20,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-JSONRPC_RS = REPO / "src" / "mcp" / "jsonrpc.rs"
+JSONRPC_RS = REPO / "crates" / "ai-memory-mcp" / "src" / "jsonrpc.rs"
 DOCS_ROOT = REPO / "docs"
 SCRATCH_ROOT = REPO / ".local-runs"
 
@@ -37,14 +37,14 @@ SUPPORTED_RE = re.compile(
 
 
 def supported_revisions(jsonrpc_text: str) -> frozenset[str]:
-    """Read SUPPORTED_PROTOCOL_REVISIONS from src/mcp/jsonrpc.rs (fail closed)."""
+    """Read SUPPORTED_PROTOCOL_REVISIONS from crates/ai-memory-mcp/src/jsonrpc.rs (fail closed)."""
     newest_m = NEWEST_RE.search(jsonrpc_text)
     if not newest_m:
-        raise AssertionError("NEWEST_PROTOCOL_REVISION not found in src/mcp/jsonrpc.rs")
+        raise AssertionError("NEWEST_PROTOCOL_REVISION not found in crates/ai-memory-mcp/src/jsonrpc.rs")
     newest = newest_m.group(1)
     sup_m = SUPPORTED_RE.search(jsonrpc_text)
     if not sup_m:
-        raise AssertionError("SUPPORTED_PROTOCOL_REVISIONS not found in src/mcp/jsonrpc.rs")
+        raise AssertionError("SUPPORTED_PROTOCOL_REVISIONS not found in crates/ai-memory-mcp/src/jsonrpc.rs")
     revs: set[str] = set()
     for raw in sup_m.group(1).split(","):
         tok = raw.strip()

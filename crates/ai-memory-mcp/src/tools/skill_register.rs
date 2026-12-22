@@ -197,10 +197,10 @@ pub fn handle_skill_register_as(
     // a schema.
     //
     let mut metadata = manifest.metadata.clone();
-    if let Some(schema) = parameters_schema {
-        if let Value::Object(ref mut map) = metadata {
-            map.insert(field_names::PARAMETERS_SCHEMA.to_string(), schema.clone());
-        }
+    if let Some(schema) = parameters_schema
+        && let Value::Object(ref mut map) = metadata
+    {
+        map.insert(field_names::PARAMETERS_SCHEMA.to_string(), schema.clone());
     }
     // #8832 (code MEDIUM 2; 3-agent vote (71472661) B 3-0, B-8) — a key in
     // the substrate-reserved `_` namespace is never accepted from the caller,
@@ -623,11 +623,11 @@ mod tests {
         // Unix even when CI is Linux-only.
         let paths: Vec<&str> = out.iter().map(|(p, _, _)| p.as_str()).collect();
         assert!(
-            paths.iter().any(|p| *p == "a/f1.txt"),
+            paths.contains(&"a/f1.txt"),
             "expected exact path 'a/f1.txt'; got {paths:?}"
         );
         assert!(
-            paths.iter().any(|p| *p == "b/c/f2.txt"),
+            paths.contains(&"b/c/f2.txt"),
             "expected exact path 'b/c/f2.txt'; got {paths:?}"
         );
         assert!(

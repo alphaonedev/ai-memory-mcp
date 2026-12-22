@@ -65,7 +65,7 @@ const CONSOLE_SUBSCRIBER_SURFACES: &[(&str, &str)] = &[
     ),
     ("src/cli/sync.rs", "sync-daemon"),
     (
-        "src/mcp/server.rs",
+        "crates/ai-memory-mcp/src/server.rs",
         "mcp stdio (stdout is the JSON-RPC channel)",
     ),
 ];

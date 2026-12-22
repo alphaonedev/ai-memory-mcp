@@ -63,8 +63,8 @@ use serde::Deserialize;
 ///
 /// The legacy hand-coded entry in [`crate::registry::tool_definitions`]
 /// omits the `description` field on most properties (only field names
-/// + types are declared). The schemars-derived schema mirrors that
-/// shape via the field naming alone.
+///   + types are declared). The schemars-derived schema mirrors that
+///     shape via the field naming alone.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[allow(dead_code)]
 pub struct RecallObservationsRequest {

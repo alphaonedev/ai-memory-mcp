@@ -216,7 +216,7 @@ pub fn handle_share(
         persona_version: source.persona_version,
         citations: source.citations.clone(),
         source_uri: source.source_uri.clone(),
-        source_span: source.source_span.clone(),
+        source_span: source.source_span,
         confidence_source: source.confidence_source,
         confidence_signals: source.confidence_signals.clone(),
         confidence_decayed_at: source.confidence_decayed_at.clone(),

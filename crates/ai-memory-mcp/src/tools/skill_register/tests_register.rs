@@ -65,7 +65,7 @@ fn register_error_text_closes_foreign_roots_8832() {
             anyhow::Error::new(std::io::Error::other(foreign.to_owned())),
         ] {
             let text = register_error_text(e);
-            assert_eq!(text, crate::error_text::DB_ERROR_TEXT, "foreign={foreign}");
+            assert_eq!(text, crate::error_text::DB_ERROR_TEXT, "input={foreign}");
             assert!(!text.contains(foreign), "foreign text leaked: {text}");
         }
     }

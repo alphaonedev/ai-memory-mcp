@@ -60,13 +60,14 @@ fn a_test_looking_name_alone_is_production_4198() {
         .map(|(r, _)| r)
         .filter(|r| r.rsplit('/').next().is_some_and(|f| f.contains("test")))
         .collect();
-    // src/mcp/dispatch_test_hook.rs is production per #4054; if it exists it
+    // crates/ai-memory-mcp/src/dispatch_test_hook.rs is production per #4054; if it exists it
     // must be in the view.
-    if std::path::Path::new(&root().join("src/mcp/dispatch_test_hook.rs")).exists() {
+    if std::path::Path::new(&root().join("crates/ai-memory-mcp/src/dispatch_test_hook.rs")).exists()
+    {
         assert!(
             test_named
                 .iter()
-                .any(|r| r.as_str() == "src/mcp/dispatch_test_hook.rs"),
+                .any(|r| r.as_str() == "crates/ai-memory-mcp/src/dispatch_test_hook.rs"),
             "dispatch_test_hook.rs is production (#4054): {test_named:?}"
         );
     }
@@ -111,10 +112,10 @@ fn every_parent_declared_test_module_in_src_is_test_only_4198() {
     for rel in [
         // #[cfg(test)] + #[path]
         "src/handlers/tests.rs",
-        "src/mcp/tools/store/tests.rs",
+        "crates/ai-memory-mcp/src/tools/store/tests.rs",
         "src/daemon_runtime_shutdown_tests.rs",
-        "src/mcp/tools/d1_4_985_helpers.rs",
-        "src/mcp/tools/routine/freeze_3616.rs",
+        "crates/ai-memory-mcp/src/tools/d1_4_985_helpers.rs",
+        "crates/ai-memory-mcp/src/tools/routine/freeze_3616.rs",
         // declared inside an inline #[cfg(test)] mod tests
         "src/cli/backup/tests/publish_3550.rs",
         "src/cli/backup/tests/signed_manifest_3199.rs",
@@ -130,9 +131,9 @@ fn every_parent_declared_test_module_in_src_is_test_only_4198() {
             "{rel} is test-only and must not be production"
         );
     }
-    // A production #[path] module is still production (src/mcp/mod.rs loads
+    // A production #[path] module is still production (crates/ai-memory-mcp/src/lib.rs loads
     // the tool modules through #[path]).
-    assert!(prod.contains("src/mcp/tools/action.rs"));
+    assert!(prod.contains("crates/ai-memory-mcp/src/tools/action.rs"));
 }
 
 /// The module graph on synthetic trees: #[path] under cfg(test), children

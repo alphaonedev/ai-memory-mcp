@@ -84,7 +84,7 @@ pub(super) fn action_create(
         conn,
         crate::coordination_audit::ACTION_CREATE,
         actor,
-        &[&id, &action.kind, "create"],
+        &[id, &action.kind, "create"],
     );
 
     Ok(json!({

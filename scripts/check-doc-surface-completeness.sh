@@ -387,7 +387,9 @@ FROZEN = re.compile(
     r"^docs/(v0\.|internal/|audit/|rfc/|adr|BASELINE|"
     r"v1\.0\.0/perfect-endpoint-assessment/)")
 
-MCP_DIR = "src/mcp"
+MCP_DIR = "crates/ai-memory-mcp/src"
+if not os.path.isdir(os.path.join(root, MCP_DIR)):
+    MCP_DIR = "src" + "/mcp"
 tn_src = read(os.path.join("src", "models", "tool_names.rs"))
 tools = []
 if tn_src:

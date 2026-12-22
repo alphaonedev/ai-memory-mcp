@@ -58,6 +58,7 @@ fn resolve_consolidate_sources(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_consolidate(
     conn: &rusqlite::Connection,
     db_path: &Path,
@@ -197,15 +198,15 @@ pub(super) fn handle_consolidate(
     let consolidate_quota_op = crate::quotas::QuotaOp::Memory {
         bytes: i64::try_from(title.len() + summary.len()).unwrap_or(i64::MAX),
     };
-    if !consolidator_agent_id.is_empty() {
-        if let Err(e) = crate::storage::quotas_sqlite::check_and_record(
+    if !consolidator_agent_id.is_empty()
+        && let Err(e) = crate::storage::quotas_sqlite::check_and_record(
             conn,
             &consolidator_agent_id,
             namespace,
             consolidate_quota_op,
-        ) {
-            return Err(crate::error_text::mcp_foreign_err("handle_consolidate", e));
-        }
+        )
+    {
+        return Err(crate::error_text::mcp_foreign_err("handle_consolidate", e));
     }
     // #2121 — `memory_consolidate` is a TENANT-facing authoring write (the
     // summary is verbatim caller content), so it never claims the
@@ -226,15 +227,15 @@ pub(super) fn handle_consolidate(
     ) {
         Ok(id) => id,
         Err(e) => {
-            if !consolidator_agent_id.is_empty() {
-                if let Err(re) = crate::quotas::refund_op(
+            if !consolidator_agent_id.is_empty()
+                && let Err(re) = crate::quotas::refund_op(
                     conn,
                     &consolidator_agent_id,
                     namespace,
                     consolidate_quota_op,
-                ) {
-                    crate::quotas::log_refund_op_failed(&consolidator_agent_id, &re);
-                }
+                )
+            {
+                crate::quotas::log_refund_op_failed(&consolidator_agent_id, &re);
             }
             return Err(crate::error_text::mcp_foreign_err("handle_consolidate", e));
         }

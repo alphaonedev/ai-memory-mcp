@@ -102,7 +102,6 @@ impl McpTool for VerifyTool {
 ///   `source_id`+`target_id`)
 /// - `link_id` shape doesn't match the composite form
 /// - link tuple does not exist in `memory_links`
-
 pub fn handle_verify(
     conn: &rusqlite::Connection,
     params: &Value,

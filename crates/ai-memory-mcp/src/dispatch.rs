@@ -403,17 +403,17 @@ pub(super) fn handle_request(
             // (defense-in-depth). Read-only tools stay live; everything
             // else (including a future write tool not yet listed) refuses
             // so a new tool cannot bypass the SSOT gates (ERRORS-09).
-            if !mcp_tool_is_read_only(tool_name) {
-                if let Err(e) = crate::storage::record_stop::gate_storage_conn(conn) {
-                    // #4400: the caller gets our own text only; the error's
-                    // foreign detail goes to the log.
-                    tracing::warn!(code = e.code(), detail = %e, "record-stop gate refused an MCP tool call");
-                    return err_response(
-                        id,
-                        jsonrpc::INTERNAL_ERROR,
-                        crate::storage::record_stop::caller_message(&e),
-                    );
-                }
+            if !mcp_tool_is_read_only(tool_name)
+                && let Err(e) = crate::storage::record_stop::gate_storage_conn(conn)
+            {
+                // #4400: the caller gets our own text only; the error's
+                // foreign detail goes to the log.
+                tracing::warn!(code = e.code(), detail = %e, "record-stop gate refused an MCP tool call");
+                return err_response(
+                    id,
+                    jsonrpc::INTERNAL_ERROR,
+                    crate::storage::record_stop::caller_message(&e),
+                );
             }
             let Some(dispatch) = lookup_dispatch(tool_name) else {
                 // Ultrareview #349: unknown tool is a JSON-RPC 2.0

@@ -186,36 +186,35 @@ pub(super) fn evaluate_pre_write_gates(
             db::resolve_require_approval_above_depth(conn, ns).map_err(|e| {
                 crate::error_text::mcp_foreign_err(crate::storage::GOVERNANCE_POLICY_UNREADABLE, e)
             })?
+            && new_depth_u32 > threshold
         {
-            if new_depth_u32 > threshold {
-                let pending_id = db::queue_pending_action(
-                    conn,
-                    GovernedAction::Reflect,
-                    ns,
-                    None,
-                    &input.agent_id,
-                    &payload,
-                )
-                .map_err(|e| {
-                    map_reflect_error_to_wire_string(db::ReflectError::Database(e.to_string()))
-                })?;
-                crate::subscriptions::dispatch_approval_requested(conn, &pending_id, db_path);
-                tracing::info!(
-                    target: crate::storage::reflect::REFLECT_TRACE_TARGET,
-                    namespace = %ns,
-                    proposed_depth = new_depth_u32,
-                    require_approval_above_depth = threshold,
-                    "reflection requires approval"
-                );
-                return Ok(PreWriteGateOutcome::Pending(json!({
-                    "status": "pending",
-                    (field_names::PENDING_ID): pending_id,
-                    "reason": "governance requires approval for reflections above depth threshold",
-                    "action": REFLECT_ACTION,
-                    "namespace": ns,
-                    (field_names::PROPOSED_DEPTH): new_depth_u32,
-                })));
-            }
+            let pending_id = db::queue_pending_action(
+                conn,
+                GovernedAction::Reflect,
+                ns,
+                None,
+                &input.agent_id,
+                &payload,
+            )
+            .map_err(|e| {
+                map_reflect_error_to_wire_string(db::ReflectError::Database(e.to_string()))
+            })?;
+            crate::subscriptions::dispatch_approval_requested(conn, &pending_id, db_path);
+            tracing::info!(
+                target: crate::storage::reflect::REFLECT_TRACE_TARGET,
+                namespace = %ns,
+                proposed_depth = new_depth_u32,
+                require_approval_above_depth = threshold,
+                "reflection requires approval"
+            );
+            return Ok(PreWriteGateOutcome::Pending(json!({
+                "status": "pending",
+                (field_names::PENDING_ID): pending_id,
+                "reason": "governance requires approval for reflections above depth threshold",
+                "action": REFLECT_ACTION,
+                "namespace": ns,
+                (field_names::PROPOSED_DEPTH): new_depth_u32,
+            })));
         }
     }
 

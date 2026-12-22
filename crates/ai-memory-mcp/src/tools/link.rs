@@ -214,15 +214,15 @@ pub(super) fn handle_link(
     // increment in a single atomic transaction. The check + record
     // pair was previously a TOCTOU window; `check_and_record` closes
     // it.
-    if let Some(ref aid) = link_agent_id {
-        if let Err(e) = crate::storage::quotas_sqlite::check_and_record(
+    if let Some(ref aid) = link_agent_id
+        && let Err(e) = crate::storage::quotas_sqlite::check_and_record(
             conn,
             aid,
             &link_namespace,
             crate::quotas::QuotaOp::Link,
-        ) {
-            return Err(crate::error_text::mcp_foreign_err("handle_link", e));
-        }
+        )
+    {
+        return Err(crate::error_text::mcp_foreign_err("handle_link", e));
     }
 
     // v0.7 H2 — sign with active keypair when present; falls through
@@ -237,15 +237,15 @@ pub(super) fn handle_link(
                 // failed downstream of the quota commit. Refund lands
                 // on the same `(agent_id, namespace)` row the
                 // check_and_record above incremented (v50, #1156).
-                if let Some(ref aid) = link_agent_id {
-                    if let Err(re) = crate::quotas::refund_op(
+                if let Some(ref aid) = link_agent_id
+                    && let Err(re) = crate::quotas::refund_op(
                         conn,
                         aid,
                         &link_namespace,
                         crate::quotas::QuotaOp::Link,
-                    ) {
-                        crate::quotas::log_refund_op_failed(aid, &re);
-                    }
+                    )
+                {
+                    crate::quotas::log_refund_op_failed(aid, &re);
                 }
                 return Err(crate::error_text::mcp_foreign_err("handle_link", e));
             }
@@ -340,10 +340,10 @@ pub(super) fn handle_get_links(
     // #3498: the anchor is explicit; other endpoints are ambient reads.
     let resolved = db::resolve_id(conn, id)
         .map_err(|e| crate::error_text::mcp_foreign_err(crate::error_text::site::RESOLVE_ID, e))?;
-    if let Some(mem) = resolved.as_ref() {
-        if !crate::visibility::is_readable_on_query(mem, caller, Some(&mem.namespace)) {
-            return Ok(json!({"links": [], "count": 0}));
-        }
+    if let Some(mem) = resolved.as_ref()
+        && !crate::visibility::is_readable_on_query(mem, caller, Some(&mem.namespace))
+    {
+        return Ok(json!({"links": [], "count": 0}));
     }
     let anchor = resolved.as_ref().map_or(id, |m| m.id.as_str());
     let mut links = db::get_links(conn, anchor)

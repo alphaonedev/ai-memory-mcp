@@ -384,7 +384,11 @@ def analyze(ROOT, ALLOWF='', VERBOSE=False, ONLY=None, DUMP_DERIVED=False):
         for hm in re.finditer(r'\bfrom_fn(?:_with_state)?\s*\(', t):
             for nm in _path_args(t, hm.end()-1):
                 HTTP_ROOTS.add(nm)
-    for p_mcp in sorted(p for p in files if _src_rel(p) in ('mcp/mod.rs', 'mcp/dispatch_wrappers.rs')):
+    for p_mcp in sorted(
+        p for p in files
+        if _src_rel(p) in ('mcp/mod.rs', 'mcp/dispatch_wrappers.rs')
+        or p in ('crates/ai-memory-mcp/src/lib.rs', 'crates/ai-memory-mcp/src/dispatch_wrappers.rs')
+    ):
         mcp = files[p_mcp]
         for hm in re.finditer(r'register_mcp_tool!\s*\(\s*[^,]+,\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)', mcp['text']):
             MCP_ROOTS.add(last_seg(hm.group(1)))

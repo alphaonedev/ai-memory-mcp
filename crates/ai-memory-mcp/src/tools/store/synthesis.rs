@@ -500,7 +500,7 @@ pub(super) fn apply_synthesis_updates_and_deletes(
         if content_changed {
             // #8907 — the one embed decision; `db::update` already cleared
             // the old vector in the same statement as the text change.
-            let text = crate::embeddings::embedding_document(&target.title, &merged_content);
+            let text = crate::embeddings::embedding_document(&target.title, merged_content);
             let (vector, status) = synthesis_reembed(conn, cand_id, embedder, &text);
             if status.is_degraded() && !embed_status.is_degraded() {
                 embed_status = status;
@@ -558,7 +558,7 @@ pub(super) fn apply_synthesis_updates_and_deletes(
         // stable per-target suffix so the provenance row claims a
         // distinct slot. The trailing ` (sup ⟶ <id>)` is a fixed
         // shape Form-1 telemetry can recognise.
-        provenance_row.title = format!("{} (sup ⟶ {})", mem.title, &target.id);
+        provenance_row.title = format!("{} (sup ⟶ {})", mem.title, target.id);
         match db::insert(conn, &provenance_row) {
             Ok(provenance_id) => {
                 // #10011 — the provenance row carries the incoming row's

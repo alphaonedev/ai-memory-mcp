@@ -276,17 +276,17 @@ pub(super) fn handle_delete(
     // non-owner erase any row addressed to it outside an inbox namespace
     // (pinned by recipient_gate_derived_from_namespace_3730). Mirrors the HTTP
     // delete-side gate and both SAL stores.
-    if let Some(caller) = crate::identity::resolve_read_visibility_caller() {
-        if !crate::identity::owner_stamp::caller_owns_for_mutation(
+    if let Some(caller) = crate::identity::resolve_read_visibility_caller()
+        && !crate::identity::owner_stamp::caller_owns_for_mutation(
             &target,
             &caller,
             crate::visibility::inbox_delete_retains(&target.namespace),
             crate::identity::owner_stamp::MutationSite::sqlite(
                 crate::identity::owner_stamp::funnel::DELETE,
             ),
-        ) {
-            return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
-        }
+        )
+    {
+        return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
     }
 
     // #3730 — retention policy by namespace (`inbox_delete_retains`): a

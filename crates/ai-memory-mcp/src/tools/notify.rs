@@ -164,12 +164,12 @@ pub(crate) fn handle_inbox_with_policy(
     // identity memory_notify stamps rather than disabling inbox access.
     let owner = match caller {
         Some(c) => {
-            if let Some(requested) = explicit {
-                if requested != c {
-                    return Err(format!(
-                        "agent_id mismatch: caller '{c}' may only read its own inbox"
-                    ));
-                }
+            if let Some(requested) = explicit
+                && requested != c
+            {
+                return Err(format!(
+                    "agent_id mismatch: caller '{c}' may only read its own inbox"
+                ));
             }
             c.to_string()
         }

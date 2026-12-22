@@ -300,7 +300,6 @@ mod issue_1589_tests {
 ///   "count": 3,
 ///   "memories": [<MemoryRow>, ...]
 /// }
-
 pub fn handle_load_family(
     conn: &rusqlite::Connection,
     params: &Value,

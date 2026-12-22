@@ -66,9 +66,18 @@ const GUARD: &str = "run_env_isolated_child_or_spawn(";
 /// (file, fn): capture helpers whose CALLERS must be isolated. A caller that
 /// is itself listed here is followed in turn (same file).
 const HELPERS: &[(&str, &str)] = &[
-    ("src/mcp/span_capture_4088_tests.rs", "run_with_capture"),
-    ("src/mcp/provider_echo_sinks_3648_tests.rs", "assert_sink"),
-    ("src/mcp/provider_echo_sinks_3648_tests.rs", "run_matrix"),
+    (
+        "crates/ai-memory-mcp/src/span_capture_4088_tests.rs",
+        "run_with_capture",
+    ),
+    (
+        "crates/ai-memory-mcp/src/provider_echo_sinks_3648_tests.rs",
+        "assert_sink",
+    ),
+    (
+        "crates/ai-memory-mcp/src/provider_echo_sinks_3648_tests.rs",
+        "run_matrix",
+    ),
     (
         "crates/ai-memory-engine/src/subscriptions/scan_failure_tests.rs",
         "captured",

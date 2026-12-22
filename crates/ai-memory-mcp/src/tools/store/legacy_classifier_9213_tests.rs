@@ -367,7 +367,7 @@ fn check_contradiction(row: &Row, rec: &Recorded, cell: &str) {
             }));
         }
     }
-    let expected = (!expected.is_empty()).then(|| Value::Array(expected));
+    let expected = (!expected.is_empty()).then_some(Value::Array(expected));
     assert_eq!(marker, expected, "{cell}");
 }
 

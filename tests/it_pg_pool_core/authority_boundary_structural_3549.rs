@@ -40,7 +40,7 @@
 //!    `src/identity/authority.rs`; no struct literal or `::new(` elsewhere.
 //! 5. **Read-funnel pin (ruling 2)** — `is_visible_to_caller` is no longer
 //!    `pub`, has NO production call site outside `src/visibility.rs`, and
-//!    every read-only MCP tool (the `src/mcp/read_only_tools.rs` table) has a
+//!    every read-only MCP tool (the `crates/ai-memory-mcp/src/read_only_tools.rs` table) has a
 //!    handler that calls `is_readable_on_query` or is allowlisted with a reason.
 //!
 //! The `detector_*` cases drive each parser over synthetic buffers so the
@@ -60,7 +60,7 @@ use std::path::{Path, PathBuf};
 #[allow(unused_imports)]
 use crate::cfg_test_modules;
 
-const MCP_DIR: &str = "src/mcp";
+const MCP_DIR: &str = "crates/ai-memory-mcp/src";
 const MCP_DISPATCH_WRAPPERS: &str = "dispatch_wrappers.rs";
 const MCP_DISPATCH: &str = "dispatch.rs";
 const LIB: &str = "src/lib.rs";
@@ -80,7 +80,7 @@ const CTX_STRUCT_FIELD: &str = "pub authority: &'a crate::identity::authority::A
 const ROUTER_FN: &str = "pub fn build_router_with_timeout(";
 const AUTHORITY_LAYER: &str = "handlers::authority::authority_layer,";
 const API_KEY_LAYER: &str = "handlers::api_key_auth,";
-const READ_ONLY_TOOLS: &str = "src/mcp/read_only_tools.rs";
+const READ_ONLY_TOOLS: &str = "crates/ai-memory-mcp/src/read_only_tools.rs";
 const READ_ONLY_FN: &str = "pub(crate) fn mcp_tool_is_read_only(name: &str) -> bool {";
 
 /// The env-re-derivation tokens a dispatch WRAPPER may no longer call: the
@@ -287,7 +287,7 @@ fn parse_route_consts(routes_src: &str) -> BTreeMap<String, String> {
     out
 }
 
-/// Tool names from `mcp_tool_is_read_only` (`src/mcp/read_only_tools.rs`),
+/// Tool names from `mcp_tool_is_read_only` (`crates/ai-memory-mcp/src/read_only_tools.rs`),
 /// lowercased (`memory_recall`).
 fn parse_read_only_tools(read_only_src: &str) -> BTreeSet<String> {
     let start = read_only_src
@@ -735,7 +735,7 @@ fn is_visible_to_caller_is_retired_as_a_public_predicate_3549() {
 }
 
 /// Resolve the handler file for a read-only tool by its `handle_<suffix>`
-/// definition under `src/mcp/tools/`.
+/// definition under `crates/ai-memory-mcp/src/tools/`.
 fn handler_file_for(tool: &str, tool_files: &[(String, String)]) -> Option<String> {
     let suffix = tool.strip_prefix("memory_").unwrap_or(tool);
     let needles = [
@@ -759,7 +759,7 @@ fn every_read_only_tool_calls_the_read_funnel_or_is_allowlisted_3549() {
     );
     let mut files = Vec::new();
     collect_rs(
-        &pathpin::pin_rs_root(root().join("src/mcp/tools"), 1),
+        &pathpin::pin_rs_root(root().join("crates/ai-memory-mcp/src/tools"), 1),
         &mut files,
     );
     let tool_files: Vec<(String, String)> = files

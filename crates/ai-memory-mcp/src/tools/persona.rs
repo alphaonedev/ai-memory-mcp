@@ -199,7 +199,7 @@ pub(crate) fn handle_persona_generate_inner(
         None => None,
         Some(v) if v.is_null() => None,
         Some(v) => match v.as_str() {
-            Some(s) if s.is_empty() => None,
+            Some("") => None,
             Some(s) => Some(s),
             None => {
                 return Err(anyhow::Error::msg("namespace must be a string or null"));

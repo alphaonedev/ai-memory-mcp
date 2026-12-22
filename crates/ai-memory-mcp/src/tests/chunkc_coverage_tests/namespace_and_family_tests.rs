@@ -331,6 +331,7 @@ fn chunkc_namespace_set_standard_non_object_metadata_becomes_object() {
 ///     walk path under home `/Users/fate`),
 ///  2. inserting a child namespace_meta row with parent NULL,
 ///  3. calling auto_register_path_hierarchy(child).
+///
 /// The walk must register the matching parent.
 #[test]
 fn chunkc_auto_register_path_hierarchy_finds_ancestor_parent() {

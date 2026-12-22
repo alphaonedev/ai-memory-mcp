@@ -6,17 +6,17 @@
 //! #881 (PR-4): the entry-point handler + dispatch. Per-stage logic
 //! lives in sibling sub-modules:
 //!
-//! * [`types`]             — shared leaf constants and `IncomingAttestation`
-//!                           re-seal helper.
-//! * [`validation`]        — `OnConflict` enum + client-default
-//!                           resolution.
-//! * [`transport`]         — MCP → HTTP federation forward bridge
-//!                           (`forward_to_http`, `forward_store_to_http`).
-//! * [`synthesis`]         — Form 1 batch-action synthesis call +
-//!                           verdict honouring (update / delete).
+//! * [`types`] — shared leaf constants and `IncomingAttestation`
+//!   re-seal helper.
+//! * [`validation`] — `OnConflict` enum + client-default
+//!   resolution.
+//! * [`transport`] — MCP → HTTP federation forward bridge
+//!   (`forward_to_http`, `forward_store_to_http`).
+//! * [`synthesis`] — Form 1 batch-action synthesis call +
+//!   verdict honouring (update / delete).
 //! * [`legacy_classifier`] — v0.6.x per-pair contradiction loop +
-//!                           post-store autonomy-hook metadata update.
-//! * [`embed`]             — source-embed pipeline + HNSW warm-up.
+//!   post-store autonomy-hook metadata update.
+//! * [`embed`] — source-embed pipeline + HNSW warm-up.
 //!
 //! Wire compatibility preserved verbatim. Every response field,
 //! error message, and tracing label is byte-identical to the

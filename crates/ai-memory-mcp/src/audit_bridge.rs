@@ -79,7 +79,7 @@ pub(super) fn audit_emit_for_mcp_dispatch(
 /// request `arguments` and the handshake-detected `mcp_client` name.
 /// Resolution order: explicit `arguments.agent_id` > `ai:<mcp_client>`
 /// > `"anonymous"`. Shared by the dispatch-level audit emitter and the
-/// L1 capture-nag observer so both key on the same identity.
+/// > L1 capture-nag observer so both key on the same identity.
 pub(super) fn resolve_mcp_agent_id(arguments: &Value, mcp_client: Option<&str>) -> String {
     arguments
         .get(param_names::AGENT_ID)

@@ -97,7 +97,6 @@ impl McpTool for PendingRejectTool {
 /// [`crate::subscriptions::list_dlq`] and applies the optional
 /// `limit` cap (default 100, max 1000) so an operator inspecting a
 /// runaway DLQ can't blow the response size budget. Family: `Power`.
-
 pub fn handle_subscription_dlq_list(
     conn: &rusqlite::Connection,
     params: &Value,

@@ -56,7 +56,6 @@ pub(super) enum Pending {
     Wait(AckMark),
 }
 
-#[must_use]
 pub(super) fn begin(req: &RpcRequest) -> Pending {
     if must_wait(req) {
         Pending::Wait(audit::ack_mark())

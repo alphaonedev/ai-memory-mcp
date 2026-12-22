@@ -10,11 +10,11 @@ use serde_json::{Value, json};
 /// substrate-side timestamps.
 ///
 /// - `"expired"` — `expires_at` is set and lies in the past.
-/// - `"stale"`   — no access recorded in the last 30 days (long-tier
-///                 rows that haven't been touched for a month).
-/// - `"warm"`    — has been accessed in the last 30 days.
-/// - `"fresh"`   — newly created OR `last_accessed_at == created_at`
-///                 (never touched, but young).
+/// - `"stale"` — no access recorded in the last 30 days (long-tier
+///   rows that haven't been touched for a month).
+/// - `"warm"` — has been accessed in the last 30 days.
+/// - `"fresh"` — newly created OR `last_accessed_at == created_at`
+///   (never touched, but young).
 ///
 /// Conservative defaults: a row with unparseable timestamps lands in
 /// `"warm"` (the substrate sees activity recently enough to surface
@@ -286,8 +286,7 @@ pub(crate) fn latest_link_attest_level_many(
     let mut best_by_id: std::collections::HashMap<String, AttestLevel> =
         std::collections::HashMap::new();
     for chunk in ids.chunks(CHUNK) {
-        let placeholders = std::iter::repeat("?")
-            .take(chunk.len())
+        let placeholders = std::iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(

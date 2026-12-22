@@ -22,7 +22,6 @@
 // (`shutdown.rs`, `stdio_guard.rs`) and unit-test `std::env` calls keep
 // explicit `// SAFETY:` comments with narrowly scoped `#[allow(unsafe_code)]`.
 #![deny(unsafe_code)]
-#![allow(clippy::pedantic, clippy::all)]
 #![deny(clippy::disallowed_methods)]
 
 // Shared L0/L1/L2/L3 constants re-exported under `crate::`.

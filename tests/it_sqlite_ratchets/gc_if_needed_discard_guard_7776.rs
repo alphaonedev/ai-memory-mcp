@@ -10,8 +10,10 @@ use std::path::Path;
 /// Sites fixed by PR #7775 (#3566), which owns them: one allowed offender per
 /// file (by count, so a NEW bare discard in these files still fails). Remove
 /// each entry when that PR lands on the chain.
-const FIXED_BY_PR_7775: [(&str, usize); 2] =
-    [("src/cli/recall.rs", 1), ("src/mcp/tools/recall.rs", 1)];
+const FIXED_BY_PR_7775: [(&str, usize); 2] = [
+    ("src/cli/recall.rs", 1),
+    ("crates/ai-memory-mcp/src/tools/recall.rs", 1),
+];
 
 const CALL: &str = "gc_if_needed(";
 const OBSERVED: [&str; 3] = ["if let Err(", "match ", "pub fn gc_if_needed("];

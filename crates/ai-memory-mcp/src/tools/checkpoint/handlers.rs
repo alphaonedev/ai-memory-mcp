@@ -98,11 +98,8 @@ pub fn handle_checkpoint_resolve(
     //                               signed instant on an epoch Accept; else `now`).
     //   - `external_attestation`  — Some((sig, enrolled_pubkey)) to store AFTER
     //                               the resolve on an epoch Accept; None otherwise.
-    let (resolve_keypair, resolve_at, external_attestation): (
-        Option<&AgentKeypair>,
-        i64,
-        Option<(Vec<u8>, Vec<u8>)>,
-    ) = if epoch_gate {
+    type ResolveParts<'a> = (Option<&'a AgentKeypair>, i64, Option<(Vec<u8>, Vec<u8>)>);
+    let (resolve_keypair, resolve_at, external_attestation): ResolveParts<'_> = if epoch_gate {
         let stored = stored.as_ref().expect("epoch_gate implies a stored row");
         // The operator's detached Ed25519 signature over the canonical
         // resolution (URL-safe base64). Absent / malformed → empty bytes, which

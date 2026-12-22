@@ -108,14 +108,14 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
         "operator CLI `export-forensic-bundle` writing ustar tarball to operator-chosen output path (crates/ai-memory-engine/src/forensic/bundle.rs:1448)",
     ),
     (
-        "src/mcp/shutdown.rs",
+        "crates/ai-memory-mcp/src/shutdown.rs",
         1,
-        "#[cfg(any(test, debug_assertions))] test-hold synchronization marker `entered`, compiled to no-op in release builds (src/mcp/shutdown.rs:557)",
+        "#[cfg(any(test, debug_assertions))] test-hold synchronization marker `entered`, compiled to no-op in release builds (crates/ai-memory-mcp/src/shutdown.rs:557)",
     ),
     (
-        "src/mcp/tools/skill_export.rs",
+        "crates/ai-memory-mcp/src/tools/skill_export.rs",
         2,
-        "operator/caller-requested skill export writing SKILL.md and resource files inside jailed export directory (src/mcp/tools/skill_export.rs:650,754)",
+        "operator/caller-requested skill export writing SKILL.md and resource files inside jailed export directory (crates/ai-memory-mcp/src/tools/skill_export.rs:650,754)",
     ),
 ];
 

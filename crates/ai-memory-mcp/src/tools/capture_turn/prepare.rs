@@ -182,7 +182,7 @@ pub(super) fn prepare_capture_turn_with_enrolled(
     //   both None → unsigned ("self_signed") capture path
     let canonical = format!(
         "{}\0{}\0{}\0{}",
-        &req.host_session_id, req.host_turn_index, &req.role, &req.content
+        req.host_session_id, req.host_turn_index, req.role, req.content
     );
     let sha_vec = {
         let mut hasher = Sha256::new();

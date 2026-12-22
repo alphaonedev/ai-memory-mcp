@@ -309,7 +309,8 @@ fn the_same_store_without_a_curator_reports_skipped_no_curator_2985() {
     // permanently absent from the vector index with no MCP-stdio
     // backfill sweep to heal it.
     let hook = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp/tools/store/mod.rs"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/ai-memory-mcp/src/tools/store/mod.rs"),
     )
     .expect("read store handler");
     assert!(

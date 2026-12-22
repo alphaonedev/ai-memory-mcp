@@ -131,6 +131,23 @@ impl McpTool for AutoTagTool {
     }
 }
 
+/// Test entry point for the isolated auto-tag envelope suite (#3381/#3523).
+/// Forwards to the production handler without changing caller or control flow.
+/// Absent from builds without `test` or `test-support`.
+///
+/// # Errors
+/// Returns the production handler's validation, visibility, governance or model error.
+#[cfg(any(test, feature = "test-support"))]
+pub fn handle_auto_tag_for_tests(
+    conn: &rusqlite::Connection,
+    llm: Option<&OllamaClient>,
+    params: &Value,
+    caller: Option<&str>,
+    mcp_client: Option<&str>,
+) -> Result<Value, String> {
+    handle_auto_tag(conn, llm, params, caller, mcp_client)
+}
+
 #[cfg(test)]
 mod d1_5_986_tests {
     //! D1.5 (#986) — schema parity for `memory_auto_tag`.
@@ -152,21 +169,4 @@ mod d1_5_986_tests {
         assert_eq!(AutoTagTool::name(), "memory_auto_tag");
         assert_eq!(AutoTagTool::family(), "power");
     }
-}
-
-/// Test entry point for the isolated auto-tag envelope suite (#3381/#3523).
-/// Forwards to the production handler without changing caller or control flow.
-/// Absent from builds without `test` or `test-support`.
-///
-/// # Errors
-/// Returns the production handler's validation, visibility, governance or model error.
-#[cfg(any(test, feature = "test-support"))]
-pub fn handle_auto_tag_for_tests(
-    conn: &rusqlite::Connection,
-    llm: Option<&OllamaClient>,
-    params: &Value,
-    caller: Option<&str>,
-    mcp_client: Option<&str>,
-) -> Result<Value, String> {
-    handle_auto_tag(conn, llm, params, caller, mcp_client)
 }

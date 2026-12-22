@@ -66,7 +66,6 @@ impl McpTool for FindPathsTool {
 /// installed, recursive CTE otherwise). The wire shape is identical
 /// across backends: `paths` is a list of id chains where each chain
 /// has `source_id` first and `target_id` last.
-
 pub fn handle_find_paths(
     conn: &rusqlite::Connection,
     params: &Value,

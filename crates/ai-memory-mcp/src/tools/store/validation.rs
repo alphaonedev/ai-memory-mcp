@@ -13,13 +13,13 @@ use crate::param_names;
 
 /// v0.6.3.1 P2 (G6) — `on_conflict` modes for `memory_store`.
 ///
-/// * `Error`   — refuse the write with a typed CONFLICT error. This is
-///               the new default for v2-aware clients.
-/// * `Merge`   — keep the v0.6.3 silent-merge upsert behaviour. Default
-///               for v1 / unknown clients to preserve backward
-///               compatibility.
+/// * `Error` — refuse the write with a typed CONFLICT error. This is
+///   the new default for v2-aware clients.
+/// * `Merge` — keep the v0.6.3 silent-merge upsert behaviour. Default
+///   for v1 / unknown clients to preserve backward
+///   compatibility.
 /// * `Version` — auto-suffix the title with `(2)`, `(3)`, ... to write
-///               a distinct row.
+///   a distinct row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnConflict {
     Error,

@@ -1732,7 +1732,7 @@ const MODULE_SIZE_CEILINGS: &[(&str, usize)] = &[
 ];
 
 /// Root directory for MCP submodule ceilings (pinned via `pathpin::pin_dir`).
-const MCP_ROOT: &str = "src/mcp";
+const MCP_ROOT: &str = "crates/ai-memory-mcp/src";
 
 /// Per-file ceilings under `MCP_ROOT`, pinned via `pathpin::pin_dir` +
 /// `pathpin::pin_file` so every Phase 3B extracted submodule stays bounded.

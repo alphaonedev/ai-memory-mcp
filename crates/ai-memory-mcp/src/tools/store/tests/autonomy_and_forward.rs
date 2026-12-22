@@ -621,7 +621,7 @@ async fn legacy_classifier_handles_no_and_error_responses() {
         resp_no.get("confirmed_contradictions").is_none()
             || resp_no["confirmed_contradictions"]
                 .as_array()
-                .map_or(true, std::vec::Vec::is_empty),
+                .is_none_or(std::vec::Vec::is_empty),
         "Ok(false) must NOT add the candidate to confirmed_contradictions, got: {resp_no}"
     );
 
@@ -705,7 +705,7 @@ async fn legacy_classifier_handles_no_and_error_responses() {
         resp_err.get("confirmed_contradictions").is_none()
             || resp_err["confirmed_contradictions"]
                 .as_array()
-                .map_or(true, std::vec::Vec::is_empty),
+                .is_none_or(std::vec::Vec::is_empty),
         "Err in detect_contradiction must NOT surface a confirmed_contradictions entry, got: {resp_err}"
     );
 }

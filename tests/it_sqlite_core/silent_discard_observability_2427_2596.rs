@@ -48,7 +48,7 @@ fn span_from(src: &str, needle: &str, end_marker: &str) -> String {
 /// the two indistinguishable, which is precisely what hid it.
 #[test]
 fn pre_event_gate_does_not_fold_modified_allow_into_allow_2427() {
-    let src = read_src("src/mcp/governance_gates.rs");
+    let src = read_src("crates/ai-memory-mcp/src/governance_gates.rs");
     let body = span_from(
         &src,
         "pub(crate) fn consult_pre_event_gate(",

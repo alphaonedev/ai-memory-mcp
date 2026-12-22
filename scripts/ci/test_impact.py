@@ -145,9 +145,9 @@ DOCS_ONLY_PATTERNS = ("docs/*", "*.md")
 # modules. Listed explicitly rather than via a recursive directory glob
 # because fnmatch `*` crosses `/` and would match leaf tool handlers under
 # MCP_DIR/tools/.
-MCP_DIR = "src/mcp"
+MCP_DIR = "crates/ai-memory-mcp/src"
 MCP_CORE_FILES = (
-    "mod.rs", "registry.rs", "profile.rs",
+    "lib.rs", "mod.rs", "registry.rs", "profile.rs",
     "tool_schema.rs", "registry_wire.rs",
     "protocol.rs", "audit_bridge.rs",
     "namespace_standard.rs", "governance_gates.rs",
@@ -183,6 +183,8 @@ FOUNDATIONAL_PATTERNS = (
     # MCP dispatch & core infrastructure surface (touches every MCP tool)
     *(f"{MCP_DIR}/{name}" for name in MCP_CORE_FILES),
     f"{MCP_DIR}/dispatch_wrappers/*",
+    *(f"{SRC_DIR}/mcp/{name}" for name in MCP_CORE_FILES if name != "lib.rs"),
+    f"{SRC_DIR}/mcp/dispatch_wrappers/*",
     # Core data model (every test depends on Memory shape)
     "src/models/memory.rs", "src/models/memory/*", "src/models/link.rs", "src/models/mod.rs",
     *(

@@ -117,7 +117,6 @@ impl McpTool for ReplayTool {
 /// `tests/i4_memory_replay_authz.rs` can drive the handler directly.
 /// Other handlers in this module remain private; the dispatcher is
 /// their sole caller.
-
 pub fn handle_replay(
     conn: &rusqlite::Connection,
     params: &Value,
@@ -179,12 +178,12 @@ pub fn handle_replay(
     // the legacy param/clientInfo resolution unchanged.
     let agent_id = match caller {
         Some(c) => {
-            if let Some(requested) = params[param_names::AGENT_ID].as_str() {
-                if requested != c {
-                    return Err(format!(
-                        "agent_id mismatch: caller '{c}' may only replay as itself"
-                    ));
-                }
+            if let Some(requested) = params[param_names::AGENT_ID].as_str()
+                && requested != c
+            {
+                return Err(format!(
+                    "agent_id mismatch: caller '{c}' may only replay as itself"
+                ));
             }
             c.to_string()
         }

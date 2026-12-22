@@ -207,6 +207,7 @@ fn issue_965_audit_handle_request_takes_plain_connection_ref() {
     // The function pointer type tells the audit story: first arg is
     // `&rusqlite::Connection`. Coercing the symbol into this
     // pointer type at compile time pins the invariant.
+    #[allow(clippy::type_complexity)]
     let _: fn(
         &rusqlite::Connection,
         &Path,
