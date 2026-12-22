@@ -395,9 +395,14 @@ def analyse(root):
     # (fail-closed: skip if multiple crates define the same `src/<rel>`).
     crate_by_src_rel = {}
     for rel in sorted(per_file):
-        m = re.match(r"^crates/[a-z0-9_-]+/(src/.+)$", rel)
+        m = re.match(r"^crates/([a-z0-9_-]+)/(src/.+)$", rel)
         if m:
-            crate_by_src_rel.setdefault(m.group(1), []).append(rel)
+            crate_by_src_rel.setdefault(m.group(2), []).append(rel)
+            if m.group(1) == "ai-memory-store-postgres" and re.match(
+                r"^src/postgres(?:[_./].*)?$", m.group(2)
+            ):
+                alias = "src/store/" + m.group(2)[len("src/"):]
+                crate_by_src_rel.setdefault(alias, []).append(rel)
     for src_rel, matches in crate_by_src_rel.items():
         if len(matches) != 1:
             continue
@@ -473,6 +478,10 @@ def analyse(root):
                     if target is not None:
                         if cited_file_exists(root, target):
                             continue
+                        if target.startswith("src/store/postgres"):
+                            pg_target = "crates/ai-memory-store-postgres/src/" + target[len("src/store/"):]
+                            if cited_file_exists(root, pg_target):
+                                continue
                         mapped = resolve_consolidated_test_path(target, test_exact_map, test_stem_to_bin)
                         if mapped is not None and cited_file_exists(root, mapped):
                             continue

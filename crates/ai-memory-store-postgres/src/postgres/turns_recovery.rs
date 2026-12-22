@@ -427,7 +427,7 @@ impl PostgresStore {
         // #7029 (H1) — test-only fault point between the memories INSERT and
         // the signed-event append. Returning here drops `tx` un-committed, so
         // sqlx rolls the whole unit of work back (memories, dedup, chain).
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if crate::test_hooks::fail_before_signed_commit_decision(&inserted_id) {
             return Err(StoreError::BackendUnavailable {
                 backend: "postgres".to_string(),

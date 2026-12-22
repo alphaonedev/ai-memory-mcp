@@ -333,28 +333,22 @@ mod inbox_contract_tests {
         assert_eq!(live_before, live_after);
         assert_eq!(archive_before, archive_after);
         let rows = store
-            .list(
-                &ctx,
-                &{
-            let mut __f = ai_memory_sal::Filter::default();
-            __f.namespace = Some(canonical.clone());
-            __f.limit = 100;
-            __f
-        },
-            )
+            .list(&ctx, &{
+                let mut __f = ai_memory_sal::Filter::default();
+                __f.namespace = Some(canonical.clone());
+                __f.limit = 100;
+                __f
+            })
             .await
             .unwrap();
         assert!(rows.iter().any(|m| m.id == live_id));
         let denied = store
-            .list(
-                &CallerContext::for_agent("ai:other-3401"),
-                &{
-            let mut __f = ai_memory_sal::Filter::default();
-            __f.namespace = Some(canonical.clone());
-            __f.limit = 100;
-            __f
-        },
-            )
+            .list(&CallerContext::for_agent("ai:other-3401"), &{
+                let mut __f = ai_memory_sal::Filter::default();
+                __f.namespace = Some(canonical.clone());
+                __f.limit = 100;
+                __f
+            })
             .await
             .unwrap();
         assert!(!denied.iter().any(|m| m.id == live_id));

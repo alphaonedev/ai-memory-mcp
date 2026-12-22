@@ -1116,7 +1116,7 @@ run_self_test() {
     #     migrate_v29_stamp) escapes the exact-name `fn migrate_vN(` dup regex.
     #     Caught by the numeric-version dup scan (b3).
     local dupg_e="$scratch/postgres_d2.rs"
-    cat "$ROOT/crates/ai-memory-store-postgres/src/postgres.rs" "$ROOT"/src/store/postgres/migrations_*.rs > "$dupg_e"
+    cat "$ROOT/crates/ai-memory-store-postgres/src/postgres.rs" "$ROOT"/crates/ai-memory-store-postgres/src/postgres/migrations_*.rs > "$dupg_e"
     printf '\nfn migrate_v%s_extra(conn: &SelfTestConn) -> SelfTestResult {\n    // name-variant duplicate of migrate_v%s (D2)\n    Ok(())\n}\n' "$csv" "$csv" >> "$dupg_e"
     local out_e
     if out_e="$(LADDER_POSTGRES_RS="$dupg_e" run_gate 2>&1)"; then
