@@ -115,6 +115,8 @@ pub(crate) fn validate_parameters_schema(schema: &Value) -> anyhow::Result<()> {
 /// hiccup, never a hard failure of the caller's read/write path.
 #[must_use]
 pub(crate) fn compute_skill_version(conn: &Connection, skill_id: &str) -> i64 {
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(skill_id.to_string());
     let mut version: i64 = 1;
     let mut current = skill_id.to_string();
     loop {
@@ -126,11 +128,11 @@ pub(crate) fn compute_skill_version(conn: &Connection, skill_id: &str) -> i64 {
             )
             .ok();
         match prev {
-            Some(p) => {
+            Some(p) if visited.insert(p.clone()) => {
                 version += 1;
                 current = p;
             }
-            None => break,
+            _ => break,
         }
     }
     version

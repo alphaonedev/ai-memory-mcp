@@ -170,6 +170,7 @@ pub mod persona;
 pub mod portability;
 pub mod recover;
 pub mod reload;
+pub mod skill_evolution;
 pub mod subscriptions;
 pub mod synthesis;
 pub mod transcripts;

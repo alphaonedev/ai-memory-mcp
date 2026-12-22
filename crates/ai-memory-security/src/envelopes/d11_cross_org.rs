@@ -1,0 +1,376 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! v1.1.0 `D11` (`CV-B4`, #10765) — cross-org sovereign export agreement
+//! canonical CBOR envelope.
+//!
+//! Security invariants:
+//! - Reuses [`crate::identity::cbor_array::encode`] with Appendix A.5 domain tag
+//!   [`CROSS_ORG_AGREEMENT_V1_DOMAIN`].
+//! - Carries `suite_tag` (advisory-only; enrolled [`SuiteId`] is sole authority
+//!   via [`verify_suite_binding`]).
+//! - Uses length-prefixed PQC-ready `pubkey` / `signature` byte slices.
+//! - Requires **dual distinct enrolled operators** (`op1.pubkey != op2.pubkey`,
+//!   both enrolled, both verified strictly, and agreement unexpired).
+//!
+//! Frozen positional array ([`CROSS_ORG_AGREEMENT_V1_ELEMENTS`] = 7):
+//! ```text
+//! [0] "ai-memory/cross-org-agreement/v1" (Appendix A.5 domain tag)
+//! [1] agreement_id                       (text)
+//! [2] origin_domain                      (text)
+//! [3] recipient_domain                   (text)
+//! [4] max_data_class                     (text: public|internal|confidential|restricted)
+//! [5] expires_at_epoch_secs              (uint)
+//! [6] suite_tag                          (uint; advisory only per §2.4)
+//! ```
+
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+
+use ai_memory_core::models::sovereign_class::ClassificationLevel;
+
+use crate::envelopes::decode::{CborReader, EnvelopeDecodeError};
+use crate::identity::cbor_array::{CROSS_ORG_AGREEMENT_V1_DOMAIN, CborItem, encode};
+use crate::identity::suite::{SuiteError, SuiteId, verify_suite_binding};
+
+/// Fixed element count for `ai-memory/cross-org-agreement/v1`.
+pub const CROSS_ORG_AGREEMENT_V1_ELEMENTS: usize = 7;
+
+/// Length-prefixed PQC-ready operator signature bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorSignature<'a> {
+    /// Enrolled operator suite tag (advisory wire carrier).
+    pub suite_tag: u64,
+    /// Raw operator public key bytes (32 bytes for Ed25519; variable for PQC).
+    pub pubkey: &'a [u8],
+    /// Raw signature bytes (64 bytes for Ed25519; variable for PQC).
+    pub signature: &'a [u8],
+}
+
+/// Enrolled operator entry authorized to co-sign `D11` agreements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnrolledOperator<'a> {
+    /// Authoritative enrolled suite (sole dispatch authority).
+    pub enrolled_suite: SuiteId,
+    /// Authoritative enrolled public key bytes.
+    pub pubkey: &'a [u8],
+}
+
+/// Borrowed encoder-facing `D11` cross-org agreement record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrossOrgAgreementV1<'a> {
+    /// Unique agreement identifier (`[1]`).
+    pub agreement_id: &'a str,
+    /// Origin org/trust domain (`[2]`).
+    pub origin_domain: &'a str,
+    /// Recipient org/trust domain (`[3]`).
+    pub recipient_domain: &'a str,
+    /// Maximum classification level allowed to cross (`[4]`).
+    pub max_data_class: ClassificationLevel,
+    /// Agreement expiration timestamp in Unix epoch seconds (`[5]`).
+    pub expires_at_epoch_secs: u64,
+    /// Advisory algorithm-suite tag (`[6]`).
+    pub suite_tag: u64,
+}
+
+/// Owned decoded `D11` cross-org agreement record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrossOrgAgreementRecord {
+    /// Unique agreement identifier.
+    pub agreement_id: String,
+    /// Origin org/trust domain.
+    pub origin_domain: String,
+    /// Recipient org/trust domain.
+    pub recipient_domain: String,
+    /// Maximum classification level allowed to cross.
+    pub max_data_class: ClassificationLevel,
+    /// Agreement expiration timestamp in Unix epoch seconds.
+    pub expires_at_epoch_secs: u64,
+    /// Advisory algorithm-suite tag.
+    pub suite_tag: u64,
+}
+
+impl CrossOrgAgreementRecord {
+    /// Borrow as [`CrossOrgAgreementV1`] for re-encoding or verification.
+    #[must_use]
+    pub fn as_signable(&self) -> CrossOrgAgreementV1<'_> {
+        CrossOrgAgreementV1 {
+            agreement_id: &self.agreement_id,
+            origin_domain: &self.origin_domain,
+            recipient_domain: &self.recipient_domain,
+            max_data_class: self.max_data_class,
+            expires_at_epoch_secs: self.expires_at_epoch_secs,
+            suite_tag: self.suite_tag,
+        }
+    }
+}
+
+/// Verification errors for `D11` cross-org agreements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrossOrgAgreementError {
+    /// Agreement expired at `now_epoch_secs`.
+    Expired,
+    /// Both signatures came from the same public key (dual distinct required).
+    DuplicateOperatorKey,
+    /// An operator key is not in the enrolled operator allowlist.
+    OperatorNotEnrolled,
+    /// Advisory `suite_tag` failed cross-check against enrolled [`SuiteId`].
+    Suite(SuiteError),
+    /// Public key length invalid for the enrolled suite.
+    MalformedPublicKey,
+    /// Signature length invalid for the enrolled suite.
+    MalformedSignature,
+    /// Strict signature verification failed.
+    SignatureInvalid,
+}
+
+impl CrossOrgAgreementError {
+    /// Stable machine-readable tag.
+    #[must_use]
+    pub fn tag(&self) -> &'static str {
+        match self {
+            Self::Expired => "cross_org_agreement_expired",
+            Self::DuplicateOperatorKey => "cross_org_agreement_duplicate_operator",
+            Self::OperatorNotEnrolled => "cross_org_agreement_operator_not_enrolled",
+            Self::Suite(e) => e.tag(),
+            Self::MalformedPublicKey => "cross_org_agreement_malformed_pubkey",
+            Self::MalformedSignature => "cross_org_agreement_malformed_signature",
+            Self::SignatureInvalid => "cross_org_agreement_signature_invalid",
+        }
+    }
+}
+
+impl From<SuiteError> for CrossOrgAgreementError {
+    fn from(e: SuiteError) -> Self {
+        Self::Suite(e)
+    }
+}
+
+impl std::fmt::Display for CrossOrgAgreementError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Suite(e) => write!(f, "{e}"),
+            other => f.write_str(other.tag()),
+        }
+    }
+}
+
+impl std::error::Error for CrossOrgAgreementError {}
+
+/// Encode a [`CrossOrgAgreementV1`] to canonical CBOR positional-array bytes.
+#[must_use]
+pub fn canonical_cbor_cross_org_agreement_v1(r: &CrossOrgAgreementV1<'_>) -> Vec<u8> {
+    let array = CborItem::Array(vec![
+        CborItem::Text(CROSS_ORG_AGREEMENT_V1_DOMAIN), // [0]
+        CborItem::Text(r.agreement_id),                // [1]
+        CborItem::Text(r.origin_domain),               // [2]
+        CborItem::Text(r.recipient_domain),            // [3]
+        CborItem::Text(r.max_data_class.as_str()),     // [4]
+        CborItem::Uint(r.expires_at_epoch_secs),       // [5]
+        CborItem::Uint(r.suite_tag),                   // [6]
+    ]);
+    debug_assert!(
+        matches!(&array, CborItem::Array(v) if v.len() == CROSS_ORG_AGREEMENT_V1_ELEMENTS),
+        "cross-org-agreement/v1 must encode exactly {CROSS_ORG_AGREEMENT_V1_ELEMENTS} elements",
+    );
+    encode(&array)
+}
+
+/// Structurally decode a `D11` `cross-org-agreement/v1` CBOR array.
+///
+/// # Errors
+/// Returns [`EnvelopeDecodeError`] on any profile, domain, type, or trailing-byte violation.
+pub fn decode_cross_org_agreement_v1(
+    bytes: &[u8],
+) -> Result<CrossOrgAgreementRecord, EnvelopeDecodeError> {
+    let mut r = CborReader::new(bytes);
+    r.expect_array(CROSS_ORG_AGREEMENT_V1_ELEMENTS)?;
+    r.expect_domain(CROSS_ORG_AGREEMENT_V1_DOMAIN)?;
+    let agreement_id = r.read_text()?;
+    let origin_domain = r.read_text()?;
+    let recipient_domain = r.read_text()?;
+    let class_str = r.read_text()?;
+    let max_data_class = ClassificationLevel::from_str_strict(&class_str)
+        .map_err(|_| EnvelopeDecodeError::UnknownClassification(class_str))?;
+    let expires_at_epoch_secs = r.read_uint()?;
+    let suite_tag = r.read_uint()?;
+    r.finish()?;
+    Ok(CrossOrgAgreementRecord {
+        agreement_id,
+        origin_domain,
+        recipient_domain,
+        max_data_class,
+        expires_at_epoch_secs,
+        suite_tag,
+    })
+}
+
+/// Produce a length-prefixed [`OperatorSignature`] over a `D11` agreement.
+#[must_use]
+pub fn sign_cross_org_agreement_v1(
+    signing_key: &SigningKey,
+    r: &CrossOrgAgreementV1<'_>,
+) -> [u8; ed25519_dalek::SIGNATURE_LENGTH] {
+    signing_key
+        .sign(&canonical_cbor_cross_org_agreement_v1(r))
+        .to_bytes()
+}
+
+fn verify_one_operator(
+    preimage: &[u8],
+    record_suite_tag: u64,
+    op: &OperatorSignature<'_>,
+    enrolled: &[EnrolledOperator<'_>],
+) -> Result<(), CrossOrgAgreementError> {
+    let entry = enrolled
+        .iter()
+        .find(|e| e.pubkey == op.pubkey)
+        .ok_or(CrossOrgAgreementError::OperatorNotEnrolled)?;
+    // Enrolled suite is sole authority; cross-check both record and op tags.
+    verify_suite_binding(entry.enrolled_suite, record_suite_tag)?;
+    verify_suite_binding(entry.enrolled_suite, op.suite_tag)?;
+    match entry.enrolled_suite {
+        SuiteId::Ed25519Sha256 => {
+            let pk_arr: [u8; ed25519_dalek::PUBLIC_KEY_LENGTH] = op
+                .pubkey
+                .try_into()
+                .map_err(|_| CrossOrgAgreementError::MalformedPublicKey)?;
+            let vk = VerifyingKey::from_bytes(&pk_arr)
+                .map_err(|_| CrossOrgAgreementError::MalformedPublicKey)?;
+            let sig_arr: [u8; ed25519_dalek::SIGNATURE_LENGTH] = op
+                .signature
+                .try_into()
+                .map_err(|_| CrossOrgAgreementError::MalformedSignature)?;
+            let sig = Signature::from_bytes(&sig_arr);
+            vk.verify_strict(preimage, &sig)
+                .map_err(|_| CrossOrgAgreementError::SignatureInvalid)
+        }
+    }
+}
+
+/// Verify a `D11` cross-org agreement signed by **dual distinct enrolled
+/// operators** (`CV-B4`, ratified `3-0`).
+///
+/// # Errors
+/// Returns [`CrossOrgAgreementError`] if expired, duplicate operator key,
+/// unenrolled operator, suite mismatch, malformed key/sig, or invalid sig.
+pub fn verify_cross_org_agreement_v1(
+    r: &CrossOrgAgreementV1<'_>,
+    op1: &OperatorSignature<'_>,
+    op2: &OperatorSignature<'_>,
+    enrolled: &[EnrolledOperator<'_>],
+    now_epoch_secs: u64,
+) -> Result<(), CrossOrgAgreementError> {
+    if now_epoch_secs >= r.expires_at_epoch_secs {
+        return Err(CrossOrgAgreementError::Expired);
+    }
+    if op1.pubkey.is_empty() || op1.pubkey == op2.pubkey {
+        return Err(CrossOrgAgreementError::DuplicateOperatorKey);
+    }
+    let preimage = canonical_cbor_cross_org_agreement_v1(r);
+    verify_one_operator(&preimage, r.suite_tag, op1, enrolled)?;
+    verify_one_operator(&preimage, r.suite_tag, op2, enrolled)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> CrossOrgAgreementV1<'static> {
+        CrossOrgAgreementV1 {
+            agreement_id: "agr-1",
+            origin_domain: "org:alpha",
+            recipient_domain: "org:beta",
+            max_data_class: ClassificationLevel::Confidential,
+            expires_at_epoch_secs: 1_900_000_000,
+            suite_tag: SuiteId::Ed25519Sha256.tag(),
+        }
+    }
+
+    #[test]
+    fn golden_vector_and_round_trip() {
+        let s = sample();
+        let enc = canonical_cbor_cross_org_agreement_v1(&s);
+        assert_eq!(
+            hex::encode(&enc),
+            concat!(
+                "87",
+                "782061692d6d656d6f72792f63726f73732d6f72672d61677265656d656e742f7631",
+                "656167722d31",
+                "696f72673a616c706861",
+                "686f72673a62657461",
+                "6c636f6e666964656e7469616c",
+                "1a713fb300",
+                "00"
+            )
+        );
+        assert_eq!(
+            decode_cross_org_agreement_v1(&enc).unwrap().as_signable(),
+            s
+        );
+    }
+
+    #[test]
+    fn requires_dual_distinct_enrolled_operators_and_unexpired() {
+        let sk1 = SigningKey::from_bytes(&[0x31; 32]);
+        let sk2 = SigningKey::from_bytes(&[0x32; 32]);
+        let sk3 = SigningKey::from_bytes(&[0x33; 32]);
+        let pk1 = sk1.verifying_key().to_bytes();
+        let pk2 = sk2.verifying_key().to_bytes();
+        let pk3 = sk3.verifying_key().to_bytes();
+        let enrolled = [
+            EnrolledOperator {
+                enrolled_suite: SuiteId::Ed25519Sha256,
+                pubkey: &pk1,
+            },
+            EnrolledOperator {
+                enrolled_suite: SuiteId::Ed25519Sha256,
+                pubkey: &pk2,
+            },
+        ];
+        let s = sample();
+        let sig1 = sign_cross_org_agreement_v1(&sk1, &s);
+        let sig2 = sign_cross_org_agreement_v1(&sk2, &s);
+        let sig3 = sign_cross_org_agreement_v1(&sk3, &s);
+        let op1 = OperatorSignature {
+            suite_tag: SuiteId::Ed25519Sha256.tag(),
+            pubkey: &pk1,
+            signature: &sig1,
+        };
+        let op2 = OperatorSignature {
+            suite_tag: SuiteId::Ed25519Sha256.tag(),
+            pubkey: &pk2,
+            signature: &sig2,
+        };
+        let op3 = OperatorSignature {
+            suite_tag: SuiteId::Ed25519Sha256.tag(),
+            pubkey: &pk3,
+            signature: &sig3,
+        };
+
+        verify_cross_org_agreement_v1(&s, &op1, &op2, &enrolled, 1_800_000_000).unwrap();
+
+        assert_eq!(
+            verify_cross_org_agreement_v1(&s, &op1, &op1, &enrolled, 1_800_000_000),
+            Err(CrossOrgAgreementError::DuplicateOperatorKey)
+        );
+        assert_eq!(
+            verify_cross_org_agreement_v1(&s, &op1, &op3, &enrolled, 1_800_000_000),
+            Err(CrossOrgAgreementError::OperatorNotEnrolled)
+        );
+        assert_eq!(
+            verify_cross_org_agreement_v1(&s, &op1, &op2, &enrolled, 1_900_000_000),
+            Err(CrossOrgAgreementError::Expired)
+        );
+        let bad_op2 = OperatorSignature {
+            suite_tag: 42,
+            ..op2.clone()
+        };
+        assert_eq!(
+            verify_cross_org_agreement_v1(&s, &op1, &bad_op2, &enrolled, 1_800_000_000)
+                .unwrap_err()
+                .tag(),
+            "suite_unknown_tag"
+        );
+    }
+}

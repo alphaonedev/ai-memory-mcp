@@ -569,3 +569,47 @@ fn compute_skill_version_increments_on_supersede_chain() {
     let id2 = v2["id"].as_str().unwrap();
     assert_eq!(compute_skill_version(&conn, id2), 2);
 }
+
+#[test]
+fn compute_skill_version_terminates_on_self_loop_and_cycle_cv_b6() {
+    let _agent_id = crate::identity::test_agent_id::AgentIdOverride::unset();
+    let (conn, _dir) = open_db();
+    let v1 = handle_skill_register(
+        &conn,
+        &json!({"inline_skill": minimal_skill_md("cycle-skill")}),
+        None,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    )
+    .unwrap();
+    let id1 = v1["id"].as_str().unwrap();
+
+    // Self-loop: id1.superseded_by = id1 must terminate at version 1.
+    conn.execute(
+        "UPDATE skills SET superseded_by = ?1 WHERE id = ?1",
+        rusqlite::params![id1],
+    )
+    .unwrap();
+    assert_eq!(compute_skill_version(&conn, id1), 1);
+
+    // Two-node cycle: id1 -> id2 -> id1 must terminate at version 2.
+    conn.execute(
+        "UPDATE skills SET superseded_by = NULL WHERE id = ?1",
+        rusqlite::params![id1],
+    )
+    .unwrap();
+    let v2 = handle_skill_register(
+        &conn,
+        &json!({"inline_skill": minimal_skill_md("cycle-skill")}),
+        None,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    )
+    .unwrap();
+    let id2 = v2["id"].as_str().unwrap();
+    conn.execute(
+        "UPDATE skills SET superseded_by = ?1 WHERE id = ?2",
+        rusqlite::params![id1, id2],
+    )
+    .unwrap();
+    assert_eq!(compute_skill_version(&conn, id2), 2);
+    assert_eq!(compute_skill_version(&conn, id1), 2);
+}
