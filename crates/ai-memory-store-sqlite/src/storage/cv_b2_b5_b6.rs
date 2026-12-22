@@ -305,29 +305,30 @@ pub fn load_memory_payload(
 /// `CV-B5` SQL `BEFORE UPDATE` trigger permits one reviewed classification
 /// downgrade.
 ///
+/// Requires two distinct enrolled operator Ed25519 `verify_strict` signatures
+/// over the canonical `(grant_id, memory_id, target_class, audit_event_id)`
+/// preimage (`W2R2-S3`).
+///
 /// # Errors
-/// Fails closed on record-stop, if `op1_pubkey == op2_pubkey`, any key is
-/// empty, or `audit_event_id` is blank.
+/// Fails closed on record-stop, blank fields, duplicate/unenrolled keys, or
+/// invalid Ed25519 signatures.
 pub fn record_clearance_grant(
     conn: &Connection,
     grant_id: &str,
     memory_id: &str,
     target_class: ClassificationLevel,
-    op1_pubkey: &[u8],
-    op2_pubkey: &[u8],
     audit_event_id: &str,
+    auth: &ai_memory_sal::sal_v110::ClearanceGrantAuthorization<'_>,
 ) -> Result<()> {
     super::record_stop::gate_storage_conn_rusqlite(conn)?;
-    if op1_pubkey.is_empty() || op2_pubkey.is_empty() || op1_pubkey == op2_pubkey {
-        return Err(anyhow!(
-            "sovereign clearance grant requires two distinct non-empty operator pubkeys"
-        ));
-    }
-    if audit_event_id.trim().is_empty() {
-        return Err(anyhow!(
-            "sovereign clearance grant requires a non-empty audit_event_id"
-        ));
-    }
+    ai_memory_sal::sal_v110::verify_clearance_grant_signatures(
+        grant_id,
+        memory_id,
+        target_class,
+        audit_event_id,
+        auth,
+    )
+    .map_err(|msg| anyhow!("{msg}"))?;
     let now = WriteClock::now()?.canonical();
     conn.execute(
         "INSERT INTO sovereign_clearance_grants \
@@ -337,8 +338,8 @@ pub fn record_clearance_grant(
             grant_id,
             memory_id,
             target_class.as_str(),
-            op1_pubkey,
-            op2_pubkey,
+            auth.op1_pubkey,
+            auth.op2_pubkey,
             audit_event_id.trim(),
             now,
         ],

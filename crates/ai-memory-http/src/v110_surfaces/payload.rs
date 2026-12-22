@@ -16,7 +16,7 @@ use ai_memory_sal::sal_v110::{
     ERR_FORBIDDEN_OWNER, ERR_INVALID_CBOR, ERR_INVALID_ENCODING, ERR_INVALID_MEMORY_ID,
     ERR_INVALID_SOVEREIGN_CLASS, ERR_INVALID_VERIFIER_KIND, ERR_MEMORY_NOT_FOUND,
     ERR_MISSING_BYTES_HEX, ERR_MISSING_JSON, ERR_MISSING_TEXT, ERR_PAYLOAD_STORE_REFUSED,
-    ERR_PAYLOAD_TOO_LARGE, ERR_STORAGE_INTEGRITY, ERR_UNSUPPORTED_ENCODING, MAX_PAYLOAD_BYTES,
+    ERR_PAYLOAD_TOO_LARGE, ERR_STORAGE_INTEGRITY, ERR_UNSUPPORTED_ENCODING, MAX_V110_PAYLOAD_BYTES,
     MSG_FORBIDDEN_OWNER, MSG_INVALID_BYTES_HEX, MSG_INVALID_CBOR, MSG_INVALID_ENCODING,
     MSG_INVALID_MEMORY_ID, MSG_INVALID_SOVEREIGN_CLASS, MSG_INVALID_VERIFIER_KIND,
     MSG_MEMORY_NOT_FOUND, MSG_MISSING_BYTES_HEX, MSG_PAYLOAD_STORE_REFUSED, MSG_PAYLOAD_TOO_LARGE,
@@ -62,7 +62,7 @@ fn decode_payload_request(req: &MemoryPayloadPutRequest) -> Result<MemoryPayload
                 ERR_MISSING_BYTES_HEX,
                 MSG_MISSING_BYTES_HEX,
             ))?;
-            let bytes = decode_hex_capped(h, MAX_PAYLOAD_BYTES).map_err(|code| {
+            let bytes = decode_hex_capped(h, MAX_V110_PAYLOAD_BYTES).map_err(|code| {
                 let status = if code == ERR_PAYLOAD_TOO_LARGE {
                     StatusCode::PAYLOAD_TOO_LARGE
                 } else {
@@ -85,7 +85,7 @@ fn decode_payload_request(req: &MemoryPayloadPutRequest) -> Result<MemoryPayload
                 ERR_MISSING_BYTES_HEX,
                 MSG_MISSING_BYTES_HEX,
             ))?;
-            let bytes = decode_hex_capped(h, MAX_PAYLOAD_BYTES).map_err(|code| {
+            let bytes = decode_hex_capped(h, MAX_V110_PAYLOAD_BYTES).map_err(|code| {
                 let status = if code == ERR_PAYLOAD_TOO_LARGE {
                     StatusCode::PAYLOAD_TOO_LARGE
                 } else {

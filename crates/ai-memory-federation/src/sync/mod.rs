@@ -23,5 +23,5 @@ pub use broadcast_graph::{
 pub use broadcast_memory::{
     DELETE_BATCH_TOO_LARGE, broadcast_archive_quorum, broadcast_delete_batch_quorum,
     broadcast_delete_quorum, broadcast_restore_quorum, broadcast_store_quorum,
-    broadcast_store_quorum_with_embedding,
+    broadcast_store_quorum_with_embedding, broadcast_store_quorum_with_sovereign_context,
 };

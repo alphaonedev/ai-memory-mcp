@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS sovereign_clearance_grants (
     target_class   TEXT NOT NULL CHECK (target_class IN ('public', 'internal', 'confidential', 'restricted')),
     op1_pubkey     BLOB NOT NULL CHECK (length(op1_pubkey) > 0),
     op2_pubkey     BLOB NOT NULL CHECK (length(op2_pubkey) > 0),
-    audit_event_id TEXT NOT NULL CHECK (length(audit_event_id) > 0),
+    audit_event_id TEXT NOT NULL CHECK (length(trim(audit_event_id)) > 0),
     created_at     TEXT NOT NULL,
     CHECK (op1_pubkey <> op2_pubkey)
 );

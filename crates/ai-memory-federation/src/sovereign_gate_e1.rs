@@ -100,12 +100,17 @@ pub fn classification_of_memory_with_persisted(
     mem: &Memory,
     persisted_class: Option<ClassificationLevel>,
 ) -> ClassificationTuple {
-    let fallback_class = persisted_class.unwrap_or(ClassificationLevel::Restricted);
-    let data_class = mem
+    let meta_class = mem
         .metadata
         .get(META_SOVEREIGN_CLASS)
         .and_then(serde_json::Value::as_str)
-        .map_or(fallback_class, ClassificationLevel::from_str_fail_closed);
+        .map(ClassificationLevel::from_str_fail_closed);
+    let data_class = match (persisted_class, meta_class) {
+        (Some(p), Some(m)) => p.join(m),
+        (Some(p), None) => p,
+        (None, Some(m)) => m,
+        (None, None) => ClassificationLevel::Restricted,
+    };
     let jurisdiction = mem
         .metadata
         .get(META_JURISDICTION)
@@ -256,6 +261,26 @@ mod tests {
         .unwrap();
         assert!(same_org.intra_org);
         assert!(!same_org.shadow_would_deny);
+
+        let downgraded_meta = mem_with_meta(json!({
+            "sovereign_class": "public",
+            "jurisdiction": "org:acme"
+        }));
+        let joined = classification_of_memory_with_persisted(
+            &downgraded_meta,
+            Some(ClassificationLevel::Restricted),
+        );
+        assert_eq!(joined.data_class, ClassificationLevel::Restricted);
+
+        let upgraded_meta = mem_with_meta(json!({
+            "sovereign_class": "confidential",
+            "jurisdiction": "org:acme"
+        }));
+        let joined_up = classification_of_memory_with_persisted(
+            &upgraded_meta,
+            Some(ClassificationLevel::Internal),
+        );
+        assert_eq!(joined_up.data_class, ClassificationLevel::Confidential);
 
         let legacy = mem_with_meta(json!({}));
         assert!(!has_explicit_sovereign_classification(&legacy));

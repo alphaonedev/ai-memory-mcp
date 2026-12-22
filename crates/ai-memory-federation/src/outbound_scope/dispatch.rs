@@ -106,6 +106,15 @@ impl DispatchPlan {
         Self { admitted }
     }
 
+    /// Remove peers denied by an upstream gate (e.g. `E1` sovereign export,
+    /// `W2R2-S1/C1`) BEFORE quorum-scope accounting, dispatch, partial-quorum
+    /// metrics, or `land_push_failures` DLQ insertion.
+    pub(crate) fn strip_denied(&mut self, denied: &std::collections::HashSet<String>) {
+        if !denied.is_empty() {
+            self.admitted.retain(|(p, _)| !denied.contains(&p.id));
+        }
+    }
+
     /// The admitted peers with their cut bodies.
     pub(crate) fn admitted(
         &self,

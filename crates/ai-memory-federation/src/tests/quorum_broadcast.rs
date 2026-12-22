@@ -865,3 +865,145 @@ async fn namespace_meta_clear_quorum_partition_minority_fails() {
     let err = finalise_quorum(&tracker).unwrap_err();
     assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
 }
+
+#[tokio::test]
+async fn e1_denied_peer_never_enters_dlq_or_receives_post() {
+    use crate::push_dlq::sink::PeerDlqBacklog;
+    use crate::push_dlq::{FederationDlqSink, FederationPushDlqRow, SentinelExpansion};
+    use crate::sovereign_gate_e1::{E1ExportContext, PeerSovereignTarget};
+    use crate::sync::broadcast_store_quorum_with_sovereign_context;
+    use ai_memory_core::models::sovereign_class::ClassificationLevel;
+    use tokio::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingDlqSink {
+        rows: Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl FederationDlqSink for RecordingDlqSink {
+        async fn enqueue_push_failure(
+            &self,
+            memory_id: &str,
+            peer_id: &str,
+            _payload_json: &serde_json::Value,
+            _last_error: &str,
+        ) -> Result<(), String> {
+            self.rows
+                .lock()
+                .await
+                .push((memory_id.to_string(), peer_id.to_string()));
+            Ok(())
+        }
+        async fn take_pending_dlq_rows(
+            &self,
+            _limit: usize,
+        ) -> Result<Vec<FederationPushDlqRow>, String> {
+            Ok(Vec::new())
+        }
+        async fn mark_dlq_row_replayed(&self, _id: i64, _expected: i32) -> Result<bool, String> {
+            Ok(false)
+        }
+        async fn bump_dlq_attempt(&self, _id: i64, _last_error: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn quarantine_dlq_row(&self, _id: i64, _last_error: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn pending_dlq_count(&self) -> Result<i64, String> {
+            Ok(0)
+        }
+        async fn pending_dlq_backlog_by_peer(&self) -> Result<Vec<PeerDlqBacklog>, String> {
+            Ok(Vec::new())
+        }
+        async fn note_dlq_throttled(&self, _id: i64, _last_error: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn reset_throttled_quarantine(&self) -> Result<u64, String> {
+            Ok(0)
+        }
+        async fn redrive_out_of_scope_quarantine(&self, _prefix: &str) -> Result<u64, String> {
+            Ok(0)
+        }
+        async fn expand_erasure_sentinel(
+            &self,
+            _row_id: i64,
+            _expected: i32,
+            _memory_id: &str,
+            _peer_ids: &[String],
+            _payload: &serde_json::Value,
+            _last_error: &str,
+        ) -> Result<SentinelExpansion, String> {
+            Ok(SentinelExpansion::SupersededByLiveRow)
+        }
+        async fn erasure_delete_superseded_by_restore(
+            &self,
+            _memory_id: &str,
+            _erasure_failed_at: &str,
+        ) -> Result<bool, String> {
+            Ok(false)
+        }
+        async fn erased_memory_ids(&self, _memory_ids: &[String]) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    let (url_allowed, count_allowed) = spawn_mock_peer(MockBehaviour::Fail).await;
+    let (url_denied, count_denied) = spawn_mock_peer(MockBehaviour::Fail).await;
+    let mut cfg = build_config(vec![url_allowed, url_denied], 2, 500);
+    let peer_a_id = cfg.peers[0].id.clone();
+    let peer_b_id = cfg.peers[1].id.clone();
+    let dlq = Arc::new(RecordingDlqSink::default());
+    cfg.dlq_sink = Some(dlq.clone());
+
+    let mut mem = sample_memory();
+    mem.metadata = serde_json::json!({
+        "sovereign_class": "public", // attempt downgrade; persisted=Restricted MUST win (W2R2-S2)
+        "jurisdiction": "org:acme",
+    });
+
+    let targets = [
+        PeerSovereignTarget {
+            peer_id: &peer_a_id,
+            target_domain: "org:acme",
+            target_clearance: ClassificationLevel::Restricted,
+            verified_d11_grant: None,
+        },
+        PeerSovereignTarget {
+            peer_id: &peer_b_id,
+            target_domain: "org:external",
+            target_clearance: ClassificationLevel::Public,
+            verified_d11_grant: None,
+        },
+    ];
+    let ctx = E1ExportContext {
+        origin_domain: "org:acme",
+        persisted_sovereign_class: ClassificationLevel::Restricted,
+        now_epoch_secs: 1_800_000_000,
+        peer_targets: &targets,
+    };
+
+    let _tracker = broadcast_store_quorum_with_sovereign_context(&cfg, &mem, None, Some(&ctx))
+        .await
+        .unwrap();
+
+    assert!(
+        count_allowed.load(Ordering::Relaxed) >= 1,
+        "peer_a must be attempted"
+    );
+    assert_eq!(
+        count_denied.load(Ordering::Relaxed),
+        0,
+        "E1-denied peer_b must never be POSTed"
+    );
+
+    let rows = dlq.rows.lock().await;
+    assert!(
+        rows.iter().any(|(_, pid)| pid == &peer_a_id),
+        "allowed-but-failed peer_a should enter DLQ"
+    );
+    assert!(
+        !rows.iter().any(|(_, pid)| pid == &peer_b_id),
+        "E1-denied peer_b must NEVER enter federation_push_dlq (W2R2-S1/C1)"
+    );
+}

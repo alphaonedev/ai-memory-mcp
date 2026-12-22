@@ -213,18 +213,66 @@ fn cv_b5_sovereign_class_trigger_append_only_and_single_use_grant() {
         .is_err()
     );
 
-    // Same-key or empty-audit clearance grant MUST be rejected.
+    use ai_memory_sal::sal_v110::{ClearanceGrantAuthorization, sign_clearance_grant};
+    use ed25519_dalek::SigningKey;
+
+    let sk1 = SigningKey::from_bytes(&[0x11; 32]);
+    let sk2 = SigningKey::from_bytes(&[0x22; 32]);
+    let sk_rogue = SigningKey::from_bytes(&[0x99; 32]);
+    let pk1 = sk1.verifying_key().to_bytes();
+    let pk2 = sk2.verifying_key().to_bytes();
+    let pk_rogue = sk_rogue.verifying_key().to_bytes();
+    let enrolled: [&[u8]; 2] = [&pk1, &pk2];
+
+    // Raw SQL CHECK rejects whitespace-only audit_event_id (W2R2-S3).
+    assert!(
+        conn.execute(
+            "INSERT INTO sovereign_clearance_grants \
+                 (id, memory_id, target_class, op1_pubkey, op2_pubkey, audit_event_id, created_at) \
+             VALUES ('g-ws', 'm-sov', 'internal', ?1, ?2, '   ', '2026-12-22T00:00:00Z')",
+            rusqlite::params![&pk1[..], &pk2[..]],
+        )
+        .is_err()
+    );
+
+    // Same-operator, blank audit, unenrolled operator, and forged sig MUST be rejected.
+    let s1_dup = sign_clearance_grant(
+        &sk1,
+        "g-bad-1",
+        "m-sov",
+        ClassificationLevel::Internal,
+        "evt-1",
+    );
     assert!(
         record_clearance_grant(
             &conn,
             "g-bad-1",
             "m-sov",
             ClassificationLevel::Internal,
-            b"pk-1",
-            b"pk-1",
             "evt-1",
+            &ClearanceGrantAuthorization {
+                op1_pubkey: &pk1,
+                op1_signature: &s1_dup,
+                op2_pubkey: &pk1,
+                op2_signature: &s1_dup,
+                enrolled_operators: &enrolled,
+            },
         )
         .is_err()
+    );
+    let s1_ws = sign_clearance_grant(
+        &sk1,
+        "g-bad-2",
+        "m-sov",
+        ClassificationLevel::Internal,
+        "   ",
+    );
+    let s2_ws = sign_clearance_grant(
+        &sk2,
+        "g-bad-2",
+        "m-sov",
+        ClassificationLevel::Internal,
+        "   ",
     );
     assert!(
         record_clearance_grant(
@@ -232,22 +280,109 @@ fn cv_b5_sovereign_class_trigger_append_only_and_single_use_grant() {
             "g-bad-2",
             "m-sov",
             ClassificationLevel::Internal,
-            b"pk-1",
-            b"pk-2",
             "   ",
+            &ClearanceGrantAuthorization {
+                op1_pubkey: &pk1,
+                op1_signature: &s1_ws,
+                op2_pubkey: &pk2,
+                op2_signature: &s2_ws,
+                enrolled_operators: &enrolled,
+            },
+        )
+        .is_err()
+    );
+    let s1_rogue = sign_clearance_grant(
+        &sk1,
+        "g-bad-3",
+        "m-sov",
+        ClassificationLevel::Internal,
+        "evt-3",
+    );
+    let s_rogue = sign_clearance_grant(
+        &sk_rogue,
+        "g-bad-3",
+        "m-sov",
+        ClassificationLevel::Internal,
+        "evt-3",
+    );
+    assert!(
+        record_clearance_grant(
+            &conn,
+            "g-bad-3",
+            "m-sov",
+            ClassificationLevel::Internal,
+            "evt-3",
+            &ClearanceGrantAuthorization {
+                op1_pubkey: &pk1,
+                op1_signature: &s1_rogue,
+                op2_pubkey: &pk_rogue,
+                op2_signature: &s_rogue,
+                enrolled_operators: &enrolled,
+            },
+        )
+        .is_err()
+    );
+    let s1_forged = sign_clearance_grant(
+        &sk1,
+        "g-bad-4",
+        "m-sov",
+        ClassificationLevel::Internal,
+        "evt-4",
+    );
+    let mut s2_forged = sign_clearance_grant(
+        &sk2,
+        "g-bad-4",
+        "m-sov",
+        ClassificationLevel::Internal,
+        "evt-4",
+    );
+    s2_forged[0] ^= 0xff;
+    assert!(
+        record_clearance_grant(
+            &conn,
+            "g-bad-4",
+            "m-sov",
+            ClassificationLevel::Internal,
+            "evt-4",
+            &ClearanceGrantAuthorization {
+                op1_pubkey: &pk1,
+                op1_signature: &s1_forged,
+                op2_pubkey: &pk2,
+                op2_signature: &s2_forged,
+                enrolled_operators: &enrolled,
+            },
         )
         .is_err()
     );
 
-    // Valid dual-operator clearance grant allows ONLY that target class, ONCE.
+    // Valid dual distinct enrolled operator clearance grant allows ONLY that target class, ONCE.
+    let s1_ok = sign_clearance_grant(
+        &sk1,
+        "g-ok",
+        "m-sov",
+        ClassificationLevel::Internal,
+        "audit-evt-42",
+    );
+    let s2_ok = sign_clearance_grant(
+        &sk2,
+        "g-ok",
+        "m-sov",
+        ClassificationLevel::Internal,
+        "audit-evt-42",
+    );
     record_clearance_grant(
         &conn,
         "g-ok",
         "m-sov",
         ClassificationLevel::Internal,
-        b"pk-1",
-        b"pk-2",
         "audit-evt-42",
+        &ClearanceGrantAuthorization {
+            op1_pubkey: &pk1,
+            op1_signature: &s1_ok,
+            op2_pubkey: &pk2,
+            op2_signature: &s2_ok,
+            enrolled_operators: &enrolled,
+        },
     )
     .unwrap();
 

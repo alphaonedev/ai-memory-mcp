@@ -121,8 +121,15 @@ pub const KEY_FAMILY_ATTESTED: &str = "family_attested";
 pub const KEY_OUTCOME_ID: &str = "outcome_id";
 pub const KEY_SKILL_VERSION: &str = "skill_version";
 
+#[path = "sal_v110_clearance.rs"]
+mod clearance;
+pub use clearance::{
+    CLEARANCE_GRANT_PREIMAGE_TAG, ClearanceGrantAuthorization, canonical_clearance_grant_preimage,
+    sign_clearance_grant, verify_clearance_grant_signatures,
+};
+
 /// Hard upper bound on decoded `CV-B2` binary/CBOR sidecar bytes (`1 MiB`).
-pub const MAX_PAYLOAD_BYTES: usize = 1_048_576;
+pub const MAX_V110_PAYLOAD_BYTES: usize = 1_048_576;
 
 /// Hard upper bound on raw Ed25519 signature / pubkey hex input bytes (`128` bytes).
 pub const MAX_KEY_OR_SIG_BYTES: usize = 128;

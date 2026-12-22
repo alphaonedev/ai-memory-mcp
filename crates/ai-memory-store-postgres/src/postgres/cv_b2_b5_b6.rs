@@ -155,32 +155,32 @@ impl super::PostgresStore {
     /// Record an append-only, single-use dual-operator clearance grant in
     /// PostgreSQL (`CV-B5`).
     ///
+    /// Requires two distinct enrolled operator Ed25519 `verify_strict`
+    /// signatures over the canonical `(grant_id, memory_id, target_class,
+    /// audit_event_id)` preimage (`W2R2-S3`).
+    ///
     /// # Errors
-    /// Fails closed on record-stop, if `op1_pubkey == op2_pubkey`, any key is
-    /// empty, or `audit_event_id` is blank.
-    #[allow(clippy::too_many_arguments)]
+    /// Fails closed on record-stop, blank fields, duplicate/unenrolled keys, or
+    /// invalid Ed25519 signatures.
     pub async fn record_clearance_grant(
         &self,
         grant_id: &str,
         memory_id: &str,
         target_class: ClassificationLevel,
-        op1_pubkey: &[u8],
-        op2_pubkey: &[u8],
         audit_event_id: &str,
+        auth: &ai_memory_sal::sal_v110::ClearanceGrantAuthorization<'_>,
     ) -> StoreResult<()> {
         self.gate_record_stop().await?;
-        if op1_pubkey.is_empty() || op2_pubkey.is_empty() || op1_pubkey == op2_pubkey {
-            return Err(StoreError::InvalidInput {
-                detail:
-                    "sovereign clearance grant requires two distinct non-empty operator pubkeys"
-                        .to_string(),
-            });
-        }
-        if audit_event_id.trim().is_empty() {
-            return Err(StoreError::InvalidInput {
-                detail: "sovereign clearance grant requires a non-empty audit_event_id".to_string(),
-            });
-        }
+        ai_memory_sal::sal_v110::verify_clearance_grant_signatures(
+            grant_id,
+            memory_id,
+            target_class,
+            audit_event_id,
+            auth,
+        )
+        .map_err(|msg| StoreError::InvalidInput {
+            detail: msg.to_string(),
+        })?;
         let now = WriteClock::now()
             .map_err(|e| StoreError::InvalidInput {
                 detail: e.to_string(),
@@ -194,8 +194,8 @@ impl super::PostgresStore {
         .bind(grant_id)
         .bind(memory_id)
         .bind(target_class.as_str())
-        .bind(op1_pubkey)
-        .bind(op2_pubkey)
+        .bind(auth.op1_pubkey)
+        .bind(auth.op2_pubkey)
         .bind(audit_event_id.trim())
         .bind(now)
         .execute(&self.pool)
@@ -734,6 +734,7 @@ mod tests {
             "sovereign_clearance_consumptions_no_update_v110",
             "sovereign_clearance_consumptions_no_delete_v110",
             "memories_sovereign_class_consume_grant_v110",
+            "CHECK (length(trim(audit_event_id)) > 0)",
             "CHECK (op1_pubkey <> op2_pubkey)",
             "memories_sovereign_class_monotonic_v110",
             "sovereign_class downgrade refused without dual-operator clearance grant",

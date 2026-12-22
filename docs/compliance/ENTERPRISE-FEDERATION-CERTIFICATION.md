@@ -2815,5 +2815,7 @@ ruling, ratified under adversarial review.
 
 - path: crates/ai-memory-federation/src/erasure_receipt_d12.rs
 - path: crates/ai-memory-federation/src/lib.rs
+- path: crates/ai-memory-federation/src/outbound_scope/dispatch.rs
 - path: crates/ai-memory-federation/src/sovereign_gate_e1.rs
 - path: crates/ai-memory-federation/src/sync/broadcast_memory.rs
+- path: crates/ai-memory-federation/src/sync/mod.rs

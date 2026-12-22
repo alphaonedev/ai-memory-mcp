@@ -202,12 +202,10 @@ pub async fn broadcast_store_quorum_with_sovereign_context(
     // #2678 — always collect; the DLQ landing pass below is no longer sal-gated.
     // #9996 — only peers whose outbound scope admits this push get a
     // request, each with the body cut to its scope.
-    let plan = crate::outbound_scope::dispatch::DispatchPlan::new(config, &body, "store");
+    let mut plan = crate::outbound_scope::dispatch::DispatchPlan::new(config, &body, "store");
+    plan.strip_denied(&e1_denied_peers);
     plan.record_quorum_scope(&mut *tracker.lock().await, "store");
     for (peer, scoped) in plan.admitted() {
-        if e1_denied_peers.contains(&peer.id) {
-            continue;
-        }
         let client = config.client.clone();
         let endpoint = peer.clone();
         let id = peer.id.clone();

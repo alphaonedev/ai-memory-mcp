@@ -12,7 +12,7 @@ use ai_memory_core::models::verifier_kind::VerifierKind;
 use ai_memory_sal::sal_v110::{
     ERR_FORBIDDEN_OWNER, ERR_INVALID_CBOR, ERR_INVALID_ENCODING, ERR_INVALID_SIGNATURE,
     ERR_MISSING_EXPECTED_ROOT, ERR_MISSING_SIGNATURE, ERR_PAYLOAD_TOO_LARGE, ERR_SKILL_MISMATCH,
-    ERR_UNENROLLED_PEER, MAX_PAYLOAD_BYTES, ServerV110TrustContext, server_now_epoch_secs,
+    ERR_UNENROLLED_PEER, MAX_V110_PAYLOAD_BYTES, ServerV110TrustContext, server_now_epoch_secs,
 };
 use ai_memory_security::envelopes::d7_skill_outcome::{SkillOutcomeV1, sign_skill_outcome_v1};
 use ai_memory_security::envelopes::d11_cross_org::{
@@ -130,7 +130,7 @@ fn mcp_payload_owner_caps_cbor_and_roundtrip() {
             encoding: "binary_blob".into(),
             text: None,
             json: None,
-            bytes_hex: Some("bb".repeat(MAX_PAYLOAD_BYTES + 1)),
+            bytes_hex: Some("bb".repeat(MAX_V110_PAYLOAD_BYTES + 1)),
             sovereign_class: "internal".into(),
             verifier_kind: None,
             verifier_model_family: None,
